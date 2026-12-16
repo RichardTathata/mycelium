@@ -9,6 +9,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Tests: the strict relay line keeps its far end from dialling back** (2026-12-16). Test-only.
+  `request_room_tests::a_request_with_no_direct_writer_is_relayed_through_the_shard_counted` (A → R → P, A capped to one
+  active connection) asserted A had no writer to P, and failed in CI when the line took longer to link than P's second
+  health tick: P, uncapped, had heard of A from R, pinged A and pulled its state, and A's ping-back or `StateResponse`
+  opened A's writer to P — the protocol answering a peer that dials it, which A's cap does not bound. It reproduced on
+  main and with #1010's first-Ping answer reverted, so it is not a regression of #1010 or #1005. P's peer table is now
+  capped at one (`max_peers = 1`), so P never learns A, and the test asserts that. *Check:* `cargo test --lib
+  request_room_tests::`.
 - **Fixed: a dialer could miss its bootstrap peer for a health interval, SWIM off only** (2026-12-15, #1010). The TCP
   Ping arm pinged back only a sender new to its peers table, which also fills from other nodes' piggybacked
   `known_peers`; a bootstrap that had heard of its dialer second-hand sent no ping-back, so the dialer did not list the

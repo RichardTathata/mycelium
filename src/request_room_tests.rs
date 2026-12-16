@@ -210,21 +210,31 @@ async fn a_request_to_a_writer_without_a_socket_goes_through_the_shard_counted()
 /// counted `via_shard`, not `unconnected`, nothing `direct` — and R relays it; P serves it once and A has the answer.
 /// Seen failing first with the fallback planted out (no connected writer answered `NotSent`): the call was refused
 /// though P was reachable.
+///
+/// **The line is strict because P cannot learn A** (`max_peers = 1`: P's table holds R, the sender of the first Ping
+/// it gets, and drops every peer R's Pings list). A's cap bounds only the peers A dials: a node answers a peer that
+/// dials it on its own writer — the ping-back to a connection's first Ping, the reply to a `StateRequest`. With P
+/// uncapped, P heard of A from R, and its health tick 10 s after start pinged A and pulled A's state; A's answers
+/// opened a writer to P, and the assertion below failed whenever the line took that long to link (a loaded CI run).
+/// Seen failing first with the check moved past P's second tick: A had a writer to P (spawned by the ping-back or
+/// the `StateResponse`), on main and with the first-Ping answer of 2026-12-15 reverted; with `max_peers = 1` it has none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_request_with_no_direct_writer_is_relayed_through_the_shard_counted() {
     let (pa, pr, pp) = (alloc_port(), alloc_port(), alloc_port());
-    let mk = |port: u16, boots: Vec<NodeId>, max_active: usize| {
+    let mk = |port: u16, boots: Vec<NodeId>, max_active: usize, max_peers: usize| {
         let mut c = GossipConfig::default();
         c.bind_port = port;
         c.bootstrap_peers = boots;
         c.reconnect_backoff_secs = 1;
         c.max_active_connections = max_active;
+        c.max_peers = max_peers;
         c.swim_failure_detector = false;
         Arc::new(GossipAgent::new(id(port), c))
     };
-    let p = mk(pp, vec![], 0);
-    let r = mk(pr, vec![id(pp)], 0);
-    let a = mk(pa, vec![id(pr)], 1);
+    let unbounded = GossipConfig::default().max_peers;
+    let p = mk(pp, vec![], 0, 1);
+    let r = mk(pr, vec![id(pp)], 0, unbounded);
+    let a = mk(pa, vec![id(pr)], 1, unbounded);
     p.start().await.unwrap();
     r.start().await.unwrap();
     a.start().await.unwrap();
@@ -233,6 +243,7 @@ async fn a_request_with_no_direct_writer_is_relayed_through_the_shard_counted() 
     assert!(until(Duration::from_secs(15), linked).await, "the line never linked");
     let served = Arc::new(AtomicUsize::new(0));
     serve(&p, &served);
+    assert!(!p.peers().contains(&id(pa)), "P never learns A, so never dials it");
     assert!(a.peer_writers.pin().get(&id(pp)).is_none(), "A has no writer to P: the line is strict");
     let reply = a.service().rpc_call(id(pp), "room.echo", Bytes::from_static(b"relayed"), Duration::from_secs(20)).await;
     let s = &a.task_ctx.request_sends;
