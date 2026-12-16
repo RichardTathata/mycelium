@@ -62,10 +62,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Electorate routes: with `consensus_votes_to_proposer` on, a voter holds a direct route to a proposer it heard**
   (§227, #874 PR 3a; design note §8, revised for §226). A vote with no direct route to its proposer flooded, and in a
   partial mesh an electorate few nodes forward to paid more sends than at the group's scope. Now the consensus listener
-  opens an electorate route when it admits a `Group` proposal whose group is no larger than the node's fan-out `k`,
+  opens an electorate route when it admits a `Group` proposal of a verified electorate, or of a plain group on its
+  `leader/{g}` slot (an ordinary plain-group slot's scope is unsigned and could be re-scoped under a forged group, so
+  it opens none; maintainer, 2026-12-16), whose group is no larger than the node's fan-out `k`,
   from a member in its `peers` that is not already a forwarding target or pinned, and warms the writer (a `Ping`) only
   when none is live. The shard sends an `Individual` frame to a peer that is only routed alone only while the route's
-  writer is connected; otherwise it floods and hands the writer its copy, so the writer connects or redials after its
+  writer is connected; otherwise it floods and, at the frame's originator only (a routed relay adds no copy), hands
+  the writer its copy, so the writer connects or redials after its
   backoff, as a pin's does (§226). A promise raced by the warm, or votes lost to a failing first dial, flood as before.
   At most `k` routes; a full set refuses a new one unless an entry is replaceable (writer ended or backing off, or the
   peer now a forwarding target or pinned); a connected or dialling route is never replaced. The health tick releases

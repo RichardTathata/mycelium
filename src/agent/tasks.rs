@@ -592,7 +592,14 @@ pub(super) async fn run_gossip_shard(
                                     for peer in targets.iter().filter(|p| p.id_hash() != sender_hash) {
                                         send_to_peer!(peer, data);
                                     }
-                                    if (pinned || routed) && !is_target {
+                                    // A pin's writer is handed the copy on every node (§226). A route's only at the
+                                    // frame's originator (lead's decision, PR 3b's Undialable cell): a relay holding
+                                    // a route to the target added a copy per relayed frame, about 255 sends per
+                                    // remote frame against 221 without routes. The originator's own frames still
+                                    // drive its route's redial. `sender_hash` is the origin's (a relay passes the
+                                    // signal's `sender`, an emit this node's own).
+                                    let originated = sender_hash == self_id.id_hash();
+                                    if (pinned || (routed && originated)) && !is_target {
                                         send_to_peer!(target, data);
                                     }
                                 } else {
@@ -1954,6 +1961,11 @@ mod shard_drop_tests {
 
     /// As [`shard`], with `bootstrap` as its forwarding targets and `pinned` pinned (`connect_peer`).
     fn shard_with(bootstrap: Vec<NodeId>, pinned: &[NodeId], frames: usize, stopped: bool) -> Shard {
+        shard_routed(bootstrap, pinned, &[], frames, stopped)
+    }
+
+    /// As [`shard_with`], with electorate routes to `routed` (#874 PR 3a).
+    fn shard_routed(bootstrap: Vec<NodeId>, pinned: &[NodeId], routed: &[NodeId], frames: usize, stopped: bool) -> Shard {
         let unsent = Unsent::default();
         let (tx, rx) = mpsc::channel(8);
         let txs = GossipTxs::new(vec![tx], unsent.clone());
@@ -1970,7 +1982,11 @@ mod shard_drop_tests {
             bootstrap_peers: Arc::from(bootstrap),
             peer_writers:    Arc::clone(&writers),
             pinned_peers:    Arc::new(pinned.iter().map(|p| (p.clone(), ())).collect()),
-            electorate_routes: crate::agent::electorate_routes::ElectorateRoutes::detached(),
+            electorate_routes: {
+                let r = crate::agent::electorate_routes::ElectorateRoutes::detached();
+                for p in routed { r.insert_for_test(p); }
+                r
+            },
             prefix_index:    Arc::new(papaya::HashMap::new()),
             grp_generation:  Arc::new(AtomicU64::new(0)),
             self_locality:   None,
@@ -2129,6 +2145,37 @@ mod shard_drop_tests {
             let floods = w == Some(W::BackingOff);
             assert_eq!(fallbacks.load(Ordering::Relaxed), u64::from(floods), "writer {w:?}: counted a fallback");
             assert_eq!((copies(&mut at_relay), copies(&mut at_pin)), (usize::from(floods), 1), "writer {w:?}: (relay, pin) copies");
+        }
+    }
+
+    /// **A route's writer is handed a flooded frame's copy only at the frame's originator** (lead's decision, from PR
+    /// 3b's Undialable cell). A peer that is only routed, its writer dialling or backing off: the frame floods to the
+    /// relay either way; the route's writer takes a copy when this node emitted the frame (`sender_hash` its own), and
+    /// none when it relays another node's. A pin is handed the copy either way (§226). Seen failing first (2026-12-16)
+    /// with the hand-off on every node (`routed && true`): relayed, the route took 1 copy, not 0.
+    #[tokio::test]
+    async fn a_relayed_frame_hands_a_routes_writer_no_copy_and_an_originated_one_does() {
+        let (relay, routed) = (NodeId::new("127.0.0.1", 15_771).unwrap(), NodeId::new("127.0.0.1", 15_772).unwrap());
+        let me = NodeId::new("127.0.0.1", 8).unwrap().id_hash();
+        for w in [W::Dialling, W::BackingOff] {
+            for (origin, label) in [(0u64, "relayed"), (me, "originated")] {
+                let (_hr, mut at_relay, _) = tap(&relay);
+                let (_hp, mut at_routed, routed_tx) = tap(&routed);
+                let s = shard_routed(vec![relay.clone()], &[], std::slice::from_ref(&routed), 0, false);
+                entry(&s.writers, &routed, w, &routed_tx);
+                s.txs.try_send_counted(0, "t", (Bytes::from_static(b"frame"), origin, ForwardHint::Individual(routed.clone())));
+                assert_eq!(s.settle_and_stop().await, 0);
+                let want = usize::from(origin == me);
+                assert_eq!((copies(&mut at_relay), copies(&mut at_routed)), (1, want), "{w:?}, {label}: (relay, route) copies");
+            }
+            // A pin keeps §226's hand-off on a relayed frame.
+            let (_hr, mut at_relay, _) = tap(&relay);
+            let (_hp, mut at_pin, pin_tx) = tap(&routed);
+            let s = shard_routed(vec![relay.clone()], std::slice::from_ref(&routed), std::slice::from_ref(&routed), 0, false);
+            entry(&s.writers, &routed, W::BackingOff, &pin_tx);
+            s.txs.try_send_counted(0, "t", (Bytes::from_static(b"frame"), 0, ForwardHint::Individual(routed.clone())));
+            assert_eq!(s.settle_and_stop().await, 0);
+            assert_eq!((copies(&mut at_relay), copies(&mut at_pin)), (1, 1), "{w:?}: a pinned and routed peer, relayed");
         }
     }
 

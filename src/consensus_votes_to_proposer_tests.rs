@@ -451,6 +451,10 @@ async fn ballots_commit_over_random_partial_meshes_with_votes_to_the_proposer() 
 // without a route their `Individual` votes flood.
 
 const ROUTE_N: usize = 14;
+const GROUP_B: &str = "votes2p-b";
+/// The slots that open a plain group's route (`leader/{g}`, which binds the group to the scope; 2026-12-16).
+const LEADER: &str = "leader/votes2p";
+const LEADER_B: &str = "leader/votes2p-b";
 
 /// `v|slot|origin` for a phase-2 vote frame addressed `Individual`, as a shard hands it to a writer (and, prefixed
 /// `frame|` / `done|`, as it enters and leaves a shard: `agent::tasks::send_tally`).
@@ -497,15 +501,20 @@ async fn route_mesh(voters: usize) -> (Nodes, Vec<Arc<crate::agent::tasks::send_
     let chosen: Vec<usize> = (1..ROUTE_N).filter(|&i| free(&nodes.agents[i])).take(voters).collect();
     let mut group = vec![0];
     group.extend(&chosen);
-    for &m in &group { nodes.agents[m].mesh().join_group(GROUP); }
-    let ok = until(Duration::from_secs(20), || group.iter().all(|&m| nodes.agents[m].mesh().group_members(GROUP).len() == group.len())).await;
+    // Two groups of the same members: a plain group's route opens only on its `leader/{g}` slot (2026-12-16), and
+    // each group has one, so a test that needs a second route-opening ballot uses the second group's.
+    for &m in &group { nodes.agents[m].mesh().join_group(GROUP); nodes.agents[m].mesh().join_group(GROUP_B); }
+    let ok = until(Duration::from_secs(20), || group.iter().all(|&m| [GROUP, GROUP_B].iter()
+        .all(|g| nodes.agents[m].mesh().group_members(g).len() == group.len()))).await;
     assert!(ok, "the group's rosters never settled");
     (nodes, tallies, chosen)
 }
 
 /// Node 0 proposes `slot` to [`GROUP`]; it commits and hears every voter. Returns the voters that voted.
 async fn route_ballot(nodes: &Nodes, voters: &[usize], slot: &str, cfg: ConsensusConfig) -> Vec<usize> {
-    let res = nodes.agents[0].consensus().group_propose(GROUP, slot, Bytes::from_static(b"v"), cfg).await;
+    // A `leader/` slot is proposed to the group it names; every other slot to [`GROUP`].
+    let group = if slot == LEADER_B { GROUP_B } else { GROUP };
+    let res = nodes.agents[0].consensus().group_propose(group, slot, Bytes::from_static(b"v"), cfg).await;
     assert!(committed(&res), "{slot}: {res:?}");
     nodes.proposer_heard(0, voters, slot, &res).await
 }
@@ -553,7 +562,7 @@ fn writer_state(node: &GossipAgent, peer: &NodeId) -> Option<(bool, bool)> {
 async fn a_vote_over_an_electorate_route_is_one_send_in_a_partial_mesh() {
     let (nodes, tallies, voters) = route_mesh(2).await;
     let id0 = nodes.agents[0].node_id().clone();
-    route_ballot(&nodes, &voters, "votes2p/route/0", ConsensusConfig::default()).await;
+    route_ballot(&nodes, &voters, LEADER, ConsensusConfig::default()).await;
     for &v in &voters {
         assert!(nodes.agents[v].task_ctx.electorate_routes.contains(&id0), "node {v} holds a route to node 0");
         assert!(!nodes.agents[v].peer_list_tx.borrow().contains(&id0), "node {v} does not forward to node 0");
@@ -599,7 +608,7 @@ async fn route_backing_off() -> (Nodes, Vec<Arc<crate::agent::tasks::send_tally:
     let (nodes, tallies, voters) = route_mesh(1).await;
     let v = voters[0];
     let id0 = nodes.agents[0].node_id().clone();
-    route_ballot(&nodes, &voters, "votes2p/route-off/0", ConsensusConfig::default()).await;
+    route_ballot(&nodes, &voters, LEADER, ConsensusConfig::default()).await;
     assert!(nodes.agents[v].task_ctx.electorate_routes.contains(&id0), "node {v} holds a route to node 0");
     // Every writer to node 0 that the flood would use is connected before node 0 stops answering dials.
     let all: Vec<usize> = (0..ROUTE_N).collect();
@@ -642,7 +651,9 @@ async fn a_vote_floods_when_its_routes_writer_is_backing_off() {
     let mut cfg = ConsensusConfig::default();
     cfg.quorum_size = 2;
     cfg.max_ballots = 1;
-    route_ballot(&nodes, &[v], "votes2p/route-off/1", cfg).await;
+    // On the second group's leader slot, so the warm runs: the route entry may have been released while the writer
+    // was gone, and this ballot re-opens it around the backing-off writer (no `Ping`).
+    route_ballot(&nodes, &[v], LEADER_B, cfg).await;
     let a = &nodes.agents[v];
     assert!(a.system_stats().electorate_route_floods >= floods + 2, "both vote forms flooded, counted: {} → {}",
         floods, a.system_stats().electorate_route_floods);
@@ -663,6 +674,9 @@ async fn a_vote_floods_when_its_routes_writer_is_backing_off() {
 async fn a_route_whose_proposer_comes_back_is_direct_again_after_one_backoff() {
     let (nodes, tallies, v, pause) = route_backing_off().await;
     let id0 = nodes.agents[0].node_id().clone();
+    // The route exists around the backing-off writer (a leader-slot warm), as in the previous test.
+    route_ballot(&nodes, &[v], LEADER_B, ConsensusConfig::default()).await;
+    assert!(nodes.agents[v].task_ctx.electorate_routes.contains(&id0), "a backing-off route is held");
     drop(pause);
     // Ballots back to back, until the writer is connected: each one hands the writer its copies. No wait between them:
     // the ballots are the traffic, and the poll is the writer's own state.
@@ -707,7 +721,7 @@ async fn a_first_warm_to_an_undialable_proposer_still_floods_the_promise_and_the
     let mut cfg = ConsensusConfig::default();
     cfg.quorum_size = 2;
     cfg.max_ballots = 1;
-    let res = nodes.agents[0].consensus().group_propose(GROUP, "votes2p/route-first", Bytes::from_static(b"v"), cfg).await;
+    let res = nodes.agents[0].consensus().group_propose(GROUP, LEADER, Bytes::from_static(b"v"), cfg).await;
     assert!(committed(&res), "the first ballot to an undialable proposer: {res:?}");
     assert!(nodes.agents[v].task_ctx.electorate_routes.contains(&id0), "the PREPARE warmed a route");
     assert!(nodes.agents[v].system_stats().electorate_route_floods >= 3, "the promise and both votes flooded, counted");

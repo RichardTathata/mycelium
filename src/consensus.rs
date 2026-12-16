@@ -2326,7 +2326,15 @@ impl ConsensusEngine {
     /// node's `peers` (`electorate_routes::route_wanted`). The set
     /// does the rest (`ElectorateRoutes::warm`): no entry for a forwarding target or a pin, at most `k` entries, and a
     /// writer spawned and pinged only when none is live — never into one that is backing off.
-    pub(crate) fn warm_electorate_route(&self, scope: &SignalScope, proposer: &NodeId) {
+    ///
+    /// **Only where the proposal's group binding is signed** (maintainer's decision, 2026-12-16; deprecations §227).
+    /// The scope is a frame field outside the signed payload, and `grp/` is not owner-signed, so under `[tls]` an
+    /// admitted member can re-emit a proposer's genuine `PREPARE` under a forged two-member group naming any node and
+    /// the proposer — and about every node could be aimed at one proposer. So a route opens for a **verified electorate**
+    /// (its members fixed at genesis and certified), or for a plain group only on a slot whose family binds the group
+    /// to the scope: `leader/{g}` or `electorate/{g}/…` (`slot_names_group`; `check_slot_family` refuses the slot under
+    /// any other group). An ordinary plain-group slot opens none until the scope is signed.
+    pub(crate) fn warm_electorate_route(&self, scope: &SignalScope, slot: &str, proposer: &NodeId) {
         let cfg = &self.task_ctx.config;
         if !cfg.consensus_votes_to_proposer || *proposer == self.task_ctx.node_id { return; }
         let SignalScope::Group(group) = scope else { return };
@@ -2335,6 +2343,8 @@ impl ConsensusEngine {
         let (g, member) = match self.electorate_view(group) {
             Some(d) => (d.members.len(), d.contains(proposer)),
             None => {
+                // A plain group: its scope binds only through a slot that names it (the doc above).
+                if crate::agent::electorate::slot_names_group(slot) != Some(&**group) { return; }
                 let roster = crate::agent::helpers::group_members_ctx(&self.task_ctx, group);
                 let member = roster.contains(proposer);
                 (roster.len(), member)
@@ -5746,35 +5756,35 @@ pub(crate) async fn run_consensus_listener(
                 let (slot, ballot, value, proposer, term, gate) = match ctx.decode_verify(&sig) {
                     Some(ConsensusMsg::Prepare { slot, ballot, proposer }) => {
                         match ctx.electorate_admits(&sig.scope, &slot, None, &proposer, None, None) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, false, gate, false).await },
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &slot, &proposer); answer_prepare(&ctx, slot, ballot, proposer, false, gate, false).await },
                             Err(own) => refuse_stale(&ctx, slot, proposer, own),
                         }
                         continue;
                     }
                     Some(ConsensusMsg::PrepareTerm { slot, ballot, proposer }) => {
                         match ctx.electorate_admits(&sig.scope, &slot, None, &proposer, None, None) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, true, gate, false).await },
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &slot, &proposer); answer_prepare(&ctx, slot, ballot, proposer, true, gate, false).await },
                             Err(own) => refuse_stale(&ctx, slot, proposer, own),
                         }
                         continue;
                     }
                     Some(ConsensusMsg::PrepareIn { slot, ballot, proposer, epoch, electorate }) => {
                         match ctx.electorate_admits(&sig.scope, &slot, Some((epoch, electorate)), &proposer, None, None) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, true, gate, false).await },
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &slot, &proposer); answer_prepare(&ctx, slot, ballot, proposer, true, gate, false).await },
                             Err(own) => refuse_stale(&ctx, slot, proposer, own),
                         }
                         continue;
                     }
                     Some(ConsensusMsg::CarryPrepare { slot, ballot, proposer, epoch, electorate, predecessor }) => {
                         match ctx.electorate_admits(&sig.scope, &slot, Some((epoch, electorate)), &proposer, None, Some(&predecessor)) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, true, gate, false).await },
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &slot, &proposer); answer_prepare(&ctx, slot, ballot, proposer, true, gate, false).await },
                             Err(own) => refuse_stale(&ctx, slot, proposer, own),
                         }
                         continue;
                     }
                     Some(ConsensusMsg::CarryPrepareTagged { slot, ballot, proposer, epoch, electorate, predecessor }) => {
                         match ctx.electorate_admits(&sig.scope, &slot, Some((epoch, electorate)), &proposer, None, Some(&predecessor)) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); answer_prepare(&ctx, slot, ballot, proposer, true, gate, true).await },
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &slot, &proposer); answer_prepare(&ctx, slot, ballot, proposer, true, gate, true).await },
                             Err(own) => refuse_stale(&ctx, slot, proposer, own),
                         }
                         continue;
@@ -5785,7 +5795,7 @@ pub(crate) async fn run_consensus_listener(
                     }
                     Some(ConsensusMsg::Propose { slot, ballot, value, proposer }) => {
                         match ctx.electorate_admits(&sig.scope, &slot, None, &proposer, Some((&value, false)), None) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); (slot, ballot, value, proposer, false, gate) }
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &slot, &proposer); (slot, ballot, value, proposer, false, gate) }
                             Err(own) => { refuse_stale(&ctx, slot, proposer, own); continue; }
                         }
                     }
@@ -5795,7 +5805,7 @@ pub(crate) async fn run_consensus_listener(
                             continue;
                         }
                         match ctx.electorate_admits(&sig.scope, &slot, None, &proposer, Some((&envelope, true)), None) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); (slot, ballot, envelope, proposer, true, gate) }
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &slot, &proposer); (slot, ballot, envelope, proposer, true, gate) }
                             Err(own) => { refuse_stale(&ctx, slot, proposer, own); continue; }
                         }
                     }
@@ -5804,7 +5814,7 @@ pub(crate) async fn run_consensus_listener(
                             continue;
                         }
                         match ctx.electorate_admits(&sig.scope, &slot, Some((epoch, electorate)), &proposer, Some((&envelope, true)), None) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); (slot, ballot, envelope, proposer, true, gate) }
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &slot, &proposer); (slot, ballot, envelope, proposer, true, gate) }
                             Err(own) => { refuse_stale(&ctx, slot, proposer, own); continue; }
                         }
                     }
@@ -5813,7 +5823,7 @@ pub(crate) async fn run_consensus_listener(
                             continue;
                         }
                         match ctx.electorate_admits(&sig.scope, &slot, Some((epoch, electorate)), &proposer, Some((&envelope, true)), Some(&predecessor)) {
-                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &proposer); (slot, ballot, envelope, proposer, true, gate) }
+                            Ok(gate) => { ctx.warm_electorate_route(&sig.scope, &slot, &proposer); (slot, ballot, envelope, proposer, true, gate) }
                             Err(own) => { refuse_stale(&ctx, slot, proposer, own); continue; }
                         }
                     }

@@ -9858,6 +9858,12 @@ and a pin (`connect_peer`). Its consensus listener opens one when it admits a `P
 electorate's gate and, under `[tls]`, the signer check) and all of these hold:
 - the switch is on at this node; routes follow it, and there is no separate switch;
 - the proposal is `Group(g)` scoped (`Cluster` and `Groups` proposals open none);
+- **the group's binding to the proposal is signed** (maintainer's decision, 2026-12-16): `g` is a verified electorate,
+  or a plain group and the slot is one whose family names `g` (`leader/{g}`, or an `electorate/{g}/…` genesis), which
+  `check_slot_family` refuses under any other group. An ordinary plain-group slot opens no route: the scope is a frame
+  field outside the signed payload and `grp/` is not owner-signed, so under `[tls]` an admitted member could re-emit a
+  proposer's genuine `PREPARE` under a forged two-member group naming any node and the proposer, and aim about every
+  node's route at one proposer. Ordinary plain-group routes wait for the scope to be signed;
 - the group is no larger than `k`, this node's resolved fan-out (the electorate's members, or else the `grp/{g}/` roster);
 - the proposer is a member, is in this node's `peers`, and is neither one of its forwarding targets nor pinned.
 
@@ -9868,11 +9874,15 @@ proposer exists, so the dial happens during the proposer's phase 1, ahead of the
 - **Used only while connected.** The shard sends to a peer that is only routed (neither a forwarding target nor
   pinned) alone only while the route's writer is connected; targets and pins keep §226's rule. Otherwise (dialling,
   backing off or gone) the frame floods, counted in `individual_flood_fallbacks` and in the new
-  `electorate_route_floods`, and the route's writer is handed its copy too, as a pin's is, so it connects or redials
-  once its backoff ends, and the route is direct again once the proposer answers. So the promise a warm races, and
+  `electorate_route_floods`. **At the frame's originator only**, the route's writer is handed its copy too, so it
+  connects or redials once its backoff ends, and the route is direct again once the proposer answers; a relay holding
+  a route to the target floods without the copy (lead's decision, 2026-12-16: PR 3b's Undialable cell measured about
+  255 sends per remote frame with a copy at every routed relay, against about 221 without routes). A pin's writer is
+  handed the copy on every node, as under §226. So the promise a warm races, and
   the votes of a dial that fails, flood as they did before routes (#1013's review). In the backoff that copy is dropped and counted in `dropped_frames` and `peer_drop_counts`, which
   overstates loss: the relays carry the frame. A warm leaves a writer that is backing off alone; the votes drive its
-  redial, so a voter redials a proposer about once per backoff while votes flow, and not at all while they do not.
+  redial — its own votes, since only the originator hands the copy — so a voter redials a proposer about once per
+  backoff while it votes, and not at all while it does not.
 - **Bounded by `k`.** A node holds at most `k` routes, `k` as resolved when each entry opened (the set does not shrink
   when `k` falls; it drains as entries release), and routes add at most that many outbound connections. The cap
   assumes the node's one consensus listener; with two it is best effort, by one. They sit outside
@@ -9890,6 +9900,9 @@ proposer exists, so the dial happens during the proposer's phase 1, ahead of the
   before.
 - **With `group_aware_forwarding` off,** routes are opened and counted but carry nothing: that branch sends every
   frame to every forwarding target. With no forwarding targets at all, only a pin is a route, as under §226.
+- **Forged rosters.** A plain group's roster is read for a route only on its `leader/{g}` slot, and only for `g` and
+  membership: an admitted member that forges `grp/{g}/{X}` entries can add at most `k − |G|` nodes (`|G|` the real
+  members) before the group exceeds `k` and opens no route at all.
 - **Without `[tls]`** the roster and `peers` are hearsay, so a forged `PREPARE` can make this node open a route to a
   node another member named: at most `k` at a time. Dial attempts follow the forged rate, and the backing-off writers
   left behind are bounded by §226's undialable-peer bound (one per peer this node cannot dial), not by `k`. Hearsay
@@ -9909,7 +9922,7 @@ are a run-time change. No wire, frame, `ConsensusMsg` variant or configuration f
 existing `Ping`. A recording made before 2.44.0 with the switch on diverges at the first warm-up's writer event, and
 the divergence is reported (§197's replay note).
 
-- ***Check:*** `cargo test --lib -- electorate_routes:: consensus_votes_to_proposer_tests::`.
+- ***Check:*** `cargo test --lib -- electorate_routes:: consensus_votes_to_proposer_tests:: shard_drop_tests::`.
 - **Code:** `src/agent/electorate_routes.rs` (the set, `warm`, `release_stale`, `route_wanted`); `src/consensus.rs`
   (`warm_electorate_route`, called from `run_consensus_listener`'s admitted `PREPARE*` and `PROPOSE*` arms);
   `src/agent/tasks.rs` (`run_gossip_shard`'s `ForwardHint::Individual` arm; the health tick's release). Design:

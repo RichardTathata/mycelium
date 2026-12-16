@@ -663,7 +663,8 @@ member. With rotating proposers, as in the §6 harness, it is at most `g − 1`.
    - **The group is no larger than `k`:** `g ≤ k`, where `g` is the electorate's member count or, for a plain group,
      the roster's size, and `k` is this node's resolved fan-out. A larger group opens no route (point 7).
    - **The proposer is a member:** in `ElectorateDecl::members` when `g` has an electorate, otherwise in the `grp/{g}/`
-     roster.
+     roster — and a plain group only on a slot that names it (`leader/{g}`), whose family binds the group to the scope
+     (maintainer's decision, 2026-12-16; §8.8 decision 2).
    - **The proposer is in this node's own view of the membership (`peers`).** Under `[tls]`, the proposer is also the
      signer. Without `[tls]`, both the roster and `peers` are hearsay (§8.1). A forged `PREPARE` can then make this node
      warm a route to any node another member has named. The worst case is `k` routes, each a connection to a node in
@@ -702,7 +703,9 @@ member. With rotating proposers, as in the §6 harness, it is at most `g − 1`.
    writer is connected and not backing off (`route_connected!`, #1013's review, S1): a route is warmed at the proposal,
    ahead of the promise, and under §226's rule the promise went into the dialling writer and was lost with a failed
    dial, where before routes it flooded. While the writer is dialling, backing off or gone, the frame floods exactly as
-   a frame with no route does, counted in
+   a frame with no route does (and **only the frame's originator** hands the route's writer the copy described next: a
+   relay holding a route floods without it — lead's decision, 2026-12-16, from PR 3b's Undialable cell, about 255
+   sends per remote frame with copies at routed relays against about 221 without routes), counted in
    `individual_flood_fallbacks` and `electorate_route_floods`, **and the route's writer is handed its copy too**, last,
    as a pin's is: a writer dials only when it takes a frame, so this copy makes it redial once its backoff ends, and
    the route is direct again when the proposer answers; a dialling writer takes its copy and delivers it if the dial
@@ -992,6 +995,13 @@ arm, the tick's release, and two counters. That is more than 15 files, so two PR
 1. **Routes follow `consensus_votes_to_proposer`.** No separate switch: one knob, and PR 4 turns both on.
 2. **The bounds are `k`.** A group gets routes only when `g ≤ k`, and a node holds at most `k` routes, `k` its resolved
    fan-out. No new config field.
+   **Amended by the maintainer, 2026-12-16:** routes open for **electorates and plain groups' leader slots; ordinary
+   plain-group routes wait for the scope to be signed.** The scope is outside the signed payload and `grp/` is not
+   owner-signed, so a member could re-scope a proposer's genuine `PREPARE` under a forged two-member group and aim
+   about every node's route at one proposer. A verified electorate's members are certified; a `leader/{g}` (or
+   `electorate/{g}/…`) slot binds `g` to the scope through `check_slot_family`. Built in the follow-up to #1013
+   (`warm_electorate_route`); tests `a_plain_group_proposal_on_an_ordinary_slot_opens_no_route`,
+   `a_prepare_re_scoped_under_a_forged_group_opens_no_route`, `a_plain_groups_leader_slot_still_opens_a_route`.
 3. **A pin's flood floor** is the dependency's own PR (§226).
 4. **E5** ("any connected writer is a direct route" for every `Individual` frame) is not part of this row; it would be
    its own question.
