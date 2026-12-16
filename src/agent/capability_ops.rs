@@ -186,6 +186,33 @@ pub(super) fn expiry_sleep_ms(at: u64, now_ms: u64) -> u64 {
     at.saturating_sub(now_ms).clamp(EXPIRY_WAKE_FLOOR_MS, EXPIRY_WAKE_CEILING_MS)
 }
 
+/// **Test-only:** a lag, in ms, a node's expiry-waking loops take after judging their view and before computing their
+/// next wake, keyed by node id — a busy runtime's gap between the two, made certain (the flake of 2026-12-15).
+#[cfg(test)]
+pub(crate) static TEST_JUDGE_LAG_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// Waits out [`TEST_JUDGE_LAG_MS`] for `node`; nothing outside a test build.
+#[cfg(test)]
+pub(super) async fn test_judge_lag(node: &NodeId) {
+    let lag = TEST_JUDGE_LAG_MS.pin().get(&node.to_string()).copied();
+    if let Some(ms) = lag { mycelium_core::sim_seam::sleep_ms("test/judge-lag", ms).await; }
+}
+
+/// **Test-only:** run once, by the next standing watch or group loop on `node` to take its initial snapshot, right after
+/// it — a write landing between a watch's snapshot and its subscription, made certain (#1011's review, item 3).
+#[cfg(test)]
+#[allow(clippy::type_complexity)]
+pub(crate) static TEST_AFTER_SNAPSHOT: std::sync::LazyLock<papaya::HashMap<String, Arc<dyn Fn() + Send + Sync>>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// Runs and removes [`TEST_AFTER_SNAPSHOT`]'s hook for `node`; nothing outside a test build.
+#[cfg(test)]
+pub(super) fn test_after_snapshot(node: &NodeId) {
+    let hook = TEST_AFTER_SNAPSHOT.pin().remove(&node.to_string()).cloned();
+    if let Some(f) = hook { f(); }
+}
+
 /// The shortest sleep a watch takes before re-reading for an expiry.
 pub(super) const EXPIRY_WAKE_FLOOR_MS: u64 = 10;
 /// The longest; the watch recomputes on waking.
@@ -751,7 +778,9 @@ pub(super) async fn run_consolidated_opacity_watcher(
         }
     }
 
-    // Initial pass: pick up any entries registered before the task started.
+    // Initial pass: pick up any entries registered before the task started. The wake is computed from the instant read
+    // before the pass judges satisfaction, never a later one (`watch_capabilities`' `judged_at`).
+    let initial_judged = now_ms();
     adopt_newest(&ctx, &registry, &mut local);
 
     // Satisfaction is judged at read (`kv.expiry`), so the loop also wakes when the next `cap/` advertisement of a
@@ -759,14 +788,14 @@ pub(super) async fn run_consolidated_opacity_watcher(
     // passes, with nothing written (ER15's sibling).
     // Each tracked filter's own `max_age` counts (review round 1), so one scan per tracked name — the cost the
     // satisfaction pass already pays.
-    let next_change = |local: &[LocalEntry]| {
-        let now = now_ms();
+    let next_change = |local: &[LocalEntry], now: u64| {
         local.iter().filter_map(|l| {
             let needle = format!("/{}/{}", l.filter.namespace, l.filter.name);
             next_freshness_change_ms(&ctx.kv_state, "cap/", |k| k.ends_with(needle.as_str()), l.filter.max_age, now)
         }).min()
     };
-    let mut wake_at = next_change(&local);
+    #[cfg(test)] test_judge_lag(&ctx.node_id).await; // the initial judgement's lag too
+    let mut wake_at = next_change(&local, initial_judged);
     loop {
         let sleep = wake_at.map(|at| expiry_sleep_ms(at, now_ms()));
         tokio::select! { biased;
@@ -777,6 +806,8 @@ pub(super) async fn run_consolidated_opacity_watcher(
             _ = mycelium_core::sim_seam::sleep_ms("requirement/opacity-expiry", sleep.unwrap_or(0)), if sleep.is_some() => {}
         }
 
+        // Read before the pass judges satisfaction; the next wake is computed from it, as `initial_judged` is.
+        let judged_at = now_ms();
         // Merge entries added since last wake.
         adopt_newest(&ctx, &registry, &mut local);
 
@@ -819,7 +850,8 @@ pub(super) async fn run_consolidated_opacity_watcher(
             local[i].opaque_written = want;
             i += 1;
         }
-        wake_at = next_change(&local);
+        #[cfg(test)] test_judge_lag(&ctx.node_id).await;
+        wake_at = next_change(&local, judged_at);
     }
 
     // Shutdown: clear all remaining opacity keys so KV is left clean.

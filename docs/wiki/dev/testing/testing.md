@@ -437,6 +437,17 @@ waits for the proposer's own answer, which is counted on the proposer's node (`c
 a remote frame lost under load then never settles (#953). Wait for what is counted locally, not for what has to cross
 the wire. `Nodes::proposer_heard` in `consensus_votes_to_proposer_tests.rs` had the same wait.
 
+**The proposer's own refusal is not ordered before a remote vote** (2026-12-15). The proposer's claim goes through the
+shared acceptor memory, and its listener answers the same `PROPOSE` from its queue. When the listener refuses (a live
+record of another value, say), that refusal and a remote member's vote reach `collect_one_ballot` in either order. Its
+`select!` is `biased` and polls votes first. A remote vote read first makes a quorum with the proposer's own claim. A
+test that pins "the refusal ends the ballot" pins one interleaving. Assert what both keep. CI met the other order once
+in `with_the_group_unrecorded_a_recarry_…`. Its refusal path ended *not decided*, and the vote path ended
+`Superseded` at the live record, so the migration completed with a conflict. `hold_proposals` on the proposer's own
+node forces the vote-first order (`…_whose_own_refusal_is_late_…`). Dropping the remote member's vote frames at the
+proposer (a frame filter on `VoteForValue`, `VoteWithLocality` and `Vote`, letting its promises through) forces the
+refusal-first order (`…_whose_own_refusal_is_first_…`). Forcing only one order leaves the other unpinned.
+
 ## A local emit is not a delivery (2026-10-08, #568)
 
 `mesh().emit(…, SignalScope::Cluster | Group, …)` delivers to this node's own handlers through the same probabilistic
@@ -486,6 +497,16 @@ exchange (`consensus_votes_to_proposer_tests`' `markers`).
 `lib_tests::test_peer_ready_poll_waits_for_the_named_peer_not_any_peer` pins `peered`'s definition (it is false for two
 nodes that have never met while each has a peer); it does not guard the call sites, and a site reverted to the any-peer
 form would stay green.
+
+**A cap on what a node dials is not a cap on what it answers** (2026-12-16). `max_active_connections` (and the auto
+fan-out) bounds the peers a node pings and forwards to; a peer that dials it is still answered on the node's own writer
+to that peer — the ping-back to a connection's first Ping (`mycelium-core/src/connection.rs`, the Ping arm's
+`answer`), the reply to a `StateRequest` — and that writer idles out after `writer_idle_timeout_secs`. A test that
+needs "A has no writer to P" must keep P from dialling A, not only cap A: with SWIM off, P learns A second-hand from a
+shared neighbour's `known_peers` and its next health tick (every 10 s by default) pings A and pulls A's state.
+`request_room_tests::a_request_with_no_direct_writer_is_relayed_through_the_shard_counted` caps P's table at one peer
+(`max_peers = 1`) and asserts P never learns A; before that it failed whenever its line took past P's second tick to
+link (CI, PR #1006's run).
 
 **Poll the predicate you actually depend on.** A structural poll is only as good as what it
 proves, and the easy mistake is gating on the readiest signal rather than the needed one. CI's
@@ -834,6 +855,18 @@ acceptor — slot reuse, the lease's wall-clock end, the electorate migration �
 finite configuration. It has its own page: **[acceptor-model.md](acceptor-model.md)** — what is shared with the
 code, what is written again, the bound, and what to do when a pinned state count moves.
 
+## A pull request's older CI run is cancelled by its newer one (2026-12-15)
+
+`ci.yml` and `cluster-suites.yml` carry a workflow-level `concurrency` group keyed by the pull request's number,
+with `cancel-in-progress` on pull requests only: a new commit cancels that PR's run of the superseded commit. Every
+other event — a push to `main`, the schedule, a dispatch — gets a group of its own (`github.run_id`), so none is
+cancelled or held pending behind another (the `scale-nightly.yml` lesson, scale-tests page, 2026-09-16). **Why:** on
+2026-12-15, 5 of the 12 queued or running CI runs were for commits already replaced by review fixes, each holding
+about 31 jobs, while only about 5 jobs ran at once; the PRs whose heads mattered waited hours, and macOS jobs expired
+unassigned. The coverage jobs (`test-coverage`, `case-coverage`) run `if: ${{ !cancelled() }}`, not `always()`: still after a
+failed or skipped need, but not in a cancelled run, where `always()` started them on the old commit to fail and to
+take a runner slot. So a superseded run ends cancelled, not red, and the merge gate reads only the head's checks.
+
 ## The CI flake tier (structural, Run-38 floor fix)
 
 Socket-binding / multi-node suites run in CI through `scripts/ci-retest.sh`, not bare
@@ -1107,6 +1140,50 @@ waited until its 500-call backlog (TTL 1 s) was past its floor, minted five quie
 A quiet phase slowed past 2.2 s by the same stall put the quiet calls past their floors too (*left 1002, right 1000*).
 It now collects at the instant captured when the wait ends, before the quiet calls are minted. A planted 2.5 s sleep
 after the quiet revokes failed it (1010 against 1000) and passes it now.
+
+### A held write needs no disk under it (PR #1000's CI, 2026-12-15)
+
+**The flake.** `a_call_that_completes_while_its_cancel_is_recorded_is_answered_completed_and_its_result_kept`
+(`src/agent/call_cancel_tests.rs`) panicked *"the cancel is answered: Elapsed(())"* in the strict `compliance,a2a` lib
+run of run 49552826569 (job 152571390633), on a branch that changed no Rust; first sighting in the last 200 failed CI
+runs. The test holds the gateway's revoke write (`hold_revoke_writes`), releases it, and bounds the `tasks/cancel`
+answer at 15 s. After the release the answer waits on one thing that can take long: the WAL's required-sync write
+(`finish_revoke` → `kv_set_requiring_sync` → `append_sync`), whose `fdatasync` has no bound by design (`CallSink::decided`'s
+doc). The forward's answer was already noted, so `forwarded_class` returned at once.
+
+**Consistent with a disk stall, not a hang.** The four tests in flight then (this one, `a2a_a_repeated_cancel_against_a_predating_provider_…`,
+`a_cancel_forward_from_another_node_…`, `a_cancel_forward_stops_a_running_call_without_the_kv`) reported within 150 ms
+of each other after 18 s with no result from any test; the last two take 1–2 s alone, have no WAL, and could have
+waited only on their `Lenient` evidence journals (up to 5 s an append) or on setup's file writes. The failure was
+reported 0.6 ms before the next test's `ok`, which a timeout firing on its own clock does not explain. A
+`#[tokio::test]` drops its runtime while it unwinds, and the drop waits for the runtime's blocking tasks — here the
+WAL's `sync_data` (`tokio::fs`, a blocking task) — so under a disk stall the timeout fires mid-stall and the failure is
+reported only once the disk comes back and releases every test at once. **A VM freeze would look the same** (the
+overdue timer fires on resume, beside everything else); the fix is harmless there too. Locally the test passed 3 of 3
+alone and the `agent::call_cancel` module 6 of 6 at eight threads; no product path after the release waits on
+anything but that write.
+
+**The rule.** A test that holds the revoke write to order a cancel's answer, and bounds the answer once released,
+runs its gateway without `[persistence]` and without an evidence journal (`no_journal`; none of these reads it). The
+gate is the stand-in for the write's wait, and the "answered once on disk" and "nothing in the KV before the sync"
+assertions read the gate (`before_revoke_write` in `finish_revoke`), not the disk; without a WAL `finish_revoke`
+writes through `kv_set_with_receipt`, past the same hooks (`before_revoke_write`, `REFUSE_REVOKE_WRITES`) to the same
+KV. Ten tests had the shape, `the_forward_goes_out_while_the_durable_write_is_held_at_every_door` among them (#1006's
+review), and dropped `persist: true`; a 16 s sleep planted in `finish_revoke` when a WAL is attached failed all ten
+(each at its bounded wait after the release; the every-door test at *"answered once on disk: Elapsed"*) and passes
+them now. A required-sync write's ordering (nothing applied before the sync) is pinned in core, by
+`a_refused_required_sync_write_leaves_nothing_visible` and
+`a_synced_write_keeps_its_slot_and_a_crash_restores_exactly_what_was_acknowledged` (`hold_after_sync_under`) in
+`src/lib_tests.rs`; **no test pins it for the revoke write itself.** `a_gateway_crash_between_the_forward_and_the_sync_…`
+aborts the cancel at the gate, before `write_durable` reaches the WAL, so it pins only that a crash before the write
+leaves no record (it would pass with apply-then-persist too, #1006's second review). **Kept on the WAL:** the two `…_while_the_revoke_write_is_held` modes, whose
+`mode` is the WAL's sync mode; their 30 s bound after the release passed under the same 16 s plant, so a stall past
+about 30 s would still fail them.
+
+**The harness's directories** (#1006's review). `node` and `pair_with` named their directories by port alone
+(`i4-mint-{port}`, `i4-mint-ca-{port}`) and removed them before use; ports are unique within a test process, not across
+the test binaries one machine runs at once, so another process could delete a live node's directory. They are named
+by process id too now (`call_mint_tests::test_dir`).
 
 ## Two in-process nodes on one runtime share its starvation (#868, 2026-12-07)
 

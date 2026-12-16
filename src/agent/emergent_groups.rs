@@ -473,6 +473,16 @@ async fn run_group_membership_task(
     for (key, cap) in gcap_keys.iter().zip(&provides) {
         write_provide(key, cap);
     }
+    // Subscribed before the requirements are first judged (after this node's own projections, which would only wake
+    // it): a provider written between the judgement and a later subscription fired nothing, and the member stayed
+    // opaque until some other write (#1011's review, item 3).
+    let mut cap_rx  = subscribe_prefix_on_kv(&ctx.kv_state, Arc::<str>::from("cap/"));
+    let mut gcap_rx = subscribe_prefix_on_kv(&ctx.kv_state, Arc::<str>::from("gcap/"));
+    // The first wake is computed from the instant read before the evaluation, never a later one (`watch_capabilities`'
+    // `judged_at`). Read only when there is a requirement to judge: with none the loop is event-driven, and a clock
+    // read per wake would be one more recorded choice for nothing (#734's
+    // hazard, recorded in `watch_capability_group_definitions`).
+    let initial_judged = (!requires.is_empty()).then(now_ms);
     for (i, filter) in requires.iter().enumerate() {
         match (opaque_written[i], is_satisfied(filter)) {
             (_, false) => { write_opaque(&opacity_keys[i]); opaque_written[i] = true; }
@@ -480,9 +490,7 @@ async fn run_group_membership_task(
             (false, true) => {}
         }
     }
-
-    let mut cap_rx  = subscribe_prefix_on_kv(&ctx.kv_state, Arc::<str>::from("cap/"));
-    let mut gcap_rx = subscribe_prefix_on_kv(&ctx.kv_state, Arc::<str>::from("gcap/"));
+    #[cfg(test)] super::capability_ops::test_after_snapshot(&ctx.node_id);
 
     // Through the timer seam (item 6).
     let mut ticker = mycelium_core::sim_seam::interval_ms(
@@ -498,9 +506,8 @@ async fn run_group_membership_task(
     // `wiring_snapshot`, which applies a filter's `max_age`; a filter read from `cap-group/` never carries one (it is
     // not gossiped, D12), but the wake takes the least of any so the two agree (ER35, R10-04) — an early wake re-reads.
     let max_age = requires.iter().filter_map(|f| f.max_age).min();
-    let next_change = || {
-        if requires.is_empty() { return None; }
-        let now = super::capability_ops::now_ms();
+    let next_change = |now: Option<u64>| {
+        let now = now?; // `None`: no requirement, no timer
         let ends: Vec<String> = requires.iter().map(|f| format!("/{}/{}", f.namespace, f.name)).collect();
         let contains: Vec<String> = requires.iter().map(|f| format!("/{}/{}/", f.namespace, f.name)).collect();
         [
@@ -508,7 +515,8 @@ async fn run_group_membership_task(
             super::capability_ops::next_freshness_change_ms(&ctx.kv_state, "gcap/", |k| contains.iter().any(|n| k.contains(n.as_str())), max_age, now),
         ].into_iter().flatten().min()
     };
-    let mut wake_at = next_change();
+    #[cfg(test)] super::capability_ops::test_judge_lag(&ctx.node_id).await; // the initial judgement's lag too
+    let mut wake_at = next_change(initial_judged);
 
     'main: loop {
         let sleep = wake_at.map(|at| super::capability_ops::expiry_sleep_ms(at, super::capability_ops::now_ms()));
@@ -540,6 +548,7 @@ async fn run_group_membership_task(
                 r = gcap_rx.changed() => { if r.is_err() { break 'main; } }
             }
         }
+        let judged_at = (!requires.is_empty()).then(now_ms); // before the evaluation it judges (`initial_judged`)
         for (i, filter) in requires.iter().enumerate() {
             let satisfied = is_satisfied(filter);
             match (opaque_written[i], satisfied) {
@@ -548,7 +557,8 @@ async fn run_group_membership_task(
                 _ => {}
             }
         }
-        wake_at = next_change();
+        #[cfg(test)] super::capability_ops::test_judge_lag(&ctx.node_id).await;
+        wake_at = next_change(judged_at);
     }
 
     // Withdraw every registration (an ordered send for what that leaves, so the final tombstones leave the agent

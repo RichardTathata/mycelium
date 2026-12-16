@@ -42,9 +42,23 @@ This feature is turned on in code: `consensus` is a default feature of `mycelium
   phase-2 votes `Individual` to the proposer instead of at the proposal's scope, as its promises and refusals already
   go. Off by default (the default becomes on in v2.44.0, in its own reviewed PR, [deprecations §197](../guide/deprecations.md)); nodes
   with it on and off mix in any order. It saves admissions and signature checks at every other member, and in a full
-  mesh most of a vote's sends; in a partial mesh an electorate few nodes forward to can pay more sends
-  ([design note § Measured](../design/consensus-votes-individual.md)), so pin routes among its members
-  (`connect_peer`) before turning it on there.
+  mesh most of a vote's sends. In a partial mesh, a vote with no direct route floods, and an electorate few nodes
+  forward to paid more sends than at the group's scope ([design note § Measured](../design/consensus-votes-individual.md)).
+  So, with the switch on, a voter opens an **electorate route** to a proposer it heard (2.44.0,
+  [deprecations §227](../guide/deprecations.md)): when it admits a `Group` proposal whose group is no larger than its
+  fan-out `k`, from a member in its `peers` that is not already one of its forwarding targets or pinned. The route
+  carries every `Individual` frame to that proposer by the
+  [`signal.forwarding`](../reference/rule-catalogue.md#signalforwarding) rule's direct path: one send per vote while
+  its writer is connected. A node holds at most `k` routes. While the route's writer is dialling or backing off (the
+  proposer down, restarting, or refusing this node), its frames flood through relays, as they did before routes, and
+  the writer is handed a copy, so it connects or redials once its backoff ends and is direct again when the proposer
+  answers
+  ([deprecations §226](../guide/deprecations.md)). A group larger than `k`, the fleet-wide `consensus_electorate`
+  included, and `Cluster` or `Groups` proposals get no route, and their votes flood. Pinning (`connect_peer`) is no
+  longer needed for this; a pin still works, and a pinned proposer needs no route. `/stats` shows `electorate_routes`
+  and `electorate_route_floods`. A failed dial still loses the votes it took while dialling: up to
+  `handshake_timeout_ms` of them, unless the vote is to a proposer that is only routed: those flood until the writer
+  is connected.
 - `a_safety_sensitive_proposal_is_decided_only_by_an_electorate_group`, in [`src/lib_tests.rs`](../../src/lib_tests.rs):
   a leadership outside an electorate is refused, then the group is joined, declared and decides.
 
@@ -74,7 +88,10 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   value the predecessor outvoted, unless the node completing the migration has
   `consensus_record_acceptance_group` on and every acceptance its carry hears of names its group — detected (the
   completion reports the conflict), not prevented
-  ([ledger](../operations/what-is-proven.md#carry-across-overlapping-electorates-keeps-value)).
+  ([ledger](../operations/what-is-proven.md#carry-across-overlapping-electorates-keeps-value)). Where the carrier
+  holds the decision's record, the carry decides nothing new but can leave the outvoted value accepted by a majority
+  of the successor. The run then returns *not decided*, or completes with the slot counted as a conflict, including
+  when the record is the value it set out to carry ([deprecations §228](../guide/deprecations.md)).
 - **Consensus messages are never shed under load; a full queue can still drop one, counted** (2.41.0;
   [deprecations §183](../guide/deprecations.md), provisional). The signal mesh's load-shed exempts the four
   `consensus.*` kinds: an electorate is fixed, so shedding a prepare, proposal or vote moves no work to another node

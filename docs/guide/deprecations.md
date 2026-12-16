@@ -176,6 +176,9 @@ the notice.
 | 223 | an embedder that attaches `EvidenceJournal::open(.., EvidenceProfile::Lenient)` and reads the guarantee report, starts under `secure-single-domain` / `secure-multi-domain`, or reads `confinement_report().evidence_journal` | 2.43.0 (guarantee `ae.recorded_before_dispatch` rev 2) | open the journal `EvidenceProfile::Strict` (`[authority]` already does), or run under a profile that does not require the guarantee and read it as `not_configured` | **No** — a run-time resolution: the report reads `not_configured`, a profile requiring the guarantee refuses `start()` by name, and the confinement setting reads `Unset` ([§223](#223-a-lenient-evidence-journal-no-longer-reads-as-enforcing-aerecorded_before_dispatch-2430)) |
 | 224 | an operator who sets a `Hard` entry in `topology_policies` and drives that group's consensus through the gateway (`POST /gateway/overlay/elect`, or `/overlay/lock/acquire`, `/overlay/consistent/set` and `/overlay/log/group/subscribe` when the group is the fleet's exclusive electorate) | 2.43.0 (gateway topology gate) | expect **409** `topology_unsatisfied` where the voters do not span the policy's domains; restore the missing domains, or engage `POST /gateway/govern/topology-override` | **No** — a run-time refusal on routes that committed before ([§224](#224-the-gateways-group-consensus-routes-apply-the-nodes-topology-gate-2430)) |
 | 225 | a gateway node built with `compliance`, running `[tls]` with a non-zero `max_store_entries` (or `GOSSIP_MAX_STORE_ENTRIES`), that reads `audit.chain` or starts under `secure-single-domain` / `secure-multi-domain`; an embedder calling `GossipAgent::audit` on such a node; a reader of `audit.sink` or `ae.authorised_at_seam` who took rev 1's text (every sealed record mirrored; every gateway dispatch checked) as kept | 2.43.0 (#989) | set `max_store_entries = 0` to start under a profile that requires `audit.chain`; handle the `Err` from `GossipAgent::audit`; read `/stats` `audit_sink_unmirrored` for the sink's counted losses | **No** — run-time resolutions and an `Err` the signature already had ([§225](#225-auditchain-reads-not_configured-under-a-store-cap-a-seal-the-store-refuses-is-an-error-auditsink-promises-a-counted-best-effort-mirror-aeauthorised_at_seam-names-its-doors-2430-989)) |
+| 226 | an embedder or companion that pins a peer (`connect_peer`), as `mycelium-tuple-space` does between its primary and secondary, or that pins an electorate before turning on `consensus_votes_to_proposer` (§197); a dashboard or alert on `individual_flood_fallbacks` or `dropped_frames` (`/stats`); code that builds a `mycelium_core::writer::WriterEntry` by struct expression or calls `run_peer_writer` | 2.44.0 (§226) | add `backing_off` to a `WriterEntry` literal and to a `run_peer_writer` call; re-baseline the two counters: an Individual frame to a pinned peer or forwarding target whose writer is backing off now floods (a bounded flood per frame to a dead peer) instead of being lost | **Yes** for the `WriterEntry` literal and the `run_peer_writer` call; **no** for the routing change ([§226](#226-an-individual-frame-skips-a-direct-route-whose-writer-is-backing-off-and-floods-2440)) |
+| 227 | an operator or embedder running `consensus_votes_to_proposer` on (§197); a dashboard or alert on `individual_flood_fallbacks`, `dropped_frames` or a node's outbound connection count; a proposer near its `max_connections` or `max_connections_per_source`; code that builds a `SystemStats` by struct expression | 2.44.0 (#874 PR 3a) | add `electorate_routes` and `electorate_route_floods` to a `SystemStats` literal (or build with `..`); re-baseline `individual_flood_fallbacks` (it falls for consensus traffic) and the connection counts: with the switch on, a node opens up to `k` more outbound connections (plus orphans of a removal race, brief with a non-zero `writer_idle_timeout_secs`), to proposers of its groups of at most `k` members | **Yes** for the `SystemStats` literal; **no** for the routes ([§227](#227-electorate-routes-a-voter-holds-a-direct-route-to-a-proposer-it-heard-while-consensus_votes_to_proposer-is-on-2440))  |
+| 228 | an operator who reads `commit_conflicts`, `mycelium_electorate_carry_conflicts_total`, the carry-conflict warning or a completion's `conflicts` while migrating between overlapping electorates with `consensus_record_acceptance_group` off at the carrier | unreleased (#1009) | read a new carry conflict as the stranded acceptance §107 describes; turn `consensus_record_acceptance_group` on at the carrier to prevent it | **No** — a counter and a report; nothing that is decided or read changes ([§228](#228-a-carry-superseded-at-the-live-record-counts-a-conflict-when-the-carriers-own-acceptor-holds-another-value-above-it-unreleased-1009)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -4145,10 +4148,16 @@ the migration, 2.33.0 on.
   acceptance count as the successor's.
 - **Three more things the default leaves, each pinned by a test.** A carrier with the switch off carries as before
   whatever the members record. Where the carrier already holds the predecessor's decision record, the carry does
-  not decide the outvoted value: its own acceptor refuses its proposal at every ballot, the completion run returns
-  *not decided* however often it is run, and a majority of the successor is left holding the outvoted value. The
-  same on a re-carry, where a shared member's predecessor acceptance sits above what the successor's first carry
-  decided. With the switch on at the carrier and every report named, none of the three happens.
+  not decide the outvoted value: its own acceptor refuses its proposal, and a majority of the successor is left
+  holding the outvoted value. The same on a re-carry, where a shared member's predecessor acceptance sits above
+  what the successor's first carry decided. With the switch on at the carrier and every report named, none of the
+  three happens. *Corrected 2026-12-15:* this said the completion run then returns *not decided* however often it
+  is run. That holds only when the carrier reads its own refusal before the shared member's vote; then no commit is
+  attempted. When the vote is read first, the commit is refused at the live record and the run completes, with the
+  slot counted as a conflict. Since §228 that is true in both cases, including where the record is the value the
+  carry set out to carry. No second value is decided in either order. CI met the vote-first order under load in
+  `with_the_group_unrecorded_a_recarry_decides_nothing_new_and_leaves_the_predecessors_acceptance_accepted` (then
+  named `…_cannot_complete_…`); each order is forced by its own test.
 - **An ordinary proposal after the completion is not filtered.** What protects it is a promiser's live decision
   record (the proposal ends `Superseded`) and that every successor ballot is above every predecessor ballot the
   manifests reported — the carry starts above them. A shared member holding a predecessor acceptance above that
@@ -4180,7 +4189,8 @@ the migration, 2.33.0 on.
   `PrepareAckTagged`, `ConsensusEngine::lineage`), `src/agent/migration.rs`, `src/agent/acceptor_guard.rs` (`group_rewritten`),
   `mycelium-core/src/config.rs`. Tests: `src/lib_tests.rs` — the ten from
   `a_carry_decides_what_the_predecessor_decided_whatever_an_overlapping_member_holds` to
-  `with_the_group_unrecorded_a_recarry_cannot_complete_and_leaves_the_predecessors_acceptance_accepted`,
+  `with_the_group_unrecorded_a_recarry_decides_nothing_new_and_leaves_the_predecessors_acceptance_accepted` (renamed
+  2026-12-15, with four forced-order tests beside the two),
   `a_carry_that_asks_starts_each_ballot_from_the_envelope_it_carries`, and the reviewer's seven (`rev787…`); `src/consensus.rs` (`an_acceptor_record_carries_the_group_its_acceptance_was_made_in`,
   `a_restarted_acceptor_keeps_the_group_and_reports_it`,
   `a_carry_hears_the_successors_acceptances_only_when_every_report_names_its_group`,
@@ -8117,8 +8127,8 @@ default changes in its own reviewed pull request (design note #874's PR 4), not 
 - **What the switch changes, on the node that has it on.** Only where its own votes go. Its proposals, its
   promises, its refusals and how it counts the votes it receives are as before.
 - **What stays the same.** No signed byte (the scope is a frame field), no wire version, no `ConsensusMsg` variant.
-  Forwarding is unchanged: a vote to a proposer the voter holds as a forwarding target (or pinned) is one send;
-  without such a route it floods, and each relay forwards it without admitting it — the unconditional fallback every
+  Forwarding is unchanged: a vote to a proposer the voter holds as a forwarding target (or pinned) is one send unless
+  that writer is backing off; without such a route, or with its writer backing off (§226), it floods, and each relay forwards it without admitting it — the unconditional fallback every
   `Individual` signal has. A proposer counts a vote whatever its scope, so **a fleet may mix nodes with the switch on
   and off, in any order, and any release on either side**: a new acceptor's vote reaches an old proposer and is
   counted; an old acceptor's reaches every member, as before.
@@ -8156,8 +8166,13 @@ default changes in its own reviewed pull request (design note #874's PR 4), not 
   partial mesh it depends on how many nodes hold the proposer as a forwarding target: measured, an electorate that
   few nodes forward to paid 1.2–1.5× today's sends per ballot at 30 nodes and 2.9–3.2× at 64, and one that many
   forward to paid 0.25–0.5× (the design note's § Measured). Pinning routes among electorate members
-  (`connect_peer`) gives the one-send vote in any mesh. Turn it on where the mesh is full or the routes are pinned
-  until the note's PR 3 decides route pinning.
+  (`connect_peer`) gives the one-send vote in any mesh unless a pinned writer is backing off. Pinning costs no
+  delivery: since §226 a vote to a pin whose writer is backing off floods through relays. Before §226 it was lost,
+  for as long as the voter could not dial the proposer. Turn it on where the mesh is full or the routes are pinned
+  until the note's PR 3 decides route pinning. **Amended at 2.44.0 (§227):** with the switch on, a voter now opens an
+  electorate route to a proposer it heard, in groups of at most `k` members, so pinning is no longer needed there;
+  `individual_flood_fallbacks` then falls for consensus traffic, and `electorate_route_floods` counts what a route
+  could not carry.
 - **Replay.** A `Group` vote whose forward has non-member targets draws from the `select` stream for its extras; a
   `Cluster` or an `Individual` forward draws nothing. A recording of group proposals made with the switch in one
   position and replayed with it in the other diverges at the first such vote forward, and the divergence is
@@ -9755,3 +9770,188 @@ sink and seam changes alter no resolution.
   concurrent_refused_seals_leave_a_gap_verification_reports`.
 - **Code:** `src/agent/guarantee.rs` (the three entries); `src/agent/audit.rs` (`seal_and_write`);
   `src/agent/lifecycle.rs` (the sink drain).
+
+## 226. An Individual frame skips a direct route whose writer is backing off, and floods (2.44.0)
+
+**What changes.** The gossip shard sends an `Individual` frame straight to its target's data writer, and to no one
+else, when the target is one of this node's forwarding targets or is pinned (`connect_peer`). It now does so **unless
+that writer is backing off**: its last connect or write failed and it has not connected since (the new
+`WriterEntry::backing_off`). Then the frame floods to every forwarding target, as a frame with no direct route always
+has, and is counted in `individual_flood_fallbacks`.
+
+- **Still direct, as before §226:** a connected writer; a writer still on its first dial (a first contact, or a
+  redial after the writer idled out); and no writer at all, where the frame spawns one that dials. A first contact does
+  not flood.
+- **A forwarding target is in that flood.** A pin outside the forwarding targets is handed its own copy too. A writer
+  dials only when it takes a frame, so this copy is what makes the pin's writer redial once its backoff ends; the
+  route is direct again as soon as it connects.
+- **A data writer backing off does not close on idle** (#1005's review, R2-S1). It stays until it connects, is
+  evicted, its queue closes, or the node stops. Eviction means SWIM marking the peer dead, the health monitor trimming
+  it from the active set, its removal (C5), or `disconnect_peer`, which now ends a pinned writer that is backing off.
+  Before, the writer closed at `writer_idle_timeout_secs` and took its `backing_off` flag with it. The next frame then
+  spawned a writer with a clear flag, went direct, and was lost at the failed dial, so a peer reached less often than
+  the idle timeout lost every frame. That is the case of an electorate whose ballots are more than 30 s apart. The
+  bound is at most one writer per peer this node cannot dial. Its idle deadline is disarmed while it stays, so an
+  empty queue does not wake it, and each frame it takes in its backoff is dropped, counted.
+- **With no forwarding targets at all** (early startup, or a node whose only route is a pin), a pinned target is still
+  a route: direct unless its writer is backing off. When it is, the writer is still handed the copy so it redials, and
+  the frame is counted in `individual_flood_fallbacks`, though there is nothing to flood to. Before §226 every
+  `Individual` frame was dropped there, pinned or not. A frame with no pin and no targets is still dropped and
+  counted, as before.
+- **With `group_aware_forwarding` off,** every frame goes to every forwarding target and a pin is not a route, as
+  before §226, except in that empty-target case, where a pin is the only route there is.
+- **The shard's cached sender is checked against the writer table** (#1005's review, M1). The state is read from the
+  writer table's entry; if the shard's cached sender for that peer is a different, older queue, the cache takes the
+  entry's queue. A writer replaced by an eviction and another door is no longer judged by the new writer's state while
+  the frame goes into the old queue.
+
+**Why.** A writer in its reconnect backoff drops what it dequeues (`count_never_left`). SWIM marking a peer dead, and
+`evict_links`, leave the pin in place. So while a pinned or target writer could not connect, every `Individual` frame
+to that peer was lost, not flooded. The loss lasted as long as this node could not dial the peer though relays reached
+it: asymmetric reachability, or the peer's `max_connections` / `max_connections_per_source` refusing this node. That
+broke the hot invariant that forwarding an `Individual` frame is unconditional, with a flood fallback. #864's request
+path inherited the loss: a request with no connected writer went to the shard, which handed it straight back to the
+same writer. A writer that is only dialling is not skipped. Flooding every first contact and every redial would cost a
+full mesh's consensus votes their one-send path (`consensus_vote_cost_tests`).
+
+**Who is affected.** Everyone who pins: `mycelium-tuple-space` (its primary and secondary pin each other), and an
+electorate pinned before `consensus_votes_to_proposer` (§197). Such a pin now costs nothing in delivery once its
+writer has failed: the frames flood through relays instead of being lost.
+
+- **A dead pinned or target peer now costs a bounded flood per frame,** not one counted drop. The flood is bounded by
+  the seen-set and the hop TTL, and lasts until the writer connects or the pin is dropped. Example: a
+  `mycelium-tuple-space` primary whose secondary has died floods each heartbeat to it through the fleet, for as long as
+  the pin stands.
+- **What this does not close:** a dial that fails loses every frame the writer takes while it dials, counted, as
+  before: the frame in hand and every frame queued behind it, for up to `handshake_timeout_ms` (10 s by default) of
+  `Individual` frames to that peer. This applies to a first contact and to a writer that idled out while connected.
+  Only the frames after that failure flood. A write that fails loses the batch in flight (fate unknown) and the queue
+  behind it, which the writer drops during its backoff, counted; this is the writer's own warning. Its `backing_off`
+  is set before its `connected` is cleared, so the shard floods from the failure on.
+- **Copies to a backing-off pin can overstate loss.** The pin's copy sent while its writer is backing off is dropped
+  there and counted in `dropped_frames` and the peer's `peer_drop_counts`, as before §226. For a pinned peer these
+  counts can overstate loss: the relays carry the frame, so such a drop is not a lost delivery (not separated yet). A
+  copy that does arrive after the relayed one is dropped by the receiver's seen-set before delivery and relay.
+- **`individual_flood_fallbacks` has new causes:** a pinned or target peer whose writer is backing off, and the
+  empty-target pin hand-off, which floods nothing. The tuning runbook's remedy for it, pinning the pair, does not apply
+  to either.
+
+**Will the compiler tell me?** For two source breaks, yes; for the routing change, no.
+
+- `mycelium_core::writer::WriterEntry` gains the field `backing_off`, so a `WriterEntry` built by struct expression no
+  longer compiles.
+- `run_peer_writer` gains a `backing_off: Arc<AtomicBool>` parameter after `connected`, so a direct call no longer
+  compiles.
+- The routing change is at run time. No wire format or configuration changes.
+
+- ***Check:*** `cargo test --lib -- shard_drop_tests:: request_room_tests:: consensus_vote_cost_tests::`.
+- **Code:** `src/agent/tasks.rs` (`run_gossip_shard`: `direct_route_usable!`, the `ForwardHint::Individual` arm and the
+  empty-target arm); `mycelium-core/src/writer.rs` (`WriterEntry::backing_off`, set where `run_peer_writer` arms its
+  backoff, cleared at a connect; the idle arm's hold); `src/agent/topology.rs` (`disconnect_peer`); `mycelium-core/src/ops.rs` (`offer_request`, unchanged: its shard fallback now
+  floods).
+
+## 227. Electorate routes: a voter holds a direct route to a proposer it heard, while `consensus_votes_to_proposer` is on (2.44.0)
+
+**What changes.** With [`consensus_votes_to_proposer`](#197-phase-2-votes-addressed-to-the-proposer-behind-consensus_votes_to_proposer-off-by-default-2420-874)
+on, a node's phase-2 votes go `Individual` to the proposer, and a vote with no direct route floods. A node now opens an
+**electorate route** to a proposer: a third kind of direct route for an `Individual` frame, beside a forwarding target
+and a pin (`connect_peer`). Its consensus listener opens one when it admits a `PREPARE` or `PROPOSE` (after the
+electorate's gate and, under `[tls]`, the signer check) and all of these hold:
+- the switch is on at this node; routes follow it, and there is no separate switch;
+- the proposal is `Group(g)` scoped (`Cluster` and `Groups` proposals open none);
+- the group is no larger than `k`, this node's resolved fan-out (the electorate's members, or else the `grp/{g}/` roster);
+- the proposer is a member, is in this node's `peers`, and is neither one of its forwarding targets nor pinned.
+
+The route warms the writer (spawn it and send a `Ping`, as `connect_peer` does) only when no live writer to the
+proposer exists, so the dial happens during the proposer's phase 1, ahead of the votes. The route then carries every
+`Individual` frame to that proposer: votes, promises, refusals and RPC.
+
+- **Used only while connected.** The shard sends to a peer that is only routed (neither a forwarding target nor
+  pinned) alone only while the route's writer is connected; targets and pins keep §226's rule. Otherwise (dialling,
+  backing off or gone) the frame floods, counted in `individual_flood_fallbacks` and in the new
+  `electorate_route_floods`, and the route's writer is handed its copy too, as a pin's is, so it connects or redials
+  once its backoff ends, and the route is direct again once the proposer answers. So the promise a warm races, and
+  the votes of a dial that fails, flood as they did before routes (#1013's review). In the backoff that copy is dropped and counted in `dropped_frames` and `peer_drop_counts`, which
+  overstates loss: the relays carry the frame. A warm leaves a writer that is backing off alone; the votes drive its
+  redial, so a voter redials a proposer about once per backoff while votes flow, and not at all while they do not.
+- **Bounded by `k`.** A node holds at most `k` routes, `k` as resolved when each entry opened (the set does not shrink
+  when `k` falls; it drains as entries release). Route sockets number at most `k`, plus one per entry removed (by a
+  replacement or by the tick's release) while a writer to its peer was started or redialling. Each removal judges the
+  entry once, so between the judgement and the removal a writer can start (a flood hands the routed peer its copy,
+  which spawns one) or redial; it then connects belonging to no entry and keeps its socket until it idles out. With a
+  non-zero `writer_idle_timeout_secs` (30 s by default) such a writer is brief, in practice `k + 1`; with `0` it
+  persists until an eviction ends it, and such writers can accumulate. The cap assumes the node's one consensus listener; with two it is best effort, by one. Route sockets sit outside
+  `max_active_connections`, the only exception besides pins, control lanes and reply writers. When the set is full, a
+  new route is refused and its votes flood, unless an entry is **replaceable**: its writer has ended, is backing off,
+  or its peer is now a forwarding target or pinned. A connected or dialling route is not replaced (approximately: the
+  state is judged once, a window of one warm). A set filled with peers this node cannot dial cannot lock a new route
+  out, and a connected route cannot be pushed out.
+- **Released at each health tick** when its writer has ended (idled out, or evicted by SWIM, the active set's trim or a
+  removal) or its peer is now a forwarding target or pinned. A route whose writer is backing off stays, with its redial
+  path; it leaves by replacement or when an eviction ends its writer.
+- **A proposer gains inbound connections:** up to `Σ (g_i − 1)` over the groups it proposes in, each `g_i ≤ k`. They
+  count against its `max_connections` and `max_connections_per_source`.
+- **No routes for a group larger than `k`**, the fleet-wide `consensus_electorate` included: its votes flood, as
+  before.
+- **With `group_aware_forwarding` off,** routes are opened and counted but carry nothing: that branch sends every
+  frame to every forwarding target. With no forwarding targets at all, only a pin is a route, as under §226.
+- **Without `[tls]`** the roster and `peers` are hearsay, so a forged `PREPARE` can make this node open a route to a
+  node another member named: at most `k` at a time. Dial attempts follow the forged rate, and the backing-off writers
+  left behind are bounded by §226's undialable-peer bound (one per peer this node cannot dial), not by `k`. Hearsay
+  in `peers` can also inflate `k` itself, logarithmically. A route that fails to connect is replaceable, and a route
+  decides nothing about what a vote says or who counts it. No counter attributes a route to a forgery. **Per proposer
+  there is no such bound for a roster group** (one with no verified electorate): forged two-member groups
+  (`grp/{h}/{X}` and `grp/{h}/{P}`) plus forged proposals naming `P` can direct up to one route per node at `P`, a
+  fan-in of about N, bounded by `P`'s `max_connections`. A verified electorate requires both voter and proposer in its
+  certified member set. Whether `[tls]` closes this for roster groups is under investigation (#1014's review).
+
+**New readings.** `SystemStats::electorate_routes` (the set's size) and `SystemStats::electorate_route_floods` (frames
+to a routed peer that flooded because its writer was not connected), the same keys in `GET /stats`, and the metrics
+`gossip_electorate_routes` (gauge) and `gossip_electorate_route_floods_total`. A sustained rise in the second, beside
+`individual_flood_fallbacks`, says the routes are not holding.
+
+**With the switch off nothing changes.** PR 4 of the design note, which flips the switch's default, amends §197 to say
+that routes come with it.
+
+**Will the compiler tell me?** For a `SystemStats` struct literal, yes: it gains two fields. For the routes, no: they
+are a run-time change. No wire, frame, `ConsensusMsg` variant or configuration field changes; the warm-up is the
+existing `Ping`. A recording made before 2.44.0 with the switch on diverges at the first warm-up's writer event, and
+the divergence is reported (§197's replay note).
+
+- ***Check:*** `cargo test --lib -- electorate_routes:: consensus_votes_to_proposer_tests::`.
+- **Code:** `src/agent/electorate_routes.rs` (the set, `warm`, `release_stale`, `route_wanted`); `src/consensus.rs`
+  (`warm_electorate_route`, called from `run_consensus_listener`'s admitted `PREPARE*` and `PROPOSE*` arms);
+  `src/agent/tasks.rs` (`run_gossip_shard`'s `ForwardHint::Individual` arm; the health tick's release). Design:
+  `docs/design/consensus-votes-individual.md` §8.
+
+## 228. A carry superseded at the live record counts a conflict when the carrier's own acceptor holds another value above it (unreleased, #1009)
+
+**What changes.** When a carry ballot ends `Superseded` and the slot's top decision record is the very envelope the
+carry set out to carry, `carry_slot` used to count the slot as carried. It now also reads this node's own acceptor
+memory for the slot. If that memory holds an acceptance **above the record's ballot** of another value, the slot is
+counted as a conflict. Values are compared by envelope identity, or by digest for an acceptance known only by digest
+or a legacy value. The conflict is counted as any other: `commit_conflicts`, `mycelium_electorate_carry_conflicts_total`,
+the carry-conflict warning, and the slot named in the completion's `conflicts`. The completion still completes.
+
+**Why.** With `consensus_record_acceptance_group` off at the carrier (the 2.41.0 default), a carrier that holds the
+predecessor's decision record can adopt a shared member's outvoted acceptance and claim it. If it reads the shared
+member's vote before its own listener's refusal, the two are a quorum. The commit is then refused at the live record,
+so nothing is decided, but a majority of the successor now holds the outvoted value above the decision. §8.5 says this
+gap is "detected, not prevented" and that the completion reports the slot. In this order the completion reported
+`conflicts: 0`. The carrier can tell from its own memory, so it now reports the slot.
+
+**Who is affected.** An operator who reads `commit_conflicts`, the carry-conflict metric or a completion's
+`conflicts` while migrating between overlapping electorates with the switch off. The count can rise where it did not.
+Nothing that is decided or read changes.
+
+**What does not change.** What the successor decides and reads; the completion itself; a carry whose ballot committed;
+a re-carry of the carrier's own earlier decision (its acceptance is at the record's ballot, not above it).
+
+**Will the compiler tell me?** No: a counter and a report.
+
+**What you do.** Nothing, unless you alert on carry conflicts: read a new one as the stranded acceptance §107 describes.
+Turning `consensus_record_acceptance_group` on at the carrier prevents it.
+
+- ***Check:*** `cargo test --lib --features test-frame-filter -- with_the_group_unrecorded_a_carrier_holding_the_record
+  with_the_group_unrecorded_a_recarry`.
+- **Code:** `src/agent/migration.rs` (`carry_slot`, `own_acceptance_above_differs`).

@@ -569,8 +569,8 @@ def ci_commands(root: str, workflows: str) -> list[Cmd]:
                 return False
             needs = job.get("needs") or []
             needs = [needs] if isinstance(needs, str) else needs
-            # a job that waits on one that never runs is skipped, unless it runs `if: always()`
-            return str(job.get("if", "")).strip().strip("${} ") == "always()" or all(job_runs(n, seen + (name,)) for n in needs)
+            # a job that waits on one that never runs is skipped, unless it runs `if: always()` or `!cancelled()`
+            return str(job.get("if", "")).strip().strip("${} ") in ("always()", "!cancelled()") or all(job_runs(n, seen + (name,)) for n in needs)
 
         for jname, job in jobs.items():
             if not job_runs(jname):

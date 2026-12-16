@@ -65,6 +65,23 @@ does not depend on membership).
   its phase-2 votes to the proposer, as its promises and refusals already are, instead of to the proposal's group or
   the cluster. Only the address changes: a vote with no direct route to its proposer floods and is relayed without
   being admitted, like every `Individual` frame, and `individual_flood_fallbacks` counts it.
+- **An `Individual` frame skips a direct route whose writer is backing off** ([deprecations §226](../guide/deprecations.md)):
+  a frame to a forwarding target or a pinned peer (`connect_peer`) goes to that peer's writer alone, as before, while
+  the writer is connected or still dialling (a first contact does not flood). Once a dial or write has failed and the
+  writer is backing off, the frame floods to every forwarding target, and `individual_flood_fallbacks` counts it; a pin
+  is handed its copy too, so its writer redials. A pin is still a route when this node has no forwarding targets at all.
+  Before §226 such a frame went to the backing-off writer alone and was lost, though relays reached the peer. A
+  backing-off writer does not close on idle, so sparse traffic keeps flooding. A dial that fails still loses every
+  frame taken while it dialled (up to `handshake_timeout_ms` of them), counted; a failed write loses its batch and the
+  queue behind it.
+- **An electorate route is a third kind of direct route** (2.44.0, [deprecations §227](../guide/deprecations.md)):
+  with `consensus_votes_to_proposer` on, a node's consensus listener opens a route to a proposer whose `Group`
+  proposal it admitted, in a group of at most `k` members (its fan-out), and holds at most `k` of them. An `Individual`
+  frame to a peer that is only routed goes to that peer's writer alone only while the writer is connected; dialling or
+  backing off, it floods (counted in `electorate_route_floods` too) and the writer is handed its copy, as a pin's is.
+  Forwarding targets and pins keep §226's rule. A
+  route is not a forwarding target: it carries only frames addressed to its peer, so relays never fan out to it, and
+  forwarding stays unconditional. With `group_aware_forwarding` off routes carry nothing.
 - **Consensus messages are never shed** (2.41.0; [deprecations §183](../guide/deprecations.md)):
   [`never_shed`](../../mycelium-core/src/signal.rs) exempts the four `consensus.*` kinds, exactly, from the load-shed at
   the receiver and in an emitter's own delivery, as boundary transitions are exempt from the emitter's. An electorate is
@@ -115,7 +132,9 @@ does not depend on membership).
   built:** a check of a seed's inbound path in the Docker scale suite; when all three keepers fail at once, the seed
   is unreachable until SWIM declares them dead and the next three take over.
 - **Not built:** delivery guarantees — a signal can be shed, dropped by a full receiver or missed by a node that was
-  down; a boundary is self-imposed, so it does not stop a node acting on what it relays (a
+  down; a node whose first copy of a Group or Cluster frame arrives with its hop budget spent relays nothing, even if
+  a later copy with budget left arrives (the seen-set drops it), and a signal has no anti-entropy, so that miss is final
+  — nodes few others forward to are the most exposed, such as a seed with few keepers (#917); a boundary is self-imposed, so it does not stop a node acting on what it relays (a
   [guardrail](guardrails.md)'s Tier A); a signal's `sender` field is not signed, so a handler should not authorise on
   it.
 - **At the gateway, a client's kinds are not the substrate's.** The doors that take a kind from an HTTP caller — the
