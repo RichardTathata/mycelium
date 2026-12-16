@@ -451,6 +451,10 @@ async fn ballots_commit_over_random_partial_meshes_with_votes_to_the_proposer() 
 // without a route their `Individual` votes flood.
 
 const ROUTE_N: usize = 14;
+/// Two ordinary slots of [`GROUP`], which is a verified electorate here: every proposal to it warms a route (routes
+/// open for verified electorates only, maintainer 2026-12-16).
+const WARM: &str = "votes2p/route/warm";
+const WARM_B: &str = "votes2p/route/warm-b";
 
 /// `v|slot|origin` for a phase-2 vote frame addressed `Individual`, as a shard hands it to a writer (and, prefixed
 /// `frame|` / `done|`, as it enters and leaves a shard: `agent::tasks::send_tally`).
@@ -478,6 +482,13 @@ async fn route_mesh(voters: usize) -> (Nodes, Vec<Arc<crate::agent::tasks::send_
         c.consensus_votes_to_proposer = true;
         c.reconnect_backoff_secs = 1;
         c.handshake_timeout_ms = 1_000;
+        // An electorate's members need `[persistence]` (a genesis is answered only by one); any node may be chosen.
+        let base = std::env::temp_dir().join(format!("mycelium-routes-{}", c.bind_port));
+        let _ = std::fs::remove_dir_all(&base);
+        c.persistence = Some(crate::config::PersistenceConfig {
+            base_path: base, sync_mode: crate::config::SyncMode::Flush, snapshot_wal_threshold: 1_000,
+            snapshot_interval_secs: 3_600, on_unreadable: crate::config::OnUnreadable::Refuse,
+        });
     }).await;
     let tallies: Vec<_> = nodes.agents.iter().map(|a| {
         let t = Arc::new(Tally { classify_frame: route_classify, classify_decode: no_decode, counts: papaya::HashMap::new() });
@@ -500,6 +511,16 @@ async fn route_mesh(voters: usize) -> (Nodes, Vec<Arc<crate::agent::tasks::send_
     for &m in &group { nodes.agents[m].mesh().join_group(GROUP); }
     let ok = until(Duration::from_secs(20), || group.iter().all(|&m| nodes.agents[m].mesh().group_members(GROUP).len() == group.len())).await;
     assert!(ok, "the group's rosters never settled");
+    // A verified electorate (routes open for verified electorates only, 2026-12-16): node 0 declares the roster, and
+    // every member adopts it. A genesis needs every member's answer; retried while merely undecided.
+    let mut declared = Err(crate::ElectorateError::NotDecided(String::new()));
+    for _ in 0..3 {
+        declared = nodes.agents[0].declare_electorate(GROUP, false).await;
+        if !matches!(declared, Err(crate::ElectorateError::NotDecided(_))) { break; }
+    }
+    assert!(declared.is_ok(), "the electorate was never declared: {declared:?}");
+    let ok = until(Duration::from_secs(20), || group.iter().all(|&m| crate::agent::electorate::view(&nodes.agents[m].task_ctx, GROUP).is_some())).await;
+    assert!(ok, "a member never adopted the electorate");
     (nodes, tallies, chosen)
 }
 
@@ -553,7 +574,7 @@ fn writer_state(node: &GossipAgent, peer: &NodeId) -> Option<(bool, bool)> {
 async fn a_vote_over_an_electorate_route_is_one_send_in_a_partial_mesh() {
     let (nodes, tallies, voters) = route_mesh(2).await;
     let id0 = nodes.agents[0].node_id().clone();
-    route_ballot(&nodes, &voters, "votes2p/route/0", ConsensusConfig::default()).await;
+    route_ballot(&nodes, &voters, WARM, ConsensusConfig::default()).await;
     for &v in &voters {
         assert!(nodes.agents[v].task_ctx.electorate_routes.contains(&id0), "node {v} holds a route to node 0");
         assert!(!nodes.agents[v].peer_list_tx.borrow().contains(&id0), "node {v} does not forward to node 0");
@@ -599,7 +620,7 @@ async fn route_backing_off() -> (Nodes, Vec<Arc<crate::agent::tasks::send_tally:
     let (nodes, tallies, voters) = route_mesh(1).await;
     let v = voters[0];
     let id0 = nodes.agents[0].node_id().clone();
-    route_ballot(&nodes, &voters, "votes2p/route-off/0", ConsensusConfig::default()).await;
+    route_ballot(&nodes, &voters, WARM, ConsensusConfig::default()).await;
     assert!(nodes.agents[v].task_ctx.electorate_routes.contains(&id0), "node {v} holds a route to node 0");
     // Every writer to node 0 that the flood would use is connected before node 0 stops answering dials.
     let all: Vec<usize> = (0..ROUTE_N).collect();
@@ -642,7 +663,9 @@ async fn a_vote_floods_when_its_routes_writer_is_backing_off() {
     let mut cfg = ConsensusConfig::default();
     cfg.quorum_size = 2;
     cfg.max_ballots = 1;
-    route_ballot(&nodes, &[v], "votes2p/route-off/1", cfg).await;
+    // The warm runs at every proposal: the route entry may have been released while the writer
+    // was gone, and this ballot re-opens it around the backing-off writer (no `Ping`).
+    route_ballot(&nodes, &[v], WARM_B, cfg).await;
     let a = &nodes.agents[v];
     assert!(a.system_stats().electorate_route_floods >= floods + 2, "both vote forms flooded, counted: {} → {}",
         floods, a.system_stats().electorate_route_floods);
@@ -663,6 +686,9 @@ async fn a_vote_floods_when_its_routes_writer_is_backing_off() {
 async fn a_route_whose_proposer_comes_back_is_direct_again_after_one_backoff() {
     let (nodes, tallies, v, pause) = route_backing_off().await;
     let id0 = nodes.agents[0].node_id().clone();
+    // The route exists around the backing-off writer (this ballot's warm), as in the previous test.
+    route_ballot(&nodes, &[v], WARM_B, ConsensusConfig::default()).await;
+    assert!(nodes.agents[v].task_ctx.electorate_routes.contains(&id0), "a backing-off route is held");
     drop(pause);
     // Ballots back to back, until the writer is connected: each one hands the writer its copies. No wait between them:
     // the ballots are the traffic, and the poll is the writer's own state.
@@ -707,7 +733,7 @@ async fn a_first_warm_to_an_undialable_proposer_still_floods_the_promise_and_the
     let mut cfg = ConsensusConfig::default();
     cfg.quorum_size = 2;
     cfg.max_ballots = 1;
-    let res = nodes.agents[0].consensus().group_propose(GROUP, "votes2p/route-first", Bytes::from_static(b"v"), cfg).await;
+    let res = nodes.agents[0].consensus().group_propose(GROUP, WARM, Bytes::from_static(b"v"), cfg).await;
     assert!(committed(&res), "the first ballot to an undialable proposer: {res:?}");
     assert!(nodes.agents[v].task_ctx.electorate_routes.contains(&id0), "the PREPARE warmed a route");
     assert!(nodes.agents[v].system_stats().electorate_route_floods >= 3, "the promise and both votes flooded, counted");

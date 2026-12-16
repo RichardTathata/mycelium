@@ -28,6 +28,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   main and with #1010's first-Ping answer reverted, so it is not a regression of #1010 or #1005. P's peer table is now
   capped at one (`max_peers = 1`), so P never learns A, and the test asserts that. *Check:* `cargo test --lib
   request_room_tests::`.
+  proposer (bounded by its `max_connections`); `[tls]` does not close it, so only a verified electorate now opens a
+  route (maintainer, 2026-12-16; the entry above). The deprecations index gains §228's row.
 - **Fixed: a dialer could miss its bootstrap peer for a health interval, SWIM off only** (2026-12-15, #1010). The TCP
   Ping arm pinged back only a sender new to its peers table, which also fills from other nodes' piggybacked
   `known_peers`; a bootstrap that had heard of its dialer second-hand sent no ping-back, so the dialer did not list the
@@ -81,10 +83,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Electorate routes: with `consensus_votes_to_proposer` on, a voter holds a direct route to a proposer it heard**
   (§227, #874 PR 3a; design note §8, revised for §226). A vote with no direct route to its proposer flooded, and in a
   partial mesh an electorate few nodes forward to paid more sends than at the group's scope. Now the consensus listener
-  opens an electorate route when it admits a `Group` proposal whose group is no larger than the node's fan-out `k`,
+  opens an electorate route when it admits a `Group` proposal of a verified electorate (a plain group opens none: its
+  scope is unsigned and a proposal carries no freshness, so it could be re-scoped or replayed under a forged group;
+  maintainer, 2026-12-16), whose group is no larger than the node's fan-out `k`,
   from a member in its `peers` that is not already a forwarding target or pinned, and warms the writer (a `Ping`) only
   when none is live. The shard sends an `Individual` frame to a peer that is only routed alone only while the route's
-  writer is connected; otherwise it floods and hands the writer its copy, so the writer connects or redials after its
+  writer is connected; otherwise it floods and, at the frame's originator only (a routed relay adds no copy), hands
+  the writer its copy, so the writer connects or redials after its
   backoff, as a pin's does (§226). A promise raced by the warm, or votes lost to a failing first dial, flood as before.
   At most `k` routes; a full set refuses a new one unless an entry is replaceable (writer ended or backing off, or the
   peer now a forwarding target or pinned); a connected or dialling route is never replaced. The health tick releases

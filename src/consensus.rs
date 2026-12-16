@@ -2326,20 +2326,22 @@ impl ConsensusEngine {
     /// node's `peers` (`electorate_routes::route_wanted`). The set
     /// does the rest (`ElectorateRoutes::warm`): no entry for a forwarding target or a pin, at most `k` entries, and a
     /// writer spawned and pinged only when none is live — never into one that is backing off.
+    ///
+    /// **Verified electorates only** (maintainer's decision, 2026-12-16; deprecations §227). A plain group opens no route:
+    /// the scope is a frame field outside the signed payload and `grp/` is not owner-signed, so an admitted member could
+    /// re-scope a proposer's genuine `PREPARE` under a forged group naming any node; and no slot family helps, since a
+    /// `PREPARE` carries no freshness (a genuine `leader/{g}` one replays for ever, to rotating forged members). A verified
+    /// electorate's members are committed at genesis and certified, and the proposal names its digest, so this check —
+    /// the group read from `electorate_view`, the proposer and this node in its members — is the binding that remains.
+    /// Plain-group routes wait for proposals that carry a signed group and freshness.
     pub(crate) fn warm_electorate_route(&self, scope: &SignalScope, proposer: &NodeId) {
         let cfg = &self.task_ctx.config;
         if !cfg.consensus_votes_to_proposer || *proposer == self.task_ctx.node_id { return; }
         let SignalScope::Group(group) = scope else { return };
         let peers = &self.task_ctx.peers;
         let k = crate::config::resolved_fanout(cfg.gossip_fanout, cfg.max_active_connections, peers.len());
-        let (g, member) = match self.electorate_view(group) {
-            Some(d) => (d.members.len(), d.contains(proposer)),
-            None => {
-                let roster = crate::agent::helpers::group_members_ctx(&self.task_ctx, group);
-                let member = roster.contains(proposer);
-                (roster.len(), member)
-            }
-        };
+        let Some(d) = self.electorate_view(group) else { return };
+        let (g, member) = (d.members.len(), d.contains(proposer));
         let in_peers = peers.pin().contains_key(proposer);
         if !crate::agent::electorate_routes::route_wanted(g, k, member, in_peers) { return; }
         let t = &self.task_ctx;
