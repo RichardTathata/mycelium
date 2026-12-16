@@ -19,6 +19,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   release) while a writer to its peer was started or redialling; brief (in practice `k + 1`) with a non-zero
   `writer_idle_timeout_secs`, persisting and able to accumulate with `0`. The owner-signed-records row and §227 also
   say that for a roster group without `[tls]` forged groups and proposals can direct up to one route per node at a
+  proposer (bounded by its `max_connections`); whether `[tls]` closes it is under investigation. The deprecations index gains §228's row.
+- **Tests: the strict relay line keeps its far end from dialling back** (2026-12-16). Test-only.
+  `request_room_tests::a_request_with_no_direct_writer_is_relayed_through_the_shard_counted` (A → R → P, A capped to one
+  active connection) asserted A had no writer to P, and failed in CI when the line took longer to link than P's second
+  health tick: P, uncapped, had heard of A from R, pinged A and pulled its state, and A's ping-back or `StateResponse`
+  opened A's writer to P — the protocol answering a peer that dials it, which A's cap does not bound. It reproduced on
+  main and with #1010's first-Ping answer reverted, so it is not a regression of #1010 or #1005. P's peer table is now
+  capped at one (`max_peers = 1`), so P never learns A, and the test asserts that. *Check:* `cargo test --lib
+  request_room_tests::`.
   proposer (bounded by its `max_connections`); `[tls]` does not close it, so only a verified electorate now opens a
   route (maintainer, 2026-12-16; the entry above). The deprecations index gains §228's row.
 - **Fixed: a dialer could miss its bootstrap peer for a health interval, SWIM off only** (2026-12-15, #1010). The TCP
