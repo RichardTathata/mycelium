@@ -13,6 +13,11 @@ Durable knowledge:
   §8.10's no-route arms). §6.4's precondition for the flip ("no electorate pays more than today") holds only where a
   route can hold. The choice is the voter's alone: the proposer counts a vote whatever its scope, so differing views
   (a voter that has not adopted the electorate; a genesis ballot, voted before anyone holds it) still commit.
+- **"Where a route can carry the vote" reuses the routes' own tests** (#1003's review, round 2): an electorate's vote
+  goes `Individual` only when `electorate_routes::group_fits(g, k)` or `ElectorateRoutes::direct_otherwise(proposer)`
+  holds, so an electorate larger than `k` keeps the group's scope unless the proposer is already a target or pin. The
+  direct-route clause matters: in a full mesh `k = N − 1`, so an electorate of every node has `g > k`, and only the
+  clause keeps its one-send votes. A proposer's own listener addresses its vote to itself.
 - **A `GossipConfig` field must not carry a field-level `#[serde(default)]`.** The struct is `#[serde(default)]`, which
   fills a missing key from `GossipConfig::default()`; a field-level one fills it from the type's default, so a `bool`
   that defaults to `true` reads `false` from a file that never names it. `an_empty_configuration_file_is_the_default_configuration`

@@ -12,8 +12,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Behaviour change: `consensus_votes_to_proposer` is on by default; a vote goes to the proposer only where that is
   measured cheaper** (#874 PR 4; `deprecations.md` §229; design note §9; the maintainer's decision of 2026-12-16). With
   the switch on, a consensus acceptor sends both phase-2 vote forms `Individual` to the proposer **only for a `Cluster`
-  or `Groups` proposal, or a `Group` proposal of a verified electorate it holds**, and opens electorate routes (§227) for
-  the latter; **a plain group's votes stay at the group's scope**, where an unrouted `Individual` vote measured dearer
+  or `Groups` proposal, or a `Group` proposal of a verified electorate it holds whose votes a route can carry** (at most
+  `k` members, or a proposer already a forwarding target or pinned), and opens electorate routes (§227) for the latter;
+  **a plain group's votes stay at the group's scope**, and so do a verified electorate's larger than `k` at a voter with
+  no direct route (§8.10's g > k cells: 2 618 against 8 003 first placed, 5 194 against 5 001 last placed; not shown
+  cheaper, `what-is-proven.md`), where an unrouted `Individual` vote measured dearer
   (§8.10's no-route arms; §6.2). The scope is chosen in one place, `ConsensusEngine::phase2_vote_scope`. **For operators
   who turned the switch on in 2.42.0 or 2.43.0:** it sent every vote `Individual`; a plain group's votes now go at the
   group's scope again (declare the group an electorate to keep one-send votes). A configuration file that does not name

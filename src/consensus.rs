@@ -2327,8 +2327,15 @@ impl ConsensusEngine {
     /// 2026-12-16; §6.4's precondition, "no electorate pays more than today"):
     /// - a `Cluster` proposal (§8.10's Cluster cell: 4 794 sends against 17 148), and a `Groups` one, which forwards as
     ///   `ForwardHint::All` like a `Cluster` frame (`mycelium_core::ops`), so the same comparison applies (*inferred*);
-    /// - a `Group(g)` proposal when this node holds a verified electorate for `g` (`electorate_view`), where an
-    ///   electorate route carries the vote (§227; §8.10's base cells).
+    /// - a `Group(g)` proposal when this node holds a verified electorate for `g` (`electorate_view`) **of at most `k`
+    ///   members** (`electorate_routes::group_fits`, the routes' own test), where an electorate route carries the vote
+    ///   (§227; §8.10's base cells), **or when the proposer already has a direct route of another kind** from this
+    ///   node — a forwarding target or a pin (`ElectorateRoutes::direct_otherwise`, the routes' own test), which carries
+    ///   the vote in one send. An electorate larger than `k` opens no route, and its unrouted vote was not shown cheaper
+    ///   (§8.10's g > k cells, 2 618 against 8 003 first placed, 5 194 against 5 001 last placed), so a voter with no
+    ///   direct route to its proposer keeps the group's scope there (#1003's review, round 2). In a full mesh every
+    ///   member is a forwarding target, so an electorate of every node (`g = N > k = N − 1`) still votes `Individual`;
+    ///   and the proposer's own listener always addresses its vote to itself, which stays local.
     ///
     /// A `Group` proposal on a plain `grp/` roster keeps the group's scope: no route opens for it (§227), and an
     /// unrouted `Individual` vote measured dearer than the group's scope on a low-in-degree group (§6.2, §8.10's no-route
@@ -2344,11 +2351,21 @@ impl ConsensusEngine {
                 if TEST_VOTES_TO_PROPOSER_ON_PLAIN_GROUPS.pin().contains(&self.task_ctx.node_id.to_string()) { return SignalScope::Individual(proposer.clone()); }
                 #[cfg(test)]
                 if TEST_NO_ELECTORATE_VIEW_FOR_VOTES.pin().contains(&self.task_ctx.node_id.to_string()) { return scope.clone(); }
-                self.electorate_view(g).is_some()
+                self.electorate_view(g).is_some_and(|d| {
+                    *proposer == self.task_ctx.node_id // the proposer's own listener: a vote to itself is local
+                        || crate::agent::electorate_routes::group_fits(d.members.len(), self.route_fanout())
+                        || self.task_ctx.electorate_routes.direct_otherwise(proposer)
+                })
             }
             SignalScope::Individual(_) => false,
         };
         if to_proposer { SignalScope::Individual(proposer.clone()) } else { scope.clone() }
+    }
+
+    /// `k` as the electorate routes resolve it: this node's resolved fan-out now (`resolved_fanout`).
+    fn route_fanout(&self) -> usize {
+        let cfg = &self.task_ctx.config;
+        crate::config::resolved_fanout(cfg.gossip_fanout, cfg.max_active_connections, self.task_ctx.peers.len())
     }
 
     /// **Warms an electorate route to `proposer`** (#874 PR 3a, `docs/design/consensus-votes-individual.md` §8.2,
@@ -2372,7 +2389,7 @@ impl ConsensusEngine {
         if !cfg.consensus_votes_to_proposer || *proposer == self.task_ctx.node_id { return; }
         let SignalScope::Group(group) = scope else { return };
         let peers = &self.task_ctx.peers;
-        let k = crate::config::resolved_fanout(cfg.gossip_fanout, cfg.max_active_connections, peers.len());
+        let k = self.route_fanout();
         let Some(d) = self.electorate_view(group) else { return };
         let (g, member) = (d.members.len(), d.contains(proposer));
         let in_peers = peers.pin().contains_key(proposer);

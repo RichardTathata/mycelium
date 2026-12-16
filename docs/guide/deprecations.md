@@ -10002,13 +10002,18 @@ is **`true` by default**, and **what it does is narrowed** (the maintainer's dec
 With it on, a node's consensus listener sends both phase-2 vote forms (`VoteForValue`, `VoteWithLocality`) `Individual`
 to the proposer **only**:
 - for a **`Cluster`** proposal, or a **`Groups`** (cross-group) one;
-- for a **`Group(g)`** proposal when this node holds a **verified electorate** for `g` — and then it also opens an
-  **electorate route** to the proposer (§227: a group of at most `k` members, at most `k` routes, outside
+- for a **`Group(g)`** proposal when this node holds a **verified electorate** for `g` and a route can carry the vote:
+  the electorate has at most `k` members (this node's resolved fan-out, the routes' own size test), or the proposer is
+  already one of this node's forwarding targets or pinned. Then it also opens an **electorate route** to the proposer (§227: a group of at most `k` members, at most `k` routes, outside
   `max_active_connections`; each proposer gains up to `g − 1` inbound connections per group, against its
   `max_connections`).
 
-**A `Group` proposal on a plain `grp/` roster keeps the group's scope**, as before #874. With the switch off, every
-vote goes at its proposal's scope and no route opens.
+**A `Group` proposal on a plain `grp/` roster keeps the group's scope**, as before #874, and so does **a verified
+electorate larger than `k`** at a voter with no direct route to its proposer: no route opens there, and an unrouted vote
+was not shown cheaper (the design note's §8.10, g = 15 at N = 30: 2 618 sends against 8 003 at scope first placed,
+5 194 against 5 001 last placed; [`what-is-proven.md`](../operations/what-is-proven.md#unrouted-vote-above-group-scope-past-k)).
+This keeps a fleet-wide `consensus_electorate` larger than `k` voting at its scope. With the switch off, every vote goes
+at its proposal's scope and no route opens.
 
 A configuration file that does not name `consensus_votes_to_proposer` takes the new default: the field no longer carries
 a field-level `#[serde(default)]`, which would have read a missing key as `false`.
@@ -10025,7 +10030,7 @@ note §8.10): for a verified electorate, routes keep a vote at about one send, 4
 at the group's scope, at N = 30 and 64; for a `Cluster` proposal, 4 794.0 against 17 147.6. For a plain group no route
 opens (§227), and its unrouted `Individual` votes cost more than the group's scope in a partial mesh: 946.9 against
 525.8 and 2 567.9 against 1 746.5 (TLS, g = 3 and 7), 1 483.0 against 1 009.2 (Sparse), and 1.2–1.5× at 30 nodes and
-2.9–3.2× at 64 for a low-in-degree group (§6.2). So the default sends `Individual` only where it measured cheaper. A
+2.9–3.2× at 64 for a low-in-degree group (§6.2). So the default sends `Individual` only where it measured cheaper: where a route can carry the vote. A
 `Groups` proposal forwards as the same full flood as a `Cluster` one, so the Cluster comparison applies to it
 (*inferred*, not measured).
 
@@ -10039,8 +10044,6 @@ opens (§227), and its unrouted `Individual` votes cost more than the group's sc
   1 585.2 at the group's scope**, about 4 % more.
 
 Both show as `electorate_route_floods` rising beside `individual_flood_fallbacks` (`tuning.md`, *Electorate routes*).
-A group larger than `k` (the fleet-wide `consensus_electorate` included) opens no route either, and its votes flood as
-§197 describes.
 
 **The liveness trade** (§197, *One copy of each vote*). A vote over a direct route is one copy; if the writer's queue
 is full it is lost, counted in `dropped_frames`, and the ballot retries after its phase timeout. In §8.10 every ballot
@@ -10066,7 +10069,8 @@ proposers' votes to the decision (`COMMIT`, `consensus/life/…`), and check pro
   electorate_routes::` (`a_plain_group_votes_at_the_groups_scope_with_the_switch_on`,
   `a_default_voter_in_a_verified_electorate_votes_individual_and_warms_a_route`,
   `a_cluster_ballot_votes_individual_by_default`, `with_the_switch_off_every_vote_goes_at_the_proposals_scope`,
-  `a_voter_without_the_electorate_view_votes_at_the_groups_scope_beside_one_with_it`,
+  `a_group_scope_vote_beside_an_individual_one_is_counted_and_both_commit`,
+  `an_electorate_larger_than_k_votes_at_the_groups_scope_without_a_direct_route`,
   `a_default_node_votes_to_the_proposer_beside_one_that_opts_out`) and `cargo test -p mycelium-core --lib --
   votes_to_proposer an_empty_configuration_file`.
 - **Code:** `mycelium-core/src/config.rs` (`GossipConfig::default`, `consensus_votes_to_proposer`); `src/consensus.rs`

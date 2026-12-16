@@ -153,8 +153,8 @@ impl ElectorateRoutes {
     }
 
     /// Whether `peer` already has a direct route of another kind: a forwarding target (the published active set, as
-    /// the shards read it) or a pin.
-    fn direct_otherwise(&self, peer: &NodeId) -> bool {
+    /// the shards read it) or a pin. Also read by the vote's scope choice (`ConsensusEngine::phase2_vote_scope`).
+    pub(crate) fn direct_otherwise(&self, peer: &NodeId) -> bool {
         self.pinned.pin().contains_key(peer)
             || self.active.borrow().iter().take(self.max_forwarding_peers).any(|p| p == peer)
     }
@@ -250,7 +250,16 @@ impl ElectorateRoutes {
 /// no larger than `k`; the proposer a member; and the proposer in this node's own view of the membership (`peers`).
 #[cfg(feature = "consensus")]
 pub(crate) fn route_wanted(g: usize, k: usize, member: bool, in_peers: bool) -> bool {
-    g <= k && member && in_peers
+    group_fits(g, k) && member && in_peers
+}
+
+/// **A group a route can serve** (§8.2 points 2 and 7): `g` members, no more than `k`, this node's resolved fan-out. A
+/// larger group opens no route. Shared by [`route_wanted`] and the vote's scope choice
+/// (`ConsensusEngine::phase2_vote_scope`), which sends a verified electorate's votes `Individual` only where a route can
+/// carry them (#1003's review, round 2).
+#[cfg(feature = "consensus")]
+pub(crate) fn group_fits(g: usize, k: usize) -> bool {
+    g <= k
 }
 
 #[cfg(all(test, feature = "consensus"))]

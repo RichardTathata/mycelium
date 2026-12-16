@@ -13,7 +13,8 @@
 //! - #874 PR 4's rule (design note §9, deprecations §229): [`a_plain_group_votes_at_the_groups_scope_with_the_switch_on`],
 //!   [`a_default_voter_in_a_verified_electorate_votes_individual_and_warms_a_route`],
 //!   [`a_cluster_ballot_votes_individual_by_default`], [`with_the_switch_off_every_vote_goes_at_the_proposals_scope`] and
-//!   [`a_voter_without_the_electorate_view_votes_at_the_groups_scope_beside_one_with_it`]. The tests above them that
+//!   [`a_group_scope_vote_beside_an_individual_one_is_counted_and_both_commit`] and
+//!   [`an_electorate_larger_than_k_votes_at_the_groups_scope_without_a_direct_route`]. The tests above them that
 //!   send votes `Individual` on a `Group` proposal declare it a verified electorate ([`Nodes::declare`]);
 //! - [`a_cross_group_proposal_commits_with_votes_to_the_proposer`]: the `cross_group_propose` path, from a member of
 //!   one group and from a node in neither (which hears no vote at the groups' scope);
@@ -432,6 +433,28 @@ async fn a_default_voter_in_a_verified_electorate_votes_individual_and_warms_a_r
     nodes.stop_routes().await;
 }
 
+/// **An electorate larger than `k` votes at the group's scope where the voter has no direct route** (#1003's review,
+/// round 2). The 14-node mesh (`k` = 8), an electorate of node 0 and eight nodes that do not forward to it: `g` = 9 >
+/// `k`, so no route opens, and an unrouted `Individual` vote was not shown cheaper there (§8.10's g > k cells). Each
+/// voter's votes reach node 0 at `group`, and no voter holds a route. Seen failing first (2026-12-16) on the round-1
+/// rule, which sent every verified electorate's votes `Individual`: "node 1's votes at node 0: [("bound",
+/// "individual"), ("legacy", "individual")], want group".
+#[tokio::test]
+async fn an_electorate_larger_than_k_votes_at_the_groups_scope_without_a_direct_route() {
+    let (nodes, _tallies, voters) = route_mesh(8).await;
+    let id0 = nodes.agents[0].node_id().clone();
+    let k = mycelium_core::config::resolved_fanout(0, 0, ROUTE_N - 1);
+    assert!(voters.len() + 1 > k, "g = {} must exceed k = {k}", voters.len() + 1);
+    for v in route_ballot(&nodes, &voters, WARM, ConsensusConfig::default()).await {
+        let seen = nodes.tap.seen(0, v, WARM);
+        assert!(seen.iter().all(|(_, s)| *s == "group"), "node {v}'s votes at node 0: {seen:?}, want group");
+    }
+    for &v in &voters {
+        assert!(!nodes.agents[v].task_ctx.electorate_routes.contains(&id0), "node {v}: no route for a group larger than k");
+    }
+    nodes.stop_routes().await;
+}
+
 /// **(c) A `Cluster` ballot votes `Individual` on the default configuration.** Three nodes, no group; node 0's cluster
 /// proposal commits, every voter's forms reach it `Individual`, and no other node admits one. Seen failing with
 /// `phase2_vote_scope` planted to keep every proposal's scope (the votes at `cluster`).
@@ -483,15 +506,17 @@ async fn with_the_switch_off_every_vote_goes_at_the_proposals_scope() {
     nodes.stop().await;
 }
 
-/// **(e) A voter without the electorate view beside one with it: both commit.** Three members of a verified
-/// electorate, every node on the default; node 2's vote-scope choice reads no electorate view
-/// (`TEST_NO_ELECTORATE_VIEW_FOR_VOTES`, as a member that has not adopted it yet), node 1's does. Each ballot holds one
-/// voter so the other's vote decides it: node 1's vote reaches node 0 `Individual`, node 2's at `group`, and both
-/// ballots commit — the proposer counts a vote whatever its scope. Seen failing first (2026-12-16) on the PR's previous
-/// rule, every vote `Individual` with the switch on (the hook planted in): node 2's votes reached node 0 at
+/// **(e) A group-scope vote beside an `Individual` one: the proposer counts both, and both ballots commit.** Three
+/// members of a verified electorate, every node on the default. Node 2's vote-scope choice is forced to the group's
+/// scope (`TEST_NO_ELECTORATE_VIEW_FOR_VOTES` returns before any electorate view is read; driving a member that has
+/// not adopted the electorate is not cheap, since a genesis needs every member's answer), node 1's is not. Each ballot
+/// holds one voter so the other's vote decides it: node 1's vote reaches node 0 `Individual`, node 2's at `group`, and
+/// both commit — the proposer counts a vote whatever its scope, so voters that choose differently still decide. This
+/// does not test the rule itself; (a), (b) and the g > k test gate that. Seen failing first (2026-12-16) on the PR's
+/// previous rule, every vote `Individual` with the switch on (the hook planted in): node 2's votes reached node 0 at
 /// `individual`.
 #[tokio::test]
-async fn a_voter_without_the_electorate_view_votes_at_the_groups_scope_beside_one_with_it() {
+async fn a_group_scope_vote_beside_an_individual_one_is_counted_and_both_commit() {
     let group = [0, 1, 2];
     let nodes = Nodes::start(3, &group, star).await;
     nodes.full_mesh_ready(&group).await;

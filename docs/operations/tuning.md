@@ -518,8 +518,11 @@ membership, not pinning: check that the node has discovered its peers (`GossipAg
 
 With `consensus_votes_to_proposer` on (the default since 2.44.0, [deprecations
 §229](../guide/deprecations.md#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)), a node's phase-2 votes go `Individual` to the proposer for a `Cluster` or `Groups`
-proposal and for a verified electorate's `Group` proposal (a plain group's stay at the group's scope), so in a partial
-mesh they would pay the flood above. Its
+proposal and for a verified electorate's `Group` proposal when a route can carry them — at most `k` members, or a
+proposer already a forwarding target or pinned (a plain group's stay at the group's scope, and so do those of an
+electorate larger than `k` at a voter with no direct route: §8.10's g > k cells measured 2 618 against 8 003 first
+placed and 5 194 against 5 001 last placed, [not shown cheaper](what-is-proven.md#unrouted-vote-above-group-scope-past-k)),
+so in a partial mesh they would pay the flood above. Its
 consensus listener therefore opens an **electorate route** to the proposer of each `Group(g)` proposal of a verified
 electorate it admits, when `g` is no larger than its resolved fan-out `k` and the proposer is a member, is in
 its `peers`, and is neither a forwarding target nor pinned (2.44.0, [deprecations

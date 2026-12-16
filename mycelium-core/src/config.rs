@@ -2202,7 +2202,8 @@ pub struct GossipConfig {
     /// `docs/design/consensus-votes-individual.md` §9, option C). When `true`, this node's consensus listener sends both
     /// vote forms it casts — the bound `VoteForValue` and the legacy `VoteWithLocality` — `SignalScope::Individual(proposer)`,
     /// the scope its phase-1 promises and its refusals already use, **for a `Cluster` or `Groups` proposal, and for a
-    /// `Group(g)` proposal when this node holds a verified electorate for `g`**; a `Group` proposal on a plain `grp/`
+    /// `Group(g)` proposal when this node holds a verified electorate for `g` whose vote a route can carry (at most `k`
+    /// members, or a proposer already a forwarding target or pinned)**; a `Group` proposal on a plain `grp/`
     /// roster keeps the group's scope, where an unrouted `Individual` vote measured dearer (the maintainer's decision of
     /// 2026-12-16; `ConsensusEngine::phase2_vote_scope`). Only the vote's address changes: forwarding stays
     /// unconditional (a voter with no direct route to the proposer floods, and relays carry it without admitting it), no

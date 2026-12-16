@@ -1306,9 +1306,20 @@ halves those redial opportunities against §8.6's setting, where every ballot is
 **The maintainer's decision of 2026-12-16** (from #1003's first review): with `consensus_votes_to_proposer` on — now the
 default — a voter sends its phase-2 votes `Individual` to the proposer **only where that is measured cheaper**:
 - a **`Cluster`** proposal: §8.10's Cluster cell, 4 794.0 sends a ballot against 17 147.6 at the cluster's scope;
-- a **`Group(g)`** proposal when **this voter holds a verified electorate for `g`** (`electorate_view(g)` is `Some`):
-  there an electorate route carries the vote (§8, §227), 4.1–14.4 sends a ballot against 512–4 036 at the group's
-  scope in every measured base cell (§8.10).
+- a **`Group(g)`** proposal when **this voter holds a verified electorate for `g`** (`electorate_view(g)` is `Some`)
+  **and a route can carry the vote**: the electorate has at most `k` members (`electorate_routes::group_fits`, the
+  routes' own size test), or the proposer is already a forwarding target or pinned at this voter
+  (`ElectorateRoutes::direct_otherwise`, the routes' own test). There an electorate route, or the direct route that
+  already exists, carries the vote (§8, §227): 4.1–14.4 sends a ballot against 512–4 036 at the group's scope in every
+  measured base cell (§8.10). The proposer's own listener addresses its vote to itself, which stays local.
+
+**An electorate larger than `k` keeps the group's scope** at a voter with no direct route to its proposer (#1003's
+review, round 2): no route opens there, and an unrouted `Individual` vote was not shown cheaper — §8.10's g > k cells
+(g = 15, N = 30, k = 10) measured 2 618 sends against 8 003 at scope first placed, but 5 194 against 5 001 (4 % dearer)
+last placed ([`what-is-proven.md`, the g > k row](../operations/what-is-proven.md#unrouted-vote-above-group-scope-past-k)).
+This also keeps a fleet-wide `consensus_electorate` larger than `k` from flooding its lock votes by default. The
+direct-route clause is what keeps a full mesh's electorate of every node (`g = N`, `k = N − 1`) voting `Individual`:
+there every member is a forwarding target (§6.1's one send a vote).
 
 A `Group` proposal on a **plain `grp/` roster** keeps the group's scope, as before #874. With the switch off every vote
 goes at its proposal's scope, as before #874.
@@ -1380,6 +1391,9 @@ PR 1/2's tests that send votes `Individual` on a `Group` proposal now declare th
 - **A full route set:** §8.10's Cap cell (cap forced to 2, six proposers a voter): **1 646.3 sends a ballot against
   1 585.2 at the group's scope**, about 4 % more, and below the no-route arm's 2 634.4.
 - **A `Cluster` or `Groups` proposal** has no route by design; its `Individual` flood measured below the cluster's.
+- **An electorate larger than `k`** opens no route and keeps the group's scope where the voter has no direct route to the
+  proposer (§9.1): its unrouted vote measured 2 618 against 8 003 first placed and 5 194 against 5 001 last placed, not
+  shown cheaper ([the g > k row](../operations/what-is-proven.md#unrouted-vote-above-group-scope-past-k)).
 
 An operator sees the first two as `electorate_route_floods` rising beside `individual_flood_fallbacks`, and opts the
 electorate's members out with `consensus_votes_to_proposer = false` (§229).
@@ -1399,12 +1413,18 @@ proposal.
 
 Each seen failing first (2026-12-16):
 - `a_plain_group_votes_at_the_groups_scope_with_the_switch_on` (a) and
-  `a_voter_without_the_electorate_view_votes_at_the_groups_scope_beside_one_with_it` (e): failed on the PR's previous
+  `a_group_scope_vote_beside_an_individual_one_is_counted_and_both_commit` (e; it forces one voter's scope with a
+  hook, so it tests that the proposer counts both scopes, not the rule, which (a), (b) and the g > k test gate): failed on the PR's previous
   rule, every vote `Individual` with the switch on (planted back in `phase2_vote_scope`): "node 1's votes at node 0:
   [("bound", "individual"), ("legacy", "individual")], want group"; "node 2 (no view): [… "individual" …]".
 - `a_default_voter_in_a_verified_electorate_votes_individual_and_warms_a_route` (b, on the default configuration) and
   `a_cluster_ballot_votes_individual_by_default` (c): failed with every proposal's scope kept ("node 2's votes at node 0:
   [("bound", "group"), …]"; "[("bound", "cluster"), …]").
+- `an_electorate_larger_than_k_votes_at_the_groups_scope_without_a_direct_route` (round 2; N = 14, k = 8, g = 9):
+  failed on the round-1 rule, every verified electorate's vote `Individual`: "node 1's votes at node 0: [("bound",
+  "individual"), ("legacy", "individual")], want group". With the direct-route clause planted out,
+  `a_third_member_…` (a full mesh, g = 3 > k = 2) failed with its voters' votes at `group`; without the proposer's
+  self-address it failed with node 0's own vote admitted at nodes 1 and 2.
 - `with_the_switch_off_every_vote_goes_at_the_proposals_scope` (d): failed with the switch check removed ("electorate:
   node 1's votes at node 0: [("bound", "individual"), …], want group").
 - `an_empty_configuration_file_is_the_default_configuration` (`mycelium-core`): failed with the field-level

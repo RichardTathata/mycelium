@@ -64,8 +64,9 @@ does not depend on membership).
   [deprecations §197 and §229](../guide/deprecations.md)): with
   [`consensus_votes_to_proposer`](../reference/configuration.md#consensus_votes_to_proposer) (on unless set `false`) a
   node addresses its phase-2 votes to the proposer, as its promises and refusals already are, instead of to the
-  proposal's scope — for a `Cluster` or `Groups` proposal, and for a `Group` proposal of a verified electorate it holds;
-  a plain group's votes stay at the group's scope (`ConsensusEngine::phase2_vote_scope`). Only the address changes: a vote with no direct route to its proposer floods and is relayed without
+  proposal's scope — for a `Cluster` or `Groups` proposal, and for a `Group` proposal of a verified electorate it holds
+  when a route can carry the vote (at most `k` members, or a proposer already a forwarding target or pinned); a plain
+  group's votes, and an electorate's larger than `k` without a direct route, stay at the group's scope (`ConsensusEngine::phase2_vote_scope`). Only the address changes: a vote with no direct route to its proposer floods and is relayed without
   being admitted, like every `Individual` frame, and `individual_flood_fallbacks` counts it.
 - **An `Individual` frame skips a direct route whose writer is backing off** ([deprecations §226](../guide/deprecations.md)):
   a frame to a forwarding target or a pinned peer (`connect_peer`) goes to that peer's writer alone, as before, while

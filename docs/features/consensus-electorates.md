@@ -40,8 +40,10 @@ This feature is turned on in code: `consensus` is a default feature of `mycelium
   before migrating.
 - [`consensus_votes_to_proposer`](../reference/configuration.md#consensus_votes_to_proposer): this node sends its
   phase-2 votes `Individual` to the proposer instead of at the proposal's scope, as its promises and refusals already
-  go — **only for a `Cluster` or `Groups` proposal, or a `Group` proposal of a verified electorate it holds**; a plain
-  group's votes stay at the group's scope, where an unrouted vote measured dearer (the maintainer's decision of
+  go — **only for a `Cluster` or `Groups` proposal, or a `Group` proposal of a verified electorate it holds whose vote a
+  route can carry** (at most `k` members, or a proposer already a forwarding target or pinned); a plain group's votes,
+  and those of an electorate larger than `k` with no direct route, stay at the group's scope, where an unrouted vote
+  measured dearer or not shown cheaper (the maintainer's decision of
   2026-12-16, [design note §9](../design/consensus-votes-individual.md)). **On by default since 2.44.0** (off in
   2.42.0 and 2.43.0, when it sent every vote `Individual`; [deprecations §197 and §229](../guide/deprecations.md));
   set it `false` to opt out, and nodes with it on and off mix in any order. Where a vote goes `Individual` it saves
