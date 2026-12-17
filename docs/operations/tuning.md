@@ -516,9 +516,15 @@ membership, not pinning: check that the node has discovered its peers (`GossipAg
 
 ### Electorate routes (`consensus_votes_to_proposer`)
 
-With `consensus_votes_to_proposer` on, a node's phase-2 votes go `Individual` to the proposer, so in a partial mesh
-they would pay the flood above. Its consensus listener therefore opens an **electorate route** to the proposer of each
-`Group(g)` proposal it admits, when `g` is no larger than its resolved fan-out `k` and the proposer is a member, is in
+With `consensus_votes_to_proposer` on (the default since 2.44.0, [deprecations
+§229](../guide/deprecations.md#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)), a node's phase-2 votes go `Individual` to the proposer for a `Cluster` or `Groups`
+proposal and for a verified electorate's `Group` proposal when a route can carry them — at most `k` members, or a
+proposer already a forwarding target or pinned (a plain group's stay at the group's scope, and so do those of an
+electorate larger than `k` at a voter with no direct route: §8.10's g > k cells measured 2 618 against 8 003 first
+placed and 5 194 against 5 001 last placed, [not shown cheaper](what-is-proven.md#unrouted-vote-above-group-scope-past-k)),
+so in a partial mesh they would pay the flood above. Its
+consensus listener therefore opens an **electorate route** to the proposer of each `Group(g)` proposal of a verified
+electorate it admits, when `g` is no larger than its resolved fan-out `k` and the proposer is a member, is in
 its `peers`, and is neither a forwarding target nor pinned (2.44.0, [deprecations
 §227](../guide/deprecations.md#227-electorate-routes-a-voter-holds-a-direct-route-to-a-proposer-it-heard-while-consensus_votes_to_proposer-is-on-2440)).
 No pinning is needed for consensus. A node holds at most `k` routes; they sit outside `max_active_connections`, and
@@ -543,6 +549,12 @@ keep a connection to. Check:
   `max_connections`, or behind one address with `max_connections_per_source` set, refuses some of them: read
   `gossip_inbound_per_source_refused_total` there, and raise the cap or the per-source limit.
 - **A certificate refusal** on the proposer's side under `[tls]` (`gossip_mesh_handshakes_refused_total` there).
+
+**What it costs when routes do not hold.** Every vote floods. Measured (design note §8.10, N = 30, g = 5): a proposer
+all four voters cannot dial cost about 21 700 sends over 12 ballots against 12 527 at the group's scope, **about
+1.7×**, the scope arm unpaired; a full route set (the Cap cell, cap forced to 2) cost 1 646 sends a ballot against
+1 585, about 4 % more. If the cause cannot be fixed, opt the electorate's members out with
+`consensus_votes_to_proposer = false`: their votes go at the group's scope again and they open no route.
 
 **How it reads beside `individual_flood_fallbacks`.** With the switch on and routes holding, `individual_flood_fallbacks`
 falls for consensus traffic, so re-baseline it when you turn the switch on. Every route flood is also a fallback.

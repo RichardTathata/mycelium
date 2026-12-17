@@ -2189,33 +2189,37 @@ pub struct GossipConfig {
     /// survives a restart; and a migration this node completes asks each promiser where its acceptance was made
     /// and, when every report names its group, hears only acceptances made in the successor, so a member of both
     /// electorates no longer hands the successor an acceptance its predecessor outvoted. When a report's group is
-    /// unknown the carry hears every report, as before. `false` (default in 2.41.0; the default becomes `true` one
-    /// MINOR later) writes the record as 2.40.0 did and carries as 2.40.0 did. Every node from 2.41.0 keeps the
+    /// unknown the carry hears every report, as before. `false` (the default; still off at 2.44.0, and no release
+    /// is set for its flip: critique plan row CR30) writes the record as 2.40.0 did and carries as 2.40.0 did. Every node from 2.41.0 keeps the
     /// group in memory, **reads** both record shapes and answers the question whatever this says; a release before
     /// 2.41.0 reads a `0x05` record as no record and ignores the question, so turn it on only once every node is
     /// at 2.41.0 or later — on the node that completes the migration and on every member of both electorates —
-    /// and do not downgrade below it afterwards. Env `GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP`.
-    #[serde(default)]
+    /// and do not downgrade below it afterwards. Env `GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP`. No field-level
+    /// `#[serde(default)]`: a file that does not name the key takes the struct's default, whatever it becomes.
     pub consensus_record_acceptance_group: bool,
 
-    /// **Address this node's phase-2 votes to the proposer** (#874, `docs/design/consensus-votes-individual.md`,
-    /// option C). When `true`, this node's consensus listener sends both vote forms it casts — the bound
-    /// `VoteForValue` and the legacy `VoteWithLocality` — `SignalScope::Individual(proposer)`, the scope its phase-1
-    /// promises and its refusals already use, instead of the scope the proposal arrived with (`Group`, `Groups` or
-    /// `Cluster`). Only the vote's address changes: forwarding stays unconditional (a voter with no direct route to the
-    /// proposer floods, and relays carry it without admitting it), no signed byte changes, and the proposer counts a
-    /// vote however it is addressed, so a fleet may mix nodes with it on and off. With it on, the other members stop
-    /// admitting this node's votes (none reads them), `individual_flood_fallbacks` counts the votes that had no direct
-    /// route, and `gossip_signals_delivered_total{kind="consensus.vote"}` falls on every node but the proposer. In a
-    /// full mesh it sends `(g − 1)²` times fewer frames per vote; in a partial mesh an electorate whose members few
-    /// nodes hold as forwarding targets can pay more (the note's § Measured). With it on, this node also opens an
-    /// **electorate route** — a direct route, used while its writer is connected — to the proposer of a `Group(g)`
-    /// proposal it admitted when `g` is no larger than its resolved fan-out `k` (at most `k` routes), which recovers
-    /// the one-send vote in a partial mesh; a group larger than `k` has none, and its votes flood
-    /// (`deprecations.md` §227). `false` (default in this release; the default becomes `true` one MINOR later) sends
-    /// votes at the proposal's scope, as before, and opens no route (`deprecations.md` §197).
-    /// Env `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`.
-    #[serde(default)]
+    /// **Address this node's phase-2 votes to the proposer where that is cheaper** (#874,
+    /// `docs/design/consensus-votes-individual.md` §9, option C). When `true`, this node's consensus listener sends both
+    /// vote forms it casts — the bound `VoteForValue` and the legacy `VoteWithLocality` — `SignalScope::Individual(proposer)`,
+    /// the scope its phase-1 promises and its refusals already use, **for a `Cluster` or `Groups` proposal, and for a
+    /// `Group(g)` proposal when this node holds a verified electorate for `g` whose vote a route can carry (at most `k`
+    /// members, or a proposer already a forwarding target or pinned)**; a `Group` proposal on a plain `grp/`
+    /// roster keeps the group's scope, where an unrouted `Individual` vote measured dearer (the maintainer's decision of
+    /// 2026-12-16; `ConsensusEngine::phase2_vote_scope`). Only the vote's address changes: forwarding stays
+    /// unconditional (a voter with no direct route to the proposer floods, and relays carry it without admitting it), no
+    /// signed byte changes, and the proposer counts a vote however it is addressed, so a fleet may mix nodes with it on
+    /// and off. Where a vote goes `Individual`, the other members stop admitting it (none reads it),
+    /// `individual_flood_fallbacks` counts the votes that had no direct route, and
+    /// `gossip_signals_delivered_total{kind="consensus.vote"}` falls on every node but the proposer. With it on, this
+    /// node also opens an **electorate route** — a direct route, used while its writer is connected — to the proposer of
+    /// a `Group(g)` proposal of a verified electorate it admitted when `g` is no larger than its resolved fan-out `k` (at
+    /// most `k` routes), which keeps the vote at about one send in a partial mesh (`deprecations.md` §227). Where no
+    /// route holds — a proposer its voters cannot dial, a full route set — the vote floods, which can cost more than the
+    /// group's scope (about 1.7× for an undialable proposer in the note's §8.10). **`true` by default since 2.44.0**
+    /// (#874 PR 4, `deprecations.md` §229; `false` in 2.42.0 and 2.43.0, when it sent every vote `Individual`).
+    /// `false` opts out: every vote goes at the proposal's scope, as before #874, and no route opens
+    /// (`deprecations.md` §197). Env `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`. No field-level `#[serde(default)]`: a file
+    /// that does not name the key takes the struct's default (`true`), not `bool::default()`.
     pub consensus_votes_to_proposer: bool,
 
     /// **The electorate group the cluster-scoped exclusive verbs decide in** — `distributed_lock`,
@@ -2636,7 +2640,7 @@ impl Default for GossipConfig {
             profile:                       None,
             consensus_require_electorate:  false,
             consensus_record_acceptance_group: false,
-            consensus_votes_to_proposer:   false,
+            consensus_votes_to_proposer:   true,
             consensus_electorate:          None,
             egress:                        EgressPolicy::default(),
             egress_credentials:            Vec::new(),
@@ -4760,18 +4764,22 @@ mod tests {
 
     /// **`GOSSIP_CONSENSUS_VOTES_TO_PROPOSER` sets `consensus_votes_to_proposer`** (#874 PR 2), read as its sibling
     /// `GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP` is: `1`, `true`, `yes`, `on` turn it on; any other value turns it
-    /// off; unset leaves the file's value. Off by default. Seen failing first with the variable not read.
+    /// off; unset leaves the file's value, either way. On by default since 2.44.0 (#874 PR 4; seen failing first with
+    /// the default still `false`), and a node opts out with the variable or the field. Seen failing first with the
+    /// variable not read.
     #[test]
     fn the_votes_to_proposer_switch_comes_from_the_environment() {
         let _lock = env_test_lock();
         let var = "GOSSIP_CONSENSUS_VOTES_TO_PROPOSER";
         let _guard = EnvGuard(&_lock, var, std::env::var(var).ok());
         set_test_env(&_lock, var, None);
-        assert!(!GossipConfig::default().consensus_votes_to_proposer, "off by default");
-        let mut cfg = GossipConfig::default();
-        cfg.consensus_votes_to_proposer = true;
-        cfg.apply_env_overrides().unwrap();
-        assert!(cfg.consensus_votes_to_proposer, "unset leaves the file's value");
+        assert!(GossipConfig::default().consensus_votes_to_proposer, "on by default since 2.44.0");
+        for file in [true, false] {
+            let mut cfg = GossipConfig::default();
+            cfg.consensus_votes_to_proposer = file;
+            cfg.apply_env_overrides().unwrap();
+            assert_eq!(cfg.consensus_votes_to_proposer, file, "unset leaves the file's value");
+        }
         for (v, want) in [("1", true), ("true", true), ("yes", true), ("on", true), ("0", false), ("false", false), ("off", false)] {
             set_test_env(&_lock, var, Some(v));
             let mut cfg = GossipConfig::default();
@@ -4779,6 +4787,32 @@ mod tests {
             cfg.apply_env_overrides().expect("a boolean applies");
             assert_eq!(cfg.consensus_votes_to_proposer, want, "{v}");
         }
+    }
+
+    /// **An empty configuration file is `GossipConfig::default()`, field for field** (#1003's review, finding 5). The
+    /// struct's `#[serde(default)]` fills every missing key from `GossipConfig::default()`; a field-level
+    /// `#[serde(default)]` would fill its key from the field type's own default instead, so a field whose `Default`
+    /// value differs from its type's (a `bool` that defaults to `true`, as `consensus_votes_to_proposer` does since
+    /// 2.44.0) would read differently from a file that never names it. This holds every field at once, including the
+    /// ones whose default flips later.
+    #[test]
+    fn an_empty_configuration_file_is_the_default_configuration() {
+        let parsed: GossipConfig = toml::from_str("").expect("an empty file parses");
+        assert_eq!(parsed, GossipConfig::default());
+    }
+
+    /// **A configuration file keeps `consensus_votes_to_proposer`'s default when it does not name the key, and opts out
+    /// when it says `false`** (#874 PR 4). The struct's `#[serde(default)]` fills a missing key from
+    /// `GossipConfig::default()`; a field-level `#[serde(default)]` would fill it from `bool::default()`, so a file that
+    /// never mentions the switch would have kept it off after the default flipped. Seen failing first with the default
+    /// still `false`, and again with the field-level attribute put back.
+    #[test]
+    fn a_file_without_the_votes_to_proposer_key_keeps_the_default_and_a_file_can_opt_out() {
+        let (cfg, _) = GossipConfig::parse_file_text("bind_port = 7946\n").expect("parses");
+        assert!(cfg.consensus_votes_to_proposer, "a file that does not name the key keeps the default, on");
+        let (cfg, unknown) = GossipConfig::parse_file_text("consensus_votes_to_proposer = false\n").expect("parses");
+        assert!(!cfg.consensus_votes_to_proposer, "a file opts out");
+        assert!(unknown.is_empty(), "{unknown:?}");
     }
 
     /// The three new variables are applied, and a malformed named-token entry refuses the

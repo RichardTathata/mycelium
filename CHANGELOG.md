@@ -9,6 +9,47 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Behaviour change: `consensus_votes_to_proposer` is on by default; a vote goes to the proposer only where that is
+  measured cheaper** (#874 PR 4; `deprecations.md` §229; design note §9; the maintainer's decision of 2026-12-16). With
+  the switch on, a consensus acceptor sends both phase-2 vote forms `Individual` to the proposer **only for a `Cluster`
+  or `Groups` proposal, or a `Group` proposal of a verified electorate it holds whose votes a route can carry** (at most
+  `k` members, or a proposer already a forwarding target or pinned), and opens electorate routes (§227) for the latter;
+  **a plain group's votes stay at the group's scope**, and so do a verified electorate's larger than `k` at a voter with
+  no direct route (§8.10's g > k cells: 2 618 against 8 003 first placed, 5 194 against 5 001 last placed; not shown
+  cheaper, `what-is-proven.md`), where an unrouted `Individual` vote measured dearer
+  (§8.10's no-route arms; §6.2). The scope is chosen in one place, `ConsensusEngine::phase2_vote_scope`. **For operators
+  who turned the switch on in 2.42.0 or 2.43.0:** it sent every vote `Individual`; a plain group's votes now go at the
+  group's scope again (declare the group an electorate to keep one-send votes). A configuration file that does not name
+  the key takes the new default: the field-level `#[serde(default)]` is removed from `consensus_votes_to_proposer` and
+  from `consensus_record_acceptance_group` (whose default stays `false`; `configuration.md`'s stale "`true` one MINOR
+  later" is corrected). **The degraded cases**, for a verified electorate: a proposer its voters cannot dial floods every
+  vote, about 1.7× the group's scope (about 21 700 sends against 12 527 over 12 ballots, N = 30, g = 5; the scope arm
+  unpaired); a full route set cost 1 646 sends a ballot against 1 585 (the Cap cell). **Opt out** with
+  `consensus_votes_to_proposer = false` or `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER=false`: every vote at its proposal's
+  scope and no route, as 2.43.0's default. Nodes on and off mix in any order. The design note's §8.10 and
+  `what-is-proven.md` now give each Undialable run's ratio separately (about 1.7× in the run of record, about 1.15× in
+  the earlier run with one voter dialable). *Check:* `cargo test --lib --features tls,test-frame-filter --
+  consensus_votes_to_proposer_tests:: electorate_routes::` and `cargo test -p mycelium-core --lib -- votes_to_proposer
+  an_empty_configuration_file`.
+- **Behaviour change: `consensus_votes_to_proposer` is on by default, and electorate routes with it** (#874 PR 4;
+  `deprecations.md` §229; design note §9). A consensus acceptor that does not set the switch now sends both phase-2
+  vote forms `Individual` to the proposer, as its promises and refusals already go, instead of at the proposal's scope,
+  and opens electorate routes (§227) to the proposers of the verified electorates of at most `k` members it votes in:
+  the other members stop admitting and verifying its votes, `individual_flood_fallbacks` falls for consensus traffic
+  where routes hold, `gossip_signals_delivered_total{kind="consensus.vote"}` falls on non-proposers, and a node opens
+  up to `k` more outbound connections. A configuration file that does not name the key takes the new default (the
+  field no longer carries a field-level `#[serde(default)]`, which would have read a missing key as `false`). **The
+  degraded case:** when a proposer's voters cannot dial it, no route holds and every vote floods; measured, that cost
+  about 1.7× the group's scope (about 21 700 sends against 12 527 over 12 ballots, N = 30, g = 5; the scope arm on a
+  mesh of its own, unpaired; design note §8.10). **Opt out** with `consensus_votes_to_proposer = false` or
+  `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER=false`: votes go at the proposal's scope and no route opens, as in 2.43.0. Nodes
+  on and off mix in any order. The design note's §8.10 and `what-is-proven.md` now give each Undialable run's ratio
+  separately (about 1.7× in the run of record, about 1.15× in the earlier run with one voter dialable). *Check:*
+  `cargo test --lib --features tls,test-frame-filter -- consensus_votes_to_proposer_tests:: electorate_routes::` and
+  `cargo test -p mycelium-core --lib -- votes_to_proposer` (`a_default_node_votes_to_the_proposer_beside_one_that_opts_out`,
+  `the_votes_to_proposer_switch_comes_from_the_environment`,
+  `a_file_without_the_votes_to_proposer_key_keeps_the_default_and_a_file_can_opt_out`); the random-partial-mesh gate
+  `test_individual_consumers_over_random_partial_meshes` pins the switch off, so both vote addresses stay covered.
 - **Fixed: a change of roots could have its own certificate record written back to the old one** (2026-12-16; found as
   the intermittent `after_narrowing_a_node_without_a_judged_successor_record_has_no_trusted_key`). A change of roots
   that changes the certificate a node presents for the same key wrote the new record to the KV and then registered it

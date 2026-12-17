@@ -147,7 +147,7 @@ the notice.
 | 192 | code that read a bridged MCP server's error text (`connect_mcp_server`'s `McpError`, or a forwarded call's `-32000`/`-32603` message), expecting the HTTP client's message with the URL; a bridged call that ran longer than 30 s; a server whose answers exceed 10 MiB | 2.42.0 (#905) | read the class (`data.reason` on a forward's error; the error's text names `scheme://host:port` and the class); keep a bridged call under 30 s, the `/mcp` door's own wait | **No** — a behaviour change at run time ([§192](#192-a-bridged-mcp-servers-errors-are-classes-a-forward-waits-at-most-30-s-an-answer-is-read-up-to-10-mib-2420-905)) |
 | 193 | an operator or script that relied on a peer writer's dial to a down peer on the same host *succeeding* now and then (a self-connect, #895); code that builds `SystemStats` or `mycelium_core::writer::WriterTiming` with a struct literal | 2.42.0 (#895) | nothing for the dial (the socket was never the peer); add `outbound_self_connects_refused` / `self_connects` to a struct literal | **Yes**, for the struct literals; no, for the dial ([§193](#193-a-dial-that-connects-to-itself-is-refused-and-counted-2420-895)) |
 | 196 | a fleet holding a consent certificate whose grade sits under `1.3.6.1.4.1.32473.7.1`, or a CA certificate carrying `caGeneration` under `1.3.6.1.4.1.32473.2.1` (minted by a test build with `provisional-consent-grade` or `provisional-ca-generation`, or written by hand); an operator who relied on a shipped binary refusing `tls issue --consent`, a `gateway_consent_principals` table, a consent decision, `mycelium dev consent` or `tls commit` | 2.42.0 (identity-and-lifecycle I7 and I2; the registered IANA PEN 67762) | re-issue such a certificate under the registered arc (`tls issue --consent`; a successor from a fresh CA with `tls commit`); leave `gateway_consent_principals` empty where no consent principal should decide; upgrade every node before any succession | **Yes**, for an exhaustive `match` on `CaGenerationError` or `CaCommitError` (now `#[non_exhaustive]`; `CaGenerationError` gains `Retired`); otherwise **no** — a behaviour change: a certificate under the retired arc is refused by name in every build, and every build now issues and reads the registered one ([§196](#196-the-consent-grade-and-cageneration-extensions-are-issued-and-read-under-the-registered-iana-pen-67762-a-certificate-under-the-documentation-pen-arc-32473-is-refused-2420-identity-and-lifecycle-i7-and-i2)) |
-| 197 | an embedder whose in-process Rust code subscribes to `consensus.vote` and reads other proposers' phase-2 votes; a dashboard or alert on `individual_flood_fallbacks` (`/stats`) or on `gossip_signals_delivered_total{kind="consensus.vote"}`; a recording replayed across the switch; code that builds `GossipConfig` with an exhaustive struct literal (it is `#[non_exhaustive]`, §109) | 2.42.0 (#874, PR 2; the default flips one MINOR later) | nothing while the switch is off. Turning it on: read votes only at their proposer; re-baseline the two counters; in a partial mesh, check the electorate's sends first (the design note's § Measured) | No — off by default; with it on, a behaviour change at run time ([§197](#197-phase-2-votes-addressed-to-the-proposer-behind-consensus_votes_to_proposer-off-by-default-2420-874)) |
+| 197 | an embedder whose in-process Rust code subscribes to `consensus.vote` and reads other proposers' phase-2 votes; a dashboard or alert on `individual_flood_fallbacks` (`/stats`) or on `gossip_signals_delivered_total{kind="consensus.vote"}`; a recording replayed across the switch; code that builds `GossipConfig` with an exhaustive struct literal (it is `#[non_exhaustive]`, §109) | 2.42.0 (#874, PR 2); on by default from 2.44.0 (PR 4) | read votes only at their proposer; re-baseline the two counters; in a partial mesh, check the electorate's sends first (the design note's § Measured), and opt out with `consensus_votes_to_proposer = false` where they matter | No — from 2.44.0 a behaviour change at run time on every node that does not opt out ([§197](#197-phase-2-votes-addressed-to-the-proposer-behind-consensus_votes_to_proposer-off-by-default-2420-874)) |
 | 198 | code that passes an `ed25519_dalek::SigningKey` (or `VerifyingKey`) built with `ed25519-dalek` 2 to a Mycelium function — `ClientSigner::new` / `with_instance`, `mycelium_core::tls::sign_bytes`, `CaCommitment::sign`, `PresentedCall::sign`, `CatalogReply::signed`, `FederationEdge::with_signing_key`, the audit and role-claim `sign`s, a companion's `Award::signed`, `ContractNet::offer_signed` / `close` / `assess`, `InstallableEntry::signed_by` / `accepted_by`, `Provisioner::with_install_rights` or the wasm host's `tools` functions (the full list with lines in §198) — or that reads `NodeTls::signing_key()` into an `ed25519-dalek` 2 type | 2.42.0 (rust-ecosystem-watch W10) | depend on `ed25519-dalek = "3"`; build keys with `SigningKey::from_bytes` as before; for random keys, fill 32 bytes from the OS (`getrandom::fill`) and call `from_bytes`, or `SigningKey::generate` with a `rand_core` 0.10 RNG | **Yes** — a type mismatch between the two major versions; no signature, key encoding or acceptance changes ([§198](#198-ed25519-dalek-3-the-signing-key-in-the-public-api-is-ed25519-dalek-3s-signatures-and-acceptance-are-unchanged-2420)) |
 | 199 | a capacity plan or alert that assumed a seed every node bootstraps to carries no inbound forwarding connection or anti-entropy pull once SWIM has de-pinned it | 2.42.0 (#917) | budget three inbound connections and three pulls per resync window per bootstrap peer (about `3/q` with membership views holding a fraction *q*) | No — a behaviour change at run time ([§199](#199-a-seed-every-node-bootstraps-to-keeps-three-inbound-forwarders-through-the-de-pin-2420-917)) |
 | 200 | building `mycelium-wasm-host` (or `examples/coop` with `wasm`) on Rust older than 1.97; a hosted component that uses the threads proposal (a shared memory, an atomic instruction); one whose linear memories together pass the memory cap, or whose tables pass 1 000 000 elements; a metered component with no room in its budget for one unit of fuel per page it grows | 2.42.0 (rust-ecosystem-watch W4, wasmtime 48.0.11 → 51.0.1) | build with 1.97 or later; rebuild a component without atomics or shared memory; raise `with_memory_limit` for the total; leave fuel for the pages a call grows. A component that uses wide arithmetic (§187) compiles again | For the floor, **yes** (cargo names the `rust-version`); the rest are behaviour changes at install and at run time ([§200](#200-the-wasm-host-runs-on-wasmtime-51-wide-arithmetic-compiles-again-threads-are-refused-the-memory-cap-is-the-instances-total-and-the-hosts-floor-is-rust-197-2420)) |
@@ -179,6 +179,7 @@ the notice.
 | 226 | an embedder or companion that pins a peer (`connect_peer`), as `mycelium-tuple-space` does between its primary and secondary, or that pins an electorate before turning on `consensus_votes_to_proposer` (§197); a dashboard or alert on `individual_flood_fallbacks` or `dropped_frames` (`/stats`); code that builds a `mycelium_core::writer::WriterEntry` by struct expression or calls `run_peer_writer` | 2.44.0 (§226) | add `backing_off` to a `WriterEntry` literal and to a `run_peer_writer` call; re-baseline the two counters: an Individual frame to a pinned peer or forwarding target whose writer is backing off now floods (a bounded flood per frame to a dead peer) instead of being lost | **Yes** for the `WriterEntry` literal and the `run_peer_writer` call; **no** for the routing change ([§226](#226-an-individual-frame-skips-a-direct-route-whose-writer-is-backing-off-and-floods-2440)) |
 | 227 | an operator or embedder running `consensus_votes_to_proposer` on (§197); a dashboard or alert on `individual_flood_fallbacks`, `dropped_frames` or a node's outbound connection count; a proposer near its `max_connections` or `max_connections_per_source`; code that builds a `SystemStats` by struct expression | 2.44.0 (#874 PR 3a) | add `electorate_routes` and `electorate_route_floods` to a `SystemStats` literal (or build with `..`); re-baseline `individual_flood_fallbacks` (it falls for consensus traffic) and the connection counts: with the switch on, a node opens up to `k` more outbound connections (plus orphans of a removal race, brief with a non-zero `writer_idle_timeout_secs`), to proposers of its groups of at most `k` members | **Yes** for the `SystemStats` literal; **no** for the routes ([§227](#227-electorate-routes-a-voter-holds-a-direct-route-to-a-proposer-it-heard-while-consensus_votes_to_proposer-is-on-2440))  |
 | 228 | an operator who reads `commit_conflicts`, `mycelium_electorate_carry_conflicts_total`, the carry-conflict warning or a completion's `conflicts` while migrating between overlapping electorates with `consensus_record_acceptance_group` off at the carrier | unreleased (#1009) | read a new carry conflict as the stranded acceptance §107 describes; turn `consensus_record_acceptance_group` on at the carrier to prevent it | **No** — a counter and a report; nothing that is decided or read changes ([§228](#228-a-carry-superseded-at-the-live-record-counts-a-conflict-when-the-carriers-own-acceptor-holds-another-value-above-it-unreleased-1009)) |
+| 229 | every operator or embedder of a node that does not set `consensus_votes_to_proposer` (file, `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, or code); an operator who set it on in 2.42.0 or 2.43.0 (a plain group's votes return to the group's scope); an embedder whose in-process code reads other proposers' phase-2 votes; a dashboard or alert on `individual_flood_fallbacks`, `gossip_signals_delivered_total{kind="consensus.vote"}`, `electorate_route_floods` or a node's outbound connection count; a proposer near its `max_connections`; a verified electorate whose voters cannot dial its proposer | 2.44.0 (#874 PR 4) | nothing, to take the default; re-baseline those counters and connection counts; where an electorate's proposer cannot be dialled from its voters (about 1.7× the group scope's sends, measured), or to keep 2.43.0's default behaviour, set `consensus_votes_to_proposer = false` on the nodes concerned, in any order; to get one-send votes for a plain group, declare it an electorate | **No** — a behaviour change at run time on every node that does not opt out ([§229](#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8124,6 +8125,17 @@ release; the default becomes `true` one MINOR later**, when this entry is amende
 ledger. **Amended at 2.43.0:** the default stays `false` in 2.43.0, and the flip moved to **v2.44.0** — a consensus
 default changes in its own reviewed pull request (design note #874's PR 4), not in a release cut.
 
+**Amended at 2.44.0: the default is `true`, and the switch narrows where a vote goes** (#874 PR 4;
+[§229](#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)). With the switch on — now the default — a vote goes `Individual(proposer)` only for a `Cluster`
+or `Groups` proposal, or a `Group` proposal of a verified electorate the voter holds (where electorate routes, §227,
+carry it); **a plain group's vote stays at the group's scope**, which a node with the switch on in 2.42.0 or 2.43.0 sent
+`Individual`. The items under *What you may notice with it on* below apply to those votes only. A configuration file
+that does not name `consensus_votes_to_proposer` takes the new default. **To opt out**, set
+`consensus_votes_to_proposer = false` in the node's configuration or `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER=false` (any value
+other than `1`, `true`, `yes`, `on` turns it off); the node then votes at the proposal's scope and opens no route, as
+2.43.0 did on its default. The mixed-fleet promise is unchanged: a 2.44.0 node on the default and a node that opts out,
+or runs 2.43.0 or earlier, commit each other's proposals in either direction. The switch stays until 3.0.0's ledger.
+
 - **What the switch changes, on the node that has it on.** Only where its own votes go. Its proposals, its
   promises, its refusals and how it counts the votes it receives are as before.
 - **What stays the same.** No signed byte (the scope is a frame field), no wire version, no `ConsensusMsg` variant.
@@ -8140,7 +8152,7 @@ default changes in its own reviewed pull request (design note #874's PR 4), not 
   votes. (A group proposal from a node outside the group's roster is refused `NotAMember` before anything is sent,
   since 2.32.0 — §24 — so it gains nothing here.)
 
-**What you may notice with it on:**
+**What you may notice with it on** (by default from 2.44.0):
 - **`individual_flood_fallbacks`** (`/stats`, `SystemStats`) counts a vote whose voter
   has no direct route to its proposer. In a partial mesh it rises, and an alert tuned on it for RPC pairs
   (`tuning.md`) will fire more.
@@ -8153,8 +8165,10 @@ default changes in its own reviewed pull request (design note #874's PR 4), not 
   every member that forwards it, up to `g − 1` copies; one lost copy costs nothing. Addressed to the proposer over a
   direct route, the vote is one hand-off to one writer (`try_send`): if that writer's queue is full the vote is lost
   (counted at the sender in `dropped_frames`, which is not by kind, and not in `consensus_signal_drops`), and the ballot
-  has to retry after its phase timeout. A vote that floods still travels several paths. Weigh this before the default
-  flips (the note's PR 4); promises and refusals already travel this way.
+  has to retry after its phase timeout. A vote that floods still travels several paths. Promises and refusals already
+  travel this way. **Weighed at 2.44.0** (the design note's §9.5): in the measurement every ballot committed in every
+  cell, and a lost copy is counted; how many ballots retried after a lost copy was not measured. From 2.44.0 the trade
+  applies by default, to a verified electorate's and a `Cluster` or `Groups` proposal's votes only.
 - **Decision traces.** With a decision sink attached, a node's own delivery of each vote it addresses to another
   node fails its local admission (`Individual(proposer)` admits only the proposer) and records a `signal.admission`
   refusal, `scope_not_admitted` — about two records per voter per ballot that were not there before. Its promises
@@ -8183,13 +8197,18 @@ literal breaks. With the switch off nothing changes.
 
 **Migration.** None while it is off. To turn it on: set it on any subset of nodes, in any order. Before the default
 flips, re-baseline the two counters above, and move any in-process reader of other proposers' votes to the
-decision (`COMMIT`, `consensus/life/…`).
+decision (`COMMIT`, `consensus/life/…`). **Upgrading to 2.44.0:** do the same before the upgrade, or set
+`consensus_votes_to_proposer = false` on the nodes that should keep the old address; nodes may be upgraded in any
+order.
 
 - ***Check:*** `cargo test --lib consensus_votes_to_proposer_tests` — with the switch on, a third member admits no
   phase-2 vote and with it off it does; a pair with one node on and one off commits both ways, each vote at its
   voter's scope; a cross-group proposal commits from a member and from a node in neither group, and no node but the
   proposer admits a vote; in a line and in random partial meshes a vote reaches an unpeered proposer through relays
-  that do not admit it. `mycelium-core`'s `the_votes_to_proposer_switch_comes_from_the_environment`.
+  that do not admit it; `a_default_node_votes_to_the_proposer_beside_one_that_opts_out` — a node on the default votes
+  `Individual` and one that opts out votes at the group's scope, each proposing to the other (2.44.0). `mycelium-core`'s
+  `the_votes_to_proposer_switch_comes_from_the_environment` (on by default; the variable turns it on or off) and
+  `a_file_without_the_votes_to_proposer_key_keeps_the_default_and_a_file_can_opt_out` (2.44.0).
 - **Code:** `src/consensus.rs` (`run_consensus_listener`, where the vote's scope is chosen);
   `mycelium-core/src/config.rs` (`consensus_votes_to_proposer`); the model's flag, `SlotModel::votes_to_proposer`
   (`mycelium-model/src/slot.rs`).
@@ -9929,8 +9948,8 @@ to a routed peer that flooded because its writer was not connected), the same ke
 `gossip_electorate_routes` (gauge) and `gossip_electorate_route_floods_total`. A sustained rise in the second, beside
 `individual_flood_fallbacks`, says the routes are not holding.
 
-**With the switch off nothing changes.** PR 4 of the design note, which flips the switch's default, amends §197 to say
-that routes come with it.
+**With the switch off nothing changes.** **Amended at 2.44.0:** the switch is on by default, so routes open on every
+node that does not opt out ([§229](#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)).
 
 **Will the compiler tell me?** For a `SystemStats` struct literal, yes: it gains two fields. For the routes, no: they
 are a run-time change. No wire, frame, `ConsensusMsg` variant or configuration field changes; the warm-up is the
@@ -9974,3 +9993,86 @@ Turning `consensus_record_acceptance_group` on at the carrier prevents it.
 - ***Check:*** `cargo test --lib --features test-frame-filter -- with_the_group_unrecorded_a_carrier_holding_the_record
   with_the_group_unrecorded_a_recarry`.
 - **Code:** `src/agent/migration.rs` (`carry_slot`, `own_acceptance_above_differs`).
+
+## 229. `consensus_votes_to_proposer` is on by default; votes go to the proposer only for a `Cluster` or `Groups` proposal, or a verified electorate (2.44.0, #874)
+
+**What changes.** `GossipConfig::consensus_votes_to_proposer`, a switch since 2.42.0 and off by default in 2.42.0 and
+2.43.0 ([§197](#197-phase-2-votes-addressed-to-the-proposer-behind-consensus_votes_to_proposer-off-by-default-2420-874)),
+is **`true` by default**, and **what it does is narrowed** (the maintainer's decision of 2026-12-16; design note §9).
+With it on, a node's consensus listener sends both phase-2 vote forms (`VoteForValue`, `VoteWithLocality`) `Individual`
+to the proposer **only**:
+- for a **`Cluster`** proposal, or a **`Groups`** (cross-group) one;
+- for a **`Group(g)`** proposal when this node holds a **verified electorate** for `g` and a route can carry the vote:
+  the electorate has at most `k` members (this node's resolved fan-out, the routes' own size test), or the proposer is
+  already one of this node's forwarding targets or pinned. Then it also opens an **electorate route** to the proposer (§227: a group of at most `k` members, at most `k` routes, outside
+  `max_active_connections`; each proposer gains up to `g − 1` inbound connections per group, against its
+  `max_connections`).
+
+**A `Group` proposal on a plain `grp/` roster keeps the group's scope**, as before #874, and so does **a verified
+electorate larger than `k`** at a voter with no direct route to its proposer: no route opens there, and an unrouted vote
+was not shown cheaper (the design note's §8.10, g = 15 at N = 30: 2 618 sends against 8 003 at scope first placed,
+5 194 against 5 001 last placed; [`what-is-proven.md`](../operations/what-is-proven.md#unrouted-vote-above-group-scope-past-k)).
+This keeps a fleet-wide `consensus_electorate` larger than `k` voting at its scope. With the switch off, every vote goes
+at its proposal's scope and no route opens.
+
+A configuration file that does not name `consensus_votes_to_proposer` takes the new default: the field no longer carries
+a field-level `#[serde(default)]`, which would have read a missing key as `false`.
+
+**For operators who turned the switch on in 2.42.0 or 2.43.0:** it sent every vote `Individual`. From 2.44.0, **a
+plain group's votes go at the group's scope again**: its other members admit and verify them, and the delivered metric
+for `consensus.vote` rises on them. In a full mesh that costs `(g − 1)²` sends a vote instead of one. To keep one-send
+votes for such a group, declare it an electorate (`declare_electorate`).
+
+**Why.** Only the proposer counts a phase-2 vote, and at the proposal's scope every member admits, decodes and
+verifies every other member's votes (`2g(g − 1)` admissions a ballot instead of `2(g − 1)`). Addressed to the proposer,
+a vote is cheaper only where something carries it directly or its flood is no larger than the scope's. Measured (design
+note §8.10): for a verified electorate, routes keep a vote at about one send, 4.1–14.4 sends a ballot against 512–4 036
+at the group's scope, at N = 30 and 64; for a `Cluster` proposal, 4 794.0 against 17 147.6. For a plain group no route
+opens (§227), and its unrouted `Individual` votes cost more than the group's scope in a partial mesh: 946.9 against
+525.8 and 2 567.9 against 1 746.5 (TLS, g = 3 and 7), 1 483.0 against 1 009.2 (Sparse), and 1.2–1.5× at 30 nodes and
+2.9–3.2× at 64 for a low-in-degree group (§6.2). So the default sends `Individual` only where it measured cheaper: where a route can carry the vote. A
+`Groups` proposal forwards as the same full flood as a `Cluster` one, so the Cluster comparison applies to it
+(*inferred*, not measured).
+
+**The degraded cases.** Where a vote goes `Individual` and no route can hold, it floods:
+- **A proposer its voters cannot dial** (a firewall, a connection cap, a refused handshake) while other nodes reach it.
+  Measured (§8.10: N = 30, an electorate of five, all four voters undialable, 12 ballots): **about 21 700 sends with
+  the switch on, with or without routes, against 12 527 at the group's scope — about 1.7×**. The scope arm ran on a
+  mesh of its own, so the two are unpaired. Every ballot committed. In that case the default costs more bandwidth than
+  2.43.0's default did.
+- **A full route set** (more proposers than `k`): §8.10's Cap cell, cap forced to 2, **1 646.3 sends a ballot against
+  1 585.2 at the group's scope**, about 4 % more.
+
+Both show as `electorate_route_floods` rising beside `individual_flood_fallbacks` (`tuning.md`, *Electorate routes*).
+
+**The liveness trade** (§197, *One copy of each vote*). A vote over a direct route is one copy; if the writer's queue
+is full it is lost, counted in `dropped_frames`, and the ballot retries after its phase timeout. In §8.10 every ballot
+committed in every cell; how many retried after a lost copy was not measured (design note §9.5).
+
+**Opting out.** Set `consensus_votes_to_proposer = false` in the node's configuration, or
+`GOSSIP_CONSENSUS_VOTES_TO_PROPOSER=false` (any value but `1`, `true`, `yes`, `on`), or the field in code. The node then
+votes at every proposal's scope and opens no route, exactly as 2.43.0 did on its default. Opt out on an electorate's
+members where its proposer cannot be dialled from them and the sends matter more than the admissions saved. Nodes on
+and off mix in any order and any release, and a voter whose electorate view differs from the proposer's is still
+counted: a proposer counts a vote whatever its scope.
+
+**Will the compiler tell me?** No: a default and a rule at run time. No wire, frame, `ConsensusMsg` variant or signed
+byte changes. A recording made with the switch in another position, or before 2.44.0 with it on, diverges at the first
+vote forward whose scope differs, and the divergence is reported (§197's replay note).
+
+**What you do.** To take the default, nothing; before upgrading, re-baseline `individual_flood_fallbacks`,
+`gossip_signals_delivered_total{kind="consensus.vote"}` and connection counts, move any in-process reader of other
+proposers' votes to the decision (`COMMIT`, `consensus/life/…`), and check proposers near `max_connections`. To keep
+2.43.0's default behaviour, opt out as above.
+
+- ***Check:*** `cargo test --lib --features tls,test-frame-filter -- consensus_votes_to_proposer_tests::
+  electorate_routes::` (`a_plain_group_votes_at_the_groups_scope_with_the_switch_on`,
+  `a_default_voter_in_a_verified_electorate_votes_individual_and_warms_a_route`,
+  `a_cluster_ballot_votes_individual_by_default`, `with_the_switch_off_every_vote_goes_at_the_proposals_scope`,
+  `a_group_scope_vote_beside_an_individual_one_is_counted_and_both_commit`,
+  `an_electorate_larger_than_k_votes_at_the_groups_scope_without_a_direct_route`,
+  `a_default_node_votes_to_the_proposer_beside_one_that_opts_out`) and `cargo test -p mycelium-core --lib --
+  votes_to_proposer an_empty_configuration_file`.
+- **Code:** `mycelium-core/src/config.rs` (`GossipConfig::default`, `consensus_votes_to_proposer`); `src/consensus.rs`
+  (`ConsensusEngine::phase2_vote_scope`, called from `run_consensus_listener`; `warm_electorate_route`). Design:
+  `docs/design/consensus-votes-individual.md` §9 (the decision and the flip) and §8.10 (the measurement).

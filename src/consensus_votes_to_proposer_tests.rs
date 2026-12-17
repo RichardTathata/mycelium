@@ -8,6 +8,14 @@
 //!   ways, on a group proposal in a full mesh;
 //! - [`a_mixed_pair_commits_both_ways_and_each_vote_carries_its_voters_scope`]: one node on and one off, each
 //!   proposing to the other;
+//! - [`a_default_node_votes_to_the_proposer_beside_one_that_opts_out`]: the default (`true` since 2.44.0, #874 PR 4)
+//!   beside a node that opts out, each proposing to the other — seen failing first with the default still `false`;
+//! - #874 PR 4's rule (design note §9, deprecations §229): [`a_plain_group_votes_at_the_groups_scope_with_the_switch_on`],
+//!   [`a_default_voter_in_a_verified_electorate_votes_individual_and_warms_a_route`],
+//!   [`a_cluster_ballot_votes_individual_by_default`], [`with_the_switch_off_every_vote_goes_at_the_proposals_scope`] and
+//!   [`a_group_scope_vote_beside_an_individual_one_is_counted_and_both_commit`] and
+//!   [`an_electorate_larger_than_k_votes_at_the_groups_scope_without_a_direct_route`]. The tests above them that
+//!   send votes `Individual` on a `Group` proposal declare it a verified electorate ([`Nodes::declare`]);
 //! - [`a_cross_group_proposal_commits_with_votes_to_the_proposer`]: the `cross_group_propose` path, from a member of
 //!   one group and from a node in neither (which hears no vote at the groups' scope);
 //! - [`a_vote_reaches_an_unpeered_proposer_through_a_relay_that_does_not_admit_it`] and
@@ -108,6 +116,14 @@ impl Nodes {
             let mut cfg = GossipConfig::default();
             cfg.bind_port = ports[i];
             cfg.health_check_max_jitter_ms = 50;
+            // `[persistence]` on every node, so any group here can be declared a verified electorate (a member without it
+            // refuses the genesis); votes go `Individual` on a `Group` proposal only from a node that holds one (§229).
+            let base = std::env::temp_dir().join(format!("mycelium-votes2p-{}", ports[i]));
+            let _ = std::fs::remove_dir_all(&base);
+            cfg.persistence = Some(crate::config::PersistenceConfig {
+                base_path: base, sync_mode: crate::config::SyncMode::Flush, snapshot_wal_threshold: 1_000,
+                snapshot_interval_secs: 3_600, on_unreadable: crate::config::OnUnreadable::Refuse,
+            });
             cfg_of(i, &mut cfg, &ids);
             agents.push(Arc::new(GossipAgent::new(ids[i].clone(), cfg)));
         }
@@ -160,6 +176,19 @@ impl Nodes {
         assert!(ok, "the mesh never settled: peers {:?}, rosters {:?}",
             self.agents.iter().map(|a| a.peers().len()).collect::<Vec<_>>(),
             group.iter().map(|&m| self.agents[m].mesh().group_members(GROUP).len()).collect::<Vec<_>>());
+    }
+
+    /// [`GROUP`] made a verified electorate of `group`'s members: the first member declares the roster, and every member
+    /// adopts it. A genesis needs every member's answer; retried while merely undecided.
+    async fn declare(&self, group: &[usize]) {
+        let mut declared = Err(crate::ElectorateError::NotDecided(String::new()));
+        for _ in 0..3 {
+            declared = self.agents[group[0]].declare_electorate(GROUP, false).await;
+            if !matches!(declared, Err(crate::ElectorateError::NotDecided(_))) { break; }
+        }
+        assert!(declared.is_ok(), "the electorate was never declared: {declared:?}");
+        let ok = until(Duration::from_secs(20), || group.iter().all(|&m| crate::agent::electorate::view(&self.agents[m].task_ctx, GROUP).is_some())).await;
+        assert!(ok, "a member never adopted the electorate");
     }
 
     /// Whether `sender` answered the proposal for `slot`, decided at `decided`, with a refusal `receiver` admitted that
@@ -231,7 +260,9 @@ fn star(i: usize, cfg: &mut GossipConfig, ids: &[NodeId]) {
 
 fn committed(res: &ConsensusResult) -> bool { matches!(res, ConsensusResult::Committed { .. }) }
 
-/// **The switch's effect, both ways.** Three members in a full mesh; node 0 proposes to the group. With the switch on
+/// **The switch's effect, both ways.** Three members in a full mesh, the group a verified electorate (a plain group's
+/// votes stay at its scope with the switch on, §229: [`a_plain_group_votes_at_the_groups_scope_with_the_switch_on`]);
+/// node 0 proposes to the group. With the switch on
 /// at every node, node 0 admits each member's two vote forms addressed `Individual` to it, and neither other member
 /// admits a phase-2 vote of the other; with it off, the votes come at the group's scope and each member admits the
 /// other's. Seen failing first on the on case with the scope choice reverted: node 0 admitted node 1's votes at
@@ -242,6 +273,7 @@ async fn a_third_member_admits_no_phase_two_vote_with_the_switch_on_and_does_wit
         let group = [0, 1, 2];
         let nodes = Nodes::start(3, &group, |i, c, ids| { star(i, c, ids); c.consensus_votes_to_proposer = on; }).await;
         nodes.full_mesh_ready(&group).await;
+        nodes.declare(&group).await; // a verified electorate: votes `Individual` there with the switch on (§229)
         let slot = format!("votes2p/third/{on}");
         let res = nodes.agents[0].consensus().group_propose(GROUP, &slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
         assert!(committed(&res), "switch {on}: {res:?}");
@@ -252,8 +284,10 @@ async fn a_third_member_admits_no_phase_two_vote_with_the_switch_on_and_does_wit
         }
         if on {
             nodes.markers(&[1, 2], &[1, 2], SignalScope::Group(Arc::from(GROUP))).await;
-            assert_eq!(nodes.tap.at_others(0), vec![],
-                "with the switch on, a member other than the proposer admitted a phase-2 vote");
+            // The genesis ballot (`electorate/…`) is not counted: it is voted before any member holds the electorate,
+            // so its votes go at the group's scope (`phase2_vote_scope`).
+            let others: Vec<_> = nodes.tap.at_others(0).into_iter().filter(|k| k.4 == slot).collect();
+            assert_eq!(others, vec![], "with the switch on, a member other than the proposer admitted a phase-2 vote");
         } else {
             // Each voter's votes reach the other member (one that refused cast none).
             let ok = until(Duration::from_secs(10), || {
@@ -276,6 +310,7 @@ async fn a_member_that_hears_the_proposal_after_the_decision_refuses_it_and_is_n
     let group = [0, 1, 2];
     let nodes = Nodes::start(3, &group, |i, c, ids| { star(i, c, ids); c.consensus_votes_to_proposer = true; }).await;
     nodes.full_mesh_ready(&group).await;
+    nodes.declare(&group).await; // a verified electorate: votes `Individual` there with the switch on (§229)
     let slot = "votes2p/after-decision";
     let held = crate::consensus::hold_proposals(nodes.agents[2].node_id(), slot);
     let res = nodes.agents[0].consensus().group_propose(GROUP, slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
@@ -302,6 +337,7 @@ async fn a_mixed_pair_commits_both_ways_and_each_vote_carries_its_voters_scope()
     let group = [0, 1];
     let nodes = Nodes::start(2, &group, |i, c, ids| { star(i, c, ids); c.consensus_votes_to_proposer = i == 0; }).await;
     nodes.full_mesh_ready(&group).await;
+    nodes.declare(&group).await; // a verified electorate: votes `Individual` there with the switch on (§229)
     for (proposer, voter, want) in [(0, 1, "group"), (1, 0, "individual")] {
         let slot = format!("votes2p/mixed/{proposer}");
         let res = nodes.agents[proposer].consensus().group_propose(GROUP, &slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
@@ -311,6 +347,187 @@ async fn a_mixed_pair_commits_both_ways_and_each_vote_carries_its_voters_scope()
         let seen = nodes.tap.seen(proposer, voter, &slot);
         assert!(seen.iter().all(|(_, s)| *s == want), "node {voter}'s votes at node {proposer}: {seen:?}, want {want}");
     }
+    nodes.stop().await;
+}
+
+/// **The default is votes to the proposer, and a node can still opt out** (#874 PR 4, `deprecations.md` §197 as
+/// amended at 2.44.0). Node 0 keeps the default configuration (the switch untouched); node 1 opts out with
+/// `consensus_votes_to_proposer = false`, as a node of a release before 2.44.0 runs. Both are the group, so each
+/// proposal needs the other's vote, and both commit: node 0's votes reach node 1 `Individual`, node 1's reach node 0
+/// at the group's scope. It is the mixed fleet §197 promises with the new default on one side, either one proposing.
+/// Seen failing first with the default still `false`: node 0's votes reached node 1 at `group`.
+#[tokio::test]
+async fn a_default_node_votes_to_the_proposer_beside_one_that_opts_out() {
+    let group = [0, 1];
+    let nodes = Nodes::start(2, &group, |i, c, ids| { star(i, c, ids); if i == 1 { c.consensus_votes_to_proposer = false; } }).await;
+    nodes.full_mesh_ready(&group).await;
+    nodes.declare(&group).await; // a verified electorate: votes `Individual` there with the switch on (§229)
+    for (proposer, voter, want) in [(1, 0, "individual"), (0, 1, "group")] {
+        let slot = format!("votes2p/default/{proposer}");
+        let res = nodes.agents[proposer].consensus().group_propose(GROUP, &slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
+        assert!(committed(&res), "node {proposer} proposing, node {voter} voting: {res:?}");
+        assert_eq!(nodes.proposer_heard(proposer, &[voter], &slot, &res).await, vec![voter]);
+        let seen = nodes.tap.seen(proposer, voter, &slot);
+        assert!(seen.iter().all(|(_, s)| *s == want), "node {voter}'s votes at node {proposer}: {seen:?}, want {want}");
+    }
+    nodes.stop().await;
+}
+
+// ── #874 PR 4: where a vote goes with the switch on (the maintainer's decision of 2026-12-16; design note §9, §229) ──
+//
+// With the switch on — the default — a vote goes `Individual` to the proposer only for a `Cluster` (or `Groups`)
+// proposal, or a `Group` proposal of a verified electorate this voter holds (`ConsensusEngine::phase2_vote_scope`). A
+// plain group's vote stays at the group's scope.
+
+/// The proposal for `slot` from `proposer`, held at `held` (`consensus::hold_proposals`) until it commits, so the
+/// quorum is the other voter's vote. Returns the scopes `proposer` admitted that voter's two forms at.
+async fn held_ballot(nodes: &Nodes, proposer: usize, held: usize, voter: usize, slot: &str) -> Vec<(&'static str, &'static str)> {
+    let hold = crate::consensus::hold_proposals(nodes.agents[held].node_id(), slot);
+    let res = nodes.agents[proposer].consensus().group_propose(GROUP, slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
+    drop(hold);
+    assert!(committed(&res), "{slot}: {res:?}");
+    assert!(nodes.proposer_heard(proposer, &[voter], slot, &res).await.contains(&voter), "{slot}: node {voter} decided it");
+    nodes.tap.seen(proposer, voter, slot)
+}
+
+/// **(a) A plain group votes at its own scope with the switch on.** Three members of a plain `grp/` roster (no
+/// electorate), every node on the default. Node 0 proposes; each voter's two forms reach it at `group`, and each other
+/// member admits them, as before #874. Seen failing first (2026-12-16) on the PR's previous head, where the switch sent
+/// every vote `Individual`: node 0 admitted node 1's votes at `individual`.
+#[tokio::test]
+async fn a_plain_group_votes_at_the_groups_scope_with_the_switch_on() {
+    assert!(GossipConfig::default().consensus_votes_to_proposer, "the default is on");
+    let group = [0, 1, 2];
+    let nodes = Nodes::start(3, &group, star).await;
+    nodes.full_mesh_ready(&group).await;
+    let slot = "votes2p/plain";
+    let res = nodes.agents[0].consensus().group_propose(GROUP, slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
+    assert!(committed(&res), "{res:?}");
+    let voted = nodes.proposer_heard(0, &[1, 2], slot, &res).await;
+    for &v in &voted {
+        let seen = nodes.tap.seen(0, v, slot);
+        assert!(seen.iter().all(|(_, s)| *s == "group"), "node {v}'s votes at node 0: {seen:?}, want group");
+    }
+    let ok = until(Duration::from_secs(10), || voted.iter().all(|&v| nodes.tap.seen(3 - v, v, slot).len() >= 2)).await;
+    assert!(ok, "each member admits the other's group-scoped votes: {:?}", nodes.tap.snapshot());
+    for a in &nodes.agents { assert_eq!(a.system_stats().electorate_routes, 0, "a plain group opens no route"); }
+    nodes.stop().await;
+}
+
+/// **(b) A verified electorate votes `Individual` and warms a route, on the default configuration.** The 14-node mesh
+/// of the route tests ([`route_mesh`] leaves the switch untouched), an electorate of node 0 and two nodes that do not
+/// forward to it. Each voter's votes reach node 0 `Individual`, and each voter holds a route to it. Seen failing with
+/// `phase2_vote_scope` planted to keep every proposal's scope (the votes at `group`).
+#[tokio::test]
+async fn a_default_voter_in_a_verified_electorate_votes_individual_and_warms_a_route() {
+    let (nodes, _tallies, voters) = route_mesh(2).await;
+    assert!(nodes.agents.iter().all(|a| a.task_ctx.config.consensus_votes_to_proposer), "every node on the default");
+    let id0 = nodes.agents[0].node_id().clone();
+    for v in route_ballot(&nodes, &voters, WARM, ConsensusConfig::default()).await {
+        let seen = nodes.tap.seen(0, v, WARM);
+        assert!(seen.iter().all(|(_, s)| *s == "individual"), "node {v}'s votes at node 0: {seen:?}");
+    }
+    for &v in &voters {
+        assert!(nodes.agents[v].task_ctx.electorate_routes.contains(&id0), "node {v} holds a route to node 0");
+    }
+    nodes.stop_routes().await;
+}
+
+/// **An electorate larger than `k` votes at the group's scope where the voter has no direct route** (#1003's review,
+/// round 2). The 14-node mesh (`k` = 8), an electorate of node 0 and eight nodes that do not forward to it: `g` = 9 >
+/// `k`, so no route opens, and an unrouted `Individual` vote was not shown cheaper there (§8.10's g > k cells). Each
+/// voter's votes reach node 0 at `group`, and no voter holds a route. Seen failing first (2026-12-16) on the round-1
+/// rule, which sent every verified electorate's votes `Individual`: "node 1's votes at node 0: [("bound",
+/// "individual"), ("legacy", "individual")], want group".
+#[tokio::test]
+async fn an_electorate_larger_than_k_votes_at_the_groups_scope_without_a_direct_route() {
+    let (nodes, _tallies, voters) = route_mesh(8).await;
+    let id0 = nodes.agents[0].node_id().clone();
+    let k = mycelium_core::config::resolved_fanout(0, 0, ROUTE_N - 1);
+    assert!(voters.len() + 1 > k, "g = {} must exceed k = {k}", voters.len() + 1);
+    for v in route_ballot(&nodes, &voters, WARM, ConsensusConfig::default()).await {
+        let seen = nodes.tap.seen(0, v, WARM);
+        assert!(seen.iter().all(|(_, s)| *s == "group"), "node {v}'s votes at node 0: {seen:?}, want group");
+    }
+    for &v in &voters {
+        assert!(!nodes.agents[v].task_ctx.electorate_routes.contains(&id0), "node {v}: no route for a group larger than k");
+    }
+    nodes.stop_routes().await;
+}
+
+/// **(c) A `Cluster` ballot votes `Individual` on the default configuration.** Three nodes, no group; node 0's cluster
+/// proposal commits, every voter's forms reach it `Individual`, and no other node admits one. Seen failing with
+/// `phase2_vote_scope` planted to keep every proposal's scope (the votes at `cluster`).
+#[tokio::test]
+async fn a_cluster_ballot_votes_individual_by_default() {
+    let nodes = Nodes::start(3, &[], star).await;
+    nodes.full_mesh_ready(&[]).await;
+    let slot = "votes2p/cluster/0";
+    let res = nodes.agents[0].consensus().cluster_propose(slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
+    assert!(committed(&res), "{res:?}");
+    for v in nodes.proposer_heard(0, &[1, 2], slot, &res).await {
+        let seen = nodes.tap.seen(0, v, slot);
+        assert!(seen.iter().all(|(_, s)| *s == "individual"), "node {v}'s votes at node 0: {seen:?}");
+    }
+    nodes.markers(&[1, 2], &[1, 2], SignalScope::Cluster).await;
+    assert_eq!(nodes.tap.at_others(0), vec![], "a node other than the proposer admitted a phase-2 vote");
+    nodes.stop().await;
+}
+
+/// **(d) The switch off keeps every vote at its proposal's scope.** Three nodes with the switch off: a verified
+/// electorate's proposal, a plain group's and a cluster proposal each commit, and every vote reaches the proposer at
+/// the proposal's own scope — the behaviour before #874. Seen failing with `phase2_vote_scope`'s switch check planted
+/// out (the electorate's and the cluster's votes at `individual`).
+#[tokio::test]
+async fn with_the_switch_off_every_vote_goes_at_the_proposals_scope() {
+    const PLAIN: &str = "votes2p-plain";
+    let group = [0, 1, 2];
+    let nodes = Nodes::start(3, &group, |i, c, ids| { star(i, c, ids); c.consensus_votes_to_proposer = false; }).await;
+    for a in &nodes.agents { a.mesh().join_group(PLAIN); }
+    nodes.full_mesh_ready(&group).await;
+    let ok = until(Duration::from_secs(20), || nodes.agents.iter().all(|a| a.mesh().group_members(PLAIN).len() == 3)).await;
+    assert!(ok, "the plain group's rosters never settled");
+    nodes.declare(&group).await;
+    for (case, want) in [("electorate", "group"), ("plain", "group"), ("cluster", "cluster")] {
+        let slot = format!("votes2p/off/{case}");
+        let consensus = nodes.agents[0].consensus();
+        let v = Bytes::from_static(b"v");
+        let res = match case {
+            "electorate" => consensus.group_propose(GROUP, &slot, v, ConsensusConfig::default()).await,
+            "plain" => consensus.group_propose(PLAIN, &slot, v, ConsensusConfig::default()).await,
+            _ => consensus.cluster_propose(&slot, v, ConsensusConfig::default()).await,
+        };
+        assert!(committed(&res), "{case}: {res:?}");
+        for v in nodes.proposer_heard(0, &[1, 2], &slot, &res).await {
+            let seen = nodes.tap.seen(0, v, &slot);
+            assert!(seen.iter().all(|(_, s)| *s == want), "{case}: node {v}'s votes at node 0: {seen:?}, want {want}");
+        }
+    }
+    nodes.stop().await;
+}
+
+/// **(e) A group-scope vote beside an `Individual` one: the proposer counts both, and both ballots commit.** Three
+/// members of a verified electorate, every node on the default. Node 2's vote-scope choice is forced to the group's
+/// scope (`TEST_NO_ELECTORATE_VIEW_FOR_VOTES` returns before any electorate view is read; driving a member that has
+/// not adopted the electorate is not cheap, since a genesis needs every member's answer), node 1's is not. Each ballot
+/// holds one voter so the other's vote decides it: node 1's vote reaches node 0 `Individual`, node 2's at `group`, and
+/// both commit — the proposer counts a vote whatever its scope, so voters that choose differently still decide. This
+/// does not test the rule itself; (a), (b) and the g > k test gate that. Seen failing first (2026-12-16) on the PR's
+/// previous rule, every vote `Individual` with the switch on (the hook planted in): node 2's votes reached node 0 at
+/// `individual`.
+#[tokio::test]
+async fn a_group_scope_vote_beside_an_individual_one_is_counted_and_both_commit() {
+    let group = [0, 1, 2];
+    let nodes = Nodes::start(3, &group, star).await;
+    nodes.full_mesh_ready(&group).await;
+    nodes.declare(&group).await;
+    let id2 = nodes.agents[2].node_id().to_string();
+    crate::consensus::TEST_NO_ELECTORATE_VIEW_FOR_VOTES.pin().insert(id2.clone());
+    let with_view = held_ballot(&nodes, 0, 2, 1, "votes2p/views/1").await;
+    let without = held_ballot(&nodes, 0, 1, 2, "votes2p/views/2").await;
+    crate::consensus::TEST_NO_ELECTORATE_VIEW_FOR_VOTES.pin().remove(&id2);
+    assert!(!with_view.is_empty() && with_view.iter().all(|(_, s)| *s == "individual"), "node 1 (the view): {with_view:?}");
+    assert!(!without.is_empty() && without.iter().all(|(_, s)| *s == "group"), "node 2 (no view): {without:?}");
     nodes.stop().await;
 }
 
@@ -479,16 +696,9 @@ async fn route_mesh(voters: usize) -> (Nodes, Vec<Arc<crate::agent::tasks::send_
     use crate::agent::tasks::send_tally::{Tally, TALLIES};
     let nodes = Nodes::start(ROUTE_N, &[], |i, c, ids| {
         star(i, c, ids);
-        c.consensus_votes_to_proposer = true;
+        // The switch left at its default (on since 2.44.0): the route tests run the configuration a node ships with.
         c.reconnect_backoff_secs = 1;
         c.handshake_timeout_ms = 1_000;
-        // An electorate's members need `[persistence]` (a genesis is answered only by one); any node may be chosen.
-        let base = std::env::temp_dir().join(format!("mycelium-routes-{}", c.bind_port));
-        let _ = std::fs::remove_dir_all(&base);
-        c.persistence = Some(crate::config::PersistenceConfig {
-            base_path: base, sync_mode: crate::config::SyncMode::Flush, snapshot_wal_threshold: 1_000,
-            snapshot_interval_secs: 3_600, on_unreadable: crate::config::OnUnreadable::Refuse,
-        });
     }).await;
     let tallies: Vec<_> = nodes.agents.iter().map(|a| {
         let t = Arc::new(Tally { classify_frame: route_classify, classify_decode: no_decode, counts: papaya::HashMap::new() });
@@ -513,14 +723,7 @@ async fn route_mesh(voters: usize) -> (Nodes, Vec<Arc<crate::agent::tasks::send_
     assert!(ok, "the group's rosters never settled");
     // A verified electorate (routes open for verified electorates only, 2026-12-16): node 0 declares the roster, and
     // every member adopts it. A genesis needs every member's answer; retried while merely undecided.
-    let mut declared = Err(crate::ElectorateError::NotDecided(String::new()));
-    for _ in 0..3 {
-        declared = nodes.agents[0].declare_electorate(GROUP, false).await;
-        if !matches!(declared, Err(crate::ElectorateError::NotDecided(_))) { break; }
-    }
-    assert!(declared.is_ok(), "the electorate was never declared: {declared:?}");
-    let ok = until(Duration::from_secs(20), || group.iter().all(|&m| crate::agent::electorate::view(&nodes.agents[m].task_ctx, GROUP).is_some())).await;
-    assert!(ok, "a member never adopted the electorate");
+    nodes.declare(&group).await;
     (nodes, tallies, chosen)
 }
 

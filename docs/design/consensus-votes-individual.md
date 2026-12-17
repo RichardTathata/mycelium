@@ -7,9 +7,13 @@
 only; a copy at the originator only); **PR 3b measured** (§8.10, 2026-12-16): every §8.6 cell ran, and every
 measured cell passes except Undialable's send criterion, missed by 48 sends of about 21 700 (0.2 %, within one flood's
 variance) while its copy count passes; 4 scope arms *not measured*, their losses explained. The row closes on that
-evidence. The maintainer decided PR 3 lands before PR 4 (the default flip, draft #1003), which can now rebase on it.** Issue #874. By default votes stay at the proposal's scope; with
-`consensus_votes_to_proposer` on they go to the proposer. Line numbers in §1–§6 are from `origin/main` at `92bc6898`;
-§7 gives PR 2's own; §8's are at `d93b1d08`. Each fact is marked *code* (read in the tree), *measured* (run here) or *inferred* (reasoned, not run).
+evidence. **PR 4, the default flip for v2.44.0, is §9** (#1003, built on PR 3b; deprecations §229).** Issue #874.
+From 2.44.0 the switch is on by default, and a vote goes to the proposer where that is measured cheaper: a `Cluster`
+or `Groups` proposal, and a `Group` proposal of a verified electorate the voter holds, whose electorate routes come with
+it (the maintainer's decision of 2026-12-16, §9.1); a plain group's vote stays at the group's scope. A node with
+`consensus_votes_to_proposer = false` sends every vote at the proposal's scope and opens no route. Line numbers in §1–§6 are
+from `origin/main` at `92bc6898`; §7 gives PR 2's own; §8's are at `d93b1d08`. Each fact is marked *code* (read in the
+tree), *measured* (run here) or *inferred* (reasoned, not run).
 
 **The question.** An acceptor's phase-1 promise and every refusal already go `Individual` to the proposer. Its phase-2
 vote goes at the scope of the proposal it answers: `Group(g)` for a group proposal, `Cluster` for a cluster proposal.
@@ -308,7 +312,7 @@ KV replication machinery." This change passes it: only the scope Layer III choos
 | **1. Measure** (test-only) | An in-process cluster test that counts frames written per ballot at the voter scope (the shard's `send_to_peer!` verdicts, or the writer's sent count) in two topologies: `N = g = 5` full mesh, and `N = 30`, `g = 5` with `gossip_fanout = 4`. Emit with today's scope and with `Individual(proposer)` through a test-only hook, not the switch. Read sends and `individual_flood_fallbacks`. It confirms or corrects §2.3 | first | none |
 | **2. The switch, off** | The voter emits both vote forms `Individual(proposer)` when `consensus_votes_to_proposer` is on, in the listener (`:5758`–`:5777` at `92bc6898`; `run_consensus_listener`, the `vote_scope` choice, in PR 2's tree — §7). The proposer is unchanged. Tests, each failing first: a third member's tap sees no phase-2 vote with the switch on and sees it with the switch off; a mixed pair (one node on, one off) commits both ways; the cross-group path commits; a partial mesh commits through relays (beside `test_individual_consumers_over_random_partial_meshes`). The `:4177` comment (`collect_one_ballot`, the "only a vote bound to this value counts" comment) is restated. `mycelium-model` gains a `votes_to_proposer` flag on `SlotModel` (`Msg::Vote { to }`). The three message-grain configurations are run with it by hand, and their reachability is checked; CI keeps the over-approximation and the ledger row says why. The acceptor-model page, `consensus-electorates.md`, `signal-mesh.md`, `runtime-invariants.md` (§ Individual-scope routing) and the registry entry for the field are updated | after 1 | **§197** (written §196 here before §196 was taken by PEN 67762): the switch; with it on, non-proposers stop receiving phase-2 votes, `individual_flood_fallbacks` counts votes, and the delivered metric for `consensus.vote` falls on non-proposers; the default flips in the next MINOR |
 | **3. Routes (E)** | Only if PR 1 shows partial-mesh cost above `Group`: electorate route pinning, its own design paragraph and decision. *2026-12-15: PR 1 showed it (§6.4); the design is §8, proposed: a voter routes to the proposers it hears, while the switch is on, in groups of at most `k`, used only while connected, at most `k` routes; after the pin-flood fix (§226), split 3a (mechanism) and 3b (measurement)* | after 1, beside or after 2; before 4 (maintainer, 2026-12-15) | its own number if it changes behaviour: **§227** proposed |
-| **4. Default on** | v2.44.0 (moved from 2.43.0 at that release's cut: a consensus default changes in its own reviewed PR, not in a release cut): the default flips. §197 is amended to say so (or a new number, at the release's choice). The switch stays until 3.0.0's ledger | one MINOR after 2 | §197 updated |
+| **4. Default on** | v2.44.0 (moved from 2.43.0 at that release's cut: a consensus default changes in its own reviewed PR, not in a release cut): the default flips. §197 is amended to say so (or a new number, at the release's choice). The switch stays until 3.0.0's ledger. **Built 2026-12-16 (§9), on PR 3b: routes come with the default (§8.8, decision 1); `Individual` only for `Cluster`/`Groups` and verified electorates (the maintainer's decision of 2026-12-16, §9.1)** | one MINOR after 2 | §197 amended, and **§229** for the flip |
 
 §193–§195 were reserved and §196 the next free number when this was written; §196 went to PEN 67762, so the switch
 is **§197**.
@@ -940,7 +944,7 @@ and where the criterion can fail.
 ### 8.7 Effects
 
 - **Surface.**
-  - **No new switch.** Routes follow `consensus_votes_to_proposer` (off by default today, on when PR 4 flips it).
+  - **No new switch.** Routes follow `consensus_votes_to_proposer` (off by default when this was written; on by default since 2.44.0, §9).
   - **No new configuration field.** The cap is the resolved `k`.
   - **`group_aware_forwarding = false`:** routes do nothing. That branch of the shard sends every frame to every target
     and reads no direct route (§8.1). The listener still warms, so the bound and the counters hold, but no frame takes
@@ -1284,8 +1288,153 @@ halves those redial opportunities against §8.6's setting, where every ballot is
   outlasted phase 1.
 - Where routes cannot help, Cap and Restart's window cost no more than the no-route flood; Undialable cost 0.2 % more;
   at g > k and for `Cluster` no route opens.
-- **With the switch on, an undialable proposer's votes cost about 1.7× group scope.** Its ballots cost about 21 700
-  sends with or without routes against 12 527 at scope in the run of record, and 14 824 against 12 938 in the earlier
-  run (one voter dialable). The scope arm is on a mesh of its own, unpaired. This bears on PR 4's default flip: a
-  proposer its voters cannot dial pays the flood per vote, more than at group scope.
-- **PR 4 (#1003, the default flip) can rebase on PR 3b.**
+- **With the switch on, an undialable proposer's votes cost more than at group scope.** In the run of record (all four
+  voters undialable) its ballots cost about 21 700 sends, with or without routes, against 12 527 at scope: **about
+  1.7×**. In the earlier run (`298d5252`, one voter still dialable) its routes ballots cost 14 824 against 12 938 at
+  scope: **about 1.15×** (its no-route ballots 20 648, about 1.6×). "With or without routes" holds only for the run of
+  record; in the earlier run the dialable voter went direct on routes ballots. Each scope arm is on a mesh of its own,
+  unpaired. This bears on PR 4's default flip: a proposer its
+  voters cannot dial pays the flood per vote, more than at group scope (§9 and deprecations §229 disclose it).
+- **PR 4 (#1003, the default flip) can rebase on PR 3b.** It did: §9.
+
+---
+
+## 9. Built (PR 4, 2026-12-16): the default on, votes to the proposer only where measured cheaper
+
+### 9.1 The decision, and why
+
+**The maintainer's decision of 2026-12-16** (from #1003's first review): with `consensus_votes_to_proposer` on — now the
+default — a voter sends its phase-2 votes `Individual` to the proposer **only where that is measured cheaper**:
+- a **`Cluster`** proposal: §8.10's Cluster cell, 4 794.0 sends a ballot against 17 147.6 at the cluster's scope;
+- a **`Group(g)`** proposal when **this voter holds a verified electorate for `g`** (`electorate_view(g)` is `Some`)
+  **and a route can carry the vote**: the electorate has at most `k` members (`electorate_routes::group_fits`, the
+  routes' own size test), or the proposer is already a forwarding target or pinned at this voter
+  (`ElectorateRoutes::direct_otherwise`, the routes' own test). There an electorate route, or the direct route that
+  already exists, carries the vote (§8, §227): 4.1–14.4 sends a ballot against 512–4 036 at the group's scope in every
+  measured base cell (§8.10). The proposer's own listener addresses its vote to itself, which stays local.
+
+**An electorate larger than `k` keeps the group's scope** at a voter with no direct route to its proposer (#1003's
+review, round 2): no route opens there, and an unrouted `Individual` vote was not shown cheaper — §8.10's g > k cells
+(g = 15, N = 30, k = 10) measured 2 618 sends against 8 003 at scope first placed, but 5 194 against 5 001 (4 % dearer)
+last placed ([`what-is-proven.md`, the g > k row](../operations/what-is-proven.md#unrouted-vote-above-group-scope-past-k)).
+This also keeps a fleet-wide `consensus_electorate` larger than `k` from flooding its lock votes by default. The
+direct-route clause is what keeps a full mesh's electorate of every node (`g = N`, `k = N − 1`) voting `Individual`:
+there every member is a forwarding target (§6.1's one send a vote).
+
+A `Group` proposal on a **plain `grp/` roster** keeps the group's scope, as before #874. With the switch off every vote
+goes at its proposal's scope, as before #874.
+
+**The reason is §6.4's own precondition.** §6.4 says PR 3 is needed before PR 4 "if no electorate is to pay more
+bandwidth than it does today". PR 3 as built (after #1016) opens routes for **verified electorates only**; a plain group,
+the common case, gets none, so its `Individual` votes flood. Where they flood they cost more than the group's scope:
+§8.10's no-route arm against the scope arm, 946.9 against 525.8 (TLS, g = 3), 2 567.9 against 1 746.5 (TLS, g = 7),
+1 483.0 against 1 009.2 (Sparse), and §6.2's 1.2–1.5× at 30 nodes and 2.9–3.2× at 64 for a low-in-degree group. The
+precondition holds only where a route can hold, so the default sends `Individual` only there.
+
+**`Groups(gs)`, the cross-group path, goes `Individual` like `Cluster`** (*inferred*, not measured; the lead may
+narrow it). A `Groups` frame forwards as `ForwardHint::All` (`mycelium-core/src/ops.rs`), the same full flood as a
+`Cluster` frame, so the Cluster cell's comparison is the one that applies. It also keeps the delivery §197 made
+possible: a cross-group proposer in none of its groups hears no vote at `Groups` scope
+(`a_cross_group_proposal_commits_with_votes_to_the_proposer`).
+
+**What the rule gives up.** A full mesh of a plain group voted `Individual` with the switch on in 2.42.0 and 2.43.0,
+at one send a vote instead of `(g − 1)²` (§6.1). It now votes at the group's scope again unless the group is declared
+an electorate (`declare_electorate`). An operator who opted in on 2.42.0 or 2.43.0 sees a plain group's votes return to
+the group's scope (§229 says so).
+
+### 9.2 Promise Theory
+
+**The voter promises the proposer delivery of its vote by the cheapest channel it can keep**, judged from its own view:
+- with a verified electorate in hand, a route it holds (§8.4's promise) — or, while the route cannot be held, the
+  flood, with the route's writer handed a copy to redial;
+- for a `Cluster` or `Groups` proposal, the `Individual` flood, never above the proposal's own full flood;
+- otherwise the proposal's own scope, which every admitted member relays, as before #874.
+
+**The proposer promises nothing new.** It counts a vote however it is addressed (`collect_one_ballot`,
+`cross_propose_inner`, §1.2). So the choice is each voter's alone and needs no agreement: a voter whose electorate view
+differs from the proposer's (one that has not adopted the electorate yet, or a genesis ballot's voters, who vote before
+any member holds it) votes at the group's scope and is counted; a fleet with the switch on and off on different nodes
+commits in either direction. No signed byte, frame, wire version or `ConsensusMsg` variant changes.
+
+### 9.3 The change
+
+**One place chooses a vote's scope:** `ConsensusEngine::phase2_vote_scope` (`src/consensus.rs`), called once in
+`run_consensus_listener` and used for both forms (`VoteForValue`, `VoteWithLocality`). Enumerated with
+`git grep -n 'consensus_kind::VOTE' -- src mycelium-core/src` (outside tests) and `git grep -n 'VoteForValue {\|VoteWithLocality {' src/consensus.rs`:
+- `run_consensus_listener`'s accepted-proposal arm: the two phase-2 votes, for every proposal kind (`Propose`,
+  `ProposeTerm`, `ProposeIn`, `CarryPropose`). A re-sent proposal re-enters the same arm. **The only phase-2 emit.**
+- `answer_prepare` (phase-1 promises), `emit_refusal` (refusals) and `answer_manifest` (carry manifest pages): already
+  `Individual(proposer)`, unchanged.
+- The proposer's own vote in a certificate (`propose_inner`, `cert`) is signed into the commit, not emitted.
+- The `vote_rx`/`page_rx` registrations only receive.
+
+**The flip** is as first built: `GossipConfig::default()` sets `consensus_votes_to_proposer = true`, and the field's own
+`#[serde(default)]` is removed, so a file that does not name the key takes the new default (a field-level default fills
+a missing key from `bool::default()`). Routes follow the switch (§8.8, decision 1): `warm_electorate_route` reads the same
+field, so there is no second default to flip. #1003's review (finding 5) also removed the same attribute from
+`consensus_record_acceptance_group`, whose default is not flipped, and added a test that an empty configuration file is
+`GossipConfig::default()` field for field.
+
+**Test-only hooks** (`#[cfg(test)]`, `src/consensus.rs`): `TEST_VOTES_TO_PROPOSER_ON_PLAIN_GROUPS` forces the
+`Individual` address on a plain group, for the two places the cost harness measures that address on one: PR 1's
+full-mesh model (`vote_sends_in_a_full_mesh_are_the_models`, which declares no electorate; seen failing without the hook,
+its `Individual` arm's votes at `group`) and §8.10's roster control;
+`TEST_NO_ELECTORATE_VIEW_FOR_VOTES` makes one voter's choice read no electorate view, as a voter that has not adopted it.
+PR 1/2's tests that send votes `Individual` on a `Group` proposal now declare the group a verified electorate
+(`Nodes::declare`), so they run the shipped path; the cost harness's base cells already did.
+
+### 9.4 The degraded cases, stated plainly
+
+- **A proposer its voters cannot dial**, in a verified electorate: no route holds, and every vote floods. §8.10's
+  Undialable run of record (N = 30, g = 5, all four voters undialable, 12 ballots): **about 21 700 sends, with or
+  without routes, against 12 527 at the group's scope — about 1.7×**, the scope arm unpaired. Every ballot committed.
+- **A full route set:** §8.10's Cap cell (cap forced to 2, six proposers a voter): **1 646.3 sends a ballot against
+  1 585.2 at the group's scope**, about 4 % more, and below the no-route arm's 2 634.4.
+- **A `Cluster` or `Groups` proposal** has no route by design; its `Individual` flood measured below the cluster's.
+- **An electorate larger than `k`** opens no route and keeps the group's scope where the voter has no direct route to the
+  proposer (§9.1): its unrouted vote measured 2 618 against 8 003 first placed and 5 194 against 5 001 last placed, not
+  shown cheaper ([the g > k row](../operations/what-is-proven.md#unrouted-vote-above-group-scope-past-k)).
+
+An operator sees the first two as `electorate_route_floods` rising beside `individual_flood_fallbacks`, and opts the
+electorate's members out with `consensus_votes_to_proposer = false` (§229).
+
+### 9.5 The liveness trade (#1003's review, finding 2)
+
+§197 and §2.4 record the trade: at a group's scope the proposer receives a vote from up to `g − 1` relaying members, so
+one lost copy costs nothing; over a direct route the vote is one hand-off to one writer, and a full queue loses it
+(counted at the sender in `dropped_frames`), so the ballot waits a phase timeout and retries. **Weighed, in part:** in
+§8.10 every ballot committed in every arm of every cell — the base cells at N = 30 and 64, TLS, Sparse, the 200-ballot
+long run, Cap, Many groups, Restart and Undialable — and a lost copy is counted, not silent. **Not weighed:** how many of
+those ballots needed a retry after a phase timeout because a copy was lost; §8.10 counts commits and sends, not retries.
+The trade applies only where the vote goes `Individual`, which is now a verified electorate or a `Cluster`/`Groups`
+proposal.
+
+### 9.6 Tests
+
+Each seen failing first (2026-12-16):
+- `a_plain_group_votes_at_the_groups_scope_with_the_switch_on` (a) and
+  `a_group_scope_vote_beside_an_individual_one_is_counted_and_both_commit` (e; it forces one voter's scope with a
+  hook, so it tests that the proposer counts both scopes, not the rule, which (a), (b) and the g > k test gate): failed on the PR's previous
+  rule, every vote `Individual` with the switch on (planted back in `phase2_vote_scope`): "node 1's votes at node 0:
+  [("bound", "individual"), ("legacy", "individual")], want group"; "node 2 (no view): [… "individual" …]".
+- `a_default_voter_in_a_verified_electorate_votes_individual_and_warms_a_route` (b, on the default configuration) and
+  `a_cluster_ballot_votes_individual_by_default` (c): failed with every proposal's scope kept ("node 2's votes at node 0:
+  [("bound", "group"), …]"; "[("bound", "cluster"), …]").
+- `an_electorate_larger_than_k_votes_at_the_groups_scope_without_a_direct_route` (round 2; N = 14, k = 8, g = 9):
+  failed on the round-1 rule, every verified electorate's vote `Individual`: "node 1's votes at node 0: [("bound",
+  "individual"), ("legacy", "individual")], want group". With the direct-route clause planted out,
+  `a_third_member_…` (a full mesh, g = 3 > k = 2) failed with its voters' votes at `group`; without the proposer's
+  self-address it failed with node 0's own vote admitted at nodes 1 and 2.
+- `with_the_switch_off_every_vote_goes_at_the_proposals_scope` (d): failed with the switch check removed ("electorate:
+  node 1's votes at node 0: [("bound", "individual"), …], want group").
+- `an_empty_configuration_file_is_the_default_configuration` (`mycelium-core`): failed with the field-level
+  `#[serde(default)]` put back on `consensus_votes_to_proposer`.
+- From the first build of this PR, seen failing with the default still `false`:
+  `a_default_node_votes_to_the_proposer_beside_one_that_opts_out`, `the_votes_to_proposer_switch_comes_from_the_environment`,
+  `a_file_without_the_votes_to_proposer_key_keeps_the_default_and_a_file_can_opt_out`.
+
+`test_individual_consumers_over_random_partial_meshes` (`src/lib_tests.rs`) pins the switch off, so the proposal-scope
+path keeps its partial-mesh gate.
+
+**Not built here:** dropping the legacy vote (option D); a route for a proposer its voters cannot dial; plain-group
+routes, which wait for proposals that carry a signed group and freshness (§8.8, decision 2).

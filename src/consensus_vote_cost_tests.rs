@@ -152,7 +152,9 @@ struct Cell {
     restart:    bool,
     /// Each group declares a verified electorate before the ballots (`declare_electorate`): routes open for an
     /// electorate's proposals, not for a plain roster group's ordinary slots (the maintainer's decision of 2026-12-16).
-    /// Off: a roster group, the control where no route opens.
+    /// Off: a roster group, the control where no route opens. A plain group's votes (here, and in a full mesh, which
+    /// declares no electorate) are forced `Individual` with the switch on (`consensus::TEST_VOTES_TO_PROPOSER_ON_PLAIN_GROUPS`),
+    /// since a shipped node keeps a plain group's scope (§229).
     electorate: bool,
     /// The routes arm and the no-route arm alternate ballot by ballot on one mesh (the lead's decision for the
     /// Undialable cell): before each no-route ballot every node's cap is 0 and its route set emptied; before each
@@ -262,6 +264,13 @@ impl Mesh {
                 _ => {}
             }
             cfg.consensus_votes_to_proposer = cell.arm.to_proposer();
+            // A plain group's votes stay at its scope with the switch on (#874 PR 4, `phase2_vote_scope`). Where this
+            // harness runs `Group` ballots on a plain group with the switch on — the full mesh (PR 1's model, which
+            // declares no electorate) and the roster control — it measures the `Individual` address itself, so it
+            // forces it there (test-only hook). A cluster cell needs none: `Cluster` votes go `Individual` anyway.
+            if !(cell.electorate && !cell.full_mesh()) && !cell.cluster && cell.arm.to_proposer() {
+                crate::consensus::TEST_VOTES_TO_PROPOSER_ON_PLAIN_GROUPS.pin().insert(ids[i].to_string());
+            }
             tallies.push(t);
             cfgs.push(cfg.clone());
             agents.push(Arc::new(GossipAgent::new(ids[i].clone(), cfg)));
@@ -368,6 +377,7 @@ impl Mesh {
         for a in &self.agents {
             TALLIES.pin().remove(&a.node_id().to_string());
             crate::consensus::TEST_ROUTE_CAP.pin().remove(&a.node_id().to_string());
+            crate::consensus::TEST_VOTES_TO_PROPOSER_ON_PLAIN_GROUPS.pin().remove(&a.node_id().to_string());
         }
         for a in self.agents { a.shutdown().await; }
         for d in &self.dirs { let _ = std::fs::remove_dir_all(d); }
