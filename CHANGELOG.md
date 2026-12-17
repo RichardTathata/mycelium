@@ -22,12 +22,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Docs: the root crate's broken intra-doc links, part 1 — its top-level modules** (2026-12-17). Doc comments only;
   no behaviour change. `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p mycelium --features
   tls,metrics,a2a,llm,test-frame-filter,provisional-consent-grade,provisional-ca-generation` (with `--cfg
-  mycelium_unstable_provisional_oids`) reported 226 on main; 82 remain, all in `src/agent/` (three of them reported
-  against `lib.rs` through re-exports), which the next two PRs fix before `mycelium` joins `make doc-check`. Most of
-  the 144 came from one trap: an outer `///` on `pub mod x;` (or `pub use agent::x;`) beside the module's own `//!`
-  docs makes rustdoc resolve every link in the module's docs from the parent, so 17 such outer docs in `lib.rs`
-  (13 on `pub mod`, 4 on `pub use`), three in `federation.rs` and two in `mandate.rs` are now plain comments (each module keeps its `//!`
-  summary), and the federation summary that sat on `pub mod election` moves to `pub mod federation`. The rest point at
+  mycelium_unstable_provisional_oids`) reported 226 warnings on main, 205 distinct (rustdoc repeats some); 82 remain,
+  all in `src/agent/` (three of them reported against `lib.rs` through re-exports), which the next two PRs fix before
+  `mycelium` joins `make doc-check` — 123 distinct fixed. Most came from one trap: an outer `///` on `pub mod x;`
+  beside the module's own `//!` docs makes rustdoc resolve every link in the module's docs from the parent, so 13 such
+  outer docs in `lib.rs`, three in `federation.rs` and two in `mandate.rs` are now plain comments (each module keeps
+  its `//!` summary), and the federation summary that sat on `pub mod election` moves to `pub mod federation`. The
+  outer docs on four `pub use agent::{causal, door, ae_contract, egress_client}` re-exports are plain comments too, but
+  that fixed one error: those modules are inlined from the private `agent`, so their own `//!` links resolve from the
+  crate root whatever outer doc they carry, and their 21 errors are left for the `src/agent/` PRs. The rest point at
   the handle that owns the method (`MeshHandle::emit`, `ServiceHandle::rpc_call`, `CapabilitiesHandle::resolve`,
   `ConsensusHandle::declare_trust`, `SchemaHandle::publish_schema`, `KvHandle::set`, …) where the docs named
   `GossipAgent` methods that no longer exist; `consensus_ns::LEASE` and `ConsensusConfig::committed_lease_secs` no

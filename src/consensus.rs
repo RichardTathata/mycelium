@@ -967,13 +967,18 @@ pub mod consensus_ns {
     /// `Vec<NodeId>` of trusted peers.
     pub const TRUST:     &str = "consensus/trust/";
     /// The slot's **legacy** lease record, for readers older than 2.32.0 (row A). Key:
-    /// `consensus/lease/{slot}`. Value: u64 LE milliseconds. Written at commit time when
-    /// [`ConsensusConfig::committed_lease_secs`](crate::ConsensusConfig::committed_lease_secs) is set,
-    /// and as a lease of 0 (which such a reader reads as expired) by a lock or leadership release;
-    /// tombstoned by a permanent commitment. Since row A the decision's lifecycle record — its ballot,
-    /// value digest and whether its holder released it — lives under `consensus/life/`, and an upgraded
-    /// reader consults this key only for a slot with no decision record. Expiry is evaluated read-side
-    /// — see [`ConsensusConfig::committed_lease_secs`](crate::ConsensusConfig::committed_lease_secs).
+    /// `consensus/lease/{slot}`. Value: u64 LE milliseconds. Written at commit time from the decided
+    /// envelope's term — a leased term writes its window (an adopted envelope keeps its original one,
+    /// whatever this proposer's
+    /// [`ConsensusConfig::committed_lease_secs`](crate::ConsensusConfig::committed_lease_secs)), a
+    /// permanent term tombstones the key. A lock or leadership release writes a lease of 0 (which such a
+    /// reader reads as expired) only while this node still reads the released decision as the slot's live
+    /// one; a slot with no decision record is released the legacy way, its committed entry and lease
+    /// tombstoned. Since row A the decision's lifecycle record — its ballot, value digest and whether its
+    /// holder released it — lives under `consensus/life/`, and an upgraded reader consults this key for
+    /// liveness only for a slot with no decision record (`GET /consensus/{slot}` still reports it as
+    /// `lease_ms` for every slot). Expiry is evaluated read-side — see
+    /// [`ConsensusConfig::committed_lease_secs`](crate::ConsensusConfig::committed_lease_secs).
     pub const LEASE:     &str = "consensus/lease/";
     /// The ballot a slot's most recent commit was decided at. Key: `consensus/decided/{slot}`,
     /// value `u64` LE. A ballot at or below it belongs to a finished decision: acceptors refuse
