@@ -491,6 +491,18 @@ construction. The test drains both queues before the next send. The subscriber's
 delivery's evidence is queued there before the drain, and the drain (`ttl960_relayed`, `try_recv` until empty) leaves
 it at 0 (the housekeeping PR #978; before, a `try_recv` after that drain was the check, and could not fail).
 
+## A held hook models the fault, not more than it
+
+A test hook that holds a path must hold what the fault it stands for would hold, and no more (2026-12-17). The M4
+tests' `WalHandle::hold_appends_under` stands for a disk that does not acknowledge quorum evidence; it also held any
+record a connection reader *received* under that prefix, which no disk does: under §9 O11 a reader waits at the bounded inbound lead or a full writer channel, never on one
+record's ack. An
+anti-entropy answer that carried a provider's own evidence back stopped its reader for good, and the storm-of-cancels
+test's later write never arrived — a flake 1 in 40 under eight parallel runs, invisible in isolation because the pull
+rarely fell inside the hold. The hook now holds only the node's own evidence appends (`append_inbound` takes no hold
+point; `lib_tests::a_received_record_under_a_held_evidence_prefix_does_not_hold_the_reader`). When a held test fails
+at a step the hold should not reach, check what else the hook's predicate matches.
+
 ## Structural polling, not fixed sleeps
 
 Assert cluster state with a predicate poll (`poll_until(|| test_util::peered(&a, &b), …)`), not

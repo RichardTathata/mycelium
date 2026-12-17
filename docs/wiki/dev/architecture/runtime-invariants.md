@@ -1005,7 +1005,10 @@ window itself, and invariant 1, are unchanged.
 **The reader does not wait for a received record's sync** (identity-and-lifecycle §9 O11, PR 2, 2026-12-10; the
 maintainer's decision 3 of 2026-11-21; deprecations §207). Under `flush` the reader used to await each inbound record's
 ack — and the quorum-evidence record's (`sys/quorum/…`, written in the signal arm) — before its next frame, with the
-answer discarded: a serial producer that group commit cannot batch. Now both go through `WalHandle::append_queued`:
+answer discarded: a serial producer that group commit cannot batch. Now both are queued without an ack — a received
+record by `WalHandle::append_inbound`, the evidence record by `WalHandle::append_queued`, one body
+(`queue_without_ack`); in a test build only the evidence path takes `hold_appends_under`'s hold, so a test's held
+evidence acknowledgement never stops the reader at a record it received (#1030):
 the reader takes a share of the **bounded inbound lead** — a `tokio::sync::Semaphore`, not a lock, shared by every reader
 and sized to half the writer's channel — then a blocking send with no ack; the share travels with the record and the
 writer drops it only after the record's batch has synced, failed or been refused (or with its channel, if the writer
