@@ -9,8 +9,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- **rustdoc is gated with warnings denied, starting with `mycelium-core`** (2026-12-17). Doc comments only; no behaviour
-  change. `make doc-check` (called by `make check`) and CI's Clippy job run `RUSTDOCFLAGS="-D warnings" cargo doc
+- **rustdoc is gated with warnings denied, starting with `mycelium-core`** (2026-12-17). No runtime change: doc comments, plus a
+  Makefile target, two CI steps and docs.rs metadata. `make doc-check` (called by `make check`) and CI's Clippy job run `RUSTDOCFLAGS="-D warnings" cargo doc
   --no-deps -p mycelium-core` over public items under `tls,metrics,compliance` and under CI's test line with the
   provisional OID switches; the other crates join as their PRs make them clean. Core's last 16 links are fixed (19
   under the shipped features): `NodeTls::rotate`, which no longer exists, is `NodeTls::activate`, the cutover; the

@@ -351,7 +351,8 @@ shipped = ["mycelium-core/test-support"]'
   tree t-core-default; plant_in t-core-default mycelium-core/Cargo.toml 'default = []' 'default = ["test-support"]'; refused t-core-default "a published crate's default enabling test-support"
   tree t-root-default; plant_in t-root-default Cargo.toml 'default = ["cli", "gateway", "consensus"]' 'default = ["cli", "gateway", "consensus", "fuzz-internals"]'; refused t-root-default "mycelium's default enabling fuzz-internals"
   tree t-model; plant_in t-model mycelium-wasm-host/Cargo.toml 'stem = ["dep:tracing-subscriber"' 'stem = ["mycelium/model-internals", "dep:tracing-subscriber"'; refused t-model "a release feature that enables mycelium/model-internals"
-  tree t-docs-rs; printf '\n[package.metadata.docs.rs]\nfeatures = ["test-support"]\n' >>"$dir/trees/t-docs-rs/mycelium-core/Cargo.toml"; refused t-docs-rs "docs.rs building mycelium-core with test-support"
+  # mycelium-core carries its own docs.rs table (#1023): plant into it; a second table would be invalid TOML and "refuse" by crashing.
+  tree t-docs-rs; plant_in t-docs-rs mycelium-core/Cargo.toml 'features = ["tls", "metrics", "compliance"]' 'features = ["tls", "metrics", "compliance", "test-support"]'; refused t-docs-rs "docs.rs building mycelium-core with test-support"
   tree t-ws-deps
   printf '\n[workspace.dependencies]\nmycelium = { path = ".", features = ["test-util"] }\n' >>"$dir/trees/t-ws-deps/Cargo.toml"
   plant_in t-ws-deps mycelium-wasm-host/Cargo.toml 'mycelium = { path = "..", default-features = false }' 'mycelium = { workspace = true, default-features = false }'

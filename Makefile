@@ -167,7 +167,8 @@ PROVISIONAL_OIDS = RUSTFLAGS="$$RUSTFLAGS --cfg mycelium_unstable_provisional_oi
 
 ## doc-check — rustdoc with warnings denied, public items only, one line per crate that is clean so far (a crate joins
 ## when its PR fixes it; CI's Clippy job runs the same lines). Two feature sets per crate: the shipped one, and CI's test
-## line with the provisional OID switches, whose items the docs must not link from a shipped build.
+## line with the provisional OID switches. The shipped line catches a doc linking a provisional-only or test-only item;
+## the test line also covers the non-hidden items behind `test-frame-filter` (rustdoc skips `#[doc(hidden)]` items).
 ## (The second line spells out both flags: a second `RUSTDOCFLAGS=` prefix need not see the first one's value.)
 DOC_CHECK = RUSTDOCFLAGS="$$RUSTDOCFLAGS -D warnings" cargo doc --no-deps
 DOC_CHECK_PROVISIONAL = RUSTFLAGS="$$RUSTFLAGS --cfg mycelium_unstable_provisional_oids" RUSTDOCFLAGS="$$RUSTDOCFLAGS --cfg mycelium_unstable_provisional_oids -D warnings" cargo doc --no-deps
