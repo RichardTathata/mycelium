@@ -10,8 +10,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - **Docs: `mycelium-core`'s broken intra-doc links fixed, part 1 of 2** (2026-12-17). Doc comments only; no behaviour
-  change. 50 of the 66 warnings `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p mycelium-core` reports (public
-  items) now point at the real item — `GossipError`'s variants, the receipt types, `KvStore`'s fields (they were
+  change. Of the 66 broken or private intra-doc links that `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p
+  mycelium-core --features tls,metrics,test-frame-filter,provisional-consent-grade,provisional-ca-generation` reports
+  (with `--cfg mycelium_unstable_provisional_oids`), 50 are fixed, leaving 16; the fixed lines include a few on private
+  items. They now point at the real item — `GossipError`'s variants, the receipt types, `KvStore`'s fields (they were
   written as `KvState`'s), `GossipConfig`'s fields, `MeshHandle::quorum` for a `GossipAgent::quorum` that does not
   exist — or name it in backticks where nothing can be linked: a private item, a test-only one, or one in the
   `mycelium` crate above core (`CapabilitiesHandle::resolve`, `ConsensusHandle::consistent_set`). `framing.rs`'s wire

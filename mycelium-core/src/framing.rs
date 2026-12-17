@@ -124,8 +124,8 @@ pub const N_GOSSIP_SHARDS: usize = 4;
 /// ```
 ///
 /// IMPORTANT: if `GossipUpdate`'s field order or the `codec` layout changes, these
-/// constants must be updated. `test_ttl_offset_matches_wire_layout` and
-/// `test_nonce_offset_matches_wire_layout` encode live messages and assert the
+/// constants must be updated. `ttl_offset_matches_wire_layout` and
+/// `nonce_offset_matches_wire_layout` encode live messages and assert the
 /// byte offsets — update them alongside these constants.
 ///
 /// Used by the early-dedup path to read the nonce directly from the wire buffer
