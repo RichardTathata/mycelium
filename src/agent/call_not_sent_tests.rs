@@ -112,3 +112,39 @@ async fn a_clients_call_the_gateway_never_handed_on_is_answered_not_sent_and_nev
     assert!(drained, "the gateway's writer drained what it held");
     assert_eq!((running, started), (0, 0), "the provider never received the call");
 }
+
+/// **§9 O17: a `not_sent` dispatch is answered within the bound.** As above, the gateway's writer to the provider held
+/// full past a 1.5 s dispatch timeout — and the gateway's revoke writes held at their gate, the cancel bound 500 ms.
+/// The client is answered `not_sent` while the revoke is still held (counted `revokes_past_bound`); released, the term
+/// is revoked on record, the write having run on. Seen failing first with the revoke planted back inline
+/// (`call_issuer::revoke` awaited in the dispatch, as before §9 O17): the client's answer waited for the gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_not_sent_dispatch_answers_within_the_bound() {
+    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let provider = p.a.node_id().clone();
+    let me = g.a.node_id().to_string();
+    super::http::TEST_DISPATCH_TIMEOUT_MS.pin().insert(me.clone(), 1_500);
+    super::call_cancel::test_hooks::CANCEL_BOUND_MS.pin().insert(me.clone(), 500);
+    let revoke_held = super::call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    let held = hold_and_fill(&g, &provider).await;
+    let reply = tokio::time::timeout(Duration::from_secs(15), g.client_call("slow")).await;
+    let reached = revoke_held.reached();
+    let past_bound = g.ctx().call_issuer.cancel_forwards.revokes_past_bound.load(Ordering::Relaxed);
+    super::http::TEST_DISPATCH_TIMEOUT_MS.pin().remove(&me);
+    super::call_cancel::test_hooks::CANCEL_BOUND_MS.pin().remove(&me);
+    let term = g.ctx().call_issuer.issued_terms().pop().expect("minted");
+    let seq = || g.kv(&call_checkpoint_key(&g.gateway(), &term)).and_then(|b| serde_json::from_slice::<SignedRevocationCheckpoint>(&b).ok()).map(|c| c.checkpoint.seq);
+    let before_release = seq();
+    revoke_held.release(1);
+    let revoked = until(|| seq() == Some(2), Duration::from_secs(10)).await;
+    drop(revoke_held);
+    drop(held);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    let reply = reply.expect("answered within the bound, the revoke held");
+    assert_eq!((reply["error"]["code"].as_i64(), reply["error"]["data"]["reason"].as_str()), (Some(-32028), Some("not_sent")), "{reply}");
+    assert_eq!((reached, past_bound), (1, 1), "the revoke was held at its gate when the client was answered, and counted");
+    assert_eq!(before_release, Some(1), "not yet on record when answered");
+    assert!(revoked, "the write ran on: the term is revoked on record");
+}

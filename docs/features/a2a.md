@@ -72,6 +72,17 @@ is a manual run with a real model.
   it, and a cancelled task stays cancelled; a pre-0.2 re-send of a pending task is answered the pending task and
   starts no second call. The answer says what the gateway did, never that the provider stopped —
   that is `GossipAgent::cancel_call`'s receipt and `GET /stats` `call_cancel_receipts`.
+- **A cancel's answer is bounded** (identity-and-lifecycle §9 O17, [§231](../guide/deprecations.md#231-a-cancels-answer-is-bounded-past-the-bound-it-is-delivery_unknown-and-notificationscancelled-answers-at-once-unreleased-identity-and-lifecycle-9-o17)): the revocation's durable write and the
+  decision of a parked send run on a task of their own, and the request waits for them at most
+  [`cancel_answer_timeout_ms`](../reference/configuration.md#cancel_answer_timeout_ms) (default 5 s), counted from its
+  arrival. Past it — and inside it where the outcome is not known here: a lost or forgotten forward answer, a write
+  whose task ended without an answer — the answer is a JSON-RPC **result**: the task as it stands (`submitted` or
+  `working`; in 1.0 `TASK_STATE_SUBMITTED` or `TASK_STATE_WORKING`; never `canceled`) with `metadata.mycelium.cancel = "delivery_unknown"` on it, in every generation — told from a refused
+  write's `-32603` **error** by structure, never by text — and the write runs on to its apply and gossip. A repeat
+  cancel of the task joins the write in flight (no second write) and, once it has settled, answers the final state:
+  `canceled`, or the `-32603` refusal; a repeat after the refusal writes afresh. Counted in `GET /stats`
+  `call_cancel_forwards` (`door_answers_delivery_unknown`, `door_writes_joined`) and
+  `mycelium_gateway_cancel_answers_delivery_unknown_total`.
 - **A cancelled task has one reading** (engineering review ER26, [§208](../guide/deprecations.md)): the task's
   record becomes `canceled` and stays until the task table's five-minute expiry, so `tasks/get` reads `canceled`, a
   second cancel answers `canceled`, and the task's own send — unary or streamed — is answered what the record says
@@ -81,8 +92,9 @@ is a manual run with a real model.
   makes it `completed`, with the call's result, and the cancel answers *"task already completed"* — a repeated
   cancel's `not_running`, and a provider's `forgotten` (it no longer keeps the stop's record), are not known, never a
   completion (#956, [§211](../guide/deprecations.md)); where the record is still pending — a cancel
-  the disk refused, or a forward whose answer is not known — the cancel and the send both answer `-32603` and the task
-  is kept for a second cancel; nothing reads `completed`. Two cancels of one task answer the same. A stream records
+  the disk refused, or a forward whose answer is not known — the send answers `-32603` and the task is kept for a
+  second cancel; the cancel answers `-32603` only for the refused write, and delivery-unknown for the unknown answer
+  (§9 O17); nothing reads `completed`. Two cancels of one task answer the same. A stream records
   `working` and `input-required` before it says them, so a `tasks/get` after the event reads the same state; a unary
   send's task reads `submitted` until it ends. In `mycelium-py` and `mycelium-ts`, `A2aClient.send` raises
   `TaskCanceledError` for a cancelled task.

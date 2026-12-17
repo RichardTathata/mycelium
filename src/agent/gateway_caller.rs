@@ -1048,11 +1048,11 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
             let sent = super::rpc::rpc_call_framed(ctx, target, kind, framed, timeout).await.map_err(dispatch_error);
             // #864: a call that never left this node will not run; its term is revoked on disk, as one cancelled before
             // it was sent is, so the window it opened does not admit it later. Nothing to forward: nothing was sent.
+            // §9 O17: `not_sent` is true whether or not the revocation is on disk yet, so the answer waits for it no
+            // longer than the cancel bound; the write runs on.
             #[cfg(all(feature = "gateway", feature = "tls"))]
-            if let (Err(GatewayDispatchError::NotSent), Some(term)) = (&sent, &minted_term)
-                && let Err(e) = super::call_issuer::revoke(ctx, term).await
-            {
-                tracing::warn!(term, "a call not sent could not be revoked on disk: {e:?}");
+            if let (Err(GatewayDispatchError::NotSent), Some(term)) = (&sent, &minted_term) {
+                super::call_cancel::revoke_within_bound(ctx, term, "not_sent").await;
             }
             if matches!(sent, Err(GatewayDispatchError::NotSent)) {
                 refused("not_sent");

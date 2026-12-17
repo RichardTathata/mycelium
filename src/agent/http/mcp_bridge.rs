@@ -112,7 +112,9 @@ pub(super) async fn mcp_handler(
                 && let Some(request_id) = req["params"].get("requestId")
             {
                 let key = (principal, mcp_session(&headers), request_id.to_string());
-                match crate::agent::call_cancel::cancel_mcp_call(&ctx.agent_ctx, &key).await {
+                // §9 O17: `202` names only "accepted", so it is answered at once; the revocation's durable write runs
+                // on a task of its own, never dropped, and a refusal is logged there.
+                match crate::agent::call_cancel::cancel_mcp_call(&ctx.agent_ctx, &key) {
                     Ok(Some(done)) => tracing::debug!(?done, "mcp notifications/cancelled: the call is cancelled"),
                     Ok(None) => tracing::debug!("mcp notifications/cancelled: no call of this caller's with that id is in flight"),
                     Err(e) => warn!("mcp notifications/cancelled: the cancel was not recorded: {e}"),

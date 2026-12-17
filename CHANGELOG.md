@@ -9,6 +9,28 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **A cancel's answer is bounded; past the bound it is `delivery_unknown`** (identity-and-lifecycle §9 O17, the
+  maintainer's decision of 2026-12-17; [deprecations §231](docs/guide/deprecations.md)). **Behaviour change.** `/a2a`
+  `tasks/cancel` (and `CancelTask`) waits for the revocation's durable write — and, where a send is parked, for the
+  forward's answer — at most the new gateway setting `cancel_answer_timeout_ms` (default 5 000 ms, env
+  `GOSSIP_CANCEL_ANSWER_TIMEOUT_MS`, `validate()` refuses 0 and above 300 000), counted from the request's arrival.
+  Past it the answer is a JSON-RPC **result**: the task as it stands (never `canceled`; 1.0 spells it
+  `TASK_STATE_*`) with `metadata.mycelium.cancel = "delivery_unknown"`, in every generation — told from a refused
+  write's `-32603` error by structure. An outcome not known inside the bound (a lost or forgotten forward answer, a
+  write whose task ended without an answer) is answered the same way; `-32603` is only a write the disk refused (the
+  lead's decision M1 on #1028's review). The write and the decision run on a task of their own that holds the call's `DecidingGuard` and drops it
+  only after the task's record is written, so a send completing meanwhile still reads one record (ER26). A repeat
+  cancel joins the write in flight; a repeat after `-32603` writes afresh. `/mcp` `notifications/cancelled` answers
+  `202` at once, its write in the background. The dispatch-side revokes (`cancelled_before_sent`, `not_sent`) answer
+  within the same bound. The write is never dropped by the bound. `GossipAgent::cancel_call` is unchanged. New
+  counters: `GET /stats` `call_cancel_forwards.door_answers_delivery_unknown`, `door_writes_joined`,
+  `revokes_past_bound`; metrics `mycelium_gateway_cancel_answers_delivery_unknown_total`,
+  `mycelium_gateway_call_revokes_past_bound_total{site}`.
+  *Check:* `cargo test --lib --features compliance,a2a -- answers_delivery_unknown within_the_bound
+  starts_no_second_write not_durable_on_repeat fresh_write applied_and_gossiped decided_once
+  after_the_write_lands_returns_canceled answers_202_while_the_write_is_held
+  answers_delivery_unknown spelling counted_unknown`.
+  after_the_write_lands_returns_canceled answers_202_while_the_write_is_held`.
 - **Test flake: the `flush` storm-of-cancels test's convergence check no longer stops at the test's own evidence hold**
   (2026-12-17). Test builds only; no runtime change. `WalHandle::hold_appends_under` (the M4 tests' held acknowledgement
   of quorum evidence) also held a record the connection reader *received* under the prefix. When the gateway's

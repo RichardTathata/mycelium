@@ -239,6 +239,11 @@ pub(crate) struct CallIssuer {
     pub(crate) cancel_forwards: super::call_cancel::ForwardStats,
     /// I4, PR 3: the `/mcp` door's id → term table for `notifications/cancelled`, and its counters.
     pub(crate) mcp_cancels: super::call_cancel::McpCancels,
+    /// §9 O17: the context these calls are issued under, so a dispatch-side revoke — whose caller holds only a borrow
+    /// of it — can run its durable write on a task of its own past the answer's bound
+    /// ([`call_cancel::revoke_within_bound`](super::call_cancel::revoke_within_bound)). Set at the node's start
+    /// ([`start_collector`]); a `Weak`, so it keeps nothing alive.
+    pub(crate) owner: std::sync::OnceLock<std::sync::Weak<TaskCtx>>,
 }
 
 impl CallIssuer {
@@ -756,6 +761,8 @@ fn verified_grant(base: &str, bytes: &[u8], members: &impl MemberKeySource) -> O
 /// minute, through the timer seam. With only the mint on it collects the gateway's own `call/` records.
 /// `false`: not started (off, or already running).
 pub(crate) fn start_collector(ctx: &Arc<TaskCtx>) -> bool {
+    // §9 O17: every minting gateway starts here, so its dispatch-side revokes find their context (`owner`).
+    let _ = ctx.call_issuer.owner.set(Arc::downgrade(ctx));
     // The mint implies collecting the gateway's own `call/` records: that is the minting gateway's promise about its
     // own records (#794's round-2 review, C3). Everything else waits for `collect_expired_records`.
     if !ctx.config.collect_expired_records && !ctx.config.gateway_mint_call_mandates {
