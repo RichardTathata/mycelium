@@ -14,6 +14,11 @@ categories = ["network-programming", "asynchronous"]
 # store + signal/boundary mesh). The full `mycelium` crate adds Layers III+ and
 # depends on this. No gateway/cli here — the embeddable, smaller-dep-tree substrate.
 
+# docs.rs builds the shipped features: without `tls` the `tls` module is an empty shell and most of the crate's identity
+# surface is absent. The same set is the first line of `make doc-check` (rustdoc, warnings denied).
+[package.metadata.docs.rs]
+features = ["tls", "metrics", "compliance"]
+
 [features]
 default = []
 # mTLS transport, Ed25519 node identity, signed KV/consensus payloads, hot rotation.

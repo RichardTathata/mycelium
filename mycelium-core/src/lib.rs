@@ -44,7 +44,7 @@ pub mod control_lane;
 pub mod error;
 pub mod framing;
 pub mod hlc;
-/// The replay seams (item 6 PR 3) — production's route to the deterministic kernel.
+// The replay seams (item 6 PR 3) — production's route to the deterministic kernel. (A plain comment: see `consent_key`.)
 pub mod sim_seam;
 pub mod rule;
 pub mod decision;
@@ -73,7 +73,8 @@ pub mod swim;
 pub mod swim_health;
 pub mod swim_membership;
 pub mod tls;
-/// A developer's software consent key (identity-and-lifecycle I7, P7): generated, kept private and used to sign.
+// A developer's software consent key (identity-and-lifecycle I7, P7): generated, kept private and used to sign.
+// A plain comment, not `///`: an outer doc beside the module's `//!` docs makes rustdoc resolve their links here.
 #[cfg(feature = "tls")]
 pub mod consent_key;
 pub mod writer;

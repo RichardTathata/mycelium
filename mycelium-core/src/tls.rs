@@ -7,7 +7,7 @@
 /// The handle (`Arc<NodeTls>` in `TaskCtx::tls`) is still set once, but its
 /// inner state is **swappable at runtime** (WS5 hot cert rotation): the active
 /// signing key and rustls configs live behind lock-free [`arc_swap::ArcSwap`]
-/// cells, so [`rotate`](NodeTls::rotate) can replace them atomically while
+/// cells, so [`activate`](NodeTls::activate) can replace them atomically while
 /// signing/handshake paths keep reading the current value via the accessor
 /// methods. Read the key/configs through the methods, never a cached clone, so
 /// a rotation is observed.
@@ -374,7 +374,7 @@ thread_local! {
 }
 
 /// The `notAfter` a node or client certificate is issued with: 2099-01-01, or — in a test build, on this thread inside
-/// [`with_not_after_for_test`] — the given time, so a test can issue a short-lived certificate (#805's review F3).
+/// `with_not_after_for_test` — the given time, so a test can issue a short-lived certificate (#805's review F3).
 #[cfg(feature = "tls")]
 pub(crate) fn set_not_after_for_issue(params: &mut rcgen::CertificateParams) {
     params.not_after = rcgen::date_time_ymd(2099, 1, 1);
@@ -658,7 +658,7 @@ pub const CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN: bool = false;
 /// registered (as it is: [`CONSENT_GRADE_OID_IS_PROVISIONAL`] is `false`); were it provisional, only in a test build —
 /// `cfg(test)` (mycelium-core's own tests) or the non-default feature `provisional-consent-grade` (never
 /// `test-support`, an example, a Docker image or a shipped binary: #800's review, finding 2). In a test build,
-/// [`with_provisional_consent_grade_closed`] closes it on one thread, so the refusals behind it stay tested.
+/// `with_provisional_consent_grade_closed` closes it on one thread, so the refusals behind it stay tested.
 pub fn consent_grade_oid_open() -> bool {
     consent_grade_oid_open_when(CONSENT_GRADE_OID_IS_PROVISIONAL, cfg!(any(test, feature = "provisional-consent-grade")))
         && !provisional_gate_closed_here()
@@ -800,7 +800,7 @@ pub const CA_GENERATION_OID_IS_PROVISIONAL: bool = false;
 
 /// Whether this build may write and read [`CA_GENERATION_OID`]: always while it is registered (as it is); were it
 /// provisional, only `cfg(test)` (mycelium-core's own tests) or the non-default feature `provisional-ca-generation`
-/// (never a shipped binary, an example or an image). In a test build, [`with_provisional_ca_generation_closed`]
+/// (never a shipped binary, an example or an image). In a test build, `with_provisional_ca_generation_closed`
 /// closes it on one thread.
 pub fn ca_generation_oid_open() -> bool {
     consent_grade_oid_open_when(CA_GENERATION_OID_IS_PROVISIONAL, cfg!(any(test, feature = "provisional-ca-generation")))
@@ -868,7 +868,7 @@ pub enum CaGenerationError {
     /// DER `INTEGER` that fits a `u64`. Never read as 0 (R1: a successor read as generation 0 would leave legacy open).
     Malformed,
     /// The extension is present and this build's gate for its OID is closed ([`ca_generation_oid_open`]): only a
-    /// provisional OID, or a test's [`with_provisional_ca_generation_closed`], closes it.
+    /// provisional OID, or a test's `with_provisional_ca_generation_closed`, closes it.
     Provisional,
     /// The extension is present under the retired documentation-PEN arc [`RETIRED_CA_GENERATION_OID`], which no build
     /// reads. Never read as 0.
@@ -2018,12 +2018,12 @@ mod imp {
     /// directory could take (adopter-surface Y8). Refuses, naming the path, when `ca_dir` already holds either
     /// file: a second CA over a fleet's is a new fleet, never a refresh. Returns the certificate's path.
     ///
-    /// It holds `ca.lock` — the lock [`load_or_create_ca`] takes — for the whole mint, so it never races a node
+    /// It holds `ca.lock` — the lock `load_or_create_ca` takes — for the whole mint, so it never races a node
     /// generating a CA in the same directory; while another process holds the lock it publishes nothing and is
     /// refused naming the lock. The pair is published by hard link, so `ca_dir` must be on a filesystem that has
     /// them (FAT, exFAT and some SMB mounts do not; the refusal says so). A mint that stops between its two links
     /// leaves `ca-key.pem` beside its lock and its temporaries, and the next mint names that state and how to recover;
-    /// a `ca-key.pem` with no such marker is a lost certificate and is named as one (see [`lone_key_state`]). Under the
+    /// a `ca-key.pem` with no such marker is a lost certificate and is named as one (see `lone_key_state`). Under the
     /// lock it removes temporaries an earlier crashed creation left.
     pub fn mint_ca(ca_dir: &Path) -> Result<std::path::PathBuf, GossipError> {
         mint_ca_at(ca_dir, None, 0)
@@ -3102,7 +3102,7 @@ mod imp {
     /// Build a **server-only** rustls config (no client-cert demand) from a cert chain
     /// and key — the gateway TLS path. Operators call this indirectly via
     /// `GatewayTlsConfig { cert_pem_path, key_pem_path }`; the node-cert-reuse path uses
-    /// the config built inside [`build_rustls_configs`].
+    /// the config built inside `build_rustls_configs`.
     pub fn gateway_server_config_from_pem(
         cert_pem: &str,
         key_pem: &str,

@@ -8,7 +8,7 @@
 //!
 //! - **without `sim`** (every shipped build): the body is the call it replaced, and nothing else.
 //!   No indirection, no branch, no kernel — the compiler sees the same code it saw before.
-//! - **with `sim`**: the read is routed through a thread-local [`Kernel`], so it is recorded and,
+//! - **with `sim`**: the read is routed through a thread-local `mycelium_sim::Kernel`, so it is recorded and,
 //!   on replay, checked and supplied.
 //!
 //! The asymmetry is deliberate. A harness that made production pay for its existence would be

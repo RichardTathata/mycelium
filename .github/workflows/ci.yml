@@ -255,6 +255,12 @@ jobs:
       # job runs its suite, which is not the same claim. Third instance of this family (compliance
       # 2026-09-04, core tests 2026-07-21): a feature whose code is tested but never linted.
       - run: cargo clippy -p mycelium-core --lib --tests --features sim -- -D warnings
+      # rustdoc with warnings denied, public items only: a broken intra-doc link, or a public doc linking a private item,
+      # fails here (`make doc-check`'s lines). A crate joins as its PR makes it clean. Two feature sets: the shipped one,
+      # which catches a shipped doc linking a provisional-only or test-only item, and CI's test line, which also covers the
+      # non-hidden items behind `test-frame-filter` (rustdoc does not check links inside `#[doc(hidden)]` items).
+      - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-core --features tls,metrics,compliance
+      - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-core --features tls,metrics,compliance,test-frame-filter,provisional-consent-grade,provisional-ca-generation
       # The static forbidden-call check (item 6 PR 3, D12). Runs in the same job as clippy
       # because it is the same kind of claim: the seams cannot erode while PR 4-7 are built.
       - run: ./scripts/check-sim-seams.sh

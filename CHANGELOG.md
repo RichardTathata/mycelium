@@ -9,6 +9,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **rustdoc is gated with warnings denied, starting with `mycelium-core`** (2026-12-17). No runtime change: doc comments, plus a
+  Makefile target, two CI steps and docs.rs metadata. `make doc-check` (called by `make check`) and CI's Clippy job run `RUSTDOCFLAGS="-D warnings" cargo doc
+  --no-deps -p mycelium-core` over public items under `tls,metrics,compliance` and under CI's test line with the
+  provisional OID switches; the other crates join as their PRs make them clean. Core's last 16 links are fixed (19
+  under the shipped features): `NodeTls::rotate`, which no longer exists, is `NodeTls::activate`, the cutover; the
+  outer `///` on `pub mod consent_key` and `pub mod sim_seam` made rustdoc resolve every link in those modules' docs
+  from the crate root, and is now a plain comment; private and test-only items (`load_or_create_ca`,
+  `lone_key_state`, `build_rustls_configs`, the `with_provisional_*_closed` switches, `with_not_after_for_test`,
+  `mycelium_sim::Kernel`) are named in backticks. `mycelium-core`'s `[package.metadata.docs.rs]` now builds
+  `tls,metrics,compliance`.
 - **Docs: `mycelium-core`'s broken intra-doc links fixed, part 1 of 2** (2026-12-17). Doc comments only; no behaviour
   change. Of the 66 broken or private intra-doc links that `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p
   mycelium-core --features tls,metrics,test-frame-filter,provisional-consent-grade,provisional-ca-generation` reports
