@@ -155,7 +155,50 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # docker.io pulls through Google's public pull-through mirror, mirror.gcr.io (no credential), with Docker Hub the
+      # fallback: shared runner IPs get 429 / "authentication required" from Docker Hub (2026-12-16, PR #1003). The
+      # daemon step of `.github/actions/docker-hub-mirror`, inlined because check-release-workflow.py admits only
+      # SHA-pinned actions it knows. Run before setup-buildx, whose `docker-container` builder image (`moby/buildkit`)
+      # the daemon pulls, as it pulls the smoke's `debian:bookworm-slim@sha256:…`. The daemon tries its
+      # `registry-mirrors` first and Docker Hub after any miss or error, so a mirror outage only loses the mirror. The
+      # canary pulls the smoke's own image, by its digest, straight from the mirror: an unreachable mirror is a warning
+      # here, never a failure. Nothing published changes: every image this job builds from is pinned by digest, and
+      # content is checked against the digest whichever registry serves it.
+      - name: Point the Docker daemon at the docker.io mirror
+        run: |
+          set -euo pipefail
+          f=/etc/docker/daemon.json
+          cur='{}'
+          if sudo test -s "$f"; then cur=$(sudo cat "$f"); fi
+          # Merged into the runner image's configuration, never replacing it; any existing mirrors keep their order.
+          jq --arg m https://mirror.gcr.io '."registry-mirrors" = ((."registry-mirrors" // []) | if index([$m]) then . else . + [$m] end)' <<<"$cur" \
+            | sudo tee "$f.new" >/dev/null
+          sudo mv "$f.new" "$f"
+          echo "daemon.json:"; sudo cat "$f"
+          # docker.service is Type=notify: the restart returns once the daemon is serving.
+          sudo systemctl restart docker
+          mirrors=$(docker info --format '{{json .RegistryConfig.Mirrors}}')
+          echo "Registry Mirrors (docker info): $mirrors"
+          if ! grep -qF mirror.gcr.io <<<"$mirrors"; then
+            echo "::error::the Docker daemon did not take the docker.io mirror https://mirror.gcr.io"
+            exit 1
+          fi
+          canary=mirror.gcr.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+          if docker pull -q "$canary"; then
+            echo "canary pulled from the mirror: $canary"
+          else
+            echo "::warning::the docker.io mirror did not serve the canary $canary; pulls fall back to Docker Hub"
+          fi
+      # BuildKit in the `docker-container` builder pulls Dockerfile.node's `# syntax=` frontend and its digest-pinned
+      # bases itself, not through the daemon, so it gets the same mirror in its own configuration. BuildKit lists a
+      # registry's `mirrors` before the registry itself (registry-1.docker.io for docker.io), and the resolver tries
+      # each host in turn, moving to the next on a request error or an error status (4xx/5xx): Docker Hub stays the
+      # fallback.
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       # The binaries, out of the `export` stage: the same bytes the runtime image carries.
       - name: Build the binaries (bookworm, glibc 2.36)
