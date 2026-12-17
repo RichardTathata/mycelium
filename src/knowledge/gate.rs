@@ -23,7 +23,7 @@
 //! > only bad selections would score it perfectly.*
 //!
 //! Every negative case below is a refusal, so all three would pass against a resolver that refused
-//! unconditionally. [`the_gate_is_not_satisfied_by_refusing_everything`] is the positive control
+//! unconditionally. `the_gate_is_not_satisfied_by_refusing_everything` is the positive control
 //! that makes the other three mean something.
 //!
 //! # Run it alone

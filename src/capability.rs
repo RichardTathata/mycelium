@@ -144,7 +144,7 @@ pub struct Capability {
     pub output_schema:      Option<Arc<str>>,
 }
 
-/// Caller identity passed to [`GossipAgent::resolve_for_caller`].
+/// Caller identity passed to [`CapabilitiesHandle::resolve_for_caller`](crate::CapabilitiesHandle::resolve_for_caller).
 ///
 /// For unauthenticated internal callers use `CallerContext::unrestricted()`.
 /// For language-bridge or SkillRunner callers set `caller_id` to the
@@ -592,9 +592,9 @@ impl Capability {
     /// and gossiped to all peers on each reassertion. Keep inline schemas compact
     /// (≤ 512 bytes is a safe guideline). For larger schemas, publish the full
     /// definition to the schema registry via
-    /// [`publish_schema`](crate::GossipAgent::publish_schema) and embed only a
+    /// [`publish_schema`](crate::SchemaHandle::publish_schema) and embed only a
     /// summary or omit the inline field entirely — callers can retrieve the
-    /// authoritative bytes via [`get_schema`](crate::GossipAgent::get_schema).
+    /// authoritative bytes via [`get_schema`](crate::SchemaHandle::get_schema).
     pub fn with_input_schema(mut self, schema: impl Into<Arc<str>>) -> Self {
         self.input_schema = Some(schema.into());
         self

@@ -49,11 +49,11 @@ pub mod grant;
 #[cfg(feature = "tls")]
 pub mod protected;
 pub mod handover;
-/// Strict eligibility: a verdict per configured incumbency rule, from history whose coverage its
-/// source established; unknown history is never eligible (realignment repairs A3).
+// Strict eligibility: a verdict per configured incumbency rule, from history whose coverage its
+// source established; unknown history is never eligible (realignment repairs A3).
 pub mod eligibility;
-/// A history source that establishes its own coverage: an appointment stream in the knowledge layer,
-/// verified by the signed-heads reader (realignment repairs A3's source; `tls`, as the knowledge layer is).
+// A history source that establishes its own coverage: an appointment stream in the knowledge layer,
+// verified by the signed-heads reader (realignment repairs A3's source; `tls`, as the knowledge layer is).
 #[cfg(feature = "tls")]
 pub mod history_source;
 pub mod lock_audit;

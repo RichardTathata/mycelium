@@ -219,7 +219,8 @@
 //! ## Speech act patterns (FIPA-ACL → Mycelium)
 //!
 //! The table below maps the seven FIPA-ACL performatives to idiomatic Mycelium
-//! primitives. Use this as a vocabulary bridge when porting FIPA-based or A2A
+//! primitives — methods of the handles a [`GossipAgent`] gives out (`mesh()`, `service()`,
+//! `capabilities()`, `consensus()`). Use this as a vocabulary bridge when porting FIPA-based or A2A
 //! interaction protocols to the gossip substrate.
 //!
 //! | FIPA-ACL performative      | Mycelium primitive                                                          | Notes                                                                                      |
@@ -232,19 +233,19 @@
 //! | `SUBSCRIBE`                | [`signal_rx`] / [`signal_rx_from`] / [`watch_capabilities`]                 | Push channel; `signal_rx_from` restricts delivery to trusted senders.                     |
 //! | `CFP` (call-for-proposals) | [`advertise_capability`] + [`declare_requirement`]                          | Providers advertise; consumers declare needs. Emergent groups form without a coordinator.  |
 //!
-//! [`emit`]: GossipAgent::emit
-//! [`emit_ordered`]: GossipAgent::emit_ordered
-//! [`rpc_call`]: GossipAgent::rpc_call
-//! [`rpc_respond`]: GossipAgent::rpc_respond
-//! [`resolve`]: GossipAgent::resolve
-//! [`watch_capabilities`]: GossipAgent::watch_capabilities
+//! [`emit`]: MeshHandle::emit
+//! [`emit_ordered`]: MeshHandle::emit_ordered
+//! [`rpc_call`]: ServiceHandle::rpc_call
+//! [`rpc_respond`]: ServiceHandle::rpc_respond
+//! [`resolve`]: CapabilitiesHandle::resolve
+//! [`watch_capabilities`]: CapabilitiesHandle::watch_capabilities
 //! [`group_propose`]: ConsensusHandle::group_propose
 //! [`cluster_propose`]: ConsensusHandle::cluster_propose
 //! [`cross_group_propose`]: ConsensusHandle::cross_group_propose
-//! [`signal_rx`]: GossipAgent::signal_rx
-//! [`signal_rx_from`]: GossipAgent::signal_rx_from
-//! [`advertise_capability`]: GossipAgent::advertise_capability
-//! [`declare_requirement`]: GossipAgent::declare_requirement
+//! [`signal_rx`]: MeshHandle::signal_rx
+//! [`signal_rx_from`]: MeshHandle::signal_rx_from
+//! [`advertise_capability`]: CapabilitiesHandle::advertise_capability
+//! [`declare_requirement`]: CapabilitiesHandle::declare_requirement
 
 #![deny(unsafe_code)]
 #![warn(clippy::clone_on_ref_ptr)]
@@ -252,65 +253,65 @@
 pub mod capability;
 pub mod capability_config;
 pub mod wire_check;
-/// `mycelium doctor` — the readiness report without a node (docs/plans/adopter-surface.md, X1).
+// `mycelium doctor` — the readiness report without a node (docs/plans/adopter-surface.md, X1).
 pub mod doctor;
-/// `mycelium init` — a scaffold that CI builds and runs (docs/plans/adopter-surface.md, X2).
+// `mycelium init` — a scaffold that CI builds and runs (docs/plans/adopter-surface.md, X2).
 pub mod init;
-/// `mycelium skills` — the agent guide the binary serves (docs/plans/identity-and-lifecycle.md, N5).
+// `mycelium skills` — the agent guide the binary serves (docs/plans/identity-and-lifecycle.md, N5).
 pub mod agent_guide;
 /// `mycelium explain --correlation` / `--closure` — one run's records as a chain, and one record's dependency
 /// closure, across evidence journals and decision traces (adopter-surface X4).
 pub mod closure;
-/// Trace export as spans (adopter-surface Y4, D17): a record's identity and outcome sent to an OpenTelemetry collector,
-/// never its inputs — and not an evidence path. The OTLP side is under `otel`.
+// Trace export as spans (adopter-surface Y4, D17): a record's identity and outcome sent to an OpenTelemetry collector,
+// never its inputs — and not an evidence path. The OTLP side is under `otel`.
 pub mod span_export;
-/// The two causal fields a request carries into every record its work produces (adopter-surface X4).
+// The two causal fields a request carries into every record its work produces (adopter-surface X4).
 pub use agent::causal;
 /// The causal exposure policy (adopter-surface Y5, D18): new dependent work held while an actor's unresolved closure
 /// is past a threshold — its size, or its oldest record's age — never the work that resolves it; shadow first.
 pub use agent::exposure;
-/// Exposure at the take, claim and emit doors (adopter-surface Y11): a tuple take, a blackboard claim and the four emit
-/// doors decided by the evaluator and the exposure gate when an exposure rule selects them, untouched otherwise.
+// Exposure at the take, claim and emit doors (adopter-surface Y11): a tuple take, a blackboard claim and the four emit
+// doors decided by the evaluator and the exposure gate when an exposure rule selects them, untouched otherwise.
 pub use agent::door;
 /// `mycelium declare` — a project's declaration sent to a gateway, once or kept current (adopter-surface X10).
 #[cfg(feature = "gateway")]
 pub mod declare;
-/// `mycelium dev consent` — the developer's side of a consent decision (identity-and-lifecycle I7, PR 3a): a
-/// software consent key kept off the worktree, a prompt rendered from the fleet's record, a bounded request queue,
-/// and the signer. Behind the provisional gate: a build that reads no consent certificate refuses by name.
+// `mycelium dev consent` — the developer's side of a consent decision (identity-and-lifecycle I7, PR 3a): a
+// software consent key kept off the worktree, a prompt rendered from the fleet's record, a bounded request queue,
+// and the signer. Behind the provisional gate: a build that reads no consent certificate refuses by name.
 #[cfg(all(feature = "tls", feature = "gateway"))]
 pub mod dev_consent;
 /// `mycelium test --faults` — the existing proofs against an adopter's declaration (adopter-surface X6).
 pub mod faults;
-/// Declared recurring work (adopter-surface Y2, D15): a `[[schedule]]`'s holder elected by rendezvous, its tick
-/// through the timer seam, a missed run a catalogued decision, every run under the idempotency key `sched/{id}/{slot}`.
+// Declared recurring work (adopter-surface Y2, D15): a `[[schedule]]`'s holder elected by rendezvous, its tick
+// through the timer seam, a missed run a catalogued decision, every run under the idempotency key `sched/{id}/{slot}`.
 pub mod schedule;
-/// The effects vocabulary and the side-effect contract (adopter-surface X5; in the substrate since X9).
+// The effects vocabulary and the side-effect contract (adopter-surface X5; in the substrate since X9).
 pub mod effects;
-/// The adapter contract — what each runtime adapter carries, by property, and the test that shows it
-/// (adopter-surface X7); a unit's `runtime` names a row (X8).
+// The adapter contract — what each runtime adapter carries, by property, and the test that shows it
+// (adopter-surface X7); a unit's `runtime` names a row (X8).
 pub mod adapter_contract;
-/// Stop signals for a long-running node: SIGINT or SIGTERM, installed before the bind, a second one exits.
+// Stop signals for a long-running node: SIGINT or SIGTERM, installed before the bind, a second one exits.
 pub mod shutdown;
 pub mod mesh_manifest;
-/// Federation identity and policy objects (v3 item 2 — `docs/design/federated-domains.md`).
-/// The contract (types, canonical signing bytes) and, under `tls`, the transport's first arm (`edge`,
-/// `client`, item 2 PR 8); no `federation/` KV prefix.
 pub mod election;
+// Federation identity and policy objects (v3 item 2 — `docs/design/federated-domains.md`).
+// The contract (types, canonical signing bytes) and, under `tls`, the transport's first arm (`edge`,
+// `client`, item 2 PR 8); no `federation/` KV prefix.
 pub mod federation;
-/// The scoped-mandate contract (v3 item 5 — `docs/design/scoped-mandates.md`).
-/// The contract and the epoch check; the enforcement point inside a resource is a later PR.
+// The scoped-mandate contract (v3 item 5 — `docs/design/scoped-mandates.md`).
+// The contract and the epoch check; the enforcement point inside a resource is a later PR.
 pub mod mandate;
-/// The adaptive-stability contract (v3 item 4 — `docs/design/adaptive-stability.md`).
-/// Action classes, the confidence predicate, profiles, `ControlSpec`, spacing and settling —
-/// pure decisions only; no governor is changed and the rights ledger is a later PR.
+// The adaptive-stability contract (v3 item 4 — `docs/design/adaptive-stability.md`).
+// Action classes, the confidence predicate, profiles, `ControlSpec`, spacing and settling —
+// pure decisions only; no governor is changed and the rights ledger is a later PR.
 pub mod control;
-/// Typed knowledge records (v3 item 3 — `docs/design/knowledge-layer.md`).
-/// Records and links only: no store, no resolution, no gossip.
+// Typed knowledge records (v3 item 3 — `docs/design/knowledge-layer.md`).
+// Records and links only: no store, no resolution, no gossip.
 #[cfg(feature = "tls")]
 pub mod knowledge;
-/// Removing a member (Boundary H closure plan C5): operator-signed removals, enforced at the
-/// transport, the TLS handshake, RPC receive and knowledge verification.
+// Removing a member (Boundary H closure plan C5): operator-signed removals, enforced at the
+// transport, the TLS handshake, RPC receive and knowledge verification.
 #[cfg(feature = "tls")]
 pub mod membership;
 
@@ -340,7 +341,7 @@ pub use agent::ca_commit::{ca_commit_key, CA_COMMIT_PREFIX};
 /// Identity-and-lifecycle I1: a **client certificate** for a service's process (`mycelium tls issue --client`),
 /// naming `mycelium-client://{issuer}/{name}` for the gateway principal `token:{issuer}/{name}`. Refused at the
 /// mesh by both verifiers; published by `POST /gateway/identity/client-cert`; a newer one supersedes the older
-/// key ([`client_key_standing`]).
+/// key ([`GossipAgent::client_key_standing`]).
 #[cfg(feature = "tls")]
 pub use mycelium_core::tls::{client_identity, client_uri, issue_client_cert, valid_client_segment, ClientIdentity, CLIENT_URI_SCHEME};
 /// Identity-and-lifecycle I1: where a client principal's key stands — current, superseded by a newer
@@ -458,12 +459,12 @@ pub use agent::{GatewayDispatchError, GatewayPreflight, GatewayRefusal, Resolved
 /// handed to `GossipAgent::gateway_preflight_routed` so the evaluator decides on them.
 #[cfg(feature = "gateway")]
 pub use agent::{ClassSource, DataClass, Destination, Locality, RefusedDestination, RouteFacts};
-/// AE4's contract fixtures — what the seam requires of *any* evaluator behind it. Public because
-/// its whole purpose is to be run against an evaluator this repository did not write: fixtures an
-/// adopter cannot see cannot hold their replacement evaluator to anything.
+// AE4's contract fixtures — what the seam requires of *any* evaluator behind it. Public because
+// its whole purpose is to be run against an evaluator this repository did not write: fixtures an
+// adopter cannot see cannot hold their replacement evaluator to anything.
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub use agent::ae_contract;
-/// Outbound HTTP clients that re-check every redirect against the egress policy (realignment repairs R3).
+// Outbound HTTP clients that re-check every redirect against the egress policy (realignment repairs R3).
 #[cfg(feature = "gateway")]
 pub use agent::egress_client;
 /// Credentials attached at egress (post-360 plan row L).

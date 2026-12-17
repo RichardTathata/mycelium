@@ -99,7 +99,7 @@ pub struct CallPolicy {
     /// **The most calls from one partner this gateway will carry at once.** `0` (the default) is
     /// unlimited, which is what every deployment had before this field existed.
     ///
-    /// The consumer side has metered per-partner slots since PR 5 ([`GatewayPool`]): it bounds what
+    /// The consumer side has metered per-partner slots since PR 5 ([`GatewayPool`](super::gateway::GatewayPool)): it bounds what
     /// *we send* a partner. Nothing bounded what a partner sends *us* — the Phase-C audit's last
     /// open finding — so this is that counter, on the other side of the same edge, and deliberately
     /// the same shape: fixed slots per partner, refused rather than queued, so one partner
