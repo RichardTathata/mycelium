@@ -37,7 +37,22 @@ cargo test -p mycelium-gateway-free-tests                   # the one test build
 cargo test -p mycelium-tls-free-tests                       # …and the one with `gateway` and without `tls` — run alone (2026-10-08)
 ./scripts/check-kv-namespaces.sh                            # D7's forbidden prefixes · every KV prefix in production code has a src/lib.rs row or a declared non-key · the front door's two lists
 ./scripts/check-kv-namespaces.sh --self-test                # plants rowless prefixes in a scratch copy; the gate must name each (2026-10-10)
+make doc-check                                              # rustdoc, warnings denied, public items, per crate made clean (2026-12-17; CI's Clippy job)
 ```
+
+**rustdoc is a gate, crate by crate** (2026-12-17). `make doc-check` (called by `make check`; the same lines run in
+CI's Clippy job) runs `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p <crate>` over **public items only**, for each
+crate made clean so far — `mycelium-core` first, twice: the shipped features (`tls,metrics,compliance`) and CI's test
+line with the provisional OID switches. Until then nothing ran rustdoc with warnings denied, and the docs had drifted:
+66 broken or private intra-doc links in core, 226 in the root lib's public items (365 with `--document-private-items`).
+Three shapes recur. **An outer `///` on a `pub mod` beside the module's own `//!` docs** makes rustdoc resolve every
+link in the combined doc from the *parent* scope, so a module's links to its own items break (`consent_key`,
+`sim_seam`); keep a module's docs in one place. **A link to an item behind a feature the doc build lacks** — a test
+switch, a `test-support` helper, `mycelium_sim` — is plain backticks, as is **a link from a public doc to a private
+item** (the published page cannot follow it). **Core cannot link up** to `mycelium`'s items (`GossipAgent`,
+`ConsensusHandle`); it names them in backticks. Not gated yet: core's *default*-feature build (7 links in `tls.rs`,
+the always-compiled shell of a `tls`-only module, to `tls` items) — docs.rs builds core with `tls,metrics,compliance`
+(`[package.metadata.docs.rs]`), the gate's first line — and `--document-private-items` (core is clean that way too).
 
 **The KV namespace table is a gate, not a lint item** (2026-10-10). `check-kv-namespaces.sh` enumerates the
 slash-bearing `const`/`static` `&str` literals, `format!("seg/…")` heads and first literals of KV calls in every

@@ -165,6 +165,17 @@ build:
 ## replacing them; only the lines that enable those features carry it (cargo keeps their artifacts apart).
 PROVISIONAL_OIDS = RUSTFLAGS="$$RUSTFLAGS --cfg mycelium_unstable_provisional_oids" RUSTDOCFLAGS="$$RUSTDOCFLAGS --cfg mycelium_unstable_provisional_oids"
 
+## doc-check — rustdoc with warnings denied, public items only, one line per crate that is clean so far (a crate joins
+## when its PR fixes it; CI's Clippy job runs the same lines). Two feature sets per crate: the shipped one, and CI's test
+## line with the provisional OID switches, whose items the docs must not link from a shipped build.
+## (The second line spells out both flags: a second `RUSTDOCFLAGS=` prefix need not see the first one's value.)
+DOC_CHECK = RUSTDOCFLAGS="$$RUSTDOCFLAGS -D warnings" cargo doc --no-deps
+DOC_CHECK_PROVISIONAL = RUSTFLAGS="$$RUSTFLAGS --cfg mycelium_unstable_provisional_oids" RUSTDOCFLAGS="$$RUSTDOCFLAGS --cfg mycelium_unstable_provisional_oids -D warnings" cargo doc --no-deps
+.PHONY: doc-check
+doc-check:
+	$(DOC_CHECK) -p mycelium-core --features tls,metrics,compliance
+	$(DOC_CHECK_PROVISIONAL) -p mycelium-core --features tls,metrics,compliance,test-frame-filter,provisional-consent-grade,provisional-ca-generation
+
 ## check — the pre-push gate. Runs clippy across the feature matrix that CI enforces, in ONE
 ## command, so the feature-gated dead-code trap (an item live only under gateway/metrics is *dead*
 ## under --no-default-features) is caught locally instead of turning a push CI-red. The
@@ -225,6 +236,7 @@ check:
 	python3 scripts/test-check-front-doors.py                    # a broken route, chooser or operator journey must fail
 	python3 scripts/test-check-feature-pages.py                  # an unmapped id, a missing section, a dead anchor or setting, an absent test or example must fail
 	python3 scripts/check-pilot-kit.py                           # the pilot kit (Y10): the matrix's doctor-line table covers the catalogue, the report has a section per exercised guarantee
+	$(MAKE) doc-check                                            # rustdoc, warnings denied, for each crate made clean so far
 
 ## gate-knowledge — the knowledge layer's SEMANTIC gate (item 3, a Phase D exit condition).
 ## Three negative cases — misleading evidence cannot erase a conflicting observation, cannot refresh
