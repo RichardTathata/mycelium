@@ -5,7 +5,7 @@ admission and the forward. #1008's full mesh showed the cost: a member first rea
 dropped the origin's direct copy, which had budget left. `relays_hops_spent` could not tell that from a budget whose
 later copies were spent too. Now counted, detection only (no forward, admission or dedup change):
 
-- `ShardedSeen`'s entry is a `SeenEntry { ts, first_budget, counted }` (8 → 16 bytes, bounded by `max_seen_entries`).
+- `ShardedSeen`'s entry is a `SeenEntry { ts, first_budget, counted }` (8 → 16 bytes: about 8 B × `max_seen_entries` more (that setting is auto-scaled to max(100 000, N × 1000) or set by the operator: ≥ 0.8 MB, about 8 MB at N = 1000), a soft bound enforced at the GC tick, not on insert, as the set's own is).
   `mark_signal` records the first copy's clamped budget and, in one `compute` whose closure reads only its input,
   raises `counted` the first time a later copy beats it — so racing copies count a message once. The budget lives in
   the entry, so the GC tick and the emergency trim evict it with the nonce; there is no second map to keep in step.

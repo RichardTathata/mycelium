@@ -460,7 +460,9 @@ Detection first (the "detection, not prevention" rule's order), then action on w
      `signal_later_copies_more_hops` and `signal_later_copies_more_hops_spent_first` beside `signal_relays_hops_spent`
      (`src/agent/http/node.rs`); metric `gossip_signal_later_copies_more_hops_total{first="spent"|"relayed"}`. Tests:
      `a_later_copy_with_more_hops_than_the_first_is_counted` (TTL 3 then 5: count 1, spent-first 0,
-     `relays_hops_spent` 0), `a_later_copy_with_hops_left_after_a_spent_first_copy_is_counted_as_spent_first` (TTL 1
+     `relays_hops_spent` 0; detection only: delivered once, relayed once, the first copy's relay),
+     `a_later_copy_on_another_connection_is_counted` (TTL 2 on one connection, then 5 on a second sharing the node's
+     seen-set), `a_later_copy_with_hops_left_after_a_spent_first_copy_is_counted_as_spent_first` (TTL 1
      then 5: count 1, spent-first 1, `relays_hops_spent` 1), `a_later_copy_with_no_more_hops_is_not_counted` (equal,
      fewer, and 5 then 200 clamped to 5) (`src/lib_tests.rs`); the two keys in `the_drop_counters_are_on_stats`
      (`src/consensus_drop_tests.rs`). The metric is emitted beside the atomics in `count_later_copy_more_hops`; no test
@@ -473,19 +475,28 @@ Detection first (the "detection, not prevention" rule's order), then action on w
      budget is a field of the nonce's own entry (`SeenEntry { ts, first_budget, counted }`), so `evict` and
      `emergency_trim` remove it with the nonce; `mark_signal`'s closure reads only `existing` and its arguments. Test:
      `the_recorded_budget_is_evicted_with_its_nonce` (`seen.rs`; after the tick and after the trim, a copy at a higher
-     budget is a first copy). Memory: the entry's value grows from 8 to 16 bytes, at most 8 bytes more per held nonce,
-     bounded by `max_seen_entries` (≥ 100 000: ≤ 0.8 MB more, before the allocator's rounding). No lock: no lock-order row.
+     budget is a first copy). Memory: the entry's value grows from 8 to 16 bytes, so 8 B × `max_seen_entries` more —
+     that setting is auto-scaled to max(100 000, N × 1000) or set by the operator, so ≥ 0.8 MB and about 8 MB at
+     N = 1000, before the allocator's rounding — and a soft bound, enforced at the GC tick, not on insert, as the
+     set's own is. No lock: no lock-order row.
   4. *"A frame addressed to this node is not counted … nor this node's own emit echoed back"* — the reader records no
      budget for `Individual(node_id)`, and `mark_and_check` (the local emits in `ops.rs`) records none, so neither can be
      beaten. Test: `the_origins_own_echo_is_not_counted` (an emit's mark then its echo at TTL 5; a frame to this node at
      TTL 1 then 5: count 0).
-  Fail-first, each on a planted fault: the count stubbed out of the reader (the two counting tests, left 0, right 1);
+  The built tests send the copies in sequence (all on one connection, or one after the other on two), so copies racing
+  on different connections are covered by the `compute`'s CAS reasoning (of racing updates, one raises `counted`), not
+  end to end.
+  Fail-first, each on a planted fault: the count stubbed out of the reader (the three counting tests, left 0, right 1);
+  `SignalMark::is_duplicate` planted as `matches!(self, SignalMark::Duplicate)`, letting the counted copy through (the
+  first test's detection-only assertions: delivered 2, and relayed again at 4);
   `>` planted as `>=` (the not-counted test, left 2); an unrecorded budget read as 0 (the echo test, left 1);
   eviction planted to pass over an entry with a budget (the eviction test). Forwarding, admission and the seen-set's
   dedup are unchanged: the arm's `continue` still drops every later copy. **Not built:** the exit's stated reading of
   the count.
 
-**Step 2 — the relay, decided from step 1's data. Promises:**
+**Step 2 — the relay, decided from step 1's data.** A note from step 1's review (#1027): a member that sends later
+copies with an inflated TTL can raise this count at will (a clamped budget above the first copy's is all it takes), so
+weigh that before the count, or the rule it measures, drives a relay. **Promises:**
 1. When a later copy carries **more** hops than the copy this node first passed on, the node relays it **once more**,
    with that budget clamped to its own `default_ttl`, and raises the recorded budget so a third copy relays only if it
    beats that again; delivery is not repeated (the copy is still a duplicate for admission).

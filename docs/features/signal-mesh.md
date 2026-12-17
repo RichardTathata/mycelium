@@ -122,6 +122,7 @@ does not depend on membership).
   `signal_later_copies_more_hops_spent_first`; metric `gossip_signal_later_copies_more_hops_total{first}`. Distinct from
   `signal_relays_hops_spent`. The budget is kept in the nonce's seen-set entry and evicted with it; a local emit's echo
   and a frame addressed to this node are not counted. Tests: `a_later_copy_with_more_hops_than_the_first_is_counted`,
+  `a_later_copy_on_another_connection_is_counted`,
   `a_later_copy_with_hops_left_after_a_spent_first_copy_is_counted_as_spent_first`,
   `a_later_copy_with_no_more_hops_is_not_counted`, `the_origins_own_echo_is_not_counted` (`src/lib_tests.rs`);
   `the_recorded_budget_is_evicted_with_its_nonce` (`mycelium-core/src/seen.rs`).

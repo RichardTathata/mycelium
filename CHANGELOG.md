@@ -18,7 +18,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   #1008's case); metric `gossip_signal_later_copies_more_hops_total{first="spent"|"relayed"}`. Distinct from
   `signal_relays_hops_spent`. The first copy's budget is kept in the nonce's seen-set entry (`ShardedSeen::mark_signal`,
   `SignalMark`), so the GC tick and the emergency trim evict it with the nonce; each entry grows from 8 to 16 bytes,
-  bounded by `max_seen_entries`. A local emit's echo and a frame addressed to this node are not counted. No source
+  about 8 B × `max_seen_entries` more (that setting is auto-scaled to max(100 000, N × 1000) or set by the operator: ≥ 0.8 MB, about 8 MB at N = 1000), a soft bound enforced at the GC tick, not on insert, as the set's own is. A local emit's echo and a frame addressed to this node are not counted. No source
   break: `ShardedSeen`'s existing methods keep their signatures.
 - **rustdoc gates the companion crates** (2026-12-17). Doc comments, the Makefile, CI and the wiki only; no behaviour
   change. `make doc-check` adds `mycelium-sim`, `mycelium-tuple-space` and `mycelium-reason`; a new `make

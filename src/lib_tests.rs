@@ -1777,43 +1777,87 @@ async fn a_received_signal_with_its_hop_budget_spent_is_counted() {
 
 // ── RG5 step 1: a later copy with more hops than the first is counted ─────────
 
-/// A reader for RG5's tests at `default_ttl = 5`, handing back its seen-set too (the echo test marks it as an emit does).
-type Rg5Handler = (Arc<papaya::HashMap<Arc<str>, StoreEntry>>, Arc<crate::signal::SignalHandlers>, Arc<ShardedSeen>);
-fn rg5_handler(reader: TcpStream) -> Rg5Handler {
+type RelayRx = mpsc::Receiver<(Bytes, u64, crate::framing::ForwardHint)>;
+
+/// A reader for RG5's tests at `default_ttl = 5` over `seen` and `handlers` (shared when two connections reach one
+/// node), handing back its store and the relay queue it forwards into.
+fn rg5_handler(reader: TcpStream, handlers: &Arc<crate::signal::SignalHandlers>, seen: &Arc<ShardedSeen>)
+    -> (Arc<papaya::HashMap<Arc<str>, StoreEntry>>, RelayRx) {
     let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
     let (tx, rx) = mpsc::channel(64);
-    std::mem::forget(rx);
-    let handlers = Arc::new(crate::signal::SignalHandlers::new(Duration::from_secs(600)));
-    let seen = Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS));
-    let opts = HandlerOpts { signal_handlers: Some(Arc::clone(&handlers)), ..Default::default() };
-    let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx, Arc::clone(&seen), 5, opts);
-    (store, handlers, seen)
+    let opts = HandlerOpts { signal_handlers: Some(Arc::clone(handlers)), ..Default::default() };
+    let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx, Arc::clone(seen), 5, opts);
+    (store, rx)
+}
+
+/// What an RG5 run leaves to read: the handlers' counts, the relays queued, and the deliveries of `door.probe`.
+struct Rg5Run {
+    h:         Arc<crate::signal::SignalHandlers>,
+    relays:    RelayRx,
+    delivered: mpsc::Receiver<crate::signal::Signal>,
 }
 
 /// Sends `frames` on one connection into an RG5 reader, then a write as a fence: once it is applied, every frame was
-/// handled. Returns the handlers.
-async fn rg5_run(frames: &[WireMessage], before: impl FnOnce(&ShardedSeen)) -> Arc<crate::signal::SignalHandlers> {
+/// handled.
+async fn rg5_run(frames: &[WireMessage], before: impl FnOnce(&ShardedSeen)) -> Rg5Run {
+    let handlers = Arc::new(crate::signal::SignalHandlers::new(Duration::from_secs(600)));
+    let delivered = handlers.register(Arc::from("door.probe"));
+    let seen = Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS));
     let (mut writer, reader) = loopback_pair().await;
-    let (store, handlers, seen) = rg5_handler(reader);
+    let (store, relays) = rg5_handler(reader, &handlers, &seen);
     before(&seen);
     for f in frames { send_wire(&mut writer, f).await; }
-    send_wire(&mut writer, &WireMessage::Data(data_update("rg5/fence", b"f", 97_999, false))).await;
-    let s = Arc::clone(&store);
-    poll_until(|| s.pin().contains_key("rg5/fence"), 2_000).await;
-    handlers
+    rg5_fence(&mut writer, &store, 97_999).await;
+    Rg5Run { h: handlers, relays, delivered }
 }
 
-/// **A later copy with more hops than the first is counted** (RG5 step 1, promises 1–2): the same Group signal first at
-/// TTL 3, then at TTL 5, then at TTL 5 again — one message counted once, the first copy not spent, and
-/// `relays_hops_spent` untouched (the counts are distinct). Seen failing first with the count stubbed out of the
-/// reader: left 0, right 1.
+/// A write as a fence on one connection: once it is applied, every frame sent before it was handled. Each fence on
+/// readers sharing a seen-set takes its own `nonce`, or the second is dropped as a duplicate.
+async fn rg5_fence(writer: &mut TcpStream, store: &Arc<papaya::HashMap<Arc<str>, StoreEntry>>, nonce: u64) {
+    send_wire(writer, &WireMessage::Data(data_update("rg5/fence", b"f", nonce, false))).await;
+    let s = Arc::clone(store);
+    poll_until(|| s.pin().contains_key("rg5/fence"), 2_000).await;
+}
+
+/// **A later copy with more hops than the first is counted** (RG5 step 1, promises 1–2): the same Cluster signal (a
+/// Cluster one so this node admits it and its delivery can be counted) first at TTL 3, then at TTL 5, then at TTL 5 again — one message counted once, the first copy not spent, and
+/// `relays_hops_spent` untouched (the counts are distinct). Detection only: the message is delivered once and relayed
+/// once (the first copy's relay); the counted later copy is dropped as before. Seen failing first with the count stubbed
+/// out of the reader: left 0, right 1; and with `SignalMark::is_duplicate` planted as `matches!(self,
+/// SignalMark::Duplicate)` (the counted copy let through): delivered twice, relayed twice.
 #[tokio::test]
 async fn a_later_copy_with_more_hops_than_the_first_is_counted() {
-    let g = SignalScope::Group(Arc::from("rg5"));
-    let h = rg5_run(&[door_signal(3, g.clone(), 97_001), door_signal(5, g.clone(), 97_001), door_signal(5, g, 97_001)], |_| ()).await;
-    assert_eq!(h.later_copies_more_hops(), 1, "one message, counted once");
-    assert_eq!(h.later_copies_more_hops_spent_first(), 0, "its first copy had hops left");
-    assert_eq!(h.relays_hops_spent(), 0, "a distinct count");
+    let c = SignalScope::Cluster;
+    let mut r = rg5_run(&[door_signal(3, c.clone(), 97_001), door_signal(5, c.clone(), 97_001), door_signal(5, c, 97_001)], |_| ()).await;
+    assert_eq!(r.h.later_copies_more_hops(), 1, "one message, counted once");
+    assert_eq!(r.h.later_copies_more_hops_spent_first(), 0, "its first copy had hops left");
+    assert_eq!(r.h.relays_hops_spent(), 0, "a distinct count");
+    let mut delivered = 0;
+    while r.delivered.try_recv().is_ok() { delivered += 1; }
+    assert_eq!(delivered, 1, "detection only: delivered once");
+    assert_eq!(ttl960_relayed(&mut r.relays), vec![(97_001, 2, "all".to_string())],
+               "detection only: the first copy's relay (TTL 3, on at 2) and no other");
+}
+
+/// **A later copy on another connection is counted** (RG5 step 1, promise 1): the first copy at TTL 2 on one
+/// connection into the node, fenced, then a copy at TTL 5 on a second connection — the two readers share the node's
+/// seen-set and handlers, as a node's do. Sequential, not racing: concurrent copies rest on the `compute`'s CAS (one
+/// update raises `counted`), not on this test. Seen failing first with the count stubbed out of the reader: left 0,
+/// right 1.
+#[tokio::test]
+async fn a_later_copy_on_another_connection_is_counted() {
+    let handlers = Arc::new(crate::signal::SignalHandlers::new(Duration::from_secs(600)));
+    let seen = Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS));
+    let (mut wa, ra) = loopback_pair().await;
+    let (mut wb, rb) = loopback_pair().await;
+    let (sa, _rxa) = rg5_handler(ra, &handlers, &seen);
+    let (sb, _rxb) = rg5_handler(rb, &handlers, &seen);
+    send_wire(&mut wa, &door_signal(2, SignalScope::Cluster, 97_041)).await;
+    rg5_fence(&mut wa, &sa, 97_998).await;
+    send_wire(&mut wb, &door_signal(5, SignalScope::Cluster, 97_041)).await;
+    rg5_fence(&mut wb, &sb, 97_997).await;
+    assert_eq!(handlers.later_copies_more_hops(), 1);
+    assert_eq!(handlers.later_copies_more_hops_spent_first(), 0);
 }
 
 /// **A later copy with hops left after a spent first copy is counted as spent-first** (the #1008 case): TTL 1, then
@@ -1821,7 +1865,7 @@ async fn a_later_copy_with_more_hops_than_the_first_is_counted() {
 /// Seen failing first with the count stubbed out of the reader: left 0, right 1.
 #[tokio::test]
 async fn a_later_copy_with_hops_left_after_a_spent_first_copy_is_counted_as_spent_first() {
-    let h = rg5_run(&[door_signal(1, SignalScope::Cluster, 97_011), door_signal(5, SignalScope::Cluster, 97_011)], |_| ()).await;
+    let h = rg5_run(&[door_signal(1, SignalScope::Cluster, 97_011), door_signal(5, SignalScope::Cluster, 97_011)], |_| ()).await.h;
     assert_eq!(h.later_copies_more_hops(), 1);
     assert_eq!(h.later_copies_more_hops_spent_first(), 1, "the first copy was spent");
     assert_eq!(h.relays_hops_spent(), 1, "the spent first copy, counted as before");
@@ -1835,7 +1879,7 @@ async fn a_later_copy_with_no_more_hops_is_not_counted() {
     let c = SignalScope::Cluster;
     let h = rg5_run(&[door_signal(4, c.clone(), 97_021), door_signal(4, c.clone(), 97_021),
                       door_signal(5, c.clone(), 97_022), door_signal(2, c.clone(), 97_022),
-                      door_signal(5, c.clone(), 97_023), door_signal(200, c, 97_023)], |_| ()).await;
+                      door_signal(5, c.clone(), 97_023), door_signal(200, c, 97_023)], |_| ()).await.h;
     assert_eq!(h.later_copies_more_hops(), 0);
 }
 
@@ -1849,7 +1893,7 @@ async fn the_origins_own_echo_is_not_counted() {
     let h = rg5_run(&[door_signal(5, SignalScope::Cluster, 97_031),
                       door_signal(1, SignalScope::Individual(me.clone()), 97_032),
                       door_signal(5, SignalScope::Individual(me), 97_032)],
-                    |seen| { seen.mark_and_check(97_031, 1); }).await;
+                    |seen| { seen.mark_and_check(97_031, 1); }).await.h;
     assert_eq!(h.later_copies_more_hops(), 0);
 }
 

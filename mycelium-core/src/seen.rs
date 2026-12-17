@@ -12,8 +12,8 @@ pub struct ShardedSeen {
 }
 
 /// One seen-set entry: the receive timestamp eviction reads, and for a signal the hop budget its first copy was passed
-/// on with (RG5 step 1). 16 bytes against the 8 of a bare timestamp: at most 8 bytes more per held nonce, bounded by
-/// `max_seen_entries` as the set is.
+/// on with (RG5 step 1). 16 bytes against the 8 of a bare timestamp: 8 bytes more per held nonce, so about
+/// 8 B × `max_seen_entries` — a soft bound, enforced at the GC tick, not on insert, as the set's own is.
 #[derive(Clone, Copy, Debug)]
 pub struct SeenEntry {
     ts: u64,
@@ -26,6 +26,7 @@ pub struct SeenEntry {
 
 /// What [`ShardedSeen::mark_signal`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SignalMark {
     /// The nonce was not held: a first copy.
     First,
