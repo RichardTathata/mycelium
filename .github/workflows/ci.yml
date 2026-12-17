@@ -261,6 +261,8 @@ jobs:
       # non-hidden items behind `test-frame-filter` (rustdoc does not check links inside `#[doc(hidden)]` items).
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-core --features tls,metrics,compliance
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-core --features tls,metrics,compliance,test-frame-filter,provisional-consent-grade,provisional-ca-generation
+      - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium --features tls,metrics,a2a,llm,compliance
+      - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium --features tls,metrics,a2a,llm,compliance,test-frame-filter,provisional-consent-grade,provisional-ca-generation
       # The static forbidden-call check (item 6 PR 3, D12). Runs in the same job as clippy
       # because it is the same kind of claim: the seams cannot erode while PR 4-7 are built.
       - run: ./scripts/check-sim-seams.sh

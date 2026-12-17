@@ -11,5 +11,10 @@
 - **docs.rs** builds core with `tls,metrics,compliance` (`[package.metadata.docs.rs]`, which
   `check-release-blockers.sh` already vets); the default build's 7 `tls.rs` links are not gated.
 - **The mixed-docs trap**: an outer `///` on `pub mod x;` plus `//!` inside `x` resolves *all* links from the parent.
+- **The root crate joins** (part 4c, after #1024, #1026, #1029): both lines carry `compliance`
+  (`tls,metrics,a2a,llm,compliance`, and the provisional test line); its docs.rs table builds the same set. A module
+  re-exported from the private `agent` (`pub use agent::door;`) is inlined at the root, so its `//!` links need
+  `crate::` paths whatever outer doc it carries. `check-release-blockers.sh`'s root docs.rs self-test case now plants
+  into the root table instead of appending a second one, which was invalid TOML and refused only by the crash.
 
 Page: [testing](../testing.md) § "Run the full feature matrix before pushing".

@@ -176,6 +176,8 @@ DOC_CHECK_PROVISIONAL = RUSTFLAGS="$$RUSTFLAGS --cfg mycelium_unstable_provision
 doc-check:
 	$(DOC_CHECK) -p mycelium-core --features tls,metrics,compliance
 	$(DOC_CHECK_PROVISIONAL) -p mycelium-core --features tls,metrics,compliance,test-frame-filter,provisional-consent-grade,provisional-ca-generation
+	$(DOC_CHECK) -p mycelium --features tls,metrics,a2a,llm,compliance
+	$(DOC_CHECK_PROVISIONAL) -p mycelium --features tls,metrics,a2a,llm,compliance,test-frame-filter,provisional-consent-grade,provisional-ca-generation
 
 ## check — the pre-push gate. Runs clippy across the feature matrix that CI enforces, in ONE
 ## command, so the feature-gated dead-code trap (an item live only under gateway/metrics is *dead*

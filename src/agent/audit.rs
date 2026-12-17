@@ -301,7 +301,7 @@ use super::TaskCtx;
 /// An external destination for sealed audit records — a SIEM / WORM archive (SOC 2 WS-C).
 ///
 /// Provide one via [`GossipAgent::with_audit_sink`](super::GossipAgent::with_audit_sink); every
-/// record sealed by [`seal_and_write`] is then streamed to it on a dedicated background drain task,
+/// record sealed by the crate-private `seal_and_write` is then streamed to it on a dedicated background drain task,
 /// **off the write path**. The in-cluster hash-chain remains the **authoritative** trail — the sink
 /// is a mirror for long-term / tamper-evident retention outside the cluster. `export` runs on the
 /// drain task: keep it non-blocking (buffer internally, or do your own `spawn_blocking`). If the

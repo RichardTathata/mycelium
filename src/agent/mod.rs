@@ -1824,8 +1824,8 @@ impl GossipAgent {
 
     /// Returns the configured pheromone evaporation window as a `Duration`.
     ///
-    /// Use this in calls to [`suggest_leader`](Self::suggest_leader),
-    /// [`peer_load`](Self::peer_load), and [`route_to`](Self::route_to) instead of
+    /// Use this in calls to [`suggest_leader`](crate::CapabilitiesHandle::suggest_leader) and
+    /// [`peer_load`](Self::peer_load) instead of
     /// the compile-time [`SENDER_LOG_WINDOW`](crate::signal::SENDER_LOG_WINDOW) constant,
     /// so the evaporation window respects the operator's [`GossipConfig::signal_window_secs`].
     pub fn signal_window(&self) -> std::time::Duration {
@@ -3105,7 +3105,7 @@ impl GossipAgent {
     ///    key. Byzantine-scope (CFT-not-BFT), tracked for a fix in
     ///    `docs/design/identity-authentication.md`.
     /// 3. Wait `propagation` for that to gossip.
-    /// 4. Cut over: atomically swap the active key + cert ([`tls::NodeTls::activate`]).
+    /// 4. Cut over: atomically swap the active key + cert ([`NodeTls::activate`](mycelium_core::tls::NodeTls::activate)).
     ///    New gossip signatures and new TLS handshakes use the new key (configs are
     ///    read per connection); existing connections keep their CA-trusted session —
     ///    no listener restart. The `new‖old` identity entry is retained so the prior
@@ -3208,7 +3208,7 @@ impl GossipAgent {
 impl GossipAgent {
     /// Advertise this node's roles + data-classification clearance as a signed
     /// claim at `sys/role/{node}`. Requires the `tls` identity (roles are
-    /// Ed25519-signed); returns [`GossipError::InvalidField`] if `GossipConfig::tls`
+    /// Ed25519-signed); returns [`GossipError::InvalidField`](crate::GossipError::InvalidField) if `GossipConfig::tls`
     /// was not set.
     ///
     /// One-shot write — the signed claim persists and anti-entropy-syncs like any
@@ -3388,7 +3388,7 @@ impl GossipAgent {
     /// at each resolver — **consensus carries the policy, it is not an admission coordinator**.
     ///
     /// Requires `start_consensus_listener` on every voter (multi-node quorum). Returns the
-    /// [`ConsensusResult`]; the policy is applied only on `Committed`.
+    /// [`ConsensusResult`](crate::ConsensusResult); the policy is applied only on `Committed`.
     #[cfg(feature = "consensus")]
     pub async fn set_capability_authz_via_consensus(
         &self,
@@ -3432,12 +3432,12 @@ impl GossipAgent {
     /// it to `sys/audit/{self}/{seq}`. Returns the record's content hash — the
     /// stable, citable identifier of the sealed event.
     ///
-    /// Returns [`GossipError::InvalidField`] when the store did not keep the record —
+    /// Returns [`GossipError::InvalidField`](crate::GossipError::InvalidField) when the store did not keep the record —
     /// the live-entry cap (`max_store_entries`), an oversized `detail`, or a newer value
     /// at its key (#989): nothing is then in the chain at that slot.
     ///
     /// Requires the `tls` identity (records are Ed25519-signed); a node without
-    /// `GossipConfig::tls` returns [`GossipError::InvalidField`]. The chain head is
+    /// `GossipConfig::tls` returns [`GossipError::InvalidField`](crate::GossipError::InvalidField). The chain head is
     /// advanced under a short lock that is released **before** the KV write, so no
     /// two lock-order-table locks are ever held together (the write itself takes
     /// the leaf index-stripe lock inside `apply_and_notify`).

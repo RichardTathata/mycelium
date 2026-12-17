@@ -22,8 +22,8 @@ use super::emit_signal;
 
 /// A received RPC request signal with the 8-byte correlation nonce hidden.
 ///
-/// Obtained from [`ServiceHandle::rpc_rx`] or by wrapping a [`Signal`] with
-/// `RpcRequest::from`. The nonce is used internally by [`ServiceHandle::rpc_respond`];
+/// Obtained from [`ServiceHandle::rpc_rx`](crate::ServiceHandle::rpc_rx) or by wrapping a [`Signal`] with
+/// `RpcRequest::from`. The nonce is used internally by [`ServiceHandle::rpc_respond`](crate::ServiceHandle::rpc_respond);
 /// callers work only with `payload()` and `sender()`.
 #[derive(Clone, Debug)]
 pub struct RpcRequest(
@@ -91,7 +91,7 @@ impl std::fmt::Debug for Held {
 impl RpcRequest {
     /// Application payload with the 8-byte nonce prefix stripped — and, when a gateway
     /// dispatched this call for a client, the caller-context envelope stripped too (item 7:
-    /// [`gateway_caller`](super::gateway_caller)). A provider loop always sees exactly the
+    /// the crate-private `agent::gateway_caller`). A provider loop always sees exactly the
     /// application bytes; the context is read via
     /// [`GossipAgent::request_principal`](crate::GossipAgent::request_principal).
     pub fn payload(&self) -> Bytes {
@@ -134,7 +134,7 @@ impl From<Signal> for RpcRequest {
 
 /// A signal receiver that yields [`RpcRequest`] values.
 ///
-/// Returned by [`ServiceHandle::rpc_rx`]. Wraps `mpsc::Receiver<Signal>` and **verifies the
+/// Returned by [`ServiceHandle::rpc_rx`](crate::ServiceHandle::rpc_rx). Wraps `mpsc::Receiver<Signal>` and **verifies the
 /// caller context at the receive boundary** (item 7, review finding 3): a request whose context
 /// is forged, unsigned on an authenticated mesh, malformed, mis-attributed, or missing from a
 /// node that promises one is answered with an error reply and never yielded — so every serve
@@ -342,7 +342,7 @@ impl RpcRequestRx {
     }
 }
 
-/// Error returned by [`ServiceHandle::rpc_call`].
+/// Error returned by [`ServiceHandle::rpc_call`](crate::ServiceHandle::rpc_call).
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RpcError {
@@ -533,7 +533,7 @@ impl std::error::Error for RpcError {}
 /// `rpc_respond` logic operating on [`TaskCtx`] directly.
 ///
 /// Used by callers that hold an `Arc<TaskCtx>` rather than a full `GossipAgent`
-/// (e.g. MCP task functions). [`ServiceHandle::rpc_respond`] delegates here.
+/// (e.g. MCP task functions). [`ServiceHandle::rpc_respond`](crate::ServiceHandle::rpc_respond) delegates here.
 pub(crate) fn rpc_respond_ctx(ctx: &TaskCtx, request: &RpcRequest, result: impl Into<Bytes>) {
     respond(ctx, request, result.into(), false);
 }
@@ -599,7 +599,7 @@ fn respond(ctx: &TaskCtx, request: &RpcRequest, result_bytes: Bytes, lane: bool)
 /// On a node that promises envelopes (a gateway in the secure profile,
 /// [`gateway_caller::promises_envelopes`](super::gateway_caller::promises_envelopes)) the payload
 /// is wrapped in the node's signed *self* envelope first, so a provider can tell this call from a
-/// raw gateway emission shaped like one (review finding 1). [`ServiceHandle::rpc_call`] delegates
+/// raw gateway emission shaped like one (review finding 1). [`ServiceHandle::rpc_call`](crate::ServiceHandle::rpc_call) delegates
 /// here; gateway dispatch on a client's behalf uses [`rpc_call_framed`] with the client's envelope.
 pub(crate) async fn rpc_call_ctx(
     ctx:     &TaskCtx,
