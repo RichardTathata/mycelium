@@ -445,7 +445,7 @@ impl DiskStagedSource {
     ///
     /// **Opening sweeps what an earlier process left half-written** (ER18, R13-03): a stage cancelled mid-pull —
     /// the realistic case is a shutdown during a mirror — leaves its `.part-{hex}-{nonce}-{seq}` file, which no later
-    /// run renames or removes. A `.part` file of an earlier run — any nonce but this process's [`boot_nonce`], so a
+    /// run renames or removes. A `.part` file of an earlier run — any nonce but this process's boot nonce (the private `boot_nonce`), so a
     /// restart that reuses the pid is still an earlier run — is removed here and counted
     /// (`mycelium_artifact_stage_parts_swept_total`); this process's own are left to the stage that owns them. One
     /// staging directory belongs to one process: a second live process staging into it loses its part, its rename

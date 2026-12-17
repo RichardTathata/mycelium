@@ -1,5 +1,5 @@
 //! Declarative blob activation for a stem (design-time-tooling.md §16, X2): the unit file's
-//! `[[activation]]` sections become [`BlobRuntime::with_entry_activation`] — after a blob that
+//! `[[activation]]` sections become [`BlobRuntime::with_entry_activation`](crate::BlobRuntime::with_entry_activation) — after a blob that
 //! provides `ns/name` is placed, run the declared command, and gate the capability on the declared
 //! probe. The probe is re-run by a background task ([`spawn_reprobe`]) that flips a per-install
 //! flag; the provisioner's probe only reads the flag, so a slow `ollama show` never runs under its
@@ -139,7 +139,7 @@ const STDERR_TAIL_BYTES: usize = 4096;
 /// Run `argv` to completion within `timeout`; `Err` names the command and why.
 ///
 /// Stderr is **drained while the command runs**, on its own thread, keeping only the last
-/// [`STDERR_TAIL_BYTES`]: a command that writes more than a pipe buffer would otherwise block on
+/// `STDERR_TAIL_BYTES` (4 KiB): a command that writes more than a pipe buffer would otherwise block on
 /// the write and never exit, and be reported as a timeout (360 review F3, 2026-10-02). On timeout
 /// the command is killed and reaped. A descendant that inherited the pipe and outlives the command
 /// cannot hold the result hostage either: the tail is awaited only briefly after exit.

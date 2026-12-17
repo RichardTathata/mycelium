@@ -894,7 +894,7 @@ impl Drop for WasmInstalled {
 ///
 /// Install = pull → verify → **place** at `{place_dir}/{artifact-hex}`, complete-or-absent
 /// (temp write + rename, hash checked before the rename — a crash mid-pull leaves no partial
-/// placed file). When the source supports ranged reads ([`RangedArtifactSource`]) the pull
+/// placed file). When the source supports ranged reads ([`RangedArtifactSource`](crate::RangedArtifactSource)) the pull
 /// **streams chunk-by-chunk with real progress** — a multi-GB blob never materialises in
 /// memory; otherwise it falls back to whole-bytes `fetch`. After placement an optional
 /// **activation** hook hands the file to the local runtime (an Ollama load, an onnxruntime

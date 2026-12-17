@@ -697,7 +697,7 @@ fn final_component(dir: &std::os::fd::OwnedFd, name: &std::ffi::OsStr) -> rustix
 }
 
 /// Resolve `c` against the placed file `placed`: the backend (or [`Refusal::Unavailable`]), then each
-/// path with `{dir}`/`{path}` expanded and walked ([`walk`]) — one that does not exist is
+/// path with `{dir}`/`{path}` expanded and walked (the private `walk`) — one that does not exist is
 /// [`Refusal::Failed`], naming it, and so is one that is, or passes through, a symlink below the placement
 /// directory or a write path (review finding 5, #636: a confined run may write there, so a link there
 /// could be its own plant — name its target instead). Ancestors outside every writable root are the

@@ -6,7 +6,7 @@
 //! - **Linux:** a `sock_diag` (`NETLINK_SOCK_DIAG`, `SOCK_DIAG_BY_FAMILY`) query for the exact 4-tuple — the
 //!   kernel answers it from its connection hash, so its cost does not grow with the host's TCP table, which
 //!   another user can inflate (#644's round-7 review) — its `idiag_uid`, the socket in a live state
-//!   ([`LIVE_STATES`]). Built and parsed as plain bytes over `rustix`'s netlink socket, no `unsafe`. Where a
+//!   (the private `LIVE_STATES`). Built and parsed as plain bytes over `rustix`'s netlink socket, no `unsafe`. Where a
 //!   netlink socket cannot be opened (a sandbox that forbids it), `/proc/net/tcp` (and `tcp6`) instead: the live
 //!   row whose local address is the peer's and whose remote address is ours, its `uid` column — still
 //!   fail-closed, but a read of the whole table.
