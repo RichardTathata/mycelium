@@ -16,9 +16,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `[package.metadata.docs.rs]` builds too. Its 19 links are fixed: three outer `///` docs on `pub mod` lines in
   `lib.rs` beside the modules' own `//!` docs are plain comments (rustdoc resolved those modules' links from the crate
   root); `BlobRuntime::with_entry_activation`, `publish_installable` and `RangedArtifactSource` carry their paths;
-  private items (`walk`, `STDERR_TAIL_BYTES`, `provenance_message`, `EPOCH_TICK`, `boot_nonce`,
-  `check_confined_secrets`, `LIVE_STATES`, `names_the_shadow_lane`) are named in backticks, with values where the
-  sentence needs them, and `wit/host.wit` is a file, not an item. `check-release-blockers.sh`'s `m2-sim-docs`
+  private items (`walk`, `STDERR_TAIL_BYTES`, `provenance_message`, `boot_nonce`, `LIVE_STATES`) and items this crate
+  does not export (`EPOCH_TICK`, `check_confined_secrets`, `names_the_shadow_lane`) are named in backticks, with
+  values where the sentence needs them, and `wit/host.wit` is a file, not an item. `check-release-blockers.sh`'s `m2-sim-docs`
   self-test case plants `sim` into the new table instead of appending a second one.
 - **rustdoc gates the root `mycelium` crate too** (2026-12-17). Doc comments, build config and docs only; no behaviour
   change. `make doc-check` and CI's Clippy job now also run `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p
