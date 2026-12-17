@@ -601,8 +601,8 @@ pub(crate) struct Offered {
     cert: KeptCert,
 }
 
-/// What this node keeps between folds (post-360 plan row Q). Lock-free (papaya and atomics), so no
-/// lock-order row; the fold itself is single-flight (`running` / `again`).
+/// What this node keeps between folds (post-360 plan row Q). Papaya and atomics, but for two locks with lock-order
+/// rows: `identity_owner` and `own_lock`; the fold itself is single-flight (`running` / `again`).
 #[derive(Default)]
 pub(crate) struct IdentityLedger {
     /// Every anchored key this node keeps, per node, **with its certificates** (identity-and-lifecycle I2, R4): an
@@ -640,6 +640,13 @@ pub(crate) struct IdentityLedger {
     saturated: papaya::HashSet<NodeId>,
     /// This node's own records, which it republishes when they are missing or overwritten.
     own_records: papaya::HashMap<String, Vec<u8>>,
+    /// Orders this node's own-record writes ([`IdentityLedger::publish_own`], [`IdentityLedger::own`]) against
+    /// [`republish_own`]'s compare-and-write, so a republish never writes back a record this node has just replaced at
+    /// the same path. Before, `change_roots` wrote its new certificate record and then registered it: a republish
+    /// between the two (the identity watcher, woken by the write) wrote the old certificate back over it — or, having
+    /// read the old registration just before, after both. Under it only the KV store's own apply (`kv_get`, `kv_set`,
+    /// reaching `apply_and_notify` and row 7's leaf); never held across an `.await` (lock-order table).
+    own_lock: std::sync::Mutex<()>,
     /// Every key each node has revoked that this node ever counted: never un-counted.
     counted_ever: papaya::HashMap<NodeId, HashSet<[u8; 32]>>,
     /// The CA check and parse per distinct certificate (by SHA-256), bounded by [`CERT_CACHE_MAX`],
@@ -1086,8 +1093,28 @@ impl IdentityLedger {
         false
     }
 
-    /// Register one of this node's own records for republishing.
-    pub(crate) fn own(&self, path: String, bytes: Vec<u8>) {
+    /// Register one of this node's own records for republishing — a record found in the store (a node that writes it
+    /// uses [`Self::publish_own`]). Registered only if the store **still** holds `bytes` when the lock is held: `bytes`
+    /// were read before it, and a registration of bytes this node has since replaced at `path` would have
+    /// [`republish_own`] write them back. Whether it registered.
+    pub(crate) fn own(&self, ctx: &CoreCtx, path: String, bytes: Vec<u8>) -> bool {
+        let _order = self.own_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if mycelium_core::ops::kv_get(ctx, &path).as_deref() != Some(bytes.as_slice()) {
+            return false;
+        }
+        self.own_records.pin().insert(path, bytes);
+        true
+    }
+
+    /// Publish one of this node's own records: write `bytes` at `path` unless the store holds them already, and register
+    /// them for republishing — **as one step** against [`republish_own`], which otherwise could find the store's new
+    /// bytes different from the old registration at the same path and write the old record back over the fleet (the
+    /// change of roots' certificate record, 2026-12-16).
+    pub(crate) fn publish_own(&self, ctx: &CoreCtx, path: String, bytes: Vec<u8>) {
+        let _order = self.own_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if mycelium_core::ops::kv_get(ctx, &path).as_deref() != Some(bytes.as_slice()) {
+            let _ = mycelium_core::ops::kv_set(ctx, Arc::from(path.as_str()), bytes::Bytes::from(bytes.clone()));
+        }
         self.own_records.pin().insert(path, bytes);
     }
 }
@@ -1829,16 +1856,15 @@ pub(crate) fn publish_own_certificate(ctx: &TaskCtx, tls: &mycelium_core::tls::N
                     "this node's certificate does not name it by URI (mycelium://<node>): it has no standing, so no revocation of its keys counts at upgraded peers — re-issue it (docs/guide/deprecations.md §39)"
                 );
             }
-            let _ = mycelium_core::ops::kv_set(ctx, Arc::from(path.as_str()), bytes::Bytes::from(der.clone()));
             der
         }
     };
-    ledger.own(path, der);
+    ledger.publish_own(ctx, path, der);
     for (p, stored) in crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{CERT_PREFIX}{}/", ctx.node_id)) {
         if let Some(k) = p.rsplit('/').next().and_then(parse_hex32)
             && valid(&stored, k)
         {
-            ledger.own(p.to_string(), stored.to_vec());
+            ledger.own(ctx, p.to_string(), stored.to_vec());
         }
     }
 }
@@ -1863,7 +1889,9 @@ pub(crate) fn adopt_own_revocations(ctx: &TaskCtx) {
             continue;
         }
         match c.named {
-            Some(s) if signers.contains(&s) && c.parsed.signed_by(&s) => ctx.identity_ledger.own(path.to_string(), bytes.to_vec()),
+            Some(s) if signers.contains(&s) && c.parsed.signed_by(&s) => {
+                ctx.identity_ledger.own(ctx, path.to_string(), bytes.to_vec());
+            }
             Some(_) => {}
             None => {
                 if !signers.iter().any(|k| c.parsed.signed.verify(k)) {
@@ -1875,20 +1903,23 @@ pub(crate) fn adopt_own_revocations(ctx: &TaskCtx) {
                 }
                 let event = RevocationEvent { node_id: ctx.node_id.clone(), hlc: ctx.hlc.tick(), revoked_key: p, reason: c.parsed.signed.event.reason.clone() };
                 let v2 = encode_v2(event, &tls.signing_key(), vec![own_cert.clone()]);
-                let _ = mycelium_core::ops::kv_set(ctx, Arc::from(new_path.as_str()), bytes::Bytes::from(v2.clone()));
-                ctx.identity_ledger.own(new_path, v2);
+                ctx.identity_ledger.publish_own(ctx, new_path, v2);
             }
         }
     }
 }
 
-/// Republish each of this node's own records that is missing from the store or holds other bytes.
+/// Republish each of this node's own records that is missing from the store or holds other bytes. Under
+/// `IdentityLedger::own_lock`, so the registration it compares with is the one this node last wrote.
 pub(crate) fn republish_own(ctx: &CoreCtx, ledger: &IdentityLedger) -> usize {
     let mut n = 0;
-    for (path, bytes) in ledger.own_records.pin().iter() {
-        if mycelium_core::ops::kv_get(ctx, path).as_deref() != Some(bytes.as_slice()) {
-            let _ = mycelium_core::ops::kv_set(ctx, Arc::from(path.as_str()), bytes::Bytes::from(bytes.clone()));
-            n += 1;
+    {
+        let _order = ledger.own_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (path, bytes) in ledger.own_records.pin().iter() {
+            if mycelium_core::ops::kv_get(ctx, path).as_deref() != Some(bytes.as_slice()) {
+                let _ = mycelium_core::ops::kv_set(ctx, Arc::from(path.as_str()), bytes::Bytes::from(bytes.clone()));
+                n += 1;
+            }
         }
     }
     if n > 0 {
@@ -1933,10 +1964,7 @@ pub(crate) fn revoke_key(
     if let Some(bytes) = existing
         && candidate(&ctx.node_id, &path, &bytes).is_some_and(|c| c.parsed.signed_by(&current))
     {
-        ctx.identity_ledger.own(path.clone(), bytes.clone());
-        if mycelium_core::ops::kv_get(ctx, &path).as_deref() != Some(bytes.as_slice()) {
-            let _ = mycelium_core::ops::kv_set(ctx, Arc::from(path.as_str()), bytes::Bytes::from(bytes));
-        }
+        ctx.identity_ledger.publish_own(ctx, path, bytes);
         refresh_through(ctx);
         return Ok(());
     }
@@ -1946,8 +1974,7 @@ pub(crate) fn revoke_key(
     }
     let event = RevocationEvent { node_id: ctx.node_id.clone(), hlc: ctx.hlc.tick(), revoked_key, reason };
     let bytes = encode_v2(event, &tls.signing_key(), certs);
-    let _ = mycelium_core::ops::kv_set(ctx, Arc::from(path.as_str()), bytes::Bytes::from(bytes.clone()));
-    ctx.identity_ledger.own(path, bytes);
+    ctx.identity_ledger.publish_own(ctx, path, bytes);
     // Our own verifiers stop at once, not when the watcher next runs: a fold that started after the record was
     // written has run before this returns, even while the watcher's fold (woken by the write) holds the fold.
     refresh_through(ctx);
