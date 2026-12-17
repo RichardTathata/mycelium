@@ -62,9 +62,9 @@ impl GossipAgent {
     /// no longer overrides this node (local-wins).
     ///
     /// # Errors
-    /// [`GossipError::InvalidField`] for a value above 3600 — `validate()`'s bound, which the cluster
-    /// timing governor also applies (realignment repairs R9). A refused value changes nothing: neither
-    /// the live value nor the local pin.
+    /// [`GossipError::InvalidField`](crate::GossipError::InvalidField) for a value above 3600 — `validate()`'s bound,
+    /// which the cluster timing governor also applies (realignment repairs R9). A refused value changes nothing:
+    /// neither the live value nor the local pin.
     pub fn set_health_check_interval_secs(&self, secs: u64) -> Result<(), crate::GossipError> {
         if secs > 3600 {
             return Err(crate::GossipError::InvalidField {
@@ -85,8 +85,8 @@ impl GossipAgent {
     /// writer/RPC spawn sites now read this hot value, so new connections honor it).
     ///
     /// # Errors
-    /// [`GossipError::InvalidField`] for a value above 300 — `validate()`'s bound, which the cluster
-    /// timing governor also applies (realignment repairs R9). A refused value changes nothing.
+    /// [`GossipError::InvalidField`](crate::GossipError::InvalidField) for a value above 300 — `validate()`'s bound,
+    /// which the cluster timing governor also applies (realignment repairs R9). A refused value changes nothing.
     pub fn set_reconnect_backoff_secs(&self, secs: u64) -> Result<(), crate::GossipError> {
         if secs > 300 {
             return Err(crate::GossipError::InvalidField {
@@ -113,9 +113,9 @@ impl GossipAgent {
     /// command — and **no consensus fence** (see `timing_governor` docs). Returns whether queued.
     ///
     /// # Errors
-    /// [`GossipError::InvalidField`] for a value above 3600 / 300 — `validate()`'s bounds, which every
-    /// node's reconciler enforces, so such an intent would govern nothing — and for an intent governing
-    /// neither setting (both `0`), which would replace the previous intent while changing nothing. Release
+    /// [`GossipError::InvalidField`](crate::GossipError::InvalidField) for a value above 3600 / 300 — `validate()`'s
+    /// bounds, which every node's reconciler enforces, so such an intent would govern nothing — and for an intent
+    /// governing neither setting (both `0`), which would replace the previous intent while changing nothing. Release
     /// governance by not publishing: an intent lapses with its lease (since 2.26.0).
     pub fn govern_timing(
         &self,

@@ -61,7 +61,8 @@ use std::time::Duration;
 
 use super::{ConsensusHandle, ConsistencyError, LockGuard, TaskCtx};
 
-/// Ergonomic distributed-lock service — see the [module docs](self) for when to use it.
+/// Ergonomic distributed-lock service. When to use it, and the leased-lock discipline, are in the module docs of
+/// `agent/lock_service.rs` (a private module, so not in the published docs).
 ///
 /// Obtain one with [`ConsensusHandle::locks`](super::ConsensusHandle::locks)
 /// (`agent.consensus().locks()`). Cheap to clone/hold; all state is the shared agent.
@@ -91,7 +92,7 @@ impl LockService {
     /// node wins, or [`ConsistencyError::Superseded`] if `wait` elapses while still contended.
     /// `wait == 0` is exactly [`try_lock`](Self::try_lock).
     ///
-    /// `ttl` is the acquired lock's lease (see the [leased-lock discipline](self)); it is
+    /// `ttl` is the acquired lock's lease (see the leased-lock discipline in `agent/lock_service.rs`); it is
     /// independent of `wait` (how long you are willing to queue for it).
     pub async fn lock(
         &self,
@@ -128,7 +129,7 @@ impl LockService {
     ///
     /// Keep the closure's runtime **shorter than `ttl`** (or fence the resource with
     /// [`LockGuard::token`]) — the lock is leased and can lapse mid-section under a long pause;
-    /// see the [leased-lock discipline](self).
+    /// see the leased-lock discipline in `agent/lock_service.rs`.
     pub async fn with_lock<F, Fut, T>(
         &self,
         name: &str,

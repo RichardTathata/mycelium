@@ -61,7 +61,7 @@ pub trait KvQuorumExt {
     /// It is also **not** linearisability, total order, or consensus. Two concurrent callers
     /// writing different values to the same key both succeed here and LWW resolves the winner
     /// silently. For a linearisable write use
-    /// [`consistent_set`](crate::GossipAgent::consistent_set).
+    /// [`consistent_set`](crate::ConsensusHandle::consistent_set).
     ///
     /// # Errors
     ///
@@ -169,7 +169,7 @@ impl crate::GossipAgent {
     ///
     /// # Errors
     ///
-    /// Only the local write can fail — [`ReceiptError`] as for any receipt-returning write. The
+    /// Only the local write can fail — [`ReceiptError`](crate::ReceiptError) as for any receipt-returning write. The
     /// peer query never fails the call: peers that do not answer are reported as unknown, which is
     /// the honest outcome and the reason this returns a receipt rather than a count.
     pub async fn set_with_replica_sync(

@@ -171,7 +171,8 @@ impl LeaderTerm {
     }
 }
 
-/// RAII guard for a distributed lock acquired via [`ConsensusHandle::distributed_lock`].
+/// RAII guard for a distributed lock acquired via
+/// [`ConsensusHandle::distributed_lock`](crate::ConsensusHandle::distributed_lock).
 ///
 /// On drop (or [`release`](Self::release)) it releases **the decision it was granted** — writes the
 /// release marker for that decision's lineage (row A, `docs/design/lock-lifecycle.md` §5). A marker
