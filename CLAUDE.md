@@ -186,8 +186,9 @@ is the state of play).
   guide) released in v2.41.0; N4's identity half and N7 wait on I7. The examples and records
   E1–E6.
 - **Open items the plan tracks (§9):** O2, a reply to a restarted peer is lost (#746); O3, O5 and O6, counters that
-  become refusals one release after they ship; O16–O18 (buildable, 2026-12-17): electorate founding on each member's own
-  signed join, a bounded cancel answer, `PEER_WRITE_STALL_DEFAULT_MS` re-measured. Beside them, issue #753: a bounded retry for `unknown_signer`
+  become refusals one release after they ship; O16–O18 (2026-12-17): electorate founding on each member's own signed join
+  (O16, in design), a bounded cancel answer (O17, buildable), `PEER_WRITE_STALL_DEFAULT_MS` re-measured (O18,
+  buildable). Beside them, issue #753: a bounded retry for `unknown_signer`
   (`docs/operations/what-is-proven.md`).
 
 **Open elsewhere:**
