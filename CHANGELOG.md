@@ -9,6 +9,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **A later copy of a signal with more hops left than the first is counted** (2026-12-17, RG5 step 1;
+  `docs/plans/runtime-gaps-2026-12-09.md`). Detection only: forwarding, admission and the seen-set's dedup are
+  unchanged. Only a signal's first copy decides how far this node relays it; every later copy is dropped at the
+  seen-set. `GET /stats` `signal_later_copies_more_hops` now counts, once per message, those a later copy of which
+  carried more hops left (clamped budgets compared) than the copy this node first passed on, and
+  `signal_later_copies_more_hops_spent_first` the share whose first copy had none left (delivered, relayed to no one:
+  #1008's case); metric `gossip_signal_later_copies_more_hops_total{first="spent"|"relayed"}`. Distinct from
+  `signal_relays_hops_spent`. The first copy's budget is kept in the nonce's seen-set entry (`ShardedSeen::mark_signal`,
+  `SignalMark`), so the GC tick and the emergency trim evict it with the nonce; each entry grows from 8 to 16 bytes,
+  bounded by `max_seen_entries`. A local emit's echo and a frame addressed to this node are not counted. No source
+  break: `ShardedSeen`'s existing methods keep their signatures.
 - **rustdoc gates the companion crates** (2026-12-17). Doc comments, the Makefile, CI and the wiki only; no behaviour
   change. `make doc-check` adds `mycelium-sim`, `mycelium-tuple-space` and `mycelium-reason`; a new `make
   doc-check-companions` (run by `make check-full`) adds wiki, guardrails, blackboard, agentfacts, effects, commitment

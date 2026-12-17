@@ -252,7 +252,8 @@ async fn the_drop_counters_are_on_stats() {
     let stats: serde_json::Value = reqwest::Client::new().get(format!("http://127.0.0.1:{http}/stats"))
         .send().await.unwrap().json().await.unwrap();
     for k in ["signals_shed_inbound", "signals_shed_local", "signal_forwards_dropped", "signal_emits_unqueued", "signal_handler_drops",
-              "signal_forwards_closed", "signal_relays_hops_spent"] {
+              "signal_forwards_closed", "signal_relays_hops_spent", "signal_later_copies_more_hops",
+              "signal_later_copies_more_hops_spent_first"] {
         assert!(stats[k].is_u64(), "{k}: {stats}");
     }
     assert_eq!(stats["consensus_messages_refused"], serde_json::json!({ "unverified": 1, "abstained": 0 }), "{stats}");

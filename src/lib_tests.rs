@@ -1775,6 +1775,83 @@ async fn a_received_signal_with_its_hop_budget_spent_is_counted() {
     assert_eq!(h.relays_hops_spent(), 1, "the cluster signal at TTL 1 only: the one at TTL 2 is relayed, the one to this node ends here");
 }
 
+// ── RG5 step 1: a later copy with more hops than the first is counted ─────────
+
+/// A reader for RG5's tests at `default_ttl = 5`, handing back its seen-set too (the echo test marks it as an emit does).
+fn rg5_handler(reader: TcpStream) -> (Arc<papaya::HashMap<Arc<str>, StoreEntry>>, Arc<crate::signal::SignalHandlers>, Arc<ShardedSeen>) {
+    let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
+    let (tx, rx) = mpsc::channel(64);
+    std::mem::forget(rx);
+    let handlers = Arc::new(crate::signal::SignalHandlers::new(Duration::from_secs(600)));
+    let seen = Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS));
+    let opts = HandlerOpts { signal_handlers: Some(Arc::clone(&handlers)), ..Default::default() };
+    let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx, Arc::clone(&seen), 5, opts);
+    (store, handlers, seen)
+}
+
+/// Sends `frames` on one connection into an RG5 reader, then a write as a fence: once it is applied, every frame was
+/// handled. Returns the handlers.
+async fn rg5_run(frames: &[WireMessage], before: impl FnOnce(&ShardedSeen)) -> Arc<crate::signal::SignalHandlers> {
+    let (mut writer, reader) = loopback_pair().await;
+    let (store, handlers, seen) = rg5_handler(reader);
+    before(&seen);
+    for f in frames { send_wire(&mut writer, f).await; }
+    send_wire(&mut writer, &WireMessage::Data(data_update("rg5/fence", b"f", 97_999, false))).await;
+    let s = Arc::clone(&store);
+    poll_until(|| s.pin().contains_key("rg5/fence"), 2_000).await;
+    handlers
+}
+
+/// **A later copy with more hops than the first is counted** (RG5 step 1, promises 1–2): the same Group signal first at
+/// TTL 3, then at TTL 5, then at TTL 5 again — one message counted once, the first copy not spent, and
+/// `relays_hops_spent` untouched (the counts are distinct). Seen failing first with the count stubbed out of the
+/// reader: left 0, right 1.
+#[tokio::test]
+async fn a_later_copy_with_more_hops_than_the_first_is_counted() {
+    let g = SignalScope::Group(Arc::from("rg5"));
+    let h = rg5_run(&[door_signal(3, g.clone(), 97_001), door_signal(5, g.clone(), 97_001), door_signal(5, g, 97_001)], |_| ()).await;
+    assert_eq!(h.later_copies_more_hops(), 1, "one message, counted once");
+    assert_eq!(h.later_copies_more_hops_spent_first(), 0, "its first copy had hops left");
+    assert_eq!(h.relays_hops_spent(), 0, "a distinct count");
+}
+
+/// **A later copy with hops left after a spent first copy is counted as spent-first** (the #1008 case): TTL 1, then
+/// TTL 5. The first copy is relayed to no one (`relays_hops_spent` 1); the later one is counted under its own label.
+/// Seen failing first with the count stubbed out of the reader: left 0, right 1.
+#[tokio::test]
+async fn a_later_copy_with_hops_left_after_a_spent_first_copy_is_counted_as_spent_first() {
+    let h = rg5_run(&[door_signal(1, SignalScope::Cluster, 97_011), door_signal(5, SignalScope::Cluster, 97_011)], |_| ()).await;
+    assert_eq!(h.later_copies_more_hops(), 1);
+    assert_eq!(h.later_copies_more_hops_spent_first(), 1, "the first copy was spent");
+    assert_eq!(h.relays_hops_spent(), 1, "the spent first copy, counted as before");
+}
+
+/// **A later copy with no more hops is not counted** (promise 1): equal (4 then 4), fewer (5 then 2), and a later copy
+/// whose budget clamps to the first's (5 then 200, at `default_ttl` 5: budgets are compared clamped). Seen failing first
+/// with the comparison planted as `>=`: left 2, right 0.
+#[tokio::test]
+async fn a_later_copy_with_no_more_hops_is_not_counted() {
+    let c = SignalScope::Cluster;
+    let h = rg5_run(&[door_signal(4, c.clone(), 97_021), door_signal(4, c.clone(), 97_021),
+                      door_signal(5, c.clone(), 97_022), door_signal(2, c.clone(), 97_022),
+                      door_signal(5, c.clone(), 97_023), door_signal(200, c, 97_023)], |_| ()).await;
+    assert_eq!(h.later_copies_more_hops(), 0);
+}
+
+/// **The origin's own echo, and a frame addressed to this node, are not counted** (promise 4): the seen-set is marked
+/// as a local emit marks it (no budget), then the emit's echo arrives at TTL 5; and a frame to this node arrives at
+/// TTL 1, then at TTL 5 — its route ends here (#162). Seen failing first with an unrecorded budget read as spent
+/// (`unwrap_or(0)`): left 1, right 0.
+#[tokio::test]
+async fn the_origins_own_echo_is_not_counted() {
+    let me = NodeId::new("127.0.0.1", 0).unwrap();
+    let h = rg5_run(&[door_signal(5, SignalScope::Cluster, 97_031),
+                      door_signal(1, SignalScope::Individual(me.clone()), 97_032),
+                      door_signal(5, SignalScope::Individual(me), 97_032)],
+                    |seen| { seen.mark_and_check(97_031, 1); }).await;
+    assert_eq!(h.later_copies_more_hops(), 0);
+}
+
 // ── KV `SignedData` is domain-tagged (post-360 plan row F) ─────────────────────
 
 /// A TLS identity for a handler test, generated into its own directory.

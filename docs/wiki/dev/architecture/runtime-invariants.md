@@ -757,7 +757,13 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   so even in a full mesh a member whose direct copy is late, behind a busy writer queue, can first hear a frame through
   a chain of `default_ttl` links, admit it, relay it to no one, and drop the direct copy that had budget left. That
   chain visits distinct nodes (at most `n − 1` links), so a budget of `n` rules it out. The full-mesh vote-cost test
-  sets that budget (`src/consensus_vote_cost_tests.rs`, `Mesh::start`). The doors were enumerated with
+  sets that budget (`src/consensus_vote_cost_tests.rs`, `Mesh::start`). **A later copy carrying more hops than the
+  first was passed on with is counted** (RG5 step 1, 2026-12-17; detection only, no forward changes):
+  `ShardedSeen::mark_signal` records the first copy's clamped budget in the nonce's own seen-set entry (so the tick and
+  the emergency trim evict it with the nonce), and one retry-safe `compute` raises a per-nonce flag the first time a
+  later copy beats it — `SignalHandlers::later_copies_more_hops`, with the spent-first share (the case above)
+  `later_copies_more_hops_spent_first`. A local emit's mark and a frame addressed to this node record no budget, so
+  neither is counted. The doors were enumerated with
   `grep -n "ChanVerdict::\|continue;\|let _ = .*send" mycelium-core/src/connection.rs src/agent/tasks.rs`.
 - **Sender log** — at most `SIGNAL_LOG_MAX_KINDS` (4096) sender-chosen kinds, each keeping one entry per
   sender up to `SIGNAL_LOG_MAX_SENDERS_PER_KIND` (1024). At either bound the least recently seen go, an
