@@ -1,6 +1,6 @@
 # Identity and lifecycle — keyed principals, signed decisions, cancellation under a per-call mandate, and the developer surface
 
-**Status:** **agreed with the maintainer on 2026-11-07**, rev 0.44 (rev 0.44, 2026-12-17, adds §9 O16–O18, each *buildable* by the maintainer's decisions of 2026-12-17 — O16, founding an electorate needs each member's own consent (step 1: a node votes yes only on its own local join, which needs a join record the KV cannot write, since today's boundary is also filled from `grp/`; step 2: owner-signed `grp/` entries; `deprecations.md` §230 reserved), O17, a cancel's answer bounded at 5 s by default and `DeliveryUnknown` past it (§231 reserved), O18, `PEER_WRITE_STALL_DEFAULT_MS` re-measured and set to 1.5 × the new figure (§232 reserved); no row closed; rev 0.43, 2026-12-10, records §9 O11's PR 2 — under `sync_mode = "flush"` the connection reader queues each received record, and its quorum-evidence record, within a bounded lead shared by every reader (half the WAL writer's channel, each record holding its share until its batch has synced) and does not await its sync (decision 3 of 2026-11-21; the bound from round 1 of #948's review; d2 not taken, decided 2026-12-10; `deprecations.md` §207), and quorum evidence the store refuses at its cap is no longer appended or gossiped (found by the PR's enumeration) — closed on evidence in §9 O11, with which **§9 O11 is closed**; and **row I4 closed**: exit 14's 10⁵ soak re-run on that tree passes over a durable gateway under `flush` (32 min 45 s with the bounded lead, bound 1 at 4 ms p50 and 16 ms max, every forward `stopped`) and under the default, the row's other seventeen exits re-checked against the tree; no exit amended; rev 0.42, 2026-12-09, records v2.42.0: the registered PEN 67762 (#919) and §9 O15 (#936, with #931), released; no other row closed; rev 0.41, 2026-12-08, closes §9 O15 on evidence — each promise quoted next to its code or test, the mints test passing in every CI run of #936 and on main after it, its "no `Dead` in its logs" half shown by a local run because CI captures a passing test's output; no other row closed; rev 0.40, 2026-12-07, adds §9 O15 — the SWIM failure detector's local health and liveness from traffic, Lifeguard-style, built for #868's product half; rev 0.39, 2026-12-06, records the registered IANA PEN 67762 for v2.42.0 — the consent grade's OID is `1.3.6.1.4.1.67762.7.1` and `caGeneration`'s `1.3.6.1.4.1.67762.2.1` (the layout the maintainer confirmed on 2026-11-24), both constants `false`, every build issuing and reading both, the retired documentation-PEN arcs refused by name in every build, the sub-arc registry `docs/reference/oid-arcs.md`, `deprecations.md` §196; no row closed — I2 and I7 have PRs to come — each promise the arc kept quoted in §8's row "PEN 67762"; the test-only features and their `--cfg` opt-in **kept, as the conservative choice, for the maintainer to decide**; `check-release-blockers.sh --release` over the tree now reports no blocker; rev 0.38, 2026-12-05, records wave 1b in part released in v2.41.0 — I4's PRs 1a–4 with §9 O10, O13 and O14, I2's PRs 1, 2a and 2b-1, I7's PRs 1, 2 and 3a, I7-S's PRs 1 and 2, §9 O11's PR 1 — with I7-S closed and no other row closed, the two provisional OIDs warnings under rev 0.36's rule and no release blocker standing; rev 0.37, 2026-12-05, records I7-S's PR 2 — the addressed node keeps its own journal of the answers it gave, refuses a decision for a request it answered whatever the KV holds, fences its start where it cannot remember, and reads a grant's checkpoint only as its own — closed on evidence in §8, with `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` set `false`, so row I7-S no longer blocks the wave 1b release; rev 0.36, 2026-12-04, records the maintainer's decision narrowing decision (e): a provisional OID constant
+**Status:** **agreed with the maintainer on 2026-11-07**, rev 0.44 (rev 0.44, 2026-12-17, adds §9 O16–O18, each *buildable* by the maintainer's decisions of 2026-12-17 — O16, founding an electorate needs each member's own consent (step 1: a node votes yes only when its own `grp/{g}/{self}` entry, signed under its own key on every explicit join or leave, says joined — an in-memory record would not survive a restart, and today's boundary is also filled from `grp/`; step 2: every other roster reader verifies the other members' signed entries; `deprecations.md` §230 reserved), O17, a cancel's whole answer bounded at 5 s by default, past it a JSON-RPC result marked `metadata.mycelium.cancel = "delivery_unknown"` while the write runs on to its apply (§231 reserved), O18, `PEER_WRITE_STALL_DEFAULT_MS` re-measured quiet, loaded and on a slow disk and set to max(1.5 × the worst, 60 s) (§232 reserved); #1025's review answered by the lead's decisions of 2026-12-17, delegated; no row closed; rev 0.43, 2026-12-10, records §9 O11's PR 2 — under `sync_mode = "flush"` the connection reader queues each received record, and its quorum-evidence record, within a bounded lead shared by every reader (half the WAL writer's channel, each record holding its share until its batch has synced) and does not await its sync (decision 3 of 2026-11-21; the bound from round 1 of #948's review; d2 not taken, decided 2026-12-10; `deprecations.md` §207), and quorum evidence the store refuses at its cap is no longer appended or gossiped (found by the PR's enumeration) — closed on evidence in §9 O11, with which **§9 O11 is closed**; and **row I4 closed**: exit 14's 10⁵ soak re-run on that tree passes over a durable gateway under `flush` (32 min 45 s with the bounded lead, bound 1 at 4 ms p50 and 16 ms max, every forward `stopped`) and under the default, the row's other seventeen exits re-checked against the tree; no exit amended; rev 0.42, 2026-12-09, records v2.42.0: the registered PEN 67762 (#919) and §9 O15 (#936, with #931), released; no other row closed; rev 0.41, 2026-12-08, closes §9 O15 on evidence — each promise quoted next to its code or test, the mints test passing in every CI run of #936 and on main after it, its "no `Dead` in its logs" half shown by a local run because CI captures a passing test's output; no other row closed; rev 0.40, 2026-12-07, adds §9 O15 — the SWIM failure detector's local health and liveness from traffic, Lifeguard-style, built for #868's product half; rev 0.39, 2026-12-06, records the registered IANA PEN 67762 for v2.42.0 — the consent grade's OID is `1.3.6.1.4.1.67762.7.1` and `caGeneration`'s `1.3.6.1.4.1.67762.2.1` (the layout the maintainer confirmed on 2026-11-24), both constants `false`, every build issuing and reading both, the retired documentation-PEN arcs refused by name in every build, the sub-arc registry `docs/reference/oid-arcs.md`, `deprecations.md` §196; no row closed — I2 and I7 have PRs to come — each promise the arc kept quoted in §8's row "PEN 67762"; the test-only features and their `--cfg` opt-in **kept, as the conservative choice, for the maintainer to decide**; `check-release-blockers.sh --release` over the tree now reports no blocker; rev 0.38, 2026-12-05, records wave 1b in part released in v2.41.0 — I4's PRs 1a–4 with §9 O10, O13 and O14, I2's PRs 1, 2a and 2b-1, I7's PRs 1, 2 and 3a, I7-S's PRs 1 and 2, §9 O11's PR 1 — with I7-S closed and no other row closed, the two provisional OIDs warnings under rev 0.36's rule and no release blocker standing; rev 0.37, 2026-12-05, records I7-S's PR 2 — the addressed node keeps its own journal of the answers it gave, refuses a decision for a request it answered whatever the KV holds, fences its start where it cannot remember, and reads a grant's checkpoint only as its own — closed on evidence in §8, with `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` set `false`, so row I7-S no longer blocks the wave 1b release; rev 0.36, 2026-12-04, records the maintainer's decision narrowing decision (e): a provisional OID constant
 is a warning at a release, and a release build enabling `provisional-consent-grade` or `provisional-ca-generation`,
 which now need `--cfg mycelium_unstable_provisional_oids`, is the blocker — I2's release rule, I7's H2, I7-S unchanged
 as a blocker; rev 0.35, 2026-11-21, records §9 O11's PR 1 — group commit in the KV WAL's writer, no batching window, closed on evidence in §9 O11 and §8 — and the maintainer's decisions of 2026-11-21 on O11: the PR split (the inbound reader under `flush` is PR 2, which with the `flush` soak closes I4's exit 14), a failed `Sync` poisons the writer (`deprecations.md` §170), the journals' writers a row of their own (§9 O12, not built), and `PEER_WRITE_STALL_DEFAULT_MS` to be re-measured after O11; rev 0.34, 2026-11-21, records §9 O10's fix — a gateway's cancel forwarded to the provider at once, only the caller's acknowledgement held for the durable write, a revocation the disk refuses forwarded all the same (the rule *"stands in this process only, and is not forwarded"* reversed, the maintainer's decision of 2026-11-20) — with O10 closed on evidence for the provider's stop, its crash bound stated and tested, and exit 14's soak re-run over a durable gateway — **passed under the default `sync_mode`** (10⁵ calls in 43 min 42 s, bound 1 at 4 ms p50 and 35 ms max) **and failing under `flush`** at batch 4 000 on what O11 owns (the mints, and the gateway's inbound reader, wait at the WAL; bound 1 held), so **row I4 is not closed**: exit 14's `flush` half waits on O11; rev 0.33, 2026-11-21, records I7-S's PR 1 — a grant decision names what its decider saw, the node compares it with its record and checks the record against itself, a decision naming nothing refused by default with a one-release opt-out — and the maintainer's decisions D1–D5 of 2026-11-20 on I7-S's scope; the replay, PR 2, not built, and `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` still `true`; each promise quoted beside its test in §8; rev 0.32, 2026-11-20, records I4's PR 4 — the soak, the figures, and **a defect the soak found, so row I4 is not closed**: 10⁵ cancellable calls, half cancelled while running, reconcile over a gateway with no `[persistence]`; over one with it under `sync_mode = "flush"` the soak fails at the collector's minute pass — a cancel waits its turn at the WAL, one sync per synced append, and is not forwarded until it is on disk (§9 O10, its scope corrected by #816's review, put to the maintainer with four candidate fixes, and decided the same day: forward the cancel at once and hold only the acknowledgement for the disk, its own PR; WAL group commit, §9 O11; exits 9 and 18 amended to what was measured and what ships); exit 18's figures are re-run on the shipped code and the spike's ledger row replaced; the memory per held window is measured; the row's other seventeen exits are indexed beside their evidence for the PR that closes it; rev 0.31, 2026-11-20, records #813's confirm round and the maintainer's decisions of 2026-11-20: the macOS ACL residual accepted for the software key, I7-S to cover service deciders too, no advisory for released versions — the note goes in the CHANGELOG entry of the PR that ships I7-S; rev 0.30, 2026-11-19, records #813's review of I7's PR 3a and the maintainer's decisions of 2026-11-18 on it: the approver signs what it saw — new row **I7-S**, its own PR, **a blocker of the wave 1b release** beside the grade OID; a software `tty` key on macOS accepted for now; Windows refused by name; the key pin still a candidate — with every finding fixed or stated in §8; rev 0.29, 2026-11-18, records I7's PR 3a — `mycelium dev consent`: the developer's software consent key kept off the worktree, the prompt from the record, the `busy` queue and the signer, so a consent decision is signed outside a test fixture, `dev` signing a software key's decisions only at `tty`; PR 3 split into 3a and 3b (the Swift shim and the `macos` job), each promise quoted beside its test in §8, and three points raised in the row for the maintainer, none built; rev 0.28, 2026-11-17, records I2's PR 2b-1 — the old CA's commitment, a node's pin of it, and the kept-anchor journal's compaction — PR 2b's split into four, the maintainer's decision of 2026-11-17 that the kept-anchor budget counts the anchors a node keeps now, and the maintainer's decisions of 2026-11-18 on it — a pin is per predecessor CA, and the five choices the PR raised accepted — each promise quoted beside its test in §8; rev 0.27, 2026-11-17, records I4's PR 3b, the node's own stop at the bridged MCP loop and the SDK serve stream under the maintainer's decision (C) of 2026-11-16, each promise quoted beside its test under I4, with the reviewer's note on what ends a declared SDK subscriber's registration settled (its own confirmation is the only confirmed stop); rev 0.26, 2026-11-17, records I7's PR 2, the grade in signed decisions, and the maintainer's decisions of 2026-11-17 on it — the grade bound outside the KV on the `gateway_consent_principals` entry (G), and PR 2's six choices accepted: one P-256 verifier at `grant_decision::verify`, the grade inside the signed message and the three-language vectors, `gateway_consent_principals`, `signed_with` on the record, the envelope and a rule, each promise quoted beside its test in §8, all of it behind the provisional gate; rev 0.25, 2026-11-16, records I2's PR 2a — standing under changed roots — and PR 2's split into 2a and 2b, each promise quoted beside its test in §8; rev 0.24, 2026-11-16, records I7's PR 1, the consent certificate and its principal, with the split into three PRs and the maintainer's decision of 2026-11-15 on the grade extension's arc (a registered IANA PEN arc; a provisional constant until it arrives; a release blocked on it), each promise quoted beside its test in §8; rev 0.23, 2026-11-15, records I4's PR 2, the gateway: the mint behind `gateway_mint_call_mandates`, the two records written durably before a call is sent, the revoke, the re-assertion, the collector of `call/` and `grant/`, each promise quoted beside its test under I4; the maintainer's decision of 2026-11-15 that the doors that cannot stop a running call refuse a cancellable one, with every door enumerated; `cancelled` terminal at `mycelium-reason`'s router; rev 0.22, 2026-11-13, with #785's review of 2026-11-14, records the fix of F1 from #781's review: the built-in `llm.invoke` provider runs the provider check, each promise quoted beside its test under I4, and PR 2's entry conditions no longer list that door; rev 0.21, 2026-11-13, records I4's PR 1b, the provider's admission: Q9 answered — a `call:` mandate's term must be `c{n}` of the envelope that carries it — what the PR delivers against exits 1, 2, 5, 6, 15 and 17, and the maintainer's three decisions of 2026-11-13 (exits 5 and 9 reworded for re-presentation; D-2 widened, a revoked term refuses under any rule; one refusal detail with a stable `data.cause`); rev 0.20, 2026-11-12, opens I4's build: the split into four PRs, the maintainer's decisions on Q1 (stop records), Q2 (the cancel receipt), from #775's review H1 (a KV copy of a call's checkpoint that fails verification is absent, not refused, with detectors; the cancel-forward the primary cancel path), and on three differences the build raised (exit 7's refusal is `cancel_not_from_issuer`, the exit's text changed; a member's own unframed call is not cancellable, not built; exit 12's sweep ceiling is the 5 s clamp), the build's engineering defaults, and what PR 1a delivers, all in the row; rev 0.19, 2026-11-12, records that wave 1b's MINOR also carries three items of the critique plan, [`external-critique-2026-11-12.md`](external-critique-2026-11-12.md), by the maintainer's decision D11 there: CR2's first PR (the grant use marker), CR13's counter and CR12; a note under I4 on its collector and one under I2 on CR5f; no row's text is otherwise changed. Rev 0.18, 2026-11-12, writes row I2 **buildable**. It records the maintainer's 2026-11-12 decisions on the round-3 review's R1–R4. After narrowing no node is legacy (R1, after narrowing only). A re-issued certificate carries its key's original first issuance in a successor-signed `firstIssuedMs` extension (R2). The issuer learns which keys are revoked from a new gateway inventory, `GET /gateway/identity/inventory` under `identity:read`, which it judges offline, and revocations survive succession (R3). Anchors keep their certificates, not digests, journaled, with a roots-generation cache (R4). I1's client certificates lose standing at narrowing, and `tls succeed` re-issues them. I7's consent certificates follow the same rule and are re-issued over their public key alone, with their grade. Exit 4 states I4's constraint, closing §9 O8: every gateway is anchored under the successor before any provider narrows, required, with an operator override (`tls succeed --narrow --accept-unanchored`, audited; the maintainer's decision, 2026-11-12), and a `call:` window (at most `GRANT_TTL_CAP_SECS`, 3600 s) is shorter than the succession window. #768's review is folded in: `legacy_closed` is derived from the roots' CA generation rather than `succession/` (H2); the rule lives in three readers (M1); the window floor is `GRANT_TTL_CAP_SECS` + 2·skew + `max_drain_secs` (M2); the generation guard covers `anchors_seen` (M3); and the client-certificate journal gains `RaisedWithCert` (M4). Engineering choices are labelled apart from the decisions. Exits 15–20 are added; the drifted `tls.rs:916` citation is now `:987`; I2 depends on the sim-seams gate fix; rev 0.17, 2026-11-12, writes row I4 buildable: N1–N5 resolved, with `file:line` at `d974fc76`, and the maintainer's decisions D-1–D-6 of 2026-11-12 recorded in the row — a `call:` mandate rides a second slot, is a cancellation handle no rule's `requires_mandate` reads, is self-issued by the envelope's gateway and is assessed once at `admit_after`; `cancellable` requires it; the KV, not a window table, survives a restart, with `call:` exempt from the start rule; a retention floor for `call:` and `grant/`; N1's grant half recorded as fixed by #735; exits 1–3, 5–7, 9–16 and 18 reworded, exit 17 new; I2 dependency noted; then #766's review (H1–H3, M1–M7, L1–L8): engineering defaults, marked as such and not decisions — `call_mandate_ttl_secs` (300 s, capped at a named `GRANT_TTL_CAP_SECS` = 3600 s), `gateway_mint_call_mandates`, the mint after the preflight and inside framing, a signed `call/…/window` record for D-5's floor, `Decision.cancellable` through `Preflight::Proceed`, `PresentedCallMandate` in `cm` with `PresentedMandate` untouched, the revoked set counted in the memory bound, the cancel doors' authority, a papaya MCP table; `authority_lapsed()` and the parked SDK-serve admission under both guards (new exit 17); the two uncancellable residuals; §5's I4 line rewritten, §6 item 5 extended, §9 O8 opened for I2's side; I7 noted as not interacting; then #766's confirm round: four decision clauses restored to D-1, D-2, D-5 and D-6, and the `window` record's verification bound to its key's gateway segment; rev 0.16, 2026-11-12, takes #764's review (M1–M6, L1–L9) and records the maintainer's decisions on I7 of the same day: P2 a fleet-certified P-256 consent key verified at `grant_decision::verify` only, issued over its public key with the CA off-node; P3 the CryptoKit blob path, no signed bundle; P1 `os_presence(macos, unbound)`, an enrolment claim no verifier can check; P4 the grade on the consent record, D7's three plus `service`; P5 a residual; P6 I1's supersession with every node upgraded first; then, after #764's confirm round, H1 a consent key under its own principal `consent:{issuer}/{name}` (nothing supersedes across kinds; never fed to possession) and H2 the grade written into the consent certificate by the fleet CA, the body's grade refused when it differs (P4 revised); after the second confirm round, A consent's own authority (`gateway_consent_principals`, `signed_with` at the evaluator), B the `tty` residual stated, the grade's OID on the `2.25` UUID arc, its message encoding and the P-256 key-hex pinned; the consent issue flow over an SPKI PEM with `--grade` and a `--force` guard — I7 **buildable on macOS**, its `tty` half then waiting on P7, decided the same day: a fleet-certified P-256 consent key in software on Linux and Windows, graded `tty`, so I7 is **buildable**; D7's *Revised from* and N7 follow; rev 0.15, 2026-11-12, writes row I7 from spike S-presence's note, `docs/plans/spikes/2026-11-07-s-presence.md`, and its maintainer's run of 2026-11-09: the four questions the stub left to the spike answered with what it settled — the fleet CA can certify a P-256 Enclave key and `ring` verifies it, the release pipeline cannot produce a signed bundle, Windows was not run so D7's `tty` stands, and presence is not attested to the verifier, so an `os_presence` grade is an enrolment claim — where the evidence and D7 disagree stated, every verifier a client key reaches enumerated, and I7 **not yet buildable: P1–P6 open**, the maintainer's; rev 0.14, 2026-11-12, records wave 1a — I0, I1, I3 and I5 — released in v2.40.0; rev 0.13, 2026-11-11, closes I5 on evidence across #757, #759 and its PR 2, with the decision that a gateway exchanges only for an action recorded on the row; rev 0.12, 2026-11-11, records #759's review on I5's provider half: the check's order restated and pinned, its clocks read at the receive boundary's instant, one OIDC verifier per node, the replay window keyed across gateways, `typ` and two start-time refusals, and the maintainer's decision that a hosted capability's invoke needs an `ot`; rev 0.11 records the maintainer's four I5 decisions of 2026-11-11 and spike S-exchange's note, `docs/plans/spikes/2026-11-11-s-exchange.md`: the gateway exchanges under its own client credential, `oidc.exchange_audience` is an explicit setting both ends read, the envelope cap stays at 8 KiB; after #757's review, the maintainer's decision to extend the spike to sender binding, and the row rewritten to it: the exchanged token is DPoP-bound to the gateway's Ed25519 node key (Keycloak 26.8.2, default features), the provider refuses a token not bound to the key that signed its envelope, and replay rests on that and the token's `jti` admitted once; rows I2 and I4 are **not yet buildable**: I2's **R1–R4 open**, the round-3 review's questions, and I4's **N1–N5 open**, the round-2 review's questions, which each row's build PR must settle; rev 0.10 writes row I4 from spike S-cancel's note, `docs/plans/spikes/2026-11-07-s-cancel.md`, and takes #731's review and its confirm round: S-cancel re-measured, its reclamation fixed for the feeder, and I4's exit given an item for every D2 decision; rev 0.9 writes row I2 from spike S-succeed's note, `spikes/2026-11-07-s-succeed.md`, and #732's review: a `cert_pem` node re-roots live, the trust set and the successor certificate persist under `succession/`, every cached judgment is re-judged when the roots change, and old-CA records lose standing (decided in the confirm round); rev 0.8 records the agreement, its text rev 0.7's); proposed 2026-10-31. Work starts in §4's order: wave 1a's I0 and wave 1b's spikes in parallel. Five independent adversarial reviews —
@@ -4601,118 +4601,181 @@ Items found while building a row that the row does not own. Each names its home,
       sensors are tested as functions); *local health aware suspicion* (left out by decision, above). The C5 refusals
       this row's review touched are counted since the follow-up to #936 (`deprecations.md` §204), not by this row.
 - **O16 · Founding an electorate needs each member's own consent** *(**buildable** — the maintainer's decision of
-  2026-12-17, two steps, each its own PR; recorded from [`owner-signed-records`](../wiki/dev/owner-signed-records.md)'s
-  `grp/{group}/{node}` row, where the gap was listed in #874 PR 3a's work; not built)*.
+  2026-12-17, two steps, each its own PR; step 1 redesigned after #1025's review by **the lead's decision of 2026-12-17,
+  delegated, checked against Promise Theory** (H2, M1, M2, M6, L4, L5); recorded from
+  [`owner-signed-records`](../wiki/dev/owner-signed-records.md)'s `grp/{group}/{node}` row, where the gap was listed in
+  #874 PR 3a's work; not built)*.
   - **Today.** `genesis_acceptable` (`src/consensus.rs:3530`) votes yes on a genesis when it names this node and the
     proposer (`:3534`) and its members equal the `grp/{g}` roster this node sees (`:3535`,
     `group_members_ctx`, `mycelium-core/src/ops.rs:949`). That roster is unsigned and any admitted member can write or
     tombstone any entry in it, so a member can **conscript** a node (write `grp/{g}/{victim}`; the victim, seeing a
     roster that names itself, consents) or **exclude** one (tombstone `grp/{g}/{member}`; the genesis then omits it, and
     every remaining member sees a roster that agrees). Once adopted, the membership is fixed. A genesis is decided by
-    **every** member it names (`src/consensus.rs:386`, `:3128`), so a member's yes is already required.
+    **every** member it names (`src/consensus.rs:386`, `:3128`), so a member's yes is already required. **No counter
+    today counts a genesis refused on the roster** (#1025's review, M6): `mycelium_electorate_roster_mismatch_total`
+    counts a roster that disagrees with an electorate already declared, not a genesis vote.
   - **Why this design (Promise Theory).** "I am in g" is a promise only the node can make about itself. A roster entry
     another member wrote is that member's claim about the node, not the node's promise, and the node has no reason to
     assess its own membership from it. Since founding already needs every named member's signed vote, a member that
-    votes yes **only on its own join** turns the certificate into the members' consent: no one is founded into a group
-    it did not join. Conscription is then closed by the conscript's own refusal. Exclusion is not — a member left off
-    the roster is never asked — so step 2 makes the roster itself a set of owner promises, as the
-    owner-signed-records rule requires for a record that decides admission.
-  - **Where a node's own join is held today — found while writing this row, and it changes step 1's size.** There is
-    no join record only the node writes. `Boundary::groups` (`mycelium-core/src/signal.rs:125`–`145`) is written by the
-    node's own joins — `MeshHandle::join_group` / `leave_group` (`mycelium-core/src/mesh_handle.rs:100`, `:110`), the
-    watcher's and the membership governor's `emit_membership` (`src/agent/emergent_groups.rs:578`, called at `:195`,
-    `:311` and `src/agent/membership_governor.rs:418`), and the gateway's join routes through `join_group`
+    votes yes **only on its own signed promise to be in g** turns the certificate into the members' consent: no one is
+    founded into a group it did not join. Conscription is then closed by the conscript's own refusal. Exclusion is not —
+    a member left off the roster is never asked — so step 2 makes every roster reader assess the other members'
+    entries as their own promises, as the owner-signed-records rule requires for a record that decides admission.
+  - **Where a node's own join is held today — and why an in-memory record would not do.** There is no join record only
+    the node writes. `Boundary::groups` (`mycelium-core/src/signal.rs:125`–`145`) is written by the node's own joins —
+    `MeshHandle::join_group` / `leave_group` (`mycelium-core/src/mesh_handle.rs:100`, `:110`), the watcher's and the
+    membership governor's `emit_membership` (`src/agent/emergent_groups.rs:578`, called at `:195`, `:311` and
+    `src/agent/membership_governor.rs:418`), and the gateway's join routes through `join_group`
     (`src/agent/http/govern.rs:435`, `:502`) — **and also from the KV**: the reader's push-based sync on any received
     `grp/{g}/{self}` key (`mycelium-core/src/connection.rs:1229`–`1247`), the GC tick's
     `reconcile_boundary_from_store` (`src/agent/tasks.rs:1656`; `mycelium-core/src/signal.rs:1403`) and the start-up
     rehydration (`src/agent/lifecycle.rs:1306`). A forged `grp/{g}/{victim}` therefore puts `g` in the victim's
-    boundary within one frame. Two of the join paths then **skip** recording a join the KV already claims:
-    `join_group` writes only when `groups.insert` returns `true`, and the gateway's routes call it only when
-    `is_member` (`govern.rs:711`, a roster read) is false. **Grep:** `grep -rn 'signal_boundary' src mycelium-core/src
-    | grep groups` and `grep -rn 'emit_membership(\|\.join_group(\|grp_member_key(' src mycelium-core/src`.
-  - **Step 1, its own security PR — the promises:**
-    1. A node holds a record of the groups **it** joined (name in the PR), written only by its own join and leave acts
-       — `join_group`, `leave_group`, `emit_membership` — and never by a KV read: not the reader's push sync, not the
-       GC reconcile, not the start-up rehydration.
-    2. A join is recorded whatever the KV already says: `join_group` records it even when the boundary already holds
-       `g`, and the gateway's join routes record it even when `is_member` reads true.
-    3. `genesis_acceptable` votes yes only when that record holds `g`; the roster comparison stays as a second check.
-    4. After a restart the record is empty until the node joins again — the application's `join_group` on start, the
-       watcher's re-projection — so a node restarted mid-founding refuses until it has re-joined (founding is retried,
-       never forced). Nothing replayed from the WAL fills it, since the WAL holds every member's writes.
-    5. A refusal for this reason is counted (counter named in the PR), so an operator can tell it from the roster
-       mismatch already counted (`mycelium_electorate_roster_mismatch_total`).
-    - **Question for the maintainer, raised by the enumeration:** the watcher's emergent join is the node's own act,
-      but it acts on a `cap-group/{g}` definition that is itself unsigned (owner-signed-records'
-      `cap-group/` row), so a forged definition can still steer a matching node into `g` and, under promise 1, into
-      consenting. The recommendation is that step 1 counts only an explicit join (`join_group`, the gateway's join
-      routes) and the governor's, and not a projection from an unsigned definition; the PR asks before it builds.
+    boundary within one frame. Two of the join paths then **skip** writing a join the KV already claims: `join_group`
+    writes only when `groups.insert` returns `true`, and the gateway's routes call it only when `is_member`
+    (`govern.rs:711`, a roster read) is false. A record kept only in memory would be empty after a restart, and neither
+    the watcher, the governor nor the gateway routes re-join on start, so it could not carry a node's consent across
+    one (#1025's review, H2). **Grep:** `grep -rn 'signal_boundary' src mycelium-core/src | grep groups` and
+    `grep -rn 'emit_membership(\|\.join_group(\|grp_member_key(' src mycelium-core/src`.
+  - **Step 1, its own security PR — the record is the node's own signed entry.** The promises:
+    1. On every **explicit** join or leave, the node writes its own `grp/{g}/{self}` entry, or its leave (tombstone),
+       **signed under its own node key**, binding the group, the node, joined or left, and the entry's stamp — **even
+       when the KV already shows it present or absent**: `join_group` / `leave_group` write whatever `groups.insert` /
+       `remove` returns, and the gateway's join and leave routes write whatever `is_member` reads. That closes both
+       skips, and a node's join written over a forged entry is a fresh signed write.
+    2. **What counts as an explicit join** — the node's consent: `MeshHandle::join_group`, and the gateway's
+       authenticated join routes, `POST /gateway/mesh/group` (`gw_group_join`, `govern.rs:422`) and, for a governed
+       group, which that route refuses (`refuse_governed_group`, `govern.rs:478`), `POST /gateway/govern/group`
+       (`gw_govern_group_join`, `govern.rs:491`, `govern:write`), with their leave routes. **Not counted:** the
+       emergent watcher's projection (it acts on the unsigned `cap-group/{g}` filter) and the membership governor's
+       self-election (it acts on the unsigned `sys/govern/membership/{g}` intent and the same filter) — each writes its
+       membership as today, unsigned for this purpose. **Consequence, stated in the PR and on the feature page:** a
+       group whose membership the watcher or the governor manages needs each member's explicit join before its members
+       will found an electorate.
+    3. `genesis_acceptable` votes yes only when **this node's own entry** `grp/{g}/{self}` verifies under this node's
+       key and says joined; the roster comparison stays as a second check. A forger cannot produce that entry.
+    4. Durable across a restart: the entry is an ordinary KV write, so the WAL replays it, and it is verified again at
+       read after the restart. A forged overwrite of it (a later unsigned or wrongly signed value that wins
+       last-writer-wins) reads as no consent — refusal, not admission; the node's next explicit join writes it again.
+    5. **A new counter** (named in the PR, on `GET /stats` and `/metrics`) counts a genesis this node refused for lack
+       of its own consent, apart from every other genesis refusal.
+    6. **Holds only under `[tls]`.** Without it the node has no key to sign with, and a genesis certificate is checked
+       only for its shape (`certificate_holds`, `src/consensus.rs:3128`: "Without `[tls]` nothing is signed, and the
+       check is a shape"); step 1 then changes nothing, and the PR says so.
     - **Fail-first tests (planned):** `a_genesis_naming_a_node_that_never_joined_is_refused_by_that_node` (another
-      member writes `grp/{g}/{victim}` and proposes a genesis naming the victim: adopted today, refused by the victim
-      and not certified after); `a_forged_roster_entry_records_no_join` (a received `grp/{g}/{self}` puts `g` in the
-      boundary and not in the join record, through each of the three KV readers);
-      `a_join_over_a_forged_roster_entry_is_still_recorded` (`join_group` and both gateway routes);
-      `a_restarted_node_refuses_a_genesis_until_it_joins_again`.
-    - **Behaviour change:** a node that never joined `g` locally stops consenting to a genesis for `g` —
+      member writes `grp/{g}/{victim}` and proposes a genesis naming the victim: adopted today; refused by the victim,
+      not certified, and counted after); `a_join_over_a_forged_roster_entry_writes_a_signed_entry` (`join_group` and
+      both gateway join routes, with the forged entry already present); `a_leave_over_a_forged_absence_writes_a_signed_leave`;
+      `a_forged_overwrite_of_a_nodes_own_entry_is_no_consent`; `a_joined_node_still_consents_after_a_restart` (under
+      `[persistence]`); `a_watcher_or_governor_join_alone_is_no_consent`.
+    - **Behaviour change:** a node that never joined `g` explicitly stops consenting to a genesis for `g` —
       **`deprecations.md` §230, reserved for this step** (not written until the PR).
-  - **Step 2, after step 1 — owner-signed `grp/` entries, verified at read.** Each `grp/{g}/{node}` entry, live or
-    tombstone, is signed by the node its path names, and every reader verifies it under that node's key, reads a
-    failed entry as absent and counts it; a forged tombstone of a signed live entry no longer removes the member.
-    Readers to enumerate in the PR (from the grep above): `group_members_ctx` and through it `genesis_acceptable`, the
-    gateway's `is_member` and member lists, quorum sizes for a non-electorate group, the boundary's three KV readers,
-    the emergent watcher (`reconcile_emergent_groups`) and the governed group's `gcap/` projection. The rule's holds
-    are stated per path: without `[tls]` there is no node key, so step 2 holds under `[tls]` only, as every
-    owner-signed record does. A mixed-version fleet writes unsigned entries, so step 2 counts an unsigned entry for a
-    release before it reads one as absent (O3's and O6's shape), with its own `deprecations.md` § then. Its fail-first
-    tests (planned): `a_forged_grp_entry_is_read_as_absent_and_counted`,
-    `a_forged_grp_tombstone_does_not_exclude_a_member_from_a_genesis`.
+  - **Step 2, after step 1 — every other roster reader verifies the other members' signed entries.** Each reader reads
+    an entry that does not verify under the key its path names as absent, and counts it; a forged tombstone of a
+    signed live entry no longer removes the member. A mixed-version fleet writes unsigned entries, so step 2 **counts**
+    an unsigned entry for one release before it reads one as absent (O3's and O6's shape), with its own
+    `deprecations.md` § then; and it holds under `[tls]` only, as step 1 does. The watcher's and governor's entries are
+    signed too from step 2 on, so their groups' rosters stay readable; they still do not count as consent (step 1,
+    promise 2). **The readers** (#1025's review, L5; found by
+    `grep -rnE 'group_members_ctx|grp_prefix|"grp/"' src mycelium-core/src`, tests excluded):
+    - `group_members_ctx` (`mycelium-core/src/ops.rs:949`) and its callers: `genesis_acceptable`
+      (`src/consensus.rs:3535`), `electorate_door` (`:3257`), `declare_outcome`'s roster
+      (`src/agent/electorate.rs:863`), the gateway's member lists and `is_member` (`src/agent/http/govern.rs:438`,
+      `:505`, `:712`, `:738`), `cached_group_members_ctx` (`src/agent/helpers.rs:127`, `:142`; read by `group_propose`,
+      `src/agent/consensus_handle.rs:221`), `suggest_leader_ctx` (`helpers.rs:193`),
+      `suggest_leader_with_requirements` (`src/agent/capability_handle.rs:439`), `MeshHandle::group_members` and
+      `group_quorum` (`mycelium-core/src/mesh_handle.rs:121`, `:387`);
+    - direct prefix scans: `propose_inner`'s own-key read (`src/consensus.rs:1915`), `cross_propose_inner`
+      (`:3627`), `declare_trust` (`src/agent/consensus_handle.rs:151`), the governor's `group_members`
+      (`src/agent/membership_governor.rs:217`), the shard's group forwarding (`src/agent/tasks.rs:651`),
+      `overlay_group_propose` (`src/agent/http/overlay.rs:75`), `membership_snapshot` (`src/agent/emergent.rs:380`),
+      the capability-group watcher's scan (`src/agent/lifecycle.rs:1071`);
+    - the boundary's three KV readers (above), and the store's `grp/` notification (`mycelium-core/src/store.rs:1084`);
+    - not deciding: the raw KV door's listing (`src/agent/http/authz.rs:2044`, `:2377`, `:2425`), which reports the
+      entries as stored.
+    - **The write over a forged entry** is step 1's promise 1.
+    - **Fail-first tests (planned):** `a_forged_grp_entry_is_read_as_absent_and_counted`,
+      `a_forged_grp_tombstone_does_not_exclude_a_member_from_a_genesis`, `an_unsigned_grp_entry_is_counted_for_a_release`.
   - **Does not:** change an electorate already adopted, the electorate routes (§227 reads only a verified electorate),
     or [the self-certified genesis](../operations/what-is-proven.md#electorate-genesis-needs-more-than-its-own-members)
     (a record naming only its author), which is a different gap. **Pages that change with it:**
     `docs/features/consensus-electorates.md` and the owner-signed-records row. **Home:** this item.
 - **O17 · A cancel's answer is bounded; past the bound it is `DeliveryUnknown`** *(**buildable** — the maintainer's
-  decision of 2026-12-17; from O10's and O12's open tail, where only the caller's answer waits for the disk; not built)*.
+  decision of 2026-12-17; the wire shape, the bound's span, the doors and the apply test by **the lead's decision of
+  2026-12-17, delegated, checked against Promise Theory** (#1025's review, H1, M3, M4, L1, L2); from O10's and O12's
+  open tail, where only the caller's answer waits for the disk; not built)*.
   - **Today.** At `/a2a` `tasks/cancel` (and `CancelTask`; `handle_tasks_cancel`, `src/agent/a2a.rs:1345`) the door
-    calls `cancel_at_door` (`src/agent/call_cancel.rs:914`), which forwards the signed revocation on a task of its own
-    at once (§9 O10) and then awaits `finish_revoke` (`src/agent/call_issuer.rs:501`) → `write_durable` (`:347`) →
-    `kv_set_requiring_sync` (`mycelium-core/src/ops.rs:775`) → the WAL's `append_sync`
-    (`mycelium-core/src/persistence.rs:631`) with **no bound**. The provider's stop has already gone out; only the
-    caller's answer waits, for as long as the disk takes.
+    takes the task's `DecidingGuard` (`begin_deciding`, `src/agent/call_cancel.rs:767`), calls `cancel_at_door`
+    (`call_cancel.rs:914`), which forwards the signed revocation on a task of its own at once (§9 O10) and then awaits
+    `finish_revoke` (`src/agent/call_issuer.rs:501`) → `write_durable` (`:347`) → `kv_set_requiring_sync`
+    (`mycelium-core/src/ops.rs:775`) → the WAL's `append_sync` (`mycelium-core/src/persistence.rs:631`) with **no
+    bound**; where a send is parked it then waits for the forward's answer (`forwarded_class`, up to
+    `CANCEL_FORWARD_TIMEOUT_MS` + 1 s). An unknown outcome is answered today as a JSON-RPC **error** `-32603`
+    (`answer_from_record`, `a2a.rs:1463`). The provider's stop has already gone out; only the caller's answer waits.
   - **Why this design (Promise Theory and the receipts ADR).** The gateway promises only what it knows. When it answers
     it knows it signed and forwarded the revocation; it does not yet know the record is on disk. Under
-    [`docs/design/contracts-receipts.md`](../design/contracts-receipts.md) §4 an ack names its rung and nothing above
-    it, and **a timeout is `DeliveryUnknown`, never a negative** (rule 3). So past a bound the door answers what it
-    knows — "stop sent, not yet recorded" — and the write goes on.
+    [`docs/design/contracts-receipts.md`](../design/contracts-receipts.md) §2, rule 3, **a timeout returns partial
+    evidence or `DeliveryUnknown`, never a negative**. So past the bound the door answers what it knows — the task as it
+    stands, marked delivery-unknown — and the write goes on. That answer is a result, not an error: an error reads as
+    the cancel refused, which is a negative.
   - **The promises:**
-    1. A configurable bound on the door's wait for the revoke's durable write (name settled in the PR, a gateway
-       setting, validated), **default 5 s**, matching the evidence journal's ack bound (`ACK_TIMEOUT`,
-       `src/agent/journal.rs:93`).
-    2. Past the bound the door answers delivery-unknown: the A2A task kept as it stands, with a message saying the stop
-       was sent and is not yet recorded (`answer_from_record`'s existing shape for an unknown outcome), never
-       `canceled` and never an error that reads as a refusal.
-    3. The write continues in the background, held on the call's handle (`CallSink`), and its outcome is recorded
-       there: on disk, the task's record becomes `canceled`; refused, the existing `NotDurable` outcome.
-    4. A repeat cancel of the same task (the task id is the operation's identity at this door) **joins** the write in
-       flight, bounded again, and does not start a second; once the write has settled it returns the final state —
-       `canceled`, or the `NotDurable` refusal (`-32603`).
-    5. Counted: answers given delivery-unknown at the bound (counter named in the PR).
-    - **The other doors, enumerated** (`grep -rn 'cancel_at_door(\|call_cancel::cancel(' src`): `notifications/cancelled`
-      at `/mcp` (`cancel_mcp_call`, `call_cancel.rs:1059`) has no answer to bound and is unchanged; the Rust verb
-      `cancel_call` (`call_cancel.rs:1348`, through `cancel`, `:295`) returns a `CancelReceipt` that today exists only
-      once the revocation is on disk, so bounding it changes its type — **not in this row**, the maintainer's to add.
-    - **Fail-first tests (planned):** `a_cancel_whose_record_is_held_past_the_bound_answers_delivery_unknown` (the
-      revoke write held at the existing `before_revoke_write` gate, `call_issuer.rs`: today the answer waits for the
-      gate); `a_repeat_cancel_after_the_write_lands_returns_canceled`;
-      `a_repeat_cancel_while_the_write_is_held_starts_no_second_write`;
+    1. **A configurable bound** (name settled in the PR, a gateway setting, validated), **default 5 s**, matching the
+       evidence journal's ack bound (`ACK_TIMEOUT`, `src/agent/journal.rs:93`). It covers **the whole answer, measured
+       from the request's arrival** — the revoke's durable write and, where a send is parked, the forward's wait
+       (`CANCEL_FORWARD_TIMEOUT_MS` + 1 s) — not each wait separately.
+    2. **The wire shape past the bound:** a JSON-RPC **result** carrying the task as it stands — its current state,
+       never `canceled` — with `metadata.mycelium.cancel = "delivery_unknown"` on the task (A2A's `Task.metadata`, the
+       extension map this door already reads for `metadata.skillId`; the `mycelium` block as `mycelium-reason`'s
+       OpenAI-shaped reply carries its own, `mycelium-reason/src/http.rs:427`), in every generation, the legacy one
+       included. It is told apart from `NotDurable`'s `-32603` **error** by structure — `result` against `error`, and
+       the marker — never by message text.
+    3. **The guard moves with the write.** The `DecidingGuard` passes to the background write and is held until the
+       revoking checkpoint is **applied** to the gateway's KV (after its sync, as `kv_set_requiring_sync` applies),
+       then dropped. ER26's single-reading rule is kept: a send that completes meanwhile waits at
+       `TaskReservation::settle` and is decided through that same guard, so the task is read one way — `canceled` once
+       the write lands, the send's own outcome where the provider's answer says it completed, as today.
+    4. **A repeat cancel with the same task id** (the operation's identity at this door) **joins** the write in flight —
+       bounded again from its own arrival — and starts no second write; once the write has settled it returns the final
+       state: `canceled`, or the `NotDurable` refusal (`-32603`).
+    5. **The write is not cancelled by the bound.** It runs on a task of its own, not under a timeout that drops it, so
+       it is synced, applied and gossiped as an unbounded one is.
+    6. Counted: answers given delivery-unknown at the bound (counter named in the PR).
+  - **The doors, enumerated** (`grep -rn 'cancel_at_door(\|call_issuer::revoke(\|call_cancel::cancel(' src`):
+    - `/a2a` `tasks/cancel` and `CancelTask` — promises 1–6.
+    - `/mcp` `notifications/cancelled` (`src/agent/http/mcp_bridge.rs:109`–`121`, through `cancel_mcp_call`,
+      `call_cancel.rs:1059`): its HTTP 202 now waits on `finish_revoke`. It answers **202 at once** — 202 names only
+      "accepted" — and the write runs in the background with promise 5's guarantee.
+    - **The dispatch-side revokes**, both bounded the same way, the write continuing in the background with promise 5's
+      guarantee: `cancelled_before_sent` (`call_cancel.rs:893`), which answers a call cancelled before it was sent, and
+      the `not_sent` revoke in `src/agent/gateway_caller.rs:1051` (#864). Their answers are about the send — it did
+      not go — which is true whether or not the revocation is yet on disk, and the mandate never left this node.
+    - **The Rust verb `cancel_call`** (`call_cancel.rs:1348`, through `cancel`, `:295`) — **out of this row.** Its
+      `CancelReceipt` exists only once the revocation is on disk, so a bounded answer needs a new variant, a source
+      break; and a caller that wraps it in its own timeout drops the future, which can leave the revocation synced but
+      not applied — the hazard promise 5 rules out at the doors. A bounded variant is its own row.
+  - **Fail-first tests (planned):**
+    - `a_cancel_whose_record_is_held_past_the_bound_answers_delivery_unknown` — the revoke write held at the existing
+      `before_revoke_write` gate (`call_issuer.rs`): asserts a JSON-RPC `result` (no `error`), the task's state as it
+      stood (not `canceled`) and `metadata.mycelium.cancel == "delivery_unknown"`, within the bound of the request; today
+      the answer waits for the gate.
+    - `after_the_bound_the_released_revoke_is_applied_and_gossiped` — the same, then the gate released: the gateway's
+      KV holds the revoking checkpoint (applied, not merely synced) and the provider's KV receives it. A naive timeout
+      that drops the write fails it.
+    - `a_parked_send_is_answered_within_the_bound`; `a_send_completing_during_the_background_write_is_decided_once`.
+    - `a_repeat_cancel_after_the_write_lands_returns_canceled`; `a_repeat_cancel_while_the_write_is_held_starts_no_second_write`;
       `a_background_write_the_disk_refuses_is_answered_not_durable_on_repeat`.
-    - **Behaviour change:** a `tasks/cancel` that used to wait for the disk answers at the bound — **`deprecations.md`
-      §231, reserved for this row** (not written until the PR).
-  - **Does not:** change the forward or the provider's stop (O10), the forward's own wait (`CANCEL_FORWARD_TIMEOUT_MS`),
-    or the journals' sync (O12). **Pages that change with it:** `docs/features/a2a.md` and `docs/features/mandates.md` (cancelling a
-    call) with their `registry.toml` entries, `docs/reference/configuration.md` for the setting. **Home:** this item.
+    - `mcp_notifications_cancelled_answers_202_while_the_write_is_held`;
+      `a_call_cancelled_before_sent_answers_within_the_bound`; `a_not_sent_dispatch_answers_within_the_bound`.
+  - **Behaviour change:** a `tasks/cancel` that used to wait for the disk answers at the bound with a result marked
+    delivery-unknown, and `notifications/cancelled` answers at once — **`deprecations.md` §231, reserved for this row**
+    (not written until the PR).
+  - **Does not:** change the forward or the provider's stop (O10), or the journals' sync (O12). **Pages that change
+    with it:** `docs/features/a2a.md` and `docs/features/mandates.md` (cancelling a call) with their `registry.toml`
+    entries, `docs/features/mcp-tools.md` for the 202, `docs/reference/configuration.md` for the setting. **Home:**
+    this item.
 - **O18 · Re-measure `PEER_WRITE_STALL_DEFAULT_MS` now that a `flush` receiver batches its syncs** *(**buildable** —
-  the maintainer's decision of 2026-12-17; O11's recorded follow-up, "to be re-measured and decided in its own PR";
-  not built)*.
+  the maintainer's decision of 2026-12-17; the floor and the test by **the lead's decision of 2026-12-17, delegated,
+  checked against Promise Theory** (#1025's review, M5, L3); O11's recorded follow-up, "to be re-measured and decided
+  in its own PR"; not built)*.
   - **Today.** `PEER_WRITE_STALL_DEFAULT_MS` is 1 140 000 ms (`mycelium-core/src/config.rs:1265`), 1.5 × a 760 s worst
     anti-entropy chunk apply measured 2026-10-11 when a `flush` receiver synced each entry
     (`worst_case_chunk_apply_with_an_fsync_wal`, `src/resource_bounds_tests.rs:271`, `#[ignore]`, run by hand;
@@ -4722,21 +4785,30 @@ Items found while building a row that the row does not own. Each names its home,
   - **Why this design (Promise Theory).** A sender cannot know the receiver's `sync_mode` or its state, so its bound is
     a promise about **its own** resources — how long it holds a writer and its queue for one peer — derived from what
     a healthy receiver can do. There is no busy-signal coupling: the receiver promises nothing about its progress, and
-    the sender does not ask it to.
+    the sender does not ask it to. The floor keeps the sending side's promise no shorter than the receiving side's:
+    a frame in flight may stall `peer_read_stall_timeout_ms` (60 s by default, `config.rs`) before a receiver gives up
+    on it, so a sender should not give up sooner.
   - **The promises:**
-    1. **Step 1:** re-measure the worst chunk apply under today's receiver with the same test (renamed if the PR finds
-       a clearer name), the same chunk (~145 000 tombstones, `flush` and `async`), the same build as the 2026-10-11
-       figure, and record it with the platform, build and commit in `docs/reference/configuration.md` and
-       `docs/operations/tuning.md`. A second run beside it under load is also recorded, since #1012's review traced a
-       live peer's write failing under starvation to this bound (`docs/wiki/dev/.log/2026-12-15-load-flakes.md`): a
-       lower default meets that sooner, and the figure is taken from the larger of the two.
-    2. **Step 2:** the default set to 1.5 × that figure, `WORST_CHUNK_APPLY` updated, and every page that states 1 140 s
-       or "stale-high" corrected (`configuration.md`, `tuning.md`, `what-is-proven.md`, `docs/design/control-lane.md`,
-       the wiki's runtime-invariants page).
+    1. **Step 1, the measurement:** the worst chunk apply under today's receiver, with the same test (renamed if the PR
+       finds a clearer name), the same chunk (~145 000 tombstones, `flush` and `async`) and the same build as the
+       2026-10-11 figure, in **three runs**: quiet; under load (#1012's review named this bound as **the likely door**
+       for a live peer's write failing under starvation, `docs/wiki/dev/.log/2026-12-15-load-flakes.md`, and a lower
+       default meets that sooner); and on a **slow disk** — required if a slow volume is available, and if none is, the
+       row's closure says so and the floor carries that risk. Each recorded with the platform, build, disk and commit in
+       `docs/reference/configuration.md` and `docs/operations/tuning.md`.
+    2. **Step 2, the default:** **max(1.5 × the worst of the three runs, 60 s)**, where 60 s is
+       `peer_read_stall_timeout_ms`'s default; `WORST_CHUNK_APPLY` updated; every page that states 1 140 s or
+       "stale-high" corrected — `configuration.md`, `tuning.md`, `what-is-proven.md`, `docs/design/control-lane.md`,
+       `docs/threat-model.md:205`, the wiki's runtime-invariants page.
     3. `outbound_stalls` stays the operator's signal; the PR states it in the deprecations §.
-    - **Fail-first test (planned):** `the_write_stall_default_is_one_and_a_half_times_the_measured_worst_chunk_apply`
-      (`mycelium-core/src/stall.rs`, `default_tests`): asserts the default equals 1.5 × `WORST_CHUNK_APPLY` within a
-      rounding, so it fails on 1 140 000 once `WORST_CHUNK_APPLY` holds the new figure.
+    - **Fail-first test (planned), checkable rather than a pinned constant:**
+      `a_peer_that_never_reads_is_cut_within_the_new_default` (`mycelium-core/src/stall.rs`, under tokio's paused
+      clock): a writer guarded by `StallBound::write_from_config(&GossipConfig::default())` writes into a stream whose
+      reader never reads; the clock is advanced to the new default plus one second; the write is cut and counted as an
+      outbound stall. On today's 1 140 s default it is not cut, so the test fails. Beside it,
+      `the_write_stall_default_is_derived_from_the_recorded_runs`: the three recorded figures are kept as constants with
+      their dates, and the default is asserted to equal max(1.5 × their maximum, the read-stall default), so a later
+      re-measurement that raises a figure fails until the default follows.
     - **Behaviour change:** a lower default — **`deprecations.md` §232, reserved for this row** (not written until the
       PR).
   - **Does not:** add a rate floor or a receiver progress signal (what-is-proven's stated limit stays), or change the
