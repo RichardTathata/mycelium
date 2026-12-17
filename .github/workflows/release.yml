@@ -197,10 +197,15 @@ jobs:
       # each host in turn, moving to the next on a request error or an error status (4xx/5xx): Docker Hub stays the
       # fallback. The builder image itself (buildx's default is the tag `moby/buildkit:buildx-stable-1`) is pinned by
       # its multi-arch index digest (linux/amd64 and linux/arm64 among its platforms), since the daemon now resolves it
-      # at the mirror first. check-release-workflow.py (`mirror`) holds this `with:` to exactly these two keys.
+      # at the mirror first. The builder grants no `security.insecure`: left empty, `buildkitd-flags` falls back to the
+      # action's default `--allow-insecure-entitlement security.insecure --allow-insecure-entitlement network.host`
+      # (setup-buildx-action src/context.ts:61-65), and with no entitlement named buildx adds `network.host` itself
+      # (buildx builder/builder.go:759-763), so `network.host` alone is the narrowest it allows. The build requests
+      # neither. check-release-workflow.py (`builder`) holds this `with:` to exactly these three keys and values.
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
         with:
           driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          buildkitd-flags: --allow-insecure-entitlement network.host
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]

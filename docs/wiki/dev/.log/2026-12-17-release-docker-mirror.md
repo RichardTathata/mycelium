@@ -10,9 +10,13 @@ not read the daemon's mirrors, so `buildkitd-config-inline` gives it `[registry.
 ["mirror.gcr.io"]`: BuildKit's `util/resolver` lists the mirrors before `registry-1.docker.io`, and containerd's
 resolver and fetcher move to the next host on an error or an error status. Review (#1020) found the builder image
 itself was buildx's default tag (`moby/buildkit:buildx-stable-1`), now resolved at the mirror first: it is pinned by its
-multi-arch index digest through `driver-opts`. The checker gains a `mirror` rule — setup-buildx's `with:` exactly
-`driver-opts` (a `moby/buildkit:<tag>@sha256` image) and the one-registry, one-mirror TOML, the daemon step merging the
-mirror URL the action's `mirror` input defaults to — and six planted faults (85). BuildKit's min provenance names each
+multi-arch index digest through `driver-opts`. The builder also granted `security.insecure`: setup-buildx-action passes
+`--allow-insecure-entitlement security.insecure --allow-insecure-entitlement network.host` whenever `buildkitd-flags` is
+empty (`src/context.ts:61-65` at the pinned SHA), and buildx adds `network.host` whenever no entitlement is named
+(`builder/builder.go:759-763`, v0.39.1), so `--allow-insecure-entitlement network.host` is the narrowest value and the
+one now set. The checker gains a `builder` rule — setup-buildx's `with:` exactly `driver-opts` (a
+`moby/buildkit:<tag>@sha256` image), those `buildkitd-flags` and the one-registry, one-mirror TOML, the daemon step
+merging the mirror URL the action's `mirror` input defaults to — and nine planted faults (88). BuildKit's min provenance names each
 source by its LLB reference (`source/containerimage/identifier.go`, `Capture`), so the mirror host does not appear in
 it. Durable rule: a change to the action's mirror is made in `release.yml` too, and the checker fails until it is. Updated:
 [cluster-suites](../testing/cluster-suites.md) (the `release.yml` row).

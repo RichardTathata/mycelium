@@ -63,11 +63,13 @@ THE RULES (each failure names its rule)
                `--latest="$LATEST"` and the step that moves `:latest` first leaves (`exit 0`) unless `$LATEST` is
                `true`, both with `LATEST` from that output, then asks the remote again and leaves unless it still
                answers `true` (a higher tag pushed during the run).
-  mirror       docker.io pulls go through the mirror `.github/actions/docker-hub-mirror` names (its `mirror` input's
+  builder      docker.io pulls go through the mirror `.github/actions/docker-hub-mirror` names (its `mirror` input's
                default), Docker Hub the fallback: `linux` has the daemon step (`DAEMON_MIRROR_STEP`) before
                `docker/setup-buildx-action`, merging exactly that URL (`jq --arg m <url>`) and pulling its canary from
-               that host; every `docker/setup-buildx-action` sets exactly `driver-opts` and `buildkitd-config-inline`
-               (no `buildkitd-flags`, no other driver or endpoint), its `driver-opts` exactly
+               that host; every `docker/setup-buildx-action` sets exactly `driver-opts`, `buildkitd-flags` and
+               `buildkitd-config-inline` (no other driver or endpoint); its `buildkitd-flags` exactly
+               `--allow-insecure-entitlement network.host` (BUILDKITD_FLAGS: left empty, the action grants
+               `security.insecure` too, and with no entitlement at all buildx adds `network.host` itself); its `driver-opts` exactly
                `image=moby/buildkit:<tag>@sha256:<64 hex>` (the builder image by digest, since its pull now resolves at
                the mirror first), and its inline config, read as TOML, exactly `[registry."docker.io"] mirrors =
                ["<host>"]` — no other registry, no `http` or `insecure`.
@@ -96,7 +98,12 @@ import yaml
 WORKFLOW = Path(__file__).resolve().parent.parent / ".github/workflows/release.yml"
 MIRROR_ACTION = Path(__file__).resolve().parent.parent / ".github/actions/docker-hub-mirror/action.yml"
 DAEMON_MIRROR_STEP = "Point the Docker daemon at the docker.io mirror"
-BUILDX_WITH = {"driver-opts", "buildkitd-config-inline"}
+BUILDX_WITH = {"driver-opts", "buildkitd-flags", "buildkitd-config-inline"}
+# The narrowest builder buildx makes. setup-buildx-action (src/context.ts:61-65 at the pinned SHA) passes its default
+# `--allow-insecure-entitlement security.insecure --allow-insecure-entitlement network.host` whenever the input is empty;
+# buildx (builder/builder.go:759-763, v0.39.1) adds `network.host` whenever no entitlement is named. So this value is the
+# only one that grants neither security.insecure nor anything beyond what buildx forces.
+BUILDKITD_FLAGS = "--allow-insecure-entitlement network.host"
 BUILDKIT_IMAGE = re.compile(r"^image=moby/buildkit:v[0-9][\w.-]*@sha256:[0-9a-f]{64}$")
 SHA = re.compile(r"^([\w.-]+/[\w.-]+)@[0-9a-f]{40}$")
 ACTIONS = {"actions/checkout", "actions/upload-artifact", "actions/download-artifact", "actions/attest",
@@ -214,31 +221,34 @@ def check_mirror(jobs, url):
                 continue
             w = s.get("with") or {}
             if set(w) != BUILDX_WITH:
-                E.append(f"mirror: {jn} step {i} (setup-buildx) sets {sorted(w)}, not exactly {sorted(BUILDX_WITH)}")
+                E.append(f"builder: {jn} step {i} (setup-buildx) sets {sorted(w)}, not exactly {sorted(BUILDX_WITH)}")
+            if str(w.get("buildkitd-flags", "")).strip() != BUILDKITD_FLAGS:
+                E.append(f"builder: {jn} step {i} (setup-buildx) buildkitd-flags {w.get('buildkitd-flags')!r} is not"
+                         f" exactly {BUILDKITD_FLAGS!r} (empty restores the action's security.insecure)")
             if not BUILDKIT_IMAGE.match(str(w.get("driver-opts", "")).strip()):
-                E.append(f"mirror: {jn} step {i} (setup-buildx) driver-opts {w.get('driver-opts')!r} is not exactly"
+                E.append(f"builder: {jn} step {i} (setup-buildx) driver-opts {w.get('driver-opts')!r} is not exactly"
                          " image=moby/buildkit:<tag>@sha256:<digest>")
             try:
                 conf = tomllib.loads(str(w.get("buildkitd-config-inline", "")))
             except tomllib.TOMLDecodeError as e:
                 conf = f"(not TOML: {e})"
             if conf != {"registry": {"docker.io": {"mirrors": [host]}}}:
-                E.append(f"mirror: {jn} step {i} (setup-buildx) buildkitd config is {conf!r}, not exactly"
+                E.append(f"builder: {jn} step {i} (setup-buildx) buildkitd config is {conf!r}, not exactly"
                          f" [registry.\"docker.io\"] mirrors = [\"{host}\"]")
     steps = (jobs.get("linux") or {}).get("steps") or []
     names = [s.get("name") for s in steps]
     bx = [i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("docker/setup-buildx-action@")]
     if DAEMON_MIRROR_STEP not in names:
-        E.append(f"mirror: linux has no step `{DAEMON_MIRROR_STEP}`")
+        E.append(f"builder: linux has no step `{DAEMON_MIRROR_STEP}`")
     else:
         d = names.index(DAEMON_MIRROR_STEP)
         ls = lines(steps[d].get("run"))
         if bx and d > min(bx):
-            E.append("mirror: the daemon's mirror is set after setup-buildx, whose builder image the daemon pulls")
+            E.append("builder: the daemon's mirror is set after setup-buildx, whose builder image the daemon pulls")
         if not any(f"jq --arg m {url} " in ln for ln in ls):
-            E.append(f"mirror: the daemon step does not merge exactly {url}, the mirror .github/actions/docker-hub-mirror names")
+            E.append(f"builder: the daemon step does not merge exactly {url}, the mirror .github/actions/docker-hub-mirror names")
         if not any(ln.startswith(f"canary={host}/") for ln in ls):
-            E.append(f"mirror: the daemon step's canary is not pulled from {host}")
+            E.append(f"builder: the daemon step's canary is not pulled from {host}")
     return E
 
 
@@ -659,7 +669,10 @@ def plants():
     P["a foreign buildkit mirror"] = lambda w: find(w, "linux", BX)["with"].update({"buildkitd-config-inline": '[registry."docker.io"]\n  mirrors = ["mirror.example.com"]\n'})
     P["buildkit mirror insecure"] = lambda w: find(w, "linux", BX)["with"].update({"buildkitd-config-inline": find(w, "linux", BX)["with"]["buildkitd-config-inline"] + "  insecure = true\n"})
     P["the builder image unpinned"] = lambda w: find(w, "linux", BX)["with"].update({"driver-opts": "image=moby/buildkit:buildx-stable-1"})
-    P["buildkitd-flags added"] = lambda w: find(w, "linux", BX)["with"].update({"buildkitd-flags": "--allow-insecure-entitlement security.insecure"})
+    P["buildkitd-flags given extra flags"] = lambda w: find(w, "linux", BX)["with"].update({"buildkitd-flags": BUILDKITD_FLAGS + " --debug"})
+    P["security.insecure re-added"] = lambda w: find(w, "linux", BX)["with"].update({"buildkitd-flags": "--allow-insecure-entitlement security.insecure --allow-insecure-entitlement network.host"})
+    P["buildkitd-flags dropped (the action's default returns)"] = lambda w: find(w, "linux", BX)["with"].pop("buildkitd-flags")
+    P["buildkitd-flags empty (the action's default returns)"] = lambda w: find(w, "linux", BX)["with"].update({"buildkitd-flags": ""})
     P["release.yml's daemon mirror differs from the action's"] = lambda w: edit(w, "linux", D, "--arg m https://mirror.gcr.io ", "--arg m https://mirror.example.com ")
     P["the daemon mirror step dropped"] = lambda w: w["jobs"]["linux"]["steps"].remove(find(w, "linux", D))
     return P

@@ -82,9 +82,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   builder image, until now buildx's default tag `moby/buildkit:buildx-stable-1`, is pinned:
   `moby/buildkit:v0.35.2@sha256:806a47f6…`, so every image the job pulls, the builder's included, is pinned by digest. The
   per-arch images' BuildKit provenance still names each base by its Dockerfile reference (`docker.io/…@sha256`), not
-  the mirror host. `check-release-workflow.py` gains a `mirror` rule (setup-buildx's `with:` is exactly a
-  digest-pinned `driver-opts` image and that one-registry, one-mirror config; the daemon step merges the action's own
-  mirror URL) and six planted faults (85 in all). Action pins, tags, attestation and verification are unchanged
+  the mirror host. **The release builder no longer grants `security.insecure`:** setup-buildx's default
+  `buildkitd-flags` allowed `security.insecure` and `network.host`; it is now exactly `--allow-insecure-entitlement
+  network.host`, the narrowest buildx allows (with no entitlement named it adds `network.host` itself), and the build
+  requests neither. `check-release-workflow.py` gains a `builder` rule (setup-buildx's `with:` is exactly a
+  digest-pinned `driver-opts` image, those flags and that one-registry, one-mirror config; the daemon step merges the
+  action's own mirror URL) and nine planted faults (88 in all). Action pins, tags, attestation and verification are unchanged
   (`cluster-suites.md` in the wiki).
 - **Electorate routes measured** (#874 PR 3b, design note §8.10; test only). The `#[ignore]`d
   `vote_sends_with_electorate_routes_are_at_or_below_group_scope` runs every cell of §8.6, and its results are recorded:
