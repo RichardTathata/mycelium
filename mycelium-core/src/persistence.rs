@@ -305,7 +305,7 @@ impl WalHandle {
     /// the `Sync` is queued behind the record and its `fdatasync` covers it. Holding the window until
     /// a `flush`-mode ack added nothing but a node with a slow disk answering `Failed` (R8's review).
     ///
-    /// The record is handed over by [`append_queued`](Self::append_queued): under `Flush` it waits while
+    /// The record is handed over by `append_queued`: under `Flush` it waits while
     /// the bounded inbound lead is taken, then sends, and **does not await the record's sync** (§9 O11,
     /// PR 2); `Err` only if the writer is gone. `Async`/`Os`: a `try_send`, its drop counted; always
     /// `Ok`. A task cancelled while the `Flush` append waits drops the window unclosed, which counts a

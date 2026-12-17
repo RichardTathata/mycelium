@@ -40,7 +40,7 @@ pub trait QuorumObserver: Send + Sync {
 }
 
 /// Copy-on-write list of quorum observers for one key, stored in
-/// [`KvState::quorum_trackers`]. `kv_quorum`'s install/remove replace it atomically
+/// [`KvStore::quorum_trackers`]. `kv_quorum`'s install/remove replace it atomically
 /// via `compute`, so `apply_and_notify` reads a coherent snapshot in one lookup.
 pub type QuorumTrackerList = Arc<Vec<Arc<dyn QuorumObserver>>>;
 
@@ -129,10 +129,10 @@ pub struct KvStore {
     /// Per-subscriber prefix watch channels with per-entry predicates.
     /// `apply_and_notify` wakes an entry only if `update.key.starts_with(prefix)`
     /// AND `predicate(&update.key)` returns `true`. Keyed by a monotonic id
-    /// allocated from [`KvState::next_pred_watcher_id`]; one entry per
+    /// allocated from [`KvStore::next_pred_watcher_id`]; one entry per
     /// registration (no sharing).
     pub prefix_predicate_watchers: Arc<papaya::HashMap<u64, PrefixPredicateWatcher>>,
-    /// Monotonic id allocator for [`KvState::prefix_predicate_watchers`].
+    /// Monotonic id allocator for [`KvStore::prefix_predicate_watchers`].
     pub next_pred_watcher_id: Arc<AtomicU64>,
     /// Cache of peer `LocalityPath`s populated by `apply_and_notify` from
     /// `cap/{node_id}/locality/self` writes. Used on hot gossip-forwarding paths
@@ -567,7 +567,7 @@ pub fn store_hash(store: &papaya::HashMap<Arc<str>, StoreEntry>) -> u64 {
 pub const ANTI_ENTROPY_BUCKETS: usize = 256;
 
 /// Per-bucket XOR digest of the **live** store (tombstones excluded, matching
-/// [`store_hash`]). Key `k` lands in bucket `hash(k) & (BUCKETS-1)` and contributes
+/// `store_hash`). Key `k` lands in bucket `hash(k) & (BUCKETS-1)` and contributes
 /// `hash(k) ^ timestamp` — the same per-entry term `store_hash` folds, so
 /// `digest.iter().fold(0, ^)) == store_hash_acc`. XOR makes the fold
 /// order-independent over the lock-free store; two converged stores produce

@@ -27,7 +27,7 @@ use tracing::warn;
 
 /// Default sender-log retention window (10 minutes).
 ///
-/// Matches the default value of [`GossipConfig::signal_window_secs`].
+/// Matches the default value of [`GossipConfig::signal_window_secs`](crate::GossipConfig::signal_window_secs).
 /// Kept for doc-link references in `ConsensusConfig` and
 /// `GossipConfig`. In application code, prefer
 /// `GossipAgent::signal_window` — it reads the
@@ -1070,8 +1070,8 @@ impl QuorumEvidence {
 
 /// Fan-out registry plus auxiliary state for signal delivery.
 ///
-/// Internally composed of four focused sub-types ([`HandlerTable`],
-/// [`SignalLog`], [`SuppressionTable`], [`QuorumEvidence`]). The pub
+/// Internally composed of four focused sub-types (`HandlerTable`,
+/// `SignalLog`, `SuppressionTable`, `QuorumEvidence`). The pub
 /// surface stays unchanged: every method delegates to the appropriate
 /// sub-type. `deliver` orchestrates across all four in a fixed order:
 /// record → suppression-check → fan-out.
@@ -1215,10 +1215,10 @@ impl SignalHandlers {
     /// Records the delivery time for [`last_signal`](Self::last_signal) regardless
     /// of whether any handlers are registered.
     ///
-    /// Hot-path design: records into [`SignalLog`] first (unconditional —
+    /// Hot-path design: records into `SignalLog` first (unconditional —
     /// quorum counting includes suppressed kinds), checks the
-    /// [`SuppressionTable`] using the same `now` (one clock read per delivery),
-    /// then delegates fan-out to [`HandlerTable`].
+    /// `SuppressionTable` using the same `now` (one clock read per delivery),
+    /// then delegates fan-out to `HandlerTable`.
     pub fn deliver(&self, signal: &Signal) {
         let now = Instant::now();
         // A kind this node subscribes to is always tracked; a kind only a sender chose is tracked

@@ -3,14 +3,14 @@
 //! All fallible public APIs return [`GossipError`]. Variants are fully typed so callers
 //! can match specific failure modes without parsing strings:
 //!
-//! - **Configuration errors** ([`InvalidField`], [`FieldConflict`], [`NodeIdMismatch`]) are
-//!   returned by `GossipAgent::start` and [`GossipConfig::validate`] when a config field
+//! - **Configuration errors** ([`InvalidField`](GossipError::InvalidField), [`FieldConflict`](GossipError::FieldConflict), [`NodeIdMismatch`](GossipError::NodeIdMismatch)) are
+//!   returned by `GossipAgent::start` and [`GossipConfig::validate`](crate::GossipConfig::validate) when a config field
 //!   has an invalid or conflicting value.
-//! - **Framing errors** ([`FrameTooLarge`], [`UnsupportedWireVersion`]) surface when a TCP
+//! - **Framing errors** ([`FrameTooLarge`](GossipError::FrameTooLarge), [`UnsupportedWireVersion`](GossipError::UnsupportedWireVersion)) surface when a TCP
 //!   frame exceeds the size limit or arrives with an unsupported wire-protocol version.
-//! - **Lifecycle errors** ([`AlreadyRunning`], [`Shutdown`]) are returned by
+//! - **Lifecycle errors** ([`AlreadyRunning`](GossipError::AlreadyRunning), [`Shutdown`](GossipError::Shutdown)) are returned by
 //!   `GossipAgent::start` when it is called in the wrong agent state.
-//! - **I/O and parsing errors** ([`Io`], [`Toml`], [`Parse`]) wrap lower-level failures.
+//! - **I/O and parsing errors** ([`Io`](GossipError::Io), [`Toml`](GossipError::Toml), [`Parse`](GossipError::Parse)) wrap lower-level failures.
 //!   `Io` is returned only during startup (TCP listener bind, WAL read, TLS setup) —
 //!   runtime TCP connection errors are absorbed internally and visible via
 //!   `system_stats().dropped_frames` and `peer_drop_counts()`, not through `GossipError`.

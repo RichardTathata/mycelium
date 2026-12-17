@@ -113,6 +113,7 @@ pub const N_GOSSIP_SHARDS: usize = 4;
 
 /// Layout of a bincode-encoded `WireMessage::Data` payload (fixed-int encoding):
 ///
+/// ```text
 ///   [0..4]  WireMessage variant tag (u32 LE) = 0 for Data  ← DATA_TAG
 ///   [4..12] GossipUpdate.nonce   (u64 LE)                  ← NONCE_OFFSET
 ///  [12..20] GossipUpdate.sender  (u64 LE)
@@ -120,10 +121,11 @@ pub const N_GOSSIP_SHARDS: usize = 4;
 ///     [21]  GossipUpdate.is_tombstone (u8)
 ///  [22..30] GossipUpdate.timestamp (u64 LE)
 ///  [30..]   GossipUpdate.key, GossipUpdate.value (variable-length)
+/// ```
 ///
 /// IMPORTANT: if `GossipUpdate`'s field order or the `codec` layout changes, these
-/// constants must be updated. `test_ttl_offset_matches_wire_layout` and
-/// `test_nonce_offset_matches_wire_layout` encode live messages and assert the
+/// constants must be updated. `ttl_offset_matches_wire_layout` and
+/// `nonce_offset_matches_wire_layout` encode live messages and assert the
 /// byte offsets — update them alongside these constants.
 ///
 /// Used by the early-dedup path to read the nonce directly from the wire buffer

@@ -40,7 +40,7 @@
 //!   for (#832's review, F5): a reply's target is the request's `sender`, which the signal layer does not
 //!   authenticate, so a forged sender must not make this node dial an address of the forger's choosing;
 //! - **a relay never puts a frame it received on a lane** (D7): nothing on the receive path calls
-//!   [`ControlLane::send`]; relays forward through the shard only.
+//!   `ControlLane::send`; relays forward through the shard only.
 //!
 //! **No new lock.** The writer map and the refusal map are `papaya` maps; the counters are atomics.
 
@@ -105,7 +105,7 @@ pub const CONTROL_LANE_MAX_FRAME_BYTES: usize = 64 * 1024;
 /// The seam stream a lane's yield tick sleeps on.
 pub(crate) const YIELD_STREAM: &str = "writer/control-yield";
 
-/// Whether `kind` is one of [`CONTROL_KINDS`] (or, in test builds, [`TEST_CONTROL_KIND`]).
+/// Whether `kind` is one of [`CONTROL_KINDS`] (or, in test builds, `TEST_CONTROL_KIND`).
 pub fn is_control_kind(kind: &str) -> bool {
     #[cfg(any(test, feature = "test-support"))]
     if kind == TEST_CONTROL_KIND {
@@ -468,7 +468,7 @@ impl ControlLane {
     ///   lane as before;
     /// - where a live lane writer to `target` exists, connected or still connecting, it does nothing;
     /// - otherwise, under the same rules as a frame's (off, a removed member, a refused backoff), it spawns the lane
-    ///   writer **flagged** to connect at once ([`take_warm_up`](Self::take_warm_up)), and enqueues nothing: no slot
+    ///   writer **flagged** to connect at once (`take_warm_up`), and enqueues nothing: no slot
     ///   of the lane's [`CONTROL_LANE_DEPTH`] is taken, nothing is counted `sent`, `full` or `dropped`.
     ///
     /// The writer, so flagged, connects and writes an empty `StateResponse` as the lane's first frame — a receiver
@@ -479,7 +479,7 @@ impl ControlLane {
     /// instead of closing — so the lane stays open while cancellable calls keep coming to `target`, and the keepalive
     /// also resets the receiver's `inbound_idle_timeout_secs`. Once warm-ups stop the lane closes between one and two
     /// idle windows (30–60 s by default) after the last: a keepalive at the first idle deadline after it, a close at the
-    /// next. Evict, reap and the idle close drop the peer's stamp and flag ([`forget_warm_ups`](Self::forget_warm_ups)).
+    /// next. Evict, reap and the idle close drop the peer's stamp and flag (`forget_warm_ups`).
     pub fn warm(self: &Arc<Self>, ctx: &crate::CoreCtx, target: &NodeId) -> LaneVerdict {
         if !self.enabled {
             return LaneVerdict::Off;

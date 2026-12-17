@@ -102,7 +102,7 @@ impl LocalityPath {
         Bytes::from(out)
     }
 
-    /// Inverse of [`encode`]. Returns `None` on malformed or truncated input.
+    /// Inverse of [`encode`](Self::encode). Returns `None` on malformed or truncated input.
     pub fn decode(mut bytes: &[u8]) -> Option<Self> {
         if bytes.len() < 2 { return None; }
         let n = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
