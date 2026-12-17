@@ -162,8 +162,10 @@ jobs:
       # the daemon pulls, as it pulls the smoke's `debian:bookworm-slim@sha256:…`. The daemon tries its
       # `registry-mirrors` first and Docker Hub after any miss or error, so a mirror outage only loses the mirror. The
       # canary pulls the smoke's own image, by its digest, straight from the mirror: an unreachable mirror is a warning
-      # here, never a failure. Nothing published changes: every image this job builds from is pinned by digest, and
-      # content is checked against the digest whichever registry serves it.
+      # here, never a failure (bounded, so a stalled mirror warns rather than hangs). Every image this job pulls is
+      # pinned by digest — the Dockerfile's frontend and bases, the smoke's image and the builder's own image (below) —
+      # and content is checked against its digest whichever registry serves it. BuildKit's provenance names each
+      # source by the Dockerfile's reference (docker.io/…@sha256), not by the host that served it.
       - name: Point the Docker daemon at the docker.io mirror
         run: |
           set -euo pipefail
@@ -184,7 +186,7 @@ jobs:
             exit 1
           fi
           canary=mirror.gcr.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
-          if docker pull -q "$canary"; then
+          if timeout 120 docker pull -q "$canary"; then
             echo "canary pulled from the mirror: $canary"
           else
             echo "::warning::the docker.io mirror did not serve the canary $canary; pulls fall back to Docker Hub"
@@ -193,9 +195,12 @@ jobs:
       # bases itself, not through the daemon, so it gets the same mirror in its own configuration. BuildKit lists a
       # registry's `mirrors` before the registry itself (registry-1.docker.io for docker.io), and the resolver tries
       # each host in turn, moving to the next on a request error or an error status (4xx/5xx): Docker Hub stays the
-      # fallback.
+      # fallback. The builder image itself (buildx's default is the tag `moby/buildkit:buildx-stable-1`) is pinned by
+      # its multi-arch index digest (linux/amd64 and linux/arm64 among its platforms), since the daemon now resolves it
+      # at the mirror first. check-release-workflow.py (`mirror`) holds this `with:` to exactly these two keys.
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
         with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]

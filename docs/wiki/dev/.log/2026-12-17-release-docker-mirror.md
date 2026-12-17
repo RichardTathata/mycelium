@@ -4,10 +4,15 @@ The follow-up the 2026-12-16 entry left open. `release.yml`'s `linux` job now ru
 `.github/actions/docker-hub-mirror` inline, before `docker/setup-buildx-action`: `scripts/check-release-workflow.py`
 admits only SHA-pinned actions from its list (a local `./.github/actions/…` fails `pinned`), forbids writing
 `$GITHUB_ENV` and allows no step `if:` there but the dry-run one, so the copy exports no `DOCKER_IO_MIRROR` and has no
-evidence step; the check itself is unchanged (79 of 79 planted faults still caught). Its canary is the smoke's own
-`debian:bookworm-slim` digest pulled straight from `mirror.gcr.io`, and only warns. The `docker-container` builder does
+evidence step. Its canary is the smoke's own
+`debian:bookworm-slim` digest pulled straight from `mirror.gcr.io`, bounded by `timeout 120`, and only warns. The `docker-container` builder does
 not read the daemon's mirrors, so `buildkitd-config-inline` gives it `[registry."docker.io"] mirrors =
 ["mirror.gcr.io"]`: BuildKit's `util/resolver` lists the mirrors before `registry-1.docker.io`, and containerd's
-resolver and fetcher move to the next host on an error or an error status. Durable rule: a change to the action's
-configuring half is made in `release.yml` too (the action's header says so). Updated:
+resolver and fetcher move to the next host on an error or an error status. Review (#1020) found the builder image
+itself was buildx's default tag (`moby/buildkit:buildx-stable-1`), now resolved at the mirror first: it is pinned by its
+multi-arch index digest through `driver-opts`. The checker gains a `mirror` rule — setup-buildx's `with:` exactly
+`driver-opts` (a `moby/buildkit:<tag>@sha256` image) and the one-registry, one-mirror TOML, the daemon step merging the
+mirror URL the action's `mirror` input defaults to — and six planted faults (85). BuildKit's min provenance names each
+source by its LLB reference (`source/containerimage/identifier.go`, `Capture`), so the mirror host does not appear in
+it. Durable rule: a change to the action's mirror is made in `release.yml` too, and the checker fails until it is. Updated:
 [cluster-suites](../testing/cluster-suites.md) (the `release.yml` row).

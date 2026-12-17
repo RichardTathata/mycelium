@@ -63,6 +63,14 @@ THE RULES (each failure names its rule)
                `--latest="$LATEST"` and the step that moves `:latest` first leaves (`exit 0`) unless `$LATEST` is
                `true`, both with `LATEST` from that output, then asks the remote again and leaves unless it still
                answers `true` (a higher tag pushed during the run).
+  mirror       docker.io pulls go through the mirror `.github/actions/docker-hub-mirror` names (its `mirror` input's
+               default), Docker Hub the fallback: `linux` has the daemon step (`DAEMON_MIRROR_STEP`) before
+               `docker/setup-buildx-action`, merging exactly that URL (`jq --arg m <url>`) and pulling its canary from
+               that host; every `docker/setup-buildx-action` sets exactly `driver-opts` and `buildkitd-config-inline`
+               (no `buildkitd-flags`, no other driver or endpoint), its `driver-opts` exactly
+               `image=moby/buildkit:<tag>@sha256:<64 hex>` (the builder image by digest, since its pull now resolves at
+               the mirror first), and its inline config, read as TOML, exactly `[registry."docker.io"] mirrors =
+               ["<host>"]` — no other registry, no `http` or `insecure`.
 
 KNOWN (shell this does not catch; each sits behind the run-time refusals, the `publish` job's `if:` and the
 `release-tags` ruleset, and is answered by review)
@@ -77,6 +85,7 @@ USAGE
   scripts/with-pyyaml.sh scripts/check-release-workflow.py --self-test  # and each planted fault fails it
 """
 import copy
+import tomllib
 import re
 import shlex
 import sys
@@ -85,6 +94,10 @@ from pathlib import Path
 import yaml
 
 WORKFLOW = Path(__file__).resolve().parent.parent / ".github/workflows/release.yml"
+MIRROR_ACTION = Path(__file__).resolve().parent.parent / ".github/actions/docker-hub-mirror/action.yml"
+DAEMON_MIRROR_STEP = "Point the Docker daemon at the docker.io mirror"
+BUILDX_WITH = {"driver-opts", "buildkitd-config-inline"}
+BUILDKIT_IMAGE = re.compile(r"^image=moby/buildkit:v[0-9][\w.-]*@sha256:[0-9a-f]{64}$")
 SHA = re.compile(r"^([\w.-]+/[\w.-]+)@[0-9a-f]{40}$")
 ACTIONS = {"actions/checkout", "actions/upload-artifact", "actions/download-artifact", "actions/attest",
            "docker/login-action", "docker/setup-buildx-action", "dtolnay/rust-toolchain", "Swatinem/rust-cache"}
@@ -187,8 +200,51 @@ def writes(perms):
 TIMEOUT_CEILING = 120
 
 
-def check(wf):
+def mirror_url():
+    """The docker.io mirror the CI action configures: release.yml must name the same one."""
+    return str(yaml.safe_load(MIRROR_ACTION.read_text())["inputs"]["mirror"]["default"]).rstrip("/")
+
+
+def check_mirror(jobs, url):
     E = []
+    host = re.sub(r"^https?://", "", url)
+    for jn, job in jobs.items():
+        for i, s in enumerate(job.get("steps") or []):
+            if not str(s.get("uses", "")).startswith("docker/setup-buildx-action@"):
+                continue
+            w = s.get("with") or {}
+            if set(w) != BUILDX_WITH:
+                E.append(f"mirror: {jn} step {i} (setup-buildx) sets {sorted(w)}, not exactly {sorted(BUILDX_WITH)}")
+            if not BUILDKIT_IMAGE.match(str(w.get("driver-opts", "")).strip()):
+                E.append(f"mirror: {jn} step {i} (setup-buildx) driver-opts {w.get('driver-opts')!r} is not exactly"
+                         " image=moby/buildkit:<tag>@sha256:<digest>")
+            try:
+                conf = tomllib.loads(str(w.get("buildkitd-config-inline", "")))
+            except tomllib.TOMLDecodeError as e:
+                conf = f"(not TOML: {e})"
+            if conf != {"registry": {"docker.io": {"mirrors": [host]}}}:
+                E.append(f"mirror: {jn} step {i} (setup-buildx) buildkitd config is {conf!r}, not exactly"
+                         f" [registry.\"docker.io\"] mirrors = [\"{host}\"]")
+    steps = (jobs.get("linux") or {}).get("steps") or []
+    names = [s.get("name") for s in steps]
+    bx = [i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("docker/setup-buildx-action@")]
+    if DAEMON_MIRROR_STEP not in names:
+        E.append(f"mirror: linux has no step `{DAEMON_MIRROR_STEP}`")
+    else:
+        d = names.index(DAEMON_MIRROR_STEP)
+        ls = lines(steps[d].get("run"))
+        if bx and d > min(bx):
+            E.append("mirror: the daemon's mirror is set after setup-buildx, whose builder image the daemon pulls")
+        if not any(f"jq --arg m {url} " in ln for ln in ls):
+            E.append(f"mirror: the daemon step does not merge exactly {url}, the mirror .github/actions/docker-hub-mirror names")
+        if not any(ln.startswith(f"canary={host}/") for ln in ls):
+            E.append(f"mirror: the daemon step's canary is not pulled from {host}")
+    return E
+
+
+def check(wf, mirror=None):
+    E = []
+    E += check_mirror(wf.get("jobs") or {}, mirror or mirror_url())
     jobs = wf.get("jobs") or {}
     on = wf.get("on", wf.get(True)) or {}
     if isinstance(on, (str, list)):
@@ -597,6 +653,15 @@ def plants():
     P["a build job's timeout removed"] = lambda w: w["jobs"]["macos"].pop("timeout-minutes")
     P["a timeout past the ceiling"] = lambda w: w["jobs"]["linux"].update({"timeout-minutes": 360})
     P["a timeout from an expression"] = lambda w: w["jobs"]["publish"].update({"timeout-minutes": "${{ 360 }}"})
+    # docker.io through the mirror (#1020's review): the builder's configuration, and one mirror host for both files.
+    BX = "docker/setup-buildx-action@"
+    D = DAEMON_MIRROR_STEP
+    P["a foreign buildkit mirror"] = lambda w: find(w, "linux", BX)["with"].update({"buildkitd-config-inline": '[registry."docker.io"]\n  mirrors = ["mirror.example.com"]\n'})
+    P["buildkit mirror insecure"] = lambda w: find(w, "linux", BX)["with"].update({"buildkitd-config-inline": find(w, "linux", BX)["with"]["buildkitd-config-inline"] + "  insecure = true\n"})
+    P["the builder image unpinned"] = lambda w: find(w, "linux", BX)["with"].update({"driver-opts": "image=moby/buildkit:buildx-stable-1"})
+    P["buildkitd-flags added"] = lambda w: find(w, "linux", BX)["with"].update({"buildkitd-flags": "--allow-insecure-entitlement security.insecure"})
+    P["release.yml's daemon mirror differs from the action's"] = lambda w: edit(w, "linux", D, "--arg m https://mirror.gcr.io ", "--arg m https://mirror.example.com ")
+    P["the daemon mirror step dropped"] = lambda w: w["jobs"]["linux"]["steps"].remove(find(w, "linux", D))
     return P
 
 

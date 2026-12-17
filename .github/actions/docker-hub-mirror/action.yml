@@ -17,7 +17,7 @@
 #   - a job that does not run this step. `release.yml`'s `linux` job has its own copy of the configuring half, inlined
 #     (`scripts/check-release-workflow.py` admits only SHA-pinned actions it knows), with a digest-pinned canary and
 #     no evidence step, and gives its `docker-container` buildx builder the mirror through `buildkitd-config-inline`;
-#     a change here is made there too;
+#     a change to `mirror`'s default is made there too (`check-release-workflow.py`'s `mirror` rule fails until it is);
 #   - a job `container:` (`one-hour.yml`'s), pulled before any step runs.
 #
 # Modes. Default (`evidence: false`): configure the mirror, turn on the daemon's debug log (to the journal only, so
