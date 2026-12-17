@@ -60,7 +60,8 @@ pub trait KvQuorumExt {
     ///
     /// It is also **not** linearisability, total order, or consensus. Two concurrent callers
     /// writing different values to the same key both succeed here and LWW resolves the winner
-    /// silently. For a linearisable write use
+    /// silently. For a write the members agree on (single-decree agreement on a stable roster, not
+    /// linearisability — see its guarantee) use
     /// [`consistent_set`](crate::ConsensusHandle::consistent_set).
     ///
     /// # Errors
