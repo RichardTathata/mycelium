@@ -106,32 +106,46 @@ pub(crate) fn cancel_answer_bound_ms(ctx: &TaskCtx) -> u64 {
 #[cfg(feature = "a2a")]
 pub(crate) const DELIVERY_UNKNOWN: &str = "delivery_unknown";
 
+/// **How an `/a2a` cancel's write ended** (§9 O17), what each of its waiters answers from.
+#[cfg(feature = "a2a")]
+#[derive(Clone, Debug)]
+pub(crate) enum DoorSettled {
+    /// The record says how it ended: the answer is read from it (`canceled`, `-32002`, `-32001`), and a record still
+    /// pending is answered `-32603` with this text — the `NotDurable` shape, **only for a write the disk refused**.
+    Record(Arc<str>),
+    /// The outcome is not known here — the provider's answer to the forward was lost or forgotten, or the write's task
+    /// ended without an answer (a panic, an abort): answered as at the bound, delivery-unknown, never the `NotDurable`
+    /// shape (the lead's decision M1 on #1028's review, 2026-12-17, delegated: a timeout or an unknown is never a
+    /// negative).
+    Unknown,
+}
+
 /// **One `/a2a` cancel's durable write and decision, running on a task of its own** (§9 O17). Every cancel of the call
 /// waits on it up to its own bound; a repeat cancel joins it ([`CallSink::door_write`]) and starts no second write.
-/// Settled with the text a still-pending record is answered with (`-32603`); the answer itself is read from the task's
-/// record, so each waiter answers in its own generation and two waiters agree.
+/// Settled with a [`DoorSettled`]; the answer itself is read from the task's record, so each waiter answers in its own
+/// generation and two waiters agree.
 #[cfg(feature = "a2a")]
 #[derive(Default, Debug)]
 pub(crate) struct DoorWrite {
-    pending: OnceLock<Arc<str>>,
+    settled: OnceLock<DoorSettled>,
     note: tokio::sync::Notify,
 }
 
 #[cfg(feature = "a2a")]
 impl DoorWrite {
-    fn settle(&self, pending: Arc<str>) {
-        let _ = self.pending.set(pending);
+    fn settle(&self, settled: DoorSettled) {
+        let _ = self.settled.set(settled);
         self.note.notify_waiters();
     }
 
-    /// The settled write's pending text, waiting no later than `deadline` for it; `None` at the deadline.
-    pub(crate) async fn settled_by(&self, deadline: std::time::Instant) -> Option<Arc<str>> {
+    /// How the write ended, waiting no later than `deadline` for it; `None` at the deadline.
+    pub(crate) async fn settled_by(&self, deadline: std::time::Instant) -> Option<DoorSettled> {
         loop {
             let noted = self.note.notified();
             tokio::pin!(noted);
             noted.as_mut().enable();
-            if let Some(p) = self.pending.get() {
-                return Some(Arc::clone(p));
+            if let Some(settled) = self.settled.get() {
+                return Some(settled.clone());
             }
             let left = deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant());
             if left.is_zero() {
@@ -145,24 +159,25 @@ impl DoorWrite {
     }
 }
 
-/// **The end of a [`DoorWrite`]'s task**, on every exit — a panic included: the write leaves its call's slot, so a
-/// later cancel starts afresh, and then is settled, so no waiter is left to its bound by a write that ended.
+/// **The end of a [`DoorWrite`]'s task**, on every exit — a panic or an abort included: the write leaves its call's
+/// slot, so a later cancel starts afresh, and then is settled — [`DoorSettled::Unknown`] unless the task said how it
+/// ended — so no waiter is left to its bound by a write that ended.
 #[cfg(feature = "a2a")]
 pub(crate) struct DoorWriteEnd {
     sink: Arc<CallSink>,
     write: Arc<DoorWrite>,
-    pending: Option<Arc<str>>,
+    settled: Option<DoorSettled>,
 }
 
 #[cfg(feature = "a2a")]
 impl DoorWriteEnd {
     pub(crate) fn new(sink: Arc<CallSink>, write: Arc<DoorWrite>) -> Self {
-        Self { sink, write, pending: None }
+        Self { sink, write, settled: None }
     }
 
-    /// The write ended with this pending text; it settles when `self` drops.
-    pub(crate) fn finish(mut self, pending: &str) {
-        self.pending = Some(Arc::from(pending));
+    /// The write ended so; it settles when `self` drops.
+    pub(crate) fn finish(mut self, settled: DoorSettled) {
+        self.settled = Some(settled);
     }
 }
 
@@ -171,8 +186,7 @@ impl Drop for DoorWriteEnd {
     fn drop(&mut self) {
         // Out of the slot before it settles: a cancel that sees it settled finds the slot free and writes afresh.
         let _ = self.sink.door_write.pin().remove_if(&(), |_, w| Arc::ptr_eq(w, &self.write));
-        let pending = self.pending.take().unwrap_or_else(|| Arc::from("the cancel's write ended without an answer; the task is kept, cancel it again"));
-        self.write.settle(pending);
+        self.write.settle(self.settled.take().unwrap_or(DoorSettled::Unknown));
     }
 }
 
@@ -1035,19 +1049,28 @@ pub(crate) async fn revoke_within_bound(ctx: &TaskCtx, term: &str, site: &'stati
     };
     let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
     let (ctx2, term2) = (Arc::clone(&owner), term.to_string());
+    #[cfg(test)]
+    let done_tx = (!test_hooks::DROP_REVOKE_SENDER.pin().contains_key(&ctx.node_id.to_string())).then_some(done_tx);
+    #[cfg(not(test))]
+    let done_tx = Some(done_tx);
     owner.spawn_task(async move {
         report(&term2, super::call_issuer::revoke(&ctx2, &term2).await);
-        let _ = done_tx.send(());
+        if let Some(tx) = done_tx {
+            let _ = tx.send(());
+        }
     });
     let left = (started + Duration::from_millis(cancel_answer_bound_ms(ctx))).saturating_duration_since(mycelium_core::sim_seam::mono_instant());
-    tokio::select! {
-        _ = done_rx => {}
-        _ = mycelium_core::sim_seam::sleep_ms("authority/revoke-bound", left.as_millis() as u64) => {
-            ctx.call_issuer.cancel_forwards.revokes_past_bound.fetch_add(1, Ordering::Relaxed);
-            #[cfg(feature = "metrics")]
-            metrics::counter!("mycelium_gateway_call_revokes_past_bound_total", "site" => site).increment(1);
-            tracing::debug!(term, site, "a call not sent is answered at the bound; its revocation's write runs on");
-        }
+    // Written only on the task's own word: a sender dropped without it (the task dropped — spawned at shutdown, or
+    // aborted) is not a write done, and is answered and counted as one past the bound (#1028's review, M5).
+    let written = tokio::select! {
+        done = done_rx => done.is_ok(),
+        _ = mycelium_core::sim_seam::sleep_ms("authority/revoke-bound", left.as_millis() as u64) => false,
+    };
+    if !written {
+        ctx.call_issuer.cancel_forwards.revokes_past_bound.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("mycelium_gateway_call_revokes_past_bound_total", "site" => site).increment(1);
+        tracing::debug!(term, site, "a call not sent is answered before its revocation is known on disk; its write runs on, if its task does");
     }
 }
 
@@ -1530,6 +1553,20 @@ impl crate::GossipAgent {
 /// Test hooks.
 #[cfg(test)]
 pub(crate) mod test_hooks {
+    /// Per gateway node (#1028's review, M5): a dispatch-side revoke's task drops its done signal without sending it, as
+    /// a task dropped at shutdown does.
+    pub(crate) static DROP_REVOKE_SENDER: std::sync::LazyLock<papaya::HashMap<String, ()>> = std::sync::LazyLock::new(papaya::HashMap::new);
+
+    /// Per gateway node (#1028's review, M1): the `/a2a` cancel's background task panics once its durable write has
+    /// returned, before it decides.
+    #[cfg(feature = "a2a")]
+    pub(crate) static PANIC_AFTER_WRITE: std::sync::LazyLock<papaya::HashMap<String, ()>> = std::sync::LazyLock::new(papaya::HashMap::new);
+
+    /// Every `/a2a` task id a gateway reserved, and the node that reserved it (#1028's review, M2: a test learns the id
+    /// a 0.3 or 1.0 unary send was given while the send still runs).
+    #[cfg(feature = "a2a")]
+    pub(crate) static RESERVED_TASKS: std::sync::LazyLock<papaya::HashMap<String, String>> = std::sync::LazyLock::new(papaya::HashMap::new);
+
     /// Per gateway node (§9 O17): the cancel answer's bound in milliseconds, in place of `cancel_answer_timeout_ms`.
     pub(crate) static CANCEL_BOUND_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> = std::sync::LazyLock::new(papaya::HashMap::new);
 

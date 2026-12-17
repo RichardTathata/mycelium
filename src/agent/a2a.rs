@@ -592,6 +592,8 @@ fn reserve_task(
     owner:      &Option<String>,
 ) -> Result<TaskReservation, Unclaimable> {
     let token = RESERVATION_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(all(test, feature = "gateway", feature = "tls"))]
+    super::call_cancel::test_hooks::RESERVED_TASKS.pin().insert(task_id.to_string(), state.task_ctx.node_id.to_string());
     #[cfg(all(feature = "gateway", feature = "tls"))]
     let call = Arc::new(super::call_cancel::CallSink::default());
     let guard = state.tasks.pin();
@@ -1332,7 +1334,7 @@ async fn handle_tasks_cancel(
 /// dropped, and the request waits for them no longer than `cancel_answer_timeout_ms` (default 5 s) from its arrival —
 /// the durable write and, where a send is parked, the wait for the forward's answer together. Past the bound it is
 /// answered a JSON-RPC **result**: the task as it stands, never `canceled`, marked `metadata.mycelium.cancel =
-/// "delivery_unknown"` ([`answer_at_the_bound`]). A repeat cancel of the task joins the write in flight and starts none
+/// "delivery_unknown"` ([`answer_delivery_unknown`]). A repeat cancel of the task joins the write in flight and starts none
 /// of its own, bounded from its own arrival; once the write has settled it answers the final state. A repeat after a
 /// `NotDurable` starts a fresh write. The answer says
 /// what this gateway did (the task is `canceled` here, its call revoked) and never that the provider stopped: that is
@@ -1358,7 +1360,8 @@ async fn handle_tasks_cancel(
 /// since evicted the stop's record — the gateway reads it `Forgotten`, as the provider itself now answers such a term.
 /// (The parked answer cannot say it either: the node's own stop bodies are refusals, never parked, and a skill's reply
 /// is its own bytes.) Anything else, `Forgotten` among them, or no answer in the forward's 5 s and a second — **unknown**: nothing is
-/// recorded, the task is kept as it stood for a second cancel, and the cancel and the send both answer `-32603`,
+/// recorded, the task is kept as it stood for a second cancel, the cancel answers delivery-unknown (the task as it stands,
+/// `metadata.mycelium.cancel = "delivery_unknown"`; since #1028's review, M1 — before, `-32603`) and the send `-32603`,
 /// neither *canceled* nor *completed* (ER26's round 1: #821's confirm round recorded the answer as the result, which
 /// read an unknown outcome as one). An answer that arrives after the cancel recorded `canceled` is discarded: its send
 /// is answered `canceled`.
@@ -1411,15 +1414,16 @@ async fn handle_tasks_cancel_from(
                     let pending = decide_cancel(&bg, &call, &task).await;
                     // (iv) after the record is written: the guard, then the write's slot and its waiters.
                     drop(deciding);
-                    end.finish(&pending);
+                    end.finish(pending);
                 });
             } else {
                 state.task_ctx.call_issuer.cancel_forwards.door_writes_joined.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             let bound = std::time::Duration::from_millis(super::call_cancel::cancel_answer_bound_ms(&state.task_ctx));
             return match write.settled_by(arrived + bound).await {
-                Some(pending) => answer_from_record(state, task_id, id, generation, &pending),
-                None => answer_at_the_bound(state, task_id, id, generation),
+                Some(super::call_cancel::DoorSettled::Record(pending)) => answer_from_record(state, task_id, id, generation, &pending),
+                // Past the bound, or an outcome not known here: the same delivery-unknown result (M1).
+                Some(super::call_cancel::DoorSettled::Unknown) | None => answer_delivery_unknown(state, task_id, id, generation),
             };
         }
     }
@@ -1478,15 +1482,17 @@ fn record_canceled(state: &A2aState, task_id: &str) -> Recorded {
 /// ([`cancel_at_door`](super::call_cancel::cancel_at_door)); (ii) a send's answer parked meanwhile decided by the
 /// provider's answer to the forward ([`forwarded_class`](super::call_cancel::CallSink::forwarded_class), then
 /// [`record_parked_completion`] where the call completed on its own); (iii) the task's record written. Its caller then
-/// drops the guard (iv). Returns the text a record still pending is answered with (`-32603`): every answer is read from
-/// the record ([`answer_from_record`]).
+/// drops the guard (iv). Returns how it ended: [`DoorSettled::Record`](super::call_cancel::DoorSettled::Record) —
+/// every answer read from the record ([`answer_from_record`]), a record still pending answered `-32603` only where the
+/// disk refused the write — or [`DoorSettled::Unknown`](super::call_cancel::DoorSettled::Unknown), the outcome not
+/// known here, answered delivery-unknown (the lead's decision M1 on #1028's review).
 ///
 /// The parked answer, three ways (#821's review, F1, and its confirm round): `Stopped` — the stop's; `NotRunning` — the
 /// work ended with no stop of the provider's, so it completed (a repeated forward's `not_running` already reads
 /// `Forgotten`, #956); anything else — unknown, and the task is kept as it stands.
 #[cfg(all(feature = "gateway", feature = "tls"))]
-async fn decide_cancel(state: &A2aState, call: &Arc<super::call_cancel::CallSink>, task_id: &str) -> String {
-    use super::call_cancel::CancelClass;
+async fn decide_cancel(state: &A2aState, call: &Arc<super::call_cancel::CallSink>, task_id: &str) -> super::call_cancel::DoorSettled {
+    use super::call_cancel::{CancelClass, DoorSettled};
     // ER26's round 2: this cancel reads its own forward's answer, not one an earlier cancel's forward noted. ER26's
     // round 3: where the provider has already answered decisively, no forward is sent again (`cancel_at_door`), and that
     // answer is read. The count is read before the decisive check: a concurrent cancel's decisive answer noted between
@@ -1494,35 +1500,39 @@ async fn decide_cancel(state: &A2aState, call: &Arc<super::call_cancel::CallSink
     let noted = call.forwards_noted();
     let forwards_before = if call.decisive().is_some() { 0 } else { noted };
     let recorded = super::call_cancel::cancel_at_door(&state.task_ctx, call).await;
+    #[cfg(test)]
+    if super::call_cancel::test_hooks::PANIC_AFTER_WRITE.pin().contains_key(&state.task_ctx.node_id.to_string()) {
+        panic!("a planted panic after the cancel's durable write (#1028's review, M1)");
+    }
     if let Some(parked) = call.parked().cloned() {
         match call.forwarded_class(forwards_before, super::call_cancel::CANCEL_FORWARD_TIMEOUT_MS + 1_000).await {
             Some(CancelClass::Stopped) => {}
             Some(CancelClass::NotRunning) => {
                 record_parked_completion(state, task_id, parked);
-                return "the call's cancel is undecided".into();
+                return DoorSettled::Record("the call's cancel is undecided".into());
             }
-            _ => {
-                return "the call answered while the cancel was recorded and the provider did not confirm a stop: how it ended \
-                        is not known here; the task is kept, cancel it again"
-                    .into();
-            }
+            // The provider did not confirm a stop (a lost or forgotten answer): how the call ended is not known here,
+            // and the task is kept as it stands — unknown, never the `NotDurable` shape, unless the disk refused too.
+            _ if recorded.is_ok() => return DoorSettled::Unknown,
+            _ => {}
         }
     }
     if let Err(e) = recorded {
         warn!("A2A tasks/cancel: the call's cancel was not recorded: {e}");
-        return format!("the cancel could not be recorded; the task is kept, cancel it again: {e}");
+        return DoorSettled::Record(format!("the cancel could not be recorded; the task is kept, cancel it again: {e}").into());
     }
     record_canceled(state, task_id);
-    "the cancel's outcome is not known here; the task is kept, cancel it again".into()
+    DoorSettled::Record("the cancel's outcome is not known here; the task is kept, cancel it again".into())
 }
 
-/// **The answer at the bound** (§9 O17): the cancel's write has not settled, so the door answers what it knows — the
-/// task as it stands, never `canceled`, with `metadata.mycelium.cancel = "delivery_unknown"` on it, as a JSON-RPC
-/// **result** in every generation (a timeout is never a negative: the receipts ADR, rule 3). It is told from
+/// **The delivery-unknown answer** (§9 O17): the cancel's write has not settled by the bound, or settled with its outcome
+/// not known here ([`DoorSettled::Unknown`](super::call_cancel::DoorSettled::Unknown)), so the door answers what it
+/// knows — the task as it stands, never `canceled`, with `metadata.mycelium.cancel = "delivery_unknown"` on it, as a
+/// JSON-RPC **result** in every generation (a timeout or an unknown is never a negative: the receipts ADR, rule 3). It is told from
 /// `NotDurable`'s `-32603` error by structure — `result` against `error`, and the marker. A record decided meanwhile
 /// is answered as [`answer_from_record`] reads it. Counted (`door_answers_delivery_unknown`).
 #[cfg(all(feature = "gateway", feature = "tls"))]
-fn answer_at_the_bound(state: &A2aState, task_id: &str, id: Option<Value>, generation: Generation) -> Value {
+fn answer_delivery_unknown(state: &A2aState, task_id: &str, id: Option<Value>, generation: Generation) -> Value {
     let as_it_stands = state.tasks.pin().get(task_id).filter(|t| t.pending.is_some()).map(|t| match generation {
         Generation::Legacy => json!({ "id": task_id, "status": { "state": t.task.status.state } }),
         Generation::V03 | Generation::V10 => render_task(&t.task, &t.context_id, generation),

@@ -430,6 +430,9 @@ struct Report {
     records_collected: usize,
     /// Each mint's two durable writes at the gateway, under the soak's load, sorted.
     mint_writes: Vec<Duration>,
+    /// §9 O17: `/a2a` cancels answered at the bound — a result marked `metadata.mycelium.cancel = "delivery_unknown"`,
+    /// never a negative; their write ran on, and the reconciliation below reads its outcome.
+    a2a_delivery_unknown: u64,
 }
 
 /// **Exit 14: the soak.** `s.n` cancellable calls through a minting gateway to an enforcing provider, half of them
@@ -472,6 +475,7 @@ async fn soak(s: Soak) -> Report {
     let rss_start = rss_kib();
     let (mut rss_peak, mut peak_windows, mut peak_issued) = (rss_start, 0usize, 0usize);
     let mut cancel_to_answer: BTreeMap<&'static str, Vec<Duration>> = BTreeMap::new();
+    let a2a_delivery_unknown = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let mut receipts: BTreeMap<&'static str, usize> = BTreeMap::new();
     // Every stop record the provider wrote, as `(scope, term)`: read after each batch (it keeps the newest 1 024).
     let mut stops: std::collections::HashMap<String, (String, crate::mandate::authority::StopRecord)> = Default::default();
@@ -574,11 +578,18 @@ async fn soak(s: Soak) -> Report {
             cancelled_terms.insert(term.clone());
             cancels.push((i, match lane(i) {
                 Lane::A2a => {
-                    let (http, url, g) = (http.clone(), a2a_url.clone(), Arc::clone(&g));
+                    let (http, url, g, unknown) = (http.clone(), a2a_url.clone(), Arc::clone(&g), Arc::clone(&a2a_delivery_unknown));
                     tokio::spawn(async move {
                         let (sent, sent_ms) = (Instant::now(), g.now());
                         let answer = post(&http, &url, serde_json::json!({"jsonrpc": "2.0", "id": i, "method": "tasks/cancel", "params": {"id": format!("t-{i}")}})).await;
-                        assert!(answer.starts_with("200 ") && answer.contains("canceled"), "call {i}: tasks/cancel answered {answer}");
+                        // §9 O17: past the bound the door answers the task as it stands, marked delivery-unknown — a
+                        // result, never a negative — and its write runs on; counted apart. Any error is a failure.
+                        let body: serde_json::Value = answer.strip_prefix("200 ").and_then(|b| serde_json::from_str(b).ok()).unwrap_or_default();
+                        let at_bound = body.get("error").is_none() && body["result"]["metadata"]["mycelium"]["cancel"] == "delivery_unknown";
+                        if at_bound {
+                            unknown.fetch_add(1, Ordering::Relaxed);
+                        }
+                        assert!(answer.starts_with("200 ") && (at_bound || (body.get("error").is_none() && answer.contains("canceled"))), "call {i}: tasks/cancel answered {answer}");
                         (sent, sent_ms, None, sent.elapsed())
                     })
                 }
@@ -654,8 +665,12 @@ async fn soak(s: Soak) -> Report {
         // signed) and the answer (the stop confirmed → the caller answered).
         for i in (lo..hi).filter(|&i| cancelled(i)) {
             let term = &terms[i - lo];
-            let revoking: crate::mandate::authority::SignedRevocationCheckpoint =
-                serde_json::from_slice(&mycelium_core::ops::kv_get(g.ctx(), &call_checkpoint_key(&g.principal(), term)).expect("the gateway's record")).expect("a checkpoint");
+            let key = call_checkpoint_key(&g.principal(), term);
+            let read = || mycelium_core::ops::kv_get(g.ctx(), &key).and_then(|b| serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&b).ok());
+            // §9 O17: a door answered at its bound, or `/mcp`'s 202, leaves the write running (under `flush`, still
+            // syncing): the record is polled until it is the revoking one, or the deadline.
+            let _ = until(|| read().is_some_and(|c| c.checkpoint.seq == 2), Duration::from_secs(30)).await;
+            let revoking = read().expect("the gateway's record");
             assert!(
                 revoking.checkpoint.seq == 2 && revoking.checkpoint.revoked.iter().any(|t| t.as_str() == term),
                 "call {i} ({:?}): its door accepted the cancel and the gateway's record is not the revoking checkpoint: {:?}; answered {:?}",
@@ -810,7 +825,7 @@ async fn soak(s: Soak) -> Report {
     p.a.shutdown().await;
     cancel_to_answer.values_mut().for_each(|v| v.sort());
     phases.values_mut().for_each(|v| v.sort());
-    Report { drops, forwards, slowest, phases, worst: worst.map(|w| w.1).unwrap_or_default(), unanswered: unanswered_lines, cancel_to_answer, took, receipts, peak_windows, peak_issued, rss: (rss_start, rss_peak.max(rss_end), rss_end), grant_scopes_left: both_n, records_collected, mint_writes }
+    Report { drops, forwards, slowest, phases, worst: worst.map(|w| w.1).unwrap_or_default(), unanswered: unanswered_lines, cancel_to_answer, took, receipts, peak_windows, peak_issued, rss: (rss_start, rss_peak.max(rss_end), rss_end), grant_scopes_left: both_n, records_collected, mint_writes, a2a_delivery_unknown: a2a_delivery_unknown.load(Ordering::Relaxed) }
 }
 
 fn print(name: &str, s: &Soak, r: &Report) {
@@ -825,9 +840,9 @@ fn print(name: &str, s: &Soak, r: &Report) {
          Bound 1 and its neighbours, ms, {}. The caller's wait, cancel sent -> caller answered, {}; by door: {}; the longest: {}. cancel_call receipts {:?}; forwards not answered: {:?}. Every cancel-forward's receipt, as the gateway counted it: {:?}. The slowest batch by phase (and its first call): {:?}. Transport drops (gateway frames, signals; provider frames, signals): {:?}. \
          Peak held: {} call: windows (provider), {} issued (gateway). Records collected {}. grant: scopes left at the provider {}. \
          The mint's two durable writes under this load, {}. \
-         Process rss (both nodes) KiB: start {:?}, peak sampled {:?}, end {:?}.",
+         Process rss (both nodes) KiB: start {:?}, peak sampled {:?}, end {:?}. /a2a cancels answered at the bound (delivery_unknown): {}.",
         s.n, s.n / 2, r.grant_scopes_left, s.batch, s.ttl_secs, s.persist, r.took, phases.join("; "), dist(&all), by_lane.join("; "), r.worst, r.receipts, r.unanswered, r.forwards, r.slowest, r.drops,
-        r.peak_windows, r.peak_issued, r.records_collected, r.grant_scopes_left, dist(&r.mint_writes), r.rss.0, r.rss.1, r.rss.2,
+        r.peak_windows, r.peak_issued, r.records_collected, r.grant_scopes_left, dist(&r.mint_writes), r.rss.0, r.rss.1, r.rss.2, r.a2a_delivery_unknown,
     );
 }
 /// **Exit 14 in CI: 10³ cancellable calls over two nodes, half of them cancelled while running** — what [`soak`]
