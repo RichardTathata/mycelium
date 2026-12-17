@@ -74,7 +74,13 @@ work.
   **forward the revocation to the provider the call went to at once** (the cancel-forward, `sys.call-cancel.v1`,
   accepted only from the issuing gateway — `cancel_not_from_issuer` otherwise) and record it on disk beside the
   forward; the caller's acknowledgement waits for the disk, the provider's stop does not
-  ([§124](../guide/deprecations.md); identity-and-lifecycle §9 O10). A cancel the disk refuses has still been
+  ([§124](../guide/deprecations.md); identity-and-lifecycle §9 O10). **At the doors the acknowledgement is bounded**
+  (§9 O17, [§231](../guide/deprecations.md#231-a-cancels-answer-is-bounded-past-the-bound-it-is-delivery_unknown-and-notificationscancelled-answers-at-once-unreleased-identity-and-lifecycle-9-o17)): the durable write runs on a task of its own, never dropped, and `/a2a` `tasks/cancel` answers within
+  [`cancel_answer_timeout_ms`](../reference/configuration.md#cancel_answer_timeout_ms) (default 5 s) — past it the task
+  as it stands, marked `metadata.mycelium.cancel = "delivery_unknown"` ([A2A](a2a.md)); `/mcp` `notifications/cancelled`
+  answers `202` at once; the dispatch-side revokes of a call cancelled before it was sent and of a call `not_sent` answer
+  within the same bound, counted `revokes_past_bound`. `cancel_call` is not bounded: its receipt exists only once the
+  revocation is on disk. A cancel the disk refuses has still been
   forwarded: `cancel_call` answers `NotDurableForwarded` with the provider's class (A2A `-32603`, the task kept — it reads as working in `tasks/get` until `A2A_TASK_TTL`, 300 s), the stop held in memory only. At `/a2a` a send that answers while its cancel is recorded is decided by the provider's answer to the forward: `Stopped` — the stop's, the task `canceled`; `NotRunning` on the term's first forward — the call completed, its result kept, the cancel `-32002`; anything else (a lost answer, `Forgotten` among them) — outcome unknown, the task kept and the cancel `-32603`, never *canceled* or *completed* ([§208](../guide/deprecations.md), [§211](../guide/deprecations.md)). `cancel_call` returns a
   `CancelReceipt` whose class is the provider's own answer — `Stopped` only where the agent doing the work promised
   to stop and it ended, `Unbounded` where it made no such promise, `DeliveryUnknown` for no answer (never a

@@ -72,6 +72,16 @@ is a manual run with a real model.
   it, and a cancelled task stays cancelled; a pre-0.2 re-send of a pending task is answered the pending task and
   starts no second call. The answer says what the gateway did, never that the provider stopped —
   that is `GossipAgent::cancel_call`'s receipt and `GET /stats` `call_cancel_receipts`.
+- **A cancel's answer is bounded** (identity-and-lifecycle §9 O17, [§231](../guide/deprecations.md#231-a-cancels-answer-is-bounded-past-the-bound-it-is-delivery_unknown-and-notificationscancelled-answers-at-once-unreleased-identity-and-lifecycle-9-o17)): the revocation's durable write and the
+  decision of a parked send run on a task of their own, and the request waits for them at most
+  [`cancel_answer_timeout_ms`](../reference/configuration.md#cancel_answer_timeout_ms) (default 5 s), counted from its
+  arrival. Past it the answer is a JSON-RPC **result**: the task as it stands (`submitted` or `working`, never
+  `canceled`) with `metadata.mycelium.cancel = "delivery_unknown"` on it, in every generation — told from a refused
+  write's `-32603` **error** by structure, never by text — and the write runs on to its apply and gossip. A repeat
+  cancel of the task joins the write in flight (no second write) and, once it has settled, answers the final state:
+  `canceled`, or the `-32603` refusal; a repeat after the refusal writes afresh. Counted in `GET /stats`
+  `call_cancel_forwards` (`door_answers_delivery_unknown`, `door_writes_joined`) and
+  `mycelium_gateway_cancel_answers_delivery_unknown_total`.
 - **A cancelled task has one reading** (engineering review ER26, [§208](../guide/deprecations.md)): the task's
   record becomes `canceled` and stays until the task table's five-minute expiry, so `tasks/get` reads `canceled`, a
   second cancel answers `canceled`, and the task's own send — unary or streamed — is answered what the record says

@@ -33,8 +33,16 @@
 //! | refused | answered, or not | `Err(CancelRefusal::NotDurableForwarded { class, .. })`: the provider's class beside the refusal (#821's review, F2); call again to write it (idempotent, the forward sent again) |
 //! | the gateway crashes before it returns | sent, perhaps answered | **no answer at all**: the revocation is in no KV after the restart, and the provider holds it in memory only (D-4) — after a provider restart the call, re-presented inside its window, is admitted |
 //!
-//! A door ([`cancel_at_door`]) forwards on a task of its own and answers once the durable write returns: the door's
-//! own refusal on `NotDurable` (A2A `-32603`; MCP's notification has no answer and logs it).
+//! A door ([`begin_door_cancel`]) forwards on a task of its own at once. **Its answer is bounded** (§9 O17, the
+//! maintainer's decision of 2026-12-17): the durable write runs on a task of its own and is never dropped by the bound —
+//! it is synced, applied and gossiped as an unbounded one is — while the door answers what it knows when the bound
+//! ([`cancel_answer_bound_ms`], `cancel_answer_timeout_ms`) falls. `/a2a` `tasks/cancel` waits up to the bound, counted
+//! from the request's arrival, and answers from the record — or, past the bound, the task as it stands marked
+//! `metadata.mycelium.cancel = "delivery_unknown"` (a result, never a negative: the receipts ADR's rule 3); a repeat
+//! cancel joins the write in flight ([`CallSink::door_write`]). `/mcp` `notifications/cancelled` answers `202` at once
+//! (MCP's notification has no answer; a write the disk refuses is logged). The dispatch-side revokes — a call cancelled
+//! before it was sent, a call not sent — answer within the same bound ([`revoke_within_bound`]). `cancel_call` (the
+//! table above) is not bounded: its receipt exists only once the revocation is on disk.
 //!
 //! # The cancel-forward
 //!
@@ -83,6 +91,90 @@ pub const CANCEL_CONFIRM_WAIT_MS: u64 = super::provider_enforcement::LAPSE_ANSWE
 /// [`CancelClass::DeliveryUnknown`]: the provider's wait and room for the round trip. Each attempt waits as long for its
 /// own answer.
 pub const CANCEL_FORWARD_TIMEOUT_MS: u64 = 5_000;
+
+/// **How long a cancel door waits for its own record before it answers** (§9 O17): `cancel_answer_timeout_ms`,
+/// default 5 000 ms.
+pub(crate) fn cancel_answer_bound_ms(ctx: &TaskCtx) -> u64 {
+    #[cfg(test)]
+    if let Some(ms) = test_hooks::CANCEL_BOUND_MS.pin().get(&ctx.node_id.to_string()) {
+        return *ms;
+    }
+    ctx.config.cancel_answer_timeout_ms
+}
+
+/// The label of the A2A task metadata an answer given at the bound carries: `metadata.mycelium.cancel`.
+#[cfg(feature = "a2a")]
+pub(crate) const DELIVERY_UNKNOWN: &str = "delivery_unknown";
+
+/// **One `/a2a` cancel's durable write and decision, running on a task of its own** (§9 O17). Every cancel of the call
+/// waits on it up to its own bound; a repeat cancel joins it ([`CallSink::door_write`]) and starts no second write.
+/// Settled with the text a still-pending record is answered with (`-32603`); the answer itself is read from the task's
+/// record, so each waiter answers in its own generation and two waiters agree.
+#[cfg(feature = "a2a")]
+#[derive(Default, Debug)]
+pub(crate) struct DoorWrite {
+    pending: OnceLock<Arc<str>>,
+    note: tokio::sync::Notify,
+}
+
+#[cfg(feature = "a2a")]
+impl DoorWrite {
+    fn settle(&self, pending: Arc<str>) {
+        let _ = self.pending.set(pending);
+        self.note.notify_waiters();
+    }
+
+    /// The settled write's pending text, waiting no later than `deadline` for it; `None` at the deadline.
+    pub(crate) async fn settled_by(&self, deadline: std::time::Instant) -> Option<Arc<str>> {
+        loop {
+            let noted = self.note.notified();
+            tokio::pin!(noted);
+            noted.as_mut().enable();
+            if let Some(p) = self.pending.get() {
+                return Some(Arc::clone(p));
+            }
+            let left = deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant());
+            if left.is_zero() {
+                return None;
+            }
+            tokio::select! {
+                _ = noted => {}
+                _ = mycelium_core::sim_seam::sleep_ms("authority/cancel-answer-bound", left.as_millis() as u64) => {}
+            }
+        }
+    }
+}
+
+/// **The end of a [`DoorWrite`]'s task**, on every exit — a panic included: the write leaves its call's slot, so a
+/// later cancel starts afresh, and then is settled, so no waiter is left to its bound by a write that ended.
+#[cfg(feature = "a2a")]
+pub(crate) struct DoorWriteEnd {
+    sink: Arc<CallSink>,
+    write: Arc<DoorWrite>,
+    pending: Option<Arc<str>>,
+}
+
+#[cfg(feature = "a2a")]
+impl DoorWriteEnd {
+    pub(crate) fn new(sink: Arc<CallSink>, write: Arc<DoorWrite>) -> Self {
+        Self { sink, write, pending: None }
+    }
+
+    /// The write ended with this pending text; it settles when `self` drops.
+    pub(crate) fn finish(mut self, pending: &str) {
+        self.pending = Some(Arc::from(pending));
+    }
+}
+
+#[cfg(feature = "a2a")]
+impl Drop for DoorWriteEnd {
+    fn drop(&mut self) {
+        // Out of the slot before it settles: a cancel that sees it settled finds the slot free and writes afresh.
+        let _ = self.sink.door_write.pin().remove_if(&(), |_, w| Arc::ptr_eq(w, &self.write));
+        let pending = self.pending.take().unwrap_or_else(|| Arc::from("the cancel's write ended without an answer; the task is kept, cancel it again"));
+        self.write.settle(pending);
+    }
+}
 
 /// **The first gap before an unanswered cancel-forward is sent again** (§9 O13, the maintainer's decision of
 /// 2026-11-22; §9 O14, the decision of 2026-11-30): 500 ms, and each gap after it twice the last, to
@@ -366,6 +458,14 @@ pub(crate) struct ForwardStats {
     pub(crate) provider_joined: AtomicU64,
     /// Forwards' envelopes signed again, at [`CANCEL_FORWARD_RESIGN_AFTER_MS`] (§9 O14).
     pub(crate) resigned: AtomicU64,
+    /// §9 O17: `/a2a` cancels answered at the bound, `metadata.mycelium.cancel = "delivery_unknown"`, while their write
+    /// ran on (`mycelium_gateway_cancel_answers_delivery_unknown_total`).
+    pub(crate) door_answers_delivery_unknown: AtomicU64,
+    /// §9 O17: `/a2a` cancels that joined the write of a cancel of the same task in flight and started none.
+    pub(crate) door_writes_joined: AtomicU64,
+    /// §9 O17: dispatch-side revokes (a call cancelled before it was sent, a call not sent) answered at the bound while
+    /// their write ran on (`mycelium_gateway_call_revokes_past_bound_total{site}`).
+    pub(crate) revokes_past_bound: AtomicU64,
     /// As a provider: the frames the cancel receiver verified, whose exact repeats it answers from its own answer
     /// (§9 O14).
     pub(crate) repeats: Arc<super::exact_repeats::ExactRepeats>,
@@ -454,6 +554,9 @@ impl ForwardStats {
             "joined": n(&self.joined),
             "provider_joined": n(&self.provider_joined),
             "resigned": n(&self.resigned),
+            "door_answers_delivery_unknown": n(&self.door_answers_delivery_unknown),
+            "door_writes_joined": n(&self.door_writes_joined),
+            "revokes_past_bound": n(&self.revokes_past_bound),
             "provider_exact_repeats": n(&self.repeats.answered),
             "provider_exact_repeats_unanswered": n(&self.repeats.unanswered),
             "provider_exact_repeats_not_held": n(&self.repeats.full),
@@ -733,6 +836,10 @@ pub(crate) struct CallSink {
     deciding: std::sync::atomic::AtomicUsize,
     #[cfg(feature = "a2a")]
     deciding_note: tokio::sync::Notify,
+    /// §9 O17: the `/a2a` cancel's write in flight for this call, if one is — the one slot, keyed by `()`, so a repeat
+    /// cancel joins it ([`CallSink::door_write`]). Left by [`DoorWriteEnd`].
+    #[cfg(feature = "a2a")]
+    door_write: papaya::HashMap<(), Arc<DoorWrite>>,
 }
 
 impl CallSink {
@@ -769,9 +876,22 @@ impl CallSink {
         DecidingGuard(Arc::clone(self))
     }
 
+    /// **The `/a2a` cancel's write for this call** (§9 O17): the one in flight, joined — `false` — or a fresh one this
+    /// cancel is to start — `true`. Retry-safe: the insert takes a value built before it, and only the cancel whose
+    /// value went in starts the write.
+    #[cfg(feature = "a2a")]
+    pub(crate) fn door_write(&self) -> (Arc<DoorWrite>, bool) {
+        let fresh = Arc::new(DoorWrite::default());
+        let map = self.door_write.pin();
+        let write = Arc::clone(map.get_or_insert((), Arc::clone(&fresh)));
+        let begins = Arc::ptr_eq(&write, &fresh);
+        (write, begins)
+    }
+
     /// **Wait until no cancel of this call is deciding the task's record** (ER26). Not bounded here: it is the cancels'
     /// own wait — each one's durable write, which has no timeout of its own, and the forward's answer within
-    /// [`CANCEL_FORWARD_TIMEOUT_MS`] and a second.
+    /// [`CANCEL_FORWARD_TIMEOUT_MS`] and a second. Since §9 O17 the deciding is a cancel's background task
+    /// ([`DoorWrite`]), so this waits on the write, not on any caller's answer.
     #[cfg(feature = "a2a")]
     pub(crate) async fn decided(&self) {
         loop {
@@ -889,11 +1009,46 @@ pub(crate) async fn cancelled_before_sent(ctx: &TaskCtx, term: &str) -> bool {
     if !sink.cancelled.load(Ordering::SeqCst) {
         return false;
     }
-    // Nothing was sent, so there is nothing to forward: the revocation on disk is the whole cancel.
-    if let Err(e) = super::call_issuer::revoke(ctx, term).await {
-        tracing::warn!(term, "a call cancelled before it was sent could not be revoked on disk: {e:?}");
-    }
+    // Nothing was sent, so there is nothing to forward: the revocation on disk is the whole cancel. The answer — not
+    // sent — is true whether or not it is on disk yet, so it waits no longer than the bound (§9 O17).
+    revoke_within_bound(ctx, term, "cancelled_before_sent").await;
     true
+}
+
+/// **A dispatch-side revoke, answered within the bound** (§9 O17): the call of `term` was not sent — cancelled before
+/// it was sent, or never handed on (#864) — so its term is revoked on disk, with nothing to forward. The revoke runs on
+/// a task of its own and this waits for it no longer than [`cancel_answer_bound_ms`] from its start: the dispatch's
+/// answer is about the send, true whether or not the revocation is on disk yet, and the mandate never left this node.
+/// Past the bound the write runs on, never dropped — synced, applied and gossiped as an unbounded one is — and is
+/// counted (`revokes_past_bound`). A write the disk refuses is logged, as before. Without the node's context to run it
+/// on (`CallIssuer::owner`, set at start) it runs here, unbounded, as before §9 O17.
+pub(crate) async fn revoke_within_bound(ctx: &TaskCtx, term: &str, site: &'static str) {
+    let started = mycelium_core::sim_seam::mono_instant();
+    let report = move |term: &str, r: Result<bool, super::call_issuer::RevokeRefusal>| {
+        if let Err(e) = r {
+            tracing::warn!(term, site, "a call not sent could not be revoked on disk: {e:?}");
+        }
+    };
+    let Some(owner) = ctx.call_issuer.owner.get().and_then(std::sync::Weak::upgrade) else {
+        report(term, super::call_issuer::revoke(ctx, term).await);
+        return;
+    };
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+    let (ctx2, term2) = (Arc::clone(&owner), term.to_string());
+    owner.spawn_task(async move {
+        report(&term2, super::call_issuer::revoke(&ctx2, &term2).await);
+        let _ = done_tx.send(());
+    });
+    let left = (started + Duration::from_millis(cancel_answer_bound_ms(ctx))).saturating_duration_since(mycelium_core::sim_seam::mono_instant());
+    tokio::select! {
+        _ = done_rx => {}
+        _ = mycelium_core::sim_seam::sleep_ms("authority/revoke-bound", left.as_millis() as u64) => {
+            ctx.call_issuer.cancel_forwards.revokes_past_bound.fetch_add(1, Ordering::Relaxed);
+            #[cfg(feature = "metrics")]
+            metrics::counter!("mycelium_gateway_call_revokes_past_bound_total", "site" => site).increment(1);
+            tracing::debug!(term, site, "a call not sent is answered at the bound; its revocation's write runs on");
+        }
+    }
 }
 
 /// What a door's cancel did.
@@ -901,26 +1056,39 @@ pub(crate) async fn cancelled_before_sent(ctx: &TaskCtx, term: &str) -> bool {
 pub(crate) enum DoorCancel {
     /// The term was revoked on disk; the forward, sent before the write, runs on, its receipt counted
     /// (`call_cancel_receipts`).
+    #[cfg_attr(not(feature = "a2a"), allow(dead_code))] // [`cancel_at_door`]'s, the `/a2a` door's
     Revoked,
     /// The call is not minted yet: the dispatch, which checks the flag once the mint is on disk, revokes it and sends
     /// nothing. Or this gateway does not mint for the call, and there is nothing to revoke.
     BeforeMint,
+    /// §9 O17, `/mcp`: the term was revoked here and the forward sent; the durable write runs on a task of its own, its
+    /// refusal logged.
+    Recording,
 }
 
 /// **The door's half of a cancel**: set the flag, and if the call is minted revoke its term — sign the revocation,
 /// **forward it on a task of its own at once** (§9 O10), and record it on disk, awaited, so the door answers only once
 /// that is recorded. A door answers what is known when it answers (Q2): that the gateway revoked and recorded the
 /// cancel, never the provider's stop. `Err(NotDurable)`: the disk refused, and the forward was sent all the same.
+#[cfg_attr(not(feature = "a2a"), allow(dead_code))] // the `/a2a` door's background write, and the tests'
 pub(crate) async fn cancel_at_door(ctx: &Arc<TaskCtx>, sink: &Arc<CallSink>) -> Result<DoorCancel, CancelRefusal> {
+    let Some(pending) = begin_door_cancel(ctx, sink)? else { return Ok(DoorCancel::BeforeMint) };
+    super::call_issuer::finish_revoke(ctx, &pending).await?;
+    Ok(DoorCancel::Revoked)
+}
+
+/// **[`cancel_at_door`]'s first step, with no await in it**: set the flag, and if the call is minted revoke its term
+/// and forward the revocation on a task of its own. `Ok(None)`: not minted yet ([`DoorCancel::BeforeMint`]).
+/// `Ok(Some(pending))`: what [`call_issuer::finish_revoke`](super::call_issuer::finish_revoke) is to write.
+pub(crate) fn begin_door_cancel(ctx: &Arc<TaskCtx>, sink: &Arc<CallSink>) -> Result<Option<super::call_issuer::PendingRevoke>, CancelRefusal> {
     sink.cancelled.store(true, Ordering::SeqCst);
     std::sync::atomic::fence(Ordering::SeqCst);
-    let Some(term) = sink.term().map(str::to_string) else { return Ok(DoorCancel::BeforeMint) };
+    let Some(term) = sink.term().map(str::to_string) else { return Ok(None) };
     let pending = super::call_issuer::begin_revoke(ctx, &term)?;
     // ER26's round 3: the provider has already answered decisively for this call (`stopped` or `not_running`): it holds
     // the revocation and has said how the work ended, so no forward is sent again; the revocation is still recorded.
     if sink.decisive().is_some() {
-        super::call_issuer::finish_revoke(ctx, &pending).await?;
-        return Ok(DoorCancel::Revoked);
+        return Ok(Some(pending));
     }
     let (ctx2, checkpoint, target, sink2, window_end_ms, term2, repeat) =
         (Arc::clone(ctx), pending.checkpoint.clone(), pending.target.clone(), Arc::clone(sink), pending.window_end_ms, term.clone(), pending.repeat);
@@ -935,8 +1103,7 @@ pub(crate) async fn cancel_at_door(ctx: &Arc<TaskCtx>, sink: &Arc<CallSink>) -> 
             None => settle(CancelClass::NotForwarded),
         }
     });
-    super::call_issuer::finish_revoke(ctx, &pending).await?;
-    Ok(DoorCancel::Revoked)
+    Ok(Some(pending))
 }
 
 // ── the `/mcp` door's table ─────────────────────────────────────────────────────────────────────────────────────
@@ -1053,10 +1220,11 @@ fn reserve(count: &std::sync::atomic::AtomicUsize) -> bool {
     count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_MCP_CANCEL_ENTRIES).then_some(n + 1)).is_ok()
 }
 
-/// **`notifications/cancelled` at `/mcp`**: the caller's own call of that key is cancelled — its term revoked on disk
-/// and forwarded. A key that names no call in flight (another principal's, a finished one) is counted and cancels
-/// nothing. `Ok(None)`: unmatched.
-pub(crate) async fn cancel_mcp_call(ctx: &Arc<TaskCtx>, key: &McpCallKey) -> Result<Option<DoorCancel>, CancelRefusal> {
+/// **`notifications/cancelled` at `/mcp`**: the caller's own call of that key is cancelled — its term revoked and
+/// forwarded at once, and its durable write started on a task of its own (§9 O17: the door's `202` names only
+/// "accepted", so it does not wait for the disk; the write is never dropped, and a refusal is logged). A key that
+/// names no call in flight (another principal's, a finished one) is counted and cancels nothing. `Ok(None)`: unmatched.
+pub(crate) fn cancel_mcp_call(ctx: &Arc<TaskCtx>, key: &McpCallKey) -> Result<Option<DoorCancel>, CancelRefusal> {
     let t = &ctx.call_issuer.mcp_cancels;
     let Some(sink) = t.calls.pin().get(key).map(|c| Arc::clone(&c.sink)) else {
         t.unmatched.fetch_add(1, Ordering::Relaxed);
@@ -1064,9 +1232,18 @@ pub(crate) async fn cancel_mcp_call(ctx: &Arc<TaskCtx>, key: &McpCallKey) -> Res
         metrics::counter!("mycelium_gateway_mcp_cancels_unmatched_total").increment(1);
         return Ok(None);
     };
-    let done = cancel_at_door(ctx, &sink).await?;
+    let Some(pending) = begin_door_cancel(ctx, &sink)? else {
+        t.cancelled.fetch_add(1, Ordering::Relaxed);
+        return Ok(Some(DoorCancel::BeforeMint));
+    };
     t.cancelled.fetch_add(1, Ordering::Relaxed);
-    Ok(Some(done))
+    let ctx2 = Arc::clone(ctx);
+    ctx.spawn_task(async move {
+        if let Err(e) = super::call_issuer::finish_revoke(&ctx2, &pending).await {
+            tracing::warn!("mcp notifications/cancelled: the cancel was not recorded: {e:?}");
+        }
+    });
+    Ok(Some(DoorCancel::Recording))
 }
 
 // ── the provider's half ─────────────────────────────────────────────────────────────────────────────────────────
@@ -1353,6 +1530,9 @@ impl crate::GossipAgent {
 /// Test hooks.
 #[cfg(test)]
 pub(crate) mod test_hooks {
+    /// Per gateway node (§9 O17): the cancel answer's bound in milliseconds, in place of `cancel_answer_timeout_ms`.
+    pub(crate) static CANCEL_BOUND_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> = std::sync::LazyLock::new(papaya::HashMap::new);
+
     /// Per provider node: how many cancel-forward requests its `serve` loop has taken from `rpc_rx` (B1's T5: a
     /// request sent on the lane and by the shared path is served once).
     pub(crate) static SERVED: std::sync::LazyLock<papaya::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicU64>>> =

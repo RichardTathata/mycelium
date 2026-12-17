@@ -10085,3 +10085,56 @@ proposers' votes to the decision (`COMMIT`, `consensus/life/…`), and check pro
 - **Code:** `mycelium-core/src/config.rs` (`GossipConfig::default`, `consensus_votes_to_proposer`); `src/consensus.rs`
   (`ConsensusEngine::phase2_vote_scope`, called from `run_consensus_listener`; `warm_electorate_route`). Design:
   `docs/design/consensus-votes-individual.md` §9 (the decision and the flip) and §8.10 (the measurement).
+
+## 231. A cancel's answer is bounded; past the bound it is `delivery_unknown`, and `notifications/cancelled` answers at once (unreleased, identity-and-lifecycle §9 O17)
+
+**What changes.** A gateway's cancel doors no longer wait without bound for the revocation to reach disk.
+
+- **`/a2a` `tasks/cancel` and `CancelTask`** wait at most `cancel_answer_timeout_ms` (default **5 000 ms**), counted
+  from the request's arrival. The bound covers the revocation's durable write and, where the task's send answered
+  while the cancel was being recorded, the wait for the provider's answer to the forward (up to 6 s before). Past
+  it the door answers a JSON-RPC **result**: the task as it stands — `submitted` or `working`, never `canceled` —
+  with `metadata.mycelium.cancel = "delivery_unknown"` on the task, in every generation, the pre-0.2 one included.
+  Before, it waited, and answered `canceled`, `-32002`, or the `-32603` error.
+- **The write runs on** on a task of its own, never dropped by the bound: it is synced, applied and gossiped as
+  before, and it decides a parked send and writes the task's record before it lets the send answer (ER26's one
+  reading, unchanged).
+- **A repeat cancel of the same task** joins the write in flight — no second write — and, once that write has
+  settled, answers its final state: `canceled`, or the `-32603` refusal. A repeat after a `-32603` writes afresh, as
+  before.
+- **`/mcp` `notifications/cancelled`** answers `202` at once; before, the `202` waited for the disk. A write the disk
+  refuses is logged, as before.
+- **The dispatch-side revokes** — a call cancelled before it was sent (`cancelled_before_sent`), and a call the
+  gateway could not hand on (`not_sent`, #864) — answer the client within the same bound; the revocation's write
+  runs on.
+
+**Why.** The gateway promises only what it knows. When it answers, it knows it signed the revocation and forwarded it;
+it may not yet know the record is on disk. Under the receipts ADR (`docs/design/contracts-receipts.md` §2, rule 3) a
+timeout returns partial evidence or `DeliveryUnknown`, never a negative — so past the bound the door answers what it
+knows, as a result, not as an error that reads as "the cancel was refused".
+
+**Who is affected.** An A2A client that cancels a task on a gateway minting `call:` mandates, where the disk or the
+provider's answer is slow: it can now receive a result whose `status.state` is not `canceled`. Read
+`result.metadata.mycelium.cancel`: `"delivery_unknown"` means the stop has been sent and its record is still being
+written; poll `tasks/get` or cancel again (a repeat joins the write and answers its outcome). An MCP client whose
+`notifications/cancelled` used to take as long as the disk. An operator who wants the old wait sets
+`cancel_answer_timeout_ms` up to 300 000.
+
+**What does not change.** The forward and the provider's stop (§9 O10); the journals' sync (§9 O12); the crash bound
+(a gateway that crashes before the write returns keeps no record of it); `GossipAgent::cancel_call`, whose
+`CancelReceipt` still exists only once the revocation is on disk; the `-32603` error for a write the disk refused,
+which a repeat cancel still answers.
+
+**Will the compiler tell me?** No: a wire answer and a new optional setting. `GossipConfig` is `#[non_exhaustive]`.
+
+**What you do.** In an A2A client, read `result.metadata.mycelium.cancel` before reading a cancel's `status.state` as
+final. Nothing else, unless you alert on the new counters: `GET /stats` `call_cancel_forwards`
+(`door_answers_delivery_unknown`, `door_writes_joined`, `revokes_past_bound`) and the metrics
+`mycelium_gateway_cancel_answers_delivery_unknown_total` and `mycelium_gateway_call_revokes_past_bound_total{site}`.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- answers_delivery_unknown within_the_bound
+  starts_no_second_write not_durable_on_repeat fresh_write applied_and_gossiped decided_once
+  after_the_write_lands_returns_canceled answers_202_while_the_write_is_held`.
+- **Code:** `src/agent/a2a.rs` (`handle_tasks_cancel_from`, `decide_cancel`, `answer_at_the_bound`),
+  `src/agent/call_cancel.rs` (`DoorWrite`, `begin_door_cancel`, `cancel_mcp_call`, `revoke_within_bound`),
+  `mycelium-core/src/config.rs` (`cancel_answer_timeout_ms`).

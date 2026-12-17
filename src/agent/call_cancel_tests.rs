@@ -43,6 +43,24 @@ fn stat(n: &super::call_mint_tests::N, family: &str, label: &str) -> u64 {
     map.pin().get(label).copied().unwrap_or(0)
 }
 
+/// §9 O17: `n`'s cancel answer bound held at `ms` while this lives (`call_cancel::test_hooks::CANCEL_BOUND_MS`).
+struct Bound(String);
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        call_cancel::test_hooks::CANCEL_BOUND_MS.pin().remove(&self.0);
+    }
+}
+
+fn bound(n: &super::call_mint_tests::N, ms: u64) -> Bound {
+    call_cancel::test_hooks::CANCEL_BOUND_MS.pin().insert(n.a.node_id().to_string(), ms);
+    Bound(n.a.node_id().to_string())
+}
+
+/// §9 O17: the bound a test that is not about it runs a door's cancel under — `cancel_answer_timeout_ms`' cap, past
+/// every wait such a test holds a write for, so its answer is the one it asserts and never the bound's.
+const NOT_THIS_TESTS_BOUND_MS: u64 = mycelium_core::config::CANCEL_ANSWER_TIMEOUT_CAP_MS;
+
 /// **The cancel-forward stops a running call without the KV** (the maintainer's H1: the primary path). A client's
 /// call through `g`'s `/mcp` runs at `p`; the gateway's revoking checkpoint is signed and sent to `p` directly — and
 /// **written nowhere**: `p`'s KV still holds the first checkpoint, sequence 1. `p` holds the revocation, its sweep
@@ -712,61 +730,8 @@ async fn a_send_after_a_refused_then_a_recorded_cancel_reads_canceled() {
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
-/// **ER26's round 1, item 2: two concurrent cancels answer what the record says.** Alice's skill runs; the forward is
-/// not sent (so neither cancel learns the provider's answer), both her cancels are held at their durable writes, and
-/// her send's answer is held before it parks (`HOLD_PARK`, round 2). One cancel is let through: nothing is parked, so
-/// it records `canceled`. The revocation reaches the provider by the KV and the skill stops; the send's answer reaches
-/// the gate and is let through to park. The other cancel is let through: it finds the parked answer and no answer to
-/// its forward — unknown — and answers from the record, which says `canceled`; the send reads `canceled` too. Seen
-/// failing first on f24de43d: the second cancel answered `-32603` "the provider did not confirm a stop" while the
-/// record said `canceled`.
-#[cfg(feature = "a2a")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_concurrent_cancels_answer_what_the_record_says() {
-    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, no_journal: true, more_doors: true, ..Opts::default() }).await;
-    assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
-    let g = Arc::new(g);
-    let g2 = Arc::clone(&g);
-    let id = "t-two-cancels";
-    let send = serde_json::json!({"id": id, "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
-    let answered = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/send", send).await });
-    p.running(1).await;
-    let node = g.a.node_id().to_string();
-    let park = Arc::new(tokio::sync::Semaphore::new(0));
-    call_cancel::test_hooks::HOLD_PARK.pin().insert(id.to_string(), Arc::clone(&park));
-    call_cancel::test_hooks::SUPPRESS_FORWARD.pin().insert(node.clone(), ());
-    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
-    let cancel = || {
-        let g2 = Arc::clone(&g);
-        tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/cancel", serde_json::json!({"id": "t-two-cancels"})).await })
-    };
-    let mut a = cancel();
-    assert!(until(|| held.reached() == 1, Duration::from_secs(10)).await, "the first cancel reached its durable write");
-    let mut b = cancel();
-    assert!(until(|| held.reached() == 2, Duration::from_secs(10)).await, "the second cancel reached its durable write");
-    held.release(1);
-    assert!(until(|| a.is_finished() || b.is_finished(), Duration::from_secs(10)).await, "one cancel is answered");
-    let (first, second) = if a.is_finished() { (&mut a, &mut b) } else { (&mut b, &mut a) };
-    let v = first.await.unwrap();
-    assert_eq!(v["result"]["status"]["state"], "canceled", "the first through recorded it: {v}");
-    p.running(0).await;
-    assert!(until(|| call_cancel::test_hooks::AT_PARK_GATE.pin().contains(id), Duration::from_secs(10)).await, "the stop's answer reached the send");
-    park.add_permits(1);
-    assert!(until(|| call_cancel::test_hooks::PARKED_TASKS.pin().contains(id), Duration::from_secs(10)).await, "the stop's answer is parked");
-    held.release(1);
-    let v = tokio::time::timeout(Duration::from_secs(15), second).await.expect("the second cancel is answered").unwrap();
-    call_cancel::test_hooks::SUPPRESS_FORWARD.pin().remove(&node);
-    call_cancel::test_hooks::HOLD_PARK.pin().remove(id);
-    assert_eq!(v["result"]["status"]["state"], "canceled", "the second answers what the record says: {v}");
-    let sent = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the send is answered").unwrap();
-    assert_eq!(sent["result"]["status"]["state"], "canceled", "{sent}");
-    let v = a2a(&g, "alice-secret", "tasks/get", serde_json::json!({"id": id})).await;
-    assert_eq!(v["result"]["status"]["state"], "canceled", "{v}");
-    drop(held);
-    g.a.shutdown().await;
-    p.a.shutdown().await;
-    let _ = std::fs::remove_dir_all(&cert_dir);
-}
+// ER26's round 1, item 2 (two concurrent cancels answer what the record says) is, since §9 O17, one write joined:
+// `a_repeat_cancel_while_the_write_is_held_starts_no_second_write` below.
 
 /// **ER26's round 2: a later cancel reads its own forward's answer, not an earlier forward's.** The lost-answer case:
 /// the first cancel's forward stops the skill but its answer is lost, so that cancel answers unknown (`-32603`) and the
@@ -780,6 +745,7 @@ async fn a_second_cancel_after_a_lost_forward_answer_reads_its_own_forward() {
     let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, no_journal: true, more_doors: true, ..Opts::default() }).await;
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
     let g = Arc::new(g);
+    let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS); // §9 O17: the bound is not this test's subject
     let g2 = Arc::clone(&g);
     let send = serde_json::json!({"id": "t-again", "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
     let answered = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/send", send).await });
@@ -818,6 +784,7 @@ async fn a_cancel_after_a_decisive_forward_answer_sends_no_forward() {
     let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, no_journal: true, more_doors: true, ..Opts::default() }).await;
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
     let g = Arc::new(g);
+    let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS); // §9 O17: the bound is not this test's subject
     let g2 = Arc::clone(&g);
     let id = "t-decided";
     let send = serde_json::json!({"id": id, "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
@@ -1517,6 +1484,7 @@ async fn a_tasks_cancel_the_disk_refuses_is_refused_keeps_the_task_and_still_sto
 async fn the_forward_goes_out_while_the_durable_write_is_held_at_every_door() {
     let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, no_journal: true, more_doors: cfg!(feature = "a2a"), ..Opts::default() }).await;
     let g = Arc::new(g);
+    let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS); // §9 O17: the bound is not this test's subject
     let checkpoint_seq = |term: &str| serde_json::from_slice::<SignedRevocationCheckpoint>(&g.kv(&call_checkpoint_key(&g.gateway(), term)).unwrap()).unwrap().checkpoint.seq;
 
     // `cancel_call`.
@@ -1538,22 +1506,22 @@ async fn the_forward_goes_out_while_the_durable_write_is_held_at_every_door() {
     assert_eq!(receipt.class, CancelClass::Stopped, "{receipt:?}");
     assert_eq!(checkpoint_seq(&term), 2, "the revoking checkpoint is the gateway's record once acknowledged");
 
-    // `/mcp` `notifications/cancelled`: its `202` waits for the disk.
+    // `/mcp` `notifications/cancelled`: since §9 O17 its `202` is answered at once, the write running on
+    // (`mcp_notifications_cancelled_answers_202_while_the_write_is_held`).
     let g2 = Arc::clone(&g);
     let answered = tokio::spawn(async move {
         mcp(&g2, "alice-secret", serde_json::json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "slow", "arguments": {"aisle": 4}}})).await
     });
     p.running(1).await;
-    let g2 = Arc::clone(&g);
-    let cancel = tokio::spawn(async move { mcp(&g2, "alice-secret", serde_json::json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 7, "reason": "user"}})).await });
+    let mcp_term = g.ctx().call_issuer.issued_terms().into_iter().find(|t| *t != term).expect("minted");
+    let (status, _) = mcp(&g, "alice-secret", serde_json::json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 7, "reason": "user"}})).await;
+    assert_eq!(status, 202);
     assert!(until(|| held.reached() == 2, Duration::from_secs(10)).await, "the door's revoke reached its durable write");
     p.running(0).await;
     let (_, reply) = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the client is answered").unwrap();
     assert!(reply.contains("cancelled"), "{reply}");
-    assert!(!cancel.is_finished(), "the notification was answered before its revocation was on disk");
     held.release(1);
-    let (status, _) = tokio::time::timeout(Duration::from_secs(10), cancel).await.expect("answered once on disk").unwrap();
-    assert_eq!(status, 202);
+    assert!(until(|| checkpoint_seq(&mcp_term) == 2, Duration::from_secs(10)).await, "the released write is the gateway's record");
 
     // `/a2a` `tasks/cancel`: `canceled` waits for the disk.
     #[cfg(feature = "a2a")]
@@ -1745,6 +1713,7 @@ async fn a_call_that_completes_while_its_cancel_is_recorded_is_answered_complete
     let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, no_journal: true, more_doors: true, ..Opts::default() }).await;
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
     let g = Arc::new(g);
+    let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS); // §9 O17: the bound is not this test's subject
     let g2 = Arc::clone(&g);
     let send = serde_json::json!({"id": "t-1", "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "soon"}]}});
     let answered = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/send", send).await });
@@ -1821,6 +1790,7 @@ async fn a_stop_whose_forward_answer_is_lost_is_answered_unknown_never_completed
     let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, no_journal: true, more_doors: true, ..Opts::default() }).await;
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
     let g = Arc::new(g);
+    let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS); // §9 O17: the bound is not this test's subject
     let g2 = Arc::clone(&g);
     let send = serde_json::json!({"id": "t-1", "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
     let answered = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/send", send).await });
@@ -2692,6 +2662,7 @@ async fn a2a_stop_evicted_then_cancelled_again(predating: bool) {
     let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, no_journal: true, more_doors: true, ..Opts::default() }).await;
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
     let g = Arc::new(g);
+    let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS); // §9 O17: the bound is not this test's subject
     let g2 = Arc::clone(&g);
     let send = serde_json::json!({"id": "t-1", "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
     let answered = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/send", send).await });
@@ -2751,4 +2722,354 @@ async fn a2a_a_repeated_cancel_after_the_stop_was_evicted_is_unknown_never_compl
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a2a_a_repeated_cancel_against_a_predating_provider_is_unknown_never_completed() {
     a2a_stop_evicted_then_cancelled_again(true).await;
+}
+
+// ── §9 O17: a cancel's answer is bounded; past the bound it is `DeliveryUnknown` ─────────────────────────────────
+
+/// A pair with the skill `depot/dispatch` seen at the gateway and Alice's send of task `id` (`text` its message)
+/// running at the provider; returns the gateway, the provider, the send's task and the certificate directory.
+#[cfg(feature = "a2a")]
+async fn a2a_running(id: &str, text: &str) -> (Arc<N>, N, tokio::task::JoinHandle<serde_json::Value>, std::path::PathBuf) {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, no_journal: true, more_doors: true, ..Opts::default() }).await;
+    assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
+    let g = Arc::new(g);
+    let g2 = Arc::clone(&g);
+    let send = serde_json::json!({"id": id, "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": text}]}});
+    let answered = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/send", send).await });
+    p.running(1).await;
+    (g, p, answered, cert_dir)
+}
+
+/// `tasks/cancel` of `id` at `g`, on a task of its own.
+#[cfg(feature = "a2a")]
+fn cancel_task(g: &Arc<N>, id: &str) -> tokio::task::JoinHandle<serde_json::Value> {
+    let (g2, id) = (Arc::clone(g), id.to_string());
+    tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/cancel", serde_json::json!({"id": id})).await })
+}
+
+/// The answer at the bound: a JSON-RPC result, the task as it stands (never `canceled`), marked delivery-unknown.
+#[cfg(feature = "a2a")]
+fn assert_delivery_unknown(v: &serde_json::Value) {
+    assert!(v.get("error").is_none(), "a result, never an error (a timeout is never a negative): {v}");
+    let state = v["result"]["status"]["state"].as_str().unwrap_or_default();
+    assert!(state == "submitted" || state == "working", "the task as it stands, never canceled: {v}");
+    assert_eq!(v["result"]["metadata"]["mycelium"]["cancel"], "delivery_unknown", "{v}");
+}
+
+fn door_stat(n: &N, field: &str) -> u64 {
+    forwards(n)[field].as_u64().unwrap_or(0)
+}
+
+/// **§9 O17, promises 1, 2 and 6: a cancel whose record is held past the bound answers delivery-unknown within the
+/// bound of its request.** Alice's skill runs; the gateway's revoke write is held at its gate (`hold_revoke_writes`);
+/// the bound is 1 s. Her `tasks/cancel` is answered while the write is still held — a JSON-RPC result, the task as it
+/// stood, `metadata.mycelium.cancel = "delivery_unknown"`, counted — and nothing is yet in the gateway's KV. Released,
+/// the write lands and the task reads `canceled`. Seen failing first with the door's wait planted back to unbounded
+/// (`settled_by` given no deadline, as before §9 O17): the cancel was not answered while the write was held.
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_whose_record_is_held_past_the_bound_answers_delivery_unknown() {
+    let (g, p, answered, cert_dir) = a2a_running("t-b", "go").await;
+    let _bound = bound(&g, 1_000);
+    let term = g.ctx().call_issuer.issued_terms().pop().expect("minted");
+    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    let asked = std::time::Instant::now();
+    let v = tokio::time::timeout(Duration::from_secs(5), cancel_task(&g, "t-b")).await.expect("answered within the bound, the write held").unwrap();
+    eprintln!("§9 O17: answered {:?} after the request, the write held", asked.elapsed());
+    assert_delivery_unknown(&v);
+    assert!(asked.elapsed() >= Duration::from_millis(1_000), "not before the bound: the write had its chance");
+    assert_eq!(held.reached(), 1, "the write is still held");
+    let seq = serde_json::from_slice::<SignedRevocationCheckpoint>(&g.kv(&call_checkpoint_key(&g.gateway(), &term)).unwrap()).unwrap().checkpoint.seq;
+    assert_eq!(seq, 1, "nothing in the gateway's KV before its sync");
+    assert_eq!(door_stat(&g, "door_answers_delivery_unknown"), 1, "counted");
+    held.release(1);
+    let sent = tokio::time::timeout(Duration::from_secs(15), answered).await.expect("the send is answered").unwrap();
+    assert_eq!(sent["result"]["status"]["state"], "canceled", "the write landed and decided: {sent}");
+    let v = a2a(&g, "alice-secret", "tasks/get", serde_json::json!({"id": "t-b"})).await;
+    assert_eq!(v["result"]["status"]["state"], "canceled", "{v}");
+    drop(held);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **§9 O17, promise 5: after the bound, the released revoke is applied and gossiped.** As above, answered at the bound
+/// while the write is held; then the gate is released: the gateway's KV holds the revoking checkpoint — applied, not
+/// merely synced — and the provider's KV receives it by gossip. Seen failing first with the write planted under the
+/// request with a timeout that drops it (`decide_cancel` raced against the bound in place of its own task): the
+/// gateway's KV kept the first checkpoint.
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_the_bound_the_released_revoke_is_applied_and_gossiped() {
+    let (g, p, answered, cert_dir) = a2a_running("t-g", "go").await;
+    let _bound = bound(&g, 1_000);
+    let term = g.ctx().call_issuer.issued_terms().pop().expect("minted");
+    let cp = call_checkpoint_key(&g.gateway(), &term);
+    let seq = |n: &N| n.kv(&cp).and_then(|b| serde_json::from_slice::<SignedRevocationCheckpoint>(&b).ok()).map_or(0, |c| c.checkpoint.seq);
+    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    let v = tokio::time::timeout(Duration::from_secs(5), cancel_task(&g, "t-g")).await.expect("answered within the bound").unwrap();
+    assert_delivery_unknown(&v);
+    assert_eq!(seq(&g), 1);
+    held.release(1);
+    assert!(until(|| seq(&g) == 2, Duration::from_secs(10)).await, "the released write is applied to the gateway's KV");
+    assert!(until(|| seq(&p) == 2, Duration::from_secs(10)).await, "and gossiped to the provider");
+    let _ = tokio::time::timeout(Duration::from_secs(15), answered).await.expect("the send is answered");
+    drop(held);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **§9 O17, promise 1: the bound covers a parked send's wait for the forward's answer.** Alice's skill runs; the
+/// forward's answers are lost (`LOSE_FORWARD_ANSWER`), so a parked send is decided only once the forward's receipt
+/// settles, 5 s after it left. The revoke write is held until the stop the forward caused has parked the send's answer,
+/// then released; the bound is 3 s. The cancel is answered delivery-unknown before the forward's receipt has settled —
+/// the parked wait did not hold it. Seen failing first with the door's wait planted back to unbounded: answered
+/// `-32603` after the forward's 6 s.
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_parked_send_is_answered_within_the_bound() {
+    let (g, p, answered, cert_dir) = a2a_running("t-p", "go").await;
+    let _bound = bound(&g, 3_000);
+    let node = g.a.node_id().to_string();
+    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    call_cancel::test_hooks::LOSE_FORWARD_ANSWER.pin().insert(node.clone(), ());
+    let cancel = cancel_task(&g, "t-p");
+    assert!(until(|| held.reached() == 1, Duration::from_secs(10)).await, "the cancel reached its durable write");
+    assert!(until(|| call_cancel::test_hooks::PARKED_TASKS.pin().contains("t-p"), Duration::from_secs(10)).await, "the stop's answer is parked");
+    held.release(1);
+    let v = tokio::time::timeout(Duration::from_secs(10), cancel).await.expect("the cancel is answered").unwrap();
+    let receipts_settled = stat(&g, "receipts", "delivery_unknown");
+    // The answers stay lost until the send is answered: a re-send's answer would decide the parked send (§9 O13).
+    let sent = tokio::time::timeout(Duration::from_secs(15), answered).await.expect("the send is answered").unwrap();
+    call_cancel::test_hooks::LOSE_FORWARD_ANSWER.pin().remove(&node);
+    assert_delivery_unknown(&v);
+    assert_eq!(receipts_settled, 0, "answered before the forward's receipt settled: the parked wait is inside the bound");
+    assert_eq!(sent["error"]["code"], -32603, "the outcome stayed unknown, and the send reads it so: {sent}");
+    drop(held);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **§9 O17, promise 3: a send completing during the background write is decided once.** The skill `soon` completes on
+/// its own in 2 s; the revoke write is held and the forward held back; the bound is 1 s. The cancel is answered at the
+/// bound, delivery-unknown. The skill completes; its send's answer parks and **waits** — the guard moved with the write,
+/// not with the answered request. The forward is let through (`not_running`) and the write released: the background
+/// task records the completion, and the send, a repeat cancel and `tasks/get` all read it — `completed`, `-32002`,
+/// `completed` with the skill's result. Seen failing first two ways: with the door's wait planted back to unbounded (not
+/// answered at the bound), and with the guard planted to drop when the background task starts (the send answered
+/// `-32603` while the write was held, and the record then said `completed`).
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_send_completing_during_the_background_write_is_decided_once() {
+    let (g, p, answered, cert_dir) = a2a_running("t-s", "soon").await;
+    let _bound = bound(&g, 1_000);
+    let node = g.a.node_id().to_string();
+    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    let forward = Arc::new(tokio::sync::Semaphore::new(0));
+    call_cancel::test_hooks::HOLD_FORWARD.pin().insert(node.clone(), Arc::clone(&forward));
+    let v = tokio::time::timeout(Duration::from_secs(5), cancel_task(&g, "t-s")).await.expect("answered within the bound").unwrap();
+    assert_delivery_unknown(&v);
+    assert!(until(|| p.finished.load(Ordering::SeqCst) == 1, Duration::from_secs(10)).await, "the skill finished on its own");
+    assert!(until(|| call_cancel::test_hooks::PARKED_TASKS.pin().contains("t-s"), Duration::from_secs(10)).await, "the send's answer is parked");
+    assert!(!answered.is_finished(), "the send waits for the background write's decision (ER26)");
+    forward.add_permits(1);
+    assert!(until(|| stat(&g, "receipts", "not_running") == 1, Duration::from_secs(10)).await, "the provider answered the forward not_running");
+    held.release(1);
+    let sent = tokio::time::timeout(Duration::from_secs(15), answered).await.expect("the send is answered").unwrap();
+    call_cancel::test_hooks::HOLD_FORWARD.pin().remove(&node);
+    forward.close();
+    assert_eq!(sent["result"]["status"]["state"], "completed", "{sent}");
+    let v = a2a(&g, "alice-secret", "tasks/cancel", serde_json::json!({"id": "t-s"})).await;
+    assert_eq!(v["error"]["code"], -32002, "a repeat reads the same record: {v}");
+    let v = a2a(&g, "alice-secret", "tasks/get", serde_json::json!({"id": "t-s"})).await;
+    assert_eq!(v["result"]["status"]["state"], "completed", "{v}");
+    assert!(v.to_string().contains("dispatched"), "the skill's own result: {v}");
+    drop(held);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **§9 O17, promise 4: a repeat cancel after the write lands returns `canceled`.** Answered delivery-unknown at a 1 s
+/// bound while the write is held; released, the background task records `canceled`; the same cancel again is answered
+/// `canceled`. Seen failing first with the door's wait planted back to unbounded: the first cancel was not answered at
+/// the bound.
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repeat_cancel_after_the_write_lands_returns_canceled() {
+    let (g, p, answered, cert_dir) = a2a_running("t-l", "go").await;
+    let _bound = bound(&g, 1_000);
+    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    let v = tokio::time::timeout(Duration::from_secs(5), cancel_task(&g, "t-l")).await.expect("answered within the bound").unwrap();
+    assert_delivery_unknown(&v);
+    held.release(1);
+    let sent = tokio::time::timeout(Duration::from_secs(15), answered).await.expect("the send is answered").unwrap();
+    assert_eq!(sent["result"]["status"]["state"], "canceled", "{sent}");
+    let v = a2a(&g, "alice-secret", "tasks/cancel", serde_json::json!({"id": "t-l"})).await;
+    assert_eq!(v["result"]["status"]["state"], "canceled", "the final state: {v}");
+    assert!(v["result"].get("metadata").is_none(), "no marker on a decided answer: {v}");
+    assert_eq!(held.reached(), 1, "one write");
+    drop(held);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **§9 O17, promise 4: a repeat cancel while the write is held joins it and starts no second write** (and ER26's round
+/// 1, item 2: the two cancels and the send answer what the one record says). The forward is not sent, the write held,
+/// the bound past the test. A first cancel reaches the write; a second joins it (`door_writes_joined`) and reaches no
+/// gate. One release lets the one write through: both cancels and the send answer `canceled`, and only one write ever
+/// reached the gate. Seen failing first with the join planted out (`CallSink::door_write` always starting a fresh write,
+/// as each cancel wrote before §9 O17): the second cancel reached the gate.
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repeat_cancel_while_the_write_is_held_starts_no_second_write() {
+    let (g, p, answered, cert_dir) = a2a_running("t-j", "go").await;
+    let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS);
+    let node = g.a.node_id().to_string();
+    call_cancel::test_hooks::SUPPRESS_FORWARD.pin().insert(node.clone(), ());
+    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    let a = cancel_task(&g, "t-j");
+    assert!(until(|| held.reached() == 1, Duration::from_secs(10)).await, "the first cancel reached its durable write");
+    let b = cancel_task(&g, "t-j");
+    let joined = until(|| door_stat(&g, "door_writes_joined") == 1, Duration::from_secs(10)).await;
+    let reached = held.reached();
+    held.release(1);
+    let (a, b) = (tokio::time::timeout(Duration::from_secs(15), a).await, tokio::time::timeout(Duration::from_secs(15), b).await);
+    call_cancel::test_hooks::SUPPRESS_FORWARD.pin().remove(&node);
+    assert!(joined && reached == 1, "the repeat joined the write in flight (joined {joined}, writes {reached})");
+    for v in [a.expect("the first cancel is answered").unwrap(), b.expect("the repeat is answered").unwrap()] {
+        assert_eq!(v["result"]["status"]["state"], "canceled", "{v}");
+    }
+    assert_eq!(held.reached(), 1, "one write, ever");
+    p.running(0).await;
+    let sent = tokio::time::timeout(Duration::from_secs(15), answered).await.expect("the send is answered").unwrap();
+    assert_eq!(sent["result"]["status"]["state"], "canceled", "{sent}");
+    drop(held);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// §9 O17's refused background write: a cancel answered at a 1 s bound while its write is held; a repeat joins the
+/// write (its own bound past the test); the gate is released and the disk refuses the write. The repeat is answered
+/// the `NotDurable` refusal, `-32603` — an error, told from the bound's result by structure. With `then_fresh`, a
+/// further repeat starts a fresh write, which reaches the gate again and records `canceled`.
+#[cfg(feature = "a2a")]
+async fn a_refused_background_write_then(id: &str, then_fresh: bool) {
+    let (g, p, answered, cert_dir) = a2a_running(id, "go").await;
+    let bound_1s = bound(&g, 1_000);
+    let node = g.a.node_id().to_string();
+    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    call_issuer::test_hooks::REFUSE_REVOKE_WRITES.pin().insert(node.clone(), Arc::new(std::sync::atomic::AtomicUsize::new(1)));
+    let v = tokio::time::timeout(Duration::from_secs(5), cancel_task(&g, id)).await.expect("answered within the bound").unwrap();
+    assert_delivery_unknown(&v);
+    drop(bound_1s);
+    let _bound = bound(&g, NOT_THIS_TESTS_BOUND_MS);
+    let repeat = cancel_task(&g, id);
+    assert!(until(|| door_stat(&g, "door_writes_joined") == 1, Duration::from_secs(10)).await, "the repeat joined the write in flight");
+    held.release(1);
+    let v = tokio::time::timeout(Duration::from_secs(15), repeat).await.expect("the repeat is answered").unwrap();
+    call_issuer::test_hooks::REFUSE_REVOKE_WRITES.pin().remove(&node);
+    assert_eq!(v["error"]["code"], -32603, "the write's final state: not durable — an error, not the bound's result: {v}");
+    assert!(v.get("result").is_none(), "{v}");
+    assert_eq!(held.reached(), 1);
+    if then_fresh {
+        let again = cancel_task(&g, id);
+        assert!(until(|| held.reached() == 2, Duration::from_secs(10)).await, "a repeat after NotDurable starts a fresh write");
+        held.release(1);
+        let v = tokio::time::timeout(Duration::from_secs(15), again).await.expect("answered").unwrap();
+        assert_eq!(v["result"]["status"]["state"], "canceled", "{v}");
+        let v = a2a(&g, "alice-secret", "tasks/get", serde_json::json!({"id": id})).await;
+        assert_eq!(v["result"]["status"]["state"], "canceled", "{v}");
+    }
+    drop(held);
+    answered.abort();
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **§9 O17, promise 4: a background write the disk refuses is answered `NotDurable` on repeat.** Seen failing first
+/// with the door's wait planted back to unbounded (the first cancel was not answered at the bound), and with the join
+/// planted out (the repeat started a write of its own, held at the gate).
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_background_write_the_disk_refuses_is_answered_not_durable_on_repeat() {
+    a_refused_background_write_then("t-nd", false).await;
+}
+
+/// **§9 O17, promise 4: a repeat cancel after `NotDurable` starts a fresh write**, as before (the task is kept "so the
+/// caller can cancel again"). Seen failing first with the settled write planted to stay in its call's slot
+/// (`DoorWriteEnd` not removing it): the repeat joined the refused write and was answered `-32603` again.
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repeat_cancel_after_not_durable_starts_a_fresh_write() {
+    a_refused_background_write_then("t-fr", true).await;
+}
+
+/// **§9 O17 at `/mcp`: `notifications/cancelled` answers `202` while the write is held**, and the write runs on to its
+/// apply. Alice's `tools/call` runs; the gateway's revoke write is held; her notification is answered `202` at once,
+/// the forward stops the call, and nothing is in the gateway's KV yet; released, the revoking checkpoint is the
+/// gateway's record. Seen failing first with the door planted to await the write (`finish_revoke` inline, as before
+/// §9 O17): the `202` waited for the gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_notifications_cancelled_answers_202_while_the_write_is_held() {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, no_journal: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    let g2 = Arc::clone(&g);
+    let answered = tokio::spawn(async move {
+        mcp(&g2, "alice-secret", serde_json::json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "slow", "arguments": {"aisle": 4}}})).await
+    });
+    p.running(1).await;
+    let term = g.ctx().call_issuer.issued_terms().pop().expect("minted");
+    let seq = || g.kv(&call_checkpoint_key(&g.gateway(), &term)).and_then(|b| serde_json::from_slice::<SignedRevocationCheckpoint>(&b).ok()).map_or(0, |c| c.checkpoint.seq);
+    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    let cancel = serde_json::json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 7, "reason": "user"}});
+    let (status, body) = tokio::time::timeout(Duration::from_secs(5), mcp(&g, "alice-secret", cancel)).await.expect("202 at once, the write held");
+    assert_eq!((status, body.as_str()), (202, ""));
+    assert!(until(|| held.reached() == 1, Duration::from_secs(10)).await, "the write runs on in the background");
+    let (_, reply) = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the call stopped").unwrap();
+    assert!(reply.contains("cancelled"), "{reply}");
+    assert_eq!(seq(), 1, "nothing in the gateway's KV before its sync");
+    held.release(1);
+    assert!(until(|| seq() == 2, Duration::from_secs(10)).await, "the released write is applied");
+    drop(held);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **§9 O17: a call cancelled before it was sent is answered within the bound.** The door's handle is cancelled before
+/// the mint; the gateway's revoke writes are held and the bound is 500 ms. The dispatch mints, sees the flag and answers
+/// `cancelled_before_sent` while the revoke is held at its gate (counted `revokes_past_bound`); released, the term is
+/// revoked on record. Seen failing first with the revoke planted back inline (`call_issuer::revoke` awaited in
+/// `cancelled_before_sent`): the dispatch waited for the gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_cancelled_before_sent_answers_within_the_bound() {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, no_journal: true, ..Opts::default() }).await;
+    let _bound = bound(&g, 500);
+    let sink = Arc::new(CallSink::default());
+    assert!(matches!(call_cancel::cancel_at_door(g.ctx(), &sink).await, Ok(DoorCancel::BeforeMint)));
+    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    let caller = super::gateway_caller::ResolvedPrincipal { principal: "token:gw/alice".into(), scopes: vec!["mcp:invoke".into()], subject_token: None };
+    let payload = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "quick", "arguments": {"aisle": 4}}}).to_string();
+    let dispatch = super::gateway_caller::gateway_rpc_call_with_mandate(g.ctx(), Some(&caller), p.a.node_id().clone(), Arc::from(MCP), Bytes::from(payload), Duration::from_secs(5), None, None, None);
+    let out = tokio::time::timeout(Duration::from_secs(5), call_cancel::CALL_SINK.scope(Arc::clone(&sink), dispatch)).await.expect("answered within the bound, the revoke held");
+    assert_eq!(out.err(), Some(super::gateway_caller::GatewayDispatchError::CancelledBeforeSent));
+    assert_eq!(held.reached(), 1, "the revoke is held");
+    assert_eq!(door_stat(&g, "revokes_past_bound"), 1, "counted");
+    let term = sink.term().expect("the dispatch filled the term").to_string();
+    let cp = call_checkpoint_key(&g.gateway(), &term);
+    let revoked = || g.kv(&cp).and_then(|b| serde_json::from_slice::<SignedRevocationCheckpoint>(&b).ok()).is_some_and(|c| c.checkpoint.revoked.iter().any(|t| t.as_str() == term));
+    assert!(!revoked(), "not yet on record");
+    held.release(1);
+    assert!(until(revoked, Duration::from_secs(10)).await, "the write ran on: the term is revoked on record");
+    assert_eq!(p.started.load(Ordering::SeqCst), 0, "nothing was sent");
+    drop(held);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
 }

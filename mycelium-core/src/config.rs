@@ -2131,6 +2131,16 @@ pub struct GossipConfig {
     #[serde(default = "default_call_mandate_ttl_secs")]
     pub call_mandate_ttl_secs: u64,
 
+    /// **How long a gateway's cancel door waits for its own record before it answers, in milliseconds**
+    /// (identity-and-lifecycle §9 O17). The `/a2a` `tasks/cancel` answer is bounded by it, counted from the request's
+    /// arrival and covering the revocation's durable write and, where a send is parked, the wait for the forward's
+    /// answer; past it the door answers the task as it stands marked `metadata.mycelium.cancel = "delivery_unknown"`,
+    /// and the write runs on to its apply. The dispatch-side revokes (a call cancelled before it was sent, a call not
+    /// sent) are bounded by it too. Default **5 000**, the evidence journal's acknowledgement bound. `validate()`
+    /// refuses `0` and a value above 300 000 (the default call window). Env `GOSSIP_CANCEL_ANSWER_TIMEOUT_MS`.
+    #[serde(default = "default_cancel_answer_timeout_ms")]
+    pub cancel_answer_timeout_ms: u64,
+
     /// **How long a `call:` mandate's records are kept past the end of its window, in seconds** (I4, D-5): its
     /// checkpoint and its `window` record are collected no earlier than the window's end + 2·skew + this, so a
     /// provider still draining a cancelled call can read why. Default **300**. Env `GOSSIP_MAX_DRAIN_SECS`.
@@ -2375,6 +2385,10 @@ fn default_control_max_staleness_ms() -> u64 { 30_000 }
 /// `mycelium::mandate::grant::GRANT_TTL_CAP_SECS` is this constant.
 pub const GRANT_TTL_CAP_SECS: u64 = 3_600;
 fn default_call_mandate_ttl_secs() -> u64 { 300 }
+fn default_cancel_answer_timeout_ms() -> u64 { 5_000 }
+/// The most `cancel_answer_timeout_ms` may be: the default call window, 300 s — a cancel's answer bounded past the call
+/// it cancels bounds nothing.
+pub const CANCEL_ANSWER_TIMEOUT_CAP_MS: u64 = 300_000;
 fn default_max_drain_secs() -> u64 { 300 }
 fn default_grant_retention_secs() -> u64 { 7 * 24 * 3_600 }
 fn default_control_min_peers_heard() -> usize { 1 }
@@ -2641,6 +2655,7 @@ impl Default for GossipConfig {
             protected_rpc_kinds:           Vec::new(),
             gateway_mint_call_mandates:    false,
             call_mandate_ttl_secs:         default_call_mandate_ttl_secs(),
+            cancel_answer_timeout_ms:      default_cancel_answer_timeout_ms(),
             max_drain_secs:                default_max_drain_secs(),
             grant_retention_secs:          default_grant_retention_secs(),
             collect_expired_records:       false,
@@ -3257,6 +3272,12 @@ impl GossipConfig {
                 reason: format!("must be in 1..={GRANT_TTL_CAP_SECS} (GRANT_TTL_CAP_SECS: a provider holds a call: window no longer), got {}", self.call_mandate_ttl_secs),
             });
         }
+        if self.cancel_answer_timeout_ms == 0 || self.cancel_answer_timeout_ms > CANCEL_ANSWER_TIMEOUT_CAP_MS {
+            return Err(GossipError::InvalidField {
+                field:  "cancel_answer_timeout_ms",
+                reason: format!("must be in 1..={CANCEL_ANSWER_TIMEOUT_CAP_MS} (the default call window), got {}", self.cancel_answer_timeout_ms),
+            });
+        }
         if self.grant_retention_secs < GRANT_TTL_CAP_SECS {
             return Err(GossipError::InvalidField {
                 field:  "grant_retention_secs",
@@ -3482,6 +3503,7 @@ impl GossipConfig {
     ("GOSSIP_GATEWAY_MINT_CALL_MANDATES", "gateway_mint_call_mandates"),
     ("GOSSIP_COLLECT_EXPIRED_RECORDS", "collect_expired_records"),
     ("GOSSIP_CALL_MANDATE_TTL_SECS", "call_mandate_ttl_secs"),
+    ("GOSSIP_CANCEL_ANSWER_TIMEOUT_MS", "cancel_answer_timeout_ms"),
     ("GOSSIP_MAX_DRAIN_SECS", "max_drain_secs"),
     ("GOSSIP_GRANT_RETENTION_SECS", "grant_retention_secs"),
     ("GOSSIP_GATEWAY_ALLOW_UNAUTHENTICATED", "gateway_allow_unauthenticated"),
@@ -3819,6 +3841,9 @@ impl GossipConfig {
         }
         if let Ok(v) = env::var("GOSSIP_CALL_MANDATE_TTL_SECS") {
             self.call_mandate_ttl_secs = v.parse().map_err(GossipError::Parse)?;
+        }
+        if let Ok(v) = env::var("GOSSIP_CANCEL_ANSWER_TIMEOUT_MS") {
+            self.cancel_answer_timeout_ms = v.parse().map_err(GossipError::Parse)?;
         }
         if let Ok(v) = env::var("GOSSIP_MAX_DRAIN_SECS") {
             self.max_drain_secs = v.parse().map_err(GossipError::Parse)?;
@@ -4522,6 +4547,11 @@ mod tests {
         assert_eq!(refused(&|c| c.call_mandate_ttl_secs = 0), "call_mandate_ttl_secs");
         assert_eq!(refused(&|c| c.call_mandate_ttl_secs = GRANT_TTL_CAP_SECS + 1), "call_mandate_ttl_secs");
         assert_eq!(refused(&|c| c.grant_retention_secs = GRANT_TTL_CAP_SECS - 1), "grant_retention_secs");
+        // §9 O17: a cancel's answer is bounded, never unbounded (0) and never past the default call window.
+        assert_eq!(ok.cancel_answer_timeout_ms, 5_000, "the evidence journal's acknowledgement bound");
+        assert_eq!(refused(&|c| c.cancel_answer_timeout_ms = 0), "cancel_answer_timeout_ms");
+        assert_eq!(refused(&|c| c.cancel_answer_timeout_ms = CANCEL_ANSWER_TIMEOUT_CAP_MS + 1), "cancel_answer_timeout_ms");
+        assert!(GossipConfig { cancel_answer_timeout_ms: CANCEL_ANSWER_TIMEOUT_CAP_MS, ..GossipConfig::default() }.validate().is_ok());
         let mut edge = GossipConfig { gateway_mint_call_mandates: true, call_mandate_ttl_secs: GRANT_TTL_CAP_SECS, grant_retention_secs: GRANT_TTL_CAP_SECS, ..GossipConfig::default() };
         assert!(edge.validate().is_ok());
         edge.max_drain_secs = 0;
