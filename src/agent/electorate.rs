@@ -69,7 +69,7 @@ const DROP: &str = "drop";
 /// Slot families the substrate's exclusive verbs propose in — safety-sensitive **by definition**:
 /// `distributed_lock` and the lock route (`lock/`), `elect_leader` and the election route (`leader/`),
 /// `consistent_set` and its route (`consistent/`), and an electorate's own decisions (`electorate/`). With
-/// [`is_fleet_exclusive_slot`]'s `capauthz/` and commitment awards, these are what every acceptor refuses
+/// `is_fleet_exclusive_slot`'s `capauthz/` and commitment awards, these are what every acceptor refuses
 /// across the cluster once the fleet marks an electorate.
 pub const SAFETY_SLOT_FAMILIES: &[&str] = &["lock/", "leader/", "consistent/", "capauthz/", ELECTORATE_SLOT_PREFIX];
 
@@ -279,7 +279,7 @@ pub struct Completion {
     /// Slots whose carry found a **different value already decided above the carried one** in the successor — a
     /// detected conflict (two values chosen for one slot: a forced drop of a predecessor that then retired, a 2.32.0
     /// member that voted for the retirement without closing, two defaults merged that both held the slot). Counted on
-    /// the commit-conflict tripwire; the value the successor holds stands; the first [`CONFLICTS_NAMED`] are named.
+    /// the commit-conflict tripwire; the value the successor holds stands; the first `CONFLICTS_NAMED` (64) are named.
     pub conflicts: u64,
     pub conflict_slots: Vec<String>,
     /// SHA-256 over the sorted carry set — `slot\0ballot LE` per slot — so two completers who enumerated the same

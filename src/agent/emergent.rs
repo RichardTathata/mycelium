@@ -54,7 +54,7 @@ pub struct ViewConfidence {
     pub observer:         String,
     /// Peers in this node's roster.
     pub peers_known:      usize,
-    /// Peers this node has heard from within [`HEARD_WINDOW`] (the "am I hearing the fleet" signal).
+    /// Peers this node has heard from within `HEARD_WINDOW` (30 s; the "am I hearing the fleet" signal).
     pub peers_heard:      usize,
     /// Age (ms) of the stalest *heard* peer's last contact — a view-staleness proxy. **Read it only
     /// when [`staleness_known`](Self::staleness_known) is `true`**: with no peer heard inside the
@@ -901,11 +901,12 @@ pub struct FleetSnapshot {
     pub observer:                 String,
     pub view_confidence:          ViewConfidence,
     pub governed_groups:          Vec<GroupStatus>,
-    /// Every group with a live member and its observed size, governed or not (#168) — see [`group_sizes`].
+    /// Every group with a live member and its observed size, governed or not (#168) — see the free function
+    /// `group_sizes`.
     pub group_sizes:              Vec<GroupSize>,
     pub capability_coverage_gaps: Vec<String>,
     /// **P10** — the largest share of the fleet's live single-writer roles held by one node, or
-    /// `None` when there is too little to read (see [`detect_role_concentration`]). Present whether
+    /// `None` when there is too little to read (see `detect_role_concentration`). Present whether
     /// or not it trips, because an operator needs to watch it move to know what normal looks like.
     pub role_concentration:       Option<RoleConcentration>,
     pub opaque_node_pct:          u64,

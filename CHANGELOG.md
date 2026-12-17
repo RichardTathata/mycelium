@@ -9,6 +9,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Docs: the root crate's broken intra-doc links, part 2 — the first half of `src/agent/`** (2026-12-17). Doc
+  comments only; no behaviour change. Under CI's feature line, 48 of the root crate's 205 distinct rustdoc errors on
+  main are in these 14 files and are fixed. The modules `lib.rs` inlines from the private `agent` (`ae_contract`,
+  `causal`, `door`, `egress_client`) resolve their `//!` links from the crate root, so those links now carry `crate::`
+  paths. Docs that named things that do not exist say what does: a door asks `ExposurePolicy::selecting` (there is
+  no `selected`), and `GatewayCaller::principal` lists the real principal forms (`oidc:{issuer}/{subject}`,
+  `token:{issuer}/…`) with their constructor functions, not a `PRINCIPAL_LEGACY_TOKEN` constant. Links that missed
+  their scope now name the full path (`crate::Leadership`, `crate::ServiceHandle::bulk_call`,
+  `crate::mandate::authority::StopRecord`, …). Items no public doc can link to, because they are private or
+  crate-private (`canonical_json`, `HEARD_WINDOW`, `CONFLICTS_NAMED`, `MAX_CALL_HOLDS`, the journal), are named in
+  backticks, with their values where the sentence needs them.
 - **rustdoc is gated with warnings denied, starting with `mycelium-core`** (2026-12-17). No runtime change: doc comments, plus a
   Makefile target, two CI steps and docs.rs metadata. `make doc-check` (called by `make check`) and CI's Clippy job run `RUSTDOCFLAGS="-D warnings" cargo doc
   --no-deps -p mycelium-core` over public items under `tls,metrics,compliance` and under CI's test line with the

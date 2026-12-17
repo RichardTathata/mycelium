@@ -34,7 +34,7 @@ use super::opacity::{
 // Re-export public types used by callers.
 pub use super::overlay_consistent::{ConsistencyError, LockGuard};
 
-/// Domain handle for consensus operations. Obtained via [`GossipAgent::consensus()`].
+/// Domain handle for consensus operations. Obtained via [`GossipAgent::consensus()`](crate::GossipAgent::consensus).
 ///
 /// Provides group proposals, cluster-wide proposals, cross-group proposals,
 /// distributed locks, leader election, trust-slice declarations,
@@ -622,14 +622,14 @@ impl ConsensusHandle {
         self.elect_leader_receipt(group).await.map(|l| l.leader)
     }
 
-    /// Elect a leader for `group`, returning a [`Leadership`] that **names the rung it reached**
+    /// Elect a leader for `group`, returning a [`Leadership`](crate::Leadership) that **names the rung it reached**
     /// and carries a fencing token.
     ///
     /// Prefer this over [`elect_leader`](Self::elect_leader), which returns a bare `NodeId` and so
-    /// cannot distinguish *"a quorum chose me"* ([`LeadershipBasis::Decided`]) from *"this is what
-    /// my replica currently says"* ([`LeadershipBasis::Observed`]). That distinction decides
-    /// whether two callers can act as leader at once, which is exactly the thing a caller wanted to
-    /// know and the old signature could not express.
+    /// cannot distinguish *"a quorum chose me"* ([`LeadershipBasis::Decided`](crate::LeadershipBasis::Decided)) from
+    /// *"this is what my replica currently says"* ([`LeadershipBasis::Observed`](crate::LeadershipBasis::Observed)).
+    /// That distinction decides whether two callers can act as leader at once, which is exactly the thing a caller
+    /// wanted to know and the old signature could not express.
     ///
     /// ## What a success means, and what it does not
     ///
@@ -640,9 +640,9 @@ impl ConsensusHandle {
     ///
     /// **Neither rung is an exclusive grant that stays true.** Leadership can be superseded at any
     /// later ballot, and no coordinator-free protocol can promise otherwise; the honest instrument
-    /// for exclusivity is to **fence on [`Leadership::epoch`] at the resource**, which is monotonic
-    /// across successive holders. LWW can decide which *record* survives; it cannot undo work two
-    /// callers each performed after being told they had won.
+    /// for exclusivity is to **fence on [`Leadership::epoch`](crate::Leadership::epoch) at the resource**, which is
+    /// monotonic across successive holders. LWW can decide which *record* survives; it cannot undo work two callers
+    /// each performed after being told they had won.
     ///
     /// ## Convergence is observed, not assumed
     ///

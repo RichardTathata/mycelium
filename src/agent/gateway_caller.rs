@@ -220,9 +220,10 @@ pub(crate) fn client_issue_time_window(ctx: &TaskCtx) -> (u64, u64) {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GatewayCaller {
-    /// The originating principal: `oidc:{subject}`, `token:#{index}` (a `gateway_scoped_tokens`
-    /// entry by position), [`PRINCIPAL_LEGACY_TOKEN`], or [`PRINCIPAL_ANONYMOUS`]. Never the
-    /// credential itself.
+    /// The originating principal — for example `oidc:{issuer}/{subject}` ([`oidc_principal`]), a token's
+    /// `token:{issuer}/{name}`, `token:{issuer}/#{index}` (a `gateway_scoped_tokens` entry by position) or
+    /// `token:{issuer}/legacy` ([`named_token_principal`], [`positional_token_principal`],
+    /// [`legacy_token_principal`]), or [`PRINCIPAL_ANONYMOUS`]. Never the credential itself.
     pub principal: String,
     /// The gateway node acting on the principal's behalf — equal to the RPC frame's
     /// signature-verified sender (checked).
@@ -313,7 +314,7 @@ pub enum CallerError {
     /// The sending node has been removed from the mesh by an operator (closure plan C5).
     Removed,
     /// The envelope's issue time is outside the window this node accepts: older than
-    /// [`CALLER_CONTEXT_MAX_AGE_MS`] plus the drift bound, or further ahead than the drift bound
+    /// `CALLER_CONTEXT_MAX_AGE_MS` (300 s) plus the drift bound, or further ahead than the drift bound
     /// (post-360 hardening row E). Under `tls` the time is inside the signature, so a captured
     /// envelope cannot be re-dated; without it the time is carried, as the rest of the envelope is.
     Stale {
@@ -823,9 +824,10 @@ pub enum GatewayDispatchError {
     /// Secure profile, and this gateway holds no `sys/caller-context/{node}` marker for the target: it has not seen
     /// the target promise to enforce the caller context — not yet (the marker is still in flight), or never (a
     /// provider from before the marker, or a marker tombstoned). Refused; the message names the provider. A door that
-    /// chooses its provider passes such a provider over instead (#802, [`gateway_sends_to`]), so this is answered
-    /// for a target the client named, or one whose marker was withdrawn between the choice and the send. No marker
-    /// value says "does not enforce": every value a node publishes ([`MARKER_VERIFIES`], [`MARKER_PROMISES_ENVELOPES`])
+    /// chooses its provider passes such a provider over instead (#802,
+    /// [`GossipAgent::gateway_sends_to`](crate::GossipAgent::gateway_sends_to)), so this is answered for a target the
+    /// client named, or one whose marker was withdrawn between the choice and the send. No marker value says "does not
+    /// enforce": every value a node publishes (`MARKER_VERIFIES`, `"1"`, and `MARKER_PROMISES_ENVELOPES`, `"2"`)
     /// promises enforcement.
     ProviderWithoutContext(NodeId),
     /// The resolved principal or scopes do not fit the envelope bound a receiver accepts
