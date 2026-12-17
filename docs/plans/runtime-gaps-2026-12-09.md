@@ -403,7 +403,7 @@ count on a calling node; count `skillrunner`'s direct calls.
 
 ### RG5 · A later copy with more hops left is counted, then relayed once more
 
-**State (2026-12-17):** **step 1 built** (#PRNUM, closed on evidence below; its exit's stated reading of the count is
+**State (2026-12-17):** **step 1 built** (#1027, closed on evidence below; its exit's stated reading of the count is
 *not built* — it waits on the full-mesh vote-cost test and the scale suites running with it); step 2 *buildable* once
 that reading is recorded here. The maintainer's decision of 2026-12-17, two steps: step 1, a counter, was
 buildable then; step 2, the relay, is decided from step 1's data and is buildable once that data is read and recorded
@@ -450,7 +450,7 @@ Detection first (the "detection, not prevention" rule's order), then action on w
   `a_later_copy_with_hops_left_after_a_spent_first_copy_is_counted_as_spent_first` (TTL 1, then TTL 5);
   `a_later_copy_with_no_more_hops_is_not_counted`; `the_origins_own_echo_is_not_counted`;
   `the_recorded_budget_is_evicted_with_its_nonce`.
-- **Step 1 closed on evidence (2026-12-17, #PRNUM).** Each promise beside the code and test that deliver it:
+- **Step 1 closed on evidence (2026-12-17, #1027).** Each promise beside the code and test that deliver it:
   1. *"A count … of later copies dropped at the seen-set that carried more hops left than the copy this node first
      passed on (clamped budgets compared) … on `GET /stats` and `/metrics` beside the hop-budget-spent count. A second
      count, or a label, separates the spent-first case"* — `ShardedSeen::mark_signal` (`mycelium-core/src/seen.rs`)
