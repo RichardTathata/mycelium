@@ -1778,7 +1778,8 @@ async fn a_received_signal_with_its_hop_budget_spent_is_counted() {
 // ── RG5 step 1: a later copy with more hops than the first is counted ─────────
 
 /// A reader for RG5's tests at `default_ttl = 5`, handing back its seen-set too (the echo test marks it as an emit does).
-fn rg5_handler(reader: TcpStream) -> (Arc<papaya::HashMap<Arc<str>, StoreEntry>>, Arc<crate::signal::SignalHandlers>, Arc<ShardedSeen>) {
+type Rg5Handler = (Arc<papaya::HashMap<Arc<str>, StoreEntry>>, Arc<crate::signal::SignalHandlers>, Arc<ShardedSeen>);
+fn rg5_handler(reader: TcpStream) -> Rg5Handler {
     let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
     let (tx, rx) = mpsc::channel(64);
     std::mem::forget(rx);
