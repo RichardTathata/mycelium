@@ -181,6 +181,18 @@ the maintainer's decision), a later copy of a signal with more hops left than th
 then relayed once more from the counter's data; forwarding stays unconditional (*buildable*). Platform programmes were considered and left out; durable workflows
 and an entity's ownership lifecycle are an open question for the maintainer, not a row.
 
+[`external-security-review-2026-12-17.md`](external-security-review-2026-12-17.md) — **the external security
+architecture review of 2026-12-17: four rows** (rev 0.1, 2026-12-17; the maintainer asked for the rows the same day). The
+review read v2.43.0's documentation only and reports no confirmed vulnerability; its other points are already tracked
+(owner-signed records and §9 O16; `prov.enforcement` in both profiles). **SR1**, every gateway route closed unless
+declared public: a default-closed layer deciding on the matched route, and route policy at registration, which gives
+CR6 its route table (`deprecations.md` §233 reserved). **SR2**, a proptest that a URL the router resolves to one handler
+gets one authorisation decision, however it is spelled, against the real router in process. **SR3**, the wasm host's
+confinement reported by the node and required by the production profiles; its table of what a guest is granted, and
+what is not pinned (§234 reserved). SR1–SR3 are *proposed: awaiting the maintainer's decision*. **SR4**, an audit of
+capability installation against integrity, authenticity, namespace authorisation, confinement and lifecycle (*buildable
+as an audit*; each gap becomes its own row; first pass in the row, which finds no publisher-to-namespace binding).
+
 [`post-quantum.md`](post-quantum.md) — **post-quantum cryptography: hybrid key exchange now, crypto agility designed,
 hybrid signatures blocked** (**agreed with the maintainer 2026-12-08**, rev 0.1; decisions D1–D9). Three rows from the
 Rust ecosystem watch's W5: **PQ1**, hybrid `X25519MLKEM768` key exchange on the mesh, the gateway, the bulk fetch and
