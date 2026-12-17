@@ -239,8 +239,9 @@ forwarding targets is handed its copy beside the flood, so its writer redials on
 only when it takes a frame); a forwarding target is in the flood anyway. With an empty forwarding set, a pin is still a
 route (direct unless backing off, else handed the copy to redial, counted); only an unpinned frame is dropped there.
 **A third kind of direct route, not a carve-out** (#874 PR 3a, `deprecations.md` §227): with the switch on (the default
-since 2.44.0), a node's consensus listener opens an **electorate route** to a proposer whose `Group` proposal it admitted, in a group of at most
-`k` members, at most `k` routes (`src/agent/electorate_routes.rs`). A peer that is only routed takes its route **only
+since 2.44.0), a node's consensus listener opens an **electorate route** to a proposer whose `Group` proposal it admitted, in a **verified electorate**
+(`electorate_view`; a plain `grp/` group opens none) of at most `k` members, from a member in its `peers` that is not
+already a forwarding target or pinned, at most `k` routes (`src/agent/electorate_routes.rs`). A peer that is only routed takes its route **only
 while its writer is connected** (`route_connected!`), never while dialling: the route is warmed just ahead of the
 promise, and a failed dial would otherwise lose what flooded before. Dialling, backing off or gone, the frame floods and
 the route's writer is handed its copy, as a pin's is. A route is not a forwarding target: relays never fan out to it,

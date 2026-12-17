@@ -1451,29 +1451,36 @@ pub struct GossipConfig {
     ///
     /// Default: `i64::MAX as usize` (no effective cap — all discovered peers are tracked).
     pub max_peers: usize,
-    /// Maximum number of simultaneous outbound gossip connections this node maintains.
+    /// Hard ceiling on this node's **active set** — the peers it forwards gossip to (and, with
+    /// SWIM off, pings), whose writers it keeps warm. It caps the fan-out `k`
+    /// ([`resolved_fanout`]); it is not a cap on every outbound connection.
     ///
-    /// Without a cap every node connects to every known peer, creating O(N²) TCP
-    /// connections cluster-wide. On a Docker bridge network this saturates the Linux
-    /// iptables FORWARD chain at around 50 nodes and causes new connections to time out.
+    /// **Outside the cap**, among them: writers the connection handler spawns to a peer that
+    /// spoke first (`mycelium_core::connection`) — the ping-back to a new sender (or, with SWIM
+    /// off, to a connection's first `Ping`), the anti-entropy pull it sends a new sender, and the
+    /// `StateResponse` answering a `StateRequest`; with SWIM off, the health monitor's start-up
+    /// hello and pull to each bootstrap peer and its pull to a bootstrap peer that reappears; and
+    /// pins (`connect_peer`), control lanes and electorate routes. Such a writer to a peer outside
+    /// the active set idle-closes after `writer_idle_timeout_secs`. Inbound connections are
+    /// bounded by `max_connections`, not here.
     ///
-    /// Bootstrap peers are always included; the remaining slots are filled with a random
-    /// selection from the full known-peer set, rotated on each topology change. Gossip
-    /// still propagates cluster-wide because Ping messages carry piggybacked peer lists
-    /// and inbound connections are not limited. For a cluster of N nodes with K active
-    /// connections per node, gossip diameter ≈ log(N)/log(K), which stays below 4 for
-    /// K=12 up to thousands of nodes.
+    /// Without a ceiling the fan-out is [`gossip_fanout`](Self::gossip_fanout)'s (auto by
+    /// default: full mesh up to [`AUTO_FANOUT_FLOOR`] peers, `2·⌈log2 N⌉` beyond). Gossip still
+    /// propagates cluster-wide because Ping messages carry piggybacked peer lists. For a cluster
+    /// of N nodes with K active peers per node, gossip diameter ≈ log(N)/log(K), which stays
+    /// below 4 for K=12 up to thousands of nodes.
     ///
     /// Recommended: 12–20 for clusters of 20+ nodes.
-    /// `0` = unlimited (default — full mesh, suitable for small clusters and unit tests).
+    /// `0` = no ceiling (default — the fan-out alone decides).
     ///
     /// Set via `GOSSIP_MAX_ACTIVE_CONNECTIONS`.
     pub max_active_connections: usize,
-    /// Target number of *outbound* gossip connections each node actively maintains —
-    /// the partial-mesh degree (WS-B M4). The health monitor pings only this many
-    /// peers, so only their writers stay warm; the rest idle-close (see
-    /// `writer_idle_timeout_secs`). Gossip still reaches the whole cluster because
-    /// Ping frames piggyback peer lists, inbound connections are unrestricted, and
+    /// Target size of each node's **active set** — the peers it forwards gossip to (and, with
+    /// SWIM off, pings), the partial-mesh degree (WS-B M4). Only their writers stay warm; the
+    /// rest idle-close (see `writer_idle_timeout_secs`), though writers outside the set still open
+    /// (see [`max_active_connections`](Self::max_active_connections)). Gossip still reaches the
+    /// whole cluster because membership is gossiped (SWIM, or Ping's piggybacked peer lists with
+    /// it off), inbound connections are bounded only by `max_connections`, and
     /// Individual/Signal/consensus frames fall back to multi-hop flooding (only
     /// *admission* is scoped). For N nodes at fan-out `k`, the gossip diameter is
     /// ≈ log(N)/log(k), which stays small.
@@ -2212,8 +2219,11 @@ pub struct GossipConfig {
     /// `individual_flood_fallbacks` counts the votes that had no direct route, and
     /// `gossip_signals_delivered_total{kind="consensus.vote"}` falls on every node but the proposer. With it on, this
     /// node also opens an **electorate route** — a direct route, used while its writer is connected — to the proposer of
-    /// a `Group(g)` proposal of a verified electorate it admitted when `g` is no larger than its resolved fan-out `k` (at
-    /// most `k` routes), which keeps the vote at about one send in a partial mesh (`deprecations.md` §227). Where no
+    /// a `Group(g)` proposal of a verified electorate it admitted when `g` is no larger than its resolved fan-out `k`
+    /// and the proposer is a member in this node's `peers` (at most `k` routes). A direct route always wins: no
+    /// electorate route opens to a proposer that is already a forwarding target or pinned here, whichever condition
+    /// sent the vote `Individual`, and the proposer's own vote is addressed to itself and stays local. The route keeps
+    /// the vote at about one send in a partial mesh (`deprecations.md` §227). Where no
     /// route holds — a proposer its voters cannot dial, a full route set — the vote floods, which can cost more than the
     /// group's scope (about 1.7× for an undialable proposer in the note's §8.10). **`true` by default since 2.44.0**
     /// (#874 PR 4, `deprecations.md` §229; `false` in 2.42.0 and 2.43.0, when it sent every vote `Individual`).

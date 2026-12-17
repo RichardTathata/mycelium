@@ -499,9 +499,10 @@ nodes that have never met while each has a peer); it does not guard the call sit
 form would stay green.
 
 **A cap on what a node dials is not a cap on what it answers** (2026-12-16). `max_active_connections` (and the auto
-fan-out) bounds the peers a node pings and forwards to; a peer that dials it is still answered on the node's own writer
-to that peer — the ping-back to a connection's first Ping (`mycelium-core/src/connection.rs`, the Ping arm's
-`answer`), the reply to a `StateRequest` — and that writer idles out after `writer_idle_timeout_secs`. A test that
+fan-out) bounds the peers a node forwards gossip to (and, with SWIM off, pings); a peer that dials it is still answered
+on the node's own writer to that peer — the ping-back and pull to a new sender, or with SWIM off the ping-back to a
+connection's first Ping (`mycelium-core/src/connection.rs`, the Ping arm's `answer` and `sender_is_new`), the reply to
+a `StateRequest` — and that writer idles out after `writer_idle_timeout_secs`. A test that
 needs "A has no writer to P" must keep P from dialling A, not only cap A: with SWIM off, P learns A second-hand from a
 shared neighbour's `known_peers` and its next health tick (every 10 s by default) pings A and pulls A's state.
 `request_room_tests::a_request_with_no_direct_writer_is_relayed_through_the_shard_counted` caps P's table at one peer

@@ -2371,8 +2371,8 @@ impl ConsensusEngine {
     /// **Warms an electorate route to `proposer`** (#874 PR 3a, `docs/design/consensus-votes-individual.md` §8.2,
     /// deprecations §227), once its `PREPARE*` or `PROPOSE*` passed `electorate_admits` (and, under `[tls]`, its signer
     /// is the proposer it names: `decode_verify`). Only while `consensus_votes_to_proposer` is on, for a `Group(g)`
-    /// proposal whose group — the verified electorate's members, or else the `grp/{g}/` roster — is no larger than this
-    /// node's resolved fan-out `k` (as resolved now: the entry keeps its slot if `k` later falls), from a member in this
+    /// proposal of a verified electorate (`electorate_view`; a group with none opens no route, and the `grp/{g}/` roster
+    /// is never read here) whose members number no more than this node's resolved fan-out `k` (as resolved now: the entry keeps its slot if `k` later falls), from a member in this
     /// node's `peers` (`electorate_routes::route_wanted`). The set
     /// does the rest (`ElectorateRoutes::warm`): no entry for a forwarding target or a pin, at most `k` entries, and a
     /// writer spawned and pinged only when none is live — never into one that is backing off.

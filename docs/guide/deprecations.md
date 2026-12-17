@@ -9921,7 +9921,10 @@ proposer exists, so the dial happens during the proposer's phase 1, ahead of the
 - **A proposer gains inbound connections:** up to `Σ (g_i − 1)` over the groups it proposes in, each `g_i ≤ k`. They
   count against its `max_connections` and `max_connections_per_source`.
 - **No routes for a group larger than `k`**, the fleet-wide `consensus_electorate` included: its votes flood, as
-  before.
+  before. **Amended at 2.44.0 ([§229](#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)):**
+  they no longer flood. Such an electorate's votes go at the group's scope at a voter with no direct route to the
+  proposer, and `Individual` (over that direct route) only where the proposer is already a forwarding target or pinned
+  (`ConsensusEngine::phase2_vote_scope`).
 - **With `group_aware_forwarding` off,** routes are opened and counted but carry nothing: that branch sends every
   frame to every forwarding target. With no forwarding targets at all, only a pin is a route, as under §226.
 - **Without `[tls]`** an electorate's certificate, proposals and `peers` are hearsay, so a forged `PREPARE` can make
@@ -10004,9 +10007,15 @@ to the proposer **only**:
 - for a **`Cluster`** proposal, or a **`Groups`** (cross-group) one;
 - for a **`Group(g)`** proposal when this node holds a **verified electorate** for `g` and a route can carry the vote:
   the electorate has at most `k` members (this node's resolved fan-out, the routes' own size test), or the proposer is
-  already one of this node's forwarding targets or pinned. Then it also opens an **electorate route** to the proposer (§227: a group of at most `k` members, at most `k` routes, outside
-  `max_active_connections`; each proposer gains up to `g − 1` inbound connections per group, against its
-  `max_connections`).
+  already one of this node's forwarding targets or pinned.
+
+  Only the size condition (at most `k` members) opens an **electorate route** to the proposer (§227: a group of at most `k` members, at most
+  `k` routes, outside `max_active_connections`; each proposer gains up to `g − 1` inbound connections per group, against
+  its `max_connections`), and only where the proposer is a member in this node's `peers`. A direct route always wins:
+  no electorate route opens to a proposer that is already a forwarding target or pinned here
+  (`ElectorateRoutes::warm` returns `Warm::Direct` first), whichever condition sent the vote `Individual`; that route
+  carries the vote. At the proposer itself the vote is addressed to this node and stays local: nothing is sent and no
+  route opens.
 
 **A `Group` proposal on a plain `grp/` roster keeps the group's scope**, as before #874, and so does **a verified
 electorate larger than `k`** at a voter with no direct route to its proposer: no route opens there, and an unrouted vote

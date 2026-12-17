@@ -1097,6 +1097,13 @@ impl IdentityLedger {
     /// uses [`Self::publish_own`]). Registered only if the store **still** holds `bytes` when the lock is held: `bytes`
     /// were read before it, and a registration of bytes this node has since replaced at `path` would have
     /// [`republish_own`] write them back. Whether it registered.
+    ///
+    /// **Start-up only.** Its callers are the start-up scans (`publish_own_certificate`, `adopt_own_revocations`),
+    /// which pass bytes they have just read from the store. A caller after start-up that means this node to keep a
+    /// record uses [`Self::publish_own`] instead: if a peer has overwritten or tombstoned the record since `bytes` were
+    /// read, `own` registers nothing and returns `false`, so [`republish_own`] never restores it; `publish_own` writes
+    /// and registers as one step. At start-up a `false` only means the store changed between the scan's read and the
+    /// lock, which the compare exists to catch; its callers drop it, so the function is not `#[must_use]`.
     pub(crate) fn own(&self, ctx: &CoreCtx, path: String, bytes: Vec<u8>) -> bool {
         let _order = self.own_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if mycelium_core::ops::kv_get(ctx, &path).as_deref() != Some(bytes.as_slice()) {

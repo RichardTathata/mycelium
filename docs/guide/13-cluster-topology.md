@@ -105,9 +105,10 @@ fully formed is invisible to existing members.
 config.bootstrap_peers = vec![NodeId::new("seed.internal", 7947)?];
 ```
 
-Every worker dials the seed. Once the seed's peer list propagates, workers
-discover each other and form a full mesh (or a partial mesh if
-`max_active_connections` is set).
+Every worker dials the seed. Once membership propagates, workers discover
+each other. Up to 9 nodes they form a full mesh; beyond that the default auto
+fan-out (`gossip_fanout = 0`, `k ≈ 2·⌈log2 N⌉`) makes it a partial mesh, which
+`max_active_connections` can bound further.
 
 **Use when:** development, single-datacenter demos, clusters of ≤ 10 nodes.
 
@@ -227,7 +228,7 @@ embedded appliance, a fixed edge cluster).
 - Topology is fixed at the bootstrap list — no dynamic discovery needed.
 - If any node is temporarily down, others do not notice during their own
   startup because they reach the remaining nodes.
-- Set `max_active_connections = 0` (unlimited) and `max_peers = cluster_size`
+- Set `max_active_connections = 0` (no ceiling) and `max_peers = cluster_size`
   to keep the topology exactly as configured and prevent the health monitor
   from adding transient peers.
 
@@ -248,12 +249,29 @@ config.bootstrap_peers = vec![
     NodeId::new("seed-1", 7947)?,
     NodeId::new("seed-2", 7947)?,
 ];
-config.max_active_connections = 12;  // each node maintains ~12 outbound TCP conns
+config.max_active_connections = 12;  // each node's active set: at most 12 peers
 ```
 
-Bootstrap peers are **always included** in the active connection set.
-The remaining slots (`max_active_connections - len(bootstrap_peers)`) are
-filled from discovered peers, rotated on each topology change.
+The cap bounds the **active set** — the peers a node forwards gossip to (and,
+with SWIM off, pings), whose writers it keeps warm. It does not bound every
+outbound connection. Among the writers outside it: the connection handler
+(`mycelium-core/src/connection.rs`) answers a new sender's `Ping` with a
+ping-back and an anti-entropy pull, and a `StateRequest` with a `StateResponse`;
+with SWIM off, the health monitor sends its start-up hello and pull to each
+bootstrap peer, and a pull to a bootstrap peer that reappears; and pins
+(`connect_peer`), control lanes and electorate routes. Such a writer to a peer
+outside the active set idle-closes after `writer_idle_timeout_secs` (30 s by
+default).
+
+Bootstrap peers are not always in the active set. Under SWIM (the default) a
+seed is an ordinary candidate (except at its keepers, which pin it at any size) while a node knows no more than
+`k + k/3` peers.
+Past that the node de-pins its bootstrap peers every health tick, keeping a
+bootstrap peer only if it is one of the `BOOTSTRAP_KEEPERS` (3) members nearest
+that peer by rendezvous rank in its own view (#917), and keeping at most
+`k − 1` bootstrap peers in all. The remaining slots are filled from discovered
+peers. With SWIM off, bootstrap peers are retained while the node knows fewer
+than 8 peers.
 
 Gossip propagation with K active connections per node reaches the full
 cluster in ≈ `log(N) / log(K)` hops. At K=12 this is ≤ 4 hops for N up to
@@ -280,14 +298,14 @@ cluster in ≈ `log(N) / log(K)` hops. At K=12 this is ≤ 4 hops for N up to
 | Parameter | Default | When to change |
 |---|---|---|
 | `bootstrap_peers` | `[]` | Always set in production |
-| `max_active_connections` | `0` (unlimited) | Set to 12–20 for clusters of 20+ nodes |
+| `max_active_connections` | `0` (no ceiling) | Set to 12–20 for clusters of 20+ nodes |
 | `max_peers` | unlimited | Cap for fixed-topology clusters; leave unlimited for dynamic |
 | `max_forwarding_peers` | unlimited | Set to `bootstrap_peers.len()` to pin topology to the seed mesh |
-| `ping_peer_sample_size` | 8 | Raise to 16–32 on large clusters for faster topology convergence |
+| `ping_peer_sample_size` | 20 | SWIM off: raise to 32 on large clusters for faster topology convergence. Under SWIM membership travels on its UDP gossip (`swim_gossip_updates`); this only sizes the sample a ping-back carries |
 | `writer_channel_depth` | 1024 | Covers `N × fanout` up to N=256 at fan-out 4; raise beyond that or for bulk-write bursts |
 | `reconnect_backoff_secs` | 5 | Raise to 30–60 on large clusters to avoid reconnect storms after partitions |
-| `health_check_interval_secs` | 5 | Controls how quickly dead peers are detected and evicted |
-| `peer_eviction_intervals` | 3 | Evict after this many missed pings (default: 15 s at 5 s interval) |
+| `health_check_interval_secs` | 10 | SWIM off: how quickly dead peers are detected and evicted. Under SWIM the failure detector evicts (`swim_probe_interval_ms`, `swim_suspicion_timeout_ms`); this still sets the health tick (active-set reconcile; × `peer_eviction_intervals`, the anti-entropy resync window) |
+| `peer_eviction_intervals` | 3 | SWIM off: evict after this many missed pings (30 s at the 10 s default). Under SWIM the failure detector evicts, and this sizes the anti-entropy resync window ([tuning: transport modes](../operations/tuning.md#gossip-transport-modes--swim-default-vs-legacy-tcp-ping)) |
 
 All parameters are settable via environment variables (prefix: `GOSSIP_`).
 See `GossipConfig::apply_env_overrides` or run with `RUST_LOG=debug` to
@@ -343,20 +361,23 @@ write. No coordinator is required; no recovery procedure is needed.
 
 | Cluster size | Seeds | `max_active_connections` | `writer_channel_depth` | Notes |
 |---|---|---|---|---|
-| 1–5 nodes | N/A | 0 (unlimited) | 1024 (default) | Full mesh by default |
-| 6–20 nodes | 2 | 0 (unlimited) | 1024 (default) | Monitor `dropped_frames` |
-| 21–50 nodes | 2–3 | 12 | 1024 (default) | Partial mesh; raise `ping_peer_sample_size` to 16 |
+| 1–5 nodes | N/A | 0 (no ceiling) | 1024 (default) | Full mesh by default |
+| 6–20 nodes | 2 | 0 (no ceiling) | 1024 (default) | Monitor `dropped_frames` |
+| 21–50 nodes | 2–3 | 12 | 1024 (default) | Partial mesh |
 | 51–100 nodes | 2–3 | 12 | 1024 (default) | Set `max_active_connections` **before** 50 — see cliff note below |
 | 101–500 nodes | 3 | 15–20 | 2048 | Raise `ping_peer_sample_size` to 32 |
 | 500+ nodes | 3–5 | 20 | 4096 | Consider multi-datacenter seed placement |
 
 ### The O(N²) TCP connection cliff
 
-With `max_active_connections = 0` (unlimited), each node opens one outbound
-TCP connection to every peer it knows about. For a cluster of N nodes this
-produces N×(N−1)/2 total connections across the cluster:
+In a full mesh each node opens one outbound TCP connection to every peer it
+knows about. For a cluster of N nodes this produces N×(N−1)/2 total connections
+across the cluster. The default auto fan-out (`gossip_fanout = 0`,
+`k ≈ 2·⌈log2 N⌉`, at least 8) is a full mesh only up to 9 nodes; a fixed
+`gossip_fanout` of N − 1 or more with no `max_active_connections` is a full mesh
+at any size:
 
-| N | Total TCP connections (unlimited) | Docker bridge iptables FORWARD entries |
+| N | Total TCP connections (full mesh) | Docker bridge iptables FORWARD entries |
 |---|---|---|
 | 10 | 45 | ~45 |
 | 20 | 190 | ~190 |
@@ -370,7 +391,7 @@ Above that, new TCP connections start timing out at the OS level (errno 110,
 chain limitation. The mitigation is `max_active_connections`:
 
 ```rust
-// Each node maintains at most K outbound connections
+// Each node's active set (forwarding targets; with SWIM off, also ping targets) holds at most K peers
 config.max_active_connections = 12;
 ```
 
@@ -385,8 +406,10 @@ Alternative infrastructure fixes that remove the cliff entirely:
 - Switch Docker network driver to `macvlan` (bypasses bridge iptables)
 - Enable Linux `nftables` (hash-table replacement for the linear iptables chain)
 
-A v2 structural fix (SWIM-style hybrid TCP/UDP transport) is on the roadmap —
-see `ROADMAP.md` *v2.0 Milestones* item 5.
+The structural fix, the SWIM-style hybrid TCP/UDP transport, ships and is on
+by default (`swim_failure_detector = true`): liveness probes are UDP and leave
+no conntrack or iptables FORWARD state, and each node keeps about `2k`
+persistent TCP connections ([tuning: transport modes](../operations/tuning.md#gossip-transport-modes--swim-default-vs-legacy-tcp-ping)).
 
 ---
 
@@ -398,7 +421,7 @@ cause join failures for other nodes. Use dedicated, long-lived seed processes.
 **Single seed in production** — One seed going down for maintenance blocks
 all new joins. Use at least two seeds on separate hosts.
 
-**Unlimited connections on large clusters** — O(N²) TCP connections saturate
+**A full mesh on a large cluster** — O(N²) TCP connections saturate
 the Linux bridge iptables FORWARD chain at ~50 nodes in Docker. Set
 `max_active_connections = 12` for any cluster that may exceed 20 nodes.
 
