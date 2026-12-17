@@ -105,19 +105,19 @@ impl KvHandle {
     /// receipt path (item 1 PR 2; record `docs/design/contracts-receipts.md`).
     ///
     /// Where [`set`](Self::set) answers `bool` (was it queued for gossip?), this answers a
-    /// [`WriteReceipt`]: the **local-application** rung (`Applied`, or `Superseded` when a newer
+    /// [`WriteReceipt`](crate::receipt::WriteReceipt): the **local-application** rung (`Applied`, or `Superseded` when a newer
     /// value already held the key) and the **local-sync** rung (`OnDisk` only when this node
     /// actually synced it; `Buffered` under `SyncMode::Async`/`Os`; `Failed` when durability was
     /// not established — which is *not* the same as "the record is absent"; `NotConfigured` when
     /// nothing was promised). It claims no rung above: nothing here says a peer holds the write.
     ///
-    /// `op` is the caller's [`OperationId`] — stable across retries, so a retry is recognisable.
+    /// `op` is the caller's [`OperationId`](crate::receipt::OperationId) — stable across retries, so a retry is recognisable.
     /// Retry through [`retry_with_receipt`](Self::retry_with_receipt), never by calling this
     /// again: that would tick a fresh HLC and re-rank the same operation under LWW.
     ///
     /// # Errors
-    /// [`ReceiptError::Rejected`] when the write is refused before anything is applied (an
-    /// oversized key + value); [`ReceiptError::StoreFull`] when this node's store refused it at its
+    /// [`ReceiptError::Rejected`](crate::receipt::ReceiptError::Rejected) when the write is refused before anything is applied (an
+    /// oversized key + value); [`ReceiptError::StoreFull`](crate::receipt::ReceiptError::StoreFull) when this node's store refused it at its
     /// live-entry cap — nothing applied, appended or gossiped (engineering review ER43).
     pub async fn set_with_receipt<K: Into<Arc<str>>>(
         &self,
@@ -152,7 +152,7 @@ impl KvHandle {
     /// **Stamp an operation before dispatching it**, so it can be retried safely even if the
     /// receipt — or the whole process — is lost (contracts axis item 1 PR 3).
     ///
-    /// The returned [`PreparedWrite`] carries the operation's identity, its target, a binding of
+    /// The returned [`PreparedWrite`](crate::receipt::PreparedWrite) carries the operation's identity, its target, a binding of
     /// its content, and the HLC that **every** attempt will reuse. Commit it with
     /// [`commit_prepared`](Self::commit_prepared) or
     /// [`commit_prepared_requiring_sync`](Self::commit_prepared_requiring_sync), as often as
@@ -183,8 +183,8 @@ impl KvHandle {
     /// never a silent overwrite of the newer value.
     ///
     /// # Errors
-    /// [`ReceiptError::Conflict`] if `value` is not the content the token was prepared for;
-    /// [`ReceiptError::StoreFull`] as for [`set_with_receipt`](Self::set_with_receipt).
+    /// [`ReceiptError::Conflict`](crate::receipt::ReceiptError::Conflict) if `value` is not the content the token was prepared for;
+    /// [`ReceiptError::StoreFull`](crate::receipt::ReceiptError::StoreFull) as for [`set_with_receipt`](Self::set_with_receipt).
     pub async fn commit_prepared(
         &self,
         prepared: &crate::receipt::PreparedWrite,
@@ -256,9 +256,9 @@ impl KvHandle {
     /// group-committed batch) and replay after a restart (`ops::kv_set_requiring_sync`'s doc).
     ///
     /// # Errors
-    /// [`ReceiptError::DurabilityNotEstablished`] when this node has no persistence configured, or
+    /// [`ReceiptError::DurabilityNotEstablished`](crate::receipt::ReceiptError::DurabilityNotEstablished) when this node has no persistence configured, or
     /// when the forced write or sync failed — in both cases nothing was applied.
-    /// [`ReceiptError::Rejected`] for an oversized key + value. [`ReceiptError::StoreFull`] when the
+    /// [`ReceiptError::Rejected`](crate::receipt::ReceiptError::Rejected) for an oversized key + value. [`ReceiptError::StoreFull`](crate::receipt::ReceiptError::StoreFull) when the
     /// store's live-entry cap would refuse it — checked before the WAL is touched (ER43).
     pub async fn set_requiring_sync<K: Into<Arc<str>>>(
         &self,
@@ -317,10 +317,10 @@ impl KvHandle {
     ///    tick, so the same logical operation ranks identically under LWW however many times it is
     ///    attempted. Without this a late retry could overwrite a newer value that had legitimately
     ///    superseded it.
-    /// 2. **Same identity, different content is a [`ReceiptError::Conflict`]** — nothing is
+    /// 2. **Same identity, different content is a [`ReceiptError::Conflict`](crate::receipt::ReceiptError::Conflict)** — nothing is
     ///    written. An identity that meant two things would make every receipt about it ambiguous.
     ///
-    /// The returned receipt carries a **fresh** [`AttemptId`], so every delivery is
+    /// The returned receipt carries a **fresh** [`AttemptId`](crate::receipt::AttemptId), so every delivery is
     /// distinguishable — including two retries from the same prior receipt, which happens when a
     /// retry's response is lost or when replacement workers share the last receipt they saw. Use
     /// [`retry_with_receipt_as`](Self::retry_with_receipt_as) to mint the identity yourself.
@@ -441,7 +441,7 @@ impl KvHandle {
 
     /// Counts distinct senders of `kind` within `window` using Layer I as evidence.
     ///
-    /// Unlike [`quorum`](crate::GossipAgent::quorum), which reads the in-memory sender
+    /// Unlike [`MeshHandle::quorum`](crate::MeshHandle::quorum), which reads the in-memory sender
     /// log, this reads `sys/quorum/{kind}/` from the KV store — durable across restarts.
     pub fn quorum_persistent(&self, kind: &str, window: Duration) -> usize {
         use crate::signal::kv_ns;
@@ -559,7 +559,7 @@ impl KvHandle {
     /// processes a stream at a time* (an exact-once ordered consumer with failover), **not**
     /// load-balanced work-sharing across the group. For competitive, load-balanced
     /// exactly-once *work distribution* (each item claimed by exactly one of many workers),
-    /// use a work queue — the [`mycelium-tuple-space`] companion, which claims each item
+    /// use a work queue — the `mycelium-tuple-space` companion, which claims each item
     /// atomically. A single shared, advancing offset (this API) fundamentally cannot do
     /// competitive per-item consumption; that is a different pattern. See the
     /// `log-group vs work-queue` architecture note and issue #149.

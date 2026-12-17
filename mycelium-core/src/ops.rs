@@ -665,7 +665,7 @@ pub async fn kv_set_async(ctx: &CoreCtx, key: Arc<str>, value: Bytes) -> bool {
 /// (`OnDisk` / `Buffered` / `Failed` / `NotConfigured`). It does **not** claim any rung above:
 /// nothing here establishes that a peer holds the operation.
 ///
-/// A write the store's live-entry cap refuses is [`ReceiptError::StoreFull`]: nothing applied, appended or
+/// A write the store's live-entry cap refuses is [`ReceiptError::StoreFull`](crate::receipt::ReceiptError::StoreFull): nothing applied, appended or
 /// gossiped (engineering review ER43 — it was `Ok` with `application: Refused`, appended and gossiped).
 ///
 /// `stamp` re-submits a **pre-stamped** update: a retry must reuse its first attempt's HLC rather
@@ -745,7 +745,7 @@ pub async fn kv_set_with_receipt(
 /// The ordering is deliberately the reverse of every other write site: **persist → apply → gossip**.
 /// `append_sync` forces an `fdatasync` in every [`SyncMode`](crate::config::SyncMode), and only when
 /// it returns does the value become visible locally or reach a peer. A caller that receives
-/// [`ReceiptError::DurabilityNotEstablished`] therefore knows something the ordinary path can never
+/// [`ReceiptError::DurabilityNotEstablished`](crate::receipt::ReceiptError::DurabilityNotEstablished) therefore knows something the ordinary path can never
 /// tell it: **nothing became visible at this node** — no reader saw it, no subscriber fired, nothing
 /// gossiped.
 ///
@@ -769,7 +769,7 @@ pub async fn kv_set_with_receipt(
 /// receipt that claims nothing: the caller asked for durability as a contract, and a node that
 /// cannot provide it must say so (posture rule 3(i) — prevention requested by the caller).
 ///
-/// A write the store's live-entry cap would refuse is [`ReceiptError::StoreFull`], decided **before** the WAL is
+/// A write the store's live-entry cap would refuse is [`ReceiptError::StoreFull`](crate::receipt::ReceiptError::StoreFull), decided **before** the WAL is
 /// touched: the write holds a live-entry slot ([`store::reserve_slot`](crate::store::reserve_slot)) from before its
 /// sync to its apply, so the record synced is the one applied (engineering review ER43 and its review, S1).
 pub async fn kv_set_requiring_sync(

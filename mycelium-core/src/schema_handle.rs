@@ -11,7 +11,7 @@
 //!    [`seed_schemas_from_dir`](SchemaHandle::seed_schemas_from_dir)) at node
 //!    startup or in CI to write the schema into the KV ring.
 //! 3. Anti-entropy propagates the schema to every node automatically.
-//! 4. Callers inspect schemas from [`resolve`](crate::GossipAgent::resolve) results
+//! 4. Callers inspect schemas from `CapabilitiesHandle::resolve` (in `mycelium`) results
 //!    via the inline `input_schema` / `output_schema` fields — no separate
 //!    lookup required. [`SchemaHandle::get_schema`] provides the authoritative KV
 //!    record; [`SchemaHandle::list_schemas`] enumerates the full catalogue.
@@ -107,7 +107,7 @@ impl SchemaHandle {
     /// the winner silently. `Conflict` is returned only when a prior write has
     /// already propagated to this node before the check runs. For a hard
     /// serialisation guarantee, restrict publishing to a single node (e.g. your
-    /// CI pipeline) or use [`consistent_set`](crate::GossipAgent::consistent_set) directly.
+    /// CI pipeline) or use `ConsensusHandle::consistent_set` (in `mycelium`) directly.
     ///
     /// # Errors
     ///
