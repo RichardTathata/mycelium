@@ -246,8 +246,8 @@ impl ElectorateRoutes {
 
 /// **The group's conditions for a route** (§8.2 point 2), once the listener has checked the switch and the `Group`
 /// scope (`ConsensusEngine::warm_electorate_route`), beside [`ElectorateRoutes::warm`]'s own (the proposer not already
-/// a forwarding target or pinned; the set's bound): the group (`g` members: the electorate's, or the `grp/` roster's)
-/// no larger than `k`; the proposer a member; and the proposer in this node's own view of the membership (`peers`).
+/// a forwarding target or pinned; the set's bound): the verified electorate (`g` members, from `electorate_view`; a
+/// plain `grp/` roster is never read, so a group without one opens no route) no larger than `k`; the proposer a member; and the proposer in this node's own view of the membership (`peers`).
 #[cfg(feature = "consensus")]
 pub(crate) fn route_wanted(g: usize, k: usize, member: bool, in_peers: bool) -> bool {
     group_fits(g, k) && member && in_peers
