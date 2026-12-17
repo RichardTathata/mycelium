@@ -42,17 +42,23 @@ make doc-check                                              # rustdoc, warnings 
 
 **rustdoc is a gate, crate by crate** (2026-12-17). `make doc-check` (called by `make check`; the same lines run in
 CI's Clippy job) runs `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p <crate>` over **public items only**, for each
-crate made clean so far — `mycelium-core` first, twice: the shipped features (`tls,metrics,compliance`) and CI's test
-line with the provisional OID switches. Until then nothing ran rustdoc with warnings denied, and the docs had drifted:
-66 broken or private intra-doc links in core, 226 in the root lib's public items (365 with `--document-private-items`).
+crate made clean so far, twice each: the shipped features and CI's test line with the provisional OID switches —
+`mycelium-core` (`tls,metrics,compliance`) and, since 2026-12-17's part 4c, the root `mycelium` crate
+(`tls,metrics,a2a,llm,compliance`; both lines carry `compliance`, as `AuditRecord` and the audit surface exist only
+under it). Each line documents the crate's binaries too (`skillrunner`). Until then nothing ran rustdoc with warnings denied, and the docs had drifted:
+66 broken or private intra-doc links in core, 205 distinct in the root lib's public items (226 as rustdoc reports them,
+365 with `--document-private-items`), fixed over #1022–#1029 and part 4c.
 Three shapes recur. **An outer `///` on a `pub mod` beside the module's own `//!` docs** makes rustdoc resolve every
 link in the combined doc from the *parent* scope, so a module's links to its own items break (`consent_key`,
 `sim_seam`); keep a module's docs in one place. **A link to an item behind a feature the doc build lacks** — a test
 switch, a `test-support` helper, `mycelium_sim` — is plain backticks, as is **a link from a public doc to a private
 item** (the published page cannot follow it). **Core cannot link up** to `mycelium`'s items (`GossipAgent`,
-`ConsensusHandle`); it names them in backticks. Not gated yet: core's *default*-feature build (7 links in `tls.rs`,
+`ConsensusHandle`); it names them in backticks. **A module `lib.rs` re-exports from the private `agent`**
+(`pub use agent::door;`) is inlined at the crate root, so its `//!` links resolve from the root whatever outer doc it
+carries: they need `crate::` paths. Not gated yet: core's *default*-feature build (7 links in `tls.rs`,
 the always-compiled shell of a `tls`-only module, to `tls` items) — docs.rs builds core with `tls,metrics,compliance`
-(`[package.metadata.docs.rs]`), the gate's first line — and `--document-private-items` (core is clean that way too).
+(`[package.metadata.docs.rs]`), the gate's first line, and the root crate with `tls,metrics,a2a,llm,compliance`, its
+first line — and `--document-private-items` (core is clean that way too; the root crate is not).
 
 **The KV namespace table is a gate, not a lint item** (2026-10-10). `check-kv-namespaces.sh` enumerates the
 slash-bearing `const`/`static` `&str` literals, `format!("seg/…")` heads and first literals of KV calls in every

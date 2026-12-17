@@ -12,6 +12,11 @@ readme = "README.md"
 keywords = ["distributed-systems", "gossip", "p2p", "protocol"]
 categories = ["network-programming", "asynchronous"]
 
+# docs.rs builds the shipped features: without `tls` and `compliance` the identity, audit and evaluator surface is
+# absent. The same set is the first `mycelium` line of `make doc-check` (rustdoc, warnings denied).
+[package.metadata.docs.rs]
+features = ["tls", "metrics", "a2a", "llm", "compliance"]
+
 [features]
 default = ["cli", "gateway", "consensus"]
 cli = ["dep:tracing-subscriber"]

@@ -71,7 +71,7 @@ impl AuditRecord {
 /// **Without `compliance`:** falls back to a plain JSON entry at
 /// `audit/{ts_unix_nanos}/{node_id}` — no signing/chaining is possible without
 /// the identity key, so the legacy time-sorted trail remains. The raw KV routes refuse `audit/`, so the
-/// dashboard reads these through this binary's own route ([`invocations_json`]).
+/// dashboard reads these through this binary's own route (`invocations_json`, built without `compliance`).
 pub(crate) fn write_audit(agent: &Arc<GossipAgent>, rec: &AuditRecord) {
     #[cfg(feature = "compliance")]
     {

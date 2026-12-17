@@ -269,7 +269,9 @@ PY
   tree all-features; plant_in all-features docker/Dockerfile.node '--bin mycelium --features "$NODE_FEATURES"' '--bin mycelium --all-features'; refused all-features "a release build with --all-features"
   tree stem-feature; plant_in stem-feature mycelium-wasm-host/Cargo.toml 'stem = ["dep:tracing-subscriber"' 'stem = ["mycelium/provisional-consent-grade", "dep:tracing-subscriber"'; refused stem-feature "a release feature that enables provisional-consent-grade through a dependency"
   tree core-default; plant_in core-default mycelium-core/Cargo.toml 'default = []' 'default = ["provisional-ca-generation"]'; refused core-default "a published crate's default enabling provisional-ca-generation"
-  tree docs-rs; printf '\n[package.metadata.docs.rs]\nall-features = true\n' >>"$dir/trees/docs-rs/Cargo.toml"; refused docs-rs "docs.rs building with all features"
+  # The root manifest has its own docs.rs table, so the plant replaces its features line: an appended second table is
+  # invalid TOML, and the check would refuse it by crashing, not by finding the fault.
+  tree docs-rs; plant_in docs-rs Cargo.toml 'features = ["tls", "metrics", "a2a", "llm", "compliance"]' 'all-features = true'; refused docs-rs "docs.rs building with all features"
   tree no-build; plant_in no-build docker/Dockerfile.node 'cargo build --release --locked --bin mycelium' 'true --bin mycelium'; plant_in no-build docker/Dockerfile.node 'cargo build --release --locked -p mycelium-wasm-host' 'true -p mycelium-wasm-host'
   if run --release --root "$dir/trees/no-build" "$dir/oids.rs" >/dev/null 2>&1; then echo "self-test: (no-build) a Dockerfile.node with no cargo build line passed"; ok=0; fi
   # #885's review: shapes of a release build the parser did not read, each failing open. Every plant below adds a root

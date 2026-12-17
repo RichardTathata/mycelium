@@ -9,6 +9,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **rustdoc gates the root `mycelium` crate too** (2026-12-17). Doc comments, build config and docs only; no behaviour
+  change. `make doc-check` and CI's Clippy job now also run `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p
+  mycelium` over public items, under `tls,metrics,a2a,llm,compliance` and under CI's test line with `compliance` and
+  the provisional OID switches; the root crate's `[package.metadata.docs.rs]` builds the first set. The last links are
+  fixed: `GossipAgent::signal_window`'s doc named a `route_to` that is not in the build (its file, `signal_ops.rs`, is
+  not a module) and a `suggest_leader` that is `CapabilitiesHandle`'s; `ServiceHandle`'s RPC verbs,
+  `GossipError::InvalidField`, `ConsensusResult` and `NodeTls::activate` carry their paths; crate-private items
+  (`agent::gateway_caller`, `seal_and_write`) and skillrunner's `invocations_json`, which exists only without
+  `compliance`, are named in backticks. `check-release-blockers.sh`'s root docs.rs self-test case plants into the new
+  table instead of appending a second one.
 - **A cancel's answer is bounded; past the bound it is `delivery_unknown`** (identity-and-lifecycle §9 O17, the
   maintainer's decision of 2026-12-17; [deprecations §231](docs/guide/deprecations.md)). **Behaviour change.** `/a2a`
   `tasks/cancel` (and `CancelTask`) waits for the revocation's durable write — and, where a send is parked, for the
