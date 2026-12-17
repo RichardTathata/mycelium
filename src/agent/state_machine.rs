@@ -317,7 +317,7 @@ impl AgentStateMachine {
     ///
     /// **Commit discipline (M2 Run-28 fix):** guards are fast-failed against a
     /// snapshot, but the *authoritative* check happens at commit time inside
-    /// [`try_commit`](Self::try_commit) — a validate-and-swap under the state
+    /// the private `try_commit` — a validate-and-swap under the state
     /// lock, retried if the state moved (e.g. a timeout fired during the
     /// approval `await`). Budget counters are checked *and reserved* while the
     /// lock is held, so two racing transitions can never both pass the same

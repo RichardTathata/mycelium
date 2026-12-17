@@ -818,8 +818,9 @@ pub(crate) async fn release_unspent_grant_claim(ctx: &Arc<TaskCtx>, preflight: &
 pub(crate) const ENFORCEMENT_POINT_MCP: &str = "gateway:mcp/tools/call";
 
 /// What the gateway's action preflight decided for a route a **companion** mounts
-/// (`with_http_routes`) — [`GossipAgent::gateway_preflight`]'s answer, carried back to
-/// [`GossipAgent::gateway_record_execution`] once the dispatch has happened.
+/// (`with_http_routes`) — [`GossipAgent::gateway_preflight`](crate::GossipAgent::gateway_preflight)'s answer, carried
+/// back to [`GossipAgent::gateway_record_execution`](crate::GossipAgent::gateway_record_execution) once the dispatch
+/// has happened.
 ///
 /// Opaque on purpose: it exists so a companion's door runs the same preflight `/mcp`, `/a2a` and
 /// `/gateway/llm/call` run — evaluator, mandate assessment, evidence record — without the
@@ -847,7 +848,7 @@ pub struct GatewayRefusal {
 impl GatewayPreflight {
     /// `Some` when the dispatch must not happen. `None`: proceed (permitted, or no evaluator is
     /// attached), then report the outcome with
-    /// [`GossipAgent::gateway_record_execution`].
+    /// [`GossipAgent::gateway_record_execution`](crate::GossipAgent::gateway_record_execution).
     pub fn refusal(&self) -> Option<GatewayRefusal> {
         #[cfg(feature = "tls")]
         if let Preflight::Refuse(r) = &self.inner {

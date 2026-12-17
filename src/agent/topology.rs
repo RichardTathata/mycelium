@@ -105,7 +105,7 @@ impl GossipAgent {
 
     /// Returns the groups this node has currently joined.
     ///
-    /// Reflects the local [`Boundary`] state at the moment of the call. Useful for
+    /// Reflects the local [`Boundary`](crate::signal::Boundary) state at the moment of the call. Useful for
     /// diagnostics and Layer 3 routing decisions that depend on group membership.
     pub fn groups(&self) -> Vec<Arc<str>> {
         self.task_ctx.signal_boundary.read().groups.iter().cloned().collect()

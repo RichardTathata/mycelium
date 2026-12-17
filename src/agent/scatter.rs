@@ -1,6 +1,6 @@
 //! Scatter-gather: fan-out RPC with configurable minimum-reply threshold.
 //!
-//! [`ServiceHandle::scatter_gather`] fans out identical requests to a list of
+//! [`ServiceHandle::scatter_gather`](crate::ServiceHandle::scatter_gather) fans out identical requests to a list of
 //! target nodes in parallel via the existing [`ServiceHandle::rpc_call`]
 //! primitive, collects replies as they arrive, and returns as soon as
 //! `min_ok` successful replies have been received — aborting the remaining
@@ -18,7 +18,7 @@ pub struct ScatterResult {
     pub payload: Bytes,
 }
 
-/// Error returned by [`ServiceHandle::scatter_gather`].
+/// Error returned by [`ServiceHandle::scatter_gather`](crate::ServiceHandle::scatter_gather).
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScatterError {

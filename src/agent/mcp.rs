@@ -20,7 +20,7 @@ use tracing::warn;
 
 use super::TaskCtx;
 
-/// Handle returned by [`McpHandle::register_mcp_tool`].
+/// Handle returned by [`McpHandle::register_mcp_tool`](crate::McpHandle::register_mcp_tool).
 ///
 /// Dropping this handle withdraws this registration of the tool's KV entry
 /// (`tools/{name}/{node_id}`) and stops the handler task. Of two registrations of one name on this node, the
@@ -757,7 +757,7 @@ pub(super) async fn await_shutdown(rx: &mut watch::Receiver<bool>) {
 
 // ── MCP client role ───────────────────────────────────────────────────────────
 
-/// Handle returned by [`McpHandle::connect_mcp_server`].
+/// Handle returned by [`McpHandle::connect_mcp_server`](crate::McpHandle::connect_mcp_server).
 ///
 /// Dropping this handle tombstones all KV entries registered on behalf of the
 /// remote server and stops the proxy task. While live, the remote server's

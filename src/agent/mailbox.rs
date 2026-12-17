@@ -164,7 +164,7 @@ enum Sink {
     Acked { tx: mpsc::Sender<AckedEvent>, in_flight: InFlight },
 }
 
-/// Cancels the corresponding [`ServiceHandle::open_mailbox`]
+/// Cancels the corresponding [`ServiceHandle::open_mailbox`](crate::ServiceHandle::open_mailbox)
 /// background task on drop.
 pub struct MailboxHandle {
     pub(crate) _cancel: oneshot::Sender<()>,
@@ -416,7 +416,7 @@ pub(crate) fn deliver_event_at(
 
 /// Opens a mailbox for events of `kind` addressed to `self_node_id`.
 ///
-/// Free-function variant of [`ServiceHandle::open_mailbox`] for callers that
+/// Free-function variant of [`ServiceHandle::open_mailbox`](crate::ServiceHandle::open_mailbox) for callers that
 /// hold only `Arc<TaskCtx>`. The `shutdown_rx` must come from the owning
 /// agent's broadcast (available on `HttpCtx::shutdown_rx`).
 pub(crate) fn open_mailbox_ctx(

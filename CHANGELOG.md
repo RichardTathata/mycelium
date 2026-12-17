@@ -9,6 +9,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Docs: the root crate's broken intra-doc links, part 3 — most of the rest of `src/agent/`** (2026-12-17). Doc
+  comments only; no behaviour change. Under CI's feature line, 25 of the root crate's 205 distinct rustdoc errors on
+  main are in these 14 files and are fixed. Links written as if `GossipAgent` or a handle were in scope now carry
+  their path (`crate::ServiceHandle::{open_mailbox, emit_reliable, scatter_gather}`, `crate::McpHandle::…`,
+  `crate::ConsensusHandle::distributed_lock`, `crate::GossipError::InvalidField`, `crate::signal::Boundary`, …).
+  Methods the docs gave to `GossipAgent` that live elsewhere now name their owner:
+  `KvQuorumExt::set_with_min_acks`, `ServiceHandle::emit_sharded`, `ConsensusHandle::consistent_set`.
+  `LockService`'s docs pointed at its module's docs, which are private and so not published; they now say where that
+  guidance is. The private `try_commit` is named in backticks.
 - **Docs: the root crate's broken intra-doc links, part 2 — the first half of `src/agent/`** (2026-12-17). Doc
   comments only; no behaviour change. Under CI's feature line, these 14 files held 49 of the root crate's 205 distinct
   rustdoc errors on main; 48 are fixed. The one left, `crate::AuditRecord` in `action_evaluator.rs`, resolves only

@@ -205,8 +205,8 @@ mod floor_tests {
     }
 }
 
-/// Error returned by [`GossipAgent::set_with_min_acks`] when the durability threshold
-/// is not reached within the timeout.
+/// Error returned by [`KvQuorumExt::set_with_min_acks`](crate::KvQuorumExt::set_with_min_acks) when the durability
+/// threshold is not reached within the timeout.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum QuorumError {

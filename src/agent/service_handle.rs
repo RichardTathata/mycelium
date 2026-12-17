@@ -25,7 +25,8 @@ use super::scatter::{ScatterError, ScatterResult};
 use super::sharding::{shard_owner, ShardError};
 use tokio::sync::mpsc;
 
-/// Domain handle for service / communication operations. Obtained via [`GossipAgent::service()`].
+/// Domain handle for service / communication operations. Obtained via
+/// [`GossipAgent::service()`](crate::GossipAgent::service).
 ///
 /// Covers point-to-point RPC, bulk payload transfer, scatter-gather fan-out,
 /// reliable delivery, persistent mailboxes, and consistent-hash sharding.
@@ -274,7 +275,7 @@ impl ServiceHandle {
     /// Sends `payload` to `target` and waits for an explicit ACK.
     ///
     /// The receiver calls `rpc_respond(&req, b"")` to acknowledge.
-    /// Returns [`AckResult::Timeout`] if no ACK arrives within `timeout`.
+    /// Returns [`AckResult::Timeout`](crate::AckResult::Timeout) if no ACK arrives within `timeout`.
     pub async fn emit_reliable(
         &self,
         target:  NodeId,
