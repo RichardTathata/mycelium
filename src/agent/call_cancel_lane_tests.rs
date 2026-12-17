@@ -380,6 +380,10 @@ async fn a_storm_of_cancels_is_bounded_by_the_lane(persist: bool) {
         assert!(until(|| answered() >= 256, Duration::from_secs(60)).await, "every cancel was answered by the shared path: {}", diag());
         assert_eq!(f.unanswered.load(Ordering::Relaxed), 0, "no forward ended unanswered: {}", diag());
     }
+    if let Some(h) = &held_evidence {
+        // The M4 half is not vacuous: the provider's evidence append was held while every forward was served.
+        assert!(until(|| h.reached.load(Ordering::SeqCst) >= 1, Duration::from_secs(10)).await, "VACUOUS: no evidence append of the provider reached the hold");
+    }
     let _ = g.a.kv().set("b1/t4c/after", b"v".to_vec());
     assert!(until(|| p.kv("b1/t4c/after").is_some(), Duration::from_secs(15)).await, "gossip converges");
     drop(lane_hold);

@@ -15,8 +15,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   anti-entropy answer carried the provider's own `sys/quorum/…` evidence back, the provider's reader stopped at it for
   good, and `a_storm_of_cancels_is_bounded_by_the_lane_under_flush_with_the_wal_held` failed `gossip converges` (seen on
   #1025's CI; reproduced locally 1 in 40 under eight parallel runs, the reader stopped between apply and append). A
-  production reader is held by an unacknowledging disk only at the bounded inbound lead (§9 O11, PR 2), never at one
-  record, so the hook now holds only the node's own evidence appends: `append_inbound` takes no hold point. New test
+  production reader waits at the bounded inbound lead or a full writer channel (§9 O11, PR 2), never on one record's
+  ack, so the hook now holds only the node's own evidence appends: `append_inbound` takes no hold point. New test
   `a_received_record_under_a_held_evidence_prefix_does_not_hold_the_reader`, seen failing first.
 - **Docs: the root crate's broken intra-doc links, part 3 — most of the rest of `src/agent/`** (2026-12-17). Doc
   comments only; no behaviour change. Under CI's feature line, 25 of the root crate's 205 distinct rustdoc errors on

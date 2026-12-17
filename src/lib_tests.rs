@@ -6188,7 +6188,8 @@ async fn under_flush_the_reader_takes_another_origins_frame_while_a_burst_waits_
 /// receives — here this node's own evidence echoed back in an anti-entropy `StateResponse`, then the same key in a
 /// `Data` frame — is queued within the bounded inbound lead like any other received record, as a held disk would
 /// leave it (§9 O11, PR 2). Asserted with the hold never released: a later record on the same connection is applied,
-/// and both received records reached the writer without touching the hold.
+/// and both received records reached the writer without touching the hold. The other half is asserted too: the reader's
+/// own evidence append (`append_queued`) still stops at the hold and reaches the writer only once it is released.
 ///
 /// Seen failing first with the hold point on every queued append (the reader's `append_inbound` included): *"poll_until
 /// timed out after 10000ms"* — the reader stopped at the echoed evidence record and never read the next frame. The
@@ -6201,13 +6202,15 @@ async fn a_received_record_under_a_held_evidence_prefix_does_not_hold_the_reader
     let (wal_tx, mut wal_rx) = mpsc::channel::<WalMsg>(1_024);
     let wal = Arc::new(WalHandle::from_parts(wal_tx, crate::config::SyncMode::Flush));
     let held = wal.hold_appends_under("sys/quorum/");
+    let handlers = Arc::new(crate::signal::SignalHandlers::new(Duration::from_secs(600)));
+    handlers.pin_kind("held.probe");
     let store = Arc::new(papaya::HashMap::new());
     let (mut writer, reader) = loopback_pair().await;
     let (gossip_tx, _gossip_rx) = mpsc::channel(1 << 16);
     let (_shutdown, _handle) = spawn_handler_with(
         reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), gossip_tx,
         Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl,
-        HandlerOpts { wal: Some(Arc::clone(&wal)), ..Default::default() },
+        HandlerOpts { wal: Some(Arc::clone(&wal)), signal_handlers: Some(handlers), ..Default::default() },
     );
     let evidence = "sys/quorum/k.probe/127.0.0.1:9101";
     send_wire(&mut writer, &WireMessage::StateResponse {
@@ -6225,7 +6228,22 @@ async fn a_received_record_under_a_held_evidence_prefix_does_not_hold_the_reader
     assert_eq!(keys, [evidence, evidence, "held/after"], "every received record reached the writer, in order");
     assert_eq!(held.reached.load(std::sync::atomic::Ordering::SeqCst), 0, "no received record stopped at the evidence hold");
     assert_eq!(wal.inbound_in_flight(), 0, "every applied record is on the writer's channel");
+
+    // The other half: the reader's **own** evidence append (`append_queued`, a signal of a kind this node keeps
+    // evidence for) still takes the hold, and reaches the writer only once it is released.
+    let signaller = NodeId::new("127.0.0.1", 9103).unwrap();
+    send_wire(&mut writer, &WireMessage::Signal {
+        ttl: 3, nonce: 7_100, sender: signaller.clone(), scope: SignalScope::Cluster,
+        kind: Arc::from("held.probe"), payload: Bytes::from_static(b"p"), hlc_seq: None,
+    }).await;
+    let h = Arc::clone(&held);
+    poll_until(move || h.reached.load(std::sync::atomic::Ordering::SeqCst) >= 1, 10_000).await;
+    let own = format!("sys/quorum/held.probe/{signaller}");
+    assert!(store.pin().get(own.as_str()).is_some(), "the evidence is applied before its held append");
+    assert!(wal_rx.try_recv().is_err(), "the held evidence append has not reached the writer");
     held.release();
+    let got = tokio::time::timeout(Duration::from_secs(10), wal_rx.recv()).await.expect("released").expect("open");
+    assert!(matches!(&got, WalMsg::Append { entry, .. } if entry.key.as_ref() == own), "the released evidence append reached the writer");
 }
 
 /// **Quorum evidence this node's own store refuses is neither appended to its WAL nor gossiped** (§9 O11, PR 2's

@@ -305,15 +305,16 @@ impl WalHandle {
     /// the `Sync` is queued behind the record and its `fdatasync` covers it. Holding the window until
     /// a `flush`-mode ack added nothing but a node with a slow disk answering `Failed` (R8's review).
     ///
-    /// The record is handed over by `append_queued`: under `Flush` it waits while
-    /// the bounded inbound lead is taken, then sends, and **does not await the record's sync** (§9 O11,
+    /// The record is handed over by `queue_without_ack`, the body it shares with the crate's
+    /// `append_queued`: under `Flush` it waits while the bounded inbound lead is
+    /// taken, then sends, and **does not await the record's sync** (§9 O11,
     /// PR 2); `Err` only if the writer is gone. `Async`/`Os`: a `try_send`, its drop counted; always
     /// `Ok`. A task cancelled while the `Flush` append waits drops the window unclosed, which counts a
     /// dropped append.
     ///
     /// A received record is never stopped at the test-only `hold_appends_under`'s point, whatever its
     /// key: that hook holds this node's own evidence appends, and a disk that does not acknowledge holds a received
-    /// record only through the lead, as here.
+    /// record at the bounded lead or a full writer channel, as here, never on one record's ack.
     pub async fn append_inbound(&self, entry: SyncEntry, window: InboundApply<'_>) -> io::Result<()> {
         let r = self.queue_without_ack(entry, false).await;
         window.appended();
@@ -351,7 +352,7 @@ impl WalHandle {
 
     /// [`append_queued`](Self::append_queued)'s body. `evidence`: the record is this node's own evidence append, which
     /// a test's [`hold_appends_under`](Self::hold_appends_under) holds (#1025's flake: a received record held there
-    /// stopped the reader for good, which no disk does under the bounded lead).
+    /// stopped the reader for good; a disk holds the reader at the bounded lead or a full writer channel, never on one record's ack).
     async fn queue_without_ack(&self, entry: SyncEntry, evidence: bool) -> io::Result<()> {
         #[cfg(any(test, feature = "test-support"))]
         if evidence {
@@ -528,7 +529,7 @@ impl WalHandle {
     /// The point [`hold_appends_under`](Self::hold_appends_under) holds: every [`append`](Self::append), and
     /// a connection reader's own evidence append (`append_queued`), so a held WAL acknowledgement of evidence
     /// still holds the reader that writes it. Not a received record (`append_inbound`): held here it stopped
-    /// the reader for good, which a disk does not do under the bounded lead (#1025). Test builds only.
+    /// the reader for good, which a disk does not do: it holds the reader at the bounded lead or a full writer channel, never on one record's ack (#1025). Test builds only.
     #[cfg(any(test, feature = "test-support"))]
     async fn append_hold_point(&self, key: &str) {
         if let Some(h) = self.append_hold.get()
