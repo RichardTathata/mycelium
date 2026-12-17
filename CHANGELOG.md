@@ -40,23 +40,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `what-is-proven.md` now give each Undialable run's ratio separately (about 1.7× in the run of record, about 1.15× in
   the earlier run with one voter dialable). *Check:* `cargo test --lib --features tls,test-frame-filter --
   consensus_votes_to_proposer_tests:: electorate_routes::` and `cargo test -p mycelium-core --lib -- votes_to_proposer
-  an_empty_configuration_file`.
-- **Behaviour change: `consensus_votes_to_proposer` is on by default, and electorate routes with it** (#874 PR 4;
-  `deprecations.md` §229; design note §9). A consensus acceptor that does not set the switch now sends both phase-2
-  vote forms `Individual` to the proposer, as its promises and refusals already go, instead of at the proposal's scope,
-  and opens electorate routes (§227) to the proposers of the verified electorates of at most `k` members it votes in:
-  the other members stop admitting and verifying its votes, `individual_flood_fallbacks` falls for consensus traffic
-  where routes hold, `gossip_signals_delivered_total{kind="consensus.vote"}` falls on non-proposers, and a node opens
-  up to `k` more outbound connections. A configuration file that does not name the key takes the new default (the
-  field no longer carries a field-level `#[serde(default)]`, which would have read a missing key as `false`). **The
-  degraded case:** when a proposer's voters cannot dial it, no route holds and every vote floods; measured, that cost
-  about 1.7× the group's scope (about 21 700 sends against 12 527 over 12 ballots, N = 30, g = 5; the scope arm on a
-  mesh of its own, unpaired; design note §8.10). **Opt out** with `consensus_votes_to_proposer = false` or
-  `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER=false`: votes go at the proposal's scope and no route opens, as in 2.43.0. Nodes
-  on and off mix in any order. The design note's §8.10 and `what-is-proven.md` now give each Undialable run's ratio
-  separately (about 1.7× in the run of record, about 1.15× in the earlier run with one voter dialable). *Check:*
-  `cargo test --lib --features tls,test-frame-filter -- consensus_votes_to_proposer_tests:: electorate_routes::` and
-  `cargo test -p mycelium-core --lib -- votes_to_proposer` (`a_default_node_votes_to_the_proposer_beside_one_that_opts_out`,
+  an_empty_configuration_file` (`a_default_node_votes_to_the_proposer_beside_one_that_opts_out`,
   `the_votes_to_proposer_switch_comes_from_the_environment`,
   `a_file_without_the_votes_to_proposer_key_keeps_the_default_and_a_file_can_opt_out`); the random-partial-mesh gate
   `test_individual_consumers_over_random_partial_meshes` pins the switch off, so both vote addresses stay covered.
