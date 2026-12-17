@@ -1,6 +1,6 @@
 # The external security architecture review of 2026-12-17 — four rows
 
-**Status:** rev 0.1, 2026-12-17. Four rows the maintainer asked for on 2026-12-17. **SR1–SR3 are proposed: awaiting
+**Status:** rev 0.2, 2026-12-17. Rev 0.2 takes #1031's independent review: SR4's install and execute split was already built; SR3 attaches from `[hosts]` before `start()`; SR2's plant needs a normalising layer; SR1 supplies only the HTTP half of CR6's table. Four rows the maintainer asked for on 2026-12-17. **SR1–SR3 are proposed: awaiting
 the maintainer's decision**, not buildable. **SR4 is buildable as an audit**: it reads code and writes findings, and each
 gap it finds becomes a row of its own. The scope was read on `main` at `86b679a8` (v2.43.0 plus later merges); nothing
 was built or run for this plan. The ids SR1–SR4 were unused in `docs/` when it was written. Rows close on evidence
@@ -12,14 +12,18 @@ An external security architecture review, dated 2026-12-17, of v2.43.0. It was a
 from the published documents, ran nothing, and read no code. It **reports no confirmed vulnerability**. Its
 recommendations are architectural. This plan takes four of them as rows. The review is not vendored.
 
-**Its other points are already tracked**, and this plan does not repeat them:
+**Each recommendation and its outcome**, so the summary can be checked:
 
-- **Replicated state signed by its owner.** This is the owner-signed rule and its inventory
-  ([owner-signed-records](../wiki/dev/owner-signed-records.md)), planned by group in the critique plan (CR2–CR5,
-  [`external-critique-2026-11-12.md`](external-critique-2026-11-12.md)). The roster half is identity-and-lifecycle §9 O16
-  (#1025).
-- **Provenance enforced where work runs.** This is `prov.enforcement`, required by both production profiles
-  (`src/agent/guarantee.rs:297`, `:339`; `with_provider_enforcement`).
+| The review recommends | Outcome |
+|---|---|
+| Every gateway route closed unless declared public | **SR1** (proposed) |
+| URL normalisation and authorisation proven to agree | **SR2** (proposed) |
+| The capability host's confinement in the production profiles | **SR3** (proposed) |
+| Capability installation checked against integrity, authenticity, authorisation, confinement and lifecycle | **SR4** (buildable, as an audit) |
+| Replicated state signed by its owner | **Already tracked**: the owner-signed rule and its inventory ([owner-signed-records](../wiki/dev/owner-signed-records.md)), planned by group in the critique plan (CR2–CR5, [`external-critique-2026-11-12.md`](external-critique-2026-11-12.md)). The roster half is identity-and-lifecycle §9 O16, proposed in #1025 |
+| Provenance enforced where work runs | **Already tracked**: `prov.enforcement`, required by both production profiles (`src/agent/guarantee.rs:297`, `:339`; `with_provider_enforcement`) |
+
+Nothing was declined.
 
 Each row is written as a promise. **An agent promises only about itself, and the gateway promises only what it chose to
 expose.** A row says which party makes each promise, what checks it, and which test is seen failing first.
@@ -31,7 +35,9 @@ expose.** A row says which party makes each promise, what checks it, and which t
 - **The verification policy applies whole.** Entry points are listed with the grep that found them before a fix (rule
   1). Tests are collected by discovery (rule 3). Each PR gets an independent adversarial review (rule 4). The feature page
   changes with the feature (rule 5): SR1 changes [http-gateway](../features/http-gateway.md), and SR3 changes
-  [guarantee-report](../features/guarantee-report.md) and [stem](../features/stem.md).
+  [guarantee-report](../features/guarantee-report.md), [stem](../features/stem.md) and
+  [hosted-components](../features/hosted-components.md), and its clocks-and-randomness row changes
+  [`replay-nondeterminism-inventory.md`](../design/replay-nondeterminism-inventory.md).
 - **Code is canon.** Each row cites the code it starts from. Where a document disagrees with the code, the code is read
   and the document fixed in the same PR.
 - **Library, not platform.** No row adds a daemon or a control plane.
@@ -90,11 +96,13 @@ and no check found it. This plan found it by reading the code, which is the revi
    methods and policy. A sensitive handler cannot be registered without a policy, because the builder has no way to
    accept one without it. The library's own root routes are registered through it too, so `PUBLIC_PATHS` is derived
    from the table rather than kept beside it. `with_http_routes(Router)` stays, and every route it brings is gated.
-3. **The route table is the one CR6 needs.** The critique plan's CR6 and its decision D4
+3. **SR1 supplies the HTTP half of CR6's table.** The critique plan's CR6 and its decision D4
    ([`external-critique-2026-11-12.md`](external-critique-2026-11-12.md) §5) ask for a route table derived from the
    router, so that the C7 bypass matrix and `scripts/check-causal-doors.py` enumerate doors from it rather than from
-   hand-kept lists. SR1 builds that table, and CR6 consumes it. The maintainer decides the order: SR1 first, or the two
-   together.
+   hand-kept lists. SR1's table covers the routes registered through the declared builder. Two things stay outside it.
+   A router merged with `with_http_routes(Router)` is gated by default but cannot be enumerated. CR6 also covers doors
+   that are not HTTP: a member's direct call, and the SDK serve stream. The maintainer decides the order: SR1 first, or
+   the two together.
 
 **Each surface it touches:**
 
@@ -111,21 +119,31 @@ and no check found it. This plan found it by reading the code, which is the revi
 - **The CORS layer** (`mod.rs:577`) keeps answering a preflight before the gate.
 - **A gateway with no credential model** (development) still answers every request; `gateway_auth` admits all there,
   and this row changes nothing about that case.
-- **skillrunner's `/mgmt`** is either declared public or closed. That is a decision for the maintainer.
+- **skillrunner's `/mgmt`** is either declared public or closed (a decision, below).
 
-**Checkable promises and their tests** (planned, each seen failing first where it can fail):
+**Checkable promises and their tests** (planned, each seen failing first where it can fail). Scope checks exist only
+under the `compliance` feature (`authz.rs:55`–`65`); without it, `gateway_auth` checks the bearer alone. So promise 4
+runs under `--features compliance`, and the others in both the default lib run and the `compliance` run:
 
 1. A route merged outside the gated prefixes and not declared public answers 401 without a bearer.
    `an_undeclared_merged_route_outside_the_gated_prefixes_answers_401`: this returns 200 today.
 2. A route declared public answers without a bearer, and its handler runs.
    `a_route_declared_public_answers_without_a_bearer`.
-3. The public surface equals the table's public set, and every other mounted route answers 401 without a bearer.
-   `every_mounted_route_is_in_the_public_set_or_closed`, which enumerates the table, not a list. It replaces the
-   listed-only half of today's test.
+3. The public surface equals the table's public set, and every other **registered** route answers 401 without a
+   bearer. `every_registered_route_is_in_the_public_set_or_closed`, which enumerates the table, not a list. It replaces
+   the listed-only half of today's test. A route merged with `with_http_routes(Router)` is not in the table, so the test
+   cannot enumerate it. It is still closed, because the default-closed layer admits without a bearer only a
+   `MatchedPath` in the declared public set, and an undeclared route can never be in that set. Promise 1's test checks
+   that argument on one such route.
 4. A merged route declared with scope S refuses a bearer without S with 403, naming S.
    `a_merged_route_requires_its_declared_scope`.
-5. Under `secure-single-domain`, `gw.extra_routes_auth` becomes a guarantee that resolves *enforced* rather than a
-   DOC-ONLY class. Whether it gets an id and joins the profiles is a decision.
+
+**Decisions for the maintainer:**
+
+- Whether skillrunner's `/mgmt` is declared public or closed.
+- Whether `gw.extra_routes_auth` becomes a guarantee with an id, resolving *enforced* rather than standing as a
+  DOC-ONLY class, and whether it joins the profiles.
+- The order of SR1 and CR6 (item 3 above).
 
 **Compatibility.** This is a behaviour change for any embedder that relied on an unlisted public route outside the
 prefixes. §233 says how to declare such a route public, and what a mixed fleet sees (nothing: the change is per-node
@@ -183,9 +201,18 @@ reaches the same handler (a test-only handler identity in the response) with the
 1. `normalised_and_canonical_urls_get_the_same_decision`, the property.
 2. `a_fixed_table_of_known_confusions_is_unresolved_or_equal`: the listed forms as explicit cases, so a regression names
    its form.
-3. A planted fault is seen failing first. The merged guard is made to read a percent-decoded path, so that `/%67ateway/…`
-   reaches a `/gateway/` route through a decoding layer while the guard reads the other spelling. The test must fail,
-   and pass again once the plant is removed.
+3. A planted fault is seen failing first. Today the guard reads the same raw URI the router matched, so changing how
+   the guard decodes, alone, makes the two diverge nowhere. The plant takes two parts:
+   - a normalising layer in front of the router that rewrites the request URI (percent-decodes unreserved characters
+     and collapses `//`), stashing the original path in a request extension;
+   - the merged guard deciding on that stashed raw path rather than on the rewritten URI.
+
+   With it, `/%67ateway/…` reaches a `/gateway/` route while the guard reads a path outside the prefix and lets it
+   pass. **When the test is built, the plant must be confirmed to make it fail**, and the test must pass again once
+   the plant is removed. The PR states both runs.
+
+The property runs in both the default lib run and the `compliance` run, because scope checks exist only under
+`compliance` (`authz.rs:55`–`65`). The wrong-scope bearer case is asserted only there.
 
 **Does not:** test a reverse proxy's normalisation, which is out of process and the operator's; or change any decision.
 
@@ -223,27 +250,39 @@ profile requires either of them, and nothing reports on the **wasm guest's** con
 | Tables | 1 000 000 elements per instance | `host.rs:107`; test `table_growth_is_bounded` (`:1034`) |
 | Threads | the threads proposal is not compiled | `host.rs:420`; test `:997` |
 | CPU (instructions) | fuel is **opt-in**: `[hosts].fuel_per_call` for agent publishers, `operator_fuel_per_call` for the operator's (absent means unbounded). With neither set, the engine is unmetered | `src/capability_config.rs:1194`–`1222`; `mycelium-wasm-host/src/stem.rs:787`–`788`; `host.rs:383`–`400` |
-| Duration | a 5 s wall-clock deadline on every call and on start-up, always on in the stem (`call_deadline_ms = 0` refused). The library can pass `with_call_deadline(None)`. Epoch checks run in guest code only, so a blocking host import is not interrupted | `host.rs:163`, `:436`, `:538`–`543`; `stem.rs:790`; tests `:861`, `:885` |
-| CPU share, concurrency | **not found**: each call runs on a `spawn_blocking` thread (`runtime.rs:502`), one instance per install; nothing bounds the threads across installs | — |
+| Duration | a 5 s wall-clock deadline on every call and on start-up, always on in the stem (`call_deadline_ms = 0` refused). The library can pass `with_call_deadline(None)`. Epoch checks run in guest code only, so a blocking host import is not interrupted | `host.rs:163`, `:436`, `:538`–`543`; `stem.rs:790`; `capability_config.rs:1458`; tests `:861`, `:885`. **No upper cap**: only `0` is refused, and a deadline too large to count in ticks means no deadline (`host.rs:176`–`184`) |
+| CPU share, concurrency | **weak**: each call runs on a `spawn_blocking` thread (`runtime.rs:502`), with one instance per install. The only bound across installs is tokio's blocking pool, 512 threads by default, which is a ceiling on threads, not a CPU share | — |
 | KV write and emit volume | **not found** beyond the per-call fuel and deadline | — |
 | Revocation during execution | **not built, by decision**: a revocation refuses new installs and does not stop a running one (critique plan CR7, §5 D9). After a withdraw, an in-flight call finishes on its thread, bounded by the deadline, and its instance is not replaced | `runtime.rs:321`–`324` |
 
 **Can the node report it?** `guarantee.rs` cannot see the host: `mycelium-wasm-host` depends on `mycelium`, not the
 reverse. The host already reports through `GossipAgent::register_guarantee` (`src/agent/mod.rs:2895`), which is the
 precedent. But a profile that requires a registered id **refuses every node that did not register it**: "a requirement
-does not vanish with its registrar" (`guarantee.rs:382`–`398`). Adding `stem.*` ids to the two profiles as they stand
+does not vanish with its registrar": `check` puts every required id the report lacks in `unknown` (`guarantee.rs:417`; the message at `:398`). Adding `stem.*` ids to the two profiles as they stand
 would refuse every embedded node and every `mycelium` binary that hosts no components.
 
 **The recommendation.** The node promises about itself, and the host is part of the node's process, so the node reports
 it, in the five-state vocabulary:
 
-1. **Core-declared ids, resolved from what the host attaches.** The ids are declared in `guarantee.rs`, so a profile
-   can require them. The host attaches a plain-data summary of its policy before `start()`: per-publisher-class fuel, the
-   deadline, the memory and table caps, the threads setting, the WASI grants and the provenance policy.
-   `Provisioner::new` (`mycelium-wasm-host/src/provisioner.rs:384`) attaches it itself, so no install path through the
-   provisioner can skip it.
+1. **Core-declared ids, resolved from what the host attaches before `start()`.** The ids are declared in
+   `guarantee.rs`, so a profile can require them. A core attachment carries a plain-data summary of the host's policy:
+   per-publisher-class fuel, the deadline, the memory and table caps, the threads setting, the WASI grants and the
+   provenance policy (trusted publishers, `accept_unsigned`, trusted reviewers). **The stem binary attaches it from its
+   `[hosts]` table before `agent.start()`**, following the precedent of `confinement_guarantee(&units)`
+   (`mycelium-wasm-host/src/bin/mycelium-stem.rs:196`; `start()` at `:199`). It cannot be done in `Provisioner::new`:
+   the stem builds the provisioner after `start()` (`stem.rs:431`), a registration after the boundary is refused
+   (`register_guarantee`, `src/agent/mod.rs:2893`), and the trusted publishers and fuel are set on the provisioner after
+   it is built. `[hosts]` is read before start and is the same table the provisioner is configured from later, so the
+   report and the behaviour read one source.
+   - **An attachment after `start()` is refused by name**, as `register_guarantee` is. A node that never attaches reads
+     *not_applicable*.
+   - An embedder that builds a `Provisioner` on a started node without attaching is therefore reported *not_applicable*
+     while it hosts. `Provisioner::new` warns and counts that case (a late-attachment counter, as `note_attachment`
+     does), and the row states it as a limit.
 2. **The ids.** Candidates, for the maintainer:
-   - `host.component_bounded`: memory, table and deadline on; fuel set for every non-operator publisher.
+   - `host.component_bounded`: memory, table and deadline on, with the deadline **at or below a stated cap** (for
+     example 60 s; the cap is a decision); fuel set for every non-operator publisher. Today only `0` is refused, so a
+     very large `call_deadline_ms` would read as bounded while meaning no deadline.
    - `host.component_no_ambient`: no filesystem, environment, network or subprocess, with the clocks and randomness grant
      stated in the promise.
    - `host.install_signed`: `trusted_publishers` non-empty, not `accept_unsigned` (from SR4).
@@ -251,7 +290,7 @@ it, in the five-state vocabulary:
 3. **The five states:**
    - *enforced*: a host is attached and each condition holds.
    - *not_configured*: a host is attached and a condition fails, naming the setting. Examples: `fuel_per_call` absent
-     while non-operator publishers are trusted, `accept_unsigned` set, or the deadline off.
+     while non-operator publishers are trusted, `accept_unsigned` set, or the deadline off or above the cap.
    - *not_applicable*: no capability host is attached (an embedded node, or the `mycelium` binary).
    - *not_in_build*: unused, because a build without the host hosts nothing, and *not_applicable* says so truthfully.
    - *not_verifiable_here*: an `ExternalPrerequisite`, `host.os_bounded`, for what only the OS can bound: CPU share and
@@ -262,19 +301,30 @@ it, in the five-state vocabulary:
 
 **Checkable promises and their tests** (planned):
 
-- `a_guest_opening_a_file_or_socket_or_reading_env_gets_nothing`: a fixture component that tries each. This pins the
-  WASI defaults, which are unpinned today.
+- `a_guest_opening_a_file_or_socket_or_reading_env_gets_nothing`. It needs a new fixture component,
+  `ambient-probe-component`, beside `mycelium-wasm-host/tests/fixtures/echo-component`. Its `handle` tries to open `/`
+  and a file, read the environment, and connect a TCP socket to a loopback port, and it reports each result. This pins
+  the WASI defaults, which are unpinned today. **Plant:** give `host.rs:249`'s builder `.inherit_env()` and a preopened
+  directory (`.preopened_dir(…)`); the test must fail on each, and pass again once the plant is removed.
+- `the_clocks_and_randomness_grant_is_as_stated`: the same fixture reads the wall clock and draws random bytes. The test
+  asserts that both are granted, as the promise states, so narrowing or widening the grant (a decision below) changes a
+  pinned test in the open.
 - `a_node_with_no_capability_host_reads_not_applicable`.
-- `a_stem_without_agent_fuel_is_refused_under_secure_single_domain`: fails first against today's profile, which admits
-  it.
+- `a_stem_without_agent_fuel_is_refused_under_secure_single_domain`: it runs the stem's start path with a `[hosts]`
+  that trusts a non-operator publisher and sets no `fuel_per_call`. It fails first against today's profile, which
+  admits that stem, and still fails under the attach-before-start design until the profile's revision requires the
+  ids.
 - `the_guarantee_and_the_hosts_behaviour_read_one_policy`: a change of the attached policy moves both, as ER36's
   review required of `stem.activation_confined` (`activation_sandbox.rs:1132`).
-- `a_provisioner_attaches_its_host_policy_without_being_asked`.
+- `a_host_policy_attached_after_start_is_refused_by_name`.
+- `a_stem_attaches_its_host_policy_from_hosts_before_start`: the stem binary's start path, with the report read
+  before the first install.
 
 **Does not:** stop a running guest on revocation (D9 stands); bound CPU share in-process; cover a `WasmHost` an embedder
-builds and drives without a `Provisioner`, which stays invisible to the report and is stated as such.
+builds and drives without attaching a policy, which stays invisible to the report (*not_applicable*) and is stated as
+such.
 
-**Decisions for the maintainer:** the id set and names; whether memory becomes configurable (from the signed
+**Decisions for the maintainer:** the id set and names; the deadline cap; whether memory becomes configurable (from the signed
 `mem_bytes`, or `[hosts]`); whether the clocks and randomness grant is narrowed (a fixed clock, a seeded source) for
 replay; whether the profiles' revision also requires `stem.activation_*`.
 
@@ -304,7 +354,8 @@ the audit's PR.
 
 **Scope: the code to read.**
 
-- `mycelium-wasm-host/src/catalog.rs`: the entry, its signed message and `verify_provenance`.
+- `mycelium-wasm-host/src/catalog.rs`: the entry, its signed message, `verify_provenance`, and the reviewer
+  acceptance (`verify_acceptance`, `is_loadable`).
 - `provisioner.rs`: `require_provenance`, `provenance_ok`, `eligibility`, `provision_round` and the demand and presence
   passes.
 - `stem.rs`: staging and the tick.
@@ -313,7 +364,8 @@ the audit's PR.
 - `gateway.rs`: `POST /gateway/artifacts/publish` under `artifact:publish` (`src/agent/http/authz.rs:532`).
 - `src/capability_config.rs`: `[hosts]` and its `validate()`.
 - `src/agent/demand.rs`: `req/`.
-- The provider-side check for a hosted component's kind: `provider_enforcement::check`.
+- The provider-side check for a hosted component's kind: `provider_enforcement::check` and `protected_here`.
+- `src/agent/capability_handle.rs`: the reserved namespaces at advertise.
 
 **Output.** One table, decision → code → test → gap. Each code cell is a `file:line` and each test cell is a test name
 or *none*. Each gap is written as a proposed row with its promise and its fail-first test. The table goes in this
@@ -325,14 +377,15 @@ section, and a `.log` entry records the pass.
 |---|---|---|---|
 | Integrity | `verify_artifact` (`artifact.rs:129`) before instantiation and placement (`runtime.rs:689`, `:1055`) | `provision_fetches_and_verifies_before_instantiating` (`host.rs:703`) | Bytes are **staged before provenance is checked**: the stem stages every entry of a declared kind (`stem.rs:533`–`545`), which is CR7 item 1, planned |
 | Authenticity | `verify_provenance` (`catalog.rs:187`) over kind, artifact, requirements and `provides`; `provenance_ok` on both the demand pass (`provisioner.rs:1295`) and the presence pass (`:1435`); the stem refuses an empty `trusted_publishers` unless `accept_unsigned` (`capability_config.rs:1603`) | `require_provenance_refuses_unsigned_but_installs_trusted_signed` (`provisioner.rs:2510`) | The library `Provisioner` with no keys installs anything (`provisioner.rs:675`), which is CR7 item 4, decided (D13). `size_bytes` sits outside the signature and sets the budget and the ranking (owner-signed inventory, `installable/…`), which is CR7 items 1 and 2 |
-| Authorisation (namespace) | **not found in a first read.** Any trusted publisher may sign for any `(namespace, name)`. The one exception is `llm-meta`, which is reserved (`provisioner.rs:716`). The operator and agent split (`operator_publishers`) sets fuel only (D19) | — | **New**: no publisher-to-namespace binding. This is the likeliest new row |
+| Authorisation (namespace) | **not found in a first read.** Any trusted publisher may sign for any `(namespace, name)`. Two namespaces are closed to every publisher, not bound to one: an `llm-meta/…` entry is refused at eligibility (`provisioner.rs:716`), and a `schedule/…` install is refused when it advertises (`reserved_capability_namespace`, `src/agent/capability_handle.rs:99`; `src/capability.rs:508`). The operator and agent split (`operator_publishers`) sets fuel only (D19) | — | **New**: no publisher-to-namespace binding. This is the likeliest new row. **An interaction with CR7:** CR7's rollback sequence is kept per publisher and name, so it does not bind a *second* trusted publisher. Another trusted key can publish a line for the same `(ns, name)` whose sequence nothing compares, and its line competes with the first. The namespace row should bind the two |
+| Reviewer acceptance (D20) | a proposed entry loads for real only once a listed reviewer's acceptance verifies over the publisher's signature (`verify_acceptance`, `is_loadable`, `catalog.rs:230`–`244`); otherwise it runs only in the shadow lane, which takes no demand. The stem sets the reviewers from `[hosts].trusted_reviewers` (`stem.rs:503`) | `provisioner.rs:2896`, `:2992` (tests using `require_reviewers`) | To be read by the audit: whether the shadow lane's execution is bounded and confined as a live install's is |
 | Confinement | SR3's table | SR3's | SR3 |
 | Lifecycle | **not found**: the signed message has no sequence, expiry or revocation (`catalog.rs:154`–`168`), and withdrawal is a tombstone | — | CR7 item 3, planned. A revocation does not stop a running install (D9). Whether a restart re-decides a placed install against a changed trust list is **inferred** (each round re-runs `provenance_ok`), not verified |
 | Demand never confers authority | the demand pass requires provenance and eligibility before it installs (`provisioner.rs:1295`). Demand (`req/`) is unsigned, and a forged one installs a catalogued entry, bounded by provenance (owner-signed inventory, `req/…`) | — | Holds only while `trusted_publishers` is non-empty. Under `accept_unsigned`, demand plus any gossiped line installs, which is said at start but not refused under a profile (SR3's `host.install_signed`) |
-| Install separate from execute | install: publisher trust plus `[hosts]`. Execute: callers reach the installed capability over the mesh | — | **Not found in a first read**: whether a call to a hosted component's kind passes `provider_enforcement::check`. The threat model bounds the provider check to `mcp`, `skill` and listed kinds. The audit answers it |
+| Install separate from execute | **built at an enforcing provider.** Install is decided by publisher trust plus `[hosts]`. Execution is decided separately: `protected_here` treats every `cap.invoke/{ns}/{name}` kind (`HOSTED_CAPABILITY_KIND_PREFIX`) as protected work (`src/agent/provider_enforcement.rs:1016`), decided with the resource read from the kind (`:1122`) and the door named `hosted_capability` (`:503`), reached through `rpc_rx` (`src/agent/rpc.rs:292`). A `tool/{name}` install's MCP bridge is decided once, as the client, and hands the admitted call over an in-process channel (`mycelium-wasm-host/src/runtime.rs:555`–`562`). `deprecations.md` §108; [hosted-components](../features/hosted-components.md) lines 64–69 | `src/agent/hosted_capability_door_tests.rs`; `mycelium-wasm-host/tests/hosted_capability_enforcement.rs:171`, `:213`, `:219` | The limit: with provider enforcement off, and no cohort budget, a member's direct call is not decided. `prov.enforcement` is required by both production profiles, so a node under either is not in that case |
 
-**Exit:** the table complete over the scope, each cell cited; each gap a proposed row (namespace authorisation, the
-execute-side check if absent, restart re-evaluation if absent), or a sentence naming the plan row that already holds it
+**Exit:** the table complete over the scope, each cell cited; each gap a proposed row (namespace authorisation,
+restart re-evaluation if absent), or a sentence naming the plan row that already holds it
 (CR7); the audit's PR reviewed independently.
 
 **Does not:** fix anything; re-plan CR7.

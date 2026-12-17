@@ -8,11 +8,14 @@ findings from reading the code for it:
   One such route is listed nowhere: skillrunner's static `GET /mgmt` (`src/bin/skillrunner/main.rs:259`). SR1 proposes
   default-closed on `MatchedPath`.
 - **A profile cannot require a guarantee the wasm host registers** without refusing every node that hosts no
-  components (`guarantee.rs:382`–`398`). SR3 proposes core-declared ids that resolve from a policy the host attaches.
+  components (`check`, `guarantee.rs:417`). SR3 proposes core-declared ids that resolve from a policy the stem binary
+  attaches from `[hosts]` before `start()`. `Provisioner::new` runs after `start()` in the stem (`stem.rs:431`), too late
+  to register anything.
 - **Wasm guest grants not pinned by a test:** no filesystem, environment or sockets (by construction,
   `mycelium-wasm-host/src/host.rs:249`). Clocks and randomness are granted. Memory is a fixed 256 MiB, and fuel is
   opt-in.
-- **No publisher-to-namespace binding at install.** Any trusted publisher may sign for any capability except
-  `llm-meta/` (`provisioner.rs:716`). SR4's audit starts from this.
+- **No publisher-to-namespace binding at install.** Any trusted publisher may sign for any capability. Only
+  `llm-meta/` (`provisioner.rs:716`) and `schedule/` (at advertise) are closed, to every publisher alike. Install and
+  execute are already separate at an enforcing provider (`protected_here` covers `cap.invoke/…`; `deprecations.md` §108).
 
 No wiki page changed; `owner-signed-records.md` is unchanged (its `installable/` and `req/` rows already hold).
