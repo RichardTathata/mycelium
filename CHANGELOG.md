@@ -13,7 +13,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   change. `make doc-check` adds `mycelium-sim`, `mycelium-tuple-space` and `mycelium-reason`; a new `make
   doc-check-companions` (run by `make check-full`) adds wiki, guardrails, blackboard, agentfacts, effects, commitment
   and the coop examples; CI's Clippy job runs every line — `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps` over public
-  items, each crate with its CI job's feature set. Their 34 warnings are fixed: `mycelium-reason`'s `llm_meta` table
+  items, with the feature sets the wiki's testing page lists (the wiki crate with the union of its features, the coop
+  examples with `metrics` only, so their `wasm` binaries are not documented; the default-feature builds of reason,
+  guardrails and effects, with 9, 3 and 1 errors, are not gated yet). Their 34 warnings are fixed: `mycelium-reason`'s `llm_meta` table
   (an outer doc on an inline module resolves from the parent) links `llm_meta::X`; `mycelium-wiki`'s outer doc on `pub
   mod mandate_fence` beside its `//!` docs is a plain comment; `GitMirror` and `with_brain` carry their paths; private
   items (`BLOB_FILE_MIN_COST`, `PERMANENT_REFUSALS`, `GateRefusal`, `MandateRevoked`, `AuthorityRefused`,

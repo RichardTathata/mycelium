@@ -183,7 +183,8 @@ doc-check:
 	$(DOC_CHECK) -p mycelium-reason --features llm,gateway,ollama,knowledge,compliance
 
 ## doc-check-companions — the companions `check` does not already compile (`check-full` runs it; CI's Clippy job runs
-## every line): rustdoc, warnings denied, public items, each with the feature set its CI job builds.
+## every line): rustdoc, warnings denied, public items. Feature sets as testing.md lists them: the wiki's is the union of
+## its features (no CI job builds that set), the coop examples' is `metrics` only (its `wasm` bins would compile wasmtime).
 .PHONY: doc-check-companions
 doc-check-companions:
 	$(DOC_CHECK) -p mycelium-wiki --features control-plane,llm,gateway,metrics,git-mirror,git-store,execution-authority

@@ -263,7 +263,8 @@ jobs:
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-core --features tls,metrics,compliance,test-frame-filter,provisional-consent-grade,provisional-ca-generation
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium --features tls,metrics,a2a,llm,compliance
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium --features tls,metrics,a2a,llm,compliance,test-frame-filter,provisional-consent-grade,provisional-ca-generation
-      # The companions (`make doc-check` and `doc-check-companions`), each with the feature set its job builds.
+      # The companions (`make doc-check` and `doc-check-companions`); feature sets as docs/wiki/dev/testing/testing.md lists
+      # them (the wiki's is the union of its features; the coop examples' is `metrics` only, no wasmtime).
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-sim
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-tuple-space --features gateway,metrics
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-reason --features llm,gateway,ollama,knowledge,compliance
