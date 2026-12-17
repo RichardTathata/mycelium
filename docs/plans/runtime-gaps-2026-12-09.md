@@ -403,8 +403,10 @@ count on a calling node; count `skillrunner`'s direct calls.
 
 ### RG5 · A later copy with more hops left is counted, then relayed once more
 
-**State (2026-12-17):** *buildable* — the maintainer's decision of 2026-12-17, two steps: step 1, a counter, is
-buildable now; step 2, the relay, is decided from step 1's data and is buildable once that data is read and recorded
+**State (2026-12-17):** **step 1 built** (#PRNUM, closed on evidence below; its exit's stated reading of the count is
+*not built* — it waits on the full-mesh vote-cost test and the scale suites running with it); step 2 *buildable* once
+that reading is recorded here. The maintainer's decision of 2026-12-17, two steps: step 1, a counter, was
+buildable then; step 2, the relay, is decided from step 1's data and is buildable once that data is read and recorded
 here. Not from the comparative reading in §0: found in #1008's review (the vote-cost flake), a gap in the signal mesh's
 relay.
 
@@ -448,6 +450,40 @@ Detection first (the "detection, not prevention" rule's order), then action on w
   `a_later_copy_with_hops_left_after_a_spent_first_copy_is_counted_as_spent_first` (TTL 1, then TTL 5);
   `a_later_copy_with_no_more_hops_is_not_counted`; `the_origins_own_echo_is_not_counted`;
   `the_recorded_budget_is_evicted_with_its_nonce`.
+- **Step 1 closed on evidence (2026-12-17, #PRNUM).** Each promise beside the code and test that deliver it:
+  1. *"A count … of later copies dropped at the seen-set that carried more hops left than the copy this node first
+     passed on (clamped budgets compared) … on `GET /stats` and `/metrics` beside the hop-budget-spent count. A second
+     count, or a label, separates the spent-first case"* — `ShardedSeen::mark_signal` (`mycelium-core/src/seen.rs`)
+     compares the later copy's `ttl.min(max_ttl)` with the first's, called from the reader's signal arm
+     (`mycelium-core/src/connection.rs`, before the unchanged `continue`); `SignalHandlers::count_later_copy_more_hops`,
+     `later_copies_more_hops`, `later_copies_more_hops_spent_first` (`mycelium-core/src/signal.rs`); `/stats`
+     `signal_later_copies_more_hops` and `signal_later_copies_more_hops_spent_first` beside `signal_relays_hops_spent`
+     (`src/agent/http/node.rs`); metric `gossip_signal_later_copies_more_hops_total{first="spent"|"relayed"}`. Tests:
+     `a_later_copy_with_more_hops_than_the_first_is_counted` (TTL 3 then 5: count 1, spent-first 0,
+     `relays_hops_spent` 0), `a_later_copy_with_hops_left_after_a_spent_first_copy_is_counted_as_spent_first` (TTL 1
+     then 5: count 1, spent-first 1, `relays_hops_spent` 1), `a_later_copy_with_no_more_hops_is_not_counted` (equal,
+     fewer, and 5 then 200 clamped to 5) (`src/lib_tests.rs`); the two keys in `the_drop_counters_are_on_stats`
+     (`src/consensus_drop_tests.rs`). The metric is emitted beside the atomics in `count_later_copy_more_hops`; no test
+     reads `/metrics` for it, as none reads its neighbours.
+  2. *"Counted once per nonce"* — the entry's `counted` flag, raised once by the `compute`; a third copy at TTL 5 in
+     `a_later_copy_with_more_hops_than_the_first_is_counted` leaves the count at 1;
+     `mark_signal_counts_a_later_copy_with_more_hops_once` (`seen.rs`).
+  3. *"Per nonce, the budget its first copy was passed on with … evicted with the seen-set (the same tick and the same
+     emergency trim) … one `papaya` `compute` whose closure reads only its input … its memory cost is stated"* — the
+     budget is a field of the nonce's own entry (`SeenEntry { ts, first_budget, counted }`), so `evict` and
+     `emergency_trim` remove it with the nonce; `mark_signal`'s closure reads only `existing` and its arguments. Test:
+     `the_recorded_budget_is_evicted_with_its_nonce` (`seen.rs`; after the tick and after the trim, a copy at a higher
+     budget is a first copy). Memory: the entry's value grows from 8 to 16 bytes, at most 8 bytes more per held nonce,
+     bounded by `max_seen_entries` (≥ 100 000: ≤ 0.8 MB more, before the allocator's rounding). No lock: no lock-order row.
+  4. *"A frame addressed to this node is not counted … nor this node's own emit echoed back"* — the reader records no
+     budget for `Individual(node_id)`, and `mark_and_check` (the local emits in `ops.rs`) records none, so neither can be
+     beaten. Test: `the_origins_own_echo_is_not_counted` (an emit's mark then its echo at TTL 5; a frame to this node at
+     TTL 1 then 5: count 0).
+  Fail-first, each on a planted fault: the count stubbed out of the reader (the two counting tests, left 0, right 1);
+  `>` planted as `>=` (the not-counted test, left 2); an unrecorded budget read as 0 (the echo test, left 1);
+  eviction planted to pass over an entry with a budget (the eviction test). Forwarding, admission and the seen-set's
+  dedup are unchanged: the arm's `continue` still drops every later copy. **Not built:** the exit's stated reading of
+  the count.
 
 **Step 2 — the relay, decided from step 1's data. Promises:**
 1. When a later copy carries **more** hops than the copy this node first passed on, the node relays it **once more**,
