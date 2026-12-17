@@ -675,7 +675,7 @@ pub struct CapabilityProbeEntry {
     /// Probe request timeout. Default: 3 s.
     #[serde(default = "default_probe_timeout_secs")]
     pub probe_timeout_secs: u64,
-    /// Capability re-assertion TTL passed to [`GossipAgent::advertise_capability`].
+    /// Capability re-assertion TTL passed to [`CapabilitiesHandle::advertise_capability`](crate::CapabilitiesHandle::advertise_capability).
     /// Default: 30 s.
     #[serde(default = "default_ttl_secs")]
     pub ttl_secs: u64,
@@ -867,7 +867,7 @@ pub struct CapDecl {
 }
 
 impl CapDecl {
-    /// The [`Capability`](crate::Capability) this declares.
+    /// The [`Capability`] this declares.
     pub fn to_capability(&self) -> crate::Capability {
         let mut cap = crate::Capability::new(self.ns.as_str(), self.name.as_str());
         for (k, v) in &self.attrs {
@@ -1630,7 +1630,7 @@ impl NodeCapabilityConfig {
 }
 
 impl CapabilityProbeEntry {
-    /// The [`Capability`](crate::Capability) this entry advertises once its probe passes — the
+    /// The [`Capability`] this entry advertises once its probe passes — the
     /// declared offer the offline check (W2) matches requirements against.
     pub fn build_capability_public(&self) -> crate::Capability {
         let mut cap = crate::Capability::new(self.ns.as_str(), self.name.as_str());
@@ -1699,7 +1699,7 @@ const HEALTH_INTERVAL_SECS: u64 = 10;
 ///
 /// For each entry the loop:
 /// - Probes the declared URL immediately on startup (always-alive when no URL).
-/// - Calls [`GossipAgent::advertise_capability`] and fires
+/// - Calls [`CapabilitiesHandle::advertise_capability`](crate::CapabilitiesHandle::advertise_capability) and fires
 ///   `on_event(ProbeEvent { state: Up })` when the probe passes.
 /// - Re-probes every 10 s; drops the [`CapabilityReg`] (tombstoning the
 ///   KV entry) and fires `on_event(ProbeEvent { state: Down })` on failure.

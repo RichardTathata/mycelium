@@ -9,7 +9,7 @@
 //! its holder's discovery entry would be **issued twice** — once to the holder that is still, in
 //! fact, running, and once to whoever is next — and an LWW medium lets a later writer overwrite one
 //! with a bigger claim. So the ledger is a **node-local, append-only, fsynced journal that is never
-//! gossiped** ([`crate::agent::journal`], the mechanism the AE evidence journal already uses), and
+//! gossiped** (the crate-private `agent::journal`, the mechanism the AE evidence journal already uses), and
 //! what may leave this node is a bounded signed [`RightsHead`] under `rights/head/{holder}`.
 //!
 //! # The three rules the type enforces

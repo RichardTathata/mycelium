@@ -42,7 +42,7 @@ use std::path::Path;
 ///
 /// Load with [`MeshManifest::load_from_file`], then call
 /// [`MeshManifest::check_status`] to evaluate live mesh health.
-/// Use [`MeshManifest::to_toml`] + [`GossipAgent::set`] to push live updates
+/// Use [`MeshManifest::to_toml`] + [`KvHandle::set`](crate::KvHandle::set) (`agent.kv().set`) to push live updates
 /// to the mesh via the `manifest/current` KV key.
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 pub struct MeshManifest {

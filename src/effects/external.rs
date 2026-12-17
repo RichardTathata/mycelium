@@ -999,7 +999,7 @@ impl<D: ExternalDestination> Reconciler<D> {
     /// composition, when carried, is checked against `authority` first, and refused without one.
     ///
     /// A second apply of an operation already in the ledger does not reach the destination: the effect must
-    /// match the record (scope, class, content — [`bind`](Self::bind)); a committed record answers `Replayed`
+    /// match the record (scope, class, content — checked by the private `bind`); a committed record answers `Replayed`
     /// from the ledger; an unknown one — a found `Prepared` record included — is refused `RetryWithoutProbe`;
     /// a failed one starts clean; the rest are refused by state.
     pub async fn apply(&self, ext: &ExternalEffect, authority: Option<&ResourceAuthority>) -> Result<DestinationCommit, ExternalRefusal> {
@@ -1131,7 +1131,7 @@ impl<D: ExternalDestination> Reconciler<D> {
     }
 
     /// Retry `ext` once, after a probe answered `NotDone`, where the class is idempotent. The effect must
-    /// match the record ([`bind`](Self::bind)) and, when composed, hold against `authority` now. Refused by
+    /// match the record (the private `bind`) and, when composed, hold against `authority` now. Refused by
     /// name otherwise: without a probe, a second time, or against a destination not declared idempotent.
     pub async fn retry(&self, ext: &ExternalEffect, authority: Option<&ResourceAuthority>) -> Result<DestinationCommit, ExternalRefusal> {
         let op = &ext.effect.operation_id;

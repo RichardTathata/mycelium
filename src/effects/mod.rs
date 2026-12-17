@@ -11,7 +11,7 @@
 //! depended on back. So the contract lives here and the companion re-exports it unchanged; its reference
 //! SQLite destination, the counting wrapper and the tuple-space consumer stay there, with `rusqlite`
 //! quarantined to that crate — which is why the reconciler's ledger is the node-local journal
-//! ([`crate::agent::journal`]), not a SQLite file. The destination-commit receipt
+//! (the crate-private `agent::journal`), not a SQLite file. The destination-commit receipt
 //! ([`DestinationCommit`](crate::DestinationCommit)) and the receipt vocabulary are `mycelium-core`'s.
 //!
 //! Every type keeps its name and shape; a companion user changes `mycelium_effects::X` to `mycelium::effects::X`

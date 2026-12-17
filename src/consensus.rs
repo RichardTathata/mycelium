@@ -31,7 +31,7 @@
 //!   signed by the node it names; without it, trusted-domain only. Byzantine fault tolerance is out of
 //!   scope.
 //! - **Quorum slices** (optional, SCP §3.1): nodes may declare trust sets via
-//!   [`GossipAgent::declare_trust`]. With `use_trust_slices` the proposer's tally counts only
+//!   [`ConsensusHandle::declare_trust`](crate::ConsensusHandle::declare_trust). With `use_trust_slices` the proposer's tally counts only
 //!   votes from its declared set — a fixed *eligible* voter set. The quorum size is still simple
 //!   majority (or `quorum_size`) over the observed roster; slice-based quorum *intersection* is a
 //!   future extension. **Safety-sensitive use** therefore means: `quorum_size` fixed,
@@ -117,11 +117,11 @@ pub struct ConsensusConfig {
     pub abstain_when_opaque: bool,
 
     /// When `true`, the proposer counts only votes from nodes in its own trust
-    /// slice declared via [`GossipAgent::declare_trust`]. If no slice is declared
+    /// slice declared via [`ConsensusHandle::declare_trust`](crate::ConsensusHandle::declare_trust). If no slice is declared
     /// for the group, all votes are counted (same as `false`). Default: `false`.
     pub use_trust_slices: bool,
 
-    /// When `true`, `group_propose` calls [`suggest_leader`](crate::GossipAgent::suggest_leader)
+    /// When `true`, `group_propose` calls [`suggest_leader`](crate::ConsensusHandle::suggest_leader)
     /// before entering the ballot loop. If the suggested leader is not this node, an additional
     /// deferral of `ballot_retry_jitter_ms` is applied, giving the healthier peer a window to
     /// win the first ballot unopposed.
@@ -147,10 +147,10 @@ pub struct ConsensusConfig {
     /// `GET /consensus/{slot}`) treat the committed value as absent once
     /// `now − commit_time > secs`, and the slot reopens for re-proposal.
     ///
-    /// The lease window is written to `consensus/lease/{slot}` and gossips like any
-    /// other key; since 2.32.0 (row A) it is a lifecycle record ([`LeaseRecord`]) that also names
-    /// the decision's ballot and value digest and is measured from its own HLC timestamp (an older
-    /// node's 8-byte record is measured from the committed entry's) — the same evaporation
+    /// The lease window is written with the decision and gossips like any other key: since 2.32.0
+    /// (row A) in the decision's lifecycle record under `consensus/life/`, which also names its
+    /// ballot and value digest, and still as the legacy 8-byte `consensus/lease/{slot}` record for
+    /// readers older than row A (measured from the committed entry's timestamp) — the same evaporation
     /// convention capability entries use
     /// ([`CapEntry::is_fresh`](crate::CapEntry::is_fresh)). No background task, no
     /// renewal RPC: an expired lease is simply no longer acted upon.
@@ -196,7 +196,7 @@ impl Default for ConsensusConfig {
 /// members that must accept before the proposal can commit across all groups.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct GroupQuorum {
-    /// Name of the capability group (matches the name used in [`GossipAgent::join_group`]).
+    /// Name of the capability group (matches the name used in [`MeshHandle::join_group`](crate::MeshHandle::join_group)).
     pub group: String,
     /// Fraction of group members required to accept. `0.5` means strict majority.
     /// Clamped to `(0.0, 1.0]` at runtime.
@@ -257,7 +257,7 @@ pub enum ConsensusResult {
     },
     /// The slot was decided for **another** value: another proposer committed first, or (2.30.0) this
     /// proposal's prepare phase found a value a quorum had already accepted and committed that instead.
-    /// The committed value is readable via [`consensus_get`](crate::GossipAgent::consensus_get).
+    /// The committed value is readable via [`consensus_get`](crate::ConsensusHandle::consensus_get).
     Superseded {
         slot:   Arc<str>,
         ballot: u64,
@@ -344,7 +344,7 @@ pub enum ConsensusResult {
     /// [`Superseded`](Self::Superseded), whose doc says *another* value won — which none did. It is not
     /// [`Committed`](Self::Committed) either: no ballot ran, so this call has no commit, no `persisted` and no receipt to
     /// claim, and a retried exclusive verb must not read it as having won now. The value is readable via
-    /// [`consensus_get`](crate::GossipAgent::consensus_get). The verbs built on this result read it as they read
+    /// [`consensus_get`](crate::ConsensusHandle::consensus_get). The verbs built on this result read it as they read
     /// `Superseded`, so they are unchanged: `consistent_set`, `try_lock` and `distributed_lock` answer
     /// `ConsistencyError::Superseded`, the receipt path `CommitError::Superseded`, the gateway's routes `409 superseded`.
     /// A leased slot's same-value re-proposal is still a renewal, and a carry ballot never stops here.
@@ -934,7 +934,7 @@ pub(crate) fn value_digest(value: &Bytes) -> [u8; 32] {
 
 /// Cancels the consensus listener task on drop.
 ///
-/// Obtain from [`ConsensusHandle::start_consensus_listener`].
+/// Obtain from [`ConsensusHandle::start_consensus_listener`](crate::ConsensusHandle::start_consensus_listener).
 /// The task also exits when the agent shuts down even if this handle is live.
 pub struct ConsensusListenerHandle {
     pub(crate) _cancel: oneshot::Sender<()>,
@@ -966,12 +966,19 @@ pub mod consensus_ns {
     /// Key: `consensus/trust/{group}/{node_id}`. Value: bincode-encoded
     /// `Vec<NodeId>` of trusted peers.
     pub const TRUST:     &str = "consensus/trust/";
-    /// The slot's lifecycle record. Key: `consensus/lease/{slot}`. Value: u64 LE milliseconds, then
-    /// (since 2.32.0, row A) the ballot and value digest of the decision it bounds and whether its
-    /// holder released it ([`LeaseRecord`]). Written at commit time when
-    /// [`ConsensusConfig::committed_lease_secs`] is set, and as *released* by a lock or leadership
-    /// release ([`release_decision`]); absent (or tombstoned) for permanent commitments. Expiry is
-    /// evaluated read-side — see [`ConsensusConfig::committed_lease_secs`].
+    /// The slot's **legacy** lease record, for readers older than 2.32.0 (row A). Key:
+    /// `consensus/lease/{slot}`. Value: u64 LE milliseconds. Written at commit time from the decided
+    /// envelope's term — a leased term writes its window (an adopted envelope keeps its original one,
+    /// whatever this proposer's
+    /// [`ConsensusConfig::committed_lease_secs`](crate::ConsensusConfig::committed_lease_secs)), a
+    /// permanent term tombstones the key. A lock or leadership release writes a lease of 0 (which such a
+    /// reader reads as expired) only while this node still reads the released decision as the slot's live
+    /// one; a slot with no decision record is released the legacy way, its committed entry and lease
+    /// tombstoned. Since row A the decision's lifecycle record — its ballot, value digest and whether its
+    /// holder released it — lives under `consensus/life/`, and an upgraded reader consults this key for
+    /// liveness only for a slot with no decision record (`GET /consensus/{slot}` still reports it as
+    /// `lease_ms` for every slot). Expiry is evaluated read-side — see
+    /// [`ConsensusConfig::committed_lease_secs`](crate::ConsensusConfig::committed_lease_secs).
     pub const LEASE:     &str = "consensus/lease/";
     /// The ballot a slot's most recent commit was decided at. Key: `consensus/decided/{slot}`,
     /// value `u64` LE. A ballot at or below it belongs to a finished decision: acceptors refuse

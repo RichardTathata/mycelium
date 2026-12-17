@@ -38,15 +38,15 @@ pub mod call;
 pub mod catalog;
 pub mod gateway;
 pub mod session;
-/// The transport's provider side (item 2 PR 8): the credential's wire form, the edge that
-/// authenticates and authorises it, the catalogue reply.
+// The transport's provider side (item 2 PR 8): the credential's wire form, the edge that
+// authenticates and authorises it, the catalogue reply.
 #[cfg(feature = "tls")]
 pub mod edge;
-/// The transport's consumer side (item 2 PR 8): link, resolver and pool driven by HTTP.
+// The transport's consumer side (item 2 PR 8): link, resolver and pool driven by HTTP.
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub mod client;
-/// The transport's **confidentiality** half (item 2 row 11): TLS anchored on a key pinned in the
-/// trust bundle, because there is no CA in this design to anchor it on.
+// The transport's **confidentiality** half (item 2 row 11): TLS anchored on a key pinned in the
+// trust bundle, because there is no CA in this design to anchor it on.
 #[cfg(feature = "tls")]
 pub mod pinning;
 

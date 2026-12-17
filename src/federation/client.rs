@@ -366,9 +366,9 @@ impl FederationClient {
     }
 
     /// Bound how long one attempt may take before the gateway counts as silent (defaults: 5 s to
-    /// connect, 30 s in total). See [`DEFAULT_CONNECT_TIMEOUT`] for why this is a contract
-    /// obligation rather than a tuning knob: a blackholed partner never refuses, and an unbounded
-    /// wait cannot produce the `DeliveryUnknown` the contract promises.
+    /// connect, 30 s in total). The bound is a contract obligation rather than a tuning knob: a
+    /// blackholed partner never refuses, and an unbounded wait cannot produce the `DeliveryUnknown`
+    /// the contract promises.
     pub fn with_timeouts(mut self, connect: Duration, request: Duration) -> Self {
         self.connect_timeout = connect;
         self.request_timeout = request;

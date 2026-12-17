@@ -19,6 +19,25 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `lone_key_state`, `build_rustls_configs`, the `with_provisional_*_closed` switches, `with_not_after_for_test`,
   `mycelium_sim::Kernel`) are named in backticks. `mycelium-core`'s `[package.metadata.docs.rs]` now builds
   `tls,metrics,compliance`.
+- **Docs: the root crate's broken intra-doc links, part 1 — its top-level modules** (2026-12-17). Doc comments only;
+  no behaviour change. `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p mycelium --features
+  tls,metrics,a2a,llm,test-frame-filter,provisional-consent-grade,provisional-ca-generation` (with `--cfg
+  mycelium_unstable_provisional_oids`) reported 226 warnings on main, 205 distinct (rustdoc repeats some); 82 remain,
+  all in `src/agent/` (three of them reported against `lib.rs` through re-exports), which the next two PRs fix before
+  `mycelium` joins `make doc-check` — 123 distinct fixed. Most came from one trap: an outer `///` on `pub mod x;`
+  beside the module's own `//!` docs makes rustdoc resolve every link in the module's docs from the parent, so 13 such
+  outer docs in `lib.rs`, three in `federation.rs` and two in `mandate.rs` are now plain comments (each module keeps
+  its `//!` summary), and the federation summary that sat on `pub mod election` moves to `pub mod federation`. The
+  outer docs on four `pub use agent::{causal, door, ae_contract, egress_client}` re-exports are plain comments too, but
+  that fixed one error: those modules are inlined from the private `agent`, so their own `//!` links resolve from the
+  crate root whatever outer doc they carry, and their 21 errors are left for the `src/agent/` PRs. The rest point at
+  the handle that owns the method (`MeshHandle::emit`, `ServiceHandle::rpc_call`, `CapabilitiesHandle::resolve`,
+  `ConsensusHandle::declare_trust`, `SchemaHandle::publish_schema`, `KvHandle::set`, …) where the docs named
+  `GossipAgent` methods that no longer exist; `consensus_ns::LEASE` and `ConsensusConfig::committed_lease_secs` no
+  longer call `consensus/lease/{slot}` a lifecycle record (`LeaseRecord`, which does not exist): it is the legacy
+  8-byte lease kept for readers older than 2.32.0, and the decision's lifecycle record lives under `consensus/life/`.
+  Private items (`agent::journal`, `spawn_schedule`, `bind`, `DEFAULT_CONNECT_TIMEOUT`) and a test function are
+  named in backticks.
 - **Docs: `mycelium-core`'s broken intra-doc links fixed, part 1 of 2** (2026-12-17). Doc comments only; no behaviour
   change. Of the 66 broken or private intra-doc links that `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p
   mycelium-core --features tls,metrics,test-frame-filter,provisional-consent-grade,provisional-ca-generation` reports

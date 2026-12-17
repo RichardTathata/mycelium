@@ -1,6 +1,6 @@
 //! **Declared recurring work** (adopter-surface Y2, D15): a `[[schedule]]` in a unit file, run by the
 //! application that embeds the node — or, for an SDK agent, by the gateway's node standing in the band for the client
-//! (`GET /gateway/schedules/run`, Y12, which runs this loop with [`spawn_schedule`] and hands each run to the client).
+//! (`GET /gateway/schedules/run`, Y12, which runs this loop with the crate-private `spawn_schedule` and hands each run to the client).
 //!
 //! This is the voluntary singleton, not a scheduler. Every node that runs a schedule and matches its
 //! `holders` filter advertises itself a **candidate** (`cap/{node}/schedule/{id}`, carrying the period and phase it
