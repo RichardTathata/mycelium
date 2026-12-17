@@ -42,7 +42,7 @@ pub struct SealedDenial {
 
 /// The proof that a provider stopped (and sealed) a set of unauthorized invocations.
 ///
-/// See the [module docs](self) for the honest framing: this is *provable-stopping* of the listed
+/// The honest framing (the private `verify` module's docs say more): this is *provable-stopping* of the listed
 /// denials in *this* provider's chain — **not** a global "X could not have done Y" claim.
 #[derive(Clone, Debug)]
 pub struct DenialProof {

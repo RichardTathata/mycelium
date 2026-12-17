@@ -55,16 +55,16 @@ use crate::trace::TraceRecorder;
 ///
 /// | attribute | `CapValue` | source | meaning |
 /// |---|---|---|---|
-/// | [`CTX_WINDOW`] | `Integer` | engine (`/api/show`) or profile | context window, tokens |
-/// | [`FAMILY`] | `Text` | engine or profile | model family (`llama`, `qwen2`, …) |
-/// | [`ENGINE`] | `Text` | serve side | `ollama` · `lmstudio` · `openai` · `echo` · … |
-/// | [`WARM`] | `Bool` | engine process list (`/api/ps`) | weights resident in memory now — a cold model pays a load before its first token |
-/// | [`VRAM_USED_MB`] | `Integer` | engine process list | MiB of accelerator memory this model holds while warm |
-/// | [`VRAM_FREE_MB`] | `Integer` | embedder-measured (`nvidia-smi`, Metal) | MiB free on the serving device — engines do not report it |
-/// | [`TOKENS_PER_SEC`] | `Float` | embedder-measured | recent decode throughput on this device |
-/// | [`PARAM_SIZE`] | `Text` | engine (`/api/show`) | parameter count as the engine prints it (`8B`) |
-/// | [`QUANT`] | `Text` | engine (`/api/show`) | quantization level (`Q4_K_M`) |
-/// | [`LOCALITY`] | `Text` | serve side (the operator) | where inference runs: [`LOCALITY_IN_DOMAIN`] (an engine on this fleet) or [`LOCALITY_EXTERNAL`] (an endpoint off the mesh) — what an inference-routing policy decides on (post-360 row R) |
+/// | [`CTX_WINDOW`](llm_meta::CTX_WINDOW) | `Integer` | engine (`/api/show`) or profile | context window, tokens |
+/// | [`FAMILY`](llm_meta::FAMILY) | `Text` | engine or profile | model family (`llama`, `qwen2`, …) |
+/// | [`ENGINE`](llm_meta::ENGINE) | `Text` | serve side | `ollama` · `lmstudio` · `openai` · `echo` · … |
+/// | [`WARM`](llm_meta::WARM) | `Bool` | engine process list (`/api/ps`) | weights resident in memory now — a cold model pays a load before its first token |
+/// | [`VRAM_USED_MB`](llm_meta::VRAM_USED_MB) | `Integer` | engine process list | MiB of accelerator memory this model holds while warm |
+/// | [`VRAM_FREE_MB`](llm_meta::VRAM_FREE_MB) | `Integer` | embedder-measured (`nvidia-smi`, Metal) | MiB free on the serving device — engines do not report it |
+/// | [`TOKENS_PER_SEC`](llm_meta::TOKENS_PER_SEC) | `Float` | embedder-measured | recent decode throughput on this device |
+/// | [`PARAM_SIZE`](llm_meta::PARAM_SIZE) | `Text` | engine (`/api/show`) | parameter count as the engine prints it (`8B`) |
+/// | [`QUANT`](llm_meta::QUANT) | `Text` | engine (`/api/show`) | quantization level (`Q4_K_M`) |
+/// | [`LOCALITY`](llm_meta::LOCALITY) | `Text` | serve side (the operator) | where inference runs: [`LOCALITY_IN_DOMAIN`](llm_meta::LOCALITY_IN_DOMAIN) (an engine on this fleet) or [`LOCALITY_EXTERNAL`](llm_meta::LOCALITY_EXTERNAL) (an endpoint off the mesh) — what an inference-routing policy decides on (post-360 row R) |
 ///
 /// Static attributes ride the profile once; dynamic ones (`warm`, `vram_used_mb`,
 /// `tokens_per_sec`) are refreshed via [`ModelReg::refresh_meta`] — the Ollama collector

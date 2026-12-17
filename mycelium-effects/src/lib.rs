@@ -9,7 +9,7 @@
 //! This crate is that last rung made generic and inspectable (item 1 PR 5): a **transactional
 //! reference destination** whose dedup row — keyed by the caller's `operation_id` — and business
 //! change commit **in one transaction**, and which answers with the
-//! [`DestinationCommit`](mycelium::DestinationCommit) receipt saying which attempt this was.
+//! [`DestinationCommit`] receipt saying which attempt this was.
 //!
 //! ## Why this is justified where a shared tracker was not
 //!

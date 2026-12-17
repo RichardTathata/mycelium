@@ -13,11 +13,13 @@
 //! Run with arguments, it is the reporter. Name each running copy with `--instance`: NovusLens
 //! counts the copies that report a card, so name only copies that run.
 //!
-//!   cargo run -p mycelium-coop-examples --bin card_feed -- \
-//!     --format a2a --org <org> --source <enrolled source> --subject <placement name> \
-//!     --instance <copy> [--instance <copy>]... \
-//!     --key <file holding the source's private key, base64> \
-//!     [--out batch.json] [--url <NovusLens reasoning service> --viewer <operator>]
+//! ```text
+//! cargo run -p mycelium-coop-examples --bin card_feed -- \
+//!   --format a2a --org <org> --source <enrolled source> --subject <placement name> \
+//!   --instance <copy> [--instance <copy>]... \
+//!   --key <file holding the source's private key, base64> \
+//!   [--out batch.json] [--url <NovusLens reasoning service> --viewer <operator>]
+//! ```
 //!
 //! `--unsigned` leaves the card itself unsigned; the batch is always signed. The batch is always
 //! written to a file (`--out`, or `card-batch-<time>.json` here), so a failed send can be retried.

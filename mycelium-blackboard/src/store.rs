@@ -364,7 +364,7 @@ impl BoardStore {
     /// (compaction keeps it a `Claim`, never a tombstone). Returns whether the fence moved; an `n` at
     /// or below the current next id changes nothing and logs nothing.
     ///
-    /// An `n` at or past [`ID_LIMIT`] is refused and counted (ER3-F1).
+    /// An `n` at or past `ID_LIMIT` (2^53) is refused and counted (ER3-F1).
     pub fn fence_past(&self, n: u64) -> Result<bool, BlackboardError> {
         if n >= ID_LIMIT {
             self.refuse_id(n.saturating_sub(1));

@@ -191,7 +191,7 @@ impl WikiError {
     }
 
     /// The gate findings, when this error is a [`gate_refusal`](WikiError::gate_refusal). A real
-    /// filesystem `PermissionDenied` carries no [`GateRefusal`] payload and returns `None` here.
+    /// filesystem `PermissionDenied` carries no `GateRefusal` payload and returns `None` here.
     pub fn as_gate_refusal(&self) -> Option<&str> {
         match self {
             WikiError::Io(e) => e.get_ref().and_then(|r| r.downcast_ref::<GateRefusal>()).map(|g| g.0.as_str()),
@@ -200,7 +200,7 @@ impl WikiError {
     }
 
     /// A mandate-fence refusal. **Not a retry signal**, and the difference from
-    /// [`Conflict`](WikiError::Conflict) is the whole point — see [`MandateRevoked`].
+    /// [`Conflict`](WikiError::Conflict) is the whole point — see `MandateRevoked` (this module's, not exported).
     pub fn mandate_revoked(refname: impl Into<String>, expected: impl Into<String>, found: Option<String>) -> Self {
         WikiError::Io(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -209,7 +209,7 @@ impl WikiError {
     }
 
     /// The store's execution authority refused the write (A1). **Not a retry signal and not a
-    /// content fault** — see [`AuthorityRefused`].
+    /// content fault** — see `AuthorityRefused` (this module's, not exported).
     pub fn authority_refused(reason: impl Into<String>) -> Self {
         WikiError::Io(std::io::Error::new(std::io::ErrorKind::PermissionDenied, AuthorityRefused(reason.into())))
     }
@@ -237,7 +237,7 @@ impl WikiError {
 ///
 /// **Fresh only if its inputs are.** Equal inputs give the equal id, so a caller minting new sections
 /// must never repeat `(mint_clock, nonce)` for a page. `Wiki::new_section_id` feeds the node's HLC stamp
-/// and a per-handle sequence through [`mint_fresh_section_id`] (engineering review ER40: it used to feed
+/// and a per-handle sequence through the crate-private `mint_fresh_section_id` (engineering review ER40: it used to feed
 /// a counter that only `propose` advanced and that restarted at 0 per handle).
 pub fn mint_section_id(group: &str, page: &str, mint_clock: u64, nonce: u64) -> SectionId {
     encode_id(fnv_parts(&[group.as_bytes(), b"\0", page.as_bytes(), &mint_clock.to_le_bytes(), &nonce.to_le_bytes()]))

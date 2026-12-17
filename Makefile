@@ -178,6 +178,21 @@ doc-check:
 	$(DOC_CHECK_PROVISIONAL) -p mycelium-core --features tls,metrics,compliance,test-frame-filter,provisional-consent-grade,provisional-ca-generation
 	$(DOC_CHECK) -p mycelium --features tls,metrics,a2a,llm,compliance
 	$(DOC_CHECK_PROVISIONAL) -p mycelium --features tls,metrics,a2a,llm,compliance,test-frame-filter,provisional-consent-grade,provisional-ca-generation
+	$(DOC_CHECK) -p mycelium-sim
+	$(DOC_CHECK) -p mycelium-tuple-space --features gateway,metrics
+	$(DOC_CHECK) -p mycelium-reason --features llm,gateway,ollama,knowledge,compliance
+
+## doc-check-companions — the companions `check` does not already compile (`check-full` runs it; CI's Clippy job runs
+## every line): rustdoc, warnings denied, public items, each with the feature set its CI job builds.
+.PHONY: doc-check-companions
+doc-check-companions:
+	$(DOC_CHECK) -p mycelium-wiki --features control-plane,llm,gateway,metrics,git-mirror,git-store,execution-authority
+	$(DOC_CHECK) -p mycelium-guardrails --features compliance,gateway,metrics-export
+	$(DOC_CHECK) -p mycelium-blackboard --features gateway,metrics
+	$(DOC_CHECK) -p mycelium-agentfacts
+	$(DOC_CHECK) -p mycelium-effects --features metrics,tuple-space,envelope
+	$(DOC_CHECK) -p mycelium-commitment
+	$(DOC_CHECK) -p mycelium-coop-examples --features metrics
 
 ## check — the pre-push gate. Runs clippy across the feature matrix that CI enforces, in ONE
 ## command, so the feature-gated dead-code trap (an item live only under gateway/metrics is *dead*
@@ -255,7 +270,7 @@ gate-knowledge:
 ## mirror: the companions' suites, loom, the fuzz job and the TypeScript SDK run in CI only, and CI's
 ## coverage is what scripts/check-test-inventory.py proves. The Python line needs pytest and the two
 ## Python packages installed (pip install -e mycelium-py -e langgraph-checkpoint-mycelium -e strands-session-mycelium pytest pytest-asyncio).
-check-full: check
+check-full: check doc-check-companions
 	cargo clippy --lib --tests --features otel,tls -- -D warnings      # the one root feature no other line builds (row J); tests: Y4
 	cargo clippy --benches --features gateway,test-util -- -D warnings  # both bench targets (gateway_overhead needs these features)
 	$(PROVISIONAL_OIDS) cargo test  --lib --features tls,metrics,a2a,llm,test-frame-filter,provisional-consent-grade,provisional-ca-generation   # + the row-A frame-filter tests, the consent tests

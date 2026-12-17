@@ -14,7 +14,7 @@
 //! ordering. No broker, no actor registry, no explicit lifecycle.
 //!
 //! Every depot also serves the AgentFacts lens on the gateway port printed at startup; while this
-//! runs:  curl http://127.0.0.1:<printed-port>/.well-known/agent-facts.json
+//! runs:  `curl http://127.0.0.1:<printed-port>/.well-known/agent-facts.json`
 //!
 //! Run:  cargo run -p mycelium-coop-examples --bin mailbox_llm
 
