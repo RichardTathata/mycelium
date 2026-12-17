@@ -81,13 +81,11 @@ pub struct InstallableEntry {
     /// [`ResourceRequirements`].
     pub requires:          ResourceRequirements,
     /// Optional **provenance**: an Ed25519 signature by a publisher over the *entry* — version,
-    /// kind, content address, and declared-provide (see [`provenance_message`]). Empty = unsigned.
+    /// kind, content address, and declared-provide (see the private `provenance_message`). Empty = unsigned.
     /// The content hash gives *integrity* (the bytes are what the catalog named); this gives
     /// *provenance* (a trusted publisher vouched for these bytes **as** this capability and kind —
     /// a signed artifact cannot be re-labeled under a different capability or kind and still
     /// verify). Cost hints stay outside the signature: they are ranking hints, not security claims.
-    ///
-    /// [`provenance_message`]: Self::provenance_message
     pub signer:            Vec<u8>, // 32-byte verifying key, or empty
     pub signature:         Vec<u8>, // 64-byte signature over provenance_message(), or empty
     /// D20: published as a *proposal* — loadable only into a shadow lane until a reviewer
@@ -181,7 +179,7 @@ impl InstallableEntry {
     }
 
     /// Verify provenance: the entry is signed, the signer is in `trusted`, and the signature is a
-    /// valid Ed25519 signature over [`provenance_message`](Self::provenance_message). An unsigned
+    /// valid Ed25519 signature over the entry's provenance message (the private `provenance_message`). An unsigned
     /// entry is **not** trusted; neither is a signed entry whose kind, artifact, or
     /// declared-provide was altered after signing.
     pub fn verify_provenance(&self, trusted: &[[u8; 32]]) -> bool {
@@ -651,7 +649,7 @@ impl InstallableCatalog {
     /// via [`publish_installable`], decoded from the local gossip view.
     ///
     /// A line whose capability name ends `.shadow` is **refused here, by name** (ER4-F2): that suffix is the shadow
-    /// lane's ([`names_the_shadow_lane`]), so such a line would hold the name a proposal of `x` is served under. It is
+    /// lane's (`names_the_shadow_lane`, which this crate does not export), so such a line would hold the name a proposal of `x` is served under. It is
     /// counted (`mycelium_artifact_catalog_lines_refused_total{reason="shadow_name"}`) and logged at debug — a stem
     /// reloads the catalogue every tick — and `provision_round` refuses one in a catalogue built in code.
     pub fn from_kv(kv: &KvHandle) -> Self {

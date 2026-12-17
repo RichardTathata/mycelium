@@ -4,7 +4,7 @@
 //! The body is an **already-signed** catalogue line — the hex of [`InstallableEntry::encode`],
 //! which is exactly one line of a library manifest — so the publisher's key never reaches a
 //! gateway; the route verifies provenance against the node's trusted publishers and writes the
-//! line with [`publish_installable`]. The bytes are not uploaded here: they live at the library
+//! line with [`publish_installable`](crate::publish_installable). The bytes are not uploaded here: they live at the library
 //! the librarians mirror. Refusals are by name and the plan's exit gate says **403**, not 422:
 //! an unsigned or untrusted entry is a *permission* failure, not a shape failure.
 //!

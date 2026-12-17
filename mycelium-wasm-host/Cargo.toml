@@ -10,6 +10,11 @@ repository = "https://github.com/RichardTathata/mycelium"
 keywords = ["wasm", "component-model", "code-mobility", "distributed-systems", "wasmtime"]
 categories = ["wasm", "network-programming"]
 
+# docs.rs builds the published stem's set: without these the stem, gateway, LLM and object-store surface is absent.
+# The same set is the crate's rustdoc gate (`make check-full`, CI's WASM host job).
+[package.metadata.docs.rs]
+features = ["stem", "gateway", "llm", "object_store", "compliance"]
+
 [dependencies]
 # Companion-crate contract: only Mycelium's PUBLIC API is used (the composability
 # proof, same as mycelium-tuple-space). wasmtime is confined to THIS crate — it must

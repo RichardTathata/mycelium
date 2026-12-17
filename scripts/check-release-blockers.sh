@@ -399,7 +399,9 @@ core-hooks = { package = \"mycelium-core\", path = \"mycelium-core\", optional =
   # published default or a docs.rs build that reaches it is refused.
   tree m2-sim-env; plant_in m2-sim-env .github/workflows/release.yml 'NODE_FEATURES: cli,' 'NODE_FEATURES: sim,cli,'; refused m2-sim-env "(M2) a release feature list enabling sim"
   tree m2-sim-default; plant_in m2-sim-default mycelium-effects/Cargo.toml 'default = []' 'default = ["sim"]'; refused m2-sim-default "(M2) a published crate's default enabling sim"
-  tree m2-sim-docs; printf '\n[package.metadata.docs.rs]\nfeatures = ["sim"]\n' >>"$dir/trees/m2-sim-docs/mycelium-wasm-host/Cargo.toml"; refused m2-sim-docs "(M2) docs.rs building mycelium-wasm-host with sim"
+  # mycelium-wasm-host has its own docs.rs table, so the plant adds `sim` to its features line: an appended second table
+  # is invalid TOML, which the check would refuse by crashing, not by finding the fault.
+  tree m2-sim-docs; plant_in m2-sim-docs mycelium-wasm-host/Cargo.toml 'features = ["stem", "gateway", "llm", "object_store", "compliance"]' 'features = ["stem", "gateway", "llm", "object_store", "compliance", "sim"]'; refused m2-sim-docs "(M2) docs.rs building mycelium-wasm-host with sim"
   # #963's review, M3: a published crate's non-default feature that reaches a test-only feature or `sim`.
   tree m3-ollama; plant_in m3-ollama mycelium-reason/Cargo.toml 'ollama = ["llm", "dep:reqwest"]' 'ollama = ["mycelium/test-util", "llm", "dep:reqwest"]'; refused m3-ollama "(M3) mycelium-reason's ollama enabling mycelium/test-util"
   tree m3-metrics-sim; plant_in m3-metrics-sim mycelium-effects/Cargo.toml 'metrics = ["mycelium/metrics"]' 'metrics = ["mycelium/metrics", "mycelium/sim"]'; refused m3-metrics-sim "(M3) mycelium-effects's metrics enabling mycelium/sim"

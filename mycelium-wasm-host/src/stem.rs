@@ -164,7 +164,7 @@ fn assess_confinement(declared: &[(String, Option<String>, Option<mycelium::Conf
 /// Start an egress proxy for every `[[activation]]` whose profile names `[activation.confine.egress]`
 /// (post-360 rows L and M). A misconfiguration refuses the stem's start by name — a credential that is not
 /// a binding on this node, a host the node's allow-list denies, or any way a binding's value could reach a
-/// confined command ([`check_confined_secrets`]). A proxy that cannot **start** (it cannot
+/// confined command (the private `check_confined_secrets`). A proxy that cannot **start** (it cannot
 /// bind, no runtime) is not a start refusal: its activation is refused, by name, each time it would run.
 pub fn start_egress_proxies(agent: &GossipAgent, units: &NodeCapabilityConfig) -> Result<crate::activation::EgressProxies, StemError> {
     start_egress_proxies_on(agent, units, crate::EgressProxy::DEFAULT_BIND)

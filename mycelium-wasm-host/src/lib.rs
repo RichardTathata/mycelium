@@ -8,7 +8,7 @@
 //! ## The host ⇄ component boundary (the load-bearing artifact)
 //!
 //! A component runs **sandboxed, in-process** (wasmtime). It touches the node **only** through a
-//! **WIT world** — the typed host/guest contract in [`wit/host.wit`]. This is in-process FFI over
+//! **WIT world** — the typed host/guest contract in the crate's `wit/host.wit`. This is in-process FFI over
 //! the Component-Model canonical ABI, **not** a socket:
 //!
 //! - The host's **imports** (what a component may call) are a *capability-scoped projection* of
@@ -79,12 +79,12 @@ pub use mesh_source::{pull_artifact, serve_artifacts, MeshArtifactSource, ARTIFA
 pub use provisioner::{shadow_name, verify_published_head, InstallRights, Provisioner, SupervisionPolicy, DEFAULT_INSTALL_DEADLINE};
 pub use stem::{resolve_serve_key, start_egress_proxies, start_egress_proxies_on, Stem, StemError, StemOptions, StemSource};
 pub mod activation;
-/// Confined activations (post-360 row M): an `[[activation]]` run under its `[activation.confine]` profile.
+// Confined activations (post-360 row M): an `[[activation]]` run under its `[activation.confine]` profile.
 pub mod activation_sandbox;
 pub use activation_sandbox::{confinement_guarantee, Confinement};
-/// The egress proxy a confined activation reaches the network through (post-360 rows L and M).
+// The egress proxy a confined activation reaches the network through (post-360 rows L and M).
 pub mod activation_egress;
-/// The user owning a loopback connection's client socket, from the kernel (#644's round-3 review).
+// The user owning a loopback connection's client socket, from the kernel (#644's round-3 review).
 pub mod peer_uid;
 pub use activation_egress::{egress_guarantee, EgressCounts, EgressProxy};
 /// The provisioning rules, described — the catalogue entries the stem pilot instruments (plan I1).

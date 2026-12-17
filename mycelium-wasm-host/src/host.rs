@@ -432,7 +432,7 @@ impl WasmHost {
     /// it is interrupted and returns [`WasmHostError::DeadlineExceeded`]; the instance is then
     /// poisoned, as after any trap — start-up past it as [`WasmHostError::DeadlineExceeded`] too.
     /// `Some(Duration::ZERO)` stops the guest at its first epoch check; a deadline too large to
-    /// count in [`EPOCH_TICK`]s is no deadline. Applies to instances made after the call.
+    /// count in epoch ticks (`EPOCH_TICK`, 10 ms) is no deadline. Applies to instances made after the call.
     pub fn with_call_deadline(mut self, deadline: Option<Duration>) -> Self {
         self.call_deadline = deadline;
         self
