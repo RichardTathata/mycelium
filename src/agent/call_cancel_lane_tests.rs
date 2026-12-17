@@ -322,7 +322,11 @@ async fn no_gateway_client_reaches_the_lane() {
 /// `flush` with the provider's quorum-evidence appends held (M4): every forward is still served; a receipt may then be
 /// `DeliveryUnknown`, since the shared copies wait, under `flush`, behind the provider's reader applying the
 /// revocations' own records and queueing them to its WAL (one fsync at a time until §9 O11's PR 2; batched since, a full
-/// queue still holding the reader) — the wait the lane exists to avoid, which this test holds the lane to force. Seen failing first with the depth unbounded (`CONTROL_LANE_DEPTH` 100 000): nothing was counted `full`,
+/// queue still holding the reader) — the wait the lane exists to avoid, which this test holds the lane to force. Gossip
+/// still converges with the evidence held: the hold stops the provider's own evidence appends, not a record its reader
+/// receives — its evidence echoed back by the gateway's anti-entropy answer once stopped the reader there for good, and
+/// `b1/t4c/after` never arrived (#1025's CI; `a_received_record_under_a_held_evidence_prefix_does_not_hold_the_reader`).
+/// Seen failing first with the depth unbounded (`CONTROL_LANE_DEPTH` 100 000): nothing was counted `full`,
 /// every copy queued behind the held write; and, async, with the provider's answer to a forward withheld: `every
 /// cancel was answered by the shared path`.
 async fn a_storm_of_cancels_is_bounded_by_the_lane(persist: bool) {
