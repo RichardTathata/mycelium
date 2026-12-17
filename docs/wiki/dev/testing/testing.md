@@ -56,7 +56,8 @@ item** (the published page cannot follow it). **Core cannot link up** to `myceli
 `ConsensusHandle`); it names them in backticks. **A module `lib.rs` re-exports from the private `agent`**
 (`pub use agent::door;`) is inlined at the crate root, so its `//!` links resolve from the root whatever outer doc it
 carries: they need `crate::` paths. Not gated yet: core's *default*-feature build (7 links in `tls.rs`,
-the always-compiled shell of a `tls`-only module, to `tls` items) — docs.rs builds core with `tls,metrics,compliance`
+the always-compiled shell of a `tls`-only module, to `tls` items) and the root crate's *default* build (22 errors,
+to `tls`/`compliance` items absent there) — docs.rs builds core with `tls,metrics,compliance`
 (`[package.metadata.docs.rs]`), the gate's first line, and the root crate with `tls,metrics,a2a,llm,compliance`, its
 first line — and `--document-private-items` (core is clean that way too; the root crate is not).
 
