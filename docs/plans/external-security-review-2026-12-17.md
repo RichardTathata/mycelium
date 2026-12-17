@@ -267,7 +267,8 @@ it, in the five-state vocabulary:
 1. **Core-declared ids, resolved from what the host attaches before `start()`.** The ids are declared in
    `guarantee.rs`, so a profile can require them. A core attachment carries a plain-data summary of the host's policy:
    per-publisher-class fuel, the deadline, the memory and table caps, the threads setting, the WASI grants and the
-   provenance policy (trusted publishers, `accept_unsigned`, trusted reviewers). **The stem binary attaches it from its
+   provenance policy (trusted publishers, `accept_unsigned`, trusted reviewers), and the declared `[hosts].kinds`.
+   **The stem binary attaches it from its
    `[hosts]` table before `agent.start()`**, following the precedent of `confinement_guarantee(&units)`
    (`mycelium-wasm-host/src/bin/mycelium-stem.rs:196`; `start()` at `:199`). It cannot be done in `Provisioner::new`:
    the stem builds the provisioner after `start()` (`stem.rs:431`), a registration after the boundary is refused
@@ -287,11 +288,20 @@ it, in the five-state vocabulary:
      stated in the promise.
    - `host.install_signed`: `trusted_publishers` non-empty, not `accept_unsigned` (from SR4).
    - The two existing `stem.activation_*` ids, moved to the same core-declared form so a profile can require them.
+     **This is a migration.** `register_guarantee` refuses a core id (`guarantee.rs:505`–`511`, tested at `:1612`), so
+     the stem must stop registering them at `mycelium-stem.rs:196`–`198` in the same change. §234 covers it.
+
+   **A stem whose `[hosts].kinds` omits the wasm kind** runs no wasm component: `stem.rs:441`–`446` removes the
+   runtime `Provisioner::new` registered unless the kind is declared. So `host.component_bounded` and
+   `host.component_no_ambient` read *not_applicable* without the wasm kind, from the kinds the summary carries.
+   `host.install_signed` still applies to any `[hosts]`, because a blob install is decided by the same publisher trust.
 3. **The five states:**
    - *enforced*: a host is attached and each condition holds.
    - *not_configured*: a host is attached and a condition fails, naming the setting. Examples: `fuel_per_call` absent
      while non-operator publishers are trusted, `accept_unsigned` set, or the deadline off or above the cap.
-   - *not_applicable*: no capability host is attached (an embedded node, or the `mycelium` binary).
+   - *not_applicable*: no capability host is attached. That covers an embedded node, the `mycelium` binary, and a
+     stem with no `[hosts]` table, which attaches nothing. The component ids also read *not_applicable* when `[hosts]`
+     declares no wasm kind (above).
    - *not_in_build*: unused, because a build without the host hosts nothing, and *not_applicable* says so truthfully.
    - *not_verifiable_here*: an `ExternalPrerequisite`, `host.os_bounded`, for what only the OS can bound: CPU share and
      the process's memory (cgroup or ulimit).
@@ -305,15 +315,20 @@ it, in the five-state vocabulary:
   `ambient-probe-component`, beside `mycelium-wasm-host/tests/fixtures/echo-component`. Its `handle` tries to open `/`
   and a file, read the environment, and connect a TCP socket to a loopback port, and it reports each result. This pins
   the WASI defaults, which are unpinned today. **Plant:** give `host.rs:249`'s builder `.inherit_env()` and a preopened
-  directory (`.preopened_dir(…)`); the test must fail on each, and pass again once the plant is removed.
+  directory (`.preopened_dir(…)`), and for the socket, an allowing `socket_addr_check` or `.inherit_network()`. The
+  test must fail on each plant, and pass again once the plant is removed.
 - `the_clocks_and_randomness_grant_is_as_stated`: the same fixture reads the wall clock and draws random bytes. The test
   asserts that both are granted, as the promise states, so narrowing or widening the grant (a decision below) changes a
   pinned test in the open.
 - `a_node_with_no_capability_host_reads_not_applicable`.
 - `a_stem_without_agent_fuel_is_refused_under_secure_single_domain`: it runs the stem's start path with a `[hosts]`
-  that trusts a non-operator publisher and sets no `fuel_per_call`. It fails first against today's profile, which
-  admits that stem, and still fails under the attach-before-start design until the profile's revision requires the
-  ids.
+  that trusts a non-operator publisher and sets no `fuel_per_call`.
+  - Its baseline stem provides every other requirement. A **control run** shows that it starts under today's profile,
+    following the every-requirement fixture `a_node_providing_every_requirement_starts_under_the_secure_profile`
+    (`src/lib_tests.rs:19379`). So the test's failure on today's code is the missing refusal, not a setup gap.
+  - It fails first against today's profile, which admits that stem. It still fails under the attach-before-start design
+    until the profile's revision requires the ids.
+  - The refusal must name both the id and `hosts.fuel_per_call`.
 - `the_guarantee_and_the_hosts_behaviour_read_one_policy`: a change of the attached policy moves both, as ER36's
   review required of `stem.activation_confined` (`activation_sandbox.rs:1132`).
 - `a_host_policy_attached_after_start_is_refused_by_name`.
@@ -326,7 +341,9 @@ such.
 
 **Decisions for the maintainer:** the id set and names; the deadline cap; whether memory becomes configurable (from the signed
 `mem_bytes`, or `[hosts]`); whether the clocks and randomness grant is narrowed (a fixed clock, a seeded source) for
-replay; whether the profiles' revision also requires `stem.activation_*`.
+replay; whether the profiles' revision also requires `stem.activation_*`; whether a late `Provisioner::new` (on a
+started node with no attached policy) is **refused** when the selected profile requires the host ids, rather than
+warned and counted as the row now states.
 
 **Size:** M.
 
