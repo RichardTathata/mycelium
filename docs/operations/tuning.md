@@ -25,7 +25,7 @@ operator's working set.
 | `gateway_named_tokens` | `[]` | `GOSSIP_GATEWAY_NAMED_TOKENS` | `name\|token\|scope,scope;…` — the named-token table ([rbac.md §1](rbac.md)); a malformed entry refuses the whole variable at startup. **Enforced only in a `--features compliance` build** — any other build (the default `mycelium` binary, the demo images) refuses to start with the table set, rather than ignore it and run an open gateway (since the 2026-10-02 fix) |
 | `propagation_window_secs` | `60` | `GOSSIP_PROPAGATION_WINDOW_SECS` | s |
 | `default_ttl` | `5` | `GOSSIP_DEFAULT_TTL` | hops |
-| `max_active_connections` | `0` (unlimited) | `GOSSIP_MAX_ACTIVE_CONNECTIONS` | connections |
+| `max_active_connections` | `0` (no ceiling on the fan-out) | `GOSSIP_MAX_ACTIVE_CONNECTIONS` | active-set peers |
 | `max_forwarding_peers` | unlimited | `GOSSIP_MAX_FORWARDING_PEERS` | peers |
 | `ping_peer_sample_size` | `20` | `GOSSIP_PING_PEER_SAMPLE_SIZE` | peers |
 | `max_peers` | unlimited | `GOSSIP_MAX_PEERS` | peers |
@@ -398,14 +398,15 @@ bulk writes, raise to 1024 or more.
 
 ### Small cluster (≤ 20 nodes)
 
-Defaults are correct.  Full mesh (`max_active_connections = 0`) is fine.
+Defaults are correct.  No ceiling (`max_active_connections = 0`) is fine: the auto fan-out is a full mesh up to 9
+nodes and `2·⌈log₂ N⌉` beyond.
 
 ```toml
 health_check_interval_secs = 10
 reconnect_backoff_secs      = 5
 peer_eviction_intervals     = 3
 default_ttl                 = 5
-max_active_connections      = 0   # full mesh
+max_active_connections      = 0   # no ceiling: the auto fan-out decides
 ```
 
 ### Medium cluster (20–100 nodes)
@@ -456,7 +457,9 @@ transport (v2 roadmap item) is the structural fix.  In the meantime:
 
 - Use a dedicated seed tier (2–3 long-lived nodes, all others connect only to seeds).
 - Set `max_active_connections = bootstrap_peers.len() + 5` to keep each node's
-  connection count bounded regardless of topology discovery.
+  active set (ping and forwarding targets) bounded regardless of topology discovery.
+  Reply writers (to a peer whose `Ping` or `StateRequest` it answers), pins, control
+  lanes and electorate routes sit outside that cap.
 - Accept higher gossip diameter (3–4 hops) and raise TTL accordingly.
 - Enable `writer_idle_timeout_secs = 120` so idle connections to transient peers
   are reclaimed, preventing fd exhaustion.
@@ -591,8 +594,11 @@ reconnect, send Pings, and trigger anti-entropy.  The risk is:
 - Anti-entropy cooldown (`health_check_interval_secs − 1` per connection) — each
   connection processes at most one full scan per health-check interval.  The
   rate of full scans cluster-wide is bounded by `N/interval`.
-- `max_active_connections` — caps simultaneous outbound TCP connections per node,
-  reducing the burst connection count from O(N²) to O(N × K).
+- `max_active_connections` — caps each node's active set (the peers it pings and
+  forwards to) at K, reducing the burst connection count from O(N²) to about O(N × K).
+  It does not cap every outbound connection: a node answers a `Ping` or a
+  `StateRequest` on a reply writer to the asking peer whatever the cap
+  (`mycelium-core/src/connection.rs`), which idle-closes after `writer_idle_timeout_secs`.
 - Delta sync — `StateRequest` includes the sender's key→timestamp index; the
   receiver only sends keys the requester is missing.  A fully-synced node
   receives an empty `StateResponse` (hash fast-path), costing only a few bytes

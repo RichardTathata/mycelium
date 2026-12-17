@@ -9,11 +9,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Docs: four drifted statements corrected** (2026-12-17). Documentation and doc comments only; no behaviour changes.
+  `max_active_connections` caps a node's active set (its ping and forwarding targets, the fan-out `k`), not every
+  outbound connection: reply writers (a pong, a `StateResponse`), pins, control lanes and electorate routes sit outside
+  it, and `0` means no ceiling on the auto fan-out, not a full mesh (its doc comment, `13-cluster-topology.md`,
+  `tuning.md`). `13-cluster-topology.md`'s defaults table gives `health_check_interval_secs` as `10` (was `5`) and
+  `ping_peer_sample_size` as `20` (was `8`). §229, the `consensus_votes_to_proposer` doc comment and its
+  `configuration.md` row say that only the size condition (an electorate of at most `k` members) opens an electorate
+  route; a vote that goes `Individual` because a direct route already exists opens none, and the proposer's own vote
+  stays local. `IdentityLedger::own`'s doc comment says it is for the start-up scans only (`publish_own` otherwise).
 - **Behaviour change: `consensus_votes_to_proposer` is on by default; a vote goes to the proposer only where that is
   measured cheaper** (#874 PR 4; `deprecations.md` §229; design note §9; the maintainer's decision of 2026-12-16). With
   the switch on, a consensus acceptor sends both phase-2 vote forms `Individual` to the proposer **only for a `Cluster`
   or `Groups` proposal, or a `Group` proposal of a verified electorate it holds whose votes a route can carry** (at most
-  `k` members, or a proposer already a forwarding target or pinned), and opens electorate routes (§227) for the latter;
+  `k` members, or a proposer already a forwarding target or pinned), and opens electorate routes (§227) only under the
+  size condition, to a proposer with no direct route yet;
   **a plain group's votes stay at the group's scope**, and so do a verified electorate's larger than `k` at a voter with
   no direct route (§8.10's g > k cells: 2 618 against 8 003 first placed, 5 194 against 5 001 last placed; not shown
   cheaper, `what-is-proven.md`), where an unrouted `Individual` vote measured dearer

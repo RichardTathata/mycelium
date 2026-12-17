@@ -10004,9 +10004,14 @@ to the proposer **only**:
 - for a **`Cluster`** proposal, or a **`Groups`** (cross-group) one;
 - for a **`Group(g)`** proposal when this node holds a **verified electorate** for `g` and a route can carry the vote:
   the electorate has at most `k` members (this node's resolved fan-out, the routes' own size test), or the proposer is
-  already one of this node's forwarding targets or pinned. Then it also opens an **electorate route** to the proposer (§227: a group of at most `k` members, at most `k` routes, outside
-  `max_active_connections`; each proposer gains up to `g − 1` inbound connections per group, against its
-  `max_connections`).
+  already one of this node's forwarding targets or pinned.
+
+  Only the size condition (at most `k` members) opens an **electorate route** to the proposer (§227: a group of at most `k` members, at most
+  `k` routes, outside `max_active_connections`; each proposer gains up to `g − 1` inbound connections per group, against
+  its `max_connections`), and only where the proposer is a member in this node's `peers` and has no direct route yet.
+  Where the vote goes `Individual` because the proposer is already a forwarding target or pinned
+  (`ElectorateRoutes::direct_otherwise`), that route carries it and no electorate route opens. At the proposer itself
+  the vote is addressed to this node and stays local: nothing is sent and no route opens.
 
 **A `Group` proposal on a plain `grp/` roster keeps the group's scope**, as before #874, and so does **a verified
 electorate larger than `k`** at a voter with no direct route to its proposer: no route opens there, and an unrouted vote

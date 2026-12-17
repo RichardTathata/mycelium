@@ -227,7 +227,7 @@ embedded appliance, a fixed edge cluster).
 - Topology is fixed at the bootstrap list — no dynamic discovery needed.
 - If any node is temporarily down, others do not notice during their own
   startup because they reach the remaining nodes.
-- Set `max_active_connections = 0` (unlimited) and `max_peers = cluster_size`
+- Set `max_active_connections = 0` (no ceiling) and `max_peers = cluster_size`
   to keep the topology exactly as configured and prevent the health monitor
   from adding transient peers.
 
@@ -248,12 +248,21 @@ config.bootstrap_peers = vec![
     NodeId::new("seed-1", 7947)?,
     NodeId::new("seed-2", 7947)?,
 ];
-config.max_active_connections = 12;  // each node maintains ~12 outbound TCP conns
+config.max_active_connections = 12;  // each node's active set: at most 12 peers
 ```
 
-Bootstrap peers are **always included** in the active connection set.
-The remaining slots (`max_active_connections - len(bootstrap_peers)`) are
-filled from discovered peers, rotated on each topology change.
+The cap bounds the **active set** — the peers a node pings and forwards gossip
+to, whose writers it keeps warm. It does not bound every outbound connection:
+a node answers a `Ping` or a `StateRequest` from any peer on a reply writer
+spawned for it (`mycelium-core/src/connection.rs`), and pins (`connect_peer`),
+control lanes and electorate routes sit outside it too. A reply writer to a
+peer outside the active set idle-closes after `writer_idle_timeout_secs`
+(30 s by default).
+
+Bootstrap peers are not always in the active set: under SWIM (the default) a
+node keeps a route to a bootstrap peer only when it is among that peer's
+nearest members (#917, at most `k − 1` of them); the remaining slots are
+filled from discovered peers.
 
 Gossip propagation with K active connections per node reaches the full
 cluster in ≈ `log(N) / log(K)` hops. At K=12 this is ≤ 4 hops for N up to
@@ -280,14 +289,14 @@ cluster in ≈ `log(N) / log(K)` hops. At K=12 this is ≤ 4 hops for N up to
 | Parameter | Default | When to change |
 |---|---|---|
 | `bootstrap_peers` | `[]` | Always set in production |
-| `max_active_connections` | `0` (unlimited) | Set to 12–20 for clusters of 20+ nodes |
+| `max_active_connections` | `0` (no ceiling) | Set to 12–20 for clusters of 20+ nodes |
 | `max_peers` | unlimited | Cap for fixed-topology clusters; leave unlimited for dynamic |
 | `max_forwarding_peers` | unlimited | Set to `bootstrap_peers.len()` to pin topology to the seed mesh |
-| `ping_peer_sample_size` | 8 | Raise to 16–32 on large clusters for faster topology convergence |
+| `ping_peer_sample_size` | 20 | Raise to 32 on large clusters for faster topology convergence |
 | `writer_channel_depth` | 1024 | Covers `N × fanout` up to N=256 at fan-out 4; raise beyond that or for bulk-write bursts |
 | `reconnect_backoff_secs` | 5 | Raise to 30–60 on large clusters to avoid reconnect storms after partitions |
-| `health_check_interval_secs` | 5 | Controls how quickly dead peers are detected and evicted |
-| `peer_eviction_intervals` | 3 | Evict after this many missed pings (default: 15 s at 5 s interval) |
+| `health_check_interval_secs` | 10 | Controls how quickly dead peers are detected and evicted |
+| `peer_eviction_intervals` | 3 | Evict after this many missed pings (default: 30 s at 10 s interval) |
 
 All parameters are settable via environment variables (prefix: `GOSSIP_`).
 See `GossipConfig::apply_env_overrides` or run with `RUST_LOG=debug` to
@@ -343,20 +352,23 @@ write. No coordinator is required; no recovery procedure is needed.
 
 | Cluster size | Seeds | `max_active_connections` | `writer_channel_depth` | Notes |
 |---|---|---|---|---|
-| 1–5 nodes | N/A | 0 (unlimited) | 1024 (default) | Full mesh by default |
-| 6–20 nodes | 2 | 0 (unlimited) | 1024 (default) | Monitor `dropped_frames` |
-| 21–50 nodes | 2–3 | 12 | 1024 (default) | Partial mesh; raise `ping_peer_sample_size` to 16 |
+| 1–5 nodes | N/A | 0 (no ceiling) | 1024 (default) | Full mesh by default |
+| 6–20 nodes | 2 | 0 (no ceiling) | 1024 (default) | Monitor `dropped_frames` |
+| 21–50 nodes | 2–3 | 12 | 1024 (default) | Partial mesh |
 | 51–100 nodes | 2–3 | 12 | 1024 (default) | Set `max_active_connections` **before** 50 — see cliff note below |
 | 101–500 nodes | 3 | 15–20 | 2048 | Raise `ping_peer_sample_size` to 32 |
 | 500+ nodes | 3–5 | 20 | 4096 | Consider multi-datacenter seed placement |
 
 ### The O(N²) TCP connection cliff
 
-With `max_active_connections = 0` (unlimited), each node opens one outbound
-TCP connection to every peer it knows about. For a cluster of N nodes this
-produces N×(N−1)/2 total connections across the cluster:
+In a full mesh each node opens one outbound TCP connection to every peer it
+knows about. For a cluster of N nodes this produces N×(N−1)/2 total connections
+across the cluster. The default auto fan-out (`gossip_fanout = 0`,
+`k ≈ 2·⌈log2 N⌉`, at least 8) is a full mesh only up to 9 nodes; a fixed
+`gossip_fanout` of N − 1 or more with no `max_active_connections` is a full mesh
+at any size:
 
-| N | Total TCP connections (unlimited) | Docker bridge iptables FORWARD entries |
+| N | Total TCP connections (full mesh) | Docker bridge iptables FORWARD entries |
 |---|---|---|
 | 10 | 45 | ~45 |
 | 20 | 190 | ~190 |
@@ -370,7 +382,7 @@ Above that, new TCP connections start timing out at the OS level (errno 110,
 chain limitation. The mitigation is `max_active_connections`:
 
 ```rust
-// Each node maintains at most K outbound connections
+// Each node's active set (ping and forwarding targets) holds at most K peers
 config.max_active_connections = 12;
 ```
 
@@ -398,7 +410,7 @@ cause join failures for other nodes. Use dedicated, long-lived seed processes.
 **Single seed in production** — One seed going down for maintenance blocks
 all new joins. Use at least two seeds on separate hosts.
 
-**Unlimited connections on large clusters** — O(N²) TCP connections saturate
+**A full mesh on a large cluster** — O(N²) TCP connections saturate
 the Linux bridge iptables FORWARD chain at ~50 nodes in Docker. Set
 `max_active_connections = 12` for any cluster that may exceed 20 nodes.
 
