@@ -155,7 +155,60 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # docker.io pulls through Google's public pull-through mirror, mirror.gcr.io (no credential), with Docker Hub the
+      # fallback: shared runner IPs get 429 / "authentication required" from Docker Hub (2026-12-16, PR #1003). The
+      # daemon step of `.github/actions/docker-hub-mirror`, inlined because check-release-workflow.py admits only
+      # SHA-pinned actions it knows. Run before setup-buildx, whose `docker-container` builder image (`moby/buildkit`)
+      # the daemon pulls, as it pulls the smoke's `debian:bookworm-slim@sha256:…`. The daemon tries its
+      # `registry-mirrors` first and Docker Hub after any miss or error, so a mirror outage only loses the mirror. The
+      # canary pulls the smoke's own image, by its digest, straight from the mirror: an unreachable mirror is a warning
+      # here, never a failure (bounded, so a stalled mirror warns rather than hangs). Every image this job pulls is
+      # pinned by digest — the Dockerfile's frontend and bases, the smoke's image and the builder's own image (below) —
+      # and content is checked against its digest whichever registry serves it. BuildKit's provenance names each
+      # source by the Dockerfile's reference (docker.io/…@sha256), not by the host that served it.
+      - name: Point the Docker daemon at the docker.io mirror
+        run: |
+          set -euo pipefail
+          f=/etc/docker/daemon.json
+          cur='{}'
+          if sudo test -s "$f"; then cur=$(sudo cat "$f"); fi
+          # Merged into the runner image's configuration, never replacing it; any existing mirrors keep their order.
+          jq --arg m https://mirror.gcr.io '."registry-mirrors" = ((."registry-mirrors" // []) | if index([$m]) then . else . + [$m] end)' <<<"$cur" \
+            | sudo tee "$f.new" >/dev/null
+          sudo mv "$f.new" "$f"
+          echo "daemon.json:"; sudo cat "$f"
+          # docker.service is Type=notify: the restart returns once the daemon is serving.
+          sudo systemctl restart docker
+          mirrors=$(docker info --format '{{json .RegistryConfig.Mirrors}}')
+          echo "Registry Mirrors (docker info): $mirrors"
+          if ! grep -qF mirror.gcr.io <<<"$mirrors"; then
+            echo "::error::the Docker daemon did not take the docker.io mirror https://mirror.gcr.io"
+            exit 1
+          fi
+          canary=mirror.gcr.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+          if timeout 120 docker pull -q "$canary"; then
+            echo "canary pulled from the mirror: $canary"
+          else
+            echo "::warning::the docker.io mirror did not serve the canary $canary; pulls fall back to Docker Hub"
+          fi
+      # BuildKit in the `docker-container` builder pulls Dockerfile.node's `# syntax=` frontend and its digest-pinned
+      # bases itself, not through the daemon, so it gets the same mirror in its own configuration. BuildKit lists a
+      # registry's `mirrors` before the registry itself (registry-1.docker.io for docker.io), and the resolver tries
+      # each host in turn, moving to the next on a request error or an error status (4xx/5xx): Docker Hub stays the
+      # fallback. The builder image itself (buildx's default is the tag `moby/buildkit:buildx-stable-1`) is pinned by
+      # its multi-arch index digest (linux/amd64 and linux/arm64 among its platforms), since the daemon now resolves it
+      # at the mirror first. The builder grants no `security.insecure`: left empty, `buildkitd-flags` falls back to the
+      # action's default `--allow-insecure-entitlement security.insecure --allow-insecure-entitlement network.host`
+      # (setup-buildx-action src/context.ts:61-65), and with no entitlement named buildx adds `network.host` itself
+      # (buildx builder/builder.go:759-763), so `network.host` alone is the narrowest it allows. The build requests
+      # neither. check-release-workflow.py (`builder`) holds this `with:` to exactly these three keys and values.
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          buildkitd-flags: --allow-insecure-entitlement network.host
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       # The binaries, out of the `export` stage: the same bytes the runtime image carries.
       - name: Build the binaries (bookworm, glibc 2.36)

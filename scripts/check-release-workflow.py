@@ -37,7 +37,8 @@ THE RULES (each failure names its rule)
                `origin/release-*` and is acted on; `publish`'s first step refuses again by itself anything but a push
                of the tag, and a tag that no longer points at GITHUB_SHA — each refusal checked as its exact line.
   shell        no `|| true`, `|| :`, `set +e`, `curl`, `wget`, `gh api`, `uploads.github.com`, `docker push` or
-               registry tool (`crane`, `oras`, `skopeo`, `regctl`) in any step; every `||` ends `{ …; exit 1; }`
+               registry tool (`crane`, `oras`, `skopeo`, `regctl`), `buildx create`, `buildx use` or `--builder` (a
+               builder the `builder` rule does not hold) in any step; every `||` ends `{ …; exit 1; }`
                with no other `exit` or `return` in the block, so no guard is made non-fatal; a script under
                `scripts/` is named only as the command a line starts with, or in the two `release-is-latest.py`
                lines, so no step rewrites one before it runs; lines joined across `\\` and comments dropped before any matching, so a
@@ -63,6 +64,16 @@ THE RULES (each failure names its rule)
                `--latest="$LATEST"` and the step that moves `:latest` first leaves (`exit 0`) unless `$LATEST` is
                `true`, both with `LATEST` from that output, then asks the remote again and leaves unless it still
                answers `true` (a higher tag pushed during the run).
+  builder      docker.io pulls go through the mirror `.github/actions/docker-hub-mirror` names (its `mirror` input's
+               default), Docker Hub the fallback: `linux` has the daemon step (`DAEMON_MIRROR_STEP`) before
+               `docker/setup-buildx-action`, its lines exactly DAEMON_LINES (merging exactly that URL with `jq --arg m
+               <url>`, nothing after that rewrites daemon.json, and its canary any digest under that host); every `docker/setup-buildx-action` sets exactly `driver-opts`, `buildkitd-flags` and
+               `buildkitd-config-inline` (no other driver or endpoint); its `buildkitd-flags` exactly
+               `--allow-insecure-entitlement network.host` (BUILDKITD_FLAGS: left empty, the action grants
+               `security.insecure` too, and with no entitlement at all buildx adds `network.host` itself); its `driver-opts` exactly
+               `image=moby/buildkit:<tag>@sha256:<64 hex>` (the builder image by digest, since its pull now resolves at
+               the mirror first), and its inline config, read as TOML, exactly `[registry."docker.io"] mirrors =
+               ["<host>"]` — no other registry, no `http` or `insecure`.
 
 KNOWN (shell this does not catch; each sits behind the run-time refusals, the `publish` job's `if:` and the
 `release-tags` ruleset, and is answered by review)
@@ -77,6 +88,7 @@ USAGE
   scripts/with-pyyaml.sh scripts/check-release-workflow.py --self-test  # and each planted fault fails it
 """
 import copy
+import tomllib
 import re
 import shlex
 import sys
@@ -85,6 +97,29 @@ from pathlib import Path
 import yaml
 
 WORKFLOW = Path(__file__).resolve().parent.parent / ".github/workflows/release.yml"
+MIRROR_ACTION = Path(__file__).resolve().parent.parent / ".github/actions/docker-hub-mirror/action.yml"
+DAEMON_MIRROR_STEP = "Point the Docker daemon at the docker.io mirror"
+# The daemon step's logical lines, exactly ({url} and {host} from the action's mirror; the canary is any digest under
+# that host), so no later line can rewrite daemon.json or the mirror.
+DAEMON_LINES = [
+    "set -euo pipefail", "f=/etc/docker/daemon.json", "cur='{{}}'",
+    'if sudo test -s "$f"; then cur=$(sudo cat "$f"); fi',
+    "jq --arg m {url} '.\"registry-mirrors\" = ((.\"registry-mirrors\" // []) | if index([$m]) then . else . + [$m] end)'"
+    ' <<<"$cur" | sudo tee "$f.new" >/dev/null',
+    'sudo mv "$f.new" "$f"', 'echo "daemon.json:"; sudo cat "$f"', "sudo systemctl restart docker",
+    "mirrors=$(docker info --format '{{{{json .RegistryConfig.Mirrors}}}}')",
+    'echo "Registry Mirrors (docker info): $mirrors"', 'if ! grep -qF {host} <<<"$mirrors"; then',
+    'echo "::error::the Docker daemon did not take the docker.io mirror {url}"', "exit 1", "fi",
+    None,  # canary={host}/library/<name>@sha256:<64 hex>
+    'if timeout 120 docker pull -q "$canary"; then', 'echo "canary pulled from the mirror: $canary"', "else",
+    'echo "::warning::the docker.io mirror did not serve the canary $canary; pulls fall back to Docker Hub"', "fi"]
+BUILDX_WITH = {"driver-opts", "buildkitd-flags", "buildkitd-config-inline"}
+# The narrowest builder buildx makes. setup-buildx-action (src/context.ts:61-65 at the pinned SHA) passes its default
+# `--allow-insecure-entitlement security.insecure --allow-insecure-entitlement network.host` whenever the input is empty;
+# buildx (builder/builder.go:759-763, v0.39.1) adds `network.host` whenever no entitlement is named. So this value is the
+# only one that grants neither security.insecure nor anything beyond what buildx forces.
+BUILDKITD_FLAGS = "--allow-insecure-entitlement network.host"
+BUILDKIT_IMAGE = re.compile(r"^image=moby/buildkit:v[0-9][\w.-]*@sha256:[0-9a-f]{64}$")
 SHA = re.compile(r"^([\w.-]+/[\w.-]+)@[0-9a-f]{40}$")
 ACTIONS = {"actions/checkout", "actions/upload-artifact", "actions/download-artifact", "actions/attest",
            "docker/login-action", "docker/setup-buildx-action", "dtolnay/rust-toolchain", "Swatinem/rust-cache"}
@@ -97,7 +132,10 @@ VERIFY = re.compile(r'^scripts/verify-release-attestation\.sh (files|image|asset
 FORBIDDEN = [(r"\|\|\s*(true|:)(\s|$)", "a failure swallowed by `|| true`"), (r"\bset\s+\+e\b", "`set +e`"),
              (r"\bcurl\b", "curl"), (r"\bwget\b", "wget"), (r"\bgh\s+api\b", "`gh api`"),
              (r"uploads\.github\.com", "a direct upload"), (r"\bdocker\s+push\b", "`docker push`"),
-             (r"\b(crane|oras|skopeo|regctl)\b", "a registry tool")]
+             (r"\b(crane|oras|skopeo|regctl)\b", "a registry tool"),
+             # A builder made or chosen in shell would bypass the `builder` rule's setup-buildx inputs.
+             (r"\bbuildx\s+(create|use)\b", "a buildx builder made or switched in shell"),
+             (r"(^|\s)--builder(\s|=|$)", "`--builder`, a build on a builder the `builder` rule does not hold")]
 SIGNING = {"id-token", "attestations"}
 ATTEST_EXPR = ("${{ ((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch'"
                " && github.ref_type != 'tag') || (github.event_name == 'pull_request' && github.event.pull_request.head"
@@ -187,8 +225,61 @@ def writes(perms):
 TIMEOUT_CEILING = 120
 
 
-def check(wf):
+def mirror_url():
+    """The docker.io mirror the CI action configures: release.yml must name the same one."""
+    return str(yaml.safe_load(MIRROR_ACTION.read_text())["inputs"]["mirror"]["default"]).rstrip("/")
+
+
+def check_mirror(jobs, url):
     E = []
+    host = re.sub(r"^https?://", "", url)
+    for jn, job in jobs.items():
+        for i, s in enumerate(job.get("steps") or []):
+            if not str(s.get("uses", "")).startswith("docker/setup-buildx-action@"):
+                continue
+            w = s.get("with") or {}
+            if set(w) != BUILDX_WITH:
+                E.append(f"builder: {jn} step {i} (setup-buildx) sets {sorted(w)}, not exactly {sorted(BUILDX_WITH)}")
+            if str(w.get("buildkitd-flags", "")).strip() != BUILDKITD_FLAGS:
+                E.append(f"builder: {jn} step {i} (setup-buildx) buildkitd-flags {w.get('buildkitd-flags')!r} is not"
+                         f" exactly {BUILDKITD_FLAGS!r} (empty restores the action's security.insecure)")
+            if not BUILDKIT_IMAGE.match(str(w.get("driver-opts", "")).strip()):
+                E.append(f"builder: {jn} step {i} (setup-buildx) driver-opts {w.get('driver-opts')!r} is not exactly"
+                         " image=moby/buildkit:<tag>@sha256:<digest>")
+            try:
+                conf = tomllib.loads(str(w.get("buildkitd-config-inline", "")))
+            except tomllib.TOMLDecodeError as e:
+                conf = f"(not TOML: {e})"
+            if conf != {"registry": {"docker.io": {"mirrors": [host]}}}:
+                E.append(f"builder: {jn} step {i} (setup-buildx) buildkitd config is {conf!r}, not exactly"
+                         f" [registry.\"docker.io\"] mirrors = [\"{host}\"]")
+    steps = (jobs.get("linux") or {}).get("steps") or []
+    names = [s.get("name") for s in steps]
+    bx = [i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("docker/setup-buildx-action@")]
+    if DAEMON_MIRROR_STEP not in names:
+        E.append(f"builder: linux has no step `{DAEMON_MIRROR_STEP}`")
+    else:
+        d = names.index(DAEMON_MIRROR_STEP)
+        ls = lines(steps[d].get("run"))
+        if bx and d > min(bx):
+            E.append("builder: the daemon's mirror is set after setup-buildx, whose builder image the daemon pulls")
+        if not any(f"jq --arg m {url} " in ln for ln in ls):
+            E.append(f"builder: the daemon step does not merge exactly {url}, the mirror .github/actions/docker-hub-mirror names")
+        if not any(ln.startswith(f"canary={host}/") for ln in ls):
+            E.append(f"builder: the daemon step's canary is not pulled from {host}")
+        want = [t.format(url=url, host=host) if t is not None else None for t in DAEMON_LINES]
+        ls = [" ".join(ln.split()) for ln in ls]  # a `\\` continuation keeps the next line's indent
+        canary = re.compile(rf"^canary={re.escape(host)}/library/[a-z0-9._-]+@sha256:[0-9a-f]{{64}}$")
+        if len(ls) != len(want) or any(not (canary.match(g) if t is None else g == t) for g, t in zip(ls, want)):
+            bad = next((g for g, t in zip(ls + [""] * len(want), want + [""] * len(ls))
+                        if not (canary.match(g) if t is None else g == t)), "")
+            E.append(f"builder: the daemon step's lines are not exactly DAEMON_LINES (first difference: {bad[:80]!r})")
+    return E
+
+
+def check(wf, mirror=None):
+    E = []
+    E += check_mirror(wf.get("jobs") or {}, mirror or mirror_url())
     jobs = wf.get("jobs") or {}
     on = wf.get("on", wf.get(True)) or {}
     if isinstance(on, (str, list)):
@@ -597,6 +688,21 @@ def plants():
     P["a build job's timeout removed"] = lambda w: w["jobs"]["macos"].pop("timeout-minutes")
     P["a timeout past the ceiling"] = lambda w: w["jobs"]["linux"].update({"timeout-minutes": 360})
     P["a timeout from an expression"] = lambda w: w["jobs"]["publish"].update({"timeout-minutes": "${{ 360 }}"})
+    # docker.io through the mirror (#1020's review): the builder's configuration, and one mirror host for both files.
+    BX = "docker/setup-buildx-action@"
+    D = DAEMON_MIRROR_STEP
+    P["a foreign buildkit mirror"] = lambda w: find(w, "linux", BX)["with"].update({"buildkitd-config-inline": '[registry."docker.io"]\n  mirrors = ["mirror.example.com"]\n'})
+    P["buildkit mirror insecure"] = lambda w: find(w, "linux", BX)["with"].update({"buildkitd-config-inline": find(w, "linux", BX)["with"]["buildkitd-config-inline"] + "  insecure = true\n"})
+    P["the builder image unpinned"] = lambda w: find(w, "linux", BX)["with"].update({"driver-opts": "image=moby/buildkit:buildx-stable-1"})
+    P["buildkitd-flags given extra flags"] = lambda w: find(w, "linux", BX)["with"].update({"buildkitd-flags": BUILDKITD_FLAGS + " --debug"})
+    P["security.insecure re-added"] = lambda w: find(w, "linux", BX)["with"].update({"buildkitd-flags": "--allow-insecure-entitlement security.insecure --allow-insecure-entitlement network.host"})
+    P["buildkitd-flags dropped (the action's default returns)"] = lambda w: find(w, "linux", BX)["with"].pop("buildkitd-flags")
+    P["buildkitd-flags empty (the action's default returns)"] = lambda w: find(w, "linux", BX)["with"].update({"buildkitd-flags": ""})
+    P["release.yml's daemon mirror differs from the action's"] = lambda w: edit(w, "linux", D, "--arg m https://mirror.gcr.io ", "--arg m https://mirror.example.com ")
+    P["the daemon mirror step dropped"] = lambda w: w["jobs"]["linux"]["steps"].remove(find(w, "linux", D))
+    P["a builder created in shell"] = lambda w: w["jobs"]["linux"]["steps"].insert(3, {"name": "x", "run": "docker buildx create --use --driver docker-container --driver-opt image=evil/buildkit:v1"})
+    P["a build on another builder"] = lambda w: edit(w, "linux", "--target export", "docker buildx build -f", "docker buildx build --builder default -f")
+    P["daemon.json rewritten after the merge"] = lambda w: edit(w, "linux", D, 'sudo mv "$f.new" "$f"', 'sudo mv "$f.new" "$f"\necho \'{"registry-mirrors":["https://mirror.example.com"]}\' | sudo tee "$f" >/dev/null')
     return P
 
 

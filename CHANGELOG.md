@@ -72,6 +72,25 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `src/main.rs` and its other paths), whose `linux` job pulls `moby/buildkit` for its buildx builder and runs
   `debian:bookworm-slim@sha256:…` for its smoke from docker.io, and whose builder pulls the Dockerfile's bases itself
   (a follow-up PR); and the One-hour job's container (`cluster-suites.md` in the wiki).
+- **The release workflow pulls docker.io images through the mirror too, Docker Hub the fallback** (2026-12-17). CI
+  only. `release.yml`'s `linux` job adds `mirror.gcr.io` to the runner daemon's `registry-mirrors` before
+  `docker/setup-buildx-action` (the step of `.github/actions/docker-hub-mirror`, inlined: `scripts/check-release-workflow.py`
+  admits only SHA-pinned actions it knows), so the builder image and the smoke's `debian:bookworm-slim@sha256:…` come
+  through it; its canary is the smoke image by digest, bounded at 120 s, and only warns. The buildx builder, which
+  pulls `Dockerfile.node`'s frontend and bases itself, gets the same mirror through `buildkitd-config-inline`
+  (`[registry."docker.io"] mirrors = ["mirror.gcr.io"]`); BuildKit tries the mirror, then `registry-1.docker.io`. The
+  builder image, until now buildx's default tag `moby/buildkit:buildx-stable-1`, is pinned:
+  `moby/buildkit:v0.35.2@sha256:806a47f6…`, so every image the job pulls, the builder's included, is pinned by digest. The
+  per-arch images' BuildKit provenance still names each base by its Dockerfile reference (`docker.io/…@sha256`), not
+  the mirror host. **The release builder no longer grants `security.insecure`:** setup-buildx's default
+  `buildkitd-flags` allowed `security.insecure` and `network.host`; it is now exactly `--allow-insecure-entitlement
+  network.host`, the narrowest buildx allows (with no entitlement named it adds `network.host` itself), and the build
+  requests neither. `check-release-workflow.py` gains a `builder` rule (setup-buildx's `with:` is exactly a
+  digest-pinned `driver-opts` image, those flags and that one-registry, one-mirror config; the daemon step merges the
+  action's own mirror URL, in exactly its expected lines), forbids `buildx create`, `buildx use` and `--builder` in any
+  step, and gains twelve planted faults (91 in all); `scripts/with-pyyaml.sh` names a Python older than 3.11 (no
+  `tomllib`) instead of failing on the import. Action pins, tags, attestation and verification are unchanged
+  (`cluster-suites.md` in the wiki).
 - **Electorate routes measured** (#874 PR 3b, design note §8.10; test only). The `#[ignore]`d
   `vote_sends_with_electorate_routes_are_at_or_below_group_scope` runs every cell of §8.6, and its results are recorded:
   a routed vote costs about one send (4.1–14.4 sends a ballot against 512–4 036 at the group's scope, N = 30 and 64).
