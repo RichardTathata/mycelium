@@ -87,7 +87,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   network.host`, the narrowest buildx allows (with no entitlement named it adds `network.host` itself), and the build
   requests neither. `check-release-workflow.py` gains a `builder` rule (setup-buildx's `with:` is exactly a
   digest-pinned `driver-opts` image, those flags and that one-registry, one-mirror config; the daemon step merges the
-  action's own mirror URL) and nine planted faults (88 in all). Action pins, tags, attestation and verification are unchanged
+  action's own mirror URL, in exactly its expected lines), forbids `buildx create`, `buildx use` and `--builder` in any
+  step, and gains twelve planted faults (91 in all); `scripts/with-pyyaml.sh` names a Python older than 3.11 (no
+  `tomllib`) instead of failing on the import. Action pins, tags, attestation and verification are unchanged
   (`cluster-suites.md` in the wiki).
 - **Electorate routes measured** (#874 PR 3b, design note §8.10; test only). The `#[ignore]`d
   `vote_sends_with_electorate_routes_are_at_or_below_group_scope` runs every cell of §8.6, and its results are recorded:

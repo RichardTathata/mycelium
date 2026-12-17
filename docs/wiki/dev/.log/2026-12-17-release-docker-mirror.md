@@ -16,7 +16,8 @@ empty (`src/context.ts:61-65` at the pinned SHA), and buildx adds `network.host`
 (`builder/builder.go:759-763`, v0.39.1), so `--allow-insecure-entitlement network.host` is the narrowest value and the
 one now set. The checker gains a `builder` rule — setup-buildx's `with:` exactly `driver-opts` (a
 `moby/buildkit:<tag>@sha256` image), those `buildkitd-flags` and the one-registry, one-mirror TOML, the daemon step
-merging the mirror URL the action's `mirror` input defaults to — and nine planted faults (88). BuildKit's min provenance names each
+merging the mirror URL the action's `mirror` input defaults to, in exactly its expected lines — forbids `buildx
+create`, `buildx use` and `--builder` in any step (a shell-made builder would bypass it), and gains twelve planted faults (91). BuildKit's min provenance names each
 source by its LLB reference (`source/containerimage/identifier.go`, `Capture`), so the mirror host does not appear in
 it. Durable rule: a change to the action's mirror is made in `release.yml` too, and the checker fails until it is. Updated:
 [cluster-suites](../testing/cluster-suites.md) (the `release.yml` row).
