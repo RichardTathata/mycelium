@@ -10,8 +10,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - **Docs: the root crate's broken intra-doc links, part 2 — the first half of `src/agent/`** (2026-12-17). Doc
-  comments only; no behaviour change. Under CI's feature line, 48 of the root crate's 205 distinct rustdoc errors on
-  main are in these 14 files and are fixed. The modules `lib.rs` inlines from the private `agent` (`ae_contract`,
+  comments only; no behaviour change. Under CI's feature line, these 14 files held 49 of the root crate's 205 distinct
+  rustdoc errors on main; 48 are fixed. The one left, `crate::AuditRecord` in `action_evaluator.rs`, resolves only
+  under `compliance`, which the root crate's rustdoc gate will run with. The modules `lib.rs` inlines from the private `agent` (`ae_contract`,
   `causal`, `door`, `egress_client`) resolve their `//!` links from the crate root, so those links now carry `crate::`
   paths. Docs that named things that do not exist say what does: a door asks `ExposurePolicy::selecting` (there is
   no `selected`), and `GatewayCaller::principal` lists the real principal forms (`oidc:{issuer}/{subject}`,
