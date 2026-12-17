@@ -60,8 +60,8 @@ This feature is turned on in code: `consensus` is a default feature of `mycelium
   proposer down, restarting, or refusing this node), its frames flood through relays, as they did before routes, and
   the writer is handed a copy, so it connects or redials once its backoff ends and is direct again when the proposer
   answers
-  ([deprecations §226](../guide/deprecations.md)). `Cluster` and `Groups` proposals get no route, and their votes
-  flood. A verified electorate larger than `k`, the fleet-wide `consensus_electorate` included, gets no route either,
+  ([deprecations §226](../guide/deprecations.md)). `Cluster` and `Groups` proposals get no route: their votes
+  flood, except to a proposer already a forwarding target or pinned, which carries them direct. A verified electorate larger than `k`, the fleet-wide `consensus_electorate` included, gets no route either,
   but its votes do not flood: they go at the group's scope, except where the proposer is already a forwarding target or
   pinned, which carries them `Individual` (`ConsensusEngine::phase2_vote_scope`). Pinning (`connect_peer`) is no
   longer needed for this; a pin still works, and a pinned proposer needs no route. `/stats` shows `electorate_routes`

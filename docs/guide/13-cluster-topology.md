@@ -264,7 +264,8 @@ outside the active set idle-closes after `writer_idle_timeout_secs` (30 s by
 default).
 
 Bootstrap peers are not always in the active set. Under SWIM (the default) a
-seed is an ordinary candidate while a node knows no more than `k + k/3` peers.
+seed is an ordinary candidate (except at its keepers, which pin it at any size) while a node knows no more than
+`k + k/3` peers.
 Past that the node de-pins its bootstrap peers every health tick, keeping a
 bootstrap peer only if it is one of the `BOOTSTRAP_KEEPERS` (3) members nearest
 that peer by rendezvous rank in its own view (#917), and keeping at most

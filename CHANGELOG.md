@@ -46,8 +46,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   scope and no route, as 2.43.0's default. Nodes on and off mix in any order. The design note's §8.10 and
   `what-is-proven.md` now give each Undialable run's ratio separately (about 1.7× in the run of record, about 1.15× in
   the earlier run with one voter dialable). **What operators see** where votes go `Individual`: a node opens up to `k`
-  more outbound connections (its electorate routes), `individual_flood_fallbacks` falls for consensus traffic where
-  routes hold, and `gossip_signals_delivered_total{kind="consensus.vote"}` falls on non-proposers. *Check:* `cargo test
+  more outbound connections (its electorate routes), `individual_flood_fallbacks` falls where routes hold and rises for
+  `Cluster`/`Groups` votes to a proposer that is not a direct route (they were not counted at `Cluster` scope), and `gossip_signals_delivered_total{kind="consensus.vote"}` falls on non-proposers. *Check:* `cargo test
   --lib --features tls,test-frame-filter -- consensus_votes_to_proposer_tests:: electorate_routes::`
   (`a_default_node_votes_to_the_proposer_beside_one_that_opts_out`) and `cargo test -p mycelium-core --lib --
   votes_to_proposer an_empty_configuration_file` (`the_votes_to_proposer_switch_comes_from_the_environment`,
