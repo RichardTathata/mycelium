@@ -9,36 +9,38 @@
 //!
 //! # What a contract fixture is
 //!
-//! A [`ContractCase`] states an intent in evaluator-neutral terms — *this policy says this*, *this
-//! envelope arrives*, *the contract requires this outcome*. Each evaluator translates
-//! [`PolicyIntent`] into whatever it holds internally, and the suite judges only what came out of
-//! the seam.
+//! A [`ContractCase`](crate::ae_contract::ContractCase) states an intent in evaluator-neutral terms — *this policy says
+//! this*, *this envelope arrives*, *the contract requires this outcome*. Each evaluator translates
+//! [`PolicyIntent`](crate::ae_contract::PolicyIntent) into whatever it holds internally, and the suite judges only what
+//! came out of the seam.
 //!
-//! The vocabulary in [`PolicyClause`] is deliberately tiny. It is not a policy language and must
-//! never grow into one: every clause here exists because one of AE0 §9's cases needs it, and a
-//! richer vocabulary would start expressing the reference evaluator's shape again.
+//! The vocabulary in [`PolicyClause`](crate::ae_contract::PolicyClause) is deliberately tiny. It is not a policy
+//! language and must never grow into one: every clause here exists because one of AE0 §9's cases needs it, and a richer
+//! vocabulary would start expressing the reference evaluator's shape again.
 //!
 //! # Why the checks are about identifiers, not wording
 //!
 //! AE0 requires a refusal to report *what it could not establish*. Two evaluators will word that
-//! differently and both be right, so [`ContractCase::must_mention`] asserts the **identifier**
-//! appears somewhere in the decision — the fact's name, the clause's name, the revision — and
-//! never that a particular sentence was produced. A suite that matched prose would fail a
-//! conforming evaluator for having its own voice.
+//! differently and both be right, so [`ContractCase::must_mention`](crate::ae_contract::ContractCase::must_mention)
+//! asserts the **identifier** appears somewhere in the decision — the fact's name, the clause's name, the revision —
+//! and never that a particular sentence was produced. A suite that matched prose would fail a conforming evaluator for
+//! having its own voice.
 //!
 //! # Declining is not passing
 //!
 //! An evaluator may be unable to express a clause at all. That is allowed and is sometimes
-//! correct — but it is **not** a pass, and it must be declared in advance. [`Report::conformant`]
-//! requires the set of cases an evaluator declined to equal the set it declared it would decline,
-//! exactly: no silent gaps, and no stale declarations for cases it can now handle. A suite that
-//! skipped what an implementation found hard would certify the opposite of what it claims.
+//! correct — but it is **not** a pass, and it must be declared in advance.
+//! [`Report::conformant`](crate::ae_contract::Report::conformant) requires the set of cases an evaluator declined to
+//! equal the set it declared it would decline, exactly: no silent gaps, and no stale declarations for cases it can now
+//! handle. A suite that skipped what an implementation found hard would certify the opposite of what it claims.
 //!
 //! One exception, by case: a policy that is unsafe to run at all (row K2's out-of-bounds fleet limits) may be
 //! **refused at load** — `build` returning `Err` — and that passes the case
-//! ([`ContractCase::accepts_refusal_at_load`], [`Report::refused_at_load`]): nothing runs, so nothing is admitted.
-//! Only for an adapter that passed [`REFUSAL_AT_LOAD_WITNESS`] (`fleet_limit_at_the_bounds`) by building — one that
-//! expresses the clause and refuses on the bounds; one that cannot express the clause at all declines those cases too.
+//! ([`ContractCase::accepts_refusal_at_load`](crate::ae_contract::ContractCase::accepts_refusal_at_load),
+//! [`Report::refused_at_load`](crate::ae_contract::Report::refused_at_load)): nothing runs, so nothing is admitted.
+//! Only for an adapter that passed [`REFUSAL_AT_LOAD_WITNESS`](crate::ae_contract::REFUSAL_AT_LOAD_WITNESS)
+//! (`fleet_limit_at_the_bounds`) by building — one that expresses the clause and refuses on the bounds; one that cannot
+//! express the clause at all declines those cases too.
 //!
 //! # What passing here is worth
 //!
@@ -48,9 +50,9 @@
 //! here can speak to it.
 //!
 //! **And it is not all of AE0 §9.** Nine of its eleven rows are gated here; two are not properties
-//! of a decision at all, and *substitution* is covered only in part. [`COVERAGE`] says which and
-//! why, row by row, because §9 describes its fixtures as the gate "for every evaluator" and an
-//! adopter reading that sentence should be able to find out exactly what passing it buys them.
+//! of a decision at all, and *substitution* is covered only in part. [`COVERAGE`](crate::ae_contract::COVERAGE) says
+//! which and why, row by row, because §9 describes its fixtures as the gate "for every evaluator" and an adopter
+//! reading that sentence should be able to find out exactly what passing it buys them.
 
 use super::action_evaluator::{
     ActionEnvelope, ActionEvaluator, ActionMapping, Decision, DecisionKind, Execution, FleetCount, FleetCounter,

@@ -93,7 +93,8 @@ pub enum EvidenceProfile {
     Lenient,
 }
 
-/// The journal handle: the node-local [`Journal`] plus the operator's failure profile.
+/// The journal handle: the node-local journal (`agent::journal::Journal`, crate-private) plus the operator's failure
+/// profile.
 pub struct EvidenceJournal {
     inner:   Arc<Journal>,
     profile: EvidenceProfile,
@@ -177,8 +178,8 @@ impl EvidenceJournal {
     }
 }
 
-/// Read a bounded page of the evidence journal from `cursor` — the exporter's shape. See
-/// [`read_journal_from`](super::journal::read_journal_from).
+/// Read a bounded page of the evidence journal from `cursor` — the exporter's shape, over the crate-private
+/// `agent::journal::read_journal_from`.
 pub fn read_evidence_journal_from(
     path: &Path,
     cursor: EvidenceCursor,

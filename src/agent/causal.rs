@@ -3,7 +3,7 @@
 //!
 //! - `correlation` groups the records of one run. It is the caller's, one key segment — the same rule a reason
 //!   trace's `run_id` obeys (2.33.0, `mycelium-reason::validate_run_id`): non-empty, at most
-//!   [`MAX_CORRELATION_BYTES`], no `/`, no whitespace or control character.
+//!   [`MAX_CORRELATION_BYTES`](crate::causal::MAX_CORRELATION_BYTES), no `/`, no whitespace or control character.
 //! - `parent` is the content hash of the record this work depends on: 64 lowercase hex characters, the SHA-256 an
 //!   evidence record's `journal_sha256` cites and a trace line's hash under `mycelium explain --closure`.
 //!

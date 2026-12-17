@@ -47,7 +47,7 @@ use crate::signal::kv_ns;
 use std::sync::atomic::Ordering;
 
 /// Domain handle for capability, opacity, wiring, and demand operations.
-/// Obtained via [`GossipAgent::capabilities()`].
+/// Obtained via [`GossipAgent::capabilities()`](crate::GossipAgent::capabilities).
 ///
 /// Covers capability advertisement, requirement declaration, wiring resolution,
 /// demand tracking, emergent group definitions, and the load pheromone trail API.

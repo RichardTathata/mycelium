@@ -444,9 +444,10 @@ pub(crate) enum CallRevocationHeld {
 }
 
 /// A stop record with the mandate whose lapse stopped the work (identity-and-lifecycle I4; the maintainer's decision
-/// of 2026-11-12, Q1), from [`ExecutionAuthority::named_stop_records`]. [`StopRecord`] itself is unchanged. A call
-/// registered under a client's grant and its gateway's `call:` mandate has two registrations, and only a cancelled
-/// one writes a record — so the record names which of the two stopped it.
+/// of 2026-11-12, Q1), from [`ExecutionAuthority::named_stop_records`].
+/// [`StopRecord`](crate::mandate::authority::StopRecord) itself is unchanged. A call registered under a client's grant
+/// and its gateway's `call:` mandate has two registrations, and only a cancelled one writes a record — so the record
+/// names which of the two stopped it.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamedStop {
@@ -937,8 +938,9 @@ impl ExecutionAuthority {
     /// An authority over `gate` (A1) and `verifier` (P2), trusting `external` for authorities and
     /// holders on the configured-external path.
     ///
-    /// `external` is a [`TrustedExternalIssuers`] or a [`SharedExternalIssuers`]; attached to a node, the authority's set
-    /// is fed each client principal's current key (identity-and-lifecycle I1), so a grant held by a client verifies.
+    /// `external` is a [`TrustedExternalIssuers`](crate::knowledge::issuer::TrustedExternalIssuers) or a
+    /// [`SharedExternalIssuers`]; attached to a node, the authority's set is fed each client principal's current key
+    /// (identity-and-lifecycle I1), so a grant held by a client verifies.
     pub fn new(gate: ExecutionGate, verifier: GrantVerifier, external: impl Into<SharedExternalIssuers>) -> Self {
         let external = external.into();
         Self {
@@ -1217,8 +1219,8 @@ impl ExecutionAuthority {
     }
 
     /// **Cancel-forwards whose revocation was not held** because this node holds as many as it keeps for calls it has
-    /// not admitted ([`MAX_CALL_HOLDS`], [`MAX_CALL_HOLDS_PER_GATEWAY`]; #799's review, M3). `GET /stats`
-    /// `call_holds_refused`; `mycelium_call_holds_refused_total`.
+    /// not admitted (`MAX_CALL_HOLDS`, 16 384, and `MAX_CALL_HOLDS_PER_GATEWAY`, 1 024; #799's review, M3). `GET
+    /// /stats` `call_holds_refused`; `mycelium_call_holds_refused_total`.
     pub fn call_holds_refused(&self) -> u64 {
         self.call_holds_refused.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -1661,7 +1663,7 @@ impl ExecutionAuthority {
     /// Mandates established on the pre-I3 digest form ([`legacy_arguments_digest`]) at this node's gateway doors since
     /// this authority was built — what an operator watches fall to zero before the release that refuses that form.
     /// In memory: it starts at zero when the node restarts. The durable record of each match is its evidence record's
-    /// `checked` field ([`LEGACY_DIGEST_CHECKED`](super::action_evaluator::LEGACY_DIGEST_CHECKED)). `GET /stats`
+    /// `checked` field (the action evaluator's `LEGACY_DIGEST_CHECKED`). `GET /stats`
     /// `legacy_digest_matches`; `mycelium_legacy_digest_matches_total{point="gateway"}`.
     pub fn legacy_digest_matches(&self) -> u64 {
         self.legacy_digest_matches.load(std::sync::atomic::Ordering::Relaxed)

@@ -2,18 +2,19 @@
 //! and a signal **emit** extend a closure as surely as a call does, so each runs the gateway's decision — the action
 //! evaluator, then Y5's exposure gate — **when an exposure rule selects its operation**, and is untouched otherwise.
 //!
-//! **Opt-in, by the rule.** A door asks [`selected`] first: no exposure policy, the `legacy` profile, or no rule whose
-//! actor, operation and resource select this request, and the door does what it did before — no decision, no record,
-//! no clock read and no draw, so every recording made before this replays unchanged
-//! (`the_checked_in_schedule_run_replays_decision_for_decision`). Selected, it runs `ae_decide` exactly as `/mcp`
-//! does: inert without an evaluator (Y5's rule — the exposure policy is consulted only on a permit), a permit counted
-//! by the gate, a hold or unknown coverage refused on an enforcing rung, a would-hold counted in shadow.
+//! **Opt-in, by the rule.** A door asks the exposure policy first
+//! ([`ExposurePolicy::selecting`](crate::exposure::ExposurePolicy::selecting)): no exposure policy, the `legacy`
+//! profile, or no rule whose actor, operation and resource select this request, and the door does what it did before —
+//! no decision, no record, no clock read and no draw, so every recording made before this replays unchanged
+//! (`the_checked_in_schedule_run_replays_decision_for_decision`). Selected, it runs `ae_decide` exactly as `/mcp` does:
+//! inert without an evaluator (Y5's rule — the exposure policy is consulted only on a permit), a permit counted by the
+//! gate, a hold or unknown coverage refused on an enforcing rung, a would-hold counted in shadow.
 //!
 //! **Door-only lineage.** The two causal fields (X4) are read where the request carries them — a gateway body's
-//! `_meta`, a Rust verb's [`CausalFields`] — and go on **this door's own decision record**, and nowhere further: a
-//! signal frame and a tuple's WAL record carry no field for them, and adding one would change the wire or the WAL.
-//! *Not built, stated:* carrying lineage onward; and enforcement at these doors whenever an evaluator is attached
-//! without a rule selecting them.
+//! `_meta`, a Rust verb's [`CausalFields`](crate::causal::CausalFields) — and go on **this door's own decision
+//! record**, and nowhere further: a signal frame and a tuple's WAL record carry no field for them, and adding one would
+//! change the wire or the WAL. *Not built, stated:* carrying lineage onward; and enforcement at these doors whenever an
+//! evaluator is attached without a rule selecting them.
 //!
 //! **Never decided, stated** (#708's review, finding 2, round 2 C): the plain verbs — `MeshHandle::{emit,
 //! emit_ordered, emit_async, request, advertise, advertise_persistent}`, `mycelium_core::ops::{emit_signal,
@@ -22,13 +23,14 @@
 //! `Blackboard::claim` — and a hosted WASM component's `mesh.emit` (`mycelium-wasm-host`), and a remote worker's take
 //! or claim where the primary serves it: each door is decided at the node the work starts on, by its `*_in` verb or
 //! its gateway route. A raw gateway call of a companion's registered door kind (`rpc/call`, `scatter`,
-//! `overlay/emit_reliable`) runs that door's decision ([`decide_raw`]) — **only at a gateway node that hosts the
-//! companion**, since only the companion registers its kinds: through a gateway without it, the call reaches the
-//! provider undecided (`a_raw_take_through_a_gateway_without_the_companion_is_not_decided`; the decision at the
+//! `overlay/emit_reliable`) runs that door's decision (the crate-private `decide_raw`) — **only at a gateway node that
+//! hosts the companion**, since only the companion registers its kinds: through a gateway without it, the call reaches
+//! the provider undecided (`a_raw_take_through_a_gateway_without_the_companion_is_not_decided`; the decision at the
 //! provider is not built). A parked take is decided before it waits, so its check-then-act window is the park time.
 //!
-//! **The doors' operations** are [`DOOR_OPERATIONS`]. None may be an [`EXEMPT_OPERATIONS`] name, and a door asking
-//! under an exempt name is refused by name ([`DoorRefusal::EXEMPT_NAME`]) — the companions' side of Y5's collision
+//! **The doors' operations** are [`DOOR_OPERATIONS`](crate::door::DOOR_OPERATIONS). None may be an
+//! [`EXEMPT_OPERATIONS`](crate::exposure::EXEMPT_OPERATIONS) name, and a door asking under an exempt name is refused by
+//! name ([`DoorRefusal::EXEMPT_NAME`](crate::door::DoorRefusal::EXEMPT_NAME)) — the companions' side of Y5's collision
 //! refusal (`protected_rpc_kinds` at start): a door named as a reconciler's move would pass every rule unheld.
 
 use super::causal::CausalFields;

@@ -1463,7 +1463,7 @@ impl AeEvidence {
 /// # The rule, and why it is a rule
 ///
 /// The audit chain is an ordinary signed KV entry, so everything in it reaches every node. The
-/// evidence itself therefore stays in the node-local [journal](super::evidence_journal), and the
+/// evidence itself therefore stays in the node-local [journal](crate::EvidenceJournal), and the
 /// chain carries only: the record's kind, the identities, the verified principal, the verdict, the
 /// policy revision, the catalogue id, and the **content hash of the journal record**.
 ///

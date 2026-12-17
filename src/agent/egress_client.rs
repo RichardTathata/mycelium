@@ -5,10 +5,12 @@
 //! OIDC issuer could send the node's request — a handshake, a prompt, a JWKS fetch — to a host the
 //! list denies. A redirect is a destination, so the rule is now:
 //!
-//! - a client that knows the node's [`EgressPolicy`] re-checks **every hop** through
-//!   [`EgressPolicy::redirect_verdict`] — target host on the list, at most
-//!   [`EgressPolicy::MAX_REDIRECT_HOPS`] hops, never `https` → `http` ([`with_policy`]);
-//! - a client built without one follows **no** redirect ([`without_redirects`]);
+//! - a client that knows the node's [`EgressPolicy`](crate::EgressPolicy) re-checks **every hop** through
+//!   [`EgressPolicy::redirect_verdict`](crate::EgressPolicy::redirect_verdict) — target host on the list, at most
+//!   [`EgressPolicy::MAX_REDIRECT_HOPS`](crate::EgressPolicy::MAX_REDIRECT_HOPS) hops, never `https` → `http`
+//!   ([`with_policy`](crate::egress_client::with_policy));
+//! - a client built without one follows **no** redirect
+//!   ([`without_redirects`](crate::egress_client::without_redirects));
 //! - a client that carries a credential header reqwest does not strip cross-host (the federation
 //!   client's `x-mycelium-federation-call`, the bulk peer fetch) follows **no** redirect either,
 //!   whatever the policy says — a redirect would hand the credential to a host the caller never
