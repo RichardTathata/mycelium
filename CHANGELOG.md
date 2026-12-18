@@ -9,11 +9,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- **rustdoc gates the default builds of `mycelium-reason`, `mycelium-guardrails` and `mycelium-effects`, and docs.rs
-  builds their full surface** (2026-12-18). Doc comments, build config and docs only; no behaviour change. Their
+- **rustdoc gates the companions' default builds, and three companions gain docs.rs tables** (2026-12-18). Doc comments, build config and docs only; no behaviour change. Their
   default-feature builds failed `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p <crate>` (reason 9 errors,
   guardrails 3, effects 1), each a link to an item that exists only under a feature (`serve_model`, `ModelReg`,
   `DataClassPolicy`, `reason_router`, `InferenceRouter::call_as`, `check_caller`, `guarded_rpc_serve`,
+  `tuple_consumer`): those are plain code spans naming the feature (a feature-conditional link definition does not
+  work: without it the bare ``[`x`]`` is still an unresolved link). `make doc-check`, `make doc-check-companions` and
+  CI's Clippy job run every feature-bearing companion's default build beside its feature-set line — these three, plus
+  tuple-space, wiki and blackboard, which were already clean. Reason, guardrails and effects each gain a
+  `[package.metadata.docs.rs]` table with the gate's feature set (reason `llm,gateway,ollama,knowledge,compliance`,
+  guardrails `compliance,gateway,metrics-export`, effects `metrics,tuple-space,envelope`): the tables, judged by
+  `scripts/check-release-blockers.sh`, fix the set docs.rs would build if the crates were published (releases are git
+  tags only; RELEASING.md).
   `tuple_consumer`): those are plain code spans naming the feature. `make doc-check-companions` and CI's Clippy job run
   the three default lines beside their feature-set lines, and each crate gains a `[package.metadata.docs.rs]` table
   with its gate's feature set (reason `llm,gateway,ollama,knowledge,compliance`, guardrails

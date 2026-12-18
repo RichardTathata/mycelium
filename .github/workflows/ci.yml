@@ -264,16 +264,19 @@ jobs:
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium --features tls,metrics,a2a,llm,compliance
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium --features tls,metrics,a2a,llm,compliance,test-frame-filter,provisional-consent-grade,provisional-ca-generation
       # The companions (`make doc-check` and `doc-check-companions`); feature sets as docs/wiki/dev/testing/testing.md lists
-      # them (the wiki's is the union of its features; the coop examples' is `metrics` only, no wasmtime). Reason,
-      # guardrails and effects run with default features too: a doc linking an item behind a feature fails there.
+      # them (the wiki's is the union of its features; the coop examples' is `metrics` only, no wasmtime). Each
+      # feature-bearing companion runs with default features too: a doc linking an item behind a feature fails there.
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-sim
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-tuple-space --features gateway,metrics
+      - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-tuple-space
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-reason --features llm,gateway,ollama,knowledge,compliance
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-reason
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-wiki --features control-plane,llm,gateway,metrics,git-mirror,git-store,execution-authority
+      - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-wiki
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-guardrails --features compliance,gateway,metrics-export
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-guardrails
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-blackboard --features gateway,metrics
+      - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-blackboard
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-agentfacts
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-effects --features metrics,tuple-space,envelope
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-effects

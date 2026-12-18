@@ -51,7 +51,11 @@ under it). Each line documents the crate's binaries too (`skillrunner`). Until t
 Three shapes recur. **An outer `///` on a `pub mod` beside the module's own `//!` docs** makes rustdoc resolve every
 link in the combined doc from the *parent* scope, so a module's links to its own items break (`consent_key`,
 `sim_seam`); keep a module's docs in one place. **A link to an item behind a feature the doc build lacks** — a test
-switch, a `test-support` helper, `mycelium_sim` — is plain backticks, as is **a link from a public doc to a private
+switch, a `test-support` helper, `mycelium_sim`, and a shipped feature the default build lacks (`llm`, `gateway`,
+`compliance` in a companion) — is plain backticks naming the feature. A feature-conditional link definition
+(``#![cfg_attr(feature = "x", doc = "[`y`]: crate::y")]``) does not help: without it rustdoc still resolves the bare
+``[`y`]`` as an intra-doc link and fails (tried 2026-12-18 on `mycelium-effects`'s `tuple_consumer`), and the only way
+round is duplicating the sentence under `cfg_attr(not(…))`. So is **a link from a public doc to a private
 item** (the published page cannot follow it). **Core cannot link up** to `mycelium`'s items (`GossipAgent`,
 `ConsensusHandle`); it names them in backticks. **A module `lib.rs` re-exports from the private `agent`**
 (`pub use agent::door;`) is inlined at the crate root, so its `//!` links resolve from the root whatever outer doc it
@@ -63,17 +67,19 @@ first line — and `--document-private-items` (core is clean that way too; the r
 
 **The companions are gated too** (2026-12-17, rustdoc parts 5 and 6). `mycelium-wasm-host` runs under the published
 stem's set (`stem,gateway,llm,object_store,compliance`, its `[package.metadata.docs.rs]` too) in `make check-full` and
-CI's WASM host job — not in `make check`, which compiles no wasmtime. `mycelium-sim`, `mycelium-tuple-space` and
+CI's WASM host job — not in `make check`, which compiles no wasmtime (its default build, no features, is not gated:
+building it compiles wasmtime). `mycelium-sim`, `mycelium-tuple-space` and
 `mycelium-reason`, which `make check` already compiles, are in `make doc-check`; wiki, guardrails, blackboard,
 agentfacts, effects, commitment and the coop examples are in `make doc-check-companions` (`check-full`); CI's Clippy
 job runs every companion line. The feature sets: reason `llm,gateway,ollama,knowledge,compliance`, tuple-space and
 blackboard `gateway,metrics`, guardrails `compliance,gateway,metrics-export`, effects `metrics,tuple-space,envelope`;
 wiki with the **union** of its features (`control-plane,llm,gateway,metrics,git-mirror,git-store,execution-authority`),
 a combination no CI job builds; the coop examples with `metrics` only, so their `wasm` binaries are not documented by
-the gate (that would compile wasmtime). Reason, guardrails and effects also run with **default features** (2026-12-18;
-`doc-check-companions`, CI's Clippy job): their default builds had 9, 3 and 1 errors, each a link to an item behind a
-feature, now plain code spans; their `[package.metadata.docs.rs]` tables carry the gate's feature sets. The other
-feature-bearing companions' default builds (wiki, tuple-space, blackboard) are not gated. Two shapes from the companions: an outer doc on an inline `pub mod x { … }` resolves its links
+the gate (that would compile wasmtime). Every feature-bearing companion but wasm-host also runs with **default
+features** (2026-12-18; tuple-space and reason in `doc-check`, the rest in `doc-check-companions`, CI's Clippy job):
+reason's, guardrails' and effects' default builds had 9, 3 and 1 errors, each a link to an item behind a feature, now
+plain code spans; tuple-space, wiki and blackboard were already clean. Reason's, guardrails' and effects'
+`[package.metadata.docs.rs]` tables carry the gate's feature sets. Two shapes from the companions: an outer doc on an inline `pub mod x { … }` resolves its links
 from the parent (`route.rs`'s `llm_meta` table needs `llm_meta::X`), and a doc comment's indented command line under
 two spaces is Markdown text, so `<placeholder>` arguments read as HTML tags — fence it as `text`.
 
