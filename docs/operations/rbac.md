@@ -208,8 +208,8 @@ stream beside one of the node's own receivers would see every request and could 
 - The reverse order: when an in-process receiver registers for a kind client streams hold, those streams are **closed**
   with a terminal `evicted` event naming the kind, so the kind is never shared. Counted: `signal_client_evictions` on
   `GET /stats` and `SystemStats`, and `gossip_signal_client_evictions_total` on `/metrics`.
-- A **transient** listener — the node waiting for a signal (`signal_once`) or for a request's reply (`request`,
-  `route_to`) — neither closes a client stream nor is a reason to refuse one: it waits, it does not serve, and the
+- A **transient** listener — the node waiting for a signal (`signal_once`) or for a request's reply (`request`)
+  — neither closes a client stream nor is a reason to refuse one: it waits, it does not serve, and the
   client already receives that kind's traffic. A node that answers what it receives serves the kind, with a
   long-lived receiver (`rpc_rx`), which is in-process.
 - Several client streams may hold one kind together (scaled-out SDK workers); each gets every request. SSE observers
