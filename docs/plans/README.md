@@ -182,14 +182,17 @@ then relayed once more from the counter's data; forwarding stays unconditional (
 and an entity's ownership lifecycle are an open question for the maintainer, not a row.
 
 [`external-security-review-2026-12-17.md`](external-security-review-2026-12-17.md) — **the external security
-architecture review of 2026-12-17: four rows** (rev 0.1, 2026-12-17; the maintainer asked for the rows the same day). The
+architecture review of 2026-12-17: four rows** (rev 0.3, 2026-12-18; the maintainer asked for the rows on 2026-12-17 and decided SR1's and SR3's questions on 2026-12-18). The
 review read v2.43.0's documentation only and reports no confirmed vulnerability; its other points are already tracked
 (owner-signed records and §9 O16; `prov.enforcement` in both profiles). **SR1**, every gateway route closed unless
 declared public: a default-closed layer deciding on the matched route, and route policy at registration, which gives
 CR6 its route table (`deprecations.md` §233 reserved). **SR2**, a proptest that a URL the router resolves to one handler
 gets one authorisation decision, however it is spelled, against the real router in process. **SR3**, the wasm host's
 confinement reported by the node and required by the production profiles; its table of what a guest is granted, and
-what is not pinned (§234 reserved). SR1–SR3 are *proposed: awaiting the maintainer's decision*. **SR4**, an audit of
+what is not pinned (§234 reserved). SR1 and SR3 are *buildable* (decided 2026-12-18: `/mgmt` closed, `gw.extra_routes_auth`
+an enforced guarantee in both secure profiles, SR1 before CR6; the ids `host.component_bounded`, `host.component_no_ambient`
+and `host.install_signed` plus the two `stem.activation_*` ids required, a 60 s deadline cap, memory set in `[hosts]`).
+SR2 is *buildable* (decided 2026-12-18 by the lead under the maintainer's delegation: a test, no behaviour change). **SR4**, an audit of
 capability installation against integrity, authenticity, namespace authorisation, confinement and lifecycle (*buildable
 as an audit*; each gap becomes its own row; first pass in the row, which finds no publisher-to-namespace binding).
 

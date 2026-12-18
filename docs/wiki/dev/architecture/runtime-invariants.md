@@ -1036,6 +1036,22 @@ standing in for the writer through `WalHandle::from_parts`, `test-support`),
 `under_flush_every_record_the_reader_applied_is_on_disk_after_its_batchs_sync`,
 `under_flush_a_writer_held_at_its_sync_holds_the_reader_at_its_bounded_lead_and_leaves_room_for_local_appends` and
 `the_inbound_window_closes_at_enqueue_not_at_the_flush_ack` (`connection.rs`).
+**A received record the store already holds is not to be re-appended** (the maintainer's decision, 2026-12-18, on the
+question #1030 reported): when `apply_inbound` (`connection.rs`, through `store::apply_and_notify_reporting`) classifies
+it `LocalApplication::AlreadyCurrent` or `Superseded`, the newer copy was appended when it was applied, so re-appending
+costs disk work and, under `async` or `os`, can crowd out appends and degrade the replica-sync rung. **Not built:**
+`apply_inbound_then_append` today skips only `Refused`, so an anti-entropy answer still re-appends (and under `flush`
+takes lead units for) entries the node holds; correct under LWW replay, a cost only. **The build enumerates first**
+every path that applies a record to the store without its WAL append landing: a received record's append dropped
+under `async` or `os` when the writer's channel is full (`WalHandle::append_inbound` → `queue_without_ack`, a
+`try_send`, `persistence.rs`); a local write's `append_try`, a `try_send` in every sync mode; a poisoned writer; the
+spawned `wal.append` of a control kind's evidence (`mycelium-core/src/ops.rs:133`); and an `append_sync` that fails
+after its apply (`src/consensus.rs:1170`, `:4208`). These drops are counted in `dropped_appends`, not silent, except a writer that has gone (`send_and_await` answers
+`Err`, and nothing persists). The
+periodic snapshot repairs such a record anyway: `snapshot_body` scans the whole store and merges the WAL tail, every
+`snapshot_interval_secs` (300 by default, `mycelium-core/src/config.rs:1149`) or sooner at the WAL threshold. So a
+later copy's re-append only narrows the crash window before the next snapshot; it is not the only repair. The build
+states, for each path, what that narrower window costs once the re-append stops.
 
 **2. The snapshot merges the WAL tail before truncating.** `do_snapshot` reads `wal.bin` (every
 record since the last truncation) and folds it into the store scan under the store's own
