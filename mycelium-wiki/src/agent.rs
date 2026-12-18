@@ -73,7 +73,7 @@ pub struct CuratorBrain {
     /// The membership gate the curator applies to store-access requests (default [`Membership::Open`]).
     pub membership:    Membership,
     /// Optional best-effort projection sink, notified after each applied drain round (e.g. the
-    /// [`GitMirror`](crate::sink) under feature `git-mirror`). Never load-bearing: sink failures are
+    /// [`GitMirror`](crate::GitMirror) under feature `git-mirror`). Never load-bearing: sink failures are
     /// the sink's to log; the apply neither waits on nor depends on it.
     pub change_sink:   Option<Arc<dyn crate::sink::ChangeSink>>,
     /// Optional claim-check source for **bulk ingest** (council-substrate Phase 4): where the
@@ -244,7 +244,7 @@ impl<S: WikiStore + 'static> Wiki<S> {
         Self::with_brain(agent, cfg, store, CuratorBrain::default()).await
     }
 
-    /// Construct with a custom [`Reconciler`] and no semantic lint (convenience over [`with_brain`]).
+    /// Construct with a custom [`Reconciler`] and no semantic lint (convenience over [`with_brain`](Self::with_brain)).
     pub async fn with_reconciler(
         agent: Arc<GossipAgent>, cfg: WikiConfig, store: Arc<S>, reconciler: Box<dyn Reconciler>,
     ) -> Arc<Self> {

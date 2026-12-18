@@ -40,8 +40,9 @@ mod fs;
 mod ingest;
 #[cfg(feature = "git-store")]
 mod git_store;
-/// The mandate fence (v3 item 5 — `docs/design/scoped-mandates.md` §5): one ref transaction,
-/// one remote transaction.
+// The mandate fence (v3 item 5 — `docs/design/scoped-mandates.md` §5): one ref transaction,
+// one remote transaction. A plain comment: an outer `///` beside the module's own `//!` docs makes rustdoc
+// resolve the module's links from here.
 #[cfg(feature = "git-store")]
 pub mod mandate_fence;
 /// A1 for the wiki store: Mycelium's `ExecutionGate` as the store's `WriteAuthority`.

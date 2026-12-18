@@ -40,7 +40,7 @@ pub struct SignedField {
     pub field:        String,
     pub value:        Value,
     pub issued_at_ms: u64,
-    /// 64-byte Ed25519 signature over [`canonical`](Self::canonical) by the node identity.
+    /// 64-byte Ed25519 signature over the field's canonical bytes (the crate-private `canonical`) by the node identity.
     pub signature:    Vec<u8>,
 }
 

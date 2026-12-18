@@ -61,6 +61,20 @@ to `tls`/`compliance` items absent there) — docs.rs builds core with `tls,metr
 (`[package.metadata.docs.rs]`), the gate's first line, and the root crate with `tls,metrics,a2a,llm,compliance`, its
 first line — and `--document-private-items` (core is clean that way too; the root crate is not).
 
+**The companions are gated too** (2026-12-17, rustdoc parts 5 and 6). `mycelium-wasm-host` runs under the published
+stem's set (`stem,gateway,llm,object_store,compliance`, its `[package.metadata.docs.rs]` too) in `make check-full` and
+CI's WASM host job — not in `make check`, which compiles no wasmtime. `mycelium-sim`, `mycelium-tuple-space` and
+`mycelium-reason`, which `make check` already compiles, are in `make doc-check`; wiki, guardrails, blackboard,
+agentfacts, effects, commitment and the coop examples are in `make doc-check-companions` (`check-full`); CI's Clippy
+job runs every companion line. The feature sets: reason `llm,gateway,ollama,knowledge,compliance`, tuple-space and
+blackboard `gateway,metrics`, guardrails `compliance,gateway,metrics-export`, effects `metrics,tuple-space,envelope`;
+wiki with the **union** of its features (`control-plane,llm,gateway,metrics,git-mirror,git-store,execution-authority`),
+a combination no CI job builds; the coop examples with `metrics` only, so their `wasm` binaries are not documented by
+the gate (that would compile wasmtime). **Not gated yet:** the default-feature builds of reason (9 errors), guardrails
+(3) and effects (1). Two shapes from the companions: an outer doc on an inline `pub mod x { … }` resolves its links
+from the parent (`route.rs`'s `llm_meta` table needs `llm_meta::X`), and a doc comment's indented command line under
+two spaces is Markdown text, so `<placeholder>` arguments read as HTML tags — fence it as `text`.
+
 **The KV namespace table is a gate, not a lint item** (2026-10-10). `check-kv-namespaces.sh` enumerates the
 slash-bearing `const`/`static` `&str` literals, `format!("seg/…")` heads and first literals of KV calls in every
 library crate's production code, plus every entry of a constant `&str` array or slice (the call set is named in

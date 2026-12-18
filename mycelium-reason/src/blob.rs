@@ -118,7 +118,7 @@ pub enum LocalRead {
 /// **Bounded.** The store holds at most [`quota_bytes`](FsBlobStore::quota_bytes) in total
 /// ([`DEFAULT_BLOB_QUOTA_BYTES`] unless [`open_with_quota`](FsBlobStore::open_with_quota) says
 /// otherwise), accounted **per digest**: every blob-named file at open, plus each new digest put since,
-/// counted once, each at its length and at least [`BLOB_FILE_MIN_COST`] (one block). A digest is reserved before its first write — a put of a digest already on disk or
+/// counted once, each at its length and at least `BLOB_FILE_MIN_COST` (4096 bytes, one block). A digest is reserved before its first write — a put of a digest already on disk or
 /// already being written by another put reserves nothing — so concurrent puts of one blob count it once,
 /// and puts of different blobs cannot together pass the bound; a reservation that never reached the disk
 /// is released on every failure path. A put that would pass the bound is refused with
@@ -462,7 +462,7 @@ pub enum BlobMiss {
     /// not undo.
     Corrupt,
     /// Every holder that could be asked refused, for a reason waiting does not undo (a removed member, a denied
-    /// action, a bad envelope — [`PERMANENT_REFUSALS`]), and none could not be reached or merely lacked it. Not
+    /// action, a bad envelope — the private `PERMANENT_REFUSALS`), and none could not be reached or merely lacked it. Not
     /// transient; the route answers 403 `refused` (#564's review: *authorization refusal stays distinguishable*).
     Refused,
 }
