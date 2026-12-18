@@ -114,6 +114,18 @@ does not depend on membership).
   stopping counts nothing (`deprecations.md` §210). Tests: `a_relay_refused_by_a_stopped_shard_is_counted_by_door_and_kind`,
   `a_kv_forward_refused_by_its_shard_is_counted_in_dropped_frames` (`connection.rs`); the three `door_handler` tests in
   `src/lib_tests.rs`; `a_shard_copy_no_writer_takes_is_counted_in_dropped_frames` (`src/agent/tasks.rs`).
+- **A later copy with more hops than the first is counted** (unreleased, RG5 step 1; detection only — the relay is
+  unchanged). Only a signal's first copy decides its relay; every later copy is dropped at the seen-set. A message a
+  later copy of which carried more hops left (clamped budgets compared) than the copy this node first passed on is
+  counted once, in `/stats` `signal_later_copies_more_hops` (`SignalHandlers::later_copies_more_hops`), and the share
+  whose first copy had no hops left — delivered here, relayed to no one, as #1008's full mesh showed — in
+  `signal_later_copies_more_hops_spent_first`; metric `gossip_signal_later_copies_more_hops_total{first}`. Distinct from
+  `signal_relays_hops_spent`. The budget is kept in the nonce's seen-set entry and evicted with it; a local emit's echo
+  and a frame addressed to this node are not counted. Tests: `a_later_copy_with_more_hops_than_the_first_is_counted`,
+  `a_later_copy_on_another_connection_is_counted`,
+  `a_later_copy_with_hops_left_after_a_spent_first_copy_is_counted_as_spent_first`,
+  `a_later_copy_with_no_more_hops_is_not_counted`, `the_origins_own_echo_is_not_counted` (`src/lib_tests.rs`);
+  `the_recorded_budget_is_evicted_with_its_nonce` (`mycelium-core/src/seen.rs`).
 - **A relay's reach is the relaying node's own** (#960, [deprecations §212](../guide/deprecations.md)): a received
   signal is relayed with its hop budget clamped to this node's `default_ttl`, at every scope alike — the clamp limits
   reach, it filters no scope, so forwarding stays unconditional — and each clamp is counted (`signal_ttl_clamped`,

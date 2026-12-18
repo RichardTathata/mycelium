@@ -1031,7 +1031,16 @@ pub async fn handle_connection(
                 // #917's detector: a member forwards to this node (counted before the seen-set).
                 signal_handlers.count_inbound_frame();
                 let ts = crate::hlc::physical_ms(hlc.current()); // C11: dedup TTL, fails closed
-                if seen.mark_and_check(nonce, ts) {
+                // RG5 step 1: the seen-set entry also records the clamped budget a first copy is passed on with
+                // (none for a frame addressed to this node: its route ends here, #162), so a later copy carrying more
+                // hops is counted — once per nonce — before it is dropped as before. Detection only: no forward and no
+                // admission changes.
+                let addressed_here = matches!(&scope, SignalScope::Individual(peer) if *peer == node_id);
+                let mark = seen.mark_signal(nonce, ts, (!addressed_here).then(|| ttl.min(max_ttl)));
+                if let crate::seen::SignalMark::LaterWithMoreHops { spent_first } = mark {
+                    signal_handlers.count_later_copy_more_hops(spent_first);
+                }
+                if mark.is_duplicate() {
                     continue;
                 }
                 stamp_alive(&task_ctx, sender.id_hash());

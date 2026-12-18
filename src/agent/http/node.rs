@@ -296,6 +296,10 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         // (not a loss: the TTL bounds the flood; it names a member that did not relay).
         body["signal_forwards_closed"] = json!(h.drops_at(SignalDropDoor::ForwardClosed));
         body["signal_relays_hops_spent"] = json!(h.relays_hops_spent());
+        // RG5 step 1: messages a later copy of which carried more hops than the first one passed on, dropped as seen;
+        // the subset whose first copy was spent (relayed to no one).
+        body["signal_later_copies_more_hops"] = json!(h.later_copies_more_hops());
+        body["signal_later_copies_more_hops_spent_first"] = json!(h.later_copies_more_hops_spent_first());
         body["consensus_signal_drops"] = h.watched_drops().into_iter()
             .map(|w| (w.kind.clone(), SignalDropDoor::ALL.iter().map(|d| (d.name().to_string(), json!(w.at(*d))))
                 .collect::<serde_json::Map<String, serde_json::Value>>().into()))

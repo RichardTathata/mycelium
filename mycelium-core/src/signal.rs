@@ -377,6 +377,9 @@ struct HandlerTable {
     client_evictions: std::sync::atomic::AtomicU64,
     /// Received signals not relayed because their hop budget was spent (#953).
     hops_spent: std::sync::atomic::AtomicU64,
+    /// Messages a later copy of which carried more hops than the first copy was passed on with (RG5 step 1), by
+    /// whether that first copy had a budget left (`[0]`) or none (`[1]`, spent first).
+    later_more_hops: [std::sync::atomic::AtomicU64; 2],
 }
 
 impl HandlerTable {
@@ -386,6 +389,7 @@ impl HandlerTable {
             drops: SignalDrops::default(),
             client_evictions: std::sync::atomic::AtomicU64::new(0),
             hops_spent: std::sync::atomic::AtomicU64::new(0),
+            later_more_hops: [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)],
         }
     }
 
@@ -1281,6 +1285,34 @@ impl SignalHandlers {
     /// not relay. Rising in steady state means `default_ttl` is short for the mesh's diameter or a path is slow.
     pub fn relays_hops_spent(&self) -> u64 {
         self.handlers.hops_spent.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Counts one message a later copy of which carried more hops left than the copy this node first passed on, and
+    /// was dropped at the seen-set as a duplicate (RG5 step 1) — the reader in `connection.rs`, once per nonce
+    /// ([`crate::seen::ShardedSeen::mark_signal`]). `spent_first`: the first copy had no hops left, so this node relayed
+    /// the message to no one. Also `gossip_signal_later_copies_more_hops_total{first="spent"|"relayed"}`.
+    pub fn count_later_copy_more_hops(&self, spent_first: bool) {
+        self.handlers.later_more_hops[usize::from(spent_first)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("gossip_signal_later_copies_more_hops_total",
+            "first" => if spent_first { "spent" } else { "relayed" }).increment(1);
+    }
+
+    /// **Received messages a later copy of which carried more hops left than the copy this node first passed on**, and
+    /// was dropped as already seen (RG5 step 1), every kind, since start; counted once per message (its first such later
+    /// copy), so this counts messages, not copies. Includes [`Self::later_copies_more_hops_spent_first`]. Detection
+    /// only: only the first copy decides the relay, so such a message went less far from this node than the later copy
+    /// would have taken it. Distinct from [`Self::relays_hops_spent`], which counts first copies that arrived spent, whether
+    /// or not a later copy had hops left. `GET /stats` `signal_later_copies_more_hops`.
+    pub fn later_copies_more_hops(&self) -> u64 {
+        self.handlers.later_more_hops.iter().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).sum()
+    }
+
+    /// The share of [`Self::later_copies_more_hops`] whose first copy had **no** hops left (the #1008 case): this node
+    /// delivered the message, relayed it to no one, and dropped a copy that could have gone on. `GET /stats`
+    /// `signal_later_copies_more_hops_spent_first`.
+    pub fn later_copies_more_hops_spent_first(&self) -> u64 {
+        self.handlers.later_more_hops[1].load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Each watched kind's losses, by door, sorted by kind.
