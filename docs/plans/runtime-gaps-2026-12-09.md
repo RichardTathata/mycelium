@@ -6,7 +6,7 @@ row — *not yet buildable* until its design note is reviewed and adopted; **RG2
 *buildable* for its hosted half (footprint, startup, idle, a bench job) and *not yet buildable* for its machine half
 (sustained load), which needs a machine; **RG3**,
 one complete application under failure, is *buildable*. The scope was read on `main` at `867130c0` (v2.42.0 plus #945);
-nothing was built or run for this plan. The ids RG1–RG3 were unused in `docs/` when it was written. **Rev 0.2 (2026-12-15)** adds **RG4**, LLM usage an operator can account for (FinOps), *buildable*, at the maintainer's request. Rows close on
+nothing was built or run for this plan. The ids RG1–RG3 were unused in `docs/` when it was written. **Rev 0.3 (2026-12-17)** adds **RG5**, a later copy with more hops left than the first counted and then relayed once more, *buildable* by the maintainer's decision of 2026-12-17 (the counter now, the relay from its data). **Rev 0.2 (2026-12-15)** adds **RG4**, LLM usage an operator can account for (FinOps), *buildable*, at the maintainer's request. Rows close on
 evidence (verification policy rule 2).
 
 ## 0 · Where this plan comes from
@@ -399,8 +399,86 @@ count on a calling node; count `skillrunner`'s direct calls.
 
 **Size:** M — one core PR (items 1–5), one `mycelium-reason` PR (item 6).
 
+<a id="rg5"></a>
+
+### RG5 · A later copy with more hops left is counted, then relayed once more
+
+**State (2026-12-17):** *buildable* — the maintainer's decision of 2026-12-17, two steps: step 1, a counter, is
+buildable now; step 2, the relay, is decided from step 1's data and is buildable once that data is read and recorded
+here. Not from the comparative reading in §0: found in #1008's review (the vote-cost flake), a gap in the signal mesh's
+relay.
+
+**What exists today.** The reader's signal arm (`mycelium-core/src/connection.rs:1020`–`1148`) marks a frame's nonce in
+the seen-set first (`seen.mark_and_check`, `:1034`; `ShardedSeen`, `mycelium-core/src/seen.rs`, nonce → receive time,
+shared with the `Data` arms at `:648`, `:1209`, `:1302` and the local emits in `mycelium-core/src/ops.rs`), and drops
+every later copy of that nonce there, before admission and before the forward. Only the first copy decides the relay:
+the forward runs when its clamped budget is above 1 (`fwd_ttl > 1`, `:1126`); otherwise the frame is delivered (if
+admitted) and relayed to no one, counted by `count_hops_spent` (`:1147`; `SignalHandlers::relays_hops_spent`,
+`mycelium-core/src/signal.rs:1282`; `GET /stats` `signal_relays_hops_spent`, `src/agent/http/node.rs:298`). So a node
+whose **first** copy of a Group or Cluster message arrives with no hops left delivers it, forwards nothing, and drops a
+later copy that still had hops left. There is no re-sync for a signal. The nodes most exposed are those few others
+forward to — a seed with few keepers (#917; [what-is-proven](../operations/what-is-proven.md#seed-inbound-route-residual)).
+#1008's CI showed it in a full mesh: a five-link chain of first arrivals beat the origin's direct copy, so one member
+heard the frame first at TTL 1 and relayed it to no one (the budget bounds the chain of first arrivals, not the graph's
+distance — the wiki's [runtime-invariants](../wiki/dev/architecture/runtime-invariants.md) page). The existing counter
+cannot tell that case from a frame whose budget was spent and whose later copies were spent too.
+
+**Why this design (Promise Theory).** How far this node relays is its own promise (#960: the hop budget is the relaying
+node's own). A node that relayed nothing because its first copy was spent, and then discards a copy that would have let
+it keep that promise, has kept less of it than it could; nothing another node promised is involved. **Forwarding stays
+unconditional** (the CLAUDE.md hot invariant): nothing here filters or suppresses a forward, and admission is unchanged.
+Detection first (the "detection, not prevention" rule's order), then action on what the counter shows.
+
+**Step 1 — the counter. Promises** (step 1's scope widened after #1025's review, L6, by **the lead's decision of
+2026-12-17, delegated, checked against Promise Theory**, so the data covers step 2's rule and not only its worst case):
+1. A count, per node and distinct from `relays_hops_spent`, of later copies dropped at the seen-set that carried **more
+   hops left than the copy this node first passed on** (clamped budgets compared; a first copy with none left — the
+   #1008 case — is the case where the first passed on nothing) — name settled in the PR, on `GET /stats` and `/metrics`
+   beside the hop-budget-spent count. A second count, or a label, separates the spent-first case, so the reading can say
+   how much of the exposure it is.
+2. Counted once per nonce (the first such later copy), so the count is messages exposed, not copies.
+3. To compare, this node keeps, per nonce, the budget its first copy was passed on with — in the seen-set's entry or a
+   signal-only map beside it — and that per-message memory is **evicted with the seen-set** (the same tick and the same
+   emergency trim, `ShardedSeen`'s eviction in `mycelium-core/src/seen.rs`), so it adds no lifetime of its own. The
+   read-compare-raise is one `papaya` `compute`/`update` whose closure reads only its input (retry-safe,
+   [lock-free-and-atomics](../wiki/dev/concurrency/lock-free-and-atomics.md)); its memory cost is stated in the PR.
+4. A frame addressed to this node is not counted (its route ends here, #162), nor this node's own emit echoed back.
+- **Fail-first tests (planned):** `a_later_copy_with_more_hops_than_the_first_is_counted` (two raw connections into one
+  node: the same Group signal first at TTL 3, then at TTL 5 — the new count 1; seen failing with the count stubbed);
+  `a_later_copy_with_hops_left_after_a_spent_first_copy_is_counted_as_spent_first` (TTL 1, then TTL 5);
+  `a_later_copy_with_no_more_hops_is_not_counted`; `the_origins_own_echo_is_not_counted`;
+  `the_recorded_budget_is_evicted_with_its_nonce`.
+
+**Step 2 — the relay, decided from step 1's data. Promises:**
+1. When a later copy carries **more** hops than the copy this node first passed on, the node relays it **once more**,
+   with that budget clamped to its own `default_ttl`, and raises the recorded budget so a third copy relays only if it
+   beats that again; delivery is not repeated (the copy is still a duplicate for admission).
+2. Bounded: a message is relayed at most `default_ttl − 1` extra times at a node, in practice once; the recorded budget
+   lives and is evicted with the nonce's seen-set entry (step 1, promise 3), so an evicted nonce's later copy is a new
+   frame, as today.
+3. For Group and Cluster scope, as decided. Whether an `Individual` frame addressed elsewhere — for which a spent first
+   copy can be the only copy, so a delivery failure — gets the same relay is stated in the PR, from the counter's data;
+   it is not decided here.
+- **Fail-first tests (planned):** `a_later_copy_with_more_hops_is_relayed_once_more` (the same two copies: today the
+  second is dropped and the third node never hears it); `a_copy_with_no_more_hops_than_the_first_is_not_relayed`;
+  `a_message_is_relayed_at_most_once_more_per_raise`.
+
+**Exit:** step 1's count on `GET /stats` and `/metrics`, its tests in CI, and a stated reading of it — the full-mesh
+vote-cost test and the scale suites, where they run — recorded here; step 2's tests in CI, and whether the full-mesh vote-cost test
+then holds at the default budget without its `default_ttl = max(5, n)` setting (#1008) measured and stated.
+
+**Does not:** add a re-sync for signals, change admission, opacity or the seen-set's dedup of delivery, or change the
+default budget. **Pages that change with it:** `docs/features/signal-mesh.md` and its `registry.toml` entry,
+`docs/operations/metrics.md`, the wiki's runtime-invariants page. Step 2 is a behaviour change (more relays) and takes
+the next free `deprecations.md` § when it is built.
+
+**Depends on:** nothing for step 1; step 1's data for step 2.
+
+**Size:** S (step 1), S–M (step 2).
+
 ## 3 · Order
 
 RG3 first, with RG2's hosted half beside it: both are buildable, and RG3's gaps may become rows that RG1's design
 should know about. RG1's design note in parallel; its build rides in a MINOR (a new record kind). RG2's machine half
-waits on a machine. RG4 is independent of the other three and buildable, and may go first.
+waits on a machine. RG4 is independent of the other three and buildable, and may go first. RG5's counter is independent of all four and
+small; its relay waits on the counter's data.

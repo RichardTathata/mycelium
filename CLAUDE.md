@@ -186,7 +186,9 @@ is the state of play).
   guide) released in v2.41.0; N4's identity half and N7 wait on I7. The examples and records
   E1–E6.
 - **Open items the plan tracks (§9):** O2, a reply to a restarted peer is lost (#746); O3, O5 and O6, counters that
-  become refusals one release after they ship. Beside them, issue #753: a bounded retry for `unknown_signer`
+  become refusals one release after they ship; O16–O18 (2026-12-17): electorate founding on each member's own signed join
+  (O16, in design), a bounded cancel answer (O17, buildable), `PEER_WRITE_STALL_DEFAULT_MS` re-measured (O18,
+  buildable). Beside them, issue #753: a bounded retry for `unknown_signer`
   (`docs/operations/what-is-proven.md`).
 
 **Open elsewhere:**
@@ -200,7 +202,8 @@ is the state of play).
   (hybrid signatures) blocked upstream.
 - **Runtime gaps** (`docs/plans/runtime-gaps-2026-12-09.md`, agreed 2026-12-09): RG1 lost-majority recovery (design
   first), RG2 a footprint and load measurement, RG3 one application under a fault matrix, RG4 LLM usage an operator can
-  account for (FinOps; buildable, added 2026-12-15).
+  account for (FinOps; buildable, added 2026-12-15), RG5 a later signal copy with more hops left counted, then relayed once
+  more (buildable, added 2026-12-17).
 - **Consensus votes (#874):** `consensus_votes_to_proposer` released off in v2.42.0 and still off in v2.43.0; its default
   flip moved to v2.44.0, in its own reviewed PR (§197, amended).
 - **Contracts axis, not code gates** (each needs a machine, a counterparty or a credential, not a commit): V1, the nightly scale runner whose self-hosted box is offline, so its criterion has never been
