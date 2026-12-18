@@ -26,6 +26,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   no credential model, the CORS preflight, the library's 404 and 405 and the wire are unchanged.
   `mycelium-agentfacts`' two `/.well-known/agent-facts*` routes answer `401` on a credentialed gateway until SR1's
   agentfacts PR declares them; `scripts/check-release-blockers.sh --release` refuses a release until then
+  (`SR1_AGENTFACTS_UNDECLARED`). *Check:* `cargo test --lib -- every_registered_route_is_in_the_public_set_or_closed`.
+- **`gw.extra_routes_auth` is a guarantee, and both secure profiles require it** (2026-12-18, SR1's second PR;
+  `deprecations.md` §233). The class was DOC-ONLY. The guarantee (rev 1) resolves `enforced` on a gateway with a
+  credential model, the predicate `gw.not_open` reads, and `not_configured` on an open one. **`secure-single-domain`
+  moves to rev 6 and `secure-multi-domain` to rev 2**, each requiring it; both already require `gw.not_open`, so the new
+  revisions admit every node the old ones admitted. A tool that pins either revision, or the profiles' sizes (21 and 28
+  ids), moves with it. The guarantee catalogue, the shared-responsibility matrix's doctor table and the pilot kit's
+  `doctor` fixtures are updated. *Check:* `cargo test --lib -- the_extra_routes_guarantee_reads_enforced_with_the_default_closed_layer`.
   (`SR1_AGENTFACTS_UNDECLARED`). The guarantee `gw.extra_routes_auth` and the profiles' revision follow in their own
   PR. *Check:* `cargo test --lib -- every_registered_route_is_in_the_public_set_or_closed`.
   a credential model. A router merged with `with_http_routes` is now gated, every route of it: until now a route

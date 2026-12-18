@@ -1,9 +1,9 @@
 mycelium doctor — 2.38.0
 configuration: nodes/kitchen-1.toml
 build features: gateway, tls, compliance, a2a, consensus
-profile: secure-multi-domain rev 1
+profile: secure-multi-domain rev 2
 start(): would start
-guarantees: enforced 12 · not_applicable 21 · not_configured 3 · not_in_build 1 · not_verifiable_here 2
+guarantees: enforced 12 · not_applicable 22 · not_configured 3 · not_in_build 1 · not_verifiable_here 2
 enforced: mesh.tls, mesh.signed_writes, id.proofs_required, id.ca_key_off_node, prov.enforcement, authz.durable_epochs, egress.allow_list, persist.configured, persist.sync_mode, persist.unreadable_refused, cons.safety_profile, fed.domain_enforced
   enforced → matrix: Node authentication (CC6) · Encryption in transit (gossip) (CC6): mesh.tls
   enforced → matrix: Peer-identity integrity (CC6): mesh.signed_writes, id.proofs_required
@@ -17,6 +17,7 @@ enforced: mesh.tls, mesh.signed_writes, id.proofs_required, id.ca_key_off_node, 
 federation: this node faces no federation partner — no edge and no client attached, so the profile's side-specific `fed.*` guarantees do not apply and it is checked as a member on `fed.domain_enforced`; an edge or clients attached after start() are ignored under this profile
   gw.not_open: not_applicable — no `http_port`: this node runs no gateway → docs/operations/rbac.md → matrix: Gateway access control (CC6)
   gw.exposed_closed: not_applicable — no `http_port`: this node runs no gateway → docs/operations/production-readiness.md → matrix: Gateway access control (CC6)
+  gw.extra_routes_auth: not_applicable — no `http_port`: this node runs no gateway → docs/operations/rbac.md → matrix: Gateway access control (CC6)
   gw.token_tables: not_applicable — no `http_port`: this node runs no gateway → docs/operations/rbac.md → matrix: Gateway access control (CC6)
   gw.oidc: not_applicable — no `http_port`: this node runs no gateway → docs/operations/sso.md → matrix: Operator authentication (SSO) (CC6)
   gw.tls: not_applicable — no `http_port`: this node runs no gateway → docs/operations/gateway-tls.md → matrix: Encryption in transit (gateway) (CC6)
