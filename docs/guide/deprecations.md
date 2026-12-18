@@ -180,6 +180,7 @@ the notice.
 | 227 | an operator or embedder running `consensus_votes_to_proposer` on (§197); a dashboard or alert on `individual_flood_fallbacks`, `dropped_frames` or a node's outbound connection count; a proposer near its `max_connections` or `max_connections_per_source`; code that builds a `SystemStats` by struct expression | 2.44.0 (#874 PR 3a) | add `electorate_routes` and `electorate_route_floods` to a `SystemStats` literal (or build with `..`); re-baseline `individual_flood_fallbacks` (it falls for consensus traffic) and the connection counts: with the switch on, a node opens up to `k` more outbound connections (plus orphans of a removal race, brief with a non-zero `writer_idle_timeout_secs`), to proposers of its groups of at most `k` members | **Yes** for the `SystemStats` literal; **no** for the routes ([§227](#227-electorate-routes-a-voter-holds-a-direct-route-to-a-proposer-it-heard-while-consensus_votes_to_proposer-is-on-2440))  |
 | 228 | an operator who reads `commit_conflicts`, `mycelium_electorate_carry_conflicts_total`, the carry-conflict warning or a completion's `conflicts` while migrating between overlapping electorates with `consensus_record_acceptance_group` off at the carrier | unreleased (#1009) | read a new carry conflict as the stranded acceptance §107 describes; turn `consensus_record_acceptance_group` on at the carrier to prevent it | **No** — a counter and a report; nothing that is decided or read changes ([§228](#228-a-carry-superseded-at-the-live-record-counts-a-conflict-when-the-carriers-own-acceptor-holds-another-value-above-it-unreleased-1009)) |
 | 229 | every operator or embedder of a node that does not set `consensus_votes_to_proposer` (file, `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, or code); an operator who set it on in 2.42.0 or 2.43.0 (a plain group's votes return to the group's scope); an embedder whose in-process code reads other proposers' phase-2 votes; a dashboard or alert on `individual_flood_fallbacks`, `gossip_signals_delivered_total{kind="consensus.vote"}`, `electorate_route_floods` or a node's outbound connection count; a proposer near its `max_connections`; a verified electorate whose voters cannot dial its proposer | 2.44.0 (#874 PR 4) | nothing, to take the default; re-baseline those counters and connection counts; where an electorate's proposer cannot be dialled from its voters (about 1.7× the group scope's sends, measured), or to keep 2.43.0's default behaviour, set `consensus_votes_to_proposer = false` on the nodes concerned, in any order; to get one-send votes for a plain group, declare it an electorate | **No** — a behaviour change at run time on every node that does not opt out ([§229](#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)) |
+| 233 | an embedder or operator whose gateway has a credential model and that merges, with `with_http_routes`, a route or a fallback meant to answer without a bearer (in a `tls` build, also one under `/federation/`); an embedder whose routers register one path and method twice; an operator of `skillrunner` who opens `/mgmt` without a bearer | unreleased (SR1) | declare such a route public with `GossipAgent::with_declared_routes` and `DeclaredRoutes::public`, with its reason; handle `start()`'s error for a route conflict (an abort under `panic = "abort"`); send a bearer to `/mgmt` | **No** — a behaviour change at run time ([§233](#233-every-gateway-route-is-closed-unless-declared-public-unreleased-sr1)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -10146,3 +10147,81 @@ final. Nothing else, unless you alert on the new counters: `GET /stats` `call_ca
 - **Code:** `src/agent/a2a.rs` (`handle_tasks_cancel_from`, `decide_cancel`, `answer_at_the_bound`),
   `src/agent/call_cancel.rs` (`DoorWrite`, `begin_door_cancel`, `cancel_mcp_call`, `revoke_within_bound`),
   `mycelium-core/src/config.rs` (`cancel_answer_timeout_ms`).
+
+## 233. Every gateway route is closed unless declared public (unreleased, SR1)
+
+**What changes.** On a gateway with a credential model (`gateway_auth_token`, or with `compliance` a token table or
+`[oidc]`), a route handed to the gateway answers without a bearer only when it is **declared public**.
+
+- **A router merged with `with_http_routes` is gated, every route of it and its fallback.** Before, the merged
+  routers were gated by a prefix test on the raw request path: `/gateway/…` went through `gateway_auth`, `/a2a`
+  through its optional auth, `/federation/…` through the federation credential, and **any other path answered
+  without a bearer**. Now every route such a router brings goes through `gateway_auth`: a bearer, and under
+  `compliance` the scope `required_scope` names for it, deny-by-default `admin` for a path the library does not know.
+  A fallback the router sets (`Router::fallback`) answers every path no route matched, so it is gated too; a request
+  it answers has no matched route and goes through `gateway_auth`.
+- **In a `tls` build, a merged route under `/federation/` now takes `gateway_auth`, not the federation credential.**
+  The prefix gate sent any merged `/federation/…` path to the federation credential. Only the library's own
+  `/federation/catalog` is admitted by it now, declared in the library's route table; an application route under
+  `/federation/` needs a bearer like any other merged route.
+- **`GossipAgent::with_declared_routes(DeclaredRoutes)`** is new. `DeclaredRoutes::public(path, reason, handler)`
+  declares a route public, with the reason, which is logged at start with the rest of the public set;
+  `DeclaredRoutes::gated(path, scope, handler)` declares it gated under its own scope, which `gateway_auth` reads in
+  place of `required_scope`'s and names in a `403`. **Refused at registration**, each a panic in the builder: a public
+  wildcard (`{*rest}`); a public path whose first segment is a parameter (`/{seg}/probe` would serve `/gateway/probe`);
+  a public path under `/gateway/` or `/federation/`; a parameter anywhere under `/.well-known/`, so `/.well-known` is
+  never a public prefix and each path under it is declared whole; a path declared twice; an empty reason or scope. A
+  parameter after a literal first segment is allowed (`/bulk/{corr_id}`).
+- **Two routers that register one path and method refuse the start.** axum refuses the merge with a panic.
+  Before, every router was merged as it was registered, so the panic was at `with_http_routes`; now the routers are
+  merged when the gateway's router is assembled, which `start()` does before anything else it starts — no listener,
+  no loop, the boundary not passed, the routes left registered. `start()` returns an error; under `panic = "abort"` (Mycelium's own release profile) the process aborts at start instead, still before any side effect. That includes `with_a2a()` beside an application's own `/a2a`. Another
+  method on a declared path still merges, and is gated by its own router.
+- **The decision reads `MatchedPath`**, the pattern the router resolved the request to, never the raw path.
+- **The library's own routes are registered with their policies**, and the public set is read from that table:
+  `/health`, `/ready`, `/stats`, `/metrics` and `/bulk/{corr_id}` (a capability URL) public; the A2A card paths
+  (`/.well-known/agent-card.json`, `/.well-known/agent.json`) public one by one; `POST /a2a` admitted by its evaluator,
+  as before; `/federation/catalog` (`tls` only) admitted by the federation credential, as before; `/mcp`,
+  `/signals/{kind}` and `/consensus/{*slot}` gated, as before. `http::PUBLIC_PATHS` and `COMPANION_PUBLIC_PATHS` are
+  gone.
+- **skillrunner's `/mgmt` dashboard needs a bearer** (decided 2026-12-18): it is merged without a declaration, so under
+  `compliance` it needs `admin`. The page reads only gated routes, so a caller without a bearer could not use it anyway.
+
+**Why.** The gateway promises to answer without a credential only the paths it chose to expose. A gate that infers
+exposure from how a path is spelled cannot keep that promise for a path it has never seen: a companion or embedder
+route outside the three prefixes was public by construction, and only review could find one. skillrunner's `/mgmt`
+was such a route, in no list (`docs/plans/external-security-review-2026-12-17.md` row SR1).
+
+**Who is affected.** An embedder or operator of a gateway with a credential model that merges, with
+`with_http_routes`, a route or a fallback meant to answer without a bearer: it now answers `401`.
+`mycelium-agentfacts`' two `/.well-known/agent-facts*` routes are such routes and answer `401` on a credentialed
+gateway until the companion declares them (SR1's agentfacts PR); `scripts/check-release-blockers.sh --release`
+refuses a release until then, naming `SR1_AGENTFACTS_UNDECLARED`. An embedder whose routers conflict: `start()` now
+returns the error instead of the registration panicking. Anyone who opens skillrunner's `/mgmt` without a bearer.
+**A gateway with no credential model is unchanged**: `gateway_auth` admits every request there, declared or not. **The
+CORS preflight** is answered before the gate, and **the library's 404 and 405** are unchanged. **A mixed fleet sees
+nothing**: the change is per node and HTTP only; no wire change.
+
+**Will the compiler tell me?** No: `with_http_routes` keeps its signature, and the change is what its routes answer.
+
+**What you do.** Declare each route meant to be public:
+
+```rust
+let routes = mycelium::DeclaredRoutes::new()
+    .public("/app/status", "a status page for the load balancer", axum::routing::get(status));
+agent.with_declared_routes(routes); // before start()
+```
+
+Leave every other route on `with_http_routes`, or declare it gated with the scope it needs. Send a bearer to
+skillrunner's `/mgmt`. Handle `start()`'s error where two of your routers could register the same path and method; under
+`panic = "abort"` it is an abort at start, before the node has started anything.
+
+- ***Check:*** `cargo test --lib -- an_undeclared_merged_route_outside_the_gated_prefixes_answers_401
+  a_route_declared_public_answers_without_a_bearer every_registered_route_is_in_the_public_set_or_closed
+  a_merged_routers_fallback_is_gated a_route_conflict_between_routers_is_an_error_of_start
+  a_route_conflict_refuses_start_with_nothing_started
+  a_public_wildcard_a_public_gated_family_and_a_second_declaration_are_refused`; `cargo test --lib --features
+  compliance -- a_merged_route_requires_its_declared_scope`.
+- **Code:** `src/agent/http/mod.rs` (`DeclaredRoutes`, `check_declaration`, `route_policy_gate`, `assemble_router`,
+  `library_routes`, `A2A_ROUTES`, `FEDERATION_ROUTES`), `src/agent/http/authz.rs` (`DeclaredScope`, `gateway_auth`),
+  `src/agent/lifecycle.rs` (the router assembled inside `start()`).

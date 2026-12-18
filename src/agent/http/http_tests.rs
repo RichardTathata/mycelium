@@ -1589,10 +1589,12 @@ fn required_scope_table_maps_families_and_denies_by_default() {
     assert_eq!(required_scope(&Method::POST, "/gateway/reason/route"), "llm:invoke");
     // Adopter-surface X3 (second PR): the revoke route under the issue scope.
     assert_eq!(required_scope(&Method::POST, "/gateway/grants/{agent}/{request}/revoke"), "grant:issue");
-    // Node-level routes gated since 2026-09-05.
-    assert_eq!(required_scope(&Method::POST, "/mcp"),              "mcp:invoke");
-    assert_eq!(required_scope(&Method::GET,  "/signals/{kind}"),   "mesh:read");
-    assert_eq!(required_scope(&Method::GET,  "/consensus/{*slot}"), "consensus:read");
+    // Node-level routes gated since 2026-09-05: their scopes are declared where they are registered (SR1).
+    let declared = |path: &str| super::library_routes().table().iter().find(|r| r.path == path).map(|r| r.policy);
+    assert_eq!(declared("/mcp"),             Some(super::RoutePolicy::Gated { scope: "mcp:invoke" }));
+    assert_eq!(declared("/signals/{kind}"),  Some(super::RoutePolicy::Gated { scope: "mesh:read" }));
+    #[cfg(feature = "consensus")]
+    assert_eq!(declared("/consensus/{*slot}"), Some(super::RoutePolicy::Gated { scope: "consensus:read" }));
     assert_eq!(required_scope(&Method::POST, "/gateway/reason/v1/chat/completions"), "llm:invoke");
     assert_eq!(required_scope(&Method::GET,  "/gateway/reason/trace/{run_id}"), "llm:read");
     assert_eq!(required_scope(&Method::PUT,  "/gateway/reason/blob"), "llm:write");
@@ -1821,57 +1823,318 @@ async fn probe_bearer_header_shapes_are_not_accepted() {
     agent.shutdown().await;
 }
 
-/// **What this checks, and what it cannot** (#587 F4): with a bearer configured, every path in
-/// `PUBLIC_PATHS` is **mounted** (an unsupported method answers 405, whatever the handler does
-/// — `/metrics` answers 404 by design in a build without `metrics`) and **public** (its own
-/// method never answers 401); the gated routes — the library's own, the node-level three, and a
-/// route a companion merged under `/gateway/` — answer 401 without it. It **cannot** find a
-/// public route nobody listed: axum does not enumerate a router's routes, and a companion's
-/// router is not built here. Companion public paths are listed in `COMPANION_PUBLIC_PATHS` and
-/// rbac.md, and a new route outside the gated prefixes is a review rule, as rbac.md says.
-#[cfg(feature = "a2a")]
-#[tokio::test]
-async fn every_listed_public_path_is_mounted_and_public_and_gated_paths_are_not() {
+// ── SR1: every gateway route closed unless declared public ──────────────────────────────────────
+// `docs/plans/external-security-review-2026-12-17.md` row SR1, promises 1–5.
+
+/// A node with a bearer configured, its gateway on a fresh port; `build` attaches routes before start.
+async fn sr1_node(cfg_fn: impl FnOnce(&mut GossipConfig), build: impl FnOnce(&GossipAgent)) -> (Arc<GossipAgent>, String) {
     let gossip_port = alloc_port();
     let http_port   = alloc_port();
-    let id  = NodeId::new("127.0.0.1", gossip_port).unwrap();
     let mut cfg = GossipConfig::default();
     cfg.bind_port = gossip_port;
     cfg.http_port = Some(http_port);
     cfg.gateway_auth_token = Some("secret".into());
-    let agent = Arc::new(GossipAgent::new(id, cfg).with_a2a());
-    async fn ok() -> &'static str { "ok" }
-    agent.with_http_routes(axum::Router::new().route("/gateway/app/protected", axum::routing::get(ok)));
+    cfg_fn(&mut cfg);
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg);
+    #[cfg(feature = "a2a")]
+    let agent = agent.with_a2a();
+    build(&agent);
+    let agent = Arc::new(agent);
+    // `start()` binds the gateway's listener before it returns, so a request sent now is queued, not refused.
     agent.start().await.unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let client = reqwest::Client::new();
-    let base = format!("http://127.0.0.1:{http_port}");
+    (agent, format!("http://127.0.0.1:{http_port}"))
+}
 
-    for path in super::PUBLIC_PATHS {
-        let concrete = path.replace("{corr_id}", "0");
-        let r = if *path == "/a2a" {
-            client.post(format!("{base}{concrete}")).json(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tasks/get","params":{"id":"x"}})).send().await.unwrap()
+/// An axum path pattern made concrete: a parameter becomes `0`, a wildcard `x`.
+fn concrete_path(pattern: &str) -> String {
+    let mut out = String::new();
+    let mut rest = pattern;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let close = rest[open..].find('}').expect("a closed parameter") + open;
+        out.push_str(if rest[open + 1..].starts_with('*') { "x" } else { "0" });
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// SR1 promise 1: a route merged with `with_http_routes` outside `/gateway/`, `/a2a` and `/federation/`, declared
+/// nothing, answers 401 without a bearer. Seen failing first: on the prefix gate it answered 200.
+#[tokio::test]
+async fn an_undeclared_merged_route_outside_the_gated_prefixes_answers_401() {
+    use axum::http::header::AUTHORIZATION;
+    async fn ok() -> &'static str { "ok" }
+    let (agent, base) = sr1_node(|_| {}, |a| {
+        a.with_http_routes(axum::Router::new().route("/app/status", axum::routing::get(ok)));
+    }).await;
+    let client = reqwest::Client::new();
+    let r = client.get(format!("{base}/app/status")).send().await.unwrap();
+    assert_eq!(r.status(), 401, "an undeclared merged route is gated");
+    let r = client.get(format!("{base}/app/status")).header(AUTHORIZATION, "Bearer secret").send().await.unwrap();
+    assert_eq!(r.status(), 200, "and the bearer reaches it");
+    agent.shutdown().await;
+}
+
+/// SR1 promise 2: a route declared public answers without a bearer, and its handler runs; a route declared gated
+/// beside it does not. Seen failing first with the gate's public arm sent through `gateway_auth`.
+#[tokio::test]
+async fn a_route_declared_public_answers_without_a_bearer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let ran = Arc::new(AtomicUsize::new(0));
+    let handler_ran = Arc::clone(&ran);
+    async fn ok() -> &'static str { "ok" }
+    let (agent, base) = sr1_node(|_| {}, move |a| {
+        a.with_declared_routes(crate::DeclaredRoutes::new()
+            .public("/app/status", "a test's status page", axum::routing::get(move || {
+                let ran = Arc::clone(&handler_ran);
+                async move { ran.fetch_add(1, Ordering::SeqCst); "ran" }
+            }))
+            .gated("/app/private", "app:read", axum::routing::get(ok)));
+    }).await;
+    let client = reqwest::Client::new();
+    let r = client.get(format!("{base}/app/status")).send().await.unwrap();
+    assert_eq!(r.status(), 200, "a declared public route needs no bearer");
+    assert_eq!(r.text().await.unwrap(), "ran");
+    assert_eq!(ran.load(Ordering::SeqCst), 1, "its handler ran");
+    let r = client.get(format!("{base}/app/private")).send().await.unwrap();
+    assert_eq!(r.status(), 401, "the gated route beside it is not public");
+    agent.shutdown().await;
+}
+
+/// SR1 promise 3: the public surface is the route table's public set — the library's, A2A's and a declared
+/// router's — and every other route the table holds answers 401 without a bearer. It enumerates the tables,
+/// not a list. A public row answers some method with neither 401 nor 405 (it is mounted and its handler runs);
+/// a gated row answers 401 to some method and nothing but 401 or 405 to any (a 405 is the router's, before
+/// any handler). A router merged with `with_http_routes` has no table and cannot be enumerated: promise 1's
+/// test checks that one is closed. Seen failing first with the gate's gated arm passing the request through.
+#[tokio::test]
+async fn every_registered_route_is_in_the_public_set_or_closed() {
+    use super::{Admission, RoutePolicy};
+    async fn ok() -> &'static str { "ok" }
+    let declared = crate::DeclaredRoutes::new()
+        .public("/app/open", "a test's public route", axum::routing::get(ok))
+        .gated("/app/closed/{id}", "app:read", axum::routing::get(ok).post(ok));
+    let mut table: Vec<crate::DeclaredRoute> = super::library_routes().table().to_vec();
+    table.extend(declared.table().iter().cloned());
+    #[cfg(feature = "a2a")]
+    table.extend(super::A2A_ROUTES.iter().map(|(path, policy)| crate::DeclaredRoute { path: (*path).to_owned(), policy: *policy }));
+    let (agent, base) = sr1_node(|_| {}, move |a| {
+        a.with_declared_routes(declared);
+        a.with_http_routes(axum::Router::new().route("/gateway/app/protected", axum::routing::get(ok)));
+    }).await;
+
+    let answered_open = |p: &RoutePolicy| matches!(p, RoutePolicy::Public { .. } | RoutePolicy::Admitted(Admission::A2a));
+    let open: std::collections::BTreeSet<String> = table.iter().filter(|r| answered_open(&r.policy)).map(|r| r.path.clone()).collect();
+    let mut expected: std::collections::BTreeSet<String> = super::public_paths().into_iter().collect();
+    expected.insert("/app/open".into());
+    assert_eq!(open, expected, "the public surface is the tables' public set");
+    for path in ["/health", "/ready", "/stats", "/metrics", "/bulk/{corr_id}"] {
+        assert!(open.contains(path), "{path} is public");
+    }
+    assert!(!open.iter().any(|p| p.contains("{*")), "no public row is a wildcard, so `/.well-known` is never a prefix");
+
+    let client = reqwest::Client::new();
+    for row in &table {
+        let url = format!("{base}{}", concrete_path(&row.path));
+        let mut statuses = Vec::new();
+        for method in [reqwest::Method::GET, reqwest::Method::POST, reqwest::Method::PUT, reqwest::Method::DELETE, reqwest::Method::PATCH] {
+            let r = client.request(method.clone(), &url)
+                .json(&serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tasks/get", "params": {"id": "x"}}))
+                .send().await.unwrap();
+            statuses.push((method, r.status().as_u16()));
+        }
+        if answered_open(&row.policy) {
+            assert!(statuses.iter().all(|(_, s)| *s != 401), "{} is public: {statuses:?}", row.path);
+            assert!(statuses.iter().any(|(_, s)| *s != 405), "{} is mounted: {statuses:?}", row.path);
         } else {
-            client.get(format!("{base}{concrete}")).send().await.unwrap()
-        };
-        assert_ne!(r.status(), 401, "{path} is public: it never demands the bearer");
-        // Mounted: a method the route does not take answers 405 from the router, never 404.
-        let r = client.delete(format!("{base}{concrete}")).send().await.unwrap();
-        assert_eq!(r.status(), 405, "{path} is mounted");
+            assert!(statuses.iter().all(|(_, s)| *s == 401 || *s == 405), "{} is closed: {statuses:?}", row.path);
+            assert!(statuses.iter().any(|(_, s)| *s == 401), "{} is mounted and gated: {statuses:?}", row.path);
+        }
     }
-    for (method, path) in [
-        ("GET", "/gateway/kv/keys"), ("GET", "/gateway/app/protected"), ("GET", "/signals/probe"),
-        ("POST", "/mcp"), ("GET", "/gateway/tuple/overview"),
-    ] {
-        let req = if method == "GET" { client.get(format!("{base}{path}")) } else { client.post(format!("{base}{path}")).json(&serde_json::json!({})) };
-        let status = req.send().await.unwrap().status();
-        // `/gateway/tuple/overview` is a companion route this node does not mount: a 404 from
-        // the router proves nothing public answered there either.
-        assert!(status == 401 || (path == "/gateway/tuple/overview" && status == 404),
-            "{method} {path} is gated: {status}");
+    // The other half of #587 F4's check, kept: routes outside the tables — the `/gateway/*` nest and a merged
+    // router — answer 401 too, and a companion route this node does not mount is the router's 404.
+    for path in ["/gateway/kv/keys", "/gateway/app/protected"] {
+        assert_eq!(client.get(format!("{base}{path}")).send().await.unwrap().status(), 401, "{path} is gated");
     }
-    #[cfg(feature = "consensus")]
-    assert_eq!(client.get(format!("{base}/consensus/x")).send().await.unwrap().status(), 401);
+    assert_eq!(client.get(format!("{base}/gateway/tuple/overview")).send().await.unwrap().status(), 404);
+    agent.shutdown().await;
+}
+
+/// The builder's refusals at registration: a public wildcard (so `/.well-known` is never a public prefix), a public
+/// path in a gated family, a path declared twice, a public route with no reason, a gated one with no scope.
+#[test]
+fn a_public_wildcard_a_public_gated_family_and_a_second_declaration_are_refused() {
+    async fn ok() -> &'static str { "ok" }
+    let refused = |f: fn() -> crate::DeclaredRoutes| std::panic::catch_unwind(f).is_err();
+    assert!(refused(|| crate::DeclaredRoutes::new().public("/.well-known/{*rest}", "a prefix", axum::routing::get(ok))));
+    assert!(refused(|| crate::DeclaredRoutes::new().public("/gateway/app/open", "a gated family", axum::routing::get(ok))));
+    assert!(refused(|| crate::DeclaredRoutes::new().public("/federation/open", "a gated family", axum::routing::get(ok))));
+    assert!(refused(|| crate::DeclaredRoutes::new().public("/app/open", " ", axum::routing::get(ok))));
+    assert!(refused(|| crate::DeclaredRoutes::new().gated("/app/closed", "", axum::routing::get(ok))));
+    assert!(refused(|| crate::DeclaredRoutes::new()
+        .public("/app/x", "public", axum::routing::get(ok))
+        .gated("/app/x", "app:write", axum::routing::post(ok))));
+    // #1038's review, finding 3: a parameter in a public path's first segment matches `/gateway/…` (and any other
+    // family), and one under `/.well-known/` makes it a one-segment public prefix.
+    assert!(refused(|| crate::DeclaredRoutes::new().public("/{seg}/probe", "a parameter first", axum::routing::get(ok))));
+    assert!(refused(|| crate::DeclaredRoutes::new().public("/{seg}", "a parameter first", axum::routing::get(ok))));
+    assert!(refused(|| crate::DeclaredRoutes::new().public("/.well-known/{name}", "a one-segment prefix", axum::routing::get(ok))));
+    assert!(refused(|| crate::DeclaredRoutes::new().public("/.well-known/app/{name}.json", "a parameter under it", axum::routing::get(ok))));
+    // One by one is how a `/.well-known` path is declared, a parameter past a literal first segment is allowed (the
+    // library's `/bulk/{corr_id}`), and a gated wildcard is a gated wildcard.
+    let fine = crate::DeclaredRoutes::<()>::new()
+        .public("/.well-known/app.json", "a descriptor", axum::routing::get(ok))
+        .public("/bulk/{corr_id}", "a capability URL", axum::routing::get(ok))
+        .gated("/app/files/{*path}", "app:read", axum::routing::get(ok))
+        .gated("/{tenant}/report", "app:read", axum::routing::get(ok));
+    assert_eq!(fine.table().len(), 4);
+}
+
+/// #1038's round-3 review, finding 1: a route conflict refuses `start()` before anything is started. The router was
+/// assembled after the gossip listener, the loops and the boundary, so the refused node read `started`, held its
+/// gossip port, and a second `start()` panicked ("gossip loop started twice"). It is assembled before the boundary
+/// now, from routes left in place, so the refusal leaves nothing started and nothing taken: a second `start()` is
+/// refused the same way, and a node on the same port starts. Seen failing first: `started` read true.
+#[tokio::test]
+async fn a_route_conflict_refuses_start_with_nothing_started() {
+    async fn ok() -> &'static str { "ok" }
+    let gossip_port = alloc_port();
+    let http_port = alloc_port();
+    let cfg = || {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = gossip_port;
+        cfg.http_port = Some(http_port);
+        cfg.gateway_auth_token = Some("secret".into());
+        cfg
+    };
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg());
+    agent.with_declared_routes(crate::DeclaredRoutes::new().public("/app/x", "one", axum::routing::get(ok)));
+    agent.with_declared_routes(crate::DeclaredRoutes::new().gated("/app/x", "app:read", axum::routing::get(ok)));
+    let e = agent.start().await.expect_err("two declarations of one path and method");
+    assert!(e.to_string().contains("conflict"), "{e}");
+    assert!(!agent.guarantee_report().started, "the boundary was not passed");
+    drop(std::net::TcpListener::bind(("127.0.0.1", gossip_port)).expect("the gossip port is free"));
+    let again = agent.start().await.expect_err("the routes are still there, so the same refusal — not a panic");
+    assert!(again.to_string().contains("conflict"), "{again}");
+    let fixed = GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg());
+    fixed.with_declared_routes(crate::DeclaredRoutes::new().public("/app/x", "one", axum::routing::get(ok)));
+    fixed.start().await.expect("a node with the conflict fixed starts on the same ports");
+    fixed.shutdown().await;
+}
+
+/// #1038's review, finding 1: a fallback on a merged router answers every path no route matched, and `route_layer`
+/// does not reach a fallback — so it answered `/anything`, `/gateway/nope` and `/health/` without a bearer. The gate
+/// is on the merged router with `.layer`, so the fallback, which has no `MatchedPath`, goes through `gateway_auth`.
+/// The library's own answers are unchanged: a public path answers, its other methods 405. Seen failing first: 200
+/// from the fallback with no bearer.
+#[tokio::test]
+async fn a_merged_routers_fallback_is_gated() {
+    use axum::http::header::AUTHORIZATION;
+    async fn ok() -> &'static str { "ok" }
+    async fn fallback() -> &'static str { "fallback" }
+    let (agent, base) = sr1_node(|_| {}, |a| {
+        a.with_http_routes(axum::Router::new().route("/app/a", axum::routing::get(ok)).fallback(fallback));
+    }).await;
+    let client = reqwest::Client::new();
+    for path in ["/anything", "/gateway/nope", "/health/", "/.well-known/x"] {
+        assert_eq!(client.get(format!("{base}{path}")).send().await.unwrap().status(), 401, "{path}: the fallback is gated");
+    }
+    let r = client.get(format!("{base}/anything")).header(AUTHORIZATION, "Bearer secret").send().await.unwrap();
+    assert_eq!(r.status(), 200, "the bearer reaches the fallback");
+    assert_eq!(r.text().await.unwrap(), "fallback");
+    assert_eq!(client.get(format!("{base}/health")).send().await.unwrap().status(), 200, "a public path still answers");
+    assert_eq!(client.delete(format!("{base}/health")).send().await.unwrap().status(), 405, "and its other methods are the router's 405");
+    agent.shutdown().await;
+}
+
+/// Without a merged fallback the library's own 404 and 405 are unchanged: an unknown path is 404 with no bearer, a
+/// public path's other method 405.
+#[tokio::test]
+async fn without_a_merged_fallback_an_unknown_path_is_404() {
+    async fn ok() -> &'static str { "ok" }
+    let (agent, base) = sr1_node(|_| {}, |a| {
+        a.with_http_routes(axum::Router::new().route("/app/a", axum::routing::get(ok)));
+    }).await;
+    let client = reqwest::Client::new();
+    assert_eq!(client.get(format!("{base}/nope")).send().await.unwrap().status(), 404);
+    assert_eq!(client.delete(format!("{base}/health")).send().await.unwrap().status(), 405);
+    assert_eq!(client.delete(format!("{base}/app/a")).send().await.unwrap().status(), 401, "a merged route's other method is gated");
+    agent.shutdown().await;
+}
+
+/// #1038's review, finding 2: two routers that register one path and method conflict, and axum panics on the merge.
+/// Before SR1 that panic was at registration; the merge then moved into the spawned gateway task, where it left a
+/// node that started without a gateway. The router is assembled inside `start()`, so a conflict is its error. Seen
+/// failing first: `start()` returned `Ok`.
+#[tokio::test]
+async fn a_route_conflict_between_routers_is_an_error_of_start() {
+    async fn ok() -> &'static str { "ok" }
+    let start = |build: Box<dyn FnOnce(&GossipAgent)>| async move {
+        let gossip_port = alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = gossip_port;
+        cfg.http_port = Some(alloc_port());
+        cfg.gateway_auth_token = Some("secret".into());
+        let agent = GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg);
+        build(&agent);
+        let result = agent.start().await;
+        if result.is_ok() { agent.shutdown().await; }
+        result
+    };
+    let e = start(Box::new(|a| {
+        a.with_declared_routes(crate::DeclaredRoutes::new().public("/app/x", "one", axum::routing::get(ok)));
+        a.with_declared_routes(crate::DeclaredRoutes::new().gated("/app/x", "app:read", axum::routing::get(ok)));
+    })).await.expect_err("two declarations of one path and method");
+    assert!(e.to_string().contains("gateway"), "{e}");
+    start(Box::new(|a| {
+        a.with_http_routes(axum::Router::new().route("/library-overlap", axum::routing::get(ok)));
+        a.with_http_routes(axum::Router::new().route("/health", axum::routing::get(ok)));
+    })).await.expect_err("a merged route on a library path");
+    start(Box::new(|a| {
+        a.with_declared_routes(crate::DeclaredRoutes::new().public("/app/x", "one", axum::routing::get(ok)));
+        a.with_http_routes(axum::Router::new().route("/app/x", axum::routing::post(ok)));
+    })).await.expect("another method on a declared path merges; it is gated by its own router");
+    #[cfg(feature = "a2a")]
+    {
+        let gossip_port = alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = gossip_port;
+        cfg.http_port = Some(alloc_port());
+        cfg.gateway_auth_token = Some("secret".into());
+        let agent = GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a();
+        agent.with_http_routes(axum::Router::new().route("/a2a", axum::routing::post(ok)));
+        agent.start().await.expect_err("an application's own `/a2a` beside `with_a2a()`");
+    }
+}
+
+/// SR1 promise 4: a merged route declared with scope S refuses a bearer without S with 403, naming S, and admits
+/// one with it. Seen failing first with the declared scope not handed to `gateway_auth` (it required `admin`).
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn a_merged_route_requires_its_declared_scope() {
+    use axum::http::header::AUTHORIZATION;
+    async fn ok() -> &'static str { "ok" }
+    let (agent, base) = sr1_node(|cfg| {
+        cfg.gateway_auth_token = None;
+        cfg.gateway_scoped_tokens = vec![
+            crate::GatewayToken { token: "app-tok".into(), scopes: vec!["app:read".into()] },
+            crate::GatewayToken { token: "kv-tok".into(),  scopes: vec!["kv:read".into()] },
+        ];
+    }, |a| {
+        a.with_declared_routes(crate::DeclaredRoutes::new().gated("/app/report", "app:read", axum::routing::get(ok)));
+    }).await;
+    let client = reqwest::Client::new();
+    let get = |tok: Option<&str>| {
+        let req = client.get(format!("{base}/app/report"));
+        match tok { Some(t) => req.header(AUTHORIZATION, format!("Bearer {t}")), None => req }.send()
+    };
+    assert_eq!(get(None).await.unwrap().status(), 401);
+    let r = get(Some("kv-tok")).await.unwrap();
+    assert_eq!(r.status(), 403, "a bearer without the declared scope");
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(body["required_scope"], "app:read", "the refusal names the declared scope");
+    assert_eq!(get(Some("app-tok")).await.unwrap().status(), 200, "the declared scope admits");
     agent.shutdown().await;
 }
 
@@ -2315,9 +2578,10 @@ fn the_llm_door_timeout_is_clamped_to_the_gateway_ceiling() {
 }
 
 /// Routes merged via `with_http_routes` sit behind the same auth boundary as the
-/// library's own gateway routes: a merged `/gateway/…` path demands the bearer, a merged
-/// path outside `/gateway/` stays public. Pre-fix (2026-09-04) the merged `/gateway/`
-/// route answered 200 with no token — every companion's gateway surface was open.
+/// library's own gateway routes: a merged `/gateway/…` path demands the bearer, and since SR1 so
+/// does a merged path outside `/gateway/` (it answered without one until then). Pre-fix
+/// (2026-09-04) the merged `/gateway/` route answered 200 with no token — every companion's
+/// gateway surface was open.
 #[tokio::test]
 async fn test_merged_app_routes_under_gateway_prefix_require_auth() {
     use axum::http::header::AUTHORIZATION;
@@ -2335,7 +2599,7 @@ async fn test_merged_app_routes_under_gateway_prefix_require_auth() {
     agent.with_http_routes(
         axum::Router::new()
             .route("/gateway/app/protected", axum::routing::get(ok))
-            .route("/app/public", axum::routing::get(ok)),
+            .route("/app/undeclared", axum::routing::get(ok)),
     );
     agent.start().await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -2348,8 +2612,8 @@ async fn test_merged_app_routes_under_gateway_prefix_require_auth() {
     let r = client.get(format!("{base}/gateway/app/protected"))
         .header(AUTHORIZATION, "Bearer secret").send().await.unwrap();
     assert_eq!(r.status(), 200, "the configured token admits the merged /gateway/ route");
-    let r = client.get(format!("{base}/app/public")).send().await.unwrap();
-    assert_eq!(r.status(), 200, "a merged route outside /gateway/ stays public");
+    let r = client.get(format!("{base}/app/undeclared")).send().await.unwrap();
+    assert_eq!(r.status(), 401, "a merged route outside /gateway/ is gated too (SR1)");
 
     agent.shutdown().await;
 }

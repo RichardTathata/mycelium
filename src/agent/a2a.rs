@@ -2107,7 +2107,7 @@ mod tests {
     /// (404 here) and, given the card, choosing its transport from `supportedInterfaces`, which the card
     /// did not have. The card now names `/a2a` once per protocol version it serves, 1.0 first, and says
     /// how a message reaches a skill. (That the path is mounted and public is
-    /// `every_listed_public_path_is_mounted_and_public_and_gated_paths_are_not`'s, from `PUBLIC_PATHS`.)
+    /// `every_registered_route_is_in_the_public_set_or_closed`'s, from the route tables.)
     #[tokio::test]
     async fn the_card_names_a2a_once_per_protocol_version_and_how_a_message_reaches_a_skill() {
         let card = |agent: GossipAgent| async move {

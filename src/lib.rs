@@ -455,6 +455,10 @@ pub use agent::{
 /// dispatched protected `llm.invoke` as the node.
 #[cfg(feature = "gateway")]
 pub use agent::{GatewayDispatchError, GatewayPreflight, GatewayRefusal, ResolvedPrincipal};
+/// SR1: routes handed to the gateway with their policy — `GossipAgent::with_declared_routes`. A route
+/// merged with `with_http_routes` declares nothing and is gated.
+#[cfg(feature = "gateway")]
+pub use agent::{Admission, DeclaredRoute, DeclaredRoutes, RoutePolicy};
 /// Post-360 row R — what a routing door establishes about where a call would go and what it carries,
 /// handed to `GossipAgent::gateway_preflight_routed` so the evaluator decides on them.
 #[cfg(feature = "gateway")]

@@ -134,6 +134,9 @@ pub(crate) mod fleet_history;
 pub(crate) mod federation_http;
 #[cfg(feature = "gateway")]
 mod http;
+/// SR1: routes handed to the gateway with their policy.
+#[cfg(feature = "gateway")]
+pub use http::{Admission, DeclaredRoute, DeclaredRoutes, RoutePolicy};
 /// The supervisor's grant decisions without the route (adopter-surface X3, fourth PR: the `grant` fault class).
 #[cfg(all(feature = "gateway", feature = "tls", feature = "compliance"))]
 pub(crate) use http::{decide_grant, GrantDecision, GrantRefusal};
@@ -1645,10 +1648,11 @@ pub struct GossipAgent {
     /// Infrastructure bundle shared with `ConsensusEngine` and long-lived task helpers.
     /// Access fields via `self.task_ctx.x`.
     pub(super) task_ctx: Arc<TaskCtx>,
-    /// Application-supplied axum routes merged into the embedded gateway at [`start`](Self::start) time.
-    /// Taken once by the HTTP server task; subsequent calls to `with_http_routes` are no-ops after start.
+    /// Application-supplied axum routes merged into the embedded gateway at [`start`](Self::start) time:
+    /// the declared routers and the `with_http_routes` ones (SR1). Taken once by the HTTP server task;
+    /// subsequent calls to `with_http_routes` / `with_declared_routes` are no-ops after start.
     #[cfg(feature = "gateway")]
-    pub(super) extra_routes: std::sync::Mutex<Option<axum::Router>>,
+    pub(super) extra_routes: std::sync::Mutex<Option<http::ExtraRoutes>>,
     /// Optional operator-supplied data-at-rest cipher (WS3). Set once via
     /// [`with_data_at_rest_cipher`](Self::with_data_at_rest_cipher) before `start`;
     /// read at `start` and threaded into the WAL/snapshot persistence paths.
@@ -2617,6 +2621,11 @@ impl GossipAgent {
 #[cfg(feature = "gateway")]
 impl GossipAgent {
     /// Registers application-level axum routes to be merged into the embedded HTTP gateway.
+    /// **Every route it brings is gated** (SR1), and so is a fallback it sets: on a gateway with a
+    /// credential model it answers only to a bearer, and under `compliance` only to the scope `required_scope` names for it —
+    /// deny-by-default `admin` for a path the library does not know. A route meant to answer without
+    /// a credential, or under a scope of its own, is declared with
+    /// [`with_declared_routes`](Self::with_declared_routes).
     ///
     /// Call this after [`new`](Self::new) and before [`start`](Self::start).
     /// The supplied `routes` must already have their state attached (call `.with_state(…)`
@@ -2643,21 +2652,36 @@ impl GossipAgent {
     /// ```
     pub fn with_http_routes(&self, routes: axum::Router) {
         self.note_attachment("with_http_routes");
-        self.merge_http_routes(routes);
-    }
-
-    /// The merge [`with_http_routes`](Self::with_http_routes) performs, without counting — for an
-    /// attacher that has already counted itself under its own name.
-    fn merge_http_routes(&self, routes: axum::Router) {
         // Merge, don't replace: callers compose routers (`with_a2a()` +
         // application routes) and a last-caller-wins slot silently dropped
         // every earlier registration — skillrunner's management dashboard
         // erased the A2A endpoints for as long as both were enabled.
         let mut slot = self.extra_routes.lock().unwrap_or_else(|e| e.into_inner());
-        *slot = Some(match slot.take() {
+        let extra = slot.get_or_insert_with(Default::default);
+        extra.undeclared = Some(match extra.undeclared.take() {
             Some(existing) => existing.merge(routes),
             None           => routes,
         });
+    }
+
+    /// Registers routes **with their policy** (SR1): each one declared public, with its reason, or gated
+    /// under a scope — see [`DeclaredRoutes`]. A route declared public is the only kind a gateway with a
+    /// credential model answers without a bearer; the declared public set is logged at start. Call before
+    /// [`start`](Self::start), like [`with_http_routes`](Self::with_http_routes); may be called more than
+    /// once. The routers are merged when the gateway's router is assembled, inside `start()`: two that
+    /// register one path and method refuse the start before anything is started:
+    /// `start()` returns an error naming the conflict; under `panic = "abort"` (Mycelium's own release
+    /// profile) the process aborts at start instead.
+    pub fn with_declared_routes(&self, routes: DeclaredRoutes) {
+        self.note_attachment("with_declared_routes");
+        self.merge_declared_routes(routes);
+    }
+
+    /// The merge [`with_declared_routes`](Self::with_declared_routes) performs, without counting — for an
+    /// attacher that has already counted itself under its own name.
+    fn merge_declared_routes(&self, routes: DeclaredRoutes) {
+        let mut slot = self.extra_routes.lock().unwrap_or_else(|e| e.into_inner());
+        slot.get_or_insert_with(Default::default).declared.push(routes);
     }
 
     /// Attach the federation edge (item 2 PR 8): this domain's identity, exports, policy and
@@ -2675,7 +2699,7 @@ impl GossipAgent {
             tracing::warn!("with_federation_edge: an edge is already attached; keeping the first");
             return self;
         }
-        self.merge_http_routes(federation_http::federation_router(edge));
+        self.merge_declared_routes(DeclaredRoutes::declare_paths(federation_http::federation_router(edge), http::FEDERATION_ROUTES));
         self
     }
 
@@ -2814,7 +2838,8 @@ impl GossipAgent {
         let tasks = Arc::new(papaya::HashMap::<String, a2a::A2aTask>::new());
         a2a::spawn_cleanup(Arc::clone(&tasks), self.task_ctx.shutdown_tx.subscribe());
         let router = a2a::a2a_router_full(ctx, tasks);
-        self.with_http_routes(router);
+        self.note_attachment("with_http_routes");
+        self.merge_declared_routes(DeclaredRoutes::declare_paths(router, http::A2A_ROUTES));
     }
 
     /// The skill an A2A message reaches when it names none (plan row N). A standard A2A client — the

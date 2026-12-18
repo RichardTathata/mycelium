@@ -307,12 +307,6 @@ fn prometheus_builder(cluster_name: Option<&str>) -> metrics_exporter_prometheus
     builder
 }
 
-/// Starts the axum HTTP server on `addr`. Returns when the agent shuts down
-/// (shutdown_rx fires) or if the listener fails to bind.
-///
-/// `extra_routes` is an optional `Router<()>` (state already attached by the
-/// caller) that is merged into the library router so application-level
-/// handlers share the same port without a second TCP listener.
 /// The gateway's listener and, when configured, its TLS server config — everything that can fail
 /// before a request is served, prepared **inside `start()`** so the failure is `start()`'s
 /// (`gw.tls_runtime`, plan §8). Before this, the bind and the TLS setup ran in the spawned task: a
@@ -353,12 +347,26 @@ pub(super) fn prepare_gateway(addr: SocketAddr, ctx: &Arc<TaskCtx>) -> Result<Pr
     })
 }
 
-pub(super) async fn run_http_server(
-    prepared:     PreparedGateway,
+/// The gateway's router, assembled and not yet served: what [`build_gateway`] hands [`serve_gateway`].
+pub(super) struct BuiltGateway {
+    app:   Router,
+    state: Arc<HttpCtx>,
+}
+
+/// Assembles the gateway's router. Called by `start()` **before the lifecycle boundary**, ahead of every
+/// listener and loop, so a router that cannot be assembled — two routers registering one path and method,
+/// which axum refuses with a panic — refuses the start with nothing started (#1038's review, findings 2 and
+/// round 3's 1). `start()` returns that error; under `panic = "abort"` (Mycelium's own release profile) the
+/// process aborts there instead, still before anything is started.
+///
+/// `extra_routes` holds the routers an embedder handed over before `start()` (state already
+/// attached), merged into the library router so application handlers share the port: those
+/// declared through [`DeclaredRoutes`], and those merged with `with_http_routes`, which are gated.
+pub(super) fn build_gateway(
     ctx:          Arc<TaskCtx>,
     shutdown_rx:  watch::Receiver<bool>,
-    extra_routes: Option<axum::Router>,
-) -> Result<(), std::io::Error> {
+    extra_routes: Option<ExtraRoutes>,
+) -> Result<BuiltGateway, std::io::Error> {
     #[cfg(feature = "metrics")]
     let prometheus = prometheus_handle(ctx.config.cluster_name.as_deref());
 
@@ -521,56 +529,18 @@ pub(super) async fn run_http_server(
         .route_layer(middleware::from_fn_with_state(Arc::clone(&state), gateway_auth));
 
     // ── Main router ───────────────────────────────────────────────────────────
-    let app = Router::new()
-        // Library endpoints — public by the M16 edge criterion: what a probe, load balancer or
-        // scraper needs with no credential. This list and /bulk are the WHOLE public surface
-        // (docs/operations/rbac.md, `PUBLIC_PATHS`) — anything else goes behind `gateway_auth`.
-        .route("/health",               get(health_handler))
-        .route("/ready",                get(ready_handler))
-        .route("/stats",                get(stats_handler))
-        .route("/metrics",              get(metrics_handler))
-        // Bulk staging is a capability URL: the 64-bit random per-call nonce (`bulk.rs`, dropped
-        // when the call completes) is the credential. The serving PEER fetches it node-to-node
-        // with no shared bearer, so it cannot sit behind the token layer.
-        .route("/bulk/{corr_id}",       get(bulk_staging_handler))
-        // Gateway — auth-protected when gateway_auth_token is set
-        .nest("/gateway", gateway);
-
-    // Node-level routes behind the SAME bearer-then-scope boundary as `/gateway/*` (open when no
-    // token model is configured, like the gateway). Found by external review 2026-09-05: with a
-    // token set, `POST /mcp` `tools/call` still invoked any tool in the cluster **with this node's
-    // identity** (provider-side `authorized_callers` sees the node, not the HTTP caller — a
-    // confused deputy), `/signals/{kind}` streamed live mesh traffic and `/consensus/{*slot}`
-    // disclosed committed values (lock holders) — while rbac.md and the wiki listed only
-    // /health|/ready|/stats|/metrics as public. Scope entries live in `required_scope`
-    // (`mcp:invoke`, `mesh:read`, `consensus:read`); the same layer instance the gateway uses.
-    let gated = Router::new()
-        .route("/signals/{kind}",       get(signal_sse_handler))
-        .route("/mcp",                  post(mcp_handler));
-    #[cfg(feature = "consensus")]
-    let gated = gated.route("/consensus/{*slot}", get(consensus_slot_handler));
-    let gated = gated
-        .route_layer(middleware::from_fn_with_state(Arc::clone(&state), gateway_auth));
-    let app = app.merge(gated);
-
-    let app = app.with_state(Arc::clone(&state));
-
-    // Application routes merged in via `with_http_routes` (companion crates, A2A). Their
-    // `/gateway/…` paths must sit behind the SAME auth boundary as the library's own — a
-    // merged router is not inside the `.nest("/gateway", …)` above, so without this layer a
-    // companion's `/gateway/reason/route` or `/gateway/wiki/ingest` answered without a bearer
-    // while `/gateway/kv` demanded one (found 2026-09-04 while adding the OpenAI façade; the
-    // companion docs had claimed coverage all along). Prefix-guarded: an application's
-    // deliberately public path (the agent card, `/a2a`) stays open.
-    let app = if let Some(extra) = extra_routes {
-        let extra = extra.route_layer(middleware::from_fn_with_state(
-            Arc::clone(&state),
-            gateway_auth_if_gateway_path,
-        ));
-        app.merge(extra)
-    } else {
-        app
-    };
+    // The library's root routes, each registered with its policy (SR1): the M16 edge criterion's
+    // public probes and the capability URL `/bulk/{corr_id}`, and the node-level `/signals/{kind}`,
+    // `/mcp` and `/consensus/{*slot}` behind the same bearer-then-scope boundary as `/gateway/*`
+    // (found by external review 2026-09-05: with a token set, `POST /mcp` `tools/call` still invoked
+    // any tool in the cluster with this node's identity). `/gateway/*` keeps its own layer above.
+    let (app, table) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| assemble_router(&state, gateway, extra_routes)))
+        .map_err(|panic| {
+            let why = panic.downcast_ref::<String>().map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("the routers could not be merged");
+            std::io::Error::other(format!("the gateway's routes conflict: {why}"))
+        })?;
 
     // Y3 (D28): cross-origin reads, only when the operator names the origins. Outermost, so a
     // browser's preflight (sent with no credential) is answered before `gateway_auth`; the read itself
@@ -584,12 +554,28 @@ pub(super) async fn run_http_server(
         app.layer(middleware::from_fn_with_state(origins, cors::cors_reads))
     };
 
-    let listener = prepared.listener;
-    // The one place the public surface is stated in code; the test
-    // `every_listed_public_path_is_mounted_and_public_and_gated_paths_are_not` holds the router to it.
-    info!(public_paths = ?PUBLIC_PATHS, companion_public_paths = ?COMPANION_PUBLIC_PATHS,
-          "gateway: the paths answered without a credential (the companions' only when mounted)");
+    // The public surface, read from the table the gate decides on (SR1); the test
+    // `every_registered_route_is_in_the_public_set_or_closed` holds the router to it.
+    let public: Vec<(&str, &str)> = table.iter()
+        .filter_map(|r| match r.policy { RoutePolicy::Public { reason } => Some((r.path.as_str(), reason)), _ => None })
+        .collect();
+    let admitted: Vec<(&str, Admission)> = table.iter()
+        .filter_map(|r| match r.policy { RoutePolicy::Admitted(a) => Some((r.path.as_str(), a)), _ => None })
+        .collect();
+    info!(public = ?public, admitted = ?admitted,
+          "gateway: the routes answered without a bearer, from the declared route table; every other route needs one");
+    Ok(BuiltGateway { app, state })
+}
 
+/// Serves an assembled router on the listener `prepare_gateway` bound; the future returns when the agent
+/// shuts down (shutdown_rx fires).
+pub(super) fn serve_gateway(
+    prepared:    PreparedGateway,
+    built:       BuiltGateway,
+    shutdown_rx: watch::Receiver<bool>,
+) -> impl std::future::Future<Output = Result<(), std::io::Error>> + Send + 'static {
+    let BuiltGateway { app, state } = built;
+    let listener = prepared.listener;
     // One accept loop for both listeners (external review 2026-10-31, row R5): a connection cap, the TLS
     // handshake and the request preface each under `handshake_timeout_ms`, hyper's header-read bound live.
     // Native gateway TLS (SOC 2 WS-A) when `gateway_tls` is set; its material was resolved in
@@ -606,42 +592,311 @@ pub(super) async fn run_http_server(
     let scheme = "HTTP server listening";
     info!(addr = %listener.local_addr().unwrap(), max_connections = bounds.max_connections,
           handshake_timeout = ?bounds.preface, "{scheme}");
+    let transport_bounds = Arc::clone(&state.agent_ctx.transport_bounds);
     listener::serve(
         listener,
         app,
         #[cfg(feature = "tls")] tls,
         bounds,
-        Arc::clone(&state.agent_ctx.transport_bounds),
+        transport_bounds,
         shutdown_rx,
-    ).await
+    )
 }
 
-/// **The whole public surface** — every path a gateway answers with no credential, as
-/// `docs/operations/rbac.md` lists it (M16 edge criterion: what a probe, load balancer or scraper
-/// needs; the A2A descriptor and `/a2a`, which an A2A peer reaches without a Mycelium credential;
-/// `/bulk/{id}`, a capability URL). The router above mounts exactly these outside `gateway_auth`;
-/// `every_listed_public_path_is_mounted_and_public_and_gated_paths_are_not` asserts it against a running gateway. A
-/// companion route mounted outside `/gateway/`, `/a2a`, `/federation/` is public by construction
-/// and belongs here or under the prefix — never silently elsewhere.
-pub(crate) const PUBLIC_PATHS: &[&str] = &[
-    "/health",
-    "/ready",
-    "/stats",
-    "/metrics",
-    "/bulk/{corr_id}",
-    "/.well-known/agent-card.json",
-    "/.well-known/agent.json",
-    "/a2a",
+/// The library's routes, the `/gateway` nest and every router handed over, merged, with the route table the
+/// start log reads. axum panics on two routers that register one path and method; the caller turns that into
+/// `start()`'s error where panics unwind (under `panic = "abort"` the process aborts, before anything is started).
+fn assemble_router(state: &Arc<HttpCtx>, gateway: Router<Arc<HttpCtx>>, extra_routes: Option<ExtraRoutes>) -> (Router, Vec<DeclaredRoute>) {
+    let library = library_routes();
+    let mut table: Vec<DeclaredRoute> = library.table().to_vec();
+    let app = library
+        .into_gated(state)
+        .nest("/gateway", gateway)
+        .with_state(Arc::clone(state));
+
+    // Routes an embedder or companion hands the gateway (SR1). A declared router is gated by its own
+    // table; a router merged with `with_http_routes` is declared nothing, so every route it brings goes
+    // through `gateway_auth` — bearer, then the scope `required_scope` names (deny-by-default `admin`).
+    // Until SR1 the merged routers were gated by a prefix test on the raw path, and a route outside
+    // `/gateway/`, `/a2a` and `/federation/` answered without a bearer by construction.
+    let app = match extra_routes {
+        None => app,
+        Some(extra) => {
+            let mut app = app;
+            for declared in extra.declared {
+                table.extend(declared.table().iter().cloned());
+                app = app.merge(declared.into_gated(state));
+            }
+            match extra.undeclared {
+                // `.layer`, not `route_layer` (#1038's review, finding 1): a fallback on a merged router answers
+                // every path no route matched, and `route_layer` does not reach it. Under `.layer` the fallback,
+                // which has no `MatchedPath`, goes through `gateway_auth` like any other undeclared request. The
+                // library's router is merged *into* the layered one: where both carry axum's default fallback,
+                // `merge` keeps the argument's, so an unknown path stays the library's ungated 404; a custom
+                // fallback on the merged router is kept, and is gated.
+                Some(undeclared) => {
+                    let gate = RouteGate { http: Arc::clone(state), table: Arc::new(HashMap::new()) };
+                    undeclared.layer(middleware::from_fn_with_state(gate, route_policy_gate)).merge(app)
+                }
+                None => app,
+            }
+        }
+    };
+
+    (app, table)
+}
+
+// ── Declared routes (SR1, `docs/plans/external-security-review-2026-12-17.md`) ─────────────────
+
+/// How a declared route is reached. A route answers without a bearer only when its policy says so;
+/// one handed to the gateway with no policy — a router merged with `with_http_routes` — is gated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RoutePolicy {
+    /// Answered without a credential. `reason` says why the route is exposed, and is logged at start
+    /// with the rest of the public set.
+    Public { reason: &'static str },
+    /// Behind the gateway's credential layer, `gateway_auth`: a bearer, and under the `compliance`
+    /// feature the scope named here (refused `403`, naming it). A gateway with no credential model
+    /// admits every request, as it does on `/gateway/*`.
+    Gated { scope: &'static str },
+    /// Public at the bearer layer; the library evaluator named here decides admission.
+    Admitted(Admission),
+}
+
+/// The library evaluators a route may be admitted by. Only the library declares a route admitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Admission {
+    /// `POST /a2a`: a presented bearer or federation credential is resolved (an unrecognised one is
+    /// `401`), none is `anonymous`, and the action evaluator decides (`a2a.admission`).
+    A2a,
+    /// `/federation/*`: a federation credential is required. Only in a `tls` build, the only one that mounts
+    /// a federation route or can check its credential.
+    #[cfg(feature = "tls")]
+    Federation,
+}
+
+/// One row of a gateway's route table: an axum path pattern and its policy. The table holds every
+/// route registered through [`DeclaredRoutes`], whatever its methods: a policy covers the path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DeclaredRoute {
+    pub path:   String,
+    pub policy: RoutePolicy,
+}
+
+/// Routes handed to the gateway **with their policy** (SR1): [`public`](Self::public) or
+/// [`gated`](Self::gated). The third policy, admitted by a library evaluator, is the library's own: its
+/// A2A and federation routers are declared through their route tables. It yields an axum router and the
+/// route table the gateway's default-closed layer decides on: a request answers without a bearer only when the route it matched (`MatchedPath`, the router's
+/// own resolution, never the raw path) is declared public here. There is no way to register a route
+/// without a policy. Hand it over with `GossipAgent::with_declared_routes` before `start()`.
+///
+/// ```no_run
+/// # #[cfg(feature = "gateway")]
+/// # async fn example(agent: mycelium::GossipAgent) {
+/// use axum::routing::get;
+/// let routes = mycelium::DeclaredRoutes::new()
+///     .public("/app/status", "a status page for the operator's load balancer", get(|| async { "ok" }))
+///     .gated("/app/report", "report:read", get(|| async { "report" }));
+/// agent.with_declared_routes(routes);
+/// # }
+/// ```
+///
+/// A path is declared once, with all its methods in one `MethodRouter`. A public path is whole: a
+/// wildcard (`{*rest}`) is refused, and so is a parameter in its first segment (it would match a gated
+/// family) or anywhere under `/.well-known/`, so `/.well-known` is never a public prefix and each path
+/// under it is declared one by one; so is a public path under `/gateway/` or `/federation/`, which are
+/// gated families. Each refusal is a panic here, in the builder. A conflict between two routers — one
+/// path and method registered by both — refuses the start before anything is started: `start()`
+/// returns an error; under `panic = "abort"` (Mycelium's own release profile) the process aborts at start instead.
+#[derive(Clone)]
+pub struct DeclaredRoutes<S = ()> {
+    router:     Router<S>,
+    table:      Vec<DeclaredRoute>,
+    has_routes: bool,
+}
+
+impl<S: Clone + Send + Sync + 'static> Default for DeclaredRoutes<S> {
+    fn default() -> Self { Self::new() }
+}
+
+impl<S: Clone + Send + Sync + 'static> DeclaredRoutes<S> {
+    pub fn new() -> Self {
+        Self { router: Router::new(), table: Vec::new(), has_routes: false }
+    }
+
+    /// A route answered without a credential, and why.
+    pub fn public(self, path: &str, reason: &'static str, handler: axum::routing::MethodRouter<S>) -> Self {
+        self.declare(path, RoutePolicy::Public { reason }, handler)
+    }
+
+    /// A route behind the gateway's credential layer, requiring `scope` under `compliance`.
+    pub fn gated(self, path: &str, scope: &'static str, handler: axum::routing::MethodRouter<S>) -> Self {
+        self.declare(path, RoutePolicy::Gated { scope }, handler)
+    }
+
+    /// The route table: every path registered here and its policy.
+    pub fn table(&self) -> &[DeclaredRoute] {
+        &self.table
+    }
+
+    /// Attach the handlers' state, as `Router::with_state` does; the table is unchanged.
+    pub fn with_state<S2>(self, state: S) -> DeclaredRoutes<S2> {
+        DeclaredRoutes { router: self.router.with_state(state), table: self.table, has_routes: self.has_routes }
+    }
+
+    fn declare(mut self, path: &str, policy: RoutePolicy, handler: axum::routing::MethodRouter<S>) -> Self {
+        check_declaration(&self.table, path, policy);
+        self.router = self.router.route(path, handler);
+        self.table.push(DeclaredRoute { path: path.to_owned(), policy });
+        self.has_routes = true;
+        self
+    }
+
+    /// A router the library built elsewhere (A2A, the federation edge), with the policies of the paths it
+    /// mounts. A path the router mounts and `entries` does not name has no policy, so it is gated. The
+    /// router has no fallback (the library's do not), so `route_layer` reaches every request it serves.
+    #[cfg_attr(not(any(feature = "a2a", feature = "tls")), allow(dead_code))]
+    pub(crate) fn declare_paths(router: Router<S>, entries: &[(&str, RoutePolicy)]) -> Self {
+        let mut table = Vec::with_capacity(entries.len());
+        for (path, policy) in entries {
+            check_declaration(&table, path, *policy);
+            table.push(DeclaredRoute { path: (*path).to_owned(), policy: *policy });
+        }
+        Self { router, table, has_routes: true }
+    }
+
+    /// The router with the default-closed layer applied over this table.
+    fn into_gated(self, http: &Arc<HttpCtx>) -> Router<S> {
+        if !self.has_routes {
+            return self.router;
+        }
+        let table = self.table.into_iter().map(|r| (r.path, r.policy)).collect();
+        let gate = RouteGate { http: Arc::clone(http), table: Arc::new(table) };
+        self.router.route_layer(middleware::from_fn_with_state(gate, route_policy_gate))
+    }
+}
+
+/// The refusals at registration: a path declared twice, a public wildcard, a public path in a gated
+/// family, a public route with no reason, a gated one with no scope.
+fn check_declaration(table: &[DeclaredRoute], path: &str, policy: RoutePolicy) {
+    assert!(path.starts_with('/'), "declared route `{path}`: a path starts with `/`");
+    assert!(!table.iter().any(|r| r.path == path),
+        "declared route `{path}` is declared twice: declare a path once, with all its methods in one MethodRouter");
+    match policy {
+        RoutePolicy::Public { reason } => {
+            assert!(!reason.trim().is_empty(), "public route `{path}`: say why it is public");
+            assert!(!path.contains("{*"),
+                "public route `{path}`: a public path is declared whole, never as a wildcard — declare each path under it");
+            // #1038's review, finding 3: a parameter in the first segment matches every family (`/{seg}/probe`
+            // serves `/gateway/probe`), and one under `/.well-known/` makes it a public prefix one segment deep.
+            let first = path[1..].split('/').next().unwrap_or("");
+            assert!(!first.contains('{'),
+                "public route `{path}`: a public path's first segment is literal, so it cannot match a gated family");
+            assert!(!(path.starts_with("/.well-known/") && path.contains('{')),
+                "public route `{path}`: a path under `/.well-known/` is declared whole, with no parameter");
+            for family in ["/gateway", "/federation"] {
+                assert!(path != family && !path.starts_with(&format!("{family}/")),
+                    "public route `{path}`: `{family}/` is a gated family; declare the route gated or mount it elsewhere");
+            }
+        }
+        RoutePolicy::Gated { scope } => assert!(!scope.trim().is_empty(), "gated route `{path}`: name its scope"),
+        RoutePolicy::Admitted(_) => {}
+    }
+}
+
+/// What every router the gateway merges is handed to: one per [`DeclaredRoutes`], one for the
+/// routers merged with `with_http_routes`.
+#[derive(Clone, Default)]
+pub(crate) struct ExtraRoutes {
+    pub(crate) declared:   Vec<DeclaredRoutes>,
+    pub(crate) undeclared: Option<Router>,
+}
+
+#[derive(Clone)]
+struct RouteGate {
+    http:  Arc<HttpCtx>,
+    table: Arc<HashMap<String, RoutePolicy>>,
+}
+
+/// **The default-closed layer** (SR1). Decides on `MatchedPath` — the pattern the router resolved the
+/// request to, which is what the handler serves — and never on the request's raw path. A request
+/// passes without a bearer only when that pattern is declared public in this router's table; `/a2a`
+/// and `/federation/*` go to their own evaluators; everything else, declared gated or declared
+/// nothing, goes through `gateway_auth`. Each router carries its own table, so a route another router
+/// mounts on a declared path, under another method, is not covered by that declaration.
+async fn route_policy_gate(State(gate): State<RouteGate>, request: Request, next: Next) -> Response {
+    let policy = request.extensions().get::<axum::extract::MatchedPath>()
+        .and_then(|m| gate.table.get(m.as_str()).copied());
+    match policy {
+        Some(RoutePolicy::Public { .. }) => next.run(request).await,
+        Some(RoutePolicy::Admitted(Admission::A2a)) => a2a_optional_auth(gate.http, request, next).await,
+        #[cfg(feature = "tls")]
+        Some(RoutePolicy::Admitted(Admission::Federation)) => federation_path_auth(gate.http, request, next).await,
+        Some(RoutePolicy::Gated { scope }) => {
+            #[cfg(feature = "compliance")]
+            let request = {
+                let mut request = request;
+                request.extensions_mut().insert(DeclaredScope(scope));
+                request
+            };
+            #[cfg(not(feature = "compliance"))]
+            let _ = scope;
+            gateway_auth(State(gate.http), request, next).await
+        }
+        None => gateway_auth(State(gate.http), request, next).await,
+    }
+}
+
+/// The library's own root routes and their policies — **the public surface the library mounts**, as
+/// `docs/operations/rbac.md` states it. Public by the M16 edge criterion (what a probe, load balancer
+/// or scraper needs with no credential), `/bulk/{corr_id}` as a capability URL; the node-level three
+/// behind the same boundary as `/gateway/*`.
+fn library_routes() -> DeclaredRoutes<Arc<HttpCtx>> {
+    let routes = DeclaredRoutes::new()
+        .public("/health",  "a liveness probe (the M16 edge criterion)", get(health_handler))
+        .public("/ready",   "a readiness probe (the M16 edge criterion)", get(ready_handler))
+        .public("/stats",   "the node's runtime counters for a scraper (the M16 edge criterion)", get(stats_handler))
+        .public("/metrics", "the Prometheus scrape (the M16 edge criterion)", get(metrics_handler))
+        // The 64-bit random per-call nonce (`bulk.rs`, dropped when the call completes) is the credential.
+        // The serving PEER fetches it node-to-node with no shared bearer, so it cannot sit behind the token.
+        .public("/bulk/{corr_id}", "a capability URL: the random per-call nonce is the credential, and the serving peer fetches it with no shared bearer", get(bulk_staging_handler))
+        .gated("/signals/{kind}", "mesh:read",  get(signal_sse_handler))
+        .gated("/mcp",            "mcp:invoke", post(mcp_handler));
+    #[cfg(feature = "consensus")]
+    let routes = routes.gated("/consensus/{*slot}", "consensus:read", get(consensus_slot_handler));
+    routes
+}
+
+/// The A2A router's paths and their policies (`a2a::a2a_router_full`). The descriptor paths are public one
+/// by one; `/a2a` is admitted by the A2A evaluator.
+#[cfg(feature = "a2a")]
+pub(crate) const A2A_ROUTES: &[(&str, RoutePolicy)] = &[
+    ("/.well-known/agent-card.json", RoutePolicy::Public { reason: "the A2A agent card: a peer reads it with no Mycelium credential" }),
+    ("/.well-known/agent.json",      RoutePolicy::Public { reason: "the pre-0.3 agent card path (`deprecations.md` §46)" }),
+    ("/a2a",                         RoutePolicy::Admitted(Admission::A2a)),
 ];
 
-/// Public paths **companions** mount through `with_http_routes`, outside the gated prefixes — public
-/// by construction, listed here and in rbac.md so the public surface is written down in one place.
-/// The library does not mount them; each companion's own tests serve them. `mycelium-agentfacts`'
-/// signed agent-facts document and its domain record (read by peers with no Mycelium credential).
-pub(crate) const COMPANION_PUBLIC_PATHS: &[&str] = &[
-    "/.well-known/agent-facts.json",
-    "/.well-known/agent-facts/domain.json",
+/// The federation edge's provider routes (`federation_http::federation_router`): a federation credential.
+#[cfg(feature = "tls")]
+pub(crate) const FEDERATION_ROUTES: &[(&str, RoutePolicy)] = &[
+    (crate::federation::edge::CATALOG_PATH, RoutePolicy::Admitted(Admission::Federation)),
 ];
+
+/// Every path the library answers without a bearer — derived from the route tables, never listed beside
+/// them: the library's public routes and, with `a2a`, the A2A descriptor and `/a2a`.
+#[cfg(test)]
+pub(crate) fn public_paths() -> Vec<String> {
+    let library = library_routes();
+    let rows = library.table().iter().map(|r| (r.path.clone(), r.policy));
+    #[cfg(feature = "a2a")]
+    let rows = rows.chain(A2A_ROUTES.iter().map(|(p, policy)| ((*p).to_owned(), *policy)));
+    rows.filter(|(_, policy)| matches!(policy, RoutePolicy::Public { .. } | RoutePolicy::Admitted(Admission::A2a)))
+        .map(|(p, _)| p)
+        .collect()
+}
 
 /// Resolve the gateway's rustls `ServerConfig` from `GatewayTlsConfig`: an operator-supplied
 /// cert/key PEM pair, or (both `None`) the node identity cert built with no client-cert demand.

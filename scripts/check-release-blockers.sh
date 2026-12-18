@@ -111,6 +111,13 @@
 #   refuses the extension (`ca_generation`), and CI runs the shipped binary
 #   (`scripts/check-shipped-ca-generation-refusal.sh`). This check only makes removing the early refusal a red build.
 #
+#   A NAMED GAP: SR1_AGENTFACTS_UNDECLARED (SR1, deprecations.md §233). SR1's default-closed gateway layer gates every
+#   route merged with `with_http_routes`, so `mycelium-agentfacts`' two `/.well-known/agent-facts*` routes, meant for
+#   callers with no Mycelium credential, answer 401 on a gateway with a credential model until the companion declares
+#   them public (`DeclaredRoutes`). While `mycelium-agentfacts/src/http.rs` does not name `DeclaredRoutes`, `--release`
+#   is blocked by name and a run without it warns. SR1's agentfacts PR declares the routes and removes this entry and
+#   its self-test cases.
+#
 # USAGE
 #   scripts/check-release-blockers.sh [--release] [--root DIR] [tls.rs path]
 #     --release   the I7-S constant is an error (exit 1); without it, a warning. A release build that enables a
@@ -124,7 +131,20 @@ self_test() {
   local dir
   dir=$(mktemp -d)
   # Each run of the check is counted, so the count printed is what ran, not a number kept by hand (#885's review).
-  run() { echo x >>"$dir/runs"; "$0" "$@"; }
+  # The cases read a tree's release builds from a copy of the repository's that leaves out SR1's named gap (the
+  # agentfacts router, a blocker with cases of its own below); a case that names its own `--root` overrides it, and
+  # `real` reads the repository itself.
+  local plain="$dir/plain" self_repo m
+  self_repo=$(cd "$(dirname "$0")/.." && pwd)
+  mkdir -p "$plain/.github/workflows" "$plain/docker"
+  cp "$self_repo/.github/workflows/release.yml" "$plain/.github/workflows/release.yml"
+  cp "$self_repo/docker/Dockerfile.node" "$plain/docker/Dockerfile.node"
+  cp "$self_repo/Cargo.toml" "$plain/Cargo.toml"
+  for m in $(python3 -c 'import sys,tomllib; print("\n".join(tomllib.load(open(sys.argv[1],"rb"))["workspace"]["members"]))' "$self_repo/Cargo.toml"); do
+    mkdir -p "$plain/$m"; cp "$self_repo/$m/Cargo.toml" "$plain/$m/Cargo.toml"
+  done
+  run() { echo x >>"$dir/runs"; "$0" --root "$plain" "$@"; }
+  real() { echo x >>"$dir/runs"; "$0" "$@"; }
   local shown_clear='pub const CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN: bool = false;\n'
   printf "pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = true;\npub const CA_GENERATION_OID_IS_PROVISIONAL: bool = false;\n$shown_clear" >"$dir/blocked.rs"
   printf "pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = false;\npub const CA_GENERATION_OID_IS_PROVISIONAL: bool = true;\n$shown_clear    pub fn commit_successor() {\n        if !super::ca_generation_oid_open() { return; }\n        mint_ca_at();\n    }\n" >"$dir/blocked-gen.rs"
@@ -405,15 +425,41 @@ core-hooks = { package = \"mycelium-core\", path = \"mycelium-core\", optional =
   # #963's review, M3: a published crate's non-default feature that reaches a test-only feature or `sim`.
   tree m3-ollama; plant_in m3-ollama mycelium-reason/Cargo.toml 'ollama = ["llm", "dep:reqwest"]' 'ollama = ["mycelium/test-util", "llm", "dep:reqwest"]'; refused m3-ollama "(M3) mycelium-reason's ollama enabling mycelium/test-util"
   tree m3-metrics-sim; plant_in m3-metrics-sim mycelium-effects/Cargo.toml 'metrics = ["mycelium/metrics"]' 'metrics = ["mycelium/metrics", "mycelium/sim"]'; refused m3-metrics-sim "(M3) mycelium-effects's metrics enabling mycelium/sim"
+  # SR1_AGENTFACTS_UNDECLARED, the named gap (see the header): a tree whose agentfacts router does not name
+  # `DeclaredRoutes` is blocked under --release and warns without; one that names it is clear of the gap. Removed with
+  # the entry by SR1's agentfacts PR.
+  local sr1_out
+  tree sr1-gap; mkdir -p "$dir/trees/sr1-gap/mycelium-agentfacts/src"
+  printf 'pub fn agent_facts_router() -> axum::Router { axum::Router::new() }\n' >"$dir/trees/sr1-gap/mycelium-agentfacts/src/http.rs"
+  if sr1_out=$(run --release --root "$dir/trees/sr1-gap" "$dir/oids.rs" 2>&1); then echo "self-test: (sr1-gap) an undeclared agentfacts router passed --release"; ok=0; fi
+  grep -q '::error::.*SR1_AGENTFACTS_UNDECLARED' <<<"$sr1_out" || { echo "self-test: (sr1-gap) the refusal does not name SR1_AGENTFACTS_UNDECLARED: $sr1_out"; ok=0; }
+  if ! sr1_out=$(run --root "$dir/trees/sr1-gap" "$dir/oids.rs" 2>&1); then echo "self-test: (sr1-gap) failed without --release: $sr1_out"; ok=0; fi
+  grep -q 'warning.*SR1_AGENTFACTS_UNDECLARED' <<<"$sr1_out" || { echo "self-test: (sr1-gap) no warning without --release: $sr1_out"; ok=0; }
+  tree sr1-declared; mkdir -p "$dir/trees/sr1-declared/mycelium-agentfacts/src"
+  printf 'pub fn agent_facts_routes() -> mycelium::DeclaredRoutes { mycelium::DeclaredRoutes::new() }\n' >"$dir/trees/sr1-declared/mycelium-agentfacts/src/http.rs"
+  passes sr1-declared
+  # Whether the real tree still has the gap: while it does, a --release over it fails naming that gap and nothing else.
+  local sr1_gap=0
+  grep -q 'DeclaredRoutes' "$repo/mycelium-agentfacts/src/http.rs" || sr1_gap=1
+  # only_sr1_gap OUTPUT: every `::error::` line in OUTPUT names SR1_AGENTFACTS_UNDECLARED, and one does.
+  only_sr1_gap() { grep -q '::error::.*SR1_AGENTFACTS_UNDECLARED' <<<"$1" && ! grep '::error::' <<<"$1" | grep -qv SR1_AGENTFACTS_UNDECLARED; }
   # The constants with the real tree: the OIDs warn and pass; I7-S still blocks (blocked-shown.rs above).
-  if ! run --release "$dir/oids.rs" >/dev/null 2>&1; then echo "self-test: provisional OIDs with the real release builds failed --release"; ok=0; fi
+  local real_out
+  if ! real_out=$(real --release "$dir/oids.rs" 2>&1) && ! { [[ $sr1_gap == 1 ]] && only_sr1_gap "$real_out"; }; then echo "self-test: provisional OIDs with the real release builds failed --release: $real_out"; ok=0; fi
   # The tree itself (the registered IANA PEN 67762, deprecations.md §196): both OIDs registered and I7-S closed, so
-  # --release passes, reports no blocker, and names no constant — a constant set `true` again is seen here.
+  # --release passes, reports no blocker, and names no constant — a constant set `true` again is seen here. While SR1's
+  # gap is open it fails instead, naming that gap and no other.
   local tree_out
-  if ! tree_out=$(run --release 2>&1); then echo "self-test: the tree failed --release: $tree_out"; ok=0; fi
-  if ! grep -q '^check-release-blockers: no blocker$' <<<"$tree_out"; then echo "self-test: the tree's --release did not report no blocker: $tree_out"; ok=0; fi
+  if [[ $sr1_gap == 1 ]]; then
+    if tree_out=$(real --release 2>&1); then echo "self-test: the tree passed --release with SR1_AGENTFACTS_UNDECLARED open"; ok=0; fi
+    only_sr1_gap "$tree_out" || { echo "self-test: the tree's --release failed on something besides SR1_AGENTFACTS_UNDECLARED: $tree_out"; ok=0; }
+  else
+    if ! tree_out=$(real --release 2>&1); then echo "self-test: the tree failed --release: $tree_out"; ok=0; fi
+    if ! grep -q '^check-release-blockers: no blocker$' <<<"$tree_out"; then echo "self-test: the tree's --release did not report no blocker: $tree_out"; ok=0; fi
+  fi
   if grep -qE '_IS_PROVISIONAL|CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN' <<<"$tree_out"; then echo "self-test: the tree's --release names a constant: $tree_out"; ok=0; fi
   if [[ -n "$dir" && -d "$dir/trees" ]]; then rm -rf -- "$dir/trees"; fi
+  if [[ -n "$dir" && -d "$dir/plain" ]]; then rm -rf -- "$dir/plain"; fi
   rm -f "$dir/oids.rs"
   rm -f "$dir/blocked.rs" "$dir/blocked-gen.rs" "$dir/blocked-shown.rs" "$dir/clear.rs" "$dir/missing.rs" "$dir/missing-shown.rs" "$dir/ungated.rs" "$dir/gated.rs" "$dir/comment.rs" "$dir/late.rs" "$dir/crate.rs" "$dir/wrapped.rs" "$dir/wrapped-ungated.rs" \
     "$dir/wrap-writes.rs" "$dir/observed-string.rs" "$dir/mutual.rs" "$dir/wrap-string.rs" "$dir/gate-string.rs" "$dir/gate-block.rs" "$dir/two-defs.rs" "$dir/wrap-absent.rs" "$dir/async.rs" "$dir/multiline-ok.rs" "$dir/char-quote.rs" \
@@ -962,6 +1008,18 @@ if grep -qE '^pub const CA_GENERATION_OID_IS_PROVISIONAL: bool = true;' "$file";
     fi
     refuse "$name" "writes the caGeneration extension and does not refuse on \`if !…ca_generation_oid_open()\` before its first mint or write"
   done <<<"$records"
+fi
+# A NAMED GAP (SR1): agentfacts' routes closed until the companion declares them (see the header).
+agentfacts="$root/mycelium-agentfacts/src/http.rs"
+if [[ -f "$agentfacts" ]] && ! grep -q 'DeclaredRoutes' "$agentfacts"; then
+  msg="release blocked: SR1_AGENTFACTS_UNDECLARED — $agentfacts does not declare its /.well-known/agent-facts* routes (DeclaredRoutes), so they answer 401 on a gateway with a credential model under SR1's default-closed layer (deprecations.md §233); SR1's agentfacts PR declares them and removes this entry"
+  if [[ $release == 1 ]]; then
+    echo "::error::$msg"
+    blocked=1
+  else
+    echo "check-release-blockers: warning: $msg"
+    warned=1
+  fi
 fi
 if [[ $blocked == 1 ]]; then exit 1; fi
 if [[ $warned == 1 ]]; then exit 0; fi
