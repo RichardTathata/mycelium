@@ -10,6 +10,12 @@ repository = "https://github.com/RichardTathata/mycelium"
 keywords = ["guardrails", "policy", "multi-agent", "distributed-systems", "governance"]
 categories = ["network-programming", "asynchronous"]
 
+# docs.rs builds the full surface: without `compliance` the Tier-C gate (`check_caller`, `guarded_rpc_serve`) is
+# absent. The same set is the crate's rustdoc gate (`make doc-check-companions`, CI's Clippy job), beside a
+# default-feature line.
+[package.metadata.docs.rs]
+features = ["compliance", "gateway", "metrics-export"]
+
 [features]
 default = []
 # Tier C — the hard-prevention surface: `authorized_callers` invoke-time gating plus the

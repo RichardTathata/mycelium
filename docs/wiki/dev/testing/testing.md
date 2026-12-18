@@ -70,8 +70,10 @@ job runs every companion line. The feature sets: reason `llm,gateway,ollama,know
 blackboard `gateway,metrics`, guardrails `compliance,gateway,metrics-export`, effects `metrics,tuple-space,envelope`;
 wiki with the **union** of its features (`control-plane,llm,gateway,metrics,git-mirror,git-store,execution-authority`),
 a combination no CI job builds; the coop examples with `metrics` only, so their `wasm` binaries are not documented by
-the gate (that would compile wasmtime). **Not gated yet:** the default-feature builds of reason (9 errors), guardrails
-(3) and effects (1). Two shapes from the companions: an outer doc on an inline `pub mod x { … }` resolves its links
+the gate (that would compile wasmtime). Reason, guardrails and effects also run with **default features** (2026-12-18;
+`doc-check-companions`, CI's Clippy job): their default builds had 9, 3 and 1 errors, each a link to an item behind a
+feature, now plain code spans; their `[package.metadata.docs.rs]` tables carry the gate's feature sets. The other
+feature-bearing companions' default builds (wiki, tuple-space, blackboard) are not gated. Two shapes from the companions: an outer doc on an inline `pub mod x { … }` resolves its links
 from the parent (`route.rs`'s `llm_meta` table needs `llm_meta::X`), and a doc comment's indented command line under
 two spaces is Markdown text, so `<placeholder>` arguments read as HTML tags — fence it as `text`.
 

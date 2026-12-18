@@ -10,6 +10,12 @@ repository = "https://github.com/RichardTathata/mycelium"
 keywords = ["exactly-once", "idempotency", "receipts", "multi-agent", "distributed-systems"]
 categories = ["database", "asynchronous"]
 
+# docs.rs builds the shipped features: without these the tuple-space consumer and the gateway-side constructor are
+# absent (`sim`, off in every shipped build, is left out). The same set is the crate's rustdoc gate
+# (`make doc-check-companions`, CI's Clippy job), beside a default-feature line.
+[package.metadata.docs.rs]
+features = ["metrics", "tuple-space", "envelope"]
+
 [features]
 default = []
 # The refusal counter also increments a Prometheus counter (`Counting<D>`, zero-gaps Z6). The counter is the

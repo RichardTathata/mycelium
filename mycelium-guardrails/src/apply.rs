@@ -20,7 +20,7 @@ use crate::policy::Policy;
 /// - **Tier B** — installs `policy.to_agent_policy()` via `agent.agent_state_machine`, held as
 ///   an `Arc<AgentStateMachine>` for the policy's lifetime.
 /// - **Tier C** — records the `authorized_callers` list; the invoke-time gate that uses it is
-///   [`check_caller`](crate::check_caller) / [`guarded_rpc_serve`](crate::guarded_rpc_serve)
+///   `check_caller` / `guarded_rpc_serve`
 ///   (feature `compliance`).
 pub async fn apply(policy: Policy, agent: &Arc<GossipAgent>) -> AppliedPolicy {
     // Tier A: join the declared boundary groups. `join_group` is idempotent and publishes

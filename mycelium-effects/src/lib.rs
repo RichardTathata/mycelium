@@ -40,7 +40,7 @@
 //! acknowledged and the next stage queued — not that a business transaction happened), and not the
 //! *in-process* half — the local fiber runtime the plan's §13 describes — which is beyond v3 (D34).
 //! One reference destination, one vocabulary. The `tuple-space` feature adds the consumer that
-//! composes the two ([`tuple_consumer`]): effect first, acknowledgement second, so the pipeline's
+//! composes the two (`tuple_consumer`): effect first, acknowledgement second, so the pipeline's
 //! receipt never stands in for the destination's.
 //!
 //! ## Beyond the fleet: the side-effect contract
