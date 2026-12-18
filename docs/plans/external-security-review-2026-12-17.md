@@ -180,15 +180,21 @@ own way (that is the operator's, stated in rbac.md).
   (with a reason) and `::gated`; refusals in `check_declaration`, tested by
   `a_public_wildcard_a_public_gated_family_and_a_second_declaration_are_refused`. *"and `admitted(path, evaluator-policy,
   handler)`"*: ***not built*** as a public method — only the library declares a route admitted (`declare_paths`).
+  *"It yields both the axum `Router` and a route table"*: the table is public (`DeclaredRoutes::table()`); the router
+  is ***not*** handed out — it is consumed only by `with_declared_routes` (`into_gated` is private), so a declaration
+  cannot be mounted without its table.
 - *"a route table of path, methods and policy"*: the table holds path and policy; ***not built:*** methods (a policy
   covers the path, whatever its methods; another router's method on a declared path is gated by its own table).
 - *"`PUBLIC_PATHS` is derived from the table"*: `library_routes()`; `http::PUBLIC_PATHS` and `COMPANION_PUBLIC_PATHS`
   are gone.
-- *"The declared public set is logged at start"*: the public set is logged from the tables (§233).
+- *"The declared public set is logged at start"*: the `info!(public = …, admitted = …)` line in `src/agent/http/mod.rs`
+  (the router's assembly), read from the tables; no test of the log line itself.
 - Promises 1–4: the four tests named under *Checkable promises*, all present in `http_tests.rs` (promise 4 under
   `--features compliance`). Promise 5: `the_extra_routes_guarantee_reads_enforced_with_the_default_closed_layer` and
   `the_secure_profiles_required_set_is_pinned` (`src/agent/guarantee.rs`, #1039).
-- *"skillrunner's `/mgmt` is closed"*: merged with `with_http_routes` (`src/bin/skillrunner/main.rs`), so gated.
+- *"skillrunner's `/mgmt` is closed"*: delivered as **undeclared, hence gated** by the default-closed rule — merged with
+  `with_http_routes` (`src/bin/skillrunner/main.rs`), not registered with `DeclaredRoutes::gated` as the decision
+  worded it. No test hits `/mgmt` itself; promise 1's test covers the class (an undeclared merged route answers 401).
 - *"`mycelium-agentfacts` declares its two `/.well-known/agent-facts*` paths public"*: `agent_facts_routes`
   (`mycelium-agentfacts/src/http.rs`); tests `on_a_credentialed_gateway_each_public_route_answers_without_a_bearer`,
   `every_route_is_declared_public_with_a_reason`. The release blocker that held it is removed.
