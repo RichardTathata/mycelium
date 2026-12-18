@@ -12,5 +12,8 @@ The maintainer accepted all nine recommendations put to him on 2026-12-18.
 - **Inbound re-append** (the question the 2026-12-17 flake-lane entry and #1030 reported): a received record the store
   classifies `AlreadyCurrent` or `Superseded` is not to be re-appended to the WAL. Not built; recorded in
   [runtime-invariants](../architecture/runtime-invariants.md) §Persistence.
+  The build first enumerates every path that applies a record without its WAL append landing (a dropped
+  `append_try`, a snapshot or replay path): there a later copy's re-append is today the only repair.
+- **SR2 is buildable**, decided by the lead under the maintainer's delegation (a test, no behaviour change).
 
 Updated: [runtime-invariants](../architecture/runtime-invariants.md) (§Persistence).

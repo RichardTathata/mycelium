@@ -3,7 +3,8 @@
 **Status:** rev 0.3, 2026-12-18. Rev 0.3 records the maintainer's decisions of 2026-12-18, which accept all of SR1's
 and SR3's recommendations: **SR1 and SR3 are *buildable*** (decided 2026-12-18), SR1 first, and each row's decisions
 list now reads *Decided 2026-12-18*. Rev 0.2 took #1031's independent review: SR4's install and execute split was already built; SR3 attaches from `[hosts]` before `start()`; SR2's plant needs a normalising layer; SR1 supplies only the HTTP half of CR6's table. Four rows the maintainer asked for on 2026-12-17. **SR2 is
-proposed: awaiting the maintainer's decision**, not buildable. **SR4 is buildable as an audit**: it reads code and writes findings, and each
+*buildable*** (decided 2026-12-18 by the lead, under the maintainer's delegation of plan decisions: a property test
+with no behaviour change needs no maintainer decision). **SR4 is buildable as an audit**: it reads code and writes findings, and each
 gap it finds becomes a row of its own. The scope was read on `main` at `86b679a8` (v2.43.0 plus later merges); nothing
 was built or run for this plan. The ids SR1–SR4 were unused in `docs/` when it was written. Rows close on evidence
 (verification policy rule 2).
@@ -19,7 +20,7 @@ recommendations are architectural. This plan takes four of them as rows. The rev
 | The review recommends | Outcome |
 |---|---|
 | Every gateway route closed unless declared public | **SR1** (buildable, decided 2026-12-18) |
-| URL normalisation and authorisation proven to agree | **SR2** (proposed) |
+| URL normalisation and authorisation proven to agree | **SR2** (buildable, decided 2026-12-18) |
 | The capability host's confinement in the production profiles | **SR3** (buildable, decided 2026-12-18) |
 | Capability installation checked against integrity, authenticity, authorisation, confinement and lifecycle | **SR4** (buildable, as an audit) |
 | Replicated state signed by its owner | **Already tracked**: the owner-signed rule and its inventory ([owner-signed-records](../wiki/dev/owner-signed-records.md)), planned by group in the critique plan (CR2–CR5, [`external-critique-2026-11-12.md`](external-critique-2026-11-12.md)). The roster half is identity-and-lifecycle §9 O16, proposed in #1025 |
@@ -169,8 +170,8 @@ own way (that is the operator's, stated in rbac.md).
 
 ### SR2 · A property test: URL normalisation and authorisation agree
 
-**State (2026-12-17):** *proposed: awaiting the maintainer's decision.* No behaviour change is intended; the row adds
-a test. It is buildable on today's code, and stronger after SR1.
+**State (2026-12-18):** *buildable* (decided 2026-12-18 by the lead, under the maintainer's delegation of plan
+decisions). No behaviour change is intended; the row adds a test. It is buildable on today's code, and stronger after SR1.
 
 **The invariant.** Two request URLs that the router resolves to the same handler get the same authorisation decision.
 The URLs may differ by percent-encoding of an unreserved character, `%2F` for `/`, `//`, `/./`, `seg/../`, a trailing
@@ -296,7 +297,8 @@ it, in the five-state vocabulary:
    - `host.component_bounded`: memory, table and deadline on, with the deadline **at or below 60 s**; fuel set for
      every non-operator publisher. Today only `0` is refused, so a very large `call_deadline_ms` would read as bounded
      while meaning no deadline. **The memory cap is the operator's, in `[hosts]`**: a new setting that `[hosts]`
-     validates and the provisioner passes to `with_memory_limit` (`host.rs:270`), defaulting to today's 256 MiB. An
+     validates and the provisioner passes to `with_memory_limit` (`host.rs:270`), defaulting to the host's current limit,
+     `DEFAULT_MEMORY_LIMIT_BYTES` = 256 MiB (`mycelium-wasm-host/src/host.rs:101`); the decision sets no new number. An
      entry's signed `mem_bytes` is a **request, honoured only downward**: an instance gets the lesser of the two, so a
      publisher can ask for less and never for more than the operator set.
    - `host.component_no_ambient`: no filesystem, environment, network or subprocess, with the clocks and randomness grant

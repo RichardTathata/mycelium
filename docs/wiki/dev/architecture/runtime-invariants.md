@@ -1041,7 +1041,11 @@ question #1030 reported): when `apply_inbound` (`connection.rs`, through `store:
 it `LocalApplication::AlreadyCurrent` or `Superseded`, the newer copy was appended when it was applied, so re-appending
 costs disk work and, under `async` or `os`, can crowd out appends and degrade the replica-sync rung. **Not built:**
 `apply_inbound_then_append` today skips only `Refused`, so an anti-entropy answer still re-appends (and under `flush`
-takes lead units for) entries the node holds; correct under LWW replay, a cost only.
+takes lead units for) entries the node holds; correct under LWW replay, a cost only. **The build enumerates first**
+every path that applies a record to the store without its WAL append landing — for example an append dropped under
+`async` or `os` when the writer's channel is full (`WalHandle::append_try` drops silently, `persistence.rs`), and any
+snapshot or replay path. Where such a path exists, a later copy's re-append is today the only repair of that record's
+disk copy, and not re-appending would remove it; the build closes or answers each before it stops the re-append.
 
 **2. The snapshot merges the WAL tail before truncating.** `do_snapshot` reads `wal.bin` (every
 record since the last truncation) and folds it into the store scan under the store's own
