@@ -49,8 +49,9 @@ token resolves to its own principal is `token_identities_are_qualified_by_the_is
 - **Rule:** [`gateway.auth`](../reference/rule-catalogue.md#gatewayauth) — deny by default under `compliance`;
   open only on loopback.
 - **Guarantees:** [`gw.not_open`](../reference/guarantee-catalogue.md#gw.not_open),
-  [`gw.exposed_closed`](../reference/guarantee-catalogue.md#gw.exposed_closed) and
-  [`gw.token_tables`](../reference/guarantee-catalogue.md#gw.token_tables).
+  [`gw.exposed_closed`](../reference/guarantee-catalogue.md#gw.exposed_closed),
+  [`gw.extra_routes_auth`](../reference/guarantee-catalogue.md#gw.extra_routes_auth) (required by both secure
+  profiles) and [`gw.token_tables`](../reference/guarantee-catalogue.md#gw.token_tables).
 - **Every route is closed unless declared public** (SR1, [deprecations §233](../guide/deprecations.md)). A route
   answers without a bearer only when it is declared public: the library's `/health`, `/ready`, `/stats`, `/metrics`
   and `/bulk/{corr_id}` (a capability URL), and with A2A the two card paths; `POST /a2a` is admitted by its

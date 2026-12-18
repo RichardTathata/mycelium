@@ -283,13 +283,18 @@ pub const SECURE_SINGLE_DOMAIN: Profile = Profile {
     // Rev 5 (plan row F2): `mesh.signed_writes` — unsigned and bare-signed KV frames refused. It resolves
     // on exactly what `mesh.tls` does (the `tls` build and `[tls]`), so rev 5 admits every node rev 4
     // admits; it is required by name so the report says the refusal is part of the profile.
-    revision: 5,
+    //
+    // Rev 6 (SR1, `deprecations.md` §233): `gw.extra_routes_auth` — a route handed to the gateway answers
+    // without a bearer only when declared public. It resolves on the credential model `gw.not_open` reads,
+    // so rev 6 admits every node rev 5 admits; it is required by name so the report says it.
+    revision: 6,
     required: &[
         "mesh.tls",
         "mesh.signed_writes",
         "id.proofs_required",
         "gw.not_open",
         "gw.exposed_closed",
+        "gw.extra_routes_auth",
         "gw.tls",
         "gw.caller_profile",
         "ae.authorised_at_seam",
@@ -322,16 +327,18 @@ pub const SECURE_SINGLE_DOMAIN: Profile = Profile {
 ///
 /// Rev 1 (2026-10-26). It copies the single-domain set rather than naming it, so a change there is a
 /// change here in the open: `the_multi_domain_profile_is_the_single_domain_set_and_the_family` fails
-/// until this list and its revision move with it.
+/// until this list and its revision move with it. Rev 2 (SR1, `deprecations.md` §233): the single-domain
+/// set at its rev 6, which adds `gw.extra_routes_auth`.
 pub const SECURE_MULTI_DOMAIN: Profile = Profile {
     name: "secure-multi-domain",
-    revision: 1,
+    revision: 2,
     required: &[
         "mesh.tls",
         "mesh.signed_writes",
         "id.proofs_required",
         "gw.not_open",
         "gw.exposed_closed",
+        "gw.extra_routes_auth",
         "gw.tls",
         "gw.caller_profile",
         "ae.authorised_at_seam",
@@ -818,8 +825,6 @@ pub(crate) const GATEWAY_CREDENTIALS: &str = if cfg!(feature = "compliance") {
 pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
     use GuaranteeKind::{ExternalPrerequisite as Ext, NodeEnforced as Node};
     vec![
-        // A merged router's route outside the gated prefixes is public by construction — a documented
-        // class, not a guarantee (`gw.extra_routes_auth`, plan §8; docs/operations/rbac.md).
         // Rev 2 (plan P1): a blank `gateway_auth_token` no longer counts as closing the gateway — the
         // check reads `gateway_credential_model`, shared with `gw.exposed_closed` and `start()`.
         g("gw.not_open", 2, "gateway", Node,
@@ -833,7 +838,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
         // Plan `post-360-hardening.md` row P1: the open gateway is refused where it is reachable. Loopback
         // is the role fact that makes it moot; the opt-in is the one way past it, and reads unmet.
         g("gw.exposed_closed", 1, "gateway", Node,
-          "a gateway bound beyond loopback requires a credential — `start()` refuses an open one unless explicitly waived; on a credentialed node `/health`, `/ready`, `/stats`, `/metrics`, `/bulk/{id}` and the A2A descriptor stay public, `/a2a` admits an anonymous caller, and a merged router's paths outside `/gateway/` are not gated",
+          "a gateway bound beyond loopback requires a credential — `start()` refuses an open one unless explicitly waived; on a credentialed node `/health`, `/ready`, `/stats`, `/metrics`, `/bulk/{id}` and the A2A descriptor stay public, `/a2a` admits an anonymous caller, and a route handed to the gateway is gated unless declared public (`gw.extra_routes_auth`)",
           "`gateway_auth_token`, or (`compliance`) a token table or `[oidc]`, on any non-loopback `http_addr`; `gateway_allow_unauthenticated` unset",
           &["GossipAgent::start", "guarantee::gateway_exposure"], "docs/operations/production-readiness.md",
           // Loopback is a role fact only where a gateway can run: a gateway-free build reads
@@ -844,6 +849,17 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               GatewayExposure::Waived => Resolution::NotConfigured { missing: "a gateway credential — `gateway_allow_unauthenticated = true` waives the refusal on a non-loopback `http_addr`" },
               GatewayExposure::Refused => Resolution::NotConfigured { missing: "a gateway credential on a non-loopback `http_addr` (start() refuses this node)" },
               _ => Resolution::Enforced,
+          })),
+        // SR1 (`docs/plans/external-security-review-2026-12-17.md`, `deprecations.md` §233): DOC-ONLY until then,
+        // when a merged router's route outside `/gateway/`, `/a2a` and `/federation/` answered without a bearer.
+        // The default-closed layer is structural in every gateway build; what it requires is the credential model.
+        g("gw.extra_routes_auth", 1, "gateway", Node,
+          "a route handed to the gateway — merged with `with_http_routes` (its fallback too), or declared with `with_declared_routes` — answers without a bearer only when it is declared public: the default-closed layer decides on the route the router matched (`MatchedPath`), never on how the request's path is spelled, and sends every other route through the credential layer, under its declared scope or `required_scope`'s (deny-by-default `admin`); `/a2a` keeps its evaluator and `/federation/*` its credential",
+          "`gateway`; a credential model (`gateway_auth_token`, or with `compliance` a token table or `[oidc]`) — the same predicate as `gw.not_open`; on an open gateway the layer admits every request",
+          &["http::route_policy_gate", "gateway_auth"], "docs/operations/rbac.md",
+          gateway_role,
+          in_gateway_build(|c| {
+              if gateway_credential_model(&c.config) { Resolution::Enforced } else { Resolution::NotConfigured { missing: "gateway_auth_token (or, with `compliance`, a token table or [oidc]) — without one the default-closed layer admits every request" } }
           })),
         g("gw.token_tables", 1, "gateway", Node,
           "scoped or named tokens close the gateway with a per-route scope floor",
@@ -1717,13 +1733,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// SR1 promise 5: `gw.extra_routes_auth` is a guarantee with an id, resolving `enforced` with the default-closed
+    /// layer on a gateway with a credential model and `not_configured` on an open one, and both secure profiles
+    /// require it. Seen failing first: the class was DOC-ONLY and no id resolved.
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn the_extra_routes_guarantee_reads_enforced_with_the_default_closed_layer() {
+        let node = |token: Option<&str>| {
+            let mut cfg = GossipConfig::default();
+            cfg.http_port = Some(1);
+            cfg.gateway_auth_token = token.map(str::to_owned);
+            agent(cfg)
+        };
+        assert_eq!(state(&node(Some("secret")).guarantee_report(), "gw.extra_routes_auth"), "enforced");
+        assert_eq!(state(&node(None).guarantee_report(), "gw.extra_routes_auth"), "not_configured", "an open gateway gates nothing");
+        for profile in [&SECURE_SINGLE_DOMAIN, &SECURE_MULTI_DOMAIN] {
+            assert!(profile.required.contains(&"gw.extra_routes_auth"), "{} requires it", profile.name);
+        }
+    }
+
     /// The secure profile's set is pinned (the readiness checklist copies it; a change is a revision
     /// bump and a release note), every id is a core guarantee, and none is an external prerequisite.
     #[test]
     fn the_secure_profiles_required_set_is_pinned() {
-        assert_eq!(SECURE_SINGLE_DOMAIN.revision, 5);
+        assert_eq!(SECURE_SINGLE_DOMAIN.revision, 6);
         assert_eq!(SECURE_SINGLE_DOMAIN.required, &[
-            "mesh.tls", "mesh.signed_writes", "id.proofs_required", "gw.not_open", "gw.exposed_closed", "gw.tls", "gw.caller_profile",
+            "mesh.tls", "mesh.signed_writes", "id.proofs_required", "gw.not_open", "gw.exposed_closed", "gw.extra_routes_auth", "gw.tls", "gw.caller_profile",
             "ae.authorised_at_seam", "ae.recorded_before_dispatch", "prov.enforcement", "a2a.admission",
             "authz.execution_authority", "authz.durable_epochs", "audit.chain", "egress.allow_list",
             "persist.configured", "persist.sync_mode", "persist.unreadable_refused", "id.ca_key_off_node",
@@ -1736,14 +1771,14 @@ mod tests {
         }
     }
 
-    /// Y7: `secure-multi-domain` rev 1 is the single-domain set, at its revision, and the seven
+    /// Y7: `secure-multi-domain` (rev 2) is the single-domain set, at its revision, and the seven
     /// federation node facts. Copied rather than named (a `const` slice cannot be concatenated), so a
     /// change to the single-domain set fails here until this profile moves with it, in the open.
     #[test]
     fn the_multi_domain_profile_is_the_single_domain_set_and_the_family() {
-        assert_eq!(SECURE_MULTI_DOMAIN.revision, 1);
+        assert_eq!(SECURE_MULTI_DOMAIN.revision, 2);
         let (single, family) = SECURE_MULTI_DOMAIN.required.split_at(SECURE_SINGLE_DOMAIN.required.len());
-        assert_eq!(single, SECURE_SINGLE_DOMAIN.required, "the single-domain set, in its order — move rev 1 with rev {}", SECURE_SINGLE_DOMAIN.revision);
+        assert_eq!(single, SECURE_SINGLE_DOMAIN.required, "the single-domain set, in its order — move rev 2 with rev {}", SECURE_SINGLE_DOMAIN.revision);
         assert_eq!(family, FED_NODE_IDS, "and the federation family's node facts");
         let r = agent(GossipConfig::default()).guarantee_report();
         for id in SECURE_MULTI_DOMAIN.required {
@@ -1838,7 +1873,7 @@ mod tests {
             .with_federation_edge(Arc::new(edge))
             .with_federation_clients([Arc::new(client)]);
         let e = a.start().await.expect_err("the rest of the single-domain set is unmet, so start() refuses").to_string();
-        assert!(e.contains("profile `secure-multi-domain` rev 1"), "{e}");
+        assert!(e.contains("profile `secure-multi-domain` rev 2"), "{e}");
         assert!(!a.guarantee_report().started, "the boundary was not passed");
         (e, a.guarantee_report())
     }
@@ -1947,7 +1982,7 @@ mod tests {
         cfg.profile = Some("secure-single-domain".into());
         let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
         let e = a.start().await.unwrap_err().to_string();
-        assert!(e.contains("profile `secure-single-domain` rev 5"), "{e}");
+        assert!(e.contains("profile `secure-single-domain` rev 6"), "{e}");
         // `cons.safety_profile` is `not_applicable` in a build without `consensus` — nothing proposes there.
         let consensus_id: &[&str] = if cfg!(feature = "consensus") { &["cons.safety_profile"] } else { &[] };
         for id in ["gw.not_open", "mesh.tls", "mesh.signed_writes", "egress.allow_list", "persist.configured", "ae.authorised_at_seam"].iter().chain(consensus_id) {
@@ -1979,7 +2014,7 @@ mod tests {
         };
         let os = start_under(SyncMode::Os);
         let e = os.start().await.unwrap_err().to_string();
-        assert!(e.contains("profile `secure-single-domain` rev 5"), "{e}");
+        assert!(e.contains("profile `secure-single-domain` rev 6"), "{e}");
         assert!(e.contains("persist.sync_mode"), "`os` is named as unmet — the writer treats it as `async`: {e}");
         assert!(e.contains("os: the OS buffers"), "what is missing says why: {e}");
         assert_eq!(os.guarantee_report().entry("persist.sync_mode").unwrap().resolution, Resolution::NotConfigured { missing: "sync_mode (os: the OS buffers; an ack is `buffered`)" });

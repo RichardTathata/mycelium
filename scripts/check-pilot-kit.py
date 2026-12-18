@@ -7,9 +7,12 @@ Four things the kit promises that nothing else holds:
      the table `doctor` prints from (`src/doctor.rs` MATRIX_ROWS), so a doctor line and the page cannot drift;
   2. the pilot runbook names the kit's directory, and the proof page keeps the named-deployment line open while saying
      the kit is not the deployment;
-  3. `report.py` over the checked-in fixture (`tests/fixtures/pilot-kit/`: real `doctor` and `test --faults` output)
-     writes a section for every guarantee a fault class exercised, leaves no placeholder, and refuses input that is
-     not those outputs;
+  3. `report.py` over the checked-in fixture (`tests/fixtures/pilot-kit/`) writes a section for every guarantee a
+     fault class exercised, leaves no placeholder, and refuses input that is not those outputs. The four
+     `doctor-*.txt` files are hand-maintained excerpts of `doctor` output, first captured at 2.38.0 (their header
+     says so) with the profile lines kept current — the profile's revision and the ids it requires — not a fresh
+     capture of every guarantee: the catalogue has grown since, and this gate does not compare them to it;
+     `faults.json` and `cases/doctor-bare.txt` are captured output;
   4. the kit's README has its `bash pilot` blocks, each sourcing `env.sh` first — `--blocks-dir DIR` writes them
      there, one script each, which CI runs in order, each in a fresh shell.
 """
@@ -97,7 +100,7 @@ def report_cases(doctors, faults):
         if r.returncode != 2 or "Traceback" in r.stderr:
             fails.append(f"report.py over {what}: exit {r.returncode}, not a refusal (2){' with a traceback' if 'Traceback' in r.stderr else ''}")
 
-    # A node that enforces nothing (`enforced: none`, real `doctor` output): no guarantee named `none`, 0 enforced.
+    # A node that enforces nothing (`enforced: none`, captured `doctor` output): no guarantee named `none`, 0 enforced.
     bare = FIXTURE / "cases" / "doctor-bare.txt"
     r = report("--doctor", *doctors, bare, "--faults", faults)
     if r.returncode != 0:

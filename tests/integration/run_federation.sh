@@ -116,13 +116,14 @@ connect_ok()   { [ "$(probe connect)" = 200 ]; }
 
 # guarantees IP — the node's own report, from its closed gateway (`fleet:read`; the token holds every scope).
 guarantees()   { curl -skf --max-time 10 -H "authorization: Bearer $TOKEN" "https://$1:8300/gateway/guarantees"; }
-# profile_met IP — started under `secure-multi-domain` rev 1, selected, every required id enforced or
-# not applicable on this node, and the required set the profile's twenty-seven.
+# profile_met IP — started under `secure-multi-domain` rev 2, selected, and every id the profile requires present
+# in the report and enforced or not applicable on this node. The count is the profile's own, read from the report
+# (`.profile.required`), not pinned here: the revision is what pins the set.
 profile_met()  { guarantees "$1" | jq -e '
-    .started and .profile.name == "secure-multi-domain" and .profile.revision == 1 and .profile.selected
-    and (.profile.required | length) == 27
-    and ([.profile.required[] as $r | .entries[] | select(.id == $r) | .resolution.state]
-         | length == 27 and all(. == "enforced" or . == "not_applicable"))
+    .started and .profile.name == "secure-multi-domain" and .profile.revision == 2 and .profile.selected
+    and ((.profile.required | length) as $n | $n > 0
+         and ([.profile.required[] as $r | .entries[] | select(.id == $r) | .resolution.state]
+              | length == $n and all(. == "enforced" or . == "not_applicable")))
     and ([.entries[] | select(.id == "id.ca_key_off_node" or .id == "fed.domain_enforced" or .id == "gw.tls"
                                 or .id == "ae.recorded_before_dispatch" or .id == "cons.safety_profile")
           | .resolution.state] | all(. == "enforced"))'; }
@@ -188,7 +189,7 @@ for gw in $GW1 $GW2; do
     check "alpha $gw holds the provider's caller-context marker" poll_until 90 holds_marker "$gw" "$A1"
 done
 for ip in $A1 $A2 $GW1 $GW2 $B1 $B2; do
-    check "$ip started under secure-multi-domain rev 1, every requirement met" profile_met "$ip"
+    check "$ip started under secure-multi-domain rev 2, every requirement met" profile_met "$ip"
 done
 check "alpha gw1's edge binds bodies, meters partners and signs its catalogue" edge_enforced "$GW1"
 check "alpha gw2's edge binds bodies, meters partners and signs its catalogue" edge_enforced "$GW2"

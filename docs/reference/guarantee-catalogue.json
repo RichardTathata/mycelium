@@ -18,13 +18,26 @@
       "revision": 1,
       "subsystem": "gateway",
       "kind": "node_enforced",
-      "promise": "a gateway bound beyond loopback requires a credential — `start()` refuses an open one unless explicitly waived; on a credentialed node `/health`, `/ready`, `/stats`, `/metrics`, `/bulk/{id}` and the A2A descriptor stay public, `/a2a` admits an anonymous caller, and a merged router's paths outside `/gateway/` are not gated",
+      "promise": "a gateway bound beyond loopback requires a credential — `start()` refuses an open one unless explicitly waived; on a credentialed node `/health`, `/ready`, `/stats`, `/metrics`, `/bulk/{id}` and the A2A descriptor stay public, `/a2a` admits an anonymous caller, and a route handed to the gateway is gated unless declared public (`gw.extra_routes_auth`)",
       "needs": "`gateway_auth_token`, or (`compliance`) a token table or `[oidc]`, on any non-loopback `http_addr`; `gateway_allow_unauthenticated` unset",
       "enforcement_points": [
         "GossipAgent::start",
         "guarantee::gateway_exposure"
       ],
       "docs": "docs/operations/production-readiness.md"
+    },
+    {
+      "id": "gw.extra_routes_auth",
+      "revision": 1,
+      "subsystem": "gateway",
+      "kind": "node_enforced",
+      "promise": "a route handed to the gateway — merged with `with_http_routes` (its fallback too), or declared with `with_declared_routes` — answers without a bearer only when it is declared public: the default-closed layer decides on the route the router matched (`MatchedPath`), never on how the request's path is spelled, and sends every other route through the credential layer, under its declared scope or `required_scope`'s (deny-by-default `admin`); `/a2a` keeps its evaluator and `/federation/*` its credential",
+      "needs": "`gateway`; a credential model (`gateway_auth_token`, or with `compliance` a token table or `[oidc]`) — the same predicate as `gw.not_open`; on an open gateway the layer admits every request",
+      "enforcement_points": [
+        "http::route_policy_gate",
+        "gateway_auth"
+      ],
+      "docs": "docs/operations/rbac.md"
     },
     {
       "id": "gw.token_tables",
