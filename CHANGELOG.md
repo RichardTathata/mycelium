@@ -34,22 +34,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   revisions admit every node the old ones admitted. A tool that pins either revision, or the profiles' sizes (21 and 28
   ids), moves with it. The guarantee catalogue, the shared-responsibility matrix's doctor table and the pilot kit's
   `doctor` fixtures are updated. *Check:* `cargo test --lib -- the_extra_routes_guarantee_reads_enforced_with_the_default_closed_layer`.
-  (`SR1_AGENTFACTS_UNDECLARED`). The guarantee `gw.extra_routes_auth` and the profiles' revision follow in their own
-  PR. *Check:* `cargo test --lib -- every_registered_route_is_in_the_public_set_or_closed`.
-  a credential model. A router merged with `with_http_routes` is now gated, every route of it: until now a route
-  outside `/gateway/`, `/a2a` and `/federation/` answered without a bearer, because the merged routers were gated by a
-  prefix test on the raw path. New `GossipAgent::with_declared_routes(DeclaredRoutes)`: `DeclaredRoutes::public(path,
-  reason, handler)` and `gated(path, scope, handler)` register a route with its policy and yield the route table the
-  default-closed layer decides on, by `MatchedPath`. A public wildcard, a public path under `/gateway/` or
-  `/federation/`, and a path declared twice are refused at registration, so `/.well-known` is declared path by path. The
-  library's root routes are registered through it, and the public set (`/health`, `/ready`, `/stats`, `/metrics`,
-  `/bulk/{corr_id}`, the A2A card paths, `/a2a` admitted) is read from the tables; `http::PUBLIC_PATHS` and
-  `COMPANION_PUBLIC_PATHS` are gone. skillrunner's `/mgmt` now needs a bearer. `gw.extra_routes_auth` is a guarantee
-  (was DOC-ONLY), required by `secure-single-domain` rev 6 and `secure-multi-domain` rev 2; it resolves on the
-  credential model `gw.not_open` reads, so both admit every node they admitted. A gateway with no credential model, the
-  CORS preflight and the wire are unchanged. `mycelium-agentfacts`' two `/.well-known/agent-facts*` routes answer `401`
-  on a credentialed gateway until SR1's second PR declares them. *Check:* `cargo test --lib --
-  every_registered_route_is_in_the_public_set_or_closed`.
 - **Security: wasmtime 51.0.1 → 51.0.2 for RUSTSEC-2026-0691, -0692 and -0693** (2026-12-18; rust-ecosystem-watch W4). The three
   advisories were published on 2026-12-17 against 51.0.1, and CI's `audit` job failed on every PR. `wasmtime` and
   `wasmtime-wasi` now require `51.0.2` in `mycelium-wasm-host/Cargo.toml`, so a downstream build cannot resolve
