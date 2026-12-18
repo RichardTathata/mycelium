@@ -34,9 +34,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `/stats`, `/metrics`, `/bulk/{corr_id}`, the A2A card paths, `/a2a` admitted) is read from the tables;
   `http::PUBLIC_PATHS` and `COMPANION_PUBLIC_PATHS` are gone. skillrunner's `/mgmt` now needs a bearer. A gateway with
   no credential model, the CORS preflight, the library's 404 and 405 and the wire are unchanged.
-  `mycelium-agentfacts`' two `/.well-known/agent-facts*` routes answer `401` on a credentialed gateway until SR1's
-  agentfacts PR declares them; `scripts/check-release-blockers.sh --release` refuses a release until then
-  (`SR1_AGENTFACTS_UNDECLARED`). *Check:* `cargo test --lib -- every_registered_route_is_in_the_public_set_or_closed`.
+  `mycelium-agentfacts` declares its two `/.well-known/agent-facts*` routes public in SR1's third PR (above).
+  *Check:* `cargo test --lib -- every_registered_route_is_in_the_public_set_or_closed`.
 - **`gw.extra_routes_auth` is a guarantee, and both secure profiles require it** (2026-12-18, SR1's second PR;
   `deprecations.md` §233). The class was DOC-ONLY. The guarantee (rev 1) resolves `enforced` on a gateway with a
   credential model, the predicate `gw.not_open` reads, and `not_configured` on an open one. **`secure-single-domain`

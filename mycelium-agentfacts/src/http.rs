@@ -55,7 +55,7 @@ pub fn agent_facts_routes(agent: Arc<GossipAgent>, opts: FactsOptions) -> Declar
         // PULL of the converged, multi-author CRDT board — every node's per-field-signed facts as
         // they've gossiped intra-domain (M16-B), each field independently verifiable. Ties PUSH→PULL.
         .public(DOMAIN_FACTS_PATH,
-            "the AgentFacts domain board: a fetcher in another domain pulls every node's per-field-signed facts with no Mycelium credential and verifies each field itself",
+            "the AgentFacts domain board: a fetcher in another domain pulls every node's per-field-signed facts with no Mycelium credential and verifies each field itself; it discloses every publishing node's gossip address and identity key",
             get(serve_domain))
         .with_state(FactsState { agent, opts: Arc::new(opts) })
 }

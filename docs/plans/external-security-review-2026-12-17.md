@@ -112,7 +112,8 @@ and no check found it. This plan found it by reading the code, which is the revi
 - **Companions.** `mycelium-tuple-space`, `mycelium-blackboard`, `mycelium-wiki` and `mycelium-reason` mount only
   under `/gateway/`, and so does the wasm host's `/gateway/artifacts/publish`. None of them changes behaviour; whether
   their scopes move from `required_scope`'s table into their declarations is a later choice. `mycelium-agentfacts`
-  declares its two `/.well-known/agent-facts*` paths public (`mycelium-agentfacts/src/http.rs:43`, `:46`).
+  declares its two `/.well-known/agent-facts*` paths public (`mycelium-agentfacts/src/http.rs`, the two `.public(...)`
+  calls in `agent_facts_routes`, l. 52 and l. 57).
 - **A2A.** `/.well-known/agent-card.json` and `/.well-known/agent.json` are declared public. `/a2a` is declared
   *admitted*: it is public at the bearer layer, and an evaluator decides admission (`a2a.admission`;
   `docs/operations/production-readiness.md`).
