@@ -51,8 +51,10 @@ expose.** A row says which party makes each promise, what checks it, and which t
 
 ### SR1 · Every gateway route closed unless declared public
 
-**State (2026-12-18):** *buildable* (decided 2026-12-18; built before CR6). It is a behaviour change, and
-**`deprecations.md` §233 is reserved** for it. #1025 reserves §230–§232; checked against open PRs on 2026-12-17.
+**State (2026-12-18):** *closed on evidence* by #1038 (the builder, the layer, the library's routes), #1039
+(`gw.extra_routes_auth` and the profiles) and #1042 (`mycelium-agentfacts`); the closure, promise by promise, is at the
+end of this row, with what is *not built*. Behaviour change: `deprecations.md` §233. (Was *buildable*, decided
+2026-12-18; built before CR6.)
 
 **What exists today.** The gateway assembles one router in `run_http_server` (`src/agent/http/mod.rs:356`), in four
 parts:
@@ -166,6 +168,34 @@ anything on a gateway with no credential model; cover a reverse proxy in front o
 own way (that is the operator's, stated in rbac.md).
 
 **Size:** M. One PR for the builder, the layer and the library's routes. A second for the companions and the docs.
+
+**Closure (2026-12-18, on evidence).** Each promise next to the code or test that delivers it:
+
+- *"A request passes without a bearer only when its `MatchedPath` … is in the declared public set"*:
+  `route_policy_gate` (`src/agent/http/mod.rs`); tests `an_undeclared_merged_route_outside_the_gated_prefixes_answers_401`,
+  `a_route_declared_public_answers_without_a_bearer`, `a_merged_routers_fallback_is_gated` (`src/agent/http/http_tests.rs`).
+- *"`/a2a` keeps `a2a_optional_auth`, and `/federation/*` keeps its federation credential"*: `A2A_ROUTES` and
+  `FEDERATION_ROUTES` (`RoutePolicy::Admitted`), enumerated by `every_registered_route_is_in_the_public_set_or_closed`.
+- *"A declared-routes builder offers `public(path, handler)`, `gated(path, scope, handler)`"*: `DeclaredRoutes::public`
+  (with a reason) and `::gated`; refusals in `check_declaration`, tested by
+  `a_public_wildcard_a_public_gated_family_and_a_second_declaration_are_refused`. *"and `admitted(path, evaluator-policy,
+  handler)`"*: ***not built*** as a public method — only the library declares a route admitted (`declare_paths`).
+- *"a route table of path, methods and policy"*: the table holds path and policy; ***not built:*** methods (a policy
+  covers the path, whatever its methods; another router's method on a declared path is gated by its own table).
+- *"`PUBLIC_PATHS` is derived from the table"*: `library_routes()`; `http::PUBLIC_PATHS` and `COMPANION_PUBLIC_PATHS`
+  are gone.
+- *"The declared public set is logged at start"*: the public set is logged from the tables (§233).
+- Promises 1–4: the four tests named under *Checkable promises*, all present in `http_tests.rs` (promise 4 under
+  `--features compliance`). Promise 5: `the_extra_routes_guarantee_reads_enforced_with_the_default_closed_layer` and
+  `the_secure_profiles_required_set_is_pinned` (`src/agent/guarantee.rs`, #1039).
+- *"skillrunner's `/mgmt` is closed"*: merged with `with_http_routes` (`src/bin/skillrunner/main.rs`), so gated.
+- *"`mycelium-agentfacts` declares its two `/.well-known/agent-facts*` paths public"*: `agent_facts_routes`
+  (`mycelium-agentfacts/src/http.rs`); tests `on_a_credentialed_gateway_each_public_route_answers_without_a_bearer`,
+  `every_route_is_declared_public_with_a_reason`. The release blocker that held it is removed.
+- *"The rbac.md public-surface paragraph is rewritten … to the table"*: `docs/operations/rbac.md` (the public-surface
+  paragraph names the table and its test).
+- *"A gateway with no credential model … changes nothing"*, *"the CORS layer keeps answering a preflight before the
+  gate"*: unchanged code paths, stated in §233; no test of their own in this row.
 
 <a id="sr2"></a>
 
