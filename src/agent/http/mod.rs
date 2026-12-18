@@ -347,21 +347,26 @@ pub(super) fn prepare_gateway(addr: SocketAddr, ctx: &Arc<TaskCtx>) -> Result<Pr
     })
 }
 
-/// Assembles the gateway's router and returns the server to run, which returns when the agent shuts
-/// down (shutdown_rx fires). Called **inside `start()`**, so a router that cannot be assembled — two
-/// routers registering one path and method, which axum refuses with a panic — is `start()`'s error,
-/// never a dead task behind a node that reports ready (#1038's review, finding 2; as `prepare_gateway`
-/// does for the bind and TLS).
+/// The gateway's router, assembled and not yet served: what [`build_gateway`] hands [`serve_gateway`].
+pub(super) struct BuiltGateway {
+    app:   Router,
+    state: Arc<HttpCtx>,
+}
+
+/// Assembles the gateway's router. Called by `start()` **before the lifecycle boundary**, ahead of every
+/// listener and loop, so a router that cannot be assembled — two routers registering one path and method,
+/// which axum refuses with a panic — refuses the start with nothing started (#1038's review, findings 2 and
+/// round 3's 1). `start()` returns that error; under `panic = "abort"` (Mycelium's own release profile) the
+/// process aborts there instead, still before anything is started.
 ///
 /// `extra_routes` holds the routers an embedder handed over before `start()` (state already
 /// attached), merged into the library router so application handlers share the port: those
 /// declared through [`DeclaredRoutes`], and those merged with `with_http_routes`, which are gated.
-pub(super) fn run_http_server(
-    prepared:     PreparedGateway,
+pub(super) fn build_gateway(
     ctx:          Arc<TaskCtx>,
     shutdown_rx:  watch::Receiver<bool>,
     extra_routes: Option<ExtraRoutes>,
-) -> Result<impl std::future::Future<Output = Result<(), std::io::Error>> + Send + 'static, std::io::Error> {
+) -> Result<BuiltGateway, std::io::Error> {
     #[cfg(feature = "metrics")]
     let prometheus = prometheus_handle(ctx.config.cluster_name.as_deref());
 
@@ -549,7 +554,6 @@ pub(super) fn run_http_server(
         app.layer(middleware::from_fn_with_state(origins, cors::cors_reads))
     };
 
-    let listener = prepared.listener;
     // The public surface, read from the table the gate decides on (SR1); the test
     // `every_registered_route_is_in_the_public_set_or_closed` holds the router to it.
     let public: Vec<(&str, &str)> = table.iter()
@@ -560,7 +564,18 @@ pub(super) fn run_http_server(
         .collect();
     info!(public = ?public, admitted = ?admitted,
           "gateway: the routes answered without a bearer, from the declared route table; every other route needs one");
+    Ok(BuiltGateway { app, state })
+}
 
+/// Serves an assembled router on the listener `prepare_gateway` bound; the future returns when the agent
+/// shuts down (shutdown_rx fires).
+pub(super) fn serve_gateway(
+    prepared:    PreparedGateway,
+    built:       BuiltGateway,
+    shutdown_rx: watch::Receiver<bool>,
+) -> impl std::future::Future<Output = Result<(), std::io::Error>> + Send + 'static {
+    let BuiltGateway { app, state } = built;
+    let listener = prepared.listener;
     // One accept loop for both listeners (external review 2026-10-31, row R5): a connection cap, the TLS
     // handshake and the request preface each under `handshake_timeout_ms`, hyper's header-read bound live.
     // Native gateway TLS (SOC 2 WS-A) when `gateway_tls` is set; its material was resolved in
@@ -578,19 +593,19 @@ pub(super) fn run_http_server(
     info!(addr = %listener.local_addr().unwrap(), max_connections = bounds.max_connections,
           handshake_timeout = ?bounds.preface, "{scheme}");
     let transport_bounds = Arc::clone(&state.agent_ctx.transport_bounds);
-    Ok(listener::serve(
+    listener::serve(
         listener,
         app,
         #[cfg(feature = "tls")] tls,
         bounds,
         transport_bounds,
         shutdown_rx,
-    ))
+    )
 }
 
 /// The library's routes, the `/gateway` nest and every router handed over, merged, with the route table the
 /// start log reads. axum panics on two routers that register one path and method; the caller turns that into
-/// `start()`'s error.
+/// `start()`'s error where panics unwind (under `panic = "abort"` the process aborts, before anything is started).
 fn assemble_router(state: &Arc<HttpCtx>, gateway: Router<Arc<HttpCtx>>, extra_routes: Option<ExtraRoutes>) -> (Router, Vec<DeclaredRoute>) {
     let library = library_routes();
     let mut table: Vec<DeclaredRoute> = library.table().to_vec();
@@ -694,7 +709,9 @@ pub struct DeclaredRoute {
 /// family) or anywhere under `/.well-known/`, so `/.well-known` is never a public prefix and each path
 /// under it is declared one by one; so is a public path under `/gateway/` or `/federation/`, which are
 /// gated families. Each refusal is a panic here, in the builder. A conflict between two routers — one
-/// path and method registered by both — is `start()`'s error.
+/// path and method registered by both — refuses the start before anything is started: `start()`
+/// returns an error; under `panic = "abort"` (Mycelium's own release profile) the process aborts at start instead.
+#[derive(Clone)]
 pub struct DeclaredRoutes<S = ()> {
     router:     Router<S>,
     table:      Vec<DeclaredRoute>,
@@ -792,7 +809,7 @@ fn check_declaration(table: &[DeclaredRoute], path: &str, policy: RoutePolicy) {
 
 /// What every router the gateway merges is handed to: one per [`DeclaredRoutes`], one for the
 /// routers merged with `with_http_routes`.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct ExtraRoutes {
     pub(crate) declared:   Vec<DeclaredRoutes>,
     pub(crate) undeclared: Option<Router>,

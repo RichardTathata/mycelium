@@ -60,7 +60,7 @@ token resolves to its own principal is `token_identities_are_qualified_by_the_is
   default-closed layer decides on the route the router matched (`MatchedPath`), never on the raw path. A public
   wildcard, a public path whose first segment is a parameter, and a parameter under `/.well-known/` are refused at
   registration, so `/.well-known` is never a public prefix; two routers registering one path and method are
-  `start()`'s error. The tests are
+  `start()`'s error, before anything is started (an abort at start under `panic = "abort"`). The tests are
   `every_registered_route_is_in_the_public_set_or_closed`, which enumerates the route tables,
   `an_undeclared_merged_route_outside_the_gated_prefixes_answers_401`,
   `a_route_declared_public_answers_without_a_bearer`, `a_merged_routers_fallback_is_gated`,

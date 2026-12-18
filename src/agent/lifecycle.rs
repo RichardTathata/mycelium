@@ -473,6 +473,25 @@ impl GossipAgent {
         if let Some(skill) = &self.config.gateway_a2a_default_skill {
             let _ = self.task_ctx.a2a_default_skill.set(skill.clone());
         }
+        // The gateway's router, assembled before anything is started (#1038's review, round 3, finding 1): two
+        // routers registering one path and method refuse the start here, with no listener bound, no loop running
+        // and the boundary not passed. The routes stay registered (cloned, not taken), so a later start sees them
+        // again; they are taken when the gateway is served below. Under `panic = "abort"` the conflict aborts the
+        // process here instead, still before any of that.
+        #[cfg(feature = "gateway")]
+        let built_gateway = match self.config.http_port {
+            None => None,
+            Some(_) => {
+                let extra = self.extra_routes.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                match super::http::build_gateway(Arc::clone(&self.task_ctx), self.shutdown_tx.subscribe(), extra) {
+                    Ok(built) => Some(built),
+                    Err(e) => return Err(GossipError::InvalidField {
+                        field:  "gateway",
+                        reason: format!("the gateway's router cannot be assembled: {e}"),
+                    }),
+                }
+            }
+        };
         // Identity-and-lifecycle I4, PR 2: a minting gateway re-asserts the `call:` checkpoints it issued when another
         // value lands at their keys; a node with `collect_expired_records` collects the `call/` and `grant/` records
         // past D-5's floor.
@@ -877,7 +896,7 @@ impl GossipAgent {
             })?;
         }
         #[cfg(feature = "gateway")]
-        if let Some(port) = self.config.http_port {
+        if let (Some(port), Some(built)) = (self.config.http_port, built_gateway) {
             let http_addr: std::net::IpAddr = self.config.http_addr.parse().map_err(|_| {
                 GossipError::InvalidField {
                     field:  "http_addr",
@@ -900,19 +919,9 @@ impl GossipAgent {
                 }
             };
             let srx   = self.shutdown_tx.subscribe();
-            let extra = self.extra_routes.lock().unwrap_or_else(|e| e.into_inner()).take();
-            // The router is assembled here too, so two routers registering one path and method are `start()`'s
-            // error rather than a gateway task that never serves (#1038's review, finding 2).
-            let server = match super::http::run_http_server(prepared, ctx, srx, extra) {
-                Ok(server) => server,
-                Err(e) => {
-                    self.state.store(AgentState::Idle as u8, Ordering::Release);
-                    return Err(GossipError::InvalidField {
-                        field:  "gateway",
-                        reason: format!("the gateway cannot come up on {http_bind}: {e}"),
-                    });
-                }
-            };
+            // The routes were assembled before the boundary; they are the gateway's now.
+            let _ = self.extra_routes.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let server = super::http::serve_gateway(prepared, built, srx);
             self.spawn_task(async move {
                 if let Err(e) = server.await {
                     tracing::error!("HTTP server exited: {e}");

@@ -2669,7 +2669,9 @@ impl GossipAgent {
     /// credential model answers without a bearer; the declared public set is logged at start. Call before
     /// [`start`](Self::start), like [`with_http_routes`](Self::with_http_routes); may be called more than
     /// once. The routers are merged when the gateway's router is assembled, inside `start()`: two that
-    /// register one path and method make `start()` return an error, naming the conflict.
+    /// register one path and method refuse the start before anything is started:
+    /// `start()` returns an error naming the conflict; under `panic = "abort"` (Mycelium's own release
+    /// profile) the process aborts at start instead.
     pub fn with_declared_routes(&self, routes: DeclaredRoutes) {
         self.note_attachment("with_declared_routes");
         self.merge_declared_routes(routes);

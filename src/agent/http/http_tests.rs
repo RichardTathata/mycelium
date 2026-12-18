@@ -1991,6 +1991,38 @@ fn a_public_wildcard_a_public_gated_family_and_a_second_declaration_are_refused(
     assert_eq!(fine.table().len(), 4);
 }
 
+/// #1038's round-3 review, finding 1: a route conflict refuses `start()` before anything is started. The router was
+/// assembled after the gossip listener, the loops and the boundary, so the refused node read `started`, held its
+/// gossip port, and a second `start()` panicked ("gossip loop started twice"). It is assembled before the boundary
+/// now, from routes left in place, so the refusal leaves nothing started and nothing taken: a second `start()` is
+/// refused the same way, and a node on the same port starts. Seen failing first: `started` read true.
+#[tokio::test]
+async fn a_route_conflict_refuses_start_with_nothing_started() {
+    async fn ok() -> &'static str { "ok" }
+    let gossip_port = alloc_port();
+    let http_port = alloc_port();
+    let cfg = || {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = gossip_port;
+        cfg.http_port = Some(http_port);
+        cfg.gateway_auth_token = Some("secret".into());
+        cfg
+    };
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg());
+    agent.with_declared_routes(crate::DeclaredRoutes::new().public("/app/x", "one", axum::routing::get(ok)));
+    agent.with_declared_routes(crate::DeclaredRoutes::new().gated("/app/x", "app:read", axum::routing::get(ok)));
+    let e = agent.start().await.expect_err("two declarations of one path and method");
+    assert!(e.to_string().contains("conflict"), "{e}");
+    assert!(!agent.guarantee_report().started, "the boundary was not passed");
+    drop(std::net::TcpListener::bind(("127.0.0.1", gossip_port)).expect("the gossip port is free"));
+    let again = agent.start().await.expect_err("the routes are still there, so the same refusal — not a panic");
+    assert!(again.to_string().contains("conflict"), "{again}");
+    let fixed = GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg());
+    fixed.with_declared_routes(crate::DeclaredRoutes::new().public("/app/x", "one", axum::routing::get(ok)));
+    fixed.start().await.expect("a node with the conflict fixed starts on the same ports");
+    fixed.shutdown().await;
+}
+
 /// #1038's review, finding 1: a fallback on a merged router answers every path no route matched, and `route_layer`
 /// does not reach a fallback — so it answered `/anything`, `/gateway/nope` and `/health/` without a bearer. The gate
 /// is on the merged router with `.layer`, so the fallback, which has no `MatchedPath`, goes through `gateway_auth`.

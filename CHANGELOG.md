@@ -19,8 +19,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   policy and yield the route table the default-closed layer decides on, by `MatchedPath`. Refused at registration:
   a public wildcard, a public path whose first segment is a parameter or under `/gateway/` or `/federation/`, a
   parameter under `/.well-known/` (declared path by path), and a path declared twice. Two routers that register one
-  path and method are now `start()`'s error; they panicked at registration before, and must not leave a node without
-  a gateway. The library's root routes are registered through the builder, and the public set (`/health`, `/ready`,
+  path and method now refuse the start before anything is started (they panicked at registration before): `start()` returns an error; under `panic = "abort"` (Mycelium's own release profile) the process aborts at start instead,
+  still before any side effect. The library's root routes are registered through the builder, and the public set (`/health`, `/ready`,
   `/stats`, `/metrics`, `/bulk/{corr_id}`, the A2A card paths, `/a2a` admitted) is read from the tables;
   `http::PUBLIC_PATHS` and `COMPANION_PUBLIC_PATHS` are gone. skillrunner's `/mgmt` now needs a bearer. A gateway with
   no credential model, the CORS preflight, the library's 404 and 405 and the wire are unchanged.
