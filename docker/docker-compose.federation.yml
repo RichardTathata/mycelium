@@ -1,7 +1,7 @@
 # The two-mesh federation suite (v3 item 2 PR 10b) — item 2's release gate with process isolation
 # and a real network severance, which the in-process choreography (src/lib_tests.rs) cannot claim.
-# Since adopter-surface Y7 every mesh node runs under `profile = "secure-multi-domain"` (rev 1): the
-# single-domain twenty and the federation family, so the gate is shown under the posture a federating
+# Since adopter-surface Y7 every mesh node runs under `profile = "secure-multi-domain"` (rev 2 since SR1): the
+# single-domain twenty-one and the federation family, so the gate is shown under the posture a federating
 # deployment is told to run, and the two-domain scaffold (Y8) starts from this fleet.
 #
 #   make test-federation

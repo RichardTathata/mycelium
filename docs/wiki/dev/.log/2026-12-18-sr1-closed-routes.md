@@ -17,5 +17,5 @@
   `/.well-known/`, and nothing under `/gateway/` or `/federation/`.
 - **`gw.extra_routes_auth`** is a guarantee (was DOC-ONLY). `secure-single-domain` rev 6 (21 ids) and
   `secure-multi-domain` rev 2 (28) require it.
-- **Open:** `mycelium-agentfacts`' two routes answer 401 on a credentialed gateway until SR1's agentfacts PR declares
-  them. `scripts/check-release-blockers.sh --release` refuses a release meanwhile (`SR1_AGENTFACTS_UNDECLARED`).
+- **Open at this entry:** `mycelium-agentfacts`' two routes answer 401 on a credentialed gateway until SR1's agentfacts PR
+  (#1042) declares them. `scripts/check-release-blockers.sh --release` refuses a release meanwhile (`SR1_AGENTFACTS_UNDECLARED`).
