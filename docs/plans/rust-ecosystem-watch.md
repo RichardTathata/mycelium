@@ -107,7 +107,7 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
   - The Rust goal to bring `wasm32-wasip3` to tier 2 ([goal](https://goals.rust-lang.org/2026/wasm-components.html)):
     not confirmed stable as of 2026-11-10.
 - **Where Mycelium is:**
-  - The host links WASI 0.2 synchronously (`mycelium-wasm-host/src/host.rs:524`,
+  - The host links WASI 0.2 synchronously (`mycelium-wasm-host/src/host.rs:526`,
     `wasmtime_wasi::p2::add_to_linker_sync`), on wasmtime 51.0.2, the current line (`mycelium-wasm-host/Cargo.toml`),
     since 2026-12-06 (51.0.1; 51.0.2 since 2026-12-18). It was on 48.0.11, the LTS line, from 2026-12-05 (v2.41.0, and v2.41.1), because 50.x and 51.x need Rust
     1.97.0 and the toolchain was then 1.96.0. `wasmtime-wasi` is built with `p1` and `p2` only: WASI 0.3 (`p3`, in 51's
