@@ -9,10 +9,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- **`src/agent/signal_ops.rs` is removed** (2026-12-18). Source tree only; no behaviour or API change. The file was
-  never declared as a module (no `mod signal_ops`), so its `GossipAgent::route_to` was never compiled. The doc of
-  `src/agent/consensus_ops.rs`, which said it served `signal_ops`, now says it declares no items and nothing uses it;
-  the wiki's layers page cites `src/agent/consensus_handle.rs` for Layer III instead.
+- **`src/agent/signal_ops.rs` and the empty `consensus_ops` module are removed** (2026-12-18). Source tree only; no
+  behaviour or API change. `signal_ops.rs` was never declared as a module (no `mod signal_ops`), so its
+  `GossipAgent::route_to` was never compiled. `src/agent/consensus_ops.rs` declared no items and nothing used it (its doc
+  said it served `signal_ops`); its `mod` line goes with it. The wiki's layers page cites
+  `src/agent/consensus_handle.rs` for Layer III instead.
 
 - **A later copy of a signal with more hops left than the first is counted** (2026-12-17, RG5 step 1;
   `docs/plans/runtime-gaps-2026-12-09.md`). Detection only: forwarding, admission and the seen-set's dedup are

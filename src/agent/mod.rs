@@ -143,8 +143,6 @@ mod mcp;
 #[cfg(feature = "gateway")]
 mod mcp_declared;
 pub(crate) mod opacity;
-#[cfg(feature = "consensus")]
-mod consensus_ops;
 mod capability_ops;
 mod demand;
 mod emergent_groups;
