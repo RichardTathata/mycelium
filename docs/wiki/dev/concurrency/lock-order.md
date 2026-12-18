@@ -18,7 +18,7 @@ invariant held, but only by luck of review. The doc-vs-code lint (schema §Lint)
 | 3 | `CoreCtx::reorder_buf` | `Mutex<ReorderBuffer>` | `emit_ordered()`, flush task | Lock+flush synchronous |
 | 4 | `CoreCtx::signal_boundary` | `parking_lot::RwLock<Boundary>` | read: every `emit()`; write: join/leave/suppress | `read()` is the hot path |
 | 5 | `GossipAgent::gossip_rxs` | `Mutex<Option<Vec<Receiver>>>` | `start()` (`take()`d once) | Single-use |
-| 6 | `GossipAgent::extra_routes` | `Mutex<Option<Router>>` | `with_http_routes()`, `start()` | Gateway feature; single-use |
+| 6 | `GossipAgent::extra_routes` | `Mutex<Option<ExtraRoutes>>` | `with_http_routes()`, `with_declared_routes()`, `with_a2a()`, `with_federation_edge()`, `start()` | Gateway feature; single-use |
 | 7 | `KvStore::index_stripes` | `[Mutex<()>; 64]` | `apply_and_notify` index reconcile | Leaf lock; exists because the store CAS is lock-free (M2 Run-18 finding: index ops could interleave opposite to CAS order and strand a key outside `scan_prefix`) |
 | 8 | `TaskCtx::audit_chain` | `Mutex<AuditChainState>` (`compliance`) | `audit()` sealing | Guard released **before** the KV write; signing happens after the lock |
 | 9 | `AgentStateMachine::current` | `parking_lot::Mutex<ExecutionState>` | `state()`, `try_commit()`, `force_failed_transition()` | The commit lock: validate-and-swap **plus** budget-counter check + reserve as one atomic step (Run 28 fix). Policy is snapshotted before acquiring — never take #10 while holding this |

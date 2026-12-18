@@ -49,8 +49,24 @@ token resolves to its own principal is `token_identities_are_qualified_by_the_is
 - **Rule:** [`gateway.auth`](../reference/rule-catalogue.md#gatewayauth) — deny by default under `compliance`;
   open only on loopback.
 - **Guarantees:** [`gw.not_open`](../reference/guarantee-catalogue.md#gw.not_open),
-  [`gw.exposed_closed`](../reference/guarantee-catalogue.md#gw.exposed_closed) and
+  [`gw.exposed_closed`](../reference/guarantee-catalogue.md#gw.exposed_closed),
+  [`gw.extra_routes_auth`](../reference/guarantee-catalogue.md#gw.extra_routes_auth) and
   [`gw.token_tables`](../reference/guarantee-catalogue.md#gw.token_tables).
+- **Every route is closed unless declared public** (SR1, [deprecations §233](../guide/deprecations.md)). A route
+  answers without a bearer only when it is declared public: the library's `/health`, `/ready`, `/stats`, `/metrics`
+  and `/bulk/{corr_id}` (a capability URL), and with A2A the two card paths; `POST /a2a` is admitted by its
+  evaluator and `/federation/catalog` by the federation credential. An embedder or companion declares its routes
+  with `GossipAgent::with_declared_routes` — `DeclaredRoutes::public(path, reason, handler)` or `gated(path, scope,
+  handler)` — and a router merged with `with_http_routes` is gated, every route of it. The default-closed layer
+  decides on the route the router matched (`MatchedPath`), never on the raw path; a public wildcard, so a
+  `/.well-known` prefix, is refused at registration. The tests are
+  `every_registered_route_is_in_the_public_set_or_closed`, which enumerates the route tables,
+  `an_undeclared_merged_route_outside_the_gated_prefixes_answers_401`,
+  `a_route_declared_public_answers_without_a_bearer` and, under `compliance`,
+  `a_merged_route_requires_its_declared_scope`, in [`http_tests.rs`](../../src/agent/http/http_tests.rs).
+  **Not covered:** a router merged with `with_http_routes` has no table, so no test enumerates its routes (it is
+  closed by construction, and the second test checks one); the `/gateway/*` nest is gated by its own layer and the
+  scope table, not by a declaration.
 - **The raw KV routes are for application keys, in both directions.** `/gateway/kv`, `/gateway/kv/quorum` and the
   consistent set and get refuse a key in a namespace the substrate or a companion owns — **403** `protected_key`,
   whatever the scopes, naming the route that owns it — so `kv:write` and `kv:read` reach nothing another scope
@@ -104,9 +120,9 @@ token resolves to its own principal is `token_identities_are_qualified_by_the_is
   mandate; and the mailbox stream refuses these kinds where a *member* filled the mailbox too
   ([rbac](../operations/rbac.md), [deprecations §103](../guide/deprecations.md)).
 - **Not built:** on a credentialed node `/health`, `/ready`, `/stats`, `/metrics`, `/bulk/{id}` and the A2A
-  descriptor stay public, `/a2a` admits an anonymous caller, and a merged router's paths outside `/gateway/` are not
-  gated (the `gw.exposed_closed` row); a bearer crosses the wire in cleartext unless the gateway serves
-  [TLS](gateway-tls.md).
+  descriptor stay public and `/a2a` admits an anonymous caller (the `gw.exposed_closed` row); a bearer crosses the
+  wire in cleartext unless the gateway serves [TLS](gateway-tls.md); a reverse proxy in front of the node normalises
+  paths its own way, which is the operator's.
 - **Evidence:** the [what-is-proven](../operations/what-is-proven.md) ledger's
   [companion RPC kind row](../operations/what-is-proven.md#companion-s-rpc-kind-needs-family).
 

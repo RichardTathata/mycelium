@@ -54,11 +54,15 @@ pub(super) async fn gateway_auth(
     // the route needs).
     #[cfg(feature = "compliance")]
     let matched_path: Option<String> = request.extensions().get::<MatchedPath>().map(|m| m.as_str().to_owned());
+    // A route declared gated names its own scope (SR1); any other route takes `required_scope`'s.
     #[cfg(feature = "compliance")]
-    let required_scope_for_route: &'static str = matched_path
-        .as_deref()
-        .map(|m| required_scope(request.method(), m))
-        .unwrap_or("admin");
+    let required_scope_for_route: &'static str = match request.extensions().get::<DeclaredScope>() {
+        Some(declared) => declared.0,
+        None => matched_path
+            .as_deref()
+            .map(|m| required_scope(request.method(), m))
+            .unwrap_or("admin"),
+    };
     #[cfg(feature = "compliance")]
     let required: Option<&'static str> = Some(required_scope_for_route);
     #[cfg(not(feature = "compliance"))]
@@ -208,36 +212,25 @@ pub(super) async fn a2a_optional_auth(ctx: Arc<HttpCtx>, mut request: Request, n
     next.run(request).await
 }
 
-/// [`gateway_auth`] for routes merged via `with_http_routes`: applied only when the request
-/// path is under `/gateway/`, so a companion's gateway routes get the library's auth
-/// boundary (bearer, then scope — an unmapped `/gateway/` route is deny-by-default `admin`)
-/// while its intentionally public paths pass straight through.
-pub(super) async fn gateway_auth_if_gateway_path(
-    State(ctx): State<Arc<HttpCtx>>,
-    request: Request,
-    next: Next,
-) -> Response {
-    if request.uri().path().starts_with("/gateway/") {
-        gateway_auth(State(ctx), request, next).await
-    } else if request.uri().path() == "/a2a" {
-        a2a_optional_auth(ctx, request, next).await
-    } else if request.uri().path().starts_with("/federation/") {
-        federation_path_auth(ctx, request, next).await
-    } else {
-        next.run(request).await
-    }
-}
+/// The scope a route declared gated names (SR1), handed to [`gateway_auth`] by the default-closed
+/// layer (`route_policy_gate`) and read there in place of [`required_scope`]'s. A request extension, so
+/// only the server sets it.
+#[cfg(feature = "compliance")]
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DeclaredScope(pub(super) &'static str);
 
-/// `/federation/*` (item 2 PR 8): a credential is required. Without `tls` no federation route is
-/// ever mounted, so the branch falls through to the router's 404.
+/// A route the library declared admitted by the federation evaluator (item 2 PR 8): a credential is
+/// required.
 #[cfg(feature = "tls")]
 pub(super) async fn federation_path_auth(ctx: Arc<HttpCtx>, request: Request, next: Next) -> Response {
     super::federation_http::federation_auth(Arc::clone(&ctx.agent_ctx), request, next).await
 }
 
+/// Without `tls` no federation route is mounted and no federation credential can be checked, so a route
+/// admitted by the federation evaluator is refused rather than served open.
 #[cfg(not(feature = "tls"))]
-pub(super) async fn federation_path_auth(_ctx: Arc<HttpCtx>, request: Request, next: Next) -> Response {
-    next.run(request).await
+pub(super) async fn federation_path_auth(_ctx: Arc<HttpCtx>, _request: Request, _next: Next) -> Response {
+    (StatusCode::UNAUTHORIZED, Json(json!({"error": "a federation credential is required"}))).into_response()
 }
 
 /// Map a presented bearer token to `(principal, scopes)`, or `None` if unrecognised.
@@ -455,11 +448,8 @@ pub(super) fn required_scope(method: &axum::http::Method, matched_path: &str) ->
         "/gateway/mailbox/deliver" => "mesh:write",
         "/gateway/mailbox/{kind}"  => "mesh:read",
         "/gateway/shard/emit"      => "mesh:write",
-        // Node-level routes behind the gate since 2026-09-05 (MatchedPath is the bare pattern —
-        // these are merged, not nested under /gateway).
-        "/mcp"              => "mcp:invoke",
-        "/signals/{kind}"   => "mesh:read",
-        "/consensus/{*slot}" => "consensus:read",
+        // The node-level `/mcp`, `/signals/{kind}` and `/consensus/{*slot}` declare their scopes where they
+        // are registered (`library_routes`, SR1), not here.
         // Layer III consensus / consistency overlay
         "/gateway/overlay/consistent/set"      => "consensus:write",
         "/gateway/overlay/consistent/get"      => "consensus:read",

@@ -93,12 +93,16 @@ scope **or** `"*"`. Unmapped routes require `admin` (deny-by-default).
 | `artifact:publish` | `mycelium-wasm-host` (feature `gateway`, plan A3): `POST /gateway/artifacts/publish` — one **already-signed** catalogue line, verified against the node's `[hosts].trusted_publishers` and written to `installable/`. Its own family, not `kv:write`, because it is a narrower power with a check the raw KV route does not make; since 2.27.0 the raw KV routes refuse `installable/` (`kv:write` reached it before), and the defence that holds in every case — including a peer writing through Layer I — is still the provisioner's `require_provenance` |
 | `admin` | the deny-by-default fallback for any route not in the table — including any companion path not listed above |
 
-> **The gate's reach is a path prefix, and that is the public class** (`gw.extra_routes_auth`, plan §8):
-> the bearer-then-scope boundary covers `/gateway/*`, `/a2a`, `/federation/*`, `/mcp`, `/signals/*` and
-> `/consensus/*`. A router merged with `with_http_routes` that mounts a route **outside** those prefixes
-> answers without a bearer, by construction — the library cannot know a path it has never seen is
-> sensitive. Mount companion routes under `/gateway/<family>/…` (every in-tree companion does) and treat
-> any other path as public; `wire_check` does not see HTTP routes, so this is a review rule, not a gate.
+> **Every route is closed unless declared public** (`gw.extra_routes_auth`, SR1; [deprecations
+> §233](../guide/deprecations.md)). A route handed to the gateway answers without a bearer only when it is
+> declared public, with its reason, through `GossipAgent::with_declared_routes` and `DeclaredRoutes::public`. A
+> router merged with `with_http_routes` declares nothing, so every route it brings is gated: a bearer, and the
+> scope `required_scope` names for it — deny-by-default `admin` for a path not in the table above. A route
+> declared with `DeclaredRoutes::gated(path, scope, …)` requires that scope instead, and a `403` names it. The
+> layer decides on the route the router matched (`MatchedPath`), never on how the request's path is spelled.
+> Until SR1 the gate's reach was a path prefix, and a merged route outside `/gateway/`, `/a2a` and
+> `/federation/` answered without a bearer. A reverse proxy in front of the node normalises paths its own
+> way; that is the operator's.
 
 > **Since 2026-09-04** companion routes (merged via `with_http_routes`) sit behind this gate at
 > all. Before, they answered without a bearer even when the library's own routes demanded one.
@@ -222,15 +226,18 @@ the A2A descriptor (`/.well-known/agent-card.json`, and `/.well-known/agent.json
 credential — but a bearer *presented* on it is resolved, and an unrecognised one is 401; §7), and
 `GET /bulk/{id}` — a **capability URL**: the 64-bit random per-call nonce is the credential, and
 the serving peer fetches it node-to-node with no shared bearer. **That is the whole public
-surface the library mounts**; the routing code holds the same list (`http::PUBLIC_PATHS`) and the test
-`every_listed_public_path_is_mounted_and_public_and_gated_paths_are_not` checks it against a running gateway
-with a bearer set: each listed path is mounted and answers without one, and the gated routes — the library's,
-the node-level three and a merged companion route — answer 401. **It cannot find a public route nobody
-listed** (axum does not enumerate a router's routes): that stays a review rule. **Companions add two**, listed
-in `http::COMPANION_PUBLIC_PATHS`: `mycelium-agentfacts`' `GET /.well-known/agent-facts.json` and
-`GET /.well-known/agent-facts/domain.json` — a signed facts document and its domain record, read by peers with
-no Mycelium credential. A companion route outside the prefixes above is public by construction (the note above),
-which is why `mycelium-tuple-space`'s overview moved under `/gateway/`.
+surface the library mounts, and it is a table, not a list kept beside the router** (SR1): each route is
+registered with its policy — public with its reason, gated with its scope, or admitted by an evaluator (`/a2a`,
+`/federation/catalog`) — and the gate decides on that table. The A2A card paths are declared one by one;
+`/.well-known` is never a public prefix, because a public wildcard is refused at registration. The public set is
+logged at start from the same table. The test `every_registered_route_is_in_the_public_set_or_closed`
+enumerates the tables against a running gateway with a bearer set: each public route answers without one, and
+every other registered route answers 401. A router merged with `with_http_routes` has no table and cannot be
+enumerated, but it is closed by construction: an undeclared route is never in the public set
+(`an_undeclared_merged_route_outside_the_gated_prefixes_answers_401`). skillrunner's `/mgmt` dashboard is such a
+route, so it needs a bearer. A companion that publishes a route to callers with no Mycelium credential declares it
+public: `mycelium-agentfacts`' `GET /.well-known/agent-facts.json` and `GET /.well-known/agent-facts/domain.json`
+are to be declared by SR1's second PR, and until then answer 401 on a credentialed gateway.
 
 ### Cross-origin reads: what a listed page can see
 
