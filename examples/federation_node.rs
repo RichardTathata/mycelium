@@ -384,7 +384,7 @@ async fn run_node(role: &str) {
         },
     });
     if secure {
-        // `secure-multi-domain` (adopter-surface Y7): the single-domain twenty and the federation
+        // `secure-multi-domain` (adopter-surface Y7): the single-domain twenty-one and the federation
         // family. A closed HTTPS gateway (the node identity's certificate), identity proofs, an
         // egress allow-list, durable persistence, and exclusive outcomes only from an electorate.
         cfg.profile = Some(profile.clone());

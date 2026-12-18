@@ -122,7 +122,7 @@ for n in foodbank-gw foodbank-1 kitchen-gw kitchen-1; do bash fleet.sh doctor "$
 grep -h '^start(): ' doctor/*.txt
 ```
 
-Each node should read `start(): would start` under `profile: secure-multi-domain rev 1`. A node that reads anything
+Each node should read `start(): would start` under `profile: secure-multi-domain rev 2`. A node that reads anything
 else names the unmet guarantee on its own line; fix that before going on — the report would only repeat it.
 
 Two lines worth knowing before you read them:

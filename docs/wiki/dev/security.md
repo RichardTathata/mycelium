@@ -19,9 +19,11 @@ Four layers, all additive/opt-in (`src/agent/rbac.rs`, gateway middleware in
 3. **OAuth2 scope gateway ACLs:** `gateway_scoped_tokens` maps bearer→`resource:verb`
    scopes; deny-by-default (unmapped route ⇒ `admin`). `/health|/ready|/stats|/metrics`
    stay public (M16 edge criterion). **Merged application routers** (`with_http_routes` —
-   every companion's gateway surface, A2A) get the same bearer-then-scope layer on their
-   `/gateway/…` paths via a prefix-guarded `route_layer` (`gateway_auth_if_gateway_path`);
-   their paths outside `/gateway/` stay public by construction. *Fixed 2026-09-04:* the
+   every companion's gateway surface) get the same bearer-then-scope layer on every route and
+   their fallback; since SR1 (`deprecations.md` §233) the default-closed layer (`route_policy_gate`)
+   decides on `MatchedPath`, and only a route declared public (`DeclaredRoutes`) answers without a
+   bearer — until then a prefix test on the raw path left a merged path outside `/gateway/` public
+   by construction (`gw.extra_routes_auth`). *Fixed 2026-09-04:* the
    layer wrapped only the library's nested router, so `/gateway/reason/route`,
    `/gateway/wiki/ingest`, `/gateway/tuple/put` … answered without a bearer while the
    companion docs claimed coverage — gates in core and `mycelium-reason`, ledger entry
