@@ -13,9 +13,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   default-feature builds failed `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p <crate>` (reason 9 errors,
   guardrails 3, effects 1), each a link to an item that exists only under a feature (`serve_model`, `ModelReg`,
   `DataClassPolicy`, `reason_router`, `InferenceRouter::call_as`, `check_caller`, `guarded_rpc_serve`,
-  `tuple_consumer`): those are plain code spans naming the feature (a feature-conditional link definition does not
-  work: without it the bare ``[`x`]`` is still an unresolved link). `make doc-check`, `make doc-check-companions` and
-  CI's Clippy job run every feature-bearing companion's default build beside its feature-set line — these three, plus
+  `tuple_consumer`): those are plain code spans naming the feature (a feature-conditional link definition with a
+  fallback would keep the link, at the cost of a crate-root link in the default build; testing.md). `make doc-check`, `make doc-check-companions` and
+  CI's Clippy job run every feature-bearing companion's default build but wasm-host's beside its feature-set line — these three, plus
   tuple-space, wiki and blackboard, which were already clean. Reason, guardrails and effects each gain a
   `[package.metadata.docs.rs]` table with the gate's feature set (reason `llm,gateway,ollama,knowledge,compliance`,
   guardrails `compliance,gateway,metrics-export`, effects `metrics,tuple-space,envelope`): the tables, judged by

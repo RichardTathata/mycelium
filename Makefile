@@ -187,7 +187,7 @@ doc-check:
 ## doc-check-companions — the companions `check` does not already compile (`check-full` runs it; CI's Clippy job runs
 ## every line): rustdoc, warnings denied, public items. Feature sets as testing.md lists them: the wiki's is the union of
 ## its features (no CI job builds that set), the coop examples' is `metrics` only (its `wasm` bins would compile wasmtime).
-## Each feature-bearing crate also runs with default features (here and in doc-check): a doc linking an item behind a
+## Each feature-bearing companion but wasm-host also runs with default features (here and in doc-check): a doc linking an item behind a
 ## feature fails there.
 .PHONY: doc-check-companions
 doc-check-companions:

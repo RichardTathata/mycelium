@@ -52,10 +52,12 @@ Three shapes recur. **An outer `///` on a `pub mod` beside the module's own `//!
 link in the combined doc from the *parent* scope, so a module's links to its own items break (`consent_key`,
 `sim_seam`); keep a module's docs in one place. **A link to an item behind a feature the doc build lacks** — a test
 switch, a `test-support` helper, `mycelium_sim`, and a shipped feature the default build lacks (`llm`, `gateway`,
-`compliance` in a companion) — is plain backticks naming the feature. A feature-conditional link definition
-(``#![cfg_attr(feature = "x", doc = "[`y`]: crate::y")]``) does not help: without it rustdoc still resolves the bare
-``[`y`]`` as an intra-doc link and fails (tried 2026-12-18 on `mycelium-effects`'s `tuple_consumer`), and the only way
-round is duplicating the sentence under `cfg_attr(not(…))`. So is **a link from a public doc to a private
+`compliance` in a companion) — is plain backticks naming the feature. A link that works in both builds is possible but not used: after a
+blank doc line, ``#![cfg_attr(feature = "x", doc = "[`y`]: crate::y")]`` beside a fallback
+``#![cfg_attr(not(feature = "x"), doc = "[`y`]: crate#features")]`` passes `-D warnings` both ways (#1035's review,
+2026-12-18, on `mycelium-effects`), at the cost of a link to the crate root in the default build; without the blank
+line the definition joins the paragraph and is not read as one, and without the fallback the bare ``[`y`]`` is
+unresolved. So is **a link from a public doc to a private
 item** (the published page cannot follow it). **Core cannot link up** to `mycelium`'s items (`GossipAgent`,
 `ConsensusHandle`); it names them in backticks. **A module `lib.rs` re-exports from the private `agent`**
 (`pub use agent::door;`) is inlined at the crate root, so its `//!` links resolve from the root whatever outer doc it

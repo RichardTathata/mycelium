@@ -265,7 +265,7 @@ jobs:
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium --features tls,metrics,a2a,llm,compliance,test-frame-filter,provisional-consent-grade,provisional-ca-generation
       # The companions (`make doc-check` and `doc-check-companions`); feature sets as docs/wiki/dev/testing/testing.md lists
       # them (the wiki's is the union of its features; the coop examples' is `metrics` only, no wasmtime). Each
-      # feature-bearing companion runs with default features too: a doc linking an item behind a feature fails there.
+      # feature-bearing companion but wasm-host runs with default features too: a doc linking an item behind a feature fails there.
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-sim
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-tuple-space --features gateway,metrics
       - run: RUSTDOCFLAGS="$RUSTDOCFLAGS -D warnings" cargo doc --no-deps -p mycelium-tuple-space
