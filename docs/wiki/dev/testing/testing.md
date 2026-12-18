@@ -57,7 +57,7 @@ blank doc line, ``#![cfg_attr(feature = "x", doc = "[`y`]: crate::y")]`` beside 
 ``#![cfg_attr(not(feature = "x"), doc = "[`y`]: crate#features")]`` passes `-D warnings` both ways (#1035's review,
 2026-12-18, on `mycelium-effects`), at the cost of a link to the crate root in the default build; without the blank
 line the definition joins the paragraph and is not read as one, and without the fallback the bare ``[`y`]`` is
-unresolved. So is **a link from a public doc to a private
+unresolved. Plain backticks also serve **a link from a public doc to a private
 item** (the published page cannot follow it). **Core cannot link up** to `mycelium`'s items (`GossipAgent`,
 `ConsensusHandle`); it names them in backticks. **A module `lib.rs` re-exports from the private `agent`**
 (`pub use agent::door;`) is inlined at the crate root, so its `//!` links resolve from the root whatever outer doc it
