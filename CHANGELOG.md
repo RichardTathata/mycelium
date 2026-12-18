@@ -9,6 +9,30 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Security: wasmtime 51.0.1 → 51.0.2 for RUSTSEC-2026-0691, -0692 and -0693** (2026-12-18; rust-ecosystem-watch W4). The three
+  advisories were published on 2026-12-17 against 51.0.1, and CI's `audit` job failed on every PR. `wasmtime` and
+  `wasmtime-wasi` now require `51.0.2` in `mycelium-wasm-host/Cargo.toml`, so a downstream build cannot resolve
+  51.0.1. The rest of the family moves with them in `Cargo.lock`: `wasmtime-environ`, `wasmtime-wasi-io`, the
+  `wasmtime-internal-*` crates, `wiggle*` and `pulley-*` to 51.0.2, and `cranelift-*` 0.138.1 → 0.138.2. No other
+  lockfile in the repo contains wasmtime. Cargo also re-pointed `hyper-util` 0.1.20, `quinn` and `quinn-udp` 0.5.16 from
+  `socket2` 0.5.9 to 0.6.4; both versions were already in the graph, and nothing was added or removed. 51.0.2 declares the same `rust-version` (1.97.0) and the same `default`
+  features as 51.0.1. No Mycelium code changes. As configured, the host is not exposed to any of the three:
+  - **RUSTSEC-2026-0691** (a nested entry on an async fiber gets a fresh stack limit): the host never runs a guest on
+    an async fiber. The bindings are sync (`bindgen!` without `async`, `mycelium-wasm-host/src/host.rs:30`), WASI is
+    linked with `p2::add_to_linker_sync` (`host.rs:526`), the guest is instantiated and called synchronously
+    (`host.rs:546`, `call_handle` at `host.rs:640`), and no `call_async` or `instantiate_async` appears in the crate.
+    The engine also keeps wasmtime's default `max_wasm_stack` (512 KiB) and `async_stack_size` (2 MiB)
+    (`host.rs:412-425`), which the advisory names as not affected.
+  - **RUSTSEC-2026-0692** (Winch's `table.copy`, `table.fill` and `table.init`): Winch is not compiled in. The
+    feature list (`mycelium-wasm-host/Cargo.toml`, the `wasmtime` dependency) names `cranelift` and not `winch`, no
+    `winch-*` crate is in `Cargo.lock`, and the engine sets no `Strategy`, so it compiles with Cranelift.
+  - **RUSTSEC-2026-0693** (GC on another thread misses Wasm stack roots): the GC proposal is on. The `gc`,
+    `gc-copying`, `gc-drc` and `gc-null` features are compiled in, and wasmtime 51 enables the proposal by default
+    (Wasm 3.0) unless `wasm_gc(false)` is called, which `host.rs:412-425` does not do. The defect needs a host function
+    that moves its `Caller` or `Store` to another thread while a guest call is on the stack. The host's imports,
+    including WASI p2's sync imports (which receive a `WasiCtxView`, not a `Caller` or `Store`), receive no `Caller`
+    or `Store` (the `bindgen!` trait methods get `&mut HostState`), so none can do that.
+
 - **rustdoc gates the companions' default builds, and three companions gain docs.rs tables** (2026-12-18). Doc comments, build config and docs only; no behaviour change. Their
   default-feature builds failed `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p <crate>` (reason 9 errors,
   guardrails 3, effects 1), each a link to an item that exists only under a feature (`serve_model`, `ModelReg`,

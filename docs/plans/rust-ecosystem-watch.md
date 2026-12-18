@@ -107,9 +107,9 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
   - The Rust goal to bring `wasm32-wasip3` to tier 2 ([goal](https://goals.rust-lang.org/2026/wasm-components.html)):
     not confirmed stable as of 2026-11-10.
 - **Where Mycelium is:**
-  - The host links WASI 0.2 synchronously (`mycelium-wasm-host/src/host.rs:524`,
-    `wasmtime_wasi::p2::add_to_linker_sync`), on wasmtime 51.0.1, the current line (`mycelium-wasm-host/Cargo.toml`),
-    since 2026-12-06. It was on 48.0.11, the LTS line, from 2026-12-05 (v2.41.0, and v2.41.1), because 50.x and 51.x need Rust
+  - The host links WASI 0.2 synchronously (`mycelium-wasm-host/src/host.rs:526`,
+    `wasmtime_wasi::p2::add_to_linker_sync`), on wasmtime 51.0.2, the current line (`mycelium-wasm-host/Cargo.toml`),
+    since 2026-12-06 (51.0.1; 51.0.2 since 2026-12-18). It was on 48.0.11, the LTS line, from 2026-12-05 (v2.41.0, and v2.41.1), because 50.x and 51.x need Rust
     1.97.0 and the toolchain was then 1.96.0. `wasmtime-wasi` is built with `p1` and `p2` only: WASI 0.3 (`p3`, in 51's
     default) is not compiled in.
   - On 51, component-model async and wide arithmetic are at wasmtime's Tier 1 (`docs/stability-tiers.md` at v51.0.1);
@@ -339,3 +339,4 @@ security PATCH, not a watch.
 | 2026-12-08 | maintainer + Claude | **W5 `plan`:** the maintainer agreed a post-quantum plan, [`post-quantum.md`](post-quantum.md): PQ1 (the hybrid key exchange on every TLS path, built in its first PR), PQ2 (crypto agility, a design ADR), PQ3 (hybrid signatures, blocked upstream). W5's spike question answered while building PQ1: an embedder-installed aws-lc-rs default would have reached the mesh and gateway (they read the process default), but not the bulk fetch or federation edge (they named `ring`); and the minimal core TLS build already compiled aws-lc-rs. |
 | 2026-12-09 | Claude | **W5 `adopted`:** PQ1 (#940) released in v2.42.0; W4's wasmtime 51 (#928) and Rust 1.97 (#923) and W10/W11 (#915) released in the same tag. |
 | 2026-12-13 | Claude | **W9:** `humantime`'s exit opened (`object_store` 0.14.3, published 2026-12-13, carries apache/arrow-rs-object-store#938; the `advisory-exits` job failed on `main` naming RUSTSEC-2026-0542) and was taken the same day: the wasm host's floor is `object_store` 0.14.3, `humantime` is out of `Cargo.lock`, and RUSTSEC-2026-0542's ignore and watch row are removed (#909 closed). State stays `watch` for `chrono` (RUSTSEC-2026-0543, #908), which needs upstream's next breaking release. |
+| 2026-12-18 | Claude | **W4:** wasmtime 51.0.1 → 51.0.2 for RUSTSEC-2026-0691, -0692 and -0693 (published 2026-12-17; CI's audit was failing every PR on them). Same `rust-version` (1.97.0) and `default` features; no source change; the requirement is now `51.0.2`. None reachable as configured: the host never enters a guest on an async fiber (0691), Winch is not compiled in (0692), and the GC proposal is on but no host import receives a `Caller` or `Store` to move to another thread (0693). No state change. |
