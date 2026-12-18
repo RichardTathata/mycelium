@@ -1042,10 +1042,15 @@ it `LocalApplication::AlreadyCurrent` or `Superseded`, the newer copy was append
 costs disk work and, under `async` or `os`, can crowd out appends and degrade the replica-sync rung. **Not built:**
 `apply_inbound_then_append` today skips only `Refused`, so an anti-entropy answer still re-appends (and under `flush`
 takes lead units for) entries the node holds; correct under LWW replay, a cost only. **The build enumerates first**
-every path that applies a record to the store without its WAL append landing — for example an append dropped under
-`async` or `os` when the writer's channel is full (`WalHandle::append_try` drops silently, `persistence.rs`), and any
-snapshot or replay path. Where such a path exists, a later copy's re-append is today the only repair of that record's
-disk copy, and not re-appending would remove it; the build closes or answers each before it stops the re-append.
+every path that applies a record to the store without its WAL append landing: a received record's append dropped
+under `async` or `os` when the writer's channel is full (`WalHandle::append_inbound` → `queue_without_ack`, a
+`try_send`, `persistence.rs`); a local write's `append_try`, a `try_send` in every sync mode; a poisoned writer; the
+spawned `wal.append` of a control kind's evidence (`mycelium-core/src/ops.rs:133`); and an `append_sync` that fails
+after its apply (`src/consensus.rs:1170`, `:4208`). These drops are counted in `dropped_appends`, not silent. The
+periodic snapshot repairs such a record anyway: `snapshot_body` scans the whole store and merges the WAL tail, every
+`snapshot_interval_secs` (300 by default, `mycelium-core/src/config.rs:1149`) or sooner at the WAL threshold. So a
+later copy's re-append only narrows the crash window before the next snapshot; it is not the only repair. The build
+states, for each path, what that narrower window costs once the re-append stops.
 
 **2. The snapshot merges the WAL tail before truncating.** `do_snapshot` reads `wal.bin` (every
 record since the last truncation) and folds it into the store scan under the store's own

@@ -298,9 +298,16 @@ it, in the five-state vocabulary:
      every non-operator publisher. Today only `0` is refused, so a very large `call_deadline_ms` would read as bounded
      while meaning no deadline. **The memory cap is the operator's, in `[hosts]`**: a new setting that `[hosts]`
      validates and the provisioner passes to `with_memory_limit` (`host.rs:270`), defaulting to the host's current limit,
-     `DEFAULT_MEMORY_LIMIT_BYTES` = 256 MiB (`mycelium-wasm-host/src/host.rs:101`); the decision sets no new number. An
-     entry's signed `mem_bytes` is a **request, honoured only downward**: an instance gets the lesser of the two, so a
-     publisher can ask for less and never for more than the operator set.
+     `DEFAULT_MEMORY_LIMIT_BYTES` = 256 MiB (`mycelium-wasm-host/src/host.rs:101`); the decision sets no new number.
+     `[hosts]` validation refuses `0` and any value above 4 GiB, the wasm32 address space, so a huge setting cannot
+     read *enforced* while meaning no limit (the lead's decision of 2026-12-18, under the maintainer's delegation; no
+     new default). For a **wasm instance**, an entry's signed `mem_bytes` is a **request, honoured only downward**: the
+     instance's limit is the lesser of the request and the cap. `mem_bytes = 0` means *not declared* (the provisioner's
+     guards, `mycelium-wasm-host/src/provisioner.rs:751`, `:755`; the shipped descriptors at
+     `object_store_source.rs:435`, `:469`), so the operator's cap applies. An entry whose `mem_bytes` exceeds the cap is
+     **refused at election**, as the provisioner already refuses one that exceeds the memory headroom (`Err("memory")`,
+     `provisioner.rs:751`–`765`), and is not installed to run with less memory than its signed requirement. The rule
+     is the wasm runtime's: `mem_bytes` is shared with blob and model entries, whose memory this cap does not set.
    - `host.component_no_ambient`: no filesystem, environment, network or subprocess, with the clocks and randomness grant
      **stated in the promise, not narrowed**: a guest reads the wall and monotonic clocks and the secure random source.
      Making a guest's time and entropy replay belongs with the sim work, not this row.
@@ -319,7 +326,9 @@ it, in the five-state vocabulary:
      while non-operator publishers are trusted, `accept_unsigned` set, or the deadline off or above the cap.
    - *not_applicable*: no capability host is attached. That covers an embedded node, the `mycelium` binary, and a
      stem with no `[hosts]` table, which attaches nothing. The component ids also read *not_applicable* when `[hosts]`
-     declares no wasm kind (above).
+     declares no wasm kind (above). The two core-declared `stem.activation_*` ids read *not_applicable* on any node that
+     attaches no activation policy, such as an embedded node or the `mycelium` binary; otherwise the profiles'
+     revision would refuse every node that is not a stem.
    - *not_in_build*: unused, because a build without the host hosts nothing, and *not_applicable* says so truthfully.
    - *not_verifiable_here*: an `ExternalPrerequisite`, `host.os_bounded`, for what only the OS can bound: CPU share and
      the process's memory (cgroup or ulimit).
@@ -354,8 +363,13 @@ it, in the five-state vocabulary:
 - `a_deadline_above_60s_reads_not_configured`: `call_deadline_ms` of 60 001 reads *not_configured* naming the setting;
   60 000 reads *enforced*.
 - `the_operator_memory_cap_bounds_an_instance_and_a_signed_request_only_lowers_it`: a `[hosts]` cap below 256 MiB bounds
-  an instance's growth; an entry whose signed `mem_bytes` is below the cap gets its request, and one above it gets the
-  cap. Seen failing first: today the cap is fixed and `mem_bytes` is not read.
+  an instance's growth; a wasm entry whose signed `mem_bytes` is below the cap gets its request as its limit, one with
+  `mem_bytes = 0` gets the cap, and one above the cap is refused at election. `[hosts]` with a cap of `0` or above
+  4 GiB is refused by validation. Seen failing first: today the instance limit is fixed at 256 MiB, and `mem_bytes`
+  is read only for the election's headroom check and the in-flight reservation (`provisioner.rs:627`, `:751`–`765`),
+  never as the instance's limit.
+- `a_node_without_a_stem_reads_the_activation_ids_not_applicable`: an embedded node and the `mycelium` binary's start
+  path, under the profiles' new revision, read both `stem.activation_*` ids *not_applicable* and start.
 - `the_activation_ids_are_core_declared_and_the_stem_no_longer_registers_them`: the profiles require both
   `stem.activation_*` ids, and the stem's start path registers neither (a registration of a core id is refused).
 - `a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids`: `Provisioner::new` on a started node with no
@@ -376,7 +390,9 @@ counted and *not_applicable*, stated as a limit.
   `stem.activation_*` ids move to the core-declared form in the same change (the migration §234 covers), and the
   profiles' revision requires them.
 - **The deadline cap is 60 s.**
-- **Memory is configurable by the operator in `[hosts]`.** The signed `mem_bytes` is a request, honoured only downward.
+- **Memory is configurable by the operator in `[hosts]`.** The signed `mem_bytes` is a request, honoured only downward
+  for a wasm instance; above the cap the entry is refused at election. (The cap's bound, above 0 and at most 4 GiB, is
+  the lead's, under the maintainer's delegation.)
 - **The clocks and randomness grant is stated in the promise, not narrowed** now. Replay belongs with the sim work.
 - **A late `Provisioner::new`** (on a started node with no attached policy) **is refused when the selected profile
   requires the host ids.** Otherwise it is warned and counted as before.
@@ -449,4 +465,4 @@ restart re-evaluation if absent), or a sentence naming the plan row that already
 
 SR4 first: it is buildable and its findings may add rows. SR2 can follow at any time, because it changes no behaviour.
 SR1 and SR3 are buildable since the maintainer's decisions of 2026-12-18, are each a MINOR, and carry §233 and §234.
-SR1 is built first; CR6 builds on its route table afterwards.
+SR1 is built before CR6, which builds on its route table afterwards.
