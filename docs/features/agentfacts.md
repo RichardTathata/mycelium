@@ -23,9 +23,14 @@ fails verification: detection, not prevention.
 This feature is turned on in code, from the `mycelium-agentfacts` crate, on a node with a `tls` identity — without one
 `agent-facts.json` answers `503`; `domain.json` is served either way, listing the board's verified fields.
 
-- [`agent_facts_router`](../../mycelium-agentfacts/src/http.rs) with [`FactsOptions`](../../mycelium-agentfacts/src/lib.rs)
-  (`endpoints`, `locality`, `ttl_secs`, an optional `revocation` head), mounted with `with_http_routes` before `start()`.
-  The routes sit outside the `/gateway` scope wall: no token reaches them and none is needed.
+- [`mount_agent_facts`](../../mycelium-agentfacts/src/http.rs) with [`FactsOptions`](../../mycelium-agentfacts/src/lib.rs)
+  (`endpoints`, `locality`, `ttl_secs`, an optional `revocation` head), before `start()`. Both routes are **declared
+  public** with their reasons ([`agent_facts_routes`](../../mycelium-agentfacts/src/http.rs), SR1's `DeclaredRoutes`,
+  handed over with `with_declared_routes`), so they answer without a bearer even on a gateway with a credential model,
+  and sit outside the `/gateway` scope wall: no token is needed. A router merged with `with_http_routes` would be gated
+  instead ([deprecations §233](../guide/deprecations.md#233-every-gateway-route-is-closed-unless-declared-public-unreleased-sr1)).
+- `on_a_credentialed_gateway_each_public_route_answers_without_a_bearer` and
+  `every_route_is_declared_public_with_a_reason`, in [`mycelium-agentfacts/src/http.rs`](../../mycelium-agentfacts/src/http.rs).
 - [`publish_field`](../../mycelium-agentfacts/src/crdt.rs) to add a signed field to the domain board — republish it within
   `ttl_secs`, or it drops off the board as stale;
   [`read_verified_fields`](../../mycelium-agentfacts/src/crdt.rs) and [`domain_facts`](../../mycelium-agentfacts/src/crdt.rs)

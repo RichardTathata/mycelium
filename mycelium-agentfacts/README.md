@@ -22,15 +22,16 @@ that serializer changes; the substrate-derived core never does. (ROADMAP §16 pr
 
 ## Edge endpoint
 
-`agent_facts_router(agent, opts)` mounts a public, un-gated `GET /.well-known/agent-facts.json` on
-the agent's embedded gateway (via `with_http_routes`) that serves the freshly-built signed document
+`mount_agent_facts(&agent, opts)` declares `GET /.well-known/agent-facts.json` (and the domain board) **public** on
+the agent's embedded gateway (SR1's `DeclaredRoutes`, via `with_declared_routes`, so it answers without a bearer even
+on a gateway with a credential model; `agent_facts_routes` returns the declared routes unmounted) and serves the freshly-built signed document
 with `Cache-Control: max-age=<ttl>` — the TTL-scoped `facts_url` the quilt **pulls**. Deliberately
 outside the `/gateway` scope wall (publicly fetchable + cryptographically verified, never
 token-gated). Run-dark: nothing is published until the operator mounts it.
 
 ```rust,ignore
 let opts = FactsOptions { endpoints: vec![..], locality: Some("eu-west".into()), ttl_secs: 300 };
-agent.with_http_routes(mycelium_agentfacts::agent_facts_router(Arc::clone(&agent), opts));
+mycelium_agentfacts::mount_agent_facts(&agent, opts);   // agent: Arc<GossipAgent>
 agent.start().await?;   // GET /.well-known/agent-facts.json
 ```
 
@@ -51,7 +52,7 @@ anti-entropy** is the convergent, concurrent-safe merge.
 ## Status
 
 - **M16-A complete:** model + `from_agent` builder + `to_nanda_jsonld` + `SignedFacts`/`verify` +
-  edge endpoint (`agent_facts_router`).
+  edge endpoint (`mount_agent_facts`, `agent_facts_routes`).
 - **M16-B complete:** per-field signed CRDT layer (`publish_field` / `read_verified_fields`),
   proven single-node (LWW + forgery rejection) and **cross-node** (intra-domain gossip + verify).
 - **Edge ⇄ CRDT integration:** `GET /.well-known/agent-facts/domain.json` serves the

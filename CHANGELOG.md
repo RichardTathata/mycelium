@@ -9,6 +9,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **`mycelium-agentfacts` declares its routes public** (2026-12-18, SR1's agentfacts PR; `deprecations.md` §233).
+  `GET /.well-known/agent-facts.json` and `GET /.well-known/agent-facts/domain.json` are handed to the gateway through
+  `DeclaredRoutes::public`, each with its reason, so on a gateway with a credential model they answer without a bearer
+  again (under SR1's first PR they answered `401`). **Source break, named by the compiler:** `agent_facts_router` is
+  gone; `mount_agent_facts(&agent, opts)` mounts the routes with `with_declared_routes`, and `agent_facts_routes(agent,
+  opts)` returns them as `DeclaredRoutes`; `AGENT_FACTS_PATH` and `DOMAIN_FACTS_PATH` name the two paths. The release
+  blocker `SR1_AGENTFACTS_UNDECLARED` and its self-test cases are removed from `scripts/check-release-blockers.sh`,
+  whose self-test reads the repository itself again; `--release` reports no blocker. *Check:* `cargo test -p
+  mycelium-agentfacts -- on_a_credentialed_gateway_each_public_route_answers_without_a_bearer
+  every_route_is_declared_public_with_a_reason`; `scripts/check-release-blockers.sh --release`.
 - **Every gateway route is closed unless declared public** (2026-12-18, SR1's first PR;
   `docs/plans/external-security-review-2026-12-17.md`; `deprecations.md` §233). **Behaviour change** on a gateway with
   a credential model. A router merged with `with_http_routes` is now gated, every route of it and its fallback:

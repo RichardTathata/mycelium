@@ -249,7 +249,7 @@ AgentFacts is the node's self-certified, federation-facing metadata (see
 the lens (from the `mycelium-agentfacts` crate) before `start`:
 
 ```rust
-agent.with_http_routes(mycelium_agentfacts::agent_facts_router(agent.clone(), opts));
+mycelium_agentfacts::mount_agent_facts(&agent, opts);   // declared public: no bearer needed
 ```
 
 Then anyone can pull and verify it:

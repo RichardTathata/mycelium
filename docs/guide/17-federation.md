@@ -5,7 +5,7 @@ Federation is **two edges**, and conflating them is the mistake this chapter exi
 | | **Public discovery** (part 1) | **Federated domains** (part 2) |
 |---|---|---|
 | Question | *what does this domain say about itself?* | *who may invoke what, between partners?* |
-| Who may read | **anyone** — un-gated by design | one named partner, per grant |
+| Who may read | **anyone** — declared public, so no credential is needed even on a credentialed gateway | one named partner, per grant |
 | Trust | the **fetcher's** decision, from a self-signed document | **bilateral**, from a trust bundle you populate deliberately |
 | Shape | one well-known document | a credential bound to *this call*, and a filtered catalogue |
 | Crate surface | `mycelium-agentfacts` | `mycelium::federation` |
@@ -25,7 +25,7 @@ Operators run part 2 from [operations/federation.md](../operations/federation.md
 
 ## Part 1 · Public discovery — AgentFacts
 
-*Un-gated by design: anyone may pull this, and trust is theirs to decide.*
+*Public by declaration: anyone may pull this, with no Mycelium credential, and trust is theirs to decide.*
 
 ### Concept
 
@@ -46,7 +46,7 @@ This is the `mycelium-agentfacts` crate.
 sequenceDiagram
     participant B as domain B (coop-b)<br/>separate cluster + CA
     participant A as domain A (coop-a)<br/>edge gateway
-    A->>A: advertise route/optimize; mount agent_facts_router
+    A->>A: advertise route/optimize; mount_agent_facts
     B->>A: GET /.well-known/agent-facts.json
     A-->>B: self-signed JSON-LD {capabilities, identity_pubkey, sig}
     B->>B: verify signature against the embedded key (no shared CA)
@@ -56,12 +56,12 @@ sequenceDiagram
 
 ### Serve your facts (mount the edge)
 
-The edge runs **dark** — nothing is published until you mount the router and start the node. Mount
+The edge runs **dark** — nothing is published until you mount the routes and start the node. Mount
 it **before** `start`, and give it the facets the substrate doesn't itself know (your public edge
 URLs, an optional jurisdiction, the publish TTL):
 
 ```rust
-use mycelium_agentfacts::{agent_facts_router, FactsOptions};
+use mycelium_agentfacts::{mount_agent_facts, FactsOptions};
 
 let opts = FactsOptions {
     endpoints: vec![format!("http://{host}/.well-known/agent-facts.json")],
@@ -69,12 +69,16 @@ let opts = FactsOptions {
     ttl_secs:  30,                          // the quilt re-pulls after this (Cache-Control max-age)
     ..Default::default()                    // revocation: None (see below)
 };
-agent.with_http_routes(agent_facts_router(agent.clone(), opts));
+mount_agent_facts(&agent, opts);   // agent: Arc<GossipAgent>
 agent.start().await?;
 ```
 
-This mounts **two public routes**, deliberately *outside* the `/gateway` scope wall (AgentFacts are
-meant to be publicly fetchable and cryptographically verified, never token-gated):
+This mounts **two routes declared public** (SR1's `DeclaredRoutes`, each with its reason, handed over with
+`with_declared_routes`), deliberately *outside* the `/gateway` scope wall: AgentFacts are meant to be publicly
+fetchable and cryptographically verified, never token-gated. On a gateway with a credential model they still answer
+without a bearer; every other route keeps its own policy. A router merged with `with_http_routes` would be gated
+instead ([deprecations §233](deprecations.md#233-every-gateway-route-is-closed-unless-declared-public-unreleased-sr1)).
+`agent_facts_routes` returns the declared routes without mounting them:
 
 | Route | What it returns |
 |---|---|

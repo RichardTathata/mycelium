@@ -180,7 +180,7 @@ the notice.
 | 227 | an operator or embedder running `consensus_votes_to_proposer` on (§197); a dashboard or alert on `individual_flood_fallbacks`, `dropped_frames` or a node's outbound connection count; a proposer near its `max_connections` or `max_connections_per_source`; code that builds a `SystemStats` by struct expression | 2.44.0 (#874 PR 3a) | add `electorate_routes` and `electorate_route_floods` to a `SystemStats` literal (or build with `..`); re-baseline `individual_flood_fallbacks` (it falls for consensus traffic) and the connection counts: with the switch on, a node opens up to `k` more outbound connections (plus orphans of a removal race, brief with a non-zero `writer_idle_timeout_secs`), to proposers of its groups of at most `k` members | **Yes** for the `SystemStats` literal; **no** for the routes ([§227](#227-electorate-routes-a-voter-holds-a-direct-route-to-a-proposer-it-heard-while-consensus_votes_to_proposer-is-on-2440))  |
 | 228 | an operator who reads `commit_conflicts`, `mycelium_electorate_carry_conflicts_total`, the carry-conflict warning or a completion's `conflicts` while migrating between overlapping electorates with `consensus_record_acceptance_group` off at the carrier | unreleased (#1009) | read a new carry conflict as the stranded acceptance §107 describes; turn `consensus_record_acceptance_group` on at the carrier to prevent it | **No** — a counter and a report; nothing that is decided or read changes ([§228](#228-a-carry-superseded-at-the-live-record-counts-a-conflict-when-the-carriers-own-acceptor-holds-another-value-above-it-unreleased-1009)) |
 | 229 | every operator or embedder of a node that does not set `consensus_votes_to_proposer` (file, `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, or code); an operator who set it on in 2.42.0 or 2.43.0 (a plain group's votes return to the group's scope); an embedder whose in-process code reads other proposers' phase-2 votes; a dashboard or alert on `individual_flood_fallbacks`, `gossip_signals_delivered_total{kind="consensus.vote"}`, `electorate_route_floods` or a node's outbound connection count; a proposer near its `max_connections`; a verified electorate whose voters cannot dial its proposer | 2.44.0 (#874 PR 4) | nothing, to take the default; re-baseline those counters and connection counts; where an electorate's proposer cannot be dialled from its voters (about 1.7× the group scope's sends, measured), or to keep 2.43.0's default behaviour, set `consensus_votes_to_proposer = false` on the nodes concerned, in any order; to get one-send votes for a plain group, declare it an electorate | **No** — a behaviour change at run time on every node that does not opt out ([§229](#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)) |
-| 233 | an embedder or operator whose gateway has a credential model and that merges, with `with_http_routes`, a route or a fallback meant to answer without a bearer (in a `tls` build, also one under `/federation/`); an embedder whose routers register one path and method twice; an operator of `skillrunner` who opens `/mgmt` without a bearer; a tool that pins `secure-single-domain` rev 5 or `secure-multi-domain` rev 1 | unreleased (SR1) | declare such a route public with `GossipAgent::with_declared_routes` and `DeclaredRoutes::public`, with its reason; handle `start()`'s error for a route conflict (an abort under `panic = "abort"`); send a bearer to `/mgmt`; read the profiles at rev 6 and rev 2 | **No** — a behaviour change at run time ([§233](#233-every-gateway-route-is-closed-unless-declared-public-unreleased-sr1)) |
+| 233 | an embedder or operator whose gateway has a credential model and that merges, with `with_http_routes`, a route or a fallback meant to answer without a bearer (in a `tls` build, also one under `/federation/`); an embedder whose routers register one path and method twice; an operator of `skillrunner` who opens `/mgmt` without a bearer; a tool that pins `secure-single-domain` rev 5 or `secure-multi-domain` rev 1; a caller of `mycelium_agentfacts::agent_facts_router` | unreleased (SR1) | declare such a route public with `GossipAgent::with_declared_routes` and `DeclaredRoutes::public`, with its reason; handle `start()`'s error for a route conflict (an abort under `panic = "abort"`); send a bearer to `/mgmt`; read the profiles at rev 6 and rev 2; call `mycelium_agentfacts::mount_agent_facts` | **No** — a behaviour change at run time, except `agent_facts_router`'s removal ([§233](#233-every-gateway-route-is-closed-unless-declared-public-unreleased-sr1)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -10200,15 +10200,17 @@ was such a route, in no list (`docs/plans/external-security-review-2026-12-17.md
 
 **Who is affected.** An embedder or operator of a gateway with a credential model that merges, with
 `with_http_routes`, a route or a fallback meant to answer without a bearer: it now answers `401`.
-`mycelium-agentfacts`' two `/.well-known/agent-facts*` routes are such routes and answer `401` on a credentialed
-gateway until the companion declares them (SR1's agentfacts PR); `scripts/check-release-blockers.sh --release`
-refuses a release until then, naming `SR1_AGENTFACTS_UNDECLARED`. An embedder whose routers conflict: `start()` now
+`mycelium-agentfacts`' two `/.well-known/agent-facts*` routes were such routes: SR1's agentfacts PR declares them
+public, each with its reason, so they answer without a bearer. Its `agent_facts_router` is gone (a source break the
+compiler names): call `mount_agent_facts(&agent, opts)`, or hand `agent_facts_routes(agent, opts)` to
+`with_declared_routes`. An embedder whose routers conflict: `start()` now
 returns the error instead of the registration panicking. Anyone who opens skillrunner's `/mgmt` without a bearer.
 **A gateway with no credential model is unchanged**: `gateway_auth` admits every request there, declared or not. **The
 CORS preflight** is answered before the gate, and **the library's 404 and 405** are unchanged. **A mixed fleet sees
 nothing**: the change is per node and HTTP only; no wire change.
 
 **Will the compiler tell me?** No: `with_http_routes` keeps its signature, and the change is what its routes answer.
+Yes for `mycelium_agentfacts::agent_facts_router`, which is removed.
 
 **What you do.** Declare each route meant to be public:
 
@@ -10228,8 +10230,10 @@ skillrunner's `/mgmt`. Handle `start()`'s error where two of your routers could 
   a_route_conflict_refuses_start_with_nothing_started
   a_public_wildcard_a_public_gated_family_and_a_second_declaration_are_refused`; `cargo test --lib --features
   compliance -- a_merged_route_requires_its_declared_scope`; `cargo test --lib --
-  the_extra_routes_guarantee_reads_enforced_with_the_default_closed_layer the_secure_profiles_required_set_is_pinned`.
+  the_extra_routes_guarantee_reads_enforced_with_the_default_closed_layer the_secure_profiles_required_set_is_pinned`;
+  `cargo test -p mycelium-agentfacts -- on_a_credentialed_gateway_each_public_route_answers_without_a_bearer
+  every_route_is_declared_public_with_a_reason`.
 - **Code:** `src/agent/http/mod.rs` (`DeclaredRoutes`, `check_declaration`, `route_policy_gate`, `assemble_router`,
   `library_routes`, `A2A_ROUTES`, `FEDERATION_ROUTES`), `src/agent/http/authz.rs` (`DeclaredScope`, `gateway_auth`),
   `src/agent/lifecycle.rs` (the router assembled inside `start()`), `src/agent/guarantee.rs` (`gw.extra_routes_auth`,
-  the two profiles).
+  the two profiles), `mycelium-agentfacts/src/http.rs` (`agent_facts_routes`, `mount_agent_facts`).

@@ -302,7 +302,10 @@ an absent section.
   `/.well-known/agent-facts.json` (this node's own signed facts) and
   `/.well-known/agent-facts/domain.json` (the gossiped multi-author board). Public and
   cryptographically verified is the point; token-gating them would defeat it.
-- **It runs dark until mounted.** Nothing is published until you mount the router **before**
+- **Declared public.** `mount_agent_facts` hands both routes to the gateway declared public, with
+  their reasons (SR1's `DeclaredRoutes`), so they answer without a bearer on a gateway with a
+  credential model; every other route keeps its own policy.
+- **It runs dark until mounted.** Nothing is published until you mount the routes **before**
   `start()`. There is no "accidentally exposed" state.
 - **Needs a `tls` identity.** The facts are self-certified, so the signing key *is* the node's Ed25519
   identity. Without one the route answers **`503`** — the node is up but has nothing to self-certify.

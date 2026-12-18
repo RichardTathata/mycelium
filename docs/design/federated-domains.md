@@ -104,7 +104,8 @@ operator says where this node may talk to.
 ## 7. D25 — the NANDA boundary
 
 `mycelium-agentfacts` is already Mycelium's NANDA edge: self-certified, publicly fetchable, pulled rather than
-pushed, deliberately un-gated, with NANDA's field names isolated in one serializer. `FACTS_PREFIX` is `facts/`
+pushed, its two routes declared public (SR1's `DeclaredRoutes`, so they answer without a credential on a credentialed
+gateway), with NANDA's field names isolated in one serializer. `FACTS_PREFIX` is `facts/`
 (`mycelium-agentfacts/src/crdt.rs`, l. 24).
 
 Federation must not become a second discovery edge:

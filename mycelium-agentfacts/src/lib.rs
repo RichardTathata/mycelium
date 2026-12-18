@@ -30,7 +30,7 @@ mod knowledge;
 pub use crdt::{
     domain_facts, publish_field, read_verified_fields, NodeFacts, SignedField, FACTS_PREFIX,
 };
-pub use http::agent_facts_router;
+pub use http::{agent_facts_routes, mount_agent_facts, AGENT_FACTS_PATH, DOMAIN_FACTS_PATH};
 pub use knowledge::{ClaimError, claim, subject_for};
 
 /// Unix-ms now, through the substrate's replay seam (`mycelium::sim_seam::wall_now_ms`, the one

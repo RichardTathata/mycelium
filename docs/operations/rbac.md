@@ -238,8 +238,8 @@ enumerated, but it is closed by construction: an undeclared route is never in th
 (`an_undeclared_merged_route_outside_the_gated_prefixes_answers_401`). skillrunner's `/mgmt` dashboard is such a
 route, so it needs a bearer. A companion that publishes a route to callers with no Mycelium credential declares it
 public: `mycelium-agentfacts`' `GET /.well-known/agent-facts.json` and `GET /.well-known/agent-facts/domain.json`
-are to be declared by SR1's agentfacts PR, and until then answer 401 on a credentialed gateway (a release is refused
-until then: `SR1_AGENTFACTS_UNDECLARED` in `scripts/check-release-blockers.sh`).
+are declared public, each with its reason (`agent_facts_routes`, mounted by `mount_agent_facts`), and answer without a
+bearer on a credentialed gateway.
 
 ### Cross-origin reads: what a listed page can see
 
