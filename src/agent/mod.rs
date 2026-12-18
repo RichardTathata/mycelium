@@ -2621,8 +2621,8 @@ impl GossipAgent {
 #[cfg(feature = "gateway")]
 impl GossipAgent {
     /// Registers application-level axum routes to be merged into the embedded HTTP gateway.
-    /// **Every route it brings is gated** (SR1): on a gateway with a credential model it answers only
-    /// to a bearer, and under `compliance` only to the scope `required_scope` names for it —
+    /// **Every route it brings is gated** (SR1), and so is a fallback it sets: on a gateway with a
+    /// credential model it answers only to a bearer, and under `compliance` only to the scope `required_scope` names for it —
     /// deny-by-default `admin` for a path the library does not know. A route meant to answer without
     /// a credential, or under a scope of its own, is declared with
     /// [`with_declared_routes`](Self::with_declared_routes).
@@ -2668,7 +2668,8 @@ impl GossipAgent {
     /// under a scope — see [`DeclaredRoutes`]. A route declared public is the only kind a gateway with a
     /// credential model answers without a bearer; the declared public set is logged at start. Call before
     /// [`start`](Self::start), like [`with_http_routes`](Self::with_http_routes); may be called more than
-    /// once, and the routers are merged (axum panics on a path and method registered twice).
+    /// once. The routers are merged when the gateway's router is assembled, inside `start()`: two that
+    /// register one path and method make `start()` return an error, naming the conflict.
     pub fn with_declared_routes(&self, routes: DeclaredRoutes) {
         self.note_attachment("with_declared_routes");
         self.merge_declared_routes(routes);

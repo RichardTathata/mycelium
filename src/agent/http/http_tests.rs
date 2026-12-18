@@ -1975,11 +1975,105 @@ fn a_public_wildcard_a_public_gated_family_and_a_second_declaration_are_refused(
     assert!(refused(|| crate::DeclaredRoutes::new()
         .public("/app/x", "public", axum::routing::get(ok))
         .gated("/app/x", "app:write", axum::routing::post(ok))));
-    // One by one is how a `/.well-known` path is declared, and a gated wildcard is a gated wildcard.
+    // #1038's review, finding 3: a parameter in a public path's first segment matches `/gateway/…` (and any other
+    // family), and one under `/.well-known/` makes it a one-segment public prefix.
+    assert!(refused(|| crate::DeclaredRoutes::new().public("/{seg}/probe", "a parameter first", axum::routing::get(ok))));
+    assert!(refused(|| crate::DeclaredRoutes::new().public("/{seg}", "a parameter first", axum::routing::get(ok))));
+    assert!(refused(|| crate::DeclaredRoutes::new().public("/.well-known/{name}", "a one-segment prefix", axum::routing::get(ok))));
+    assert!(refused(|| crate::DeclaredRoutes::new().public("/.well-known/app/{name}.json", "a parameter under it", axum::routing::get(ok))));
+    // One by one is how a `/.well-known` path is declared, a parameter past a literal first segment is allowed (the
+    // library's `/bulk/{corr_id}`), and a gated wildcard is a gated wildcard.
     let fine = crate::DeclaredRoutes::<()>::new()
         .public("/.well-known/app.json", "a descriptor", axum::routing::get(ok))
-        .gated("/app/files/{*path}", "app:read", axum::routing::get(ok));
-    assert_eq!(fine.table().len(), 2);
+        .public("/bulk/{corr_id}", "a capability URL", axum::routing::get(ok))
+        .gated("/app/files/{*path}", "app:read", axum::routing::get(ok))
+        .gated("/{tenant}/report", "app:read", axum::routing::get(ok));
+    assert_eq!(fine.table().len(), 4);
+}
+
+/// #1038's review, finding 1: a fallback on a merged router answers every path no route matched, and `route_layer`
+/// does not reach a fallback — so it answered `/anything`, `/gateway/nope` and `/health/` without a bearer. The gate
+/// is on the merged router with `.layer`, so the fallback, which has no `MatchedPath`, goes through `gateway_auth`.
+/// The library's own answers are unchanged: a public path answers, its other methods 405. Seen failing first: 200
+/// from the fallback with no bearer.
+#[tokio::test]
+async fn a_merged_routers_fallback_is_gated() {
+    use axum::http::header::AUTHORIZATION;
+    async fn ok() -> &'static str { "ok" }
+    async fn fallback() -> &'static str { "fallback" }
+    let (agent, base) = sr1_node(|_| {}, |a| {
+        a.with_http_routes(axum::Router::new().route("/app/a", axum::routing::get(ok)).fallback(fallback));
+    }).await;
+    let client = reqwest::Client::new();
+    for path in ["/anything", "/gateway/nope", "/health/", "/.well-known/x"] {
+        assert_eq!(client.get(format!("{base}{path}")).send().await.unwrap().status(), 401, "{path}: the fallback is gated");
+    }
+    let r = client.get(format!("{base}/anything")).header(AUTHORIZATION, "Bearer secret").send().await.unwrap();
+    assert_eq!(r.status(), 200, "the bearer reaches the fallback");
+    assert_eq!(r.text().await.unwrap(), "fallback");
+    assert_eq!(client.get(format!("{base}/health")).send().await.unwrap().status(), 200, "a public path still answers");
+    assert_eq!(client.delete(format!("{base}/health")).send().await.unwrap().status(), 405, "and its other methods are the router's 405");
+    agent.shutdown().await;
+}
+
+/// Without a merged fallback the library's own 404 and 405 are unchanged: an unknown path is 404 with no bearer, a
+/// public path's other method 405.
+#[tokio::test]
+async fn without_a_merged_fallback_an_unknown_path_is_404() {
+    async fn ok() -> &'static str { "ok" }
+    let (agent, base) = sr1_node(|_| {}, |a| {
+        a.with_http_routes(axum::Router::new().route("/app/a", axum::routing::get(ok)));
+    }).await;
+    let client = reqwest::Client::new();
+    assert_eq!(client.get(format!("{base}/nope")).send().await.unwrap().status(), 404);
+    assert_eq!(client.delete(format!("{base}/health")).send().await.unwrap().status(), 405);
+    assert_eq!(client.delete(format!("{base}/app/a")).send().await.unwrap().status(), 401, "a merged route's other method is gated");
+    agent.shutdown().await;
+}
+
+/// #1038's review, finding 2: two routers that register one path and method conflict, and axum panics on the merge.
+/// Before SR1 that panic was at registration; the merge then moved into the spawned gateway task, where it left a
+/// node that started without a gateway. The router is assembled inside `start()`, so a conflict is its error. Seen
+/// failing first: `start()` returned `Ok`.
+#[tokio::test]
+async fn a_route_conflict_between_routers_is_an_error_of_start() {
+    async fn ok() -> &'static str { "ok" }
+    let start = |build: Box<dyn FnOnce(&GossipAgent)>| async move {
+        let gossip_port = alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = gossip_port;
+        cfg.http_port = Some(alloc_port());
+        cfg.gateway_auth_token = Some("secret".into());
+        let agent = GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg);
+        build(&agent);
+        let result = agent.start().await;
+        if result.is_ok() { agent.shutdown().await; }
+        result
+    };
+    let e = start(Box::new(|a| {
+        a.with_declared_routes(crate::DeclaredRoutes::new().public("/app/x", "one", axum::routing::get(ok)));
+        a.with_declared_routes(crate::DeclaredRoutes::new().gated("/app/x", "app:read", axum::routing::get(ok)));
+    })).await.expect_err("two declarations of one path and method");
+    assert!(e.to_string().contains("gateway"), "{e}");
+    start(Box::new(|a| {
+        a.with_http_routes(axum::Router::new().route("/library-overlap", axum::routing::get(ok)));
+        a.with_http_routes(axum::Router::new().route("/health", axum::routing::get(ok)));
+    })).await.expect_err("a merged route on a library path");
+    start(Box::new(|a| {
+        a.with_declared_routes(crate::DeclaredRoutes::new().public("/app/x", "one", axum::routing::get(ok)));
+        a.with_http_routes(axum::Router::new().route("/app/x", axum::routing::post(ok)));
+    })).await.expect("another method on a declared path merges; it is gated by its own router");
+    #[cfg(feature = "a2a")]
+    {
+        let gossip_port = alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = gossip_port;
+        cfg.http_port = Some(alloc_port());
+        cfg.gateway_auth_token = Some("secret".into());
+        let agent = GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a();
+        agent.with_http_routes(axum::Router::new().route("/a2a", axum::routing::post(ok)));
+        agent.start().await.expect_err("an application's own `/a2a` beside `with_a2a()`");
+    }
 }
 
 /// SR1 promise 4: a merged route declared with scope S refuses a bearer without S with 403, naming S, and admits
@@ -2010,26 +2104,6 @@ async fn a_merged_route_requires_its_declared_scope() {
     assert_eq!(body["required_scope"], "app:read", "the refusal names the declared scope");
     assert_eq!(get(Some("app-tok")).await.unwrap().status(), 200, "the declared scope admits");
     agent.shutdown().await;
-}
-
-/// SR1 promise 5: `gw.extra_routes_auth` is a guarantee with an id, resolving `enforced` with the default-closed
-/// layer on a gateway with a credential model, and both secure profiles require it. Seen failing first: the class
-/// was DOC-ONLY and no id resolved.
-#[test]
-fn the_extra_routes_guarantee_reads_enforced_with_the_default_closed_layer() {
-    use crate::agent::guarantee::{SECURE_MULTI_DOMAIN, SECURE_SINGLE_DOMAIN};
-    let node = |token: Option<&str>| {
-        let mut cfg = GossipConfig::default();
-        cfg.http_port = Some(1);
-        cfg.gateway_auth_token = token.map(str::to_owned);
-        GossipAgent::new(NodeId::new("127.0.0.1", 1).unwrap(), cfg)
-    };
-    let state = |a: &GossipAgent| a.guarantee_report().entry("gw.extra_routes_auth").expect("a registered id").resolution.state();
-    assert_eq!(state(&node(Some("secret"))), "enforced");
-    assert_eq!(state(&node(None)), "not_configured", "an open gateway gates nothing");
-    for profile in [&SECURE_SINGLE_DOMAIN, &SECURE_MULTI_DOMAIN] {
-        assert!(profile.required.contains(&"gw.extra_routes_auth"), "{} requires it", profile.name);
-    }
 }
 
 /// Scoped tokens on the node-level routes (compliance): `/mcp` needs `mcp:invoke`,

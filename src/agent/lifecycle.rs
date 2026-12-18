@@ -901,8 +901,20 @@ impl GossipAgent {
             };
             let srx   = self.shutdown_tx.subscribe();
             let extra = self.extra_routes.lock().unwrap_or_else(|e| e.into_inner()).take();
+            // The router is assembled here too, so two routers registering one path and method are `start()`'s
+            // error rather than a gateway task that never serves (#1038's review, finding 2).
+            let server = match super::http::run_http_server(prepared, ctx, srx, extra) {
+                Ok(server) => server,
+                Err(e) => {
+                    self.state.store(AgentState::Idle as u8, Ordering::Release);
+                    return Err(GossipError::InvalidField {
+                        field:  "gateway",
+                        reason: format!("the gateway cannot come up on {http_bind}: {e}"),
+                    });
+                }
+            };
             self.spawn_task(async move {
-                if let Err(e) = super::http::run_http_server(prepared, ctx, srx, extra).await {
+                if let Err(e) = server.await {
                     tracing::error!("HTTP server exited: {e}");
                 }
             });

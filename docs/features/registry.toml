@@ -246,8 +246,8 @@ name = "The HTTP gateway and its credentials"
 page = "http-gateway.md"
 example = "none"
 example_watch = ["http_gateway"]
-ids = ["cargo:mycelium/gateway", "guarantee:gw.not_open", "guarantee:gw.exposed_closed", "guarantee:gw.extra_routes_auth",
-       "guarantee:gw.token_tables", "rule:gateway.auth"]
+ids = ["cargo:mycelium/gateway", "guarantee:gw.not_open", "guarantee:gw.exposed_closed", "guarantee:gw.token_tables",
+       "rule:gateway.auth"]
 links = ["cargo:mycelium/compliance"]  # the token tables need it
 
 [[feature]]

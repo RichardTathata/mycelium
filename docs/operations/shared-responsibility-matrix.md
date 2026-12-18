@@ -95,7 +95,6 @@ and that a line no row covers says so and why.
 |---|---|
 | `gw.not_open` | Gateway access control (CC6) |
 | `gw.exposed_closed` | Gateway access control (CC6) |
-| `gw.extra_routes_auth` | Gateway access control (CC6) |
 | `gw.token_tables` | Gateway access control (CC6) |
 | `gw.oidc` | Operator authentication (SSO) (CC6) |
 | `id.oidc_exchange` | Operator authentication (SSO) (CC6) |

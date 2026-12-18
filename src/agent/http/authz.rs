@@ -220,17 +220,10 @@ pub(super) async fn a2a_optional_auth(ctx: Arc<HttpCtx>, mut request: Request, n
 pub(super) struct DeclaredScope(pub(super) &'static str);
 
 /// A route the library declared admitted by the federation evaluator (item 2 PR 8): a credential is
-/// required.
+/// required. `tls` only, like `Admission::Federation`: no other build mounts a federation route.
 #[cfg(feature = "tls")]
 pub(super) async fn federation_path_auth(ctx: Arc<HttpCtx>, request: Request, next: Next) -> Response {
     super::federation_http::federation_auth(Arc::clone(&ctx.agent_ctx), request, next).await
-}
-
-/// Without `tls` no federation route is mounted and no federation credential can be checked, so a route
-/// admitted by the federation evaluator is refused rather than served open.
-#[cfg(not(feature = "tls"))]
-pub(super) async fn federation_path_auth(_ctx: Arc<HttpCtx>, _request: Request, _next: Next) -> Response {
-    (StatusCode::UNAUTHORIZED, Json(json!({"error": "a federation credential is required"}))).into_response()
 }
 
 /// Map a presented bearer token to `(principal, scopes)`, or `None` if unrecognised.

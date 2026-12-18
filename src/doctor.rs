@@ -113,7 +113,6 @@ pub struct Doctor {
 pub const MATRIX_ROWS: &[(&str, &str)] = &[
     ("gw.not_open", "Gateway access control (CC6)"),
     ("gw.exposed_closed", "Gateway access control (CC6)"),
-    ("gw.extra_routes_auth", "Gateway access control (CC6)"),
     ("gw.token_tables", "Gateway access control (CC6)"),
     ("gw.oidc", "Operator authentication (SSO) (CC6)"),
     ("id.oidc_exchange", "Operator authentication (SSO) (CC6)"),
@@ -585,10 +584,10 @@ mod tests {
         let d = run(Some(&path));
         let refusal = d.refusal.clone().expect("secure-multi-domain over a bare configuration refuses");
         assert_eq!(refusal.stage, "profile", "{refusal:?}");
-        assert!(refusal.reason.contains("profile `secure-multi-domain` rev 2"), "{}", refusal.reason);
+        assert!(refusal.reason.contains("profile `secure-multi-domain` rev 1"), "{}", refusal.reason);
         assert!(refusal.reason.contains("[fed.domain_enforced: not_configured"), "{}", refusal.reason);
         let text = d.render();
-        assert!(text.contains("profile: secure-multi-domain rev 2"), "{text}");
+        assert!(text.contains("profile: secure-multi-domain rev 1"), "{text}");
         for id in ["fed.domain_enforced", "fed.pinned", "fed.body_bound", "fed.partner_slots", "fed.caller_named",
                    "fed.catalogue_signed", "fed.partner_egress", "fed.partner_posture", "fed.non_merger", "fed.clock_agreement"] {
             assert!(text.contains(&format!("  {id}: ")), "{id} is printed: {text}");

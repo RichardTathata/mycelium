@@ -11,6 +11,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Every gateway route is closed unless declared public** (2026-12-18, SR1's first PR;
   `docs/plans/external-security-review-2026-12-17.md`; `deprecations.md` §233). **Behaviour change** on a gateway with
+  a credential model. A router merged with `with_http_routes` is now gated, every route of it and its fallback:
+  until now a route outside `/gateway/`, `/a2a` and `/federation/` answered without a bearer, because the merged
+  routers were gated by a prefix test on the raw path (and, in a `tls` build, a merged route under `/federation/`
+  took the federation credential; it now takes `gateway_auth`). New `GossipAgent::with_declared_routes(DeclaredRoutes)`:
+  `DeclaredRoutes::public(path, reason, handler)` and `gated(path, scope, handler)` register a route with its
+  policy and yield the route table the default-closed layer decides on, by `MatchedPath`. Refused at registration:
+  a public wildcard, a public path whose first segment is a parameter or under `/gateway/` or `/federation/`, a
+  parameter under `/.well-known/` (declared path by path), and a path declared twice. Two routers that register one
+  path and method are now `start()`'s error; they panicked at registration before, and must not leave a node without
+  a gateway. The library's root routes are registered through the builder, and the public set (`/health`, `/ready`,
+  `/stats`, `/metrics`, `/bulk/{corr_id}`, the A2A card paths, `/a2a` admitted) is read from the tables;
+  `http::PUBLIC_PATHS` and `COMPANION_PUBLIC_PATHS` are gone. skillrunner's `/mgmt` now needs a bearer. A gateway with
+  no credential model, the CORS preflight, the library's 404 and 405 and the wire are unchanged.
+  `mycelium-agentfacts`' two `/.well-known/agent-facts*` routes answer `401` on a credentialed gateway until SR1's
+  agentfacts PR declares them; `scripts/check-release-blockers.sh --release` refuses a release until then
+  (`SR1_AGENTFACTS_UNDECLARED`). The guarantee `gw.extra_routes_auth` and the profiles' revision follow in their own
+  PR. *Check:* `cargo test --lib -- every_registered_route_is_in_the_public_set_or_closed`.
   a credential model. A router merged with `with_http_routes` is now gated, every route of it: until now a route
   outside `/gateway/`, `/a2a` and `/federation/` answered without a bearer, because the merged routers were gated by a
   prefix test on the raw path. New `GossipAgent::with_declared_routes(DeclaredRoutes)`: `DeclaredRoutes::public(path,

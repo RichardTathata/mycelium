@@ -347,18 +347,21 @@ pub(super) fn prepare_gateway(addr: SocketAddr, ctx: &Arc<TaskCtx>) -> Result<Pr
     })
 }
 
-/// Starts the axum HTTP server on `addr`. Returns when the agent shuts down
-/// (shutdown_rx fires) or if the listener fails to bind.
+/// Assembles the gateway's router and returns the server to run, which returns when the agent shuts
+/// down (shutdown_rx fires). Called **inside `start()`**, so a router that cannot be assembled — two
+/// routers registering one path and method, which axum refuses with a panic — is `start()`'s error,
+/// never a dead task behind a node that reports ready (#1038's review, finding 2; as `prepare_gateway`
+/// does for the bind and TLS).
 ///
 /// `extra_routes` holds the routers an embedder handed over before `start()` (state already
 /// attached), merged into the library router so application handlers share the port: those
 /// declared through [`DeclaredRoutes`], and those merged with `with_http_routes`, which are gated.
-pub(super) async fn run_http_server(
+pub(super) fn run_http_server(
     prepared:     PreparedGateway,
     ctx:          Arc<TaskCtx>,
     shutdown_rx:  watch::Receiver<bool>,
     extra_routes: Option<ExtraRoutes>,
-) -> Result<(), std::io::Error> {
+) -> Result<impl std::future::Future<Output = Result<(), std::io::Error>> + Send + 'static, std::io::Error> {
     #[cfg(feature = "metrics")]
     let prometheus = prometheus_handle(ctx.config.cluster_name.as_deref());
 
@@ -526,32 +529,13 @@ pub(super) async fn run_http_server(
     // `/mcp` and `/consensus/{*slot}` behind the same bearer-then-scope boundary as `/gateway/*`
     // (found by external review 2026-09-05: with a token set, `POST /mcp` `tools/call` still invoked
     // any tool in the cluster with this node's identity). `/gateway/*` keeps its own layer above.
-    let library = library_routes();
-    let mut table: Vec<DeclaredRoute> = library.table().to_vec();
-    let app = library
-        .into_gated(&state)
-        .nest("/gateway", gateway)
-        .with_state(Arc::clone(&state));
-
-    // Routes an embedder or companion hands the gateway (SR1). A declared router is gated by its own
-    // table; a router merged with `with_http_routes` is declared nothing, so every route it brings goes
-    // through `gateway_auth` — bearer, then the scope `required_scope` names (deny-by-default `admin`).
-    // Until SR1 the merged routers were gated by a prefix test on the raw path, and a route outside
-    // `/gateway/`, `/a2a` and `/federation/` answered without a bearer by construction.
-    let app = match extra_routes {
-        None => app,
-        Some(extra) => {
-            let mut app = app;
-            for declared in extra.declared {
-                table.extend(declared.table().iter().cloned());
-                app = app.merge(declared.into_gated(&state));
-            }
-            match extra.undeclared {
-                Some(undeclared) => app.merge(DeclaredRoutes::declare_paths(undeclared, &[]).into_gated(&state)),
-                None => app,
-            }
-        }
-    };
+    let (app, table) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| assemble_router(&state, gateway, extra_routes)))
+        .map_err(|panic| {
+            let why = panic.downcast_ref::<String>().map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("the routers could not be merged");
+            std::io::Error::other(format!("the gateway's routes conflict: {why}"))
+        })?;
 
     // Y3 (D28): cross-origin reads, only when the operator names the origins. Outermost, so a
     // browser's preflight (sent with no credential) is answered before `gateway_auth`; the read itself
@@ -593,14 +577,58 @@ pub(super) async fn run_http_server(
     let scheme = "HTTP server listening";
     info!(addr = %listener.local_addr().unwrap(), max_connections = bounds.max_connections,
           handshake_timeout = ?bounds.preface, "{scheme}");
-    listener::serve(
+    let transport_bounds = Arc::clone(&state.agent_ctx.transport_bounds);
+    Ok(listener::serve(
         listener,
         app,
         #[cfg(feature = "tls")] tls,
         bounds,
-        Arc::clone(&state.agent_ctx.transport_bounds),
+        transport_bounds,
         shutdown_rx,
-    ).await
+    ))
+}
+
+/// The library's routes, the `/gateway` nest and every router handed over, merged, with the route table the
+/// start log reads. axum panics on two routers that register one path and method; the caller turns that into
+/// `start()`'s error.
+fn assemble_router(state: &Arc<HttpCtx>, gateway: Router<Arc<HttpCtx>>, extra_routes: Option<ExtraRoutes>) -> (Router, Vec<DeclaredRoute>) {
+    let library = library_routes();
+    let mut table: Vec<DeclaredRoute> = library.table().to_vec();
+    let app = library
+        .into_gated(state)
+        .nest("/gateway", gateway)
+        .with_state(Arc::clone(state));
+
+    // Routes an embedder or companion hands the gateway (SR1). A declared router is gated by its own
+    // table; a router merged with `with_http_routes` is declared nothing, so every route it brings goes
+    // through `gateway_auth` — bearer, then the scope `required_scope` names (deny-by-default `admin`).
+    // Until SR1 the merged routers were gated by a prefix test on the raw path, and a route outside
+    // `/gateway/`, `/a2a` and `/federation/` answered without a bearer by construction.
+    let app = match extra_routes {
+        None => app,
+        Some(extra) => {
+            let mut app = app;
+            for declared in extra.declared {
+                table.extend(declared.table().iter().cloned());
+                app = app.merge(declared.into_gated(state));
+            }
+            match extra.undeclared {
+                // `.layer`, not `route_layer` (#1038's review, finding 1): a fallback on a merged router answers
+                // every path no route matched, and `route_layer` does not reach it. Under `.layer` the fallback,
+                // which has no `MatchedPath`, goes through `gateway_auth` like any other undeclared request. The
+                // library's router is merged *into* the layered one: where both carry axum's default fallback,
+                // `merge` keeps the argument's, so an unknown path stays the library's ungated 404; a custom
+                // fallback on the merged router is kept, and is gated.
+                Some(undeclared) => {
+                    let gate = RouteGate { http: Arc::clone(state), table: Arc::new(HashMap::new()) };
+                    undeclared.layer(middleware::from_fn_with_state(gate, route_policy_gate)).merge(app)
+                }
+                None => app,
+            }
+        }
+    };
+
+    (app, table)
 }
 
 // ── Declared routes (SR1, `docs/plans/external-security-review-2026-12-17.md`) ─────────────────
@@ -628,7 +656,9 @@ pub enum Admission {
     /// `POST /a2a`: a presented bearer or federation credential is resolved (an unrecognised one is
     /// `401`), none is `anonymous`, and the action evaluator decides (`a2a.admission`).
     A2a,
-    /// `/federation/*`: a federation credential is required.
+    /// `/federation/*`: a federation credential is required. Only in a `tls` build, the only one that mounts
+    /// a federation route or can check its credential.
+    #[cfg(feature = "tls")]
     Federation,
 }
 
@@ -660,9 +690,11 @@ pub struct DeclaredRoute {
 /// ```
 ///
 /// A path is declared once, with all its methods in one `MethodRouter`. A public path is whole: a
-/// wildcard (`{*rest}`) is refused, so `/.well-known` is never a public prefix and each path under it is
-/// declared one by one; so is a public path under `/gateway/` or `/federation/`, which are gated
-/// families. Each refusal is a panic at registration, as axum's own route conflicts are.
+/// wildcard (`{*rest}`) is refused, and so is a parameter in its first segment (it would match a gated
+/// family) or anywhere under `/.well-known/`, so `/.well-known` is never a public prefix and each path
+/// under it is declared one by one; so is a public path under `/gateway/` or `/federation/`, which are
+/// gated families. Each refusal is a panic here, in the builder. A conflict between two routers — one
+/// path and method registered by both — is `start()`'s error.
 pub struct DeclaredRoutes<S = ()> {
     router:     Router<S>,
     table:      Vec<DeclaredRoute>,
@@ -707,8 +739,9 @@ impl<S: Clone + Send + Sync + 'static> DeclaredRoutes<S> {
     }
 
     /// A router the library built elsewhere (A2A, the federation edge), with the policies of the paths it
-    /// mounts. A path the router mounts and `entries` does not name has no policy, so it is gated; with
-    /// `entries` empty, every route is — the treatment `with_http_routes` gives a router.
+    /// mounts. A path the router mounts and `entries` does not name has no policy, so it is gated. The
+    /// router has no fallback (the library's do not), so `route_layer` reaches every request it serves.
+    #[cfg_attr(not(any(feature = "a2a", feature = "tls")), allow(dead_code))]
     pub(crate) fn declare_paths(router: Router<S>, entries: &[(&str, RoutePolicy)]) -> Self {
         let mut table = Vec::with_capacity(entries.len());
         for (path, policy) in entries {
@@ -740,6 +773,13 @@ fn check_declaration(table: &[DeclaredRoute], path: &str, policy: RoutePolicy) {
             assert!(!reason.trim().is_empty(), "public route `{path}`: say why it is public");
             assert!(!path.contains("{*"),
                 "public route `{path}`: a public path is declared whole, never as a wildcard — declare each path under it");
+            // #1038's review, finding 3: a parameter in the first segment matches every family (`/{seg}/probe`
+            // serves `/gateway/probe`), and one under `/.well-known/` makes it a public prefix one segment deep.
+            let first = path[1..].split('/').next().unwrap_or("");
+            assert!(!first.contains('{'),
+                "public route `{path}`: a public path's first segment is literal, so it cannot match a gated family");
+            assert!(!(path.starts_with("/.well-known/") && path.contains('{')),
+                "public route `{path}`: a path under `/.well-known/` is declared whole, with no parameter");
             for family in ["/gateway", "/federation"] {
                 assert!(path != family && !path.starts_with(&format!("{family}/")),
                     "public route `{path}`: `{family}/` is a gated family; declare the route gated or mount it elsewhere");
@@ -776,6 +816,7 @@ async fn route_policy_gate(State(gate): State<RouteGate>, request: Request, next
     match policy {
         Some(RoutePolicy::Public { .. }) => next.run(request).await,
         Some(RoutePolicy::Admitted(Admission::A2a)) => a2a_optional_auth(gate.http, request, next).await,
+        #[cfg(feature = "tls")]
         Some(RoutePolicy::Admitted(Admission::Federation)) => federation_path_auth(gate.http, request, next).await,
         Some(RoutePolicy::Gated { scope }) => {
             #[cfg(feature = "compliance")]

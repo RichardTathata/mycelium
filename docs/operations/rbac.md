@@ -96,7 +96,7 @@ scope **or** `"*"`. Unmapped routes require `admin` (deny-by-default).
 > **Every route is closed unless declared public** (`gw.extra_routes_auth`, SR1; [deprecations
 > §233](../guide/deprecations.md)). A route handed to the gateway answers without a bearer only when it is
 > declared public, with its reason, through `GossipAgent::with_declared_routes` and `DeclaredRoutes::public`. A
-> router merged with `with_http_routes` declares nothing, so every route it brings is gated: a bearer, and the
+> router merged with `with_http_routes` declares nothing, so every route it brings, and its fallback, is gated: a bearer, and the
 > scope `required_scope` names for it — deny-by-default `admin` for a path not in the table above. A route
 > declared with `DeclaredRoutes::gated(path, scope, …)` requires that scope instead, and a `403` names it. The
 > layer decides on the route the router matched (`MatchedPath`), never on how the request's path is spelled.
@@ -229,7 +229,8 @@ the serving peer fetches it node-to-node with no shared bearer. **That is the wh
 surface the library mounts, and it is a table, not a list kept beside the router** (SR1): each route is
 registered with its policy — public with its reason, gated with its scope, or admitted by an evaluator (`/a2a`,
 `/federation/catalog`) — and the gate decides on that table. The A2A card paths are declared one by one;
-`/.well-known` is never a public prefix, because a public wildcard is refused at registration. The public set is
+`/.well-known` is never a public prefix, because a public wildcard, a parameter under `/.well-known/` and a parameter
+in a public path's first segment are refused at registration. The public set is
 logged at start from the same table. The test `every_registered_route_is_in_the_public_set_or_closed`
 enumerates the tables against a running gateway with a bearer set: each public route answers without one, and
 every other registered route answers 401. A router merged with `with_http_routes` has no table and cannot be
@@ -237,7 +238,8 @@ enumerated, but it is closed by construction: an undeclared route is never in th
 (`an_undeclared_merged_route_outside_the_gated_prefixes_answers_401`). skillrunner's `/mgmt` dashboard is such a
 route, so it needs a bearer. A companion that publishes a route to callers with no Mycelium credential declares it
 public: `mycelium-agentfacts`' `GET /.well-known/agent-facts.json` and `GET /.well-known/agent-facts/domain.json`
-are to be declared by SR1's second PR, and until then answer 401 on a credentialed gateway.
+are to be declared by SR1's agentfacts PR, and until then answer 401 on a credentialed gateway (a release is refused
+until then: `SR1_AGENTFACTS_UNDECLARED` in `scripts/check-release-blockers.sh`).
 
 ### Cross-origin reads: what a listed page can see
 

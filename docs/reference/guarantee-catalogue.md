@@ -2,15 +2,14 @@
 
 **Generated** from `core_guarantees()` (`src/agent/guarantee.rs`); do not edit. Regenerate with `UPDATE_GUARANTEE_CATALOGUE=1 cargo test --lib --features compliance,a2a the_checked_in_guarantee_catalogue_is_current`. A guarantee is a claim the startup report resolves against the node as built and configured — `enforced` · `not_configured` (the setting named) · `not_in_build` (the feature named) · `not_applicable` (the role fact named) · `not_verifiable_here` (external prerequisites, never counted). The plan is `docs/plans/guarantees-and-rule-catalogue.md`; the live report is `guarantee_report()` / `GET /gateway/guarantees`.
 
-Schema `mycelium.guarantees/1` · 42 core guarantees.
+Schema `mycelium.guarantees/1` · 41 core guarantees.
 
 ## The descriptors
 
 | Id | Rev | Subsystem | Kind | Promise | Needs | Enforcement points | Docs |
 |---|---|---|---|---|---|---|---|
 | <a id="gw.not_open"></a>`gw.not_open` | 2 | gateway | NodeEnforced | the HTTP gateway requires a credential on every non-public route | `gateway_auth_token`, or (`compliance`) a token table or `[oidc]` | `gateway_auth` | `docs/operations/rbac.md` |
-| <a id="gw.exposed_closed"></a>`gw.exposed_closed` | 1 | gateway | NodeEnforced | a gateway bound beyond loopback requires a credential — `start()` refuses an open one unless explicitly waived; on a credentialed node `/health`, `/ready`, `/stats`, `/metrics`, `/bulk/{id}` and the A2A descriptor stay public, `/a2a` admits an anonymous caller, and a route handed to the gateway is gated unless declared public (`gw.extra_routes_auth`) | `gateway_auth_token`, or (`compliance`) a token table or `[oidc]`, on any non-loopback `http_addr`; `gateway_allow_unauthenticated` unset | `GossipAgent::start`, `guarantee::gateway_exposure` | `docs/operations/production-readiness.md` |
-| <a id="gw.extra_routes_auth"></a>`gw.extra_routes_auth` | 1 | gateway | NodeEnforced | a route handed to the gateway — merged with `with_http_routes`, or declared with `with_declared_routes` — answers without a bearer only when it is declared public: the default-closed layer decides on the route the router matched (`MatchedPath`), never on how the request's path is spelled, and sends every other route through the credential layer, under its declared scope or `required_scope`'s (deny-by-default `admin`); `/a2a` keeps its evaluator and `/federation/*` its credential | `gateway`; a credential model (`gateway_auth_token`, or with `compliance` a token table or `[oidc]`) — the same predicate as `gw.not_open`; on an open gateway the layer admits every request | `http::route_policy_gate`, `gateway_auth` | `docs/operations/rbac.md` |
+| <a id="gw.exposed_closed"></a>`gw.exposed_closed` | 1 | gateway | NodeEnforced | a gateway bound beyond loopback requires a credential — `start()` refuses an open one unless explicitly waived; on a credentialed node `/health`, `/ready`, `/stats`, `/metrics`, `/bulk/{id}` and the A2A descriptor stay public, `/a2a` admits an anonymous caller, and a merged router's paths outside `/gateway/` are not gated | `gateway_auth_token`, or (`compliance`) a token table or `[oidc]`, on any non-loopback `http_addr`; `gateway_allow_unauthenticated` unset | `GossipAgent::start`, `guarantee::gateway_exposure` | `docs/operations/production-readiness.md` |
 | <a id="gw.token_tables"></a>`gw.token_tables` | 1 | gateway | NodeEnforced | scoped or named tokens close the gateway with a per-route scope floor | `compliance`; `gateway_scoped_tokens` / `gateway_named_tokens` | `gateway_auth`, `required_scope` | `docs/operations/rbac.md` |
 | <a id="gw.oidc"></a>`gw.oidc` | 1 | gateway | NodeEnforced | human operators authenticate to the gateway through the IdP, groups mapped to scopes | `compliance`; `[oidc]` | `gateway_auth`, `oidc::OidcVerifier` | `docs/operations/sso.md` |
 | <a id="id.oidc_exchange"></a>`id.oidc_exchange` | 1 | identity | NodeEnforced | this gateway exchanges an OIDC user's token at the IdP for every action it dispatches for them, for one DPoP-bound to its node key (identity-and-lifecycle I5): a node exchanges iff `exchange_token_endpoint` is set | `compliance`; `[oidc] exchange_token_endpoint` + `exchange_audience` + `exchange_client_id` + the secret's variable; `[tls]`; `gateway_caller_profile = secure` | `oidc_exchange::OidcExchanger` | `docs/features/gateway-sso.md` |
@@ -59,7 +58,6 @@ Each guarantee's resolution on an **unstarted** node (nothing attached) under th
 |---|---|---|---|---|
 | `gw.not_open` | not_applicable | not_applicable | not_applicable | enforced |
 | `gw.exposed_closed` | not_applicable | not_applicable | not_applicable | enforced |
-| `gw.extra_routes_auth` | not_applicable | not_applicable | not_applicable | enforced |
 | `gw.token_tables` | not_applicable | not_applicable | not_applicable | not_configured |
 | `gw.oidc` | not_applicable | not_applicable | not_applicable | not_configured |
 | `id.oidc_exchange` | not_configured | not_configured | not_configured | not_configured |
