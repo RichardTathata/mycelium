@@ -1,7 +1,9 @@
 # The external security architecture review of 2026-12-17 — four rows
 
-**Status:** rev 0.2, 2026-12-17. Rev 0.2 takes #1031's independent review: SR4's install and execute split was already built; SR3 attaches from `[hosts]` before `start()`; SR2's plant needs a normalising layer; SR1 supplies only the HTTP half of CR6's table. Four rows the maintainer asked for on 2026-12-17. **SR1–SR3 are proposed: awaiting
-the maintainer's decision**, not buildable. **SR4 is buildable as an audit**: it reads code and writes findings, and each
+**Status:** rev 0.3, 2026-12-18. Rev 0.3 records the maintainer's decisions of 2026-12-18, which accept all of SR1's
+and SR3's recommendations: **SR1 and SR3 are *buildable*** (decided 2026-12-18), SR1 first, and each row's decisions
+list now reads *Decided 2026-12-18*. Rev 0.2 took #1031's independent review: SR4's install and execute split was already built; SR3 attaches from `[hosts]` before `start()`; SR2's plant needs a normalising layer; SR1 supplies only the HTTP half of CR6's table. Four rows the maintainer asked for on 2026-12-17. **SR2 is
+proposed: awaiting the maintainer's decision**, not buildable. **SR4 is buildable as an audit**: it reads code and writes findings, and each
 gap it finds becomes a row of its own. The scope was read on `main` at `86b679a8` (v2.43.0 plus later merges); nothing
 was built or run for this plan. The ids SR1–SR4 were unused in `docs/` when it was written. Rows close on evidence
 (verification policy rule 2).
@@ -16,9 +18,9 @@ recommendations are architectural. This plan takes four of them as rows. The rev
 
 | The review recommends | Outcome |
 |---|---|
-| Every gateway route closed unless declared public | **SR1** (proposed) |
+| Every gateway route closed unless declared public | **SR1** (buildable, decided 2026-12-18) |
 | URL normalisation and authorisation proven to agree | **SR2** (proposed) |
-| The capability host's confinement in the production profiles | **SR3** (proposed) |
+| The capability host's confinement in the production profiles | **SR3** (buildable, decided 2026-12-18) |
 | Capability installation checked against integrity, authenticity, authorisation, confinement and lifecycle | **SR4** (buildable, as an audit) |
 | Replicated state signed by its owner | **Already tracked**: the owner-signed rule and its inventory ([owner-signed-records](../wiki/dev/owner-signed-records.md)), planned by group in the critique plan (CR2–CR5, [`external-critique-2026-11-12.md`](external-critique-2026-11-12.md)). The roster half is identity-and-lifecycle §9 O16, proposed in #1025 |
 | Provenance enforced where work runs | **Already tracked**: `prov.enforcement`, required by both production profiles (`src/agent/guarantee.rs:297`, `:339`; `with_provider_enforcement`) |
@@ -48,7 +50,7 @@ expose.** A row says which party makes each promise, what checks it, and which t
 
 ### SR1 · Every gateway route closed unless declared public
 
-**State (2026-12-17):** *proposed: awaiting the maintainer's decision.* It is a behaviour change, and
+**State (2026-12-18):** *buildable* (decided 2026-12-18; built before CR6). It is a behaviour change, and
 **`deprecations.md` §233 is reserved** for it. #1025 reserves §230–§232; checked against open PRs on 2026-12-17.
 
 **What exists today.** The gateway assembles one router in `run_http_server` (`src/agent/http/mod.rs:356`), in four
@@ -101,8 +103,8 @@ and no check found it. This plan found it by reading the code, which is the revi
    router, so that the C7 bypass matrix and `scripts/check-causal-doors.py` enumerate doors from it rather than from
    hand-kept lists. SR1's table covers the routes registered through the declared builder. Two things stay outside it.
    A router merged with `with_http_routes(Router)` is gated by default but cannot be enumerated. CR6 also covers doors
-   that are not HTTP: a member's direct call, and the SDK serve stream. The maintainer decides the order: SR1 first, or
-   the two together.
+   that are not HTTP: a member's direct call, and the SDK serve stream. **SR1 is built first** (decided 2026-12-18);
+   CR6 then builds on SR1's route table.
 
 **Each surface it touches:**
 
@@ -119,7 +121,8 @@ and no check found it. This plan found it by reading the code, which is the revi
 - **The CORS layer** (`mod.rs:577`) keeps answering a preflight before the gate.
 - **A gateway with no credential model** (development) still answers every request; `gateway_auth` admits all there,
   and this row changes nothing about that case.
-- **skillrunner's `/mgmt`** is either declared public or closed (a decision, below).
+- **skillrunner's `/mgmt`** is **closed**: registered gated, not declared public (decided 2026-12-18). Its page is
+  served only to a caller holding a bearer, as the gated routes it reads already are.
 
 **Checkable promises and their tests** (planned, each seen failing first where it can fail). Scope checks exist only
 under the `compliance` feature (`authz.rs:55`–`65`); without it, `gateway_auth` checks the bearer alone. So promise 4
@@ -138,16 +141,22 @@ runs under `--features compliance`, and the others in both the default lib run a
 4. A merged route declared with scope S refuses a bearer without S with 403, naming S.
    `a_merged_route_requires_its_declared_scope`.
 
-**Decisions for the maintainer:**
+5. `gw.extra_routes_auth` is a guarantee with an id that resolves *enforced* once the default-closed layer is in place,
+   and both secure profiles require it. `the_extra_routes_guarantee_reads_enforced_with_the_default_closed_layer`,
+   seen failing first: today the class is DOC-ONLY and no id resolves.
 
-- Whether skillrunner's `/mgmt` is declared public or closed.
-- Whether `gw.extra_routes_auth` becomes a guarantee with an id, resolving *enforced* rather than standing as a
-  DOC-ONLY class, and whether it joins the profiles.
-- The order of SR1 and CR6 (item 3 above).
+**Decided 2026-12-18:**
+
+- skillrunner's `/mgmt` is **closed**: gated, not declared public.
+- `gw.extra_routes_auth` becomes a **guarantee with an id**, resolving *enforced* when the default-closed layer is in
+  place rather than standing as a DOC-ONLY class, and it **joins the secure profiles** (`secure-single-domain` and
+  `secure-multi-domain`, a revision bump) in the same MINOR. §233 covers it.
+- **SR1 is built first.** CR6 builds on SR1's route table afterwards (item 3 above).
 
 **Compatibility.** This is a behaviour change for any embedder that relied on an unlisted public route outside the
 prefixes. §233 says how to declare such a route public, and what a mixed fleet sees (nothing: the change is per-node
-HTTP only, with no wire change). It is a MINOR. The rbac.md public-surface paragraph is rewritten from "a review rule"
+HTTP only, with no wire change). It also covers the profiles' revision that requires `gw.extra_routes_auth`, and that
+skillrunner's `/mgmt` now needs a bearer. It is a MINOR. The rbac.md public-surface paragraph is rewritten from "a review rule"
 to the table.
 
 **Does not:** decide authorisation beyond the bearer and scope layer (CR6's single door function is its own row); gate
@@ -222,7 +231,7 @@ The property runs in both the default lib run and the `compliance` run, because 
 
 ### SR3 · The wasm host's confinement in the production profiles
 
-**State (2026-12-17):** *proposed: awaiting the maintainer's decision.* Requiring new guarantees refuses a node that the
+**State (2026-12-18):** *buildable* (decided 2026-12-18). Requiring new guarantees refuses a node that the
 profiles admit today, so it is a behaviour change. **`deprecations.md` §234 is reserved** for it.
 
 **What exists today.** `secure-single-domain` rev 5 (`src/agent/guarantee.rs:267`–`307`) requires 20 guarantees, and
@@ -277,18 +286,25 @@ it, in the five-state vocabulary:
    report and the behaviour read one source.
    - **An attachment after `start()` is refused by name**, as `register_guarantee` is. A node that never attaches reads
      *not_applicable*.
-   - An embedder that builds a `Provisioner` on a started node without attaching is therefore reported *not_applicable*
-     while it hosts. `Provisioner::new` warns and counts that case (a late-attachment counter, as `note_attachment`
-     does), and the row states it as a limit.
-2. **The ids.** Candidates, for the maintainer:
-   - `host.component_bounded`: memory, table and deadline on, with the deadline **at or below a stated cap** (for
-     example 60 s; the cap is a decision); fuel set for every non-operator publisher. Today only `0` is refused, so a
-     very large `call_deadline_ms` would read as bounded while meaning no deadline.
+   - An embedder that builds a `Provisioner` on a started node without attaching: when the selected profile requires
+     the host ids, `Provisioner::new` **refuses**, naming the missing attachment (decided 2026-12-18). It returns
+     `Self` today (`mycelium-wasm-host/src/provisioner.rs:384`), so the refusal needs a fallible constructor, a source
+     break §234 names, or a provisioner that installs nothing and says why; the PR states which. Under any other
+     profile, or none, it warns and counts that case (a late-attachment counter, as `note_attachment` does), the node
+     is reported *not_applicable* while it hosts, and the row states that as a limit.
+2. **The ids** (decided 2026-12-18):
+   - `host.component_bounded`: memory, table and deadline on, with the deadline **at or below 60 s**; fuel set for
+     every non-operator publisher. Today only `0` is refused, so a very large `call_deadline_ms` would read as bounded
+     while meaning no deadline. **The memory cap is the operator's, in `[hosts]`**: a new setting that `[hosts]`
+     validates and the provisioner passes to `with_memory_limit` (`host.rs:270`), defaulting to today's 256 MiB. An
+     entry's signed `mem_bytes` is a **request, honoured only downward**: an instance gets the lesser of the two, so a
+     publisher can ask for less and never for more than the operator set.
    - `host.component_no_ambient`: no filesystem, environment, network or subprocess, with the clocks and randomness grant
-     stated in the promise.
+     **stated in the promise, not narrowed**: a guest reads the wall and monotonic clocks and the secure random source.
+     Making a guest's time and entropy replay belongs with the sim work, not this row.
    - `host.install_signed`: `trusted_publishers` non-empty, not `accept_unsigned` (from SR4).
-   - The two existing `stem.activation_*` ids, moved to the same core-declared form so a profile can require them.
-     **This is a migration.** `register_guarantee` refuses a core id (`guarantee.rs:505`–`511`, tested at `:1612`), so
+   - The two existing `stem.activation_*` ids, moved to the same core-declared form in the same change, and required by
+     the profiles' revision. **This is a migration.** `register_guarantee` refuses a core id (`guarantee.rs:505`–`511`, tested at `:1612`), so
      the stem must stop registering them at `mycelium-stem.rs:196`–`198` in the same change. §234 covers it.
 
    **A stem whose `[hosts].kinds` omits the wasm kind** runs no wasm component: `stem.rs:441`–`446` removes the
@@ -305,8 +321,9 @@ it, in the five-state vocabulary:
    - *not_in_build*: unused, because a build without the host hosts nothing, and *not_applicable* says so truthfully.
    - *not_verifiable_here*: an `ExternalPrerequisite`, `host.os_bounded`, for what only the OS can bound: CPU share and
      the process's memory (cgroup or ulimit).
-4. **The profiles.** A revision bump of both profiles requires these ids. A stem under `secure-single-domain` without
-   `fuel_per_call` is then refused at start, naming the setting. G12 allows a MINOR to add a requirement met by
+4. **The profiles.** A revision bump of both profiles requires these ids: the three `host.*` ids and the two
+   `stem.activation_*` ids. A stem under `secure-single-domain` without `fuel_per_call` is then refused at start,
+   naming the setting. G12 allows a MINOR to add a requirement met by
    configuration; §234 is the upgrade note.
 
 **Checkable promises and their tests** (planned):
@@ -318,8 +335,8 @@ it, in the five-state vocabulary:
   directory (`.preopened_dir(…)`), and for the socket, an allowing `socket_addr_check` or `.inherit_network()`. The
   test must fail on each plant, and pass again once the plant is removed.
 - `the_clocks_and_randomness_grant_is_as_stated`: the same fixture reads the wall clock and draws random bytes. The test
-  asserts that both are granted, as the promise states, so narrowing or widening the grant (a decision below) changes a
-  pinned test in the open.
+  asserts that both are granted, as the promise states (decided 2026-12-18: stated, not narrowed), so a later narrowing
+  or widening changes a pinned test in the open.
 - `a_node_with_no_capability_host_reads_not_applicable`.
 - `a_stem_without_agent_fuel_is_refused_under_secure_single_domain`: it runs the stem's start path with a `[hosts]`
   that trusts a non-operator publisher and sets no `fuel_per_call`.
@@ -332,18 +349,35 @@ it, in the five-state vocabulary:
 - `the_guarantee_and_the_hosts_behaviour_read_one_policy`: a change of the attached policy moves both, as ER36's
   review required of `stem.activation_confined` (`activation_sandbox.rs:1132`).
 - `a_host_policy_attached_after_start_is_refused_by_name`.
+- `a_deadline_above_60s_reads_not_configured`: `call_deadline_ms` of 60 001 reads *not_configured* naming the setting;
+  60 000 reads *enforced*.
+- `the_operator_memory_cap_bounds_an_instance_and_a_signed_request_only_lowers_it`: a `[hosts]` cap below 256 MiB bounds
+  an instance's growth; an entry whose signed `mem_bytes` is below the cap gets its request, and one above it gets the
+  cap. Seen failing first: today the cap is fixed and `mem_bytes` is not read.
+- `the_activation_ids_are_core_declared_and_the_stem_no_longer_registers_them`: the profiles require both
+  `stem.activation_*` ids, and the stem's start path registers neither (a registration of a core id is refused).
+- `a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids`: `Provisioner::new` on a started node with no
+  attached policy, under `secure-single-domain`'s new revision, is refused by name; the same call under no profile
+  warns and bumps the late-attachment counter (`a_late_provisioner_without_a_requiring_profile_is_warned_and_counted`).
 - `a_stem_attaches_its_host_policy_from_hosts_before_start`: the stem binary's start path, with the report read
   before the first install.
 
-**Does not:** stop a running guest on revocation (D9 stands); bound CPU share in-process; cover a `WasmHost` an embedder
-builds and drives without attaching a policy, which stays invisible to the report (*not_applicable*) and is stated as
-such.
+**Does not:** stop a running guest on revocation (D9 stands); bound CPU share in-process; narrow the clocks and
+randomness grant for replay (the sim work's); cover a `WasmHost` an embedder builds and drives without a `Provisioner`
+and without attaching a policy, which stays invisible to the report (*not_applicable*) and is stated as such. A late
+`Provisioner::new` is refused only under a profile that requires the host ids; under any other it stays warned,
+counted and *not_applicable*, stated as a limit.
 
-**Decisions for the maintainer:** the id set and names; the deadline cap; whether memory becomes configurable (from the signed
-`mem_bytes`, or `[hosts]`); whether the clocks and randomness grant is narrowed (a fixed clock, a seeded source) for
-replay; whether the profiles' revision also requires `stem.activation_*`; whether a late `Provisioner::new` (on a
-started node with no attached policy) is **refused** when the selected profile requires the host ids, rather than
-warned and counted as the row now states.
+**Decided 2026-12-18:**
+
+- **The ids:** `host.component_bounded`, `host.component_no_ambient` and `host.install_signed`. The two
+  `stem.activation_*` ids move to the core-declared form in the same change (the migration §234 covers), and the
+  profiles' revision requires them.
+- **The deadline cap is 60 s.**
+- **Memory is configurable by the operator in `[hosts]`.** The signed `mem_bytes` is a request, honoured only downward.
+- **The clocks and randomness grant is stated in the promise, not narrowed** now. Replay belongs with the sim work.
+- **A late `Provisioner::new`** (on a started node with no attached policy) **is refused when the selected profile
+  requires the host ids.** Otherwise it is warned and counted as before.
 
 **Size:** M.
 
@@ -412,5 +446,5 @@ restart re-evaluation if absent), or a sentence naming the plan row that already
 ## 3 · Sequence
 
 SR4 first: it is buildable and its findings may add rows. SR2 can follow at any time, because it changes no behaviour.
-SR1 and SR3 wait on the maintainer's decisions, are each a MINOR, and carry §233 and §234. If SR1 lands, CR6 builds on
-its route table.
+SR1 and SR3 are buildable since the maintainer's decisions of 2026-12-18, are each a MINOR, and carry §233 and §234.
+SR1 is built first; CR6 builds on its route table afterwards.

@@ -1036,6 +1036,12 @@ standing in for the writer through `WalHandle::from_parts`, `test-support`),
 `under_flush_every_record_the_reader_applied_is_on_disk_after_its_batchs_sync`,
 `under_flush_a_writer_held_at_its_sync_holds_the_reader_at_its_bounded_lead_and_leaves_room_for_local_appends` and
 `the_inbound_window_closes_at_enqueue_not_at_the_flush_ack` (`connection.rs`).
+**A received record the store already holds is not to be re-appended** (the maintainer's decision, 2026-12-18, on the
+question #1030 reported): when `apply_inbound` (`connection.rs`, through `store::apply_and_notify_reporting`) classifies
+it `LocalApplication::AlreadyCurrent` or `Superseded`, the newer copy was appended when it was applied, so re-appending
+costs disk work and, under `async` or `os`, can crowd out appends and degrade the replica-sync rung. **Not built:**
+`apply_inbound_then_append` today skips only `Refused`, so an anti-entropy answer still re-appends (and under `flush`
+takes lead units for) entries the node holds; correct under LWW replay, a cost only.
 
 **2. The snapshot merges the WAL tail before truncating.** `do_snapshot` reads `wal.bin` (every
 record since the last truncation) and folds it into the store scan under the store's own

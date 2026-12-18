@@ -493,6 +493,7 @@ name, on `what-is-proven.md`.
 #### CR6 · One door function for authorization *(L18; the critique's code area 1)*
 
 **State (2026-11-12):** *after wave 1b*; the text is ready. The route table derived from the router is the one D4 asks for before any schema.
+**Order (2026-12-18):** after SR1, whose route table it builds on (the maintainer's decision; [`external-security-review-2026-12-17.md`](external-security-review-2026-12-17.md#sr1)).
 
 **What:** one function that owns, for a governed call, the sequence every door repeats by hand — the protected
 kind refusal, the companion-kind gate, the preflight, the grant use, the dispatch, the release on a refusal before
