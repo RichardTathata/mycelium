@@ -180,18 +180,26 @@ doc-check:
 	$(DOC_CHECK_PROVISIONAL) -p mycelium --features tls,metrics,a2a,llm,compliance,test-frame-filter,provisional-consent-grade,provisional-ca-generation
 	$(DOC_CHECK) -p mycelium-sim
 	$(DOC_CHECK) -p mycelium-tuple-space --features gateway,metrics
+	$(DOC_CHECK) -p mycelium-tuple-space
 	$(DOC_CHECK) -p mycelium-reason --features llm,gateway,ollama,knowledge,compliance
+	$(DOC_CHECK) -p mycelium-reason
 
 ## doc-check-companions — the companions `check` does not already compile (`check-full` runs it; CI's Clippy job runs
 ## every line): rustdoc, warnings denied, public items. Feature sets as testing.md lists them: the wiki's is the union of
 ## its features (no CI job builds that set), the coop examples' is `metrics` only (its `wasm` bins would compile wasmtime).
+## Each feature-bearing companion but wasm-host also runs with default features (here and in doc-check): a doc linking an item behind a
+## feature fails there.
 .PHONY: doc-check-companions
 doc-check-companions:
 	$(DOC_CHECK) -p mycelium-wiki --features control-plane,llm,gateway,metrics,git-mirror,git-store,execution-authority
+	$(DOC_CHECK) -p mycelium-wiki
 	$(DOC_CHECK) -p mycelium-guardrails --features compliance,gateway,metrics-export
+	$(DOC_CHECK) -p mycelium-guardrails
 	$(DOC_CHECK) -p mycelium-blackboard --features gateway,metrics
+	$(DOC_CHECK) -p mycelium-blackboard
 	$(DOC_CHECK) -p mycelium-agentfacts
 	$(DOC_CHECK) -p mycelium-effects --features metrics,tuple-space,envelope
+	$(DOC_CHECK) -p mycelium-effects
 	$(DOC_CHECK) -p mycelium-commitment
 	$(DOC_CHECK) -p mycelium-coop-examples --features metrics
 

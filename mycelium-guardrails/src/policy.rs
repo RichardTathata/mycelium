@@ -145,7 +145,7 @@ impl Policy {
     // ── Tier C — authorized_callers (provider-rejected hard prevention) ─────────
 
     /// Tier C. Node-ids or role names that may invoke this node's guarded capabilities. The
-    /// real gate is invoke-time [`check_caller`](crate::check_caller); an empty list is open.
+    /// real gate is invoke-time `check_caller` (feature `compliance`); an empty list is open.
     /// Requires the `compliance` feature to enforce (and seal denials).
     pub fn authorized_callers<S: Into<Arc<str>>>(mut self, callers: impl IntoIterator<Item = S>) -> Self {
         self.authorized_callers = callers.into_iter().map(Into::into).collect();

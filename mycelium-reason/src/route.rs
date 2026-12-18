@@ -67,7 +67,7 @@ use crate::trace::TraceRecorder;
 /// | [`LOCALITY`](llm_meta::LOCALITY) | `Text` | serve side (the operator) | where inference runs: [`LOCALITY_IN_DOMAIN`](llm_meta::LOCALITY_IN_DOMAIN) (an engine on this fleet) or [`LOCALITY_EXTERNAL`](llm_meta::LOCALITY_EXTERNAL) (an endpoint off the mesh) — what an inference-routing policy decides on (post-360 row R) |
 ///
 /// Static attributes ride the profile once; dynamic ones (`warm`, `vram_used_mb`,
-/// `tokens_per_sec`) are refreshed via [`ModelReg::refresh_meta`] — the Ollama collector
+/// `tokens_per_sec`) are refreshed via `ModelReg::refresh_meta` (feature `llm`) — the Ollama collector
 /// (`feature = "ollama"`) drives that loop. A constraint on an attribute a provider does
 /// not advertise excludes that provider (the substrate's `CapFilter` rule) — so callers
 /// constrain only on what their fleet actually publishes.
@@ -357,7 +357,7 @@ pub enum RouteError {
     /// in `failures`.
     Cancelled { provider: NodeId, detail: String, failures: Vec<(NodeId, String)> },
     /// The gateway's action preflight refused the call for the HTTP client it was routed for
-    /// ([`InferenceRouter::call_as`]): nothing was dispatched. The fields are what every gateway
+    /// (`InferenceRouter::call_as`, feature `gateway`): nothing was dispatched. The fields are what every gateway
     /// door answers with — the JSON-RPC `code`, the machine-readable `reason` (`action_denied`,
     /// `not_established`, …), the sentence, and the `data` object (`policy_revision`, `checked`, …).
     ///
@@ -368,7 +368,7 @@ pub enum RouteError {
     /// with their locality and reason; `data.data_class` is the request's class when it was classified.
     Refused { code: i32, reason: String, message: String, data: serde_json::Value },
     /// The request could not be classified (post-360 row R): a declared class the node's
-    /// [`DataClassPolicy`](crate::DataClassPolicy) does not have, or a class declared to a node that
+    /// `DataClassPolicy` (feature `gateway`) does not have, or a class declared to a node that
     /// classifies nothing. Nothing was routed.
     Unclassifiable(String),
 }
@@ -612,7 +612,7 @@ impl InferenceRouter {
     ///
     /// **This node's own action**: the RPC is framed as the node (`ServiceHandle::rpc_call`),
     /// which is right for an embedder routing in-process. A gateway door routing *for an HTTP
-    /// client* uses [`call_as`](Self::call_as), so the provider sees the client as the caller and
+    /// client* uses `call_as` (feature `gateway`), so the provider sees the client as the caller and
     /// the gateway's action preflight runs.
     pub async fn call(
         &self,

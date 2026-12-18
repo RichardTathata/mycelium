@@ -10,6 +10,12 @@ repository = "https://github.com/RichardTathata/mycelium"
 keywords = ["llm", "inference", "multi-agent", "distributed-systems", "tracing"]
 categories = ["network-programming", "asynchronous"]
 
+# docs.rs builds the full surface: without these the serve side (`serve_model`, `ModelReg`), the gateway routes, the
+# Ollama collector, the knowledge adapter and the audit anchor are absent. The same set is the crate's rustdoc gate
+# (`make doc-check`, CI's Clippy job), beside a default-feature line.
+[package.metadata.docs.rs]
+features = ["llm", "gateway", "ollama", "knowledge", "compliance"]
+
 [features]
 default = []
 # The serve side of wedge ① (ModelProfile / serve_model) — everything that touches

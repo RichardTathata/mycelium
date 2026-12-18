@@ -9,6 +9,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **rustdoc gates the companions' default builds, and three companions gain docs.rs tables** (2026-12-18). Doc comments, build config and docs only; no behaviour change. Their
+  default-feature builds failed `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p <crate>` (reason 9 errors,
+  guardrails 3, effects 1), each a link to an item that exists only under a feature (`serve_model`, `ModelReg`,
+  `DataClassPolicy`, `reason_router`, `InferenceRouter::call_as`, `check_caller`, `guarded_rpc_serve`,
+  `tuple_consumer`): those are plain code spans naming the feature (a feature-conditional link definition with a
+  fallback would keep the link, at the cost of a crate-root link in the default build; testing.md). `make doc-check`, `make doc-check-companions` and
+  CI's Clippy job run every feature-bearing companion's default build but wasm-host's beside its feature-set line — these three, plus
+  tuple-space, wiki and blackboard, which were already clean. Reason, guardrails and effects each gain a
+  `[package.metadata.docs.rs]` table with the gate's feature set (reason `llm,gateway,ollama,knowledge,compliance`,
+  guardrails `compliance,gateway,metrics-export`, effects `metrics,tuple-space,envelope`): the tables, judged by
+  `scripts/check-release-blockers.sh`, fix the set docs.rs would build if the crates were published (releases are git
+  tags only; RELEASING.md).
+  `tuple_consumer`): those are plain code spans naming the feature. `make doc-check-companions` and CI's Clippy job run
+  the three default lines beside their feature-set lines, and each crate gains a `[package.metadata.docs.rs]` table
+  with its gate's feature set (reason `llm,gateway,ollama,knowledge,compliance`, guardrails
+  `compliance,gateway,metrics-export`, effects `metrics,tuple-space,envelope`), so docs.rs no longer publishes their
+  default-only pages. `scripts/check-release-blockers.sh` reads every published crate's docs.rs table, these included.
 - **`src/agent/signal_ops.rs` and the empty `consensus_ops` module are removed** (2026-12-18). Source tree only; no
   behaviour or API change. `signal_ops.rs` was never declared as a module (no `mod signal_ops`), so its
   `GossipAgent::route_to` was never compiled. `src/agent/consensus_ops.rs` declared no items and nothing used it (its doc

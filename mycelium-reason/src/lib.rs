@@ -4,7 +4,7 @@
 //! bindings live in `docs/plans/mycelium-reason.md`; this crate is the **build** tier —
 //! the three wedges nothing without the mesh can offer:
 //!
-//! - **① Capability-routed inference** ([`InferenceRouter`], [`serve_model`]) — route each
+//! - **① Capability-routed inference** ([`InferenceRouter`], `serve_model` (feature `llm`)) — route each
 //!   call to a healthy model-serving node with no central proxy. Capability *resolution*
 //!   is load-blind, so this is a real routing layer: resolve → drop opaque nodes →
 //!   rank by pheromone fill + local in-flight reservations → fail over down the
@@ -14,7 +14,7 @@
 //!   `http://node:port/gateway/reason/v1` and its `model` field becomes an `llm/{model}`
 //!   route across the fleet. **Routing as policy** (post-360 row R): with an action evaluator
 //!   attached, each candidate's preflight sees the destination's declared locality
-//!   ([`llm_meta::LOCALITY`]) and — with a [`DataClassPolicy`] — the request's data class, and the
+//!   ([`llm_meta::LOCALITY`]) and — with a `DataClassPolicy` (feature `gateway`) — the request's data class, and the
 //!   router dispatches to the first candidate the policy permits (*confidential stays in the
 //!   domain*), refusing with every candidate named when none is. The class is declared, never
 //!   detected; the locality is the provider's declaration, never observed.
@@ -27,7 +27,7 @@
 //!   surface install progress. Demand half only; the install half is `model_deploy`.
 //!
 //! Plus the **content-addressed blob tier** ([`FsBlobStore`], [`MeshBlobStore`],
-//! [`spawn_blob_server`]) and gateway routes ([`reason_router`], feature `gateway`) that
+//! [`spawn_blob_server`]) and gateway routes (`reason_router`, feature `gateway`) that
 //! the Python LangGraph checkpointer consumes: metadata gossips in KV, payloads stay in
 //! the blob tier and are fetched (verified) from whichever peer holds them. The store is
 //! **bounded** — one blob at most [`MAX_BLOB_BYTES`], the store at most its quota
@@ -48,9 +48,9 @@
 //! `register_prompt_skill` (the `model_deploy` precedent), plus a parallel *attributed*
 //! metadata ad `llm-meta/{model-id}` — parallel because re-advertising the same
 //! `(node, ns, name)` with attributes would LWW-churn against the skill's own persist
-//! task. Both retract together via [`ModelReg`]. The ad's attribute names are the shared
+//! task. Both retract together via `ModelReg` (feature `llm`). The ad's attribute names are the shared
 //! vocabulary in [`llm_meta`] (`ctx_window`, `family`, `engine`, `warm`, `vram_used_mb`,
-//! …); the dynamic ones are kept current by [`ModelReg::refresh_meta`], driven for Ollama
+//! …); the dynamic ones are kept current by `ModelReg::refresh_meta`, driven for Ollama
 //! by the `ollama` feature's collector.
 //!
 //! ## Namespaces claimed
