@@ -1046,7 +1046,8 @@ every path that applies a record to the store without its WAL append landing: a 
 under `async` or `os` when the writer's channel is full (`WalHandle::append_inbound` → `queue_without_ack`, a
 `try_send`, `persistence.rs`); a local write's `append_try`, a `try_send` in every sync mode; a poisoned writer; the
 spawned `wal.append` of a control kind's evidence (`mycelium-core/src/ops.rs:133`); and an `append_sync` that fails
-after its apply (`src/consensus.rs:1170`, `:4208`). These drops are counted in `dropped_appends`, not silent. The
+after its apply (`src/consensus.rs:1170`, `:4208`). These drops are counted in `dropped_appends`, not silent, except a writer that has gone (`send_and_await` answers
+`Err`, and nothing persists). The
 periodic snapshot repairs such a record anyway: `snapshot_body` scans the whole store and merges the WAL tail, every
 `snapshot_interval_secs` (300 by default, `mycelium-core/src/config.rs:1149`) or sooner at the WAL threshold. So a
 later copy's re-append only narrows the crash window before the next snapshot; it is not the only repair. The build

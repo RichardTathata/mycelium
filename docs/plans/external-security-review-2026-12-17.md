@@ -391,8 +391,8 @@ counted and *not_applicable*, stated as a limit.
   profiles' revision requires them.
 - **The deadline cap is 60 s.**
 - **Memory is configurable by the operator in `[hosts]`.** The signed `mem_bytes` is a request, honoured only downward
-  for a wasm instance; above the cap the entry is refused at election. (The cap's bound, above 0 and at most 4 GiB, is
-  the lead's, under the maintainer's delegation.)
+  for a wasm instance. (Refusing an entry above the cap at election, and the cap's bound, above 0 and at most 4 GiB,
+  are the lead's, under the maintainer's delegation.)
 - **The clocks and randomness grant is stated in the promise, not narrowed** now. Replay belongs with the sim work.
 - **A late `Provisioner::new`** (on a started node with no attached policy) **is refused when the selected profile
   requires the host ids.** Otherwise it is warned and counted as before.

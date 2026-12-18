@@ -14,7 +14,7 @@ The maintainer accepted the recommendations put to him on 2026-12-18: ten decisi
   [runtime-invariants](../architecture/runtime-invariants.md) §Persistence.
   The build first enumerates every path that applies a record without its WAL append landing (a received record's
   `append_inbound` dropped under `async`/`os`, a local `append_try`, a poisoned writer, the spawned evidence append,
-  a failed `append_sync`; all counted in `dropped_appends`). The periodic snapshot (`snapshot_body`) repairs those
+  a failed `append_sync`; counted in `dropped_appends` except a writer that has gone). The periodic snapshot (`snapshot_body`) repairs those
   anyway, so a later copy's re-append only narrows the crash window before it.
 - SR3's memory cap is bounded above 0 and at most 4 GiB (the lead's decision); `mem_bytes = 0` means not declared; an
   entry above the cap is refused at election. The two `stem.activation_*` ids read *not_applicable* off a stem.
