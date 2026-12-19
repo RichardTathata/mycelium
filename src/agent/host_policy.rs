@@ -40,8 +40,10 @@ pub const HOST_CALL_DEADLINE_CAP_MS: u64 = 60_000;
 /// space. A limit above it bounds nothing a 32-bit guest can reach; `0` admits nothing and is no limit either.
 pub const HOST_MEMORY_LIMIT_MAX_BYTES: u64 = 4 << 30;
 
-/// The artifact kind a host runs components of (`HOSTABLE_KINDS`' `wasm-component`).
-pub const WASM_COMPONENT_KIND: &str = "wasm-component";
+/// The artifact kind a host runs components of (`HOSTABLE_KINDS`' `wasm-component`). An artifact kind, not a
+/// signal kind: named `…ARTIFACT` so the gateway doors' scan of `…KIND…` constants (`substrate_kind_tests`) does not
+/// read it as one.
+pub const WASM_COMPONENT_ARTIFACT: &str = "wasm-component";
 
 /// The `host.*` guarantees the core declares and resolves from an attached [`HostPolicy`].
 pub const HOST_GUARANTEE_IDS: &[&str] = &["host.component_bounded", "host.component_no_ambient", "host.install_signed", "host.os_bounded"];
@@ -171,7 +173,7 @@ impl HostPolicy {
     }
     /// Whether this host runs wasm components (`[hosts].kinds` names `wasm-component`).
     pub fn runs_components(&self) -> bool {
-        self.kinds.iter().any(|k| k == WASM_COMPONENT_KIND)
+        self.kinds.iter().any(|k| k == WASM_COMPONENT_ARTIFACT)
     }
     /// Whether an entry signed by a publisher other than the operator can install here: a trusted key that is not an
     /// operator key, or any entry at all under `accept_unsigned`.
@@ -239,7 +241,7 @@ pub(crate) fn install_signed(p: &HostPolicy) -> Resolution {
 pub(crate) const NO_HOST: &str =
     "no capability host attached: this node runs no component and installs nothing (an embedded node, the `mycelium` binary, a stem with no `[hosts]`)";
 /// The role fact for the component guarantees on a host that runs no component.
-pub(crate) const NO_COMPONENT_KIND: &str = "`[hosts].kinds` names no `wasm-component`: this host runs no component";
+pub(crate) const NO_COMPONENT_REASON: &str = "`[hosts].kinds` names no `wasm-component`: this host runs no component";
 
 /// Whether `profile` requires any `host.*` guarantee — when it does, a provisioner on a node with no host policy
 /// attached is refused ([`GossipAgent::require_host_policy`]).
@@ -369,7 +371,7 @@ mod tests {
     /// the host's 256 MiB and table limits, no threads, and the clocks-and-randomness context.
     fn bounded_hosts() -> HostsDecl {
         HostsDecl {
-            kinds: vec![WASM_COMPONENT_KIND.into(), "blob".into()],
+            kinds: vec![WASM_COMPONENT_ARTIFACT.into(), "blob".into()],
             trusted_publishers: vec!["ed25519:aa".into()],
             fuel_per_call: Some(1_000_000),
             ..HostsDecl::default()
@@ -513,7 +515,7 @@ mod tests {
         let blob_only = HostsDecl { kinds: vec!["blob".into()], fuel_per_call: None, ..bounded_hosts() };
         let r = attached(HostPolicy::from_hosts(&blob_only));
         for id in ["host.component_bounded", "host.component_no_ambient"] {
-            assert_eq!(resolution(&r, id), Resolution::NotApplicable { because: NO_COMPONENT_KIND }, "{id}");
+            assert_eq!(resolution(&r, id), Resolution::NotApplicable { because: NO_COMPONENT_REASON }, "{id}");
         }
         assert_eq!(state(&r, "host.install_signed"), "enforced");
         assert_eq!(state(&r, "host.os_bounded"), "not_verifiable_here", "the process still hosts installs");
@@ -576,7 +578,7 @@ mod tests {
     /// #1044's review, L3: the kind the component ids test for is one `[hosts].kinds` accepts.
     #[test]
     fn the_wasm_kind_is_a_hostable_kind() {
-        assert!(crate::capability_config::HOSTABLE_KINDS.contains(&WASM_COMPONENT_KIND));
+        assert!(crate::capability_config::HOSTABLE_KINDS.contains(&WASM_COMPONENT_ARTIFACT));
     }
 
     /// #1044's review, M1: under a profile that requires a `host.*` id, a host built with no policy attached is

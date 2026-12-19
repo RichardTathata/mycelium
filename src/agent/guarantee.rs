@@ -1346,7 +1346,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           &["mycelium_wasm_host::WasmHost::instantiate_compiled (InstanceLimits, epoch deadline, fuel)", "mycelium_wasm_host::FuelPolicy::budget_for"], "docs/features/hosted-components.md",
           |c| match super::host_policy::attached(c) {
               None => Some(super::host_policy::NO_HOST),
-              Some(p) if !p.runs_components() => Some(super::host_policy::NO_COMPONENT_KIND),
+              Some(p) if !p.runs_components() => Some(super::host_policy::NO_COMPONENT_REASON),
               Some(_) => None,
           },
           |c| super::host_policy::attached(c).map_or(Resolution::NotApplicable { because: super::host_policy::NO_HOST }, super::host_policy::component_bounded)),
@@ -1356,7 +1356,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           &["mycelium_wasm_host::WasmHost::instantiate_compiled (WasiCtxBuilder, no preopens)", "mycelium_wasm_host::confine"], "docs/features/hosted-components.md",
           |c| match super::host_policy::attached(c) {
               None => Some(super::host_policy::NO_HOST),
-              Some(p) if !p.runs_components() => Some(super::host_policy::NO_COMPONENT_KIND),
+              Some(p) if !p.runs_components() => Some(super::host_policy::NO_COMPONENT_REASON),
               Some(_) => None,
           },
           |c| super::host_policy::attached(c).map_or(Resolution::NotApplicable { because: super::host_policy::NO_HOST }, super::host_policy::component_no_ambient)),
