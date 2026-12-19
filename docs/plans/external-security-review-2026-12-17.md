@@ -316,15 +316,20 @@ Each promise next to what delivers it (`src/agent/http/route_normalisation_tests
 - *"It instantiates the pattern's parameters and applies one or more of the mutations above"*: `case()`, one to three
   `Mutation`s, one per listed form, plus `%5C` beside the raw backslash; letter case is applied to literal segments
   only (a parameter's value is case-sensitive by design, so upper-casing it names another value).
-  Parameters are short names or a companion's kind. The `http` crate accepts a raw backslash in
+  Parameters are short names or a companion's kind (on a kind route, every parameter is the kind in half the cases).
+  Two generated forms aim at a parameter: an unreserved character percent-encoded inside it, and an *escape*, its
+  value replaced with `..%2F` (or `../`) to the root and a public probe, or for a wildcard the climb appended
+  (`p0/../../health`). The router keeps the gated route, with the parameter holding `../`, so the decision must stay
+  the gated one; a companion's kind is never replaced, only appended to, since another kind is another value. The
+  `http` crate accepts a raw backslash in
   a path, so those forms reach the router; a target it refuses to parse would be counted unresolved, as hyper
   refuses it before any router.
 - *"Each request is sent three times … The wrong-scope bearer case is asserted only there"*: `Fixture::bearers`.
 - Promise 1, `normalised_and_canonical_urls_get_the_same_decision`; promise 2,
   `a_fixed_table_of_known_confusions_is_unresolved_or_equal` (every form at every position on every route, each kind
-  route also with a companion's kind, upper- and lower-case hex: 1253 forms in a default build, 1408 under
-  `compliance,a2a`; plus the listed forms spelled out, encoded and double-encoded dot segments and separators among
-  them, each failure naming its form). Both tests first check the oracle is not blind: every canonical form's stamp
+  route also with a companion's kind, upper- and lower-case hex, and every escape: 1343 forms in a default build, 1488
+  under `compliance,a2a`; plus the listed forms spelled out, encoded and double-encoded dot segments and separators and
+  four escapes from a gated parameter or wildcard to `/health` among them, each failure naming its form). Both tests first check the oracle is not blind: every canonical form's stamp
   names its own pattern.
 - Promise 3, *"A planted fault is seen failing first"*: the plant (not committed) wrapped the assembled router in a
   normalising layer that percent-decoded unreserved characters and collapsed `//`, stashing the raw path in an
@@ -335,6 +340,16 @@ Each promise next to what delivers it (`src/agent/http/route_normalisation_tests
   With the plant removed, both pass in the default, `compliance,a2a` and `tls,metrics,a2a,llm` builds. Since the
   review's blind-oracle guard, the same plant fails both tests earlier, as *"the oracle is blind"*: its wrapper hides
   `MatchedPath` from the stamp.
+  The review's round 3 added two plants, each seen failing both tests on the bypass itself, then removed (snapshot
+  copied back, `touch`ed) and passing:
+  - *Plant B*, the default-closed layer resolving the raw path (percent-decode, dot segments) and admitting a request
+    that resolves to a public probe: in the default build the property shrank to `GET /signals/..%2F..%2F..%2Fhealth`
+    (no bearer: 401 canonical, 200 mutated, route `/signals/{kind}`) and the table listed 44 of 1343 forms; under
+    `compliance,a2a` the property shrank to `GET /consensus/../../../health` (route `/consensus/{*slot}`) and the
+    table listed 44 of 1488.
+  - *Plant A*, `companion_kind_gate` reading the raw, undecoded kind (`compliance,a2a`): the property shrank to `GET
+    /gateway/mailbox/%62lackboard.b.post` (holder: 403 canonical, 200 mutated) and the table listed 67 of 1488.
+  Their shrunk cases joined the regressions file.
 - *"Does not: test a reverse proxy's normalisation"*: not tested.
 
 <a id="sr3"></a>

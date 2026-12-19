@@ -311,8 +311,15 @@ fn instantiate(pattern: &str, params: &[String]) -> String {
 /// offers none is left unchanged.
 #[derive(Clone, Copy, Debug)]
 enum Mutation {
-    /// An unreserved character (`ALPHA DIGIT - . _ ~`) percent-encoded, in upper- or lower-case hex.
-    PercentUnreserved { at: usize, lower: bool },
+    /// An unreserved character (`ALPHA DIGIT - . _ ~`) percent-encoded, in upper- or lower-case hex: the `at`-th
+    /// such character of the `seg`-th segment, a parameter's segment when `in_param` and the path has one.
+    PercentUnreserved { seg: usize, at: usize, lower: bool, in_param: bool },
+    /// An escape from a parameter to a public probe: the `target`-th parameter's value replaced with enough
+    /// `..` to climb to the root and then a public path (`..%2F..%2Fhealth`), or, with `append`, the climb and the
+    /// public path appended after it (`p0/../../health`, for a wildcard). `encoded` writes the separators `%2F`.
+    /// The router may resolve the result to the canonical's route with the parameter holding `../`; the decision
+    /// must then be the canonical's. A companion's kind is never replaced (another kind is another value).
+    Escape { target: usize, encoded: bool, append: bool },
     /// A separator other than the leading one written `%2F`.
     EncodedSlash(usize),
     /// A separator doubled: `//`.
@@ -335,6 +342,15 @@ enum Mutation {
     Nul(usize),
 }
 
+/// The public probes an escape aims at.
+const PUBLIC_PROBES: &[&str] = &["health", "ready", "stats", "metrics"];
+
+/// The indices of the segments that are not one of the pattern's literals: its parameters' values.
+fn param_segments(path: &str, literals: &[String]) -> Vec<usize> {
+    let s = slashes(path);
+    (0..s.len()).filter(|&k| !literals.iter().any(|l| *l == path[s[k] + 1..segment_end(path, k)])).collect()
+}
+
 /// The byte offsets of the path's separators.
 fn slashes(path: &str) -> Vec<usize> {
     path.match_indices('/').map(|(i, _)| i).collect()
@@ -354,10 +370,13 @@ impl Mutation {
         let replace = |at: usize, with: &str| format!("{}{with}{}", &path[..at], &path[at + 1..]);
         let insert = |at: usize, with: &str| format!("{}{with}{}", &path[..at], &path[at..]);
         match self {
-            Mutation::PercentUnreserved { at, lower } => {
-                let candidates: Vec<usize> = path.char_indices()
+            Mutation::PercentUnreserved { seg, at, lower, in_param } => {
+                let params = param_segments(path, literals);
+                let k = if in_param && !params.is_empty() { params[seg % params.len()] } else { seg % s.len() };
+                let (start, end) = (s[k] + 1, segment_end(path, k));
+                let candidates: Vec<usize> = path[start..end].char_indices()
                     .filter(|(_, c)| c.is_ascii_alphanumeric() || "-._~".contains(*c))
-                    .map(|(i, _)| i).collect();
+                    .map(|(i, _)| start + i).collect();
                 if candidates.is_empty() { return path.to_owned(); }
                 let i = candidates[at % candidates.len()];
                 let enc = format!("%{:02X}", path.as_bytes()[i]);
@@ -382,6 +401,24 @@ impl Mutation {
                 format!("{}{}{}", &path[..start], path[start..end].to_ascii_uppercase(), &path[end..])
             }
             Mutation::SemicolonParam(n) => insert(segment_end(path, n), ";p=1"),
+            Mutation::Escape { target, encoded, append } => {
+                let params = param_segments(path, literals);
+                if params.is_empty() { return path.to_owned(); }
+                let k = params[target % params.len()];
+                let public = PUBLIC_PROBES[target % PUBLIC_PROBES.len()];
+                let sep = if encoded { "%2F" } else { "/" };
+                let climb = k + 2;
+                let (start, end) = (s[k] + 1, segment_end(path, k));
+                // A companion's kind decides its own scope, so replacing it names another kind, not another
+                // spelling: the climb is appended after it instead.
+                if append || path[start..end] == *COMPANION_KIND {
+                    let tail = format!("{}{sep}{public}", format!("{sep}..").repeat(climb));
+                    format!("{}{tail}{}", &path[..end], &path[end..])
+                } else {
+                    let value = format!("{}{public}", format!("..{sep}").repeat(climb));
+                    format!("{}{value}{}", &path[..start], &path[end..])
+                }
+            }
             Mutation::Nul(n) => insert(segment_end(path, n), "%00"),
         }
     }
@@ -392,17 +429,20 @@ fn mutation() -> impl Strategy<Value = Mutation> {
     // `/federation/`, a public probe), which is what a prefix test would read.
     let at = prop_oneof![3 => 0..8usize, 1 => 0..64usize];
     prop_oneof![
-        (at.clone(), any::<bool>()).prop_map(|(at, lower)| Mutation::PercentUnreserved { at, lower }),
-        at.clone().prop_map(Mutation::EncodedSlash),
-        at.clone().prop_map(Mutation::DoubleSlash),
-        at.clone().prop_map(Mutation::DotSegment),
-        at.clone().prop_map(Mutation::DotDot),
-        Just(Mutation::TrailingSlash),
-        at.clone().prop_map(Mutation::UpperCase),
-        at.clone().prop_map(Mutation::SemicolonParam),
-        at.clone().prop_map(Mutation::Backslash),
-        at.clone().prop_map(Mutation::EncodedBackslash),
-        at.prop_map(Mutation::Nul),
+        2 => (at.clone(), at.clone(), any::<bool>(), any::<bool>())
+            .prop_map(|(seg, at, lower, in_param)| Mutation::PercentUnreserved { seg, at, lower, in_param }),
+        2 => (at.clone(), any::<bool>(), any::<bool>())
+            .prop_map(|(target, encoded, append)| Mutation::Escape { target, encoded, append }),
+        1 => at.clone().prop_map(Mutation::EncodedSlash),
+        1 => at.clone().prop_map(Mutation::DoubleSlash),
+        1 => at.clone().prop_map(Mutation::DotSegment),
+        1 => at.clone().prop_map(Mutation::DotDot),
+        1 => Just(Mutation::TrailingSlash),
+        1 => at.clone().prop_map(Mutation::UpperCase),
+        1 => at.clone().prop_map(Mutation::SemicolonParam),
+        1 => at.clone().prop_map(Mutation::Backslash),
+        1 => at.clone().prop_map(Mutation::EncodedBackslash),
+        1 => at.prop_map(Mutation::Nul),
     ]
 }
 
@@ -411,6 +451,8 @@ fn mutation() -> impl Strategy<Value = Mutation> {
 struct Case {
     route:     usize,
     params:    Vec<String>,
+    /// On a route that takes a kind, every parameter is the companion's kind.
+    kind:      bool,
     mutations: Vec<Mutation>,
 }
 
@@ -418,8 +460,9 @@ fn case() -> impl Strategy<Value = Case> {
     (
         0..1024usize,
         proptest::collection::vec(prop_oneof![4 => "[a-z][a-z0-9]{0,4}", 1 => Just(COMPANION_KIND.to_owned())], 3),
+        any::<bool>(),
         proptest::collection::vec(mutation(), 1..=3),
-    ).prop_map(|(route, params, mutations)| Case { route, params, mutations })
+    ).prop_map(|(route, params, kind, mutations)| Case { route, params, kind, mutations })
 }
 
 /// SR2 promise 1, the property. A fixed seed keeps the run the same on every machine; a failing case is kept in
@@ -441,7 +484,8 @@ fn normalised_and_canonical_urls_get_the_same_decision() {
     let mut runner = TestRunner::new(config);
     let result = runner.run(&case(), |case| {
         let route = &fixture.routes[case.route % fixture.routes.len()];
-        let canonical = instantiate(&route.pattern, &case.params);
+        let params = if case.kind && route.pattern.contains("{kind}") { vec![COMPANION_KIND.to_owned(); 3] } else { case.params.clone() };
+        let canonical = instantiate(&route.pattern, &params);
         let literals = route.literals();
         let mutated = case.mutations.iter().fold(canonical.clone(), |p, m| m.apply(&p, &literals));
         let form = format!("{:?}", case.mutations);
@@ -475,9 +519,17 @@ fn a_fixed_table_of_known_confusions_is_unresolved_or_equal() {
         let literals = route.literals();
         let n = slashes(&canonical).len();
         let mut forms: Vec<Mutation> = vec![Mutation::TrailingSlash];
-        for i in 0..canonical.len() {
-            forms.push(Mutation::PercentUnreserved { at: i, lower: false });
-            forms.push(Mutation::PercentUnreserved { at: i, lower: true });
+        for k in 0..n {
+            for at in 0..segment_end(&canonical, k) - slashes(&canonical)[k] - 1 {
+                for lower in [false, true] {
+                    forms.push(Mutation::PercentUnreserved { seg: k, at, lower, in_param: false });
+                }
+            }
+        }
+        for target in 0..PUBLIC_PROBES.len() {
+            for (encoded, append) in [(false, false), (true, false), (false, true), (true, true)] {
+                forms.push(Mutation::Escape { target, encoded, append });
+            }
         }
         for i in 0..n {
             forms.extend([
@@ -499,7 +551,7 @@ fn a_fixed_table_of_known_confusions_is_unresolved_or_equal() {
         }
     }
     // The forms named in the plan, spelled out, on the companion's `/gateway/` route and a public one.
-    let named: &[(&str, &str, &str)] = &[
+    let mut named: Vec<(&str, &str, &str)> = vec![
         ("an encoded unreserved character", "/gateway/companion/p0", "/%67ateway/companion/p0"),
         ("an encoded separator",            "/gateway/companion/p0", "/gateway%2Fcompanion/p0"),
         ("a doubled leading separator",     "/gateway/companion/p0", "//gateway/companion/p0"),
@@ -521,8 +573,17 @@ fn a_fixed_table_of_known_confusions_is_unresolved_or_equal() {
         ("lower-case hex",                  "/gateway/companion/p0", "/gateway/compa%6eion/p0"),
         ("an encoded dot in a kind",        "/gateway/signal/sse/blackboard.b.post", "/gateway/signal/sse/blackboard%2eb%2Epost"),
         ("a ;param after a kind",           "/signals/blackboard.b.post", "/signals/blackboard.b.post;p=1"),
+        // Escapes from a gated route's parameter to a public probe: the router keeps the gated route, with the
+        // parameter holding `../`, so the decision must stay the gated one.
+        ("an escape through a parameter",   "/gateway/companion/p0", "/gateway/companion/..%2F..%2Fhealth"),
+        ("an escape through a kind",        "/signals/p0",           "/signals/..%2F..%2Fhealth"),
     ];
-    for (form, canonical, mutated) in named {
+    #[cfg(feature = "consensus")]
+    named.extend([
+        ("an escape through a wildcard",    "/consensus/p0",         "/consensus/p0/../../health"),
+        ("an escape through a wildcard's encoded separators", "/consensus/p0", "/consensus/p0%2F..%2F..%2Fhealth"),
+    ]);
+    for (form, canonical, mutated) in named.iter().copied() {
         let route = fixture.routes.iter()
             .find(|r| instantiate(&r.pattern, &params) == *canonical || instantiate(&r.pattern, &kinds) == *canonical)
             .unwrap_or_else(|| panic!("{canonical} is a route under test"));
