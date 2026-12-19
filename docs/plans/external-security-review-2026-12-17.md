@@ -657,7 +657,7 @@ address), so a Linux stem running one is refused under both profiles; §234 says
 
 ### SR4 · An audit of capability installation against five decisions
 
-**State (2026-12-19):** *closed on evidence* by #PRNUM: the audit's table below, with nine characterisation tests and no
+**State (2026-12-19):** *closed on evidence* by #1049: the audit's table below, with nine characterisation tests and no
 behaviour change. Its gaps went to four proposed rows, **SR5–SR8**, and to rows that already hold them (CR7 items 1–4,
 D9, CR4). SR5–SR8 are *proposed*; none is buildable until decided (*Decisions needed*, below). (Was *buildable, as an
 audit*.)
