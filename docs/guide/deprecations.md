@@ -10412,4 +10412,7 @@ revision to rev 7 / rev 3.
   --features compliance,a2a -- a_node_without_a_stem_reads_the_activation_ids_not_applicable
   the_secure_profiles_required_set_is_pinned a_node_with_no_capability_host_reads_not_applicable`.
 - **Code:** `src/agent/guarantee.rs` (`SECURE_SINGLE_DOMAIN` rev 7, `SECURE_MULTI_DOMAIN` rev 3),
-  `src/agent/host_policy.rs` (`require_host_policy`, `require_activation_assessor`).
+  `src/agent/host_policy.rs` (`require_host_policy`, `require_activation_assessor`; new and additive, no source
+  break: `ActivationAssessor::describing` and `ActivationAssessor::describes` — what an assessor was built from, and
+  whether it describes a unit's `[[activation]]`s — and `GossipAgent::activation_assessor`, the attached one),
+  `mycelium-wasm-host/src/stem.rs` (`Stem::start`, `attach_before_start`).
