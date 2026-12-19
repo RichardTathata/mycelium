@@ -106,6 +106,16 @@ pub const DEFAULT_MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
 /// (`deprecations.md` §200).
 pub const DEFAULT_TABLE_ELEMENTS_LIMIT: usize = 1_000_000;
 
+/// Whether the engine compiles the threads proposal: never (`deprecations.md` §200). One constant for the engine's
+/// configuration and for the policy the host reports (SR3, `WasmHost::host_policy`).
+pub(crate) const ENGINE_THREADS: bool = false;
+
+/// What a guest is granted beyond its host functions — the WASI context `HostState::new` builds
+/// (`WasiCtxBuilder::new().build()`): no preopened directory, environment, arguments or network; the clocks and the
+/// secure random source. Stated here for the policy the host reports (SR3) and pinned against the context itself by
+/// `tests/ambient.rs` (SR3's B2).
+pub const WASI_GRANTS: mycelium::WasiGrants = mycelium::WasiGrants::CLOCKS_AND_RANDOMNESS;
+
 /// The store's resource limiter: the instance's **total** linear memory across all its memories, and its total table
 /// elements across all its tables (`deprecations.md` §200). wasmtime's `StoreLimits` bounds each memory and each table
 /// on its own, so a component with several memories (multi-memory, or several core instances each with its own) could
@@ -422,7 +432,7 @@ impl WasmHost {
         }
         // `deprecations.md` §200: the threads proposal (shared memories, atomics) is Tier 2 on wasmtime 51, outside its
         // security policy, so by §187's rule the host does not compile it. Wide arithmetic stays on: Tier 1 on x86_64.
-        cfg.wasm_threads(false);
+        cfg.wasm_threads(ENGINE_THREADS);
         // Row D: every engine can interrupt a guest at a wall-clock deadline. A host with no
         // deadline still compiles the checks in (a few instructions per loop header) and sets a
         // deadline nothing reaches; the price of keeping the bound one builder call away.
@@ -472,6 +482,22 @@ impl WasmHost {
     /// The wall-clock bound on each call (`None` = unbounded).
     pub fn call_deadline(&self) -> Option<Duration> {
         self.call_deadline
+    }
+
+    /// **The policy this host enforces, as the node reports it** (SR3): `[hosts]`' kinds, fuel rule and provenance
+    /// policy ([`mycelium::HostPolicy::from_hosts`]), and this host's own facts — its call deadline, the per-instance
+    /// memory and table limits, the threads setting and the WASI grants — read from the host, not restated by the
+    /// caller, so the report and the behaviour read one source. A deadline too large to count in epoch ticks is no
+    /// deadline here, and is reported as none.
+    pub fn host_policy(&self, hosts: &mycelium::HostsDecl) -> mycelium::HostPolicy {
+        let deadline_ms = self.call_deadline.filter(|d| deadline_ticks(Some(*d)) < NO_DEADLINE_TICKS).map(deadline_ms);
+        mycelium::HostPolicy::from_hosts(hosts)
+            .with_call_deadline_ms(deadline_ms)
+            // SR3's B1 (#1045) makes the memory limit the operator's cap (`self.memory_cap()`); until then it is fixed.
+            .with_memory_limit_bytes(Some(DEFAULT_MEMORY_LIMIT_BYTES as u64))
+            .with_table_elements_limit(Some(DEFAULT_TABLE_ELEMENTS_LIMIT as u64))
+            .with_threads(ENGINE_THREADS)
+            .with_wasi(WASI_GRANTS)
     }
 
     /// How many times this host has compiled component bytes (a failed compile is not counted).

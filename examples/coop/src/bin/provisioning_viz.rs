@@ -175,7 +175,7 @@ fn spawn_provisioner(agent: Arc<GossipAgent>) -> tokio::task::JoinHandle<()> {
             .with_cost(OPTIMIZER_WASM.len() as u64, 1),
     );
     let host = Arc::new(WasmHost::new().expect("wasm engine"));
-    let mut prov = Provisioner::new(agent, host, catalog, Arc::new(source), 1.0);
+    let mut prov = Provisioner::new(agent, host, catalog, Arc::new(source), 1.0).expect("provisioner");
     tokio::spawn(async move {
         loop {
             let _ = prov.provision_round();

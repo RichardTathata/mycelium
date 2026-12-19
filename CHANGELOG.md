@@ -9,6 +9,27 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **A stem attaches its capability host's policy and its activation assessor before start; `Provisioner::new` is
+  fallible** (2026-12-19, SR3's B3; `docs/plans/external-security-review-2026-12-17.md` row SR3). New
+  `mycelium_wasm_host::attach_before_start(&agent, &units)`, which `mycelium-stem` runs before `agent.start()`: the
+  `host.*` guarantees resolve from `WasmHost::host_policy(&[hosts])` — `[hosts]`' kinds, fuel and provenance, and the
+  host's own deadline, memory and table limits, threads and WASI grants, read from the host `Stem::start` configures its
+  provisioner from, so the report and the behaviour read one source. **`stem.activation_confined` and
+  `stem.activation_egress` are core guarantees**, resolved from a `mycelium::ActivationAssessor` the stem attaches
+  (`GossipAgent::attach_activation_assessor`, refused after `start()` and counted), read live as before (ER36); a node
+  with no stem reads both `not_applicable`, and a registration of either is refused as a core id. New
+  `mycelium-stem --doctor` and `mycelium_wasm_host::stem_doctor`: `doctor::run_attached` with the same attachment, so the
+  doctor's verdict is the start's. **Source breaks, named by the compiler:** `Provisioner::new` returns
+  `Result<Provisioner, GossipError>` — refused by name when the node's profile requires a `host.*` id and no host policy is
+  attached, otherwise warned and, on a started node, counted in `late_attachments` — and runs only the kinds an attached
+  policy names (`restrict_kinds` cannot widen past them); `confinement_guarantee` and `egress_guarantee` are replaced by
+  `confinement_assessment` and `egress_assessment`, which return a `mycelium::StemAssessment`. `HostPolicy`'s
+  non-operator test compares publisher keys as keys. The shared-responsibility matrix maps the two activation ids to
+  *Stem activation commands* (CC8). The profiles do not yet require these ids (SR3's last PR; `deprecations.md` §234's
+  part for this change is in the PR, to land with §234). *Check:* `cargo test -p mycelium-wasm-host --lib --features
+  stem,gateway -- a_stem_attaches_its_host_policy_from_hosts_before_start the_guarantee_and_the_hosts_behaviour_read_one_policy
+  the_activation_ids_are_core_declared_and_the_stem_no_longer_registers_them the_stem_doctor_reads_what_the_stems_start_would
+  a_late_provisioner_without_a_requiring_profile_is_warned_and_counted`.
 - **The operator caps a hosted wasm component's memory in `[hosts]`, and an entry's signed `mem_bytes` only lowers it**
   (2026-12-19, SR3's B1; `docs/plans/external-security-review-2026-12-17.md` row SR3, decided 2026-12-18). New
   `[hosts].memory_limit_bytes` (default 256 MiB, the wasm host's `DEFAULT_MEMORY_LIMIT_BYTES`; `0` and anything above

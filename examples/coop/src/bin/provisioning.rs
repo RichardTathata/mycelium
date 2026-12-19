@@ -98,7 +98,7 @@ fn spawn_provisioner(agent: Arc<mycelium::GossipAgent>) -> tokio::task::JoinHand
     source.insert(OPTIMIZER_V2_WASM.to_vec());
     let host = Arc::new(WasmHost::new().expect("wasm engine"));
     let catalog = InstallableCatalog::from_kv(&agent.kv());
-    let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+    let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
     prov.require_provenance(vec![operator.verifying_key().to_bytes(), author.verifying_key().to_bytes()]);
     prov.require_reviewers(vec![reviewer.verifying_key().to_bytes()]);
     tokio::spawn(async move {

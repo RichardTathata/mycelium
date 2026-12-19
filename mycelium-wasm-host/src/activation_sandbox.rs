@@ -1119,34 +1119,26 @@ mod linux {
     }
 }
 
-/// The guarantee a stem's activations carry, for `GossipAgent::register_guarantee` **before** `start()`
-/// (`mycelium-stem` registers it): `stem.activation_confined` — *every activation runs under its
-/// confinement profile*. Resolved from `units` and this platform: **enforced** when every
-/// `[[activation]]` names a profile this node can apply; **not configured** when one is unconfined (the
-/// default — it runs with the stem's privileges) or names a profile this node cannot apply (refused,
-/// never run unconfined) — the missing text says which; **not applicable** with no `[[activation]]`.
-pub fn confinement_guarantee(units: &mycelium::NodeCapabilityConfig) -> mycelium::GuaranteeDescriptor {
-    confinement_guarantee_with(units, std::sync::Arc::clone(seatbelt_gate()))
+/// The live check behind `stem.activation_confined` (a core guarantee since SR3; *every activation runs under its
+/// confinement profile*), for [`mycelium::ActivationAssessor`], which a stem attaches **before** `start()`
+/// ([`crate::attach_before_start`]). Resolved from `units` and this platform: **enforced** when every `[[activation]]`
+/// names a profile this node can apply; **not configured** when one is unconfined (the default — it runs with the
+/// stem's privileges) or names a profile this node cannot apply (refused, never run unconfined) — the missing text says
+/// which; **not applicable** with no `[[activation]]`.
+pub fn confinement_assessment(units: &mycelium::NodeCapabilityConfig) -> mycelium::StemAssessment {
+    confinement_assessment_with(units, std::sync::Arc::clone(seatbelt_gate()))
 }
 
-/// [`confinement_guarantee`] against a given Seatbelt answer. ER36 review: the resolution is assessed **when it is
+/// [`confinement_assessment`] against a given Seatbelt answer. ER36 review: the resolution is assessed **when it is
 /// read**, from the same answer `prepare_with` reads, so the guarantee and the behaviour agree at every moment — a
-/// Seatbelt answer settled after registration (a transient probe, re-run after its backoff) moves both together.
-fn confinement_guarantee_with(units: &mycelium::NodeCapabilityConfig, seatbelt: std::sync::Arc<SeatbeltGate>) -> mycelium::GuaranteeDescriptor {
-    use mycelium::{GuaranteeDescriptor, GuaranteeKind, GuaranteeResolution as Resolution};
+/// Seatbelt answer settled after the attachment (a transient probe, re-run after its backoff) moves both together.
+fn confinement_assessment_with(units: &mycelium::NodeCapabilityConfig, seatbelt: std::sync::Arc<SeatbeltGate>) -> mycelium::StemAssessment {
+    use mycelium::{GuaranteeResolution as Resolution, StemAssessment};
     let declared: Vec<Option<ConfineDecl>> = units.activations.iter().map(|a| a.confine.clone()).collect();
     let none = declared.is_empty();
-    GuaranteeDescriptor::new(
-        "stem.activation_confined",
-        2,
-        "stem",
-        GuaranteeKind::NodeEnforced,
-        "every `[[activation]]` command and probe runs under its OS confinement profile — reading only the placement directory, its declared paths and the system set (Linux: /usr/{bin,sbin,lib,lib32,lib64,libx32,libexec,share}, /bin, /sbin, /lib, /lib32, /lib64, /libx32, /etc/{ld.so.cache,ld.so.conf,ld.so.conf.d,hosts,resolv.conf,host.conf,gai.conf,nsswitch.conf,passwd,group,localtime,alternatives,ssl/certs,ssl/openssl.cnf,ca-certificates}; macOS: /usr/{bin,sbin,lib,libexec,share}, /bin, /sbin, /System, /private/var/select, /private/var/db/timezone, /private/etc/{hosts,resolv.conf,passwd,group,localtime,ssl/cert.pem,ssl/certs,ssl/openssl.cnf}, /private/var/run/resolv.conf; both: /dev/{null,zero,random,urandom}), writing only its declared write paths and /dev/null, connecting only to declared TCP ports and, with `[activation.confine.egress]`, its egress proxy's loopback port (no Fast Open, no listen) or nowhere — a host by name only through that proxy — and starting with a cleared environment (PATH, HOME, USER, LOGNAME, LANG, LC_ALL, LC_CTYPE, TZ, TMPDIR, the declared `env`, and the proxy's address)",
-        "`[activation.confine]` on every `[[activation]]`; Seatbelt (`sandbox-exec`, macOS) or Landlock ABI 3 (ABI 4 with `connect`) and seccomp (Linux)",
-        &["activation::hook", "activation::spawn_reprobe", "activation_sandbox::prepare_with", "activation_sandbox::run_confined"],
-        "docs/reference/unit-file.md",
-        move |_| none.then_some("this unit declares no [[activation]]"),
-        move |_| {
+    StemAssessment::new(
+        move || none.then_some("this unit declares no [[activation]]"),
+        move || {
             let assessed: Vec<Confinement> = declared.iter().map(|c| assess_with(c.as_ref(), &seatbelt)).collect();
             if assessed.iter().any(|c| matches!(c, Confinement::Unconfined)) {
                 Resolution::NotConfigured { missing: "[activation.confine] on every [[activation]] — an activation without one runs unconfined, with the stem's privileges" }
@@ -1374,7 +1366,12 @@ mod tests {
         ).unwrap();
         let id = mycelium::NodeId::new("127.0.0.1", mycelium::test_util::alloc_port()).unwrap();
         let agent = mycelium::GossipAgent::new(id, mycelium::GossipConfig::default());
-        agent.register_guarantee(confinement_guarantee_with(&units, std::sync::Arc::clone(&gate))).expect("registered before start");
+        agent
+            .attach_activation_assessor(mycelium::ActivationAssessor::new(
+                confinement_assessment_with(&units, std::sync::Arc::clone(&gate)),
+                crate::activation_egress::egress_assessment(&units),
+            ))
+            .expect("attached before start");
         let state = || agent.guarantee_report().entry("stem.activation_confined").expect("the stem's guarantee").resolution.state().to_string();
         let decl = units.activations[0].confine.clone().unwrap();
         let placed = std::env::temp_dir().join(format!("mycelium-er36-agree-{}", std::process::id()));
@@ -1432,7 +1429,7 @@ mod tests {
             .unwrap();
             let id = mycelium::NodeId::new("127.0.0.1", mycelium::test_util::alloc_port()).unwrap();
             let agent = mycelium::GossipAgent::new(id, mycelium::GossipConfig::default());
-            agent.register_guarantee(confinement_guarantee(&units)).expect("registered before start");
+            crate::attach_before_start(&agent, &units).expect("attached before start");
             let r = agent.guarantee_report();
             let e = r.entry("stem.activation_confined").expect("the report carries the stem's guarantee");
             (e.resolution.state().to_string(), format!("{:?}", e.resolution))
@@ -1465,8 +1462,9 @@ mod tests {
                 assert!(!set.contains(&whole), "{whole} is readable whole");
             }
         }
-        let units = mycelium::NodeCapabilityConfig::default();
-        let promise = confinement_guarantee(&units).promise;
+        let id = mycelium::NodeId::new("127.0.0.1", mycelium::test_util::alloc_port()).unwrap();
+        let agent = mycelium::GossipAgent::new(id, mycelium::GossipConfig::default());
+        let promise = agent.guarantee_report().entry("stem.activation_confined").expect("a core guarantee").promise;
         for p in SEATBELT_SYSTEM_READ.iter().chain(LANDLOCK_SYSTEM_READ) {
             let leaf = p.rsplit('/').next().unwrap();
             assert!(promise.contains(leaf), "the promise names {p}");

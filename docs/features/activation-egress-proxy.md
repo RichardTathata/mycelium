@@ -51,8 +51,9 @@ the tests and where they run.
 - **Rule:** [`prov.activation_egress`](../reference/rule-catalogue.md#provactivation_egress), and
   [`prov.activation`](../reference/rule-catalogue.md#provactivation)'s refusal `egress_proxy_unavailable` for a
   proxy that cannot start.
-- **Guarantees:** `stem.activation_egress` and `stem.activation_confined`, which `mycelium-stem` registers itself,
-  so they are not in the [guarantee catalogue](../reference/guarantee-catalogue.md#the-descriptors); their states are
+- **Guarantees:** [`stem.activation_egress`](../reference/guarantee-catalogue.md#stem.activation_egress) and
+  [`stem.activation_confined`](../reference/guarantee-catalogue.md#stem.activation_confined), core guarantees since
+  SR3, resolved from the activation assessor the stem attaches before start (`attach_before_start`); their states are
   stated in [unit-file.md § `[activation.confine]`](../reference/unit-file.md#activationconfine) and
   [§ `[activation.confine.egress]`](../reference/unit-file.md#activationconfineegress). Under Landlock (Linux) the
   proxy's port is open on any address, so `stem.activation_egress` reads `not_configured` there. The node's own
@@ -76,8 +77,8 @@ the tests and where they run.
   [deprecations §51](../guide/deprecations.md#51-an-activation-egress-proxy-confinedecl-gained-two-fields-and-profile-one-refusal-a-variant-2360-post-360-plan-rows-l-and-m).
   Maintainer notes: [wiki dev/security § The wasm host's doors](../wiki/dev/security.md#the-wasm-hosts-doors-2026-10-10-pr-586).
 - **Code:** [`activation_egress.rs`](../../mycelium-wasm-host/src/activation_egress.rs) (the proxy and
-  `egress_guarantee`), [`peer_uid.rs`](../../mycelium-wasm-host/src/peer_uid.rs) (only the stem's own user may
+  `egress_assessment`), [`peer_uid.rs`](../../mycelium-wasm-host/src/peer_uid.rs) (only the stem's own user may
   connect), [`activation_sandbox.rs`](../../mycelium-wasm-host/src/activation_sandbox.rs) (the confinement and
-  `confinement_guarantee`), [`stem.rs`](../../mycelium-wasm-host/src/stem.rs) (`set_activation_egress_hosts`,
+  `confinement_assessment`), [`stem.rs`](../../mycelium-wasm-host/src/stem.rs) (`set_activation_egress_hosts`,
   `reload_egress_hosts`), [`bin/mycelium-stem.rs`](../../mycelium-wasm-host/src/bin/mycelium-stem.rs) (the
   `SIGHUP` handler).

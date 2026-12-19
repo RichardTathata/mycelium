@@ -43,9 +43,12 @@ activations. The run inside a stem is `a_confined_activation_runs_in_a_stem_and_
 
 ## What it guarantees, and what it does not
 
-- **Guarantee:** `stem.activation_confined`, not in the core catalogue, registered by the `mycelium-stem` binary before
-  its node starts. `Stem::start` does not register it, and takes an agent already started, so code that embeds a stem
-  registers `confinement_guarantee(&units)` with `register_guarantee` itself, before `start()`. It is `enforced` when every
+- **Guarantee:** [`stem.activation_confined`](../reference/guarantee-catalogue.md#stem.activation_confined), a core
+  guarantee since SR3: the node declares it, and resolves it from the activation assessor the stem attaches before its
+  node starts (`attach_before_start`, which `mycelium-stem` runs and its `--doctor` runs too). A node with no stem reads it
+  `not_applicable`. `Stem::start` takes an agent already started, so code that embeds a stem calls
+  `mycelium_wasm_host::attach_before_start(&agent, &units)` itself, before `start()`; a registration of the id is refused,
+  as any core id's is. It is `enforced` when every
   `[[activation]]` names a profile this node can apply, `not_configured` when one is unconfined or names one it cannot,
   `not_applicable` with none. *Can apply* is asked of the platform: Landlock's arm asks the kernel; Seatbelt's launches
   `/usr/bin/true` under an allow-all profile, so a stem that is itself inside a Seatbelt sandbox (an agent harness, an
@@ -53,8 +56,8 @@ activations. The run inside a stem is `a_confined_activation_runs_in_a_stem_and_
   activations `confinement_unavailable` (ER36, R15-02; `deprecations.md` §217). The process keeps one answer, and only a
   definitive one (the launch ran and exited); a timeout or a launch that could not start reads unavailable for now and
   is asked again no sooner than 60 s later, never on an async caller's thread — `mycelium-stem` settles it
-  (`activation_sandbox::settle_seatbelt`) before registering the guarantee, and code that embeds a stem does the same
-  before `Stem::start`. The guarantee resolves when it is read, from the answer `prepare_with` reads, so the two agree (`confinement_guarantee` in
+  (`activation_sandbox::settle_seatbelt`) before attaching, and code that embeds a stem does the same
+  before `Stem::start`. The guarantee resolves when it is read, from the answer `prepare_with` reads, so the two agree (`confinement_assessment` in
   [`mycelium-wasm-host/src/activation_sandbox.rs`](../../mycelium-wasm-host/src/activation_sandbox.rs)).
 - **Rules:** a profile that cannot be applied is [`prov.activation`](../reference/rule-catalogue.md#provactivation)'s
   `confinement_unavailable` or `confinement_failed`. A re-probe re-resolves a declared path that was replaced, and the

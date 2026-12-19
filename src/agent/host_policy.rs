@@ -178,7 +178,105 @@ impl HostPolicy {
     /// Whether an entry signed by a publisher other than the operator can install here: a trusted key that is not an
     /// operator key, or any entry at all under `accept_unsigned`.
     pub fn admits_non_operator(&self) -> bool {
-        self.accept_unsigned || self.trusted_publishers.iter().any(|k| !self.operator_publishers.contains(k))
+        // #1044's review, L5: keys compared as keys — `ed25519:AB…` and `ed25519:ab…` are one publisher.
+        let operators: Vec<PublisherKey> = self.operator_publishers.iter().map(|k| PublisherKey::parse(k)).collect();
+        self.accept_unsigned || self.trusted_publishers.iter().any(|k| !operators.contains(&PublisherKey::parse(k)))
+    }
+}
+
+/// A publisher key as `[hosts]` writes it, compared by value: `ed25519:<64 hex>` decoded (hex in either case), anything
+/// else kept as written (the stem refuses such a key by name; here it only must not compare equal to a real one).
+#[derive(Debug, PartialEq, Eq)]
+enum PublisherKey {
+    Ed25519([u8; 32]),
+    Unparsed(String),
+}
+
+impl PublisherKey {
+    fn parse(s: &str) -> Self {
+        let hex = s.trim().strip_prefix("ed25519:").unwrap_or("");
+        let mut key = [0u8; 32];
+        let ok = hex.len() == 64
+            && (0..32).all(|i| match hex.get(2 * i..2 * i + 2).and_then(|b| u8::from_str_radix(b, 16).ok()) {
+                Some(b) => {
+                    key[i] = b;
+                    true
+                }
+                None => false,
+            });
+        if ok { PublisherKey::Ed25519(key) } else { PublisherKey::Unparsed(s.to_string()) }
+    }
+}
+
+// ── The stem's activations (SR3: the two `stem.activation_*` ids, core-declared) ───────────────────────────────────
+
+/// The two activation guarantees the core declares and resolves from an attached [`ActivationAssessor`].
+pub const STEM_ACTIVATION_GUARANTEE_IDS: &[&str] = &["stem.activation_confined", "stem.activation_egress"];
+
+/// The role fact of the activation guarantees on a node that attached no assessor.
+pub(crate) const NO_STEM: &str =
+    "no stem activation policy attached: this node runs no `[[activation]]` (an embedded node, the `mycelium` binary)";
+
+type AppliesFn = std::sync::Arc<dyn Fn() -> Option<&'static str> + Send + Sync>;
+type ResolveFn = std::sync::Arc<dyn Fn() -> Resolution + Send + Sync>;
+
+/// One activation guarantee's check, as the stem attaches it: the role fact (`Some` when it does not apply — the unit
+/// declares no `[[activation]]`) and the resolution, **both called when the report is read**, so a platform answer that
+/// settles after the attachment (Seatbelt's probe) moves the guarantee and the behaviour together (ER36).
+#[derive(Clone)]
+pub struct StemAssessment {
+    pub(crate) applies: AppliesFn,
+    pub(crate) resolve: ResolveFn,
+}
+
+impl StemAssessment {
+    pub fn new(
+        applies: impl Fn() -> Option<&'static str> + Send + Sync + 'static,
+        resolve: impl Fn() -> Resolution + Send + Sync + 'static,
+    ) -> Self {
+        StemAssessment { applies: std::sync::Arc::new(applies), resolve: std::sync::Arc::new(resolve) }
+    }
+}
+
+/// What a stem attaches for `stem.activation_confined` and `stem.activation_egress` before `start()`
+/// ([`GossipAgent::attach_activation_assessor`]). A node that attaches none reads both *not_applicable*.
+#[derive(Clone)]
+pub struct ActivationAssessor {
+    pub(crate) confined: StemAssessment,
+    pub(crate) egress: StemAssessment,
+}
+
+impl ActivationAssessor {
+    pub fn new(confined: StemAssessment, egress: StemAssessment) -> Self {
+        ActivationAssessor { confined, egress }
+    }
+}
+
+impl std::fmt::Debug for ActivationAssessor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActivationAssessor").finish_non_exhaustive()
+    }
+}
+
+/// The attached activation assessor's check for `pick`, if one is attached.
+pub(crate) fn activation(ctx: &TaskCtx, pick: fn(&ActivationAssessor) -> &StemAssessment) -> Option<&StemAssessment> {
+    ctx.activation_assessor.get().and_then(Option::as_ref).map(pick)
+}
+
+/// The role fact for an activation guarantee: [`NO_STEM`] when nothing is attached, else the assessor's.
+pub(crate) fn activation_applies(ctx: &TaskCtx, pick: fn(&ActivationAssessor) -> &StemAssessment) -> Option<&'static str> {
+    match activation(ctx, pick) {
+        None => Some(NO_STEM),
+        Some(a) => (a.applies)(),
+    }
+}
+
+/// The resolution of an activation guarantee: not applicable when nothing is attached (the role-ignoring view reads
+/// this too), else the assessor's, read now.
+pub(crate) fn activation_resolve(ctx: &TaskCtx, pick: fn(&ActivationAssessor) -> &StemAssessment) -> Resolution {
+    match activation(ctx, pick) {
+        None => Resolution::NotApplicable { because: NO_STEM },
+        Some(a) => (a.resolve)(),
     }
 }
 
@@ -274,6 +372,7 @@ pub(crate) fn attached(ctx: &TaskCtx) -> Option<&HostPolicy> {
 /// `start()`'s seal: from here an attachment fails, whatever `started` reads (L1, #1044's review).
 pub(crate) fn seal(ctx: &TaskCtx) {
     let _ = ctx.host_policy.get_or_init(|| None);
+    let _ = ctx.activation_assessor.get_or_init(|| None);
 }
 
 impl GossipAgent {
@@ -300,6 +399,29 @@ impl GossipAgent {
                     field: "host_policy",
                     reason: "attach_host_policy after start(): refused — the startup report has already been computed and \
                              logged without it; attach the host's policy before the lifecycle boundary"
+                        .into(),
+                })
+            }
+        }
+    }
+
+    /// **Attach the stem's activation assessor** (SR3) — the live checks behind `stem.activation_confined` and
+    /// `stem.activation_egress` — **before `start()`**, as [`Self::attach_host_policy`] is: after it refused by name and
+    /// counted, a second one refused. The two ids are core guarantees, so a stem no longer registers them.
+    pub fn attach_activation_assessor(&self, assessor: ActivationAssessor) -> Result<(), GossipError> {
+        match self.task_ctx.activation_assessor.set(Some(assessor)) {
+            Ok(()) => Ok(()),
+            Err(_) if self.task_ctx.activation_assessor.get().is_some_and(Option::is_some) => Err(GossipError::InvalidField {
+                field: "activation_assessor",
+                reason: "attach_activation_assessor called twice: a node runs one stem, and its assessor is attached once".into(),
+            }),
+            Err(_) => {
+                self.task_ctx.late_attachments.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tracing::warn!("attach_activation_assessor after start(): refused, and counted as a late attachment");
+                Err(GossipError::InvalidField {
+                    field: "activation_assessor",
+                    reason: "attach_activation_assessor after start(): refused — the startup report has already been \
+                             computed and logged without it; attach it before the lifecycle boundary"
                         .into(),
                 })
             }
@@ -618,6 +740,52 @@ mod tests {
         assert!(err.contains("after start()"), "{err}");
         assert_eq!(a.late_attachments(), 1);
         assert!(a.host_policy().is_none());
+    }
+
+    /// #1044's review, L5: publisher keys are compared as keys — an operator key written in upper case is the trusted
+    /// key written in lower case, so a host trusting only the operator admits no non-operator publisher. Seen failing
+    /// first with the string comparison: it read the two as different publishers.
+    #[test]
+    fn publisher_keys_compare_as_keys() {
+        let lower = format!("ed25519:{}", "ab".repeat(32));
+        let upper = format!("ed25519:{}", "AB".repeat(32));
+        let h = HostsDecl { trusted_publishers: vec![lower.clone()], operator_publishers: vec![upper], ..HostsDecl::default() };
+        assert!(!HostPolicy::from_hosts(&h).admits_non_operator(), "one key, two spellings");
+        let other = HostsDecl { trusted_publishers: vec![lower, format!("ed25519:{}", "cd".repeat(32))], ..h };
+        assert!(HostPolicy::from_hosts(&other).admits_non_operator(), "a second key is a non-operator publisher");
+    }
+
+    /// SR3: the activation ids resolve from the attached assessor, read live; with none attached they read
+    /// `not_applicable` (no stem); an assessor attached after `start()` is refused and counted, a second one refused.
+    #[tokio::test]
+    async fn the_activation_ids_resolve_from_the_attached_assessor() {
+        let bare = agent(GossipConfig::default()).guarantee_report();
+        for id in STEM_ACTIVATION_GUARANTEE_IDS {
+            assert_eq!(resolution(&bare, id), Resolution::NotApplicable { because: NO_STEM }, "{id}");
+        }
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let live = std::sync::Arc::clone(&flag);
+        let assessor = || {
+            let live = std::sync::Arc::clone(&live);
+            ActivationAssessor::new(
+            StemAssessment::new(|| None, move || if live.load(std::sync::atomic::Ordering::Relaxed) { Resolution::Enforced } else { Resolution::NotConfigured { missing: "x" } }),
+            StemAssessment::new(|| Some("this unit declares no [[activation]]"), || Resolution::Enforced),
+        )
+        };
+        let a = agent(GossipConfig::default());
+        a.attach_activation_assessor(assessor()).expect("before start");
+        assert_eq!(state(&a.guarantee_report(), "stem.activation_confined"), "not_configured");
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(state(&a.guarantee_report(), "stem.activation_confined"), "enforced", "read when the report is read");
+        assert_eq!(state(&a.guarantee_report(), "stem.activation_egress"), "not_applicable");
+        assert!(a.attach_activation_assessor(assessor()).unwrap_err().to_string().contains("twice"));
+
+        let late = startable();
+        late.start().await.expect("start");
+        let err = late.attach_activation_assessor(assessor()).unwrap_err().to_string();
+        assert!(err.contains("after start()"), "{err}");
+        assert_eq!(late.late_attachments(), 1);
+        late.shutdown().await;
     }
 
     /// The summary reads `[hosts]` field for field, and leaves the host's facts open.

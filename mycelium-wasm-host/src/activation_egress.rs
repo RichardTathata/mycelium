@@ -1303,9 +1303,9 @@ mod base64_lite {
     }
 }
 
-/// The guarantee a stem's activations carry about the network, for `GossipAgent::register_guarantee`
-/// **before** `start()` (`mycelium-stem` registers it beside `stem.activation_confined`):
-/// `stem.activation_egress` — *an activation reaches another host only through its stem's egress proxy, to
+/// The live check behind `stem.activation_egress` (a core guarantee since SR3), for [`mycelium::ActivationAssessor`],
+/// which a stem attaches **before** `start()` beside `stem.activation_confined`'s ([`crate::attach_before_start`]):
+/// *an activation reaches another host only through its stem's egress proxy, to
 /// the hosts its allow-list names, by name*. Resolved from `units` and this platform: **enforced** when every
 /// `[[activation]]` is confined by a backend that limits a connection by address (Seatbelt) and declares no
 /// `connect` entry — so its only ways off the host are its egress proxy or none; **not configured**
@@ -1314,9 +1314,9 @@ mod base64_lite {
 /// review, finding 4; or Landlock, which limits the proxy's port, not its address); **not applicable**
 /// with no `[[activation]]`. A proxy that could not start refuses its activation (it never runs without
 /// it); that is on `Stem::activation_confinement`, not here.
-pub fn egress_guarantee(units: &mycelium::NodeCapabilityConfig) -> mycelium::GuaranteeDescriptor {
+pub fn egress_assessment(units: &mycelium::NodeCapabilityConfig) -> mycelium::StemAssessment {
     use crate::activation_sandbox::{assess, Confinement};
-    use mycelium::{ConfineBackend, GuaranteeDescriptor, GuaranteeKind, GuaranteeResolution as Resolution};
+    use mycelium::{ConfineBackend, GuaranteeResolution as Resolution, StemAssessment};
     let none = units.activations.is_empty();
     // ER36 review: what the platform can apply is assessed when the guarantee is read, from the one Seatbelt answer
     // `prepare_with` reads, so the guarantee and the behaviour agree (`activation_sandbox::SeatbeltGate`).
@@ -1325,17 +1325,9 @@ pub fn egress_guarantee(units: &mycelium::NodeCapabilityConfig) -> mycelium::Gua
     // #644's review, finding 4: a local service a command may reach directly can forward it anywhere (another
     // proxy, a gateway), so a declared `localhost:<port>` is not "only through its egress proxy" either.
     let local_port = units.activations.iter().any(|a| a.confine.as_ref().is_some_and(|c| c.connect.iter().any(|e| e.starts_with("localhost:"))));
-    GuaranteeDescriptor::new(
-        "stem.activation_egress",
-        1,
-        "stem",
-        GuaranteeKind::NodeEnforced,
-        "every `[[activation]]` command and probe reaches another host only through its stem's egress proxy on loopback — to the `https://` or `http://` hosts its `[activation.confine.egress]` allow-list names, by name, under the node's egress allow-list, the list replaceable while the stem runs — or not at all; a credential is attached by the node's egress gate at the proxy, only where its binding authorises and only for a binding the activation names, its value is never in the command's environment (cleared but for PATH, HOME, USER, LOGNAME, LANG, LC_ALL, LC_CTYPE, TZ, TMPDIR, the declared `env` and the proxy's address) nor — as checked when the stem starts — in a file its profile lets it read (a file moved or linked there afterwards is not seen), and an echo of its bytes is masked in every answer relayed back",
-        "`[activation.confine]` on every `[[activation]]` with no `connect` entry (its network through `[activation.confine.egress]`, or none); Seatbelt (`sandbox-exec`, macOS) — Landlock limits a TCP port, not an address",
-        &["activation_egress::EgressProxy::start", "activation_sandbox::prepare_with", "activation::hook_with_egress", "EgressCredentials::send_once"],
-        "docs/reference/unit-file.md",
-        move |_| none.then_some("this unit declares no [[activation]]"),
-        move |_| {
+    StemAssessment::new(
+        move || none.then_some("this unit declares no [[activation]]"),
+        move || {
             let unconfined = declared.iter().any(|c| !matches!(assess(c.as_ref()), Confinement::Confined { .. }));
             let by_port_only = declared.iter().any(|c| {
                 c.as_ref().is_some_and(|c| c.egress.is_some())

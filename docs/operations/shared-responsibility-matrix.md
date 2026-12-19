@@ -138,6 +138,8 @@ and that a line no row covers says so and why.
 | `host.component_no_ambient` | Hosted component confinement (CC6) |
 | `host.install_signed` | Hosted component confinement (CC6) |
 | `host.os_bounded` | Hosted component confinement (CC6) |
+| `stem.activation_confined` | Stem activation commands (`[[activation]]`) (CC8) |
+| `stem.activation_egress` | Stem activation commands (`[[activation]]`) (CC8) |
 | `net.confinement` | Egress control (Confidentiality & Availability) |
 | `clock.sync` | Metrics / observability (CC7) |
 

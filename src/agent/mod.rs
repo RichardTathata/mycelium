@@ -1492,6 +1492,8 @@ pub(crate) struct TaskCtx {
     /// report, so an attachment racing the boundary fails atomically rather than landing unseen. A `OnceLock`, set
     /// once and read lock-free: no lock-order row.
     pub(crate) host_policy: std::sync::OnceLock<Option<host_policy::HostPolicy>>,
+    /// The stem's activation assessor (SR3), attached before `start()` and sealed by it as `host_policy` is.
+    pub(crate) activation_assessor: std::sync::OnceLock<Option<host_policy::ActivationAssessor>>,
     /// Closure plan C4: H6's cohort budget at this provider, set via `with_cohort_budget`.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) cohort_budget: std::sync::OnceLock<Arc<provider_enforcement::ProviderBudget>>,
@@ -2176,6 +2178,7 @@ impl GossipAgent {
             late_attachments: std::sync::atomic::AtomicU32::new(0),
             at_rest_cipher_attached: AtomicBool::new(false),
             host_policy: std::sync::OnceLock::new(),
+            activation_assessor: std::sync::OnceLock::new(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             cohort_budget: std::sync::OnceLock::new(),
             #[cfg(all(feature = "gateway", feature = "tls"))]

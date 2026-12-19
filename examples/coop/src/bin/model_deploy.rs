@@ -304,7 +304,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         catalog,
         Arc::new(FsLibrarySource::open(&lib_dir)?) as Arc<_>,
         1.0,
-    );
+    ).expect("provisioner");
     prov.register_runtime(Arc::new(runtime));
     prov.supervise(weights_filter.clone(), 1);
     prov.supervise(filter.clone(), 1);

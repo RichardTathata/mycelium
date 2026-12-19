@@ -297,7 +297,7 @@ fn build_provider(
         catalog,
         Arc::new(FsLibrarySource::open(lib_dir)?) as Arc<_>,
         1.0,
-    );
+    ).expect("provisioner");
     prov.register_runtime(Arc::new(runtime));
     // supervise(min=1): exactly one live provider of each across the fleet. When the origin dies
     // and its presence ad clears, these drop below 1 on the survivor → the survivor elects.

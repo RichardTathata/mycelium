@@ -434,7 +434,8 @@ impl Stem {
                     InstallableCatalog::from_kv(&agent.kv()),
                     source,
                     opts.self_elect_p,
-                );
+                )
+                .map_err(|e| StemError(format!("provisioner: {e}")))?;
                 if let Some(sink) = opts.trace.clone() {
                     prov.with_decision_trace(sink);
                 }
@@ -697,7 +698,7 @@ impl Stem {
     /// stem started before that answer settled (no `activation_sandbox::settle_seatbelt`) reads *refused, unavailable
     /// for now* until it does, never for good. Until ER36 it returned the reading taken at start, as a slice. The
     /// node-wide summary is the `stem.activation_confined` guarantee
-    /// ([`crate::activation_sandbox::confinement_guarantee`]).
+    /// ([`crate::activation_sandbox::confinement_assessment`]).
     pub fn activation_confinement(&self) -> Vec<(String, crate::activation_sandbox::Confinement)> {
         assess_confinement(&self.confinement)
     }
@@ -796,6 +797,46 @@ fn wasm_host_for(h: &mycelium::HostsDecl) -> Result<WasmHost, StemError> {
         Some(bytes) => host.with_memory_cap(bytes),
         None => host,
     })
+}
+
+/// **What a stem attaches to its node before `start()`** (SR3, `docs/plans/external-security-review-2026-12-17.md`):
+/// the capability host's policy, read from the host `[hosts]` builds ([`WasmHost::host_policy`] over the same
+/// [`wasm_host_for`] [`Stem::start`] configures its provisioner from), so the `host.*` guarantees and the host's
+/// behaviour read one source; and the activation assessor behind `stem.activation_confined` and
+/// `stem.activation_egress`, read live when the report is read (ER36). A unit with no `[hosts]` attaches no host
+/// policy (the `host.*` ids read *not_applicable*). `mycelium-stem` calls it before `agent.start()`, and its `--doctor`
+/// passes it to [`mycelium::doctor::run_attached`] ([`stem_doctor`]), so the doctor's verdict is the start's.
+///
+/// Settle the Seatbelt answer first (`activation_sandbox::settle_seatbelt`) where it matters to the verdict: the
+/// assessment reads it live, and an unsettled answer reads *unavailable for now*.
+pub fn attach_before_start(agent: &GossipAgent, units: &NodeCapabilityConfig) -> Result<(), StemError> {
+    if let Some(h) = &units.hosts {
+        let policy = wasm_host_for(h)?.host_policy(h);
+        agent.attach_host_policy(policy).map_err(|e| StemError(e.to_string()))?;
+    }
+    let assessor = mycelium::ActivationAssessor::new(
+        crate::activation_sandbox::confinement_assessment(units),
+        crate::activation_egress::egress_assessment(units),
+    );
+    agent.attach_activation_assessor(assessor).map_err(|e| StemError(e.to_string()))
+}
+
+/// **The stem's doctor** (SR3, #1044's review M2): `mycelium::doctor::run_attached` over `config_path` with
+/// [`attach_before_start`] as the attachment — the same function the stem's start runs — so the report reads the
+/// `host.*` and `stem.activation_*` guarantees as the stem would start with them, and a profile refusal is the one its
+/// `start()` would give. Call it inside a tokio runtime. A failed attachment is the doctor's refusal, stage `attach`.
+pub fn stem_doctor(config_path: Option<&std::path::Path>, units: &NodeCapabilityConfig) -> mycelium::doctor::Doctor {
+    let mut failed: Option<String> = None;
+    let mut d = mycelium::doctor::run_attached(config_path, |agent| {
+        if let Err(e) = attach_before_start(&agent, units) {
+            failed = Some(e.0);
+        }
+        agent
+    });
+    if let Some(reason) = failed {
+        d.refusal = Some(mycelium::doctor::Refusal { stage: "attach", field: "units".into(), reason });
+    }
+    d
 }
 
 /// Where a mesh- or store-sourced stem stages when `StemOptions::stage_dir` is not set: **this node's own**,
@@ -1491,7 +1532,7 @@ mod tests {
 
         let host = Arc::new(crate::host::WasmHost::new().unwrap());
         let source = Arc::new(FsLibrarySource::open(&lib_dir).unwrap());
-        let mut prov = crate::provisioner::Provisioner::new(Arc::clone(&node), host, InstallableCatalog::from_kv(&node.kv()), source, 1.0);
+        let mut prov = crate::provisioner::Provisioner::new(Arc::clone(&node), host, InstallableCatalog::from_kv(&node.kv()), source, 1.0).expect("provisioner");
         prov.restrict_kinds([crate::artifact::ArtifactKind::Blob]);
         prov.register_runtime(Arc::new(crate::runtime::BlobRuntime::new(&place)));
         prov.supervise(CapFilter::new("units", "convert"), 1);
@@ -2067,5 +2108,144 @@ mod tests {
         }
         seed.shutdown().await;
         let _ = std::fs::remove_dir_all(&lib_dir);
+    }
+
+    // ── SR3: what a stem attaches before start, and what its report and its host then read ────────────────────────
+
+    /// A `[hosts]` table for the SR3 tests: a wasm host that trusts one agent publisher, with `extra` appended.
+    fn sr3_units(extra: &str) -> NodeCapabilityConfig {
+        let key = format!("ed25519:{}", "ab".repeat(32));
+        NodeCapabilityConfig::from_toml_str(&format!("[hosts]\nkinds = [\"wasm-component\"]\ntrusted_publishers = [\"{key}\"]\n{extra}")).unwrap()
+    }
+
+    fn unstarted() -> Arc<GossipAgent> {
+        let port = alloc_port();
+        let mut cfg = mycelium::GossipConfig::default();
+        cfg.bind_port = port;
+        Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg))
+    }
+
+    fn state(agent: &GossipAgent, id: &str) -> (String, String) {
+        let r = agent.guarantee_report();
+        let e = r.entry(id).unwrap_or_else(|| panic!("{id} is reported"));
+        (e.resolution.state().to_string(), format!("{:?}", e.resolution))
+    }
+
+    /// SR3, planned test: **the stem's start path attaches the host policy from `[hosts]` before `start()`**, and the
+    /// report reads it before the first install — at the boundary and after it, with a stem running. The same
+    /// attachment after `start()` is refused. Seen failing first with `attach_before_start`'s host-policy attachment
+    /// removed: `host.component_bounded` read `not_applicable` ("no capability host attached").
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stem_attaches_its_host_policy_from_hosts_before_start() {
+        let units = sr3_units("fuel_per_call = 1000000\n");
+        let agent = unstarted();
+        attach_before_start(&agent, &units).expect("attached before start");
+        for id in ["host.component_bounded", "host.component_no_ambient", "host.install_signed"] {
+            assert_eq!(state(&agent, id).0, "enforced", "{id}: {:?}", state(&agent, id));
+        }
+        assert_eq!(state(&agent, "host.os_bounded").0, "not_verifiable_here");
+        agent.start().await.expect("start");
+        let lib = scratch("sr3-attach");
+        std::fs::create_dir_all(&lib).unwrap();
+        let stem = Stem::start(Arc::clone(&agent), &units, stem_opts(&lib)).expect("the stem starts on the attached node");
+        assert_eq!(agent.late_attachments(), 0, "nothing was late: the provisioner found the policy attached");
+        assert_eq!(state(&agent, "host.component_bounded").0, "enforced", "the running stem's report, before any install");
+        assert!(attach_before_start(&agent, &units).is_err(), "after start() the attachment is refused");
+        drop(stem);
+        agent.shutdown().await;
+        let _ = std::fs::remove_dir_all(&lib);
+    }
+
+    /// SR3, planned test: **the guarantee and the host's behaviour read one policy.** The host the stem configures its
+    /// provisioner from (`wasm_host_for`) is the host the policy is read from: a change of `[hosts]` moves both. A
+    /// deadline of 70 s is the host's and reads `not_configured` naming `hosts.call_deadline_ms`; no `fuel_per_call` is
+    /// an unmetered host and reads `not_configured` naming it; a blob-only `[hosts]` reads the component ids
+    /// `not_applicable` and its provisioner runs no wasm component. Seen failing first with the deadline read from a
+    /// constant in `WasmHost::host_policy` instead of the host: the 70 s host read `enforced`.
+    #[tokio::test]
+    async fn the_guarantee_and_the_hosts_behaviour_read_one_policy() {
+        for (extra, host_deadline_ms, metered, bounded) in [
+            ("fuel_per_call = 1000\ncall_deadline_ms = 7000\n", 7_000, true, Ok(())),
+            ("fuel_per_call = 1000\ncall_deadline_ms = 70000\n", 70_000, true, Err("hosts.call_deadline_ms")),
+            ("", 5_000, false, Err("hosts.fuel_per_call")),
+        ] {
+            let units = sr3_units(extra);
+            let h = units.hosts.as_ref().unwrap();
+            let host = wasm_host_for(h).unwrap();
+            assert_eq!(host.call_deadline().map(|d| d.as_millis() as u64), Some(host_deadline_ms), "{extra}");
+            assert_eq!(host.is_metered(), metered, "{extra}");
+            let agent = unstarted();
+            attach_before_start(&agent, &units).unwrap();
+            let policy = agent.host_policy().expect("attached");
+            assert_eq!(policy.call_deadline_ms, host.call_deadline().map(|d| d.as_millis() as u64), "the report's deadline is the host's");
+            assert_eq!(policy.fuel_per_call, h.fuel_per_call);
+            let (st, why) = state(&agent, "host.component_bounded");
+            match bounded {
+                Ok(()) => assert_eq!(st, "enforced", "{extra}: {why}"),
+                Err(setting) => assert!(st == "not_configured" && why.contains(setting), "{extra}: {why}"),
+            }
+        }
+        // Kinds: a blob-only host runs no component — in the report and in the provisioner.
+        let key = format!("ed25519:{}", "ab".repeat(32));
+        let units = NodeCapabilityConfig::from_toml_str(&format!("[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"{key}\"]\n")).unwrap();
+        let agent = unstarted();
+        attach_before_start(&agent, &units).unwrap();
+        assert_eq!(state(&agent, "host.component_bounded").0, "not_applicable");
+        let host = Arc::new(wasm_host_for(units.hosts.as_ref().unwrap()).unwrap());
+        let prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::new(crate::InMemorySource::new()), 1.0).unwrap();
+        let entry = InstallableEntry::new(Capability::new("text", "echo"), crate::artifact::ArtifactId::of(ECHO_COMPONENT));
+        assert_eq!(prov.eligibility(&entry), Err("kind_not_declared"), "the provisioner runs only the policy's kinds");
+    }
+
+    /// SR3, planned test: **`stem.activation_confined` and `stem.activation_egress` are core guarantees**, and the stem
+    /// no longer registers them: a node with nothing attached reports both `not_applicable` (no stem); a registration
+    /// of either is refused as a core id; after the stem's attachment the registry holds no more guarantees than a
+    /// bare node's, and the two read the stem's assessment. Seen failing first against B1's head: the ids were absent
+    /// from a bare node's report.
+    #[test]
+    fn the_activation_ids_are_core_declared_and_the_stem_no_longer_registers_them() {
+        let bare = unstarted();
+        for id in mycelium::STEM_ACTIVATION_GUARANTEE_IDS {
+            let (st, why) = state(&bare, id);
+            assert!(st == "not_applicable" && why.contains("no stem activation policy attached"), "{id}: {why}");
+            let err = bare
+                .register_guarantee(mycelium::GuaranteeDescriptor::new(
+                    id, 9, "stem", mycelium::GuaranteeKind::NodeEnforced, "p", "n", &[], "d", |_| None,
+                    |_| mycelium::GuaranteeResolution::Enforced,
+                ))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("core guarantee"), "{id}: {err}");
+        }
+        let units = NodeCapabilityConfig::from_toml_str(
+            "[hosts]\nkinds = [\"blob\"]\naccept_unsigned = true\n[[activation]]\nns = \"a\"\nname = \"b\"\ncommand = [\"true\"]\n",
+        )
+        .unwrap();
+        let stem = unstarted();
+        attach_before_start(&stem, &units).unwrap();
+        assert_eq!(stem.guarantee_report().entries.len(), unstarted().guarantee_report().entries.len(), "the stem registers nothing");
+        let (st, why) = state(&stem, "stem.activation_confined");
+        assert!(st == "not_configured" && why.contains("unconfined"), "the stem's assessment: {why}");
+        assert_eq!(state(&stem, "stem.activation_egress").0, "not_configured");
+    }
+
+    /// SR3 (#1044's review, M2): **the stem's doctor reads what the stem's start would.** `stem_doctor` runs
+    /// `doctor::run_attached` with `attach_before_start`; its report's `host.*` and `stem.activation_*` states are those
+    /// of a node the start path attached, and it says it saw the attachment. Seen failing first with the doctor's
+    /// attachment removed (`run`, not `run_attached`): `host.component_bounded` read `not_applicable`.
+    #[tokio::test]
+    async fn the_stem_doctor_reads_what_the_stems_start_would() {
+        let units = sr3_units("");
+        let d = stem_doctor(None, &units);
+        assert!(d.attached, "the doctor saw the stem's attachment");
+        let report = d.report.as_ref().expect("a report");
+        let started = unstarted();
+        attach_before_start(&started, &units).unwrap();
+        let mut ids: Vec<&str> = mycelium::HOST_GUARANTEE_IDS.to_vec();
+        ids.extend(mycelium::STEM_ACTIVATION_GUARANTEE_IDS);
+        for id in ids {
+            assert_eq!(report.entry(id).map(|e| e.resolution.state()), Some(state(&started, id).0.as_str()), "{id}");
+        }
+        assert_eq!(report.entry("host.component_bounded").unwrap().resolution.state(), "not_configured", "no fuel_per_call");
     }
 }
