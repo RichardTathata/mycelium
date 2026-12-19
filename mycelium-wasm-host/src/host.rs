@@ -489,15 +489,50 @@ impl WasmHost {
     /// memory and table limits, the threads setting and the WASI grants — read from the host, not restated by the
     /// caller, so the report and the behaviour read one source. A deadline too large to count in epoch ticks is no
     /// deadline here, and is reported as none.
+    ///
+    /// The deadline is reported **rounded up** to the millisecond (#1047's review, L5), so a deadline a fraction past
+    /// 60 s is not read as within the cap. An unmetered host reports **no fuel**, whatever `[hosts]` says (M2): it meters
+    /// nothing.
     pub fn host_policy(&self, hosts: &mycelium::HostsDecl) -> mycelium::HostPolicy {
-        let deadline_ms = self.call_deadline.filter(|d| deadline_ticks(Some(*d)) < NO_DEADLINE_TICKS).map(deadline_ms);
-        mycelium::HostPolicy::from_hosts(hosts)
+        let deadline_ms = self
+            .call_deadline
+            .filter(|d| deadline_ticks(Some(*d)) < NO_DEADLINE_TICKS)
+            .map(|d| u64::try_from(d.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX));
+        let mut policy = mycelium::HostPolicy::from_hosts(hosts)
             .with_call_deadline_ms(deadline_ms)
             // SR3's B1 (#1045) makes the memory limit the operator's cap (`self.memory_cap()`); until then it is fixed.
             .with_memory_limit_bytes(Some(DEFAULT_MEMORY_LIMIT_BYTES as u64))
             .with_table_elements_limit(Some(DEFAULT_TABLE_ELEMENTS_LIMIT as u64))
             .with_threads(ENGINE_THREADS)
-            .with_wasi(WASI_GRANTS)
+            .with_wasi(WASI_GRANTS);
+        if !self.metered {
+            policy.fuel_per_call = None;
+            policy.operator_fuel_per_call = None;
+        }
+        policy
+    }
+
+    /// Whether `attached` — the policy a node reports — describes **this** host's own facts (#1047's review, M2): its
+    /// deadline, memory and table limits, threads and WASI grants, and metering wherever the policy names a fuel
+    /// budget. `Err` names the first fact that differs. A provisioner checks the host it is given against the node's
+    /// attached policy with it.
+    pub fn check_policy(&self, attached: &mycelium::HostPolicy) -> Result<(), &'static str> {
+        let mine = self.host_policy(&mycelium::HostsDecl::default());
+        if attached.call_deadline_ms != mine.call_deadline_ms {
+            Err("the call deadline")
+        } else if attached.memory_limit_bytes != mine.memory_limit_bytes {
+            Err("the memory limit")
+        } else if attached.table_elements_limit != mine.table_elements_limit {
+            Err("the table-element limit")
+        } else if attached.threads != mine.threads {
+            Err("the threads setting")
+        } else if attached.wasi != mine.wasi {
+            Err("the WASI grants")
+        } else if (attached.fuel_per_call.is_some() || attached.operator_fuel_per_call.is_some()) && !self.metered {
+            Err("metering: the policy names a fuel budget and this host is unmetered")
+        } else {
+            Ok(())
+        }
     }
 
     /// How many times this host has compiled component bytes (a failed compile is not counted).
@@ -1076,6 +1111,21 @@ mod tests {
         assert_eq!(host.instance_memory_limit(cap - 1), (cap - 1) as usize);
         assert_eq!(host.instance_memory_limit(0), cap as usize, "undeclared gets the cap");
         assert_eq!(WasmHost::new().unwrap().instance_memory_limit(0), DEFAULT_MEMORY_LIMIT_BYTES, "the default cap");
+    }
+
+    /// #1047's review: an unmetered host reports **no fuel** whatever `[hosts]` names (M2), and a deadline is reported
+    /// **rounded up** to the millisecond, so 60 000.9 ms reads 60 001 — past the cap (L5). Seen failing first: the
+    /// unmetered host reported `[hosts]`' fuel, and the deadline truncated to 60 000.
+    #[test]
+    fn an_unmetered_host_reports_no_fuel_and_its_deadline_rounded_up() {
+        let h = mycelium::HostsDecl { fuel_per_call: Some(1_000), operator_fuel_per_call: Some(2_000), ..Default::default() };
+        let unmetered = WasmHost::new().unwrap().host_policy(&h);
+        assert_eq!((unmetered.fuel_per_call, unmetered.operator_fuel_per_call), (None, None), "it meters nothing");
+        let metered = WasmHost::metered().unwrap().host_policy(&h);
+        assert_eq!((metered.fuel_per_call, metered.operator_fuel_per_call), (Some(1_000), Some(2_000)));
+        let host = WasmHost::new().unwrap().with_call_deadline(Some(Duration::from_micros(60_000_900)));
+        assert_eq!(host.host_policy(&h).call_deadline_ms, Some(60_001));
+        assert!(host.host_policy(&h).call_deadline_ms.unwrap() > mycelium::HOST_CALL_DEADLINE_CAP_MS, "past the cap");
     }
 
     /// `deprecations.md` §200: the memory cap is the instance's total across its memories. Three memories, each grown by

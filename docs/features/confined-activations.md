@@ -19,7 +19,7 @@ the strictest profile: the placement directory read-only and no network.
 
 ## Turn it on
 
-Add the table to each `[[activation]]` in the unit file; a stem registers the guarantee that reports it.
+Add the table to each `[[activation]]` in the unit file; the stem attaches, before its node starts, the assessor behind the core guarantee that reports it (`attach_before_start`). A stem that runs activations with no assessor attached is refused under a profile requiring `stem.activation_*`, and warned and counted otherwise.
 
 - `[activation.confine]` ([unit-file § activation.confine](../reference/unit-file.md#activationconfine)): `backend`
   (`auto`, `seatbelt` or `landlock`), `read`, `write`, `connect` (`localhost:<port>` or `*:<port>`; a hostname is

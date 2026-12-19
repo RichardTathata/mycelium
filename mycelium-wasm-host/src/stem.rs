@@ -337,6 +337,30 @@ impl Stem {
         if !units.schedules.is_empty() {
             return Err(StemError("[[schedule]] is run by the application that embeds the node (mycelium::GossipAgent::run_schedule), which supplies the work: a stem has none to run".into()));
         }
+        // SR3 (#1047's review, M1): activations run only where the report can say how — refused under a profile that
+        // requires the `stem.activation_*` ids when no assessor is attached, warned and counted otherwise.
+        if !units.activations.is_empty() {
+            agent.require_activation_assessor("Stem::start").map_err(|e| StemError(e.to_string()))?;
+        }
+        // SR3 (#1047's review, M2): an attached host policy must be the one this unit's `[hosts]` and its host give, or
+        // the report reads one host while another runs. Refused before anything is declared.
+        if let Some(attached) = agent.host_policy() {
+            let Some(h) = &units.hosts else {
+                return Err(StemError(
+                    "a capability-host policy is attached to this node, and this unit has no [hosts]: the report would \
+                     describe a host that does not run — attach from the unit the stem starts with"
+                        .into(),
+                ));
+            };
+            let mine = wasm_host_for(h)?.host_policy(h);
+            if mine != *attached {
+                return Err(StemError(format!(
+                    "the capability-host policy attached to this node does not describe this unit's [hosts] ({} differs): \
+                     attach with `attach_before_start` from the unit the stem starts with",
+                    first_difference(attached, &mine)
+                )));
+            }
+        }
         // Rows L and M: each `[activation.confine.egress]` activation's proxy, before anything can run it.
         let egress = start_egress_proxies(&agent, units)?;
 
@@ -809,16 +833,32 @@ fn wasm_host_for(h: &mycelium::HostsDecl) -> Result<WasmHost, StemError> {
 ///
 /// Settle the Seatbelt answer first (`activation_sandbox::settle_seatbelt`) where it matters to the verdict: the
 /// assessment reads it live, and an unsettled answer reads *unavailable for now*.
+///
+/// Both are attached by `GossipAgent::attach_stem`, which checks both slots first: a second call, or one after `start()`,
+/// attaches neither (#1047's review, L4).
 pub fn attach_before_start(agent: &GossipAgent, units: &NodeCapabilityConfig) -> Result<(), StemError> {
-    if let Some(h) = &units.hosts {
-        let policy = wasm_host_for(h)?.host_policy(h);
-        agent.attach_host_policy(policy).map_err(|e| StemError(e.to_string()))?;
-    }
+    let policy = match &units.hosts {
+        Some(h) => Some(wasm_host_for(h)?.host_policy(h)),
+        None => None,
+    };
     let assessor = mycelium::ActivationAssessor::new(
         crate::activation_sandbox::confinement_assessment(units),
         crate::activation_egress::egress_assessment(units),
     );
-    agent.attach_activation_assessor(assessor).map_err(|e| StemError(e.to_string()))
+    agent.attach_stem(policy, assessor).map_err(|e| StemError(e.to_string()))
+}
+
+/// The first field in which two host policies differ, for a refusal that names it.
+fn first_difference(attached: &mycelium::HostPolicy, mine: &mycelium::HostPolicy) -> &'static str {
+    if attached.kinds != mine.kinds { "kinds" }
+    else if attached.fuel_per_call != mine.fuel_per_call { "fuel_per_call" }
+    else if attached.operator_fuel_per_call != mine.operator_fuel_per_call { "operator_fuel_per_call" }
+    else if attached.trusted_publishers != mine.trusted_publishers { "trusted_publishers" }
+    else if attached.operator_publishers != mine.operator_publishers { "operator_publishers" }
+    else if attached.accept_unsigned != mine.accept_unsigned { "accept_unsigned" }
+    else if attached.trusted_reviewers != mine.trusted_reviewers { "trusted_reviewers" }
+    else if attached.call_deadline_ms != mine.call_deadline_ms { "call_deadline_ms" }
+    else { "the host's limits or grants" }
 }
 
 /// **The stem's doctor** (SR3, #1044's review M2): `mycelium::doctor::run_attached` over `config_path` with
@@ -2247,5 +2287,61 @@ mod tests {
             assert_eq!(report.entry(id).map(|e| e.resolution.state()), Some(state(&started, id).0.as_str()), "{id}");
         }
         assert_eq!(report.entry("host.component_bounded").unwrap().resolution.state(), "not_configured", "no fuel_per_call");
+    }
+
+    /// #1047's review, M1: **a stem that runs `[[activation]]`s on a node with no activation assessor is warned and
+    /// counted** (refused under a profile requiring the ids: `activations_without_an_assessor_are_refused_under_a_
+    /// requiring_profile`, in `mycelium`); with the stem's attachment, nothing is counted. Seen failing first with the
+    /// check removed from `Stem::start`: the count stayed 0.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stem_with_activations_and_no_assessor_is_warned_and_counted() {
+        let place = scratch("sr3-m1");
+        let units = NodeCapabilityConfig::from_toml_str(&format!(
+            "[hosts]\nkinds = [\"blob\"]\naccept_unsigned = true\nplacement_root = \"{}\"\n[[activation]]\nns = \"a\"\nname = \"b\"\ncommand = [\"true\"]\n",
+            place.display()
+        ))
+        .unwrap();
+        let lib = scratch("sr3-m1-lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let h = units.hosts.as_ref().unwrap();
+        // Only the host policy, not the stem's whole attachment.
+        let bare = unstarted();
+        bare.attach_host_policy(wasm_host_for(h).unwrap().host_policy(h)).unwrap();
+        bare.start().await.unwrap();
+        let stem = Stem::start(Arc::clone(&bare), &units, stem_opts(&lib)).expect("dev: warned, not refused");
+        assert_eq!(bare.late_attachments(), 1, "counted, once");
+        assert_eq!(state(&bare, "stem.activation_confined").0, "not_applicable");
+        drop(stem);
+        bare.shutdown().await;
+
+        let attached = unstarted();
+        attach_before_start(&attached, &units).unwrap();
+        attached.start().await.unwrap();
+        let stem = Stem::start(Arc::clone(&attached), &units, stem_opts(&lib)).expect("starts");
+        assert_eq!(attached.late_attachments(), 0, "the assessor was attached: nothing late");
+        drop(stem);
+        attached.shutdown().await;
+        let _ = std::fs::remove_dir_all(&lib);
+        let _ = std::fs::remove_dir_all(&place);
+    }
+
+    /// #1047's review, M2: **a stem whose `[hosts]` differs from the attached policy is refused**, naming what differs,
+    /// before anything is declared; the unit the policy was read from starts. Seen failing first with the comparison
+    /// removed: the 70 s unmetered stem started while the report read `enforced` for the 7 s metered one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stem_whose_hosts_differ_from_the_attached_policy_is_refused() {
+        let attached_units = sr3_units("fuel_per_call = 1000\ncall_deadline_ms = 7000\n");
+        let other_units = sr3_units("call_deadline_ms = 70000\n");
+        let lib = scratch("sr3-m2");
+        std::fs::create_dir_all(&lib).unwrap();
+        let agent = unstarted();
+        attach_before_start(&agent, &attached_units).unwrap();
+        agent.start().await.unwrap();
+        let err = Stem::start(Arc::clone(&agent), &other_units, stem_opts(&lib)).err().expect("refused").to_string();
+        assert!(err.contains("fuel_per_call") && err.contains("does not describe"), "{err}");
+        let stem = Stem::start(Arc::clone(&agent), &attached_units, stem_opts(&lib)).expect("the unit the policy describes");
+        drop(stem);
+        agent.shutdown().await;
+        let _ = std::fs::remove_dir_all(&lib);
     }
 }

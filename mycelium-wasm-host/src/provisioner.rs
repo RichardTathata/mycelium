@@ -271,10 +271,6 @@ pub struct Provisioner {
     /// registration, and an entry of any other kind is refused by name (`kind_not_declared`).
     /// `None` ⇒ undeclared: whatever runtimes are registered, as before.
     declared_kinds: Option<Vec<ArtifactKind>>,
-    /// SR3: the kinds the attached host policy names (`GossipAgent::host_policy`), `None` with none attached. The
-    /// provisioner runs no kind outside them — [`Self::new`] restricts to them, and
-    /// [`restrict_kinds`](Self::restrict_kinds) cannot widen past them — so the report's `[hosts].kinds` is what runs.
-    policy_kinds: Option<Vec<ArtifactKind>>,
     /// Probability of self-electing to satisfy an unmet requirement on a given round (herd
     /// damping). `1.0` = always (fine for a single provisioner); lower it when many nodes run one.
     self_elect_p: f64,
@@ -381,6 +377,11 @@ fn demand_inputs(demand: &mycelium::DemandStatus, hosted: usize) -> Vec<InputSna
     ]
 }
 
+/// The artifact kinds a host policy names (an unknown name, which `[hosts]` validation refuses, names none).
+fn policy_kinds_of(policy: &mycelium::HostPolicy) -> Vec<ArtifactKind> {
+    policy.kinds.iter().filter_map(|k| crate::tools::kind_from_name(k)).collect()
+}
+
 impl Provisioner {
     /// Build a provisioner that self-elects with probability `self_elect_p` (use `1.0` for a
     /// single provisioner; lower for a fleet of them). Registers the WASM-component runtime over
@@ -399,8 +400,21 @@ impl Provisioner {
         self_elect_p: f64,
     ) -> Result<Self, mycelium::GossipError> {
         agent.require_host_policy("Provisioner::new")?;
-        let policy_kinds: Option<Vec<ArtifactKind>> =
-            agent.host_policy().map(|p| p.kinds.iter().filter_map(|k| crate::tools::kind_from_name(k)).collect());
+        // #1047's review, M2: the attached policy must describe the host this provisioner runs on — its deadline,
+        // limits, threads, WASI grants, and metering wherever the policy names fuel — or the report reads one host while
+        // another runs.
+        if let Some(policy) = agent.host_policy()
+            && let Err(differs) = host.check_policy(policy)
+        {
+            return Err(mycelium::GossipError::InvalidField {
+                field: "host_policy",
+                reason: format!(
+                    "Provisioner::new: the node's attached host policy does not describe the host it was given ({differs} \
+                     differs) — build the host from the same `[hosts]` the policy was read from (`WasmHost::host_policy`)"
+                ),
+            });
+        }
+        let policy_kinds: Option<Vec<ArtifactKind>> = agent.host_policy().map(policy_kinds_of);
         let invocations: InvocationLog = Arc::new(Mutex::new(std::collections::VecDeque::new()));
         let mut runtimes: HashMap<ArtifactKind, Arc<dyn ArtifactRuntime>> = HashMap::new();
         runtimes.insert(
@@ -413,7 +427,6 @@ impl Provisioner {
             source,
             runtimes,
             declared_kinds: None,
-            policy_kinds: policy_kinds.clone(),
             self_elect_p,
             trace: None,
             rounds: 0,
@@ -593,7 +606,7 @@ impl Provisioner {
     ///   undeclared keeps serving until it is withdrawn; only new installs are refused.
     pub fn restrict_kinds(&mut self, kinds: impl IntoIterator<Item = ArtifactKind>) {
         let (kinds, outside): (Vec<ArtifactKind>, Vec<ArtifactKind>) =
-            kinds.into_iter().partition(|k| self.policy_kinds.as_ref().is_none_or(|p| p.contains(k)));
+            kinds.into_iter().partition(|k| self.policy_allows(*k));
         if !outside.is_empty() {
             // SR3: the attached host policy is what the report says this host runs; a kind outside it is not run.
             tracing::warn!(?outside, "restrict_kinds: kinds outside the attached host policy's [hosts].kinds are not run");
@@ -605,7 +618,13 @@ impl Provisioner {
     /// Is `kind` one this node may run (always, when no kinds were declared)? The stem stages over the
     /// mesh only the kinds this answers yes for.
     pub(crate) fn kind_declared(&self, kind: ArtifactKind) -> bool {
-        self.declared_kinds.as_ref().is_none_or(|d| d.contains(&kind))
+        self.declared_kinds.as_ref().is_none_or(|d| d.contains(&kind)) && self.policy_allows(kind)
+    }
+
+    /// SR3: whether the node's attached host policy — read **live**, so a policy attached after this provisioner was
+    /// built still binds it (#1047's review, L1) — names `kind`. With none attached, every kind.
+    fn policy_allows(&self, kind: ArtifactKind) -> bool {
+        self.agent.host_policy().is_none_or(|p| policy_kinds_of(p).contains(&kind))
     }
 
     /// Replace the catalogue this provisioner resolves against — the gossiped catalogue is a
@@ -2087,6 +2106,67 @@ mod tests {
         assert_eq!(agent.late_attachments(), 1, "counted");
         assert_eq!(agent.guarantee_report().entry("host.component_bounded").unwrap().resolution.state(), "not_applicable");
         agent.shutdown().await;
+    }
+
+    fn unstarted_agent() -> Arc<GossipAgent> {
+        let port = alloc_port();
+        let mut cfg = mycelium::GossipConfig::default();
+        cfg.bind_port = port;
+        Arc::new(GossipAgent::new(mycelium::NodeId::new("127.0.0.1", port).unwrap(), cfg))
+    }
+
+    fn blob_only() -> mycelium::HostsDecl {
+        mycelium::HostsDecl { kinds: vec!["blob".into()], accept_unsigned: true, ..Default::default() }
+    }
+
+    /// #1047's review, M2: **a provisioner given another host than the attached policy describes is refused**, naming
+    /// what differs — the deadline, or metering where the policy names fuel — and the host the policy was read from is
+    /// admitted. Seen failing first with the check removed from `new`: both other hosts were admitted.
+    #[tokio::test]
+    async fn a_provisioner_given_another_host_than_the_policy_describes_is_refused() {
+        let h = mycelium::HostsDecl { kinds: vec!["wasm-component".into()], fuel_per_call: Some(1_000), accept_unsigned: true, ..Default::default() };
+        let described = WasmHost::metered().unwrap().with_call_deadline(Some(Duration::from_secs(7)));
+        let agent = unstarted_agent();
+        agent.attach_host_policy(described.host_policy(&h)).unwrap();
+        let build = |host: WasmHost| Provisioner::new(Arc::clone(&agent), Arc::new(host), InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0);
+        let err = build(WasmHost::metered().unwrap()).err().expect("another deadline").to_string();
+        assert!(err.contains("call deadline"), "{err}");
+        let err = build(WasmHost::new().unwrap().with_call_deadline(Some(Duration::from_secs(7)))).err().expect("unmetered").to_string();
+        assert!(err.contains("metering"), "{err}");
+        build(described).expect("the host the policy describes");
+    }
+
+    /// #1047's review, L1: **a policy attached after the provisioner was built still bounds its kinds** — read live, not
+    /// snapshotted at `new`. Seen failing first with the kinds read once in `new`: the wasm entry stayed eligible.
+    #[tokio::test]
+    async fn a_policy_attached_after_the_provisioner_still_bounds_its_kinds() {
+        let agent = unstarted_agent();
+        let host = Arc::new(WasmHost::new().unwrap());
+        let prov = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0)
+            .expect("no policy, dev: warned");
+        let wasm = InstallableEntry::new(Capability::new("text", "echo"), ArtifactId::of(ECHO_COMPONENT));
+        assert_eq!(prov.eligibility(&wasm), Ok(()), "before the policy: any kind");
+        agent.attach_host_policy(host.host_policy(&blob_only())).unwrap();
+        assert_eq!(prov.eligibility(&wasm), Err("kind_not_declared"), "the later policy binds it");
+    }
+
+    /// #1047's review, L2: **`restrict_kinds` cannot widen past the attached policy** — a blob-only policy, then
+    /// `restrict_kinds([WasmComponent, Blob])` and a WASM runtime registered again: it is not registered, and a wasm
+    /// entry is `kind_not_declared`. Two guards hold it, each alone enough: the partition in `restrict_kinds` keeps a
+    /// kind outside the policy out of the declared list, and `kind_declared` reads the policy live (L1), which
+    /// `register_runtime` and `eligibility` both ask. Planting either alone leaves this green; seen failing with both
+    /// planted (the partition admitting every kind and the policy dropped from `kind_declared`): the runtime registered.
+    #[tokio::test]
+    async fn restrict_kinds_cannot_widen_past_the_policy() {
+        let agent = unstarted_agent();
+        let host = Arc::new(WasmHost::new().unwrap());
+        agent.attach_host_policy(host.host_policy(&blob_only())).unwrap();
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0).unwrap();
+        prov.restrict_kinds([ArtifactKind::WasmComponent, ArtifactKind::Blob]);
+        prov.register_runtime(Arc::new(WasmComponentRuntime::new(Arc::new(WasmHost::new().unwrap()))));
+        assert!(!prov.runtimes.contains_key(&ArtifactKind::WasmComponent), "the WASM runtime is not registered");
+        let wasm = InstallableEntry::new(Capability::new("text", "echo"), ArtifactId::of(ECHO_COMPONENT));
+        assert_eq!(prov.eligibility(&wasm), Err("kind_not_declared"));
     }
 
     /// Structural poll: installs run as background tasks, so completion is awaited, not assumed.

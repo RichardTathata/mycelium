@@ -11,7 +11,9 @@ use mycelium_wasm_host::{
 };
 use std::{sync::Arc, time::Duration};
 const ECHO_COMPONENT: &[u8] = include_bytes!("../tests/fixtures/echo_component.wasm");
-async fn agent(port: u16, bootstrap: Option<u16>) -> Arc<GossipAgent> {
+/// A node; a stem's is given its `units`, so its pre-start attachment (SR3: the host policy and the activation
+/// assessor its guarantee report reads) is made before `start()`, as `mycelium-stem` makes it.
+async fn agent(port: u16, bootstrap: Option<u16>, stem: Option<&mycelium::NodeCapabilityConfig>) -> Arc<GossipAgent> {
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let mut cfg = mycelium::GossipConfig::default();
     cfg.bind_port = port;
@@ -20,6 +22,9 @@ async fn agent(port: u16, bootstrap: Option<u16>) -> Arc<GossipAgent> {
         .unwrap_or_default();
     cfg.health_check_interval_secs = 2;
     let a = Arc::new(GossipAgent::new(id, cfg));
+    if let Some(units) = stem {
+        mycelium_wasm_host::attach_before_start(&a, units).expect("attached before start");
+    }
     a.start().await.expect("agent start");
     a
 }
@@ -52,7 +57,7 @@ async fn main() {
     Manifest::from_entries(vec![entry])
         .save(&lib_dir.join(MANIFEST_FILE))
         .unwrap();
-    let seed = agent(alloc_port(), None).await;
+    let seed = agent(alloc_port(), None, None).await;
     let _librarian = spawn_librarian(
         Arc::clone(&seed),
         Arc::clone(&lib) as Arc<_>,
@@ -105,7 +110,7 @@ name = "echo"
     };
     let mut fleet: Vec<(Arc<GossipAgent>, Stem)> = Vec::new();
     for _ in 0..3 {
-        let a = agent(alloc_port(), Some(seed.node_id().to_socket_addr().port())).await;
+        let a = agent(alloc_port(), Some(seed.node_id().to_socket_addr().port()), Some(&units)).await;
         let s = Stem::start(Arc::clone(&a), &units, opts.clone()).unwrap();
         fleet.push((a, s));
     }

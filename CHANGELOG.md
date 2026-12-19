@@ -24,7 +24,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   attached, otherwise warned and, on a started node, counted in `late_attachments` — and runs only the kinds an attached
   policy names (`restrict_kinds` cannot widen past them); `confinement_guarantee` and `egress_guarantee` are replaced by
   `confinement_assessment` and `egress_assessment`, which return a `mycelium::StemAssessment`. `HostPolicy`'s
-  non-operator test compares publisher keys as keys. The shared-responsibility matrix maps the two activation ids to
+  non-operator test compares publisher keys as keys. **What runs must be what is reported:** `Stem::start` refuses a
+  unit whose `[hosts]` differs from the attached host policy, naming the field, and, when it runs `[[activation]]`s with
+  no assessor attached, is refused under a profile requiring a `stem.activation_*` id and warned and counted otherwise
+  (`GossipAgent::require_activation_assessor`); `Provisioner::new` refuses a host whose deadline, limits, grants or
+  metering differ from the attached policy (`WasmHost::check_policy`), and reads the policy's kinds live; an unmetered
+  host reports no fuel, and a deadline is reported rounded up to the millisecond. `GossipAgent::attach_stem` attaches the
+  host policy and the assessor together or neither. The shared-responsibility matrix maps the two activation ids to
   *Stem activation commands* (CC8). The profiles do not yet require these ids (SR3's last PR; `deprecations.md` §234's
   part for this change is in the PR, to land with §234). *Check:* `cargo test -p mycelium-wasm-host --lib --features
   stem,gateway -- a_stem_attaches_its_host_policy_from_hosts_before_start the_guarantee_and_the_hosts_behaviour_read_one_policy
