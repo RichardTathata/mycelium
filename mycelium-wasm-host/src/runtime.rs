@@ -659,13 +659,43 @@ pub struct WasmComponentRuntime {
 }
 
 /// **The catalogue's own MCP registrations, per tool name** (security review SR10): the registration ids a `tool/{name}`
-/// install's bridge took, kept so that a later install of the same tool — a reinstall after a failed probe, a
-/// promotion, an upgrade — does not count its predecessor, still withdrawing, as holding the name
-/// ([`McpHandle::register_mcp_tool_unstoppable_vacant`](mycelium::McpHandle::register_mcp_tool_unstoppable_vacant)
-/// prunes the ids no longer live). Shared by a provisioner's successive WASM runtimes
-/// ([`WasmComponentRuntime::with_bridged_tools`]). Lock-order row 89: a leaf.
+/// install's bridge took, kept so that a later install of the same tool — a reinstall after a failed probe, an upgrade
+/// — does not count its predecessor, still withdrawing, as holding the name. **"Own" is by name, per provisioner**: any
+/// catalogue line providing `tool/x` counts as the same tool, as ER4 runs one build per name. Shared by a provisioner's
+/// successive WASM runtimes ([`WasmComponentRuntime::with_bridged_tools`]). An id is forgotten once its registration
+/// has been withdrawn, and a name's entry with its last id (SR10's review, L2), so the record holds only live
+/// registrations. Lock-order row 89: a leaf.
 #[cfg(feature = "gateway")]
-pub(crate) type BridgedTools = Arc<Mutex<std::collections::HashMap<Arc<str>, Vec<u64>>>>;
+pub(crate) type BridgedTools = Arc<BridgedToolsRecord>;
+
+/// [`BridgedTools`]' record.
+#[cfg(feature = "gateway")]
+#[derive(Default)]
+pub(crate) struct BridgedToolsRecord {
+    ids: Mutex<std::collections::HashMap<Arc<str>, Vec<u64>>>,
+    /// Woken each time an id is forgotten: tests await a withdrawal on it rather than a window.
+    #[cfg(test)]
+    forgotten: tokio::sync::Notify,
+}
+
+#[cfg(feature = "gateway")]
+impl BridgedToolsRecord {
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<Arc<str>, Vec<u64>>> {
+        self.ids.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How many names have ids recorded.
+    #[cfg(test)]
+    pub(crate) fn names(&self) -> usize {
+        self.lock().len()
+    }
+
+    /// The ids recorded for `name` (a snapshot).
+    #[cfg(test)]
+    pub(crate) fn ids(&self, name: &str) -> Vec<u64> {
+        self.lock().get(name).cloned().unwrap_or_default()
+    }
+}
 
 impl WasmComponentRuntime {
     pub fn new(host: Arc<WasmHost>) -> Self {
@@ -836,6 +866,8 @@ impl ArtifactRuntime for WasmComponentRuntime {
                 tool,
                 #[cfg(feature = "gateway")]
                 bridged: Arc::clone(&self.bridged),
+                #[cfg(feature = "gateway")]
+                trace: ctx.trace.clone().map(|t| (t, ctx.install_token)),
             }),
             serve: None,
             _retire: None,
@@ -859,6 +891,9 @@ struct PendingServe {
     /// The runtime's record of the catalogue's own MCP registrations (SR10).
     #[cfg(feature = "gateway")]
     bridged:     BridgedTools,
+    /// The decision trace and the install token, for a refused bridge's `prov.activation` record (SR10's review, M1).
+    #[cfg(feature = "gateway")]
+    trace:       Option<(Arc<TraceCtx>, u64)>,
 }
 
 impl WasmInstalled {
@@ -867,7 +902,7 @@ impl WasmInstalled {
     fn start_serving(&mut self, pending: PendingServe) {
         let PendingServe { agent, invoke_kind, instance, served, .. } = pending;
         #[cfg(feature = "gateway")]
-        let (tool, catalogue_ids) = (pending.tool, pending.bridged);
+        let (tool, catalogue_ids, trace) = (pending.tool, pending.bridged, pending.trace);
         let rx = agent.service().rpc_rx(invoke_kind);
         #[cfg(feature = "gateway")]
         let (bridge_tx, bridged) = if tool.is_some() {
@@ -894,10 +929,31 @@ impl WasmInstalled {
             // application's native tool, a gateway-hosted tool — keeps its holder: the bridge is refused, counted and
             // logged, and the install still serves `cap.invoke/tool/{name}` (its own kind, decided at the provider
             // door). The catalogue's own earlier registrations of the name (a predecessor still withdrawing) do not
-            // hold it. The ids are taken out of the record and put back after, so the record's lock is never held while
-            // the registration takes the registrations' lock; a concurrent bridge of the same name finds none of them,
-            // so at worst it is refused (fail closed), and no id is lost.
-            let mut own = catalogue_ids.lock().unwrap_or_else(|e| e.into_inner()).remove(&name).unwrap_or_default();
+            // hold it. The ids are copied out, so the record's lock is never held while the registration takes the
+            // registrations' lock; the new id is added under the record's lock, and forgotten under it once withdrawn —
+            // `mine` (0 until recorded, `u64::MAX` once withdrawn) orders the two, so a registration withdrawn before it
+            // was recorded is never recorded.
+            //
+            // The registration is yielding: the operator's declared `[[mcp_bridge]]` registers over it and serves the
+            // name (SR10's review, M2); this one then stands by.
+            let mut own = catalogue_ids.lock().get(&name).cloned().unwrap_or_default();
+            let mine = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let forget = {
+                let (record, name, mine) = (Arc::clone(&catalogue_ids), Arc::clone(&name), Arc::clone(&mine));
+                move || {
+                    let mut ids = record.lock();
+                    let id = mine.swap(u64::MAX, std::sync::atomic::Ordering::AcqRel);
+                    if let Some(list) = ids.get_mut(&name) {
+                        list.retain(|i| *i != id);
+                        if list.is_empty() {
+                            ids.remove(&name);
+                        }
+                    }
+                    drop(ids);
+                    #[cfg(test)]
+                    record.forgotten.notify_waiters();
+                }
+            };
             let registered = agent.mcp().register_mcp_tool_unstoppable_vacant(Arc::clone(&name), schema, move |args: serde_json::Value| {
                 let bridge_tx = bridge_tx.clone();
                 let tool = Arc::clone(&tool);
@@ -917,17 +973,27 @@ impl WasmInstalled {
                     };
                     bridged_result(out)
                 }
-            }, &mut own);
-            if !own.is_empty() {
-                catalogue_ids.lock().unwrap_or_else(|e| e.into_inner()).entry(Arc::clone(&name)).or_default().extend(own);
-            }
+            }, &mut own, forget);
             match registered {
-                Ok(handle) => self._mcp_tool = Some(handle),
+                Ok(handle) => {
+                    // `own`'s last id is this registration's (pushed on success).
+                    let id = own.last().copied().unwrap_or(0);
+                    let mut ids = catalogue_ids.lock();
+                    if mine.compare_exchange(0, id, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_ok() {
+                        ids.entry(Arc::clone(&name)).or_default().push(id);
+                    }
+                    drop(ids);
+                    self._mcp_tool = Some(handle);
+                }
                 Err(mycelium::McpToolRefused::Held) => {
                     metrics::counter!("mycelium_artifact_tool_name_held_total").increment(1);
                     tracing::warn!(tool = %name,
                         "installed tool not bridged: the MCP name is held by a registration that is not the catalogue's — \
                          it keeps the name; the install serves cap.invoke/tool/{name} only (SR10)");
+                    if let Some((t, token)) = &trace {
+                        t.record("prov.activation", format!("install token {token}"), mycelium::decision::OutcomeKind::Refusal,
+                            "tool_name_held", ["tool", name.as_ref()].join("/"), Vec::new(), None); // the capability, as activation targets name it
+                    }
                 }
                 // Nothing written (the schema too large, the store full, the node shutting down): the store logged why.
                 Err(_) => tracing::warn!(tool = %name, "installed tool not bridged: its MCP registration was not written"),
@@ -1499,10 +1565,11 @@ mod tests {
         first.activate();
         let mut second = runtime.install(entry, Arc::clone(&source), ctx(2), Arc::new(|_, _| {})).await.expect("second install");
         second.activate();
+        assert_eq!(runtime.bridged.ids("echo").len(), 2, "the second install bridged beside the first (SR10: its own)");
         let key = format!("tools/echo/{}", agent.node_id());
         assert!(agent.kv().get(&key).is_some(), "the tool is registered");
         first.retire();
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        settled_to(&runtime.bridged, "echo", 1).await; // the first's registration withdrawn
         assert!(agent.kv().get(&key).is_some(), "the first install's retirement withdrew the live install's tool");
         let call = serde_json::json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -1513,21 +1580,90 @@ mod tests {
             .await.expect("the live install answers");
         assert!(String::from_utf8_lossy(&reply).contains("5000"), "the live install served the call");
         second.retire();
-        let mut gone = false;
-        for _ in 0..200 {
-            if agent.kv().get(&key).is_none() { gone = true; break; }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        assert!(gone, "the last retirement removes the tool");
+        settled_to(&runtime.bridged, "echo", 0).await; // the last registration withdrawn
+        assert!(agent.kv().get(&key).is_none(), "the last retirement removes the tool");
+        assert_eq!(runtime.bridged.names(), 0, "and the record forgets the name (SR10's review, L2)");
         agent.shutdown().await;
     }
 
-    /// SR10: **an installed tool's bridge refused for a held name is counted, and its withdrawal takes nothing.** The
-    /// application registers `echo` natively; an install of `tool/echo` is activated — on this thread, so the counter
-    /// reaches the local recorder — and its bridge is refused: `mycelium_artifact_tool_name_held_total` ticks once, the
-    /// install's own kind `cap.invoke/tool/echo` answers, and `tools/call echo` is still the native tool's. Retiring the
-    /// install withdraws nothing (it took no name), so the native tool's `tools/echo/{node}` stays and still answers.
-    /// Seen failing first with the bridge registered unconditionally: no count, and the install answered `echo`.
+    /// SR10: **a reinstall of the catalogue's own tool still bridges, while its predecessor is still withdrawing.** The
+    /// first install of `tool/echo` is live and bridged; it is retired and, before its tool loop has run its withdrawal
+    /// (no `await` between them, on this test's one thread), its replacement is activated — as a reinstall after a failed
+    /// probe or an upgrade activates. The predecessor's registration is the catalogue's own, so it does not hold the name:
+    /// the replacement bridges and answers `tools/call echo`. "Own" is by name, per provisioner. Seen failing first with
+    /// the catalogue's ids planted out (`own.clear()` in `start_serving`): the replacement was refused.
+    #[cfg(feature = "gateway")]
+    #[tokio::test]
+    async fn a_reinstalled_tool_still_bridges_its_name() {
+        const ECHO_COMPONENT: &[u8] = include_bytes!("../tests/fixtures/echo_component.wasm");
+        let agent = started_agent().await;
+        let runtime = WasmComponentRuntime::new(Arc::new(WasmHost::new().expect("engine")));
+        let mut source = crate::InMemorySource::new();
+        let id = source.insert(ECHO_COMPONENT.to_vec());
+        let source: Arc<dyn ArtifactSource + Send + Sync> = Arc::new(source);
+        let entry = InstallableEntry::new(Capability::new("tool", "echo"), id);
+        let ctx = |token| RuntimeCtx { agent: Arc::clone(&agent), trace: None, install_token: token, shadow: false };
+        let mut first = runtime.install(entry.clone(), Arc::clone(&source), ctx(1), Arc::new(|_, _| {})).await.expect("first install");
+        first.activate();
+        let mut replacement = runtime.install(entry, Arc::clone(&source), ctx(2), Arc::new(|_, _| {})).await.expect("reinstall");
+        first.retire();
+        replacement.activate();
+        assert_eq!(runtime.bridged.ids("echo").len(), 2, "the replacement bridged while its predecessor withdraws");
+        settled_to(&runtime.bridged, "echo", 1).await;
+        let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "echo", "arguments": {"kg": 5000.0}}});
+        let reply = agent.service()
+            .rpc_call(agent.node_id().clone(), mycelium::signal_kind::MCP_INVOKE, call.to_string().into_bytes(), std::time::Duration::from_secs(10))
+            .await.expect("the reinstall answers");
+        assert!(String::from_utf8_lossy(&reply).contains("5000"), "the reinstall serves echo");
+        agent.shutdown().await;
+    }
+
+    /// Resolves once `name` has exactly `n` ids recorded in `record` — awaited on its forgetting's notification, never a
+    /// window; bounded, so a withdrawal that never comes fails the test rather than hanging it.
+    #[cfg(feature = "gateway")]
+    async fn settled_to(record: &BridgedToolsRecord, name: &str, n: usize) {
+        let settled = async {
+            loop {
+                let notified = record.forgotten.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if record.ids(name).len() == n {
+                    return;
+                }
+                notified.await;
+            }
+        };
+        let bounded = tokio::time::timeout(std::time::Duration::from_secs(10), settled).await;
+        assert!(bounded.is_ok(), "{name} never settled to {n} recorded ids: {:?}", record.ids(name));
+    }
+
+    /// A started agent on a free port.
+    #[cfg(feature = "gateway")]
+    async fn started_agent() -> Arc<GossipAgent> {
+        for _ in 0..16 {
+            let port = mycelium::test_util::alloc_port();
+            let id = mycelium::NodeId::new("127.0.0.1", port).unwrap();
+            let a = Arc::new(GossipAgent::new(id, {
+                let mut cfg = mycelium::GossipConfig::default();
+                cfg.bind_port = port;
+                cfg
+            }));
+            if a.start().await.is_ok() {
+                return a;
+            }
+        }
+        panic!("no gossip port");
+    }
+
+    /// SR10: **an installed tool's bridge refused for a held name is counted and traced, and its withdrawal takes
+    /// nothing.** The application registers `echo` natively; an install of `tool/echo` is activated — on this thread, so
+    /// the counter reaches the local recorder — and its bridge is refused: `mycelium_artifact_tool_name_held_total` ticks
+    /// once, a `prov.activation` record with reason `tool_name_held` is written under the install's token (SR10's review,
+    /// M1), the install's own kind `cap.invoke/tool/echo` answers, and `tools/call echo` is still the native tool's.
+    /// Retiring the install withdraws nothing (it took no name), so the native tool's `tools/echo/{node}` stays and still
+    /// answers. Seen failing first with the bridge registered unconditionally: no count, and the install answered `echo`;
+    /// and, with the record's call planted out, no `tool_name_held` record.
     #[cfg(feature = "gateway")]
     #[tokio::test]
     async fn an_installed_tools_refused_bridge_is_counted() {
@@ -1555,7 +1691,9 @@ mod tests {
         let mut source = crate::InMemorySource::new();
         let id = source.insert(ECHO_COMPONENT.to_vec());
         let entry = InstallableEntry::new(Capability::new("tool", "echo"), id);
-        let ctx = RuntimeCtx { agent: Arc::clone(&agent), trace: None, install_token: 1, shadow: false };
+        let sink = Arc::new(mycelium::decision::DecisionSink::default());
+        let trace = Arc::new(TraceCtx { sink: Arc::clone(&sink), node: "n".into(), build: "b".into(), config_digest: "d".into(), profile: None });
+        let ctx = RuntimeCtx { agent: Arc::clone(&agent), trace: Some(trace), install_token: 7, shadow: false };
         let mut installed = runtime.install(entry, Arc::new(source), ctx, Arc::new(|_, _| {})).await.expect("install");
 
         let recorder = DebuggingRecorder::new();
@@ -1566,6 +1704,10 @@ mod tests {
             .map(|(.., v)| match v { DebugValue::Counter(n) => n, _ => 0 })
             .sum();
         assert_eq!(held, 1, "the refused bridge is counted once");
+        let records = sink.snapshot();
+        let traced: Vec<_> = records.iter().filter(|r| r.rule == "prov.activation" && r.reason == "tool_name_held").collect();
+        assert_eq!(traced.len(), 1, "the refused bridge is traced once: {records:?}");
+        assert_eq!(traced[0].trigger, "install token 7");
 
         let tools_call = || {
             let agent = Arc::clone(&agent);

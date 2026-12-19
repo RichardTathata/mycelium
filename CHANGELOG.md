@@ -14,12 +14,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   providing `tool/{name}` was bridged unconditionally, and the newest registration serves a name, so it took `{name}`
   over from the operator's `[[mcp_bridge]]`, the application's native tool or a gateway-hosted tool. It now registers
   only where no other registration of the name is live, as those two doors already did: a held name is refused,
-  counted (`mycelium_artifact_tool_name_held_total`) and logged, the holder keeps answering `tools/call`, and the
-  install still serves `cap.invoke/tool/{name}`. The catalogue's own earlier registration (a reinstall's, a
-  promotion's or an upgrade's predecessor) does not hold the name, and a refused install withdraws nothing. New,
-  additive, no source break: `McpHandle::register_mcp_tool_unstoppable_vacant` and `McpToolRefused`. SR4's pin
+  counted (`mycelium_artifact_tool_name_held_total`), logged and traced (`prov.activation` **rev 4**, refused
+  `tool_name_held`); the holder keeps answering `tools/call`, and the install still serves `cap.invoke/tool/{name}`.
+  The catalogue's own earlier registration of the name (a reinstall's or an upgrade's predecessor; "own" is by name,
+  per provisioner) does not hold it, and a refused install withdraws nothing. **The operator's declaration outranks a
+  catalogue install, whichever came first**: an installed tool's registration is yielding, and a declared
+  `[[mcp_bridge]]` that connects after it registers over it and serves the name, counted (`names_displaced`,
+  `mycelium_mcp_bridge_names_displaced_total{bridge}`) and logged; the install keeps its `cap.invoke` kind and a later
+  install of the name is refused. New, additive, no source break: `McpHandle::register_mcp_tool_unstoppable_vacant`,
+  `McpToolRefused`, and `mycelium_core::kv_persist::Vacancy`. SR4's pin
   `an_installed_tool_takes_over_a_name_the_node_already_serves` is flipped. Upgrade note: `deprecations.md` §236.
   *Check:* `cargo test -p mycelium-wasm-host --lib --features gateway -- an_installed_tool a_reinstalled_tool
+  a_second_install_of_a_tool`; `cargo test --lib -- a_declared_bridge_takes_a_name a_vacant_registration`.
   a_second_install_of_a_tool`.
 - **Test flake: the cancelled-before-sent test reads the revoke's durable write, not the KV** (2026-12-19). Test
   builds only; no runtime change. `a_call_cancelled_before_sent_answers_within_the_bound` asserted the term was not

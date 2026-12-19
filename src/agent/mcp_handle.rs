@@ -25,6 +25,17 @@ pub enum McpToolRefused {
     NotWritten,
 }
 
+impl std::fmt::Display for McpToolRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Held => "the MCP tool name is held on this node by another registration",
+            Self::NotWritten => "the MCP tool registration was not written (too large, the store full, or shutting down)",
+        })
+    }
+}
+
+impl std::error::Error for McpToolRefused {}
+
 /// Why [`McpHandle::register_gateway_hosted`] registered nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unregistered {
@@ -168,19 +179,28 @@ impl McpHandle {
     /// `own` lists the caller's own earlier registrations of the name (their ids), which do not count as holding it: a
     /// reinstall of the same tool registers while its predecessor, dropped, is still withdrawing. On return the ids in
     /// `own` that are no longer live have been removed and, when this registered, its id has been pushed — so the
-    /// caller keeps one list per name and it never grows past the registrations still live.
+    /// caller keeps one list per name and it never grows past the registrations still live. `on_withdrawn` runs once
+    /// this registration has been withdrawn (its handle dropped, or the node shut down), and not at all when nothing was
+    /// registered; the wasm host forgets the id then.
+    ///
+    /// **The registration is yielding** ([`Vacancy::Yielding`]): the operator's declared `[[mcp_bridge]]` treats it as
+    /// vacant and registers over it, whichever came first — the operator's declaration outranks a catalogue install —
+    /// and the newest registration (the bridge's) then serves the name. This one stands by and, withdrawn, writes nothing
+    /// over the bridge's. A native or gateway-hosted registration does not displace it.
     ///
     /// `Err(`[`McpToolRefused::Held`]`)` when another registration holds the name; `Err(`[`McpToolRefused::NotWritten`]`)`
     /// when nothing was registered (the schema too large for a gossip frame, the store at its cap, or the node shutting
     /// down). Nothing is left registered either way, so nothing is withdrawn.
     ///
     /// [`HeldKey::register_written_vacant`]: mycelium_core::kv_persist::HeldKey::register_written_vacant
+    /// [`Vacancy::Yielding`]: mycelium_core::kv_persist::Vacancy::Yielding
     pub fn register_mcp_tool_unstoppable_vacant<F, Fut>(
         &self,
         name:    impl Into<Arc<str>>,
         schema:  serde_json::Value,
         handler: F,
         own:     &mut Vec<u64>,
+        on_withdrawn: impl FnOnce() + Send + 'static,
     ) -> Result<McpToolHandle, McpToolRefused>
     where
         F: Fn(serde_json::Value) -> Fut + Send + Sync + 'static,
@@ -189,7 +209,8 @@ impl McpHandle {
         let name: Arc<str> = name.into();
         let kv_key = format!("tools/{}/{}", name, self.ctx.node_id);
         own.retain(|id| self.ctx.core.soft_state_holders.is_live(&kv_key, *id));
-        match self.register_tool_as(name, schema, move |_call, args| handler(args), false, Some(own.as_slice()), false) {
+        let vacancy = Some((own.as_slice(), mycelium_core::kv_persist::Vacancy::Yielding));
+        match self.register_tool_as(name, schema, move |_call, args| handler(args), false, vacancy, false, Some(Box::new(on_withdrawn))) {
             Ok((handle, id)) => {
                 own.push(id);
                 Ok(handle)
@@ -211,7 +232,7 @@ impl McpHandle {
         Fut: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
     {
         // An unconditional registration is never refused (only a vacant one is): the inert handle is never returned.
-        self.register_tool_as(name, schema, handler, stops, None, false)
+        self.register_tool_as(name, schema, handler, stops, None, false, None)
             .map(|(handle, _)| handle)
             .unwrap_or_else(|_| McpToolHandle { _cancel: oneshot::channel().0 })
     }
@@ -243,17 +264,19 @@ impl McpHandle {
         F: Fn(crate::McpCall, serde_json::Value) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
     {
-        self.register_tool_as(name, schema, handler, stops, Some(own), true)
+        self.register_tool_as(name, schema, handler, stops, Some((own, mycelium_core::kv_persist::Vacancy::Plain)), true, None)
     }
 
+    #[allow(clippy::too_many_arguments)] // the tool, its handler, and the three ways a door registers it (vacancy, hosting, its withdrawal hook)
     fn register_tool_as<F, Fut>(
         &self,
         name:    impl Into<Arc<str>>,
         schema:  serde_json::Value,
         handler: F,
         stops:   bool,
-        vacant:  Option<&[u64]>,
+        vacant:  Option<(&[u64], mycelium_core::kv_persist::Vacancy)>,
         gateway_hosted: bool,
+        on_withdrawn: Option<super::mcp::OnWithdrawn>,
     ) -> Result<(McpToolHandle, u64), Unregistered>
     where
         F: Fn(crate::McpCall, serde_json::Value) -> Fut + Send + Sync + 'static,
@@ -267,7 +290,7 @@ impl McpHandle {
         // #974's sixth review: a vacant-only registration that will be refused allocates nothing — no `mcp.invoke`
         // receiver (whose registration clones the kind's sender list and evicts its client serve streams) — so a
         // client looping refused opens costs a lookup each. The registration below decides again, under its lock.
-        if let Some(own) = vacant {
+        if let Some((own, _)) = vacant {
             if let Some(holder) = self.ctx.core.soft_state_holders.holder_other_than(&kv_key, own) {
                 return Err(Unregistered::Held(holder));
             }
@@ -285,11 +308,11 @@ impl McpHandle {
         super::gateway_caller::publish_caller_context_marker(&self.ctx);
         // One registration of the name on this node (ER10): the key carries the newest registration's schema, only
         // the newest one's loop serves the name, and dropping this handle withdraws only what this one promised.
-        let held = if let Some(own) = vacant {
+        let held = if let Some((own, vacancy)) = vacant {
             // The receiver registered above goes with `rx` when this returns (a registration that raced in after the
             // check): dropped, it is pruned like any closed one.
-            let held = match mycelium_core::kv_persist::HeldKey::register_written_vacant_or_holder(&self.ctx.core, kv_key, value, own) {
-                Ok(held) => held,
+            let held = match mycelium_core::kv_persist::HeldKey::register_written_vacant_as(&self.ctx.core, kv_key, value, own, vacancy) {
+                Ok((held, _)) => held,
                 Err(holder) => return Err(Unregistered::Held(holder)),
             };
             // Id 0: refused at the write (too large, the store full, the gate closed) — it holds nothing.
@@ -303,7 +326,7 @@ impl McpHandle {
 
         let id = held.registration_id();
         self.ctx.spawn_task(run_mcp_tool_task(
-            ctx, cancel_rx, shutdown_rx, held, name, rx, handler, stops, gateway_hosted,
+            ctx, cancel_rx, shutdown_rx, held, name, rx, handler, stops, gateway_hosted, on_withdrawn,
         ));
         Ok((McpToolHandle { _cancel: cancel_tx }, id))
     }
@@ -348,7 +371,9 @@ impl McpHandle {
     /// `declared` (a declared bridge's, #905's review, A and 4): **the server proposes names, the node decides.** With
     /// it, a name is registered only if no registration other than this bridge's own earlier ones (`declared` lists
     /// those, with their ids — the current one and any retiring predecessor still live) is live on this node — a native tool's, another bridge's — so a bridge never displaces
-    /// another source of a name, and the first registered keeps it; at most [`MAX_BRIDGED_TOOLS`] names, each at most
+    /// another source of a name, and the first registered keeps it — **except an installed catalogue tool's** (yielding,
+    /// security review SR10's review, M2): the operator's declaration outranks it and registers over it, whichever came
+    /// first, and each such name is returned in `Bridged::displaced`; at most [`MAX_BRIDGED_TOOLS`] names, each at most
     /// [`MAX_BRIDGED_TOOL_NAME`] bytes. Every name skipped is returned in `Bridged::refused`. Without it
     /// (`connect_mcp_server`), a name is registered as before: the newest registration serves it (ER10, §137).
     #[cfg(feature = "gateway")]
@@ -390,6 +415,7 @@ impl McpHandle {
         let mut tool_names: Vec<Arc<str>> = Vec::with_capacity(tools.len());
         let mut registered: Vec<(Arc<str>, u64)> = Vec::with_capacity(tools.len());
         let mut refused: Vec<String> = Vec::new();
+        let mut displaced: Vec<String> = Vec::new();
 
         for tool in &tools {
             let name = match tool["name"].as_str() {
@@ -415,9 +441,18 @@ impl McpHandle {
                 // Only where no other source holds it (#905's review, A).
                 Some(own) => {
                     let own_ids: Vec<u64> = own.iter().filter(|(n, _)| n.as_ref() == name).map(|(_, id)| *id).collect();
-                    match mycelium_core::kv_persist::HeldKey::register_written_vacant(&self.ctx.core, kv_key, value, &own_ids) {
-                        Some(h) => h,
-                        None => {
+                    // SR10's review, M2: an installed catalogue tool's (yielding) registration does not hold the name
+                    // against the operator's declaration, which registers over it and, newest, serves the name.
+                    match mycelium_core::kv_persist::HeldKey::register_written_vacant_as(
+                        &self.ctx.core, kv_key, value, &own_ids, mycelium_core::kv_persist::Vacancy::OverYielding,
+                    ) {
+                        Ok((h, over)) => {
+                            if over {
+                                displaced.push(name.to_string());
+                            }
+                            h
+                        }
+                        Err(_) => {
                             refused.push(name.to_string());
                             continue;
                         }
@@ -451,7 +486,7 @@ impl McpHandle {
             transport,
         ));
 
-        Ok(Bridged { handle: McpClientHandle { ending: cancel_tx }, tools: listed, registered, refused })
+        Ok(Bridged { handle: McpClientHandle { ending: cancel_tx }, tools: listed, registered, refused, displaced })
     }
 }
 

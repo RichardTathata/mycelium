@@ -54,10 +54,14 @@ Tools are registered in code; an external server can also be bridged from the co
   `[[mcp_bridge]]` (below), a gateway client's `mcp/provide` stream, and, since SR10 ([§236](../guide/deprecations.md)),
   an installed `tool/{name}` component's bridge — [`register_mcp_tool_unstoppable_vacant`](../../src/agent/mcp_handle.rs),
   which checks and registers under one hold of the registrations' lock. An installed tool whose name is held is not
-  bridged: the refusal is counted (`mycelium_artifact_tool_name_held_total`) and logged, the holder keeps answering
-  `tools/call`, and the install still serves its own kind, `cap.invoke/tool/{name}`. The catalogue's own earlier
-  registration of the name (a reinstall's predecessor, still withdrawing) does not hold it, and an install that was
-  refused withdraws nothing. `register_mcp_tool` and `connect_mcp_server` are unconditional: the newest serves.
+  bridged: the refusal is counted (`mycelium_artifact_tool_name_held_total`), logged and recorded (`prov.activation`,
+  `tool_name_held`), the holder keeps answering `tools/call`, and the install still serves its own kind,
+  `cap.invoke/tool/{name}`. The catalogue's own earlier registration of the name (a reinstall's predecessor, still
+  withdrawing; "own" is by name, per provisioner) does not hold it, and an install that was refused withdraws nothing.
+  **One exception, the operator's:** an installed tool's registration is *yielding* — a declared `[[mcp_bridge]]`
+  treats it as vacant and registers over it, whichever came first, and then serves the name (below). A native or
+  gateway-hosted registration never displaces it. `register_mcp_tool` and `connect_mcp_server` are unconditional: the
+  newest serves.
 - **The `tools/` value is the arguments' JSON Schema**, its top-level `description` the tool's. A WASM host before
   ER23 (R22) wrote a `{description, inputSchema}` envelope there; `tools/list` lists what such an envelope wraps, so a
   mixed fleet lists both right (`test_mcp_tools_list_unwraps_an_older_hosts_envelope`). A hosted tool's result is
@@ -80,7 +84,12 @@ those above — and keeps it bridged ([`src/agent/mcp_declared.rs`](../../src/ag
 - **The server proposes names; the node decides.** A name the server lists is registered only if no other source on
   this node holds it — a native tool, another bridge — so a bridge never displaces another source and the first
   registered keeps a name; at most 256 names of at most 128 bytes. Each name skipped is counted (`names_refused`, and
-  `mycelium_mcp_bridge_names_refused_total{bridge}`) and logged once.
+  `mycelium_mcp_bridge_names_refused_total{bridge}`) and logged once. **The operator's declaration outranks a catalogue
+  install** (SR10, [§236](../guide/deprecations.md)): a name an installed `tool/{name}` holds — even one it took while the
+  bridge was still connecting, or down after a failed probe — is registered over and, newest, served by the bridge;
+  counted (`names_displaced`, `mycelium_mcp_bridge_names_displaced_total{bridge}`) and logged. The install keeps serving
+  `cap.invoke/tool/{name}`, its withdrawal writes nothing over the bridge's, and a later install of the name is refused
+  (`a_declared_bridge_takes_a_name_from_an_installed_tool_that_got_there_first`).
 - **Re-bridged.** Every `probe_interval_secs` (default 15) the node asks the server for its tools. One that does not
   answer has its tools withdrawn and is re-bridged with backoff, 1 s doubling to 60 s, through the timer seam; a list
   that changed — compared as a set keyed by name, so a reordered list has not changed — is re-bridged at once, the new
@@ -110,9 +119,9 @@ those above — and keeps it bridged ([`src/agent/mcp_declared.rs`](../../src/ag
   `egress_credentials`).
 - **Seen:** `/stats` `mcp_bridges` — per bridge its `url` (`scheme://host:port`), `state` (`connecting`, `up`, `down`,
   or `refused` — a credential binding not loaded, which `start()`'s checks make unreachable in practice), `tools`,
-  `connect_attempts`, `connects`, `downs`, `rebridges`, `names_refused`, `last_failure` (a class); with `metrics`,
-  `mycelium_mcp_bridge_up{bridge}`, `mycelium_mcp_bridge_connect_attempts_total{bridge,outcome}` and
-  `mycelium_mcp_bridge_names_refused_total{bridge}`.
+  `connect_attempts`, `connects`, `downs`, `rebridges`, `names_refused`, `names_displaced` (cumulative), `last_failure`
+  (a class); with `metrics`, `mycelium_mcp_bridge_up{bridge}`, `mycelium_mcp_bridge_connect_attempts_total{bridge,outcome}`,
+  `mycelium_mcp_bridge_names_refused_total{bridge}` and `mycelium_mcp_bridge_names_displaced_total{bridge}`.
 - **Answers are bounded.** Every answer the bridge reads is read up to one gossip frame (10 MiB), on both paths
   (`connect_mcp_server` too), and every forward waits at most the `/mcp` door's own 30 s ([§192](../guide/deprecations.md)).
 - Tests in [`src/agent/mcp_declared_tests.rs`](../../src/agent/mcp_declared_tests.rs):

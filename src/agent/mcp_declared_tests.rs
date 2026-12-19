@@ -844,3 +844,51 @@ async fn two_list_changes_during_a_forward_keep_the_tool() {
     assert!(body.to_string().contains("slow-done"), "the kept tool's call finished: {body}");
     assert_eq!(s["mcp_bridges"][0]["names_refused"], 0, "a predecessor of this bridge is not another source: {s}");
 }
+
+/// **SR10's review, M2: the operator's declaration outranks a catalogue install, whichever registered first.** An
+/// installed tool (`register_mcp_tool_unstoppable_vacant`, the wasm host's catalogue bridge) takes `x` while the
+/// declared bridge's server is not yet up; when the bridge connects it registers `x` over the install's yielding
+/// registration and, newest, serves it: `tools/call x` reaches the operator's server, `/stats` counts the
+/// displacement (`names_displaced`). Withdrawing the install leaves the operator's `x`, and a later install of `x` is
+/// refused, the bridge holding it. Seen failing first: the bridge's vacancy check refused `x` (`names_refused` 1) and the
+/// install answered.
+#[tokio::test]
+async fn a_declared_bridge_takes_a_name_from_an_installed_tool_that_got_there_first() {
+    let stub_port = alloc_port();
+    let http_port = alloc_port();
+    let agent = node(http_port, |c| {
+        let mut b = McpBridgeConfig::new(Stub::url(stub_port));
+        b.probe_interval_secs = 1;
+        c.mcp_bridge = vec![b];
+    });
+    agent.start().await.unwrap();
+    let catalogue = |_args: Value| async move { Ok(json!("the installed tool")) };
+    let mut own = Vec::new();
+    let (gone_tx, gone_rx) = tokio::sync::oneshot::channel::<()>();
+    let install = agent.mcp().register_mcp_tool_unstoppable_vacant("x", json!({"type": "object"}), catalogue, &mut own, move || {
+        let _ = gone_tx.send(());
+    }).expect("the install takes the vacant name first");
+    let before: Value = rpc(http_port, None, "tools/call", json!({"name": "x", "arguments": {}})).await.json().await.unwrap();
+    assert!(before.to_string().contains("the installed tool"), "the install serves x until the bridge connects: {before}");
+
+    let stub = Stub::spawn(stub_port, &["x"]).await;
+    until("the bridge connects and displaces the install", || async {
+        stats(http_port, None).await["mcp_bridges"][0]["names_displaced"] == 1
+    }).await;
+    let s = stats(http_port, None).await;
+    let bridged: Value = rpc(http_port, None, "tools/call", json!({"name": "x", "arguments": {}})).await.json().await.unwrap();
+
+    drop(install);
+    gone_rx.await.expect("the install's registration is withdrawn");
+    let after: Value = rpc(http_port, None, "tools/call", json!({"name": "x", "arguments": {}})).await.json().await.unwrap();
+    let key_left = agent.kv().get(&tool_key(&agent, "x")).is_some();
+    let mut again = Vec::new();
+    let reinstall = agent.mcp().register_mcp_tool_unstoppable_vacant("x", json!({"type": "object"}), catalogue, &mut again, || {}).map(drop);
+    agent.shutdown().await;
+    stub.stop().await;
+    assert_eq!(s["mcp_bridges"][0]["names_refused"], 0, "the declared bridge was not refused x: {s}");
+    assert!(bridged.to_string().contains("echo:x"), "the operator's server answers x: {bridged}");
+    assert!(after.to_string().contains("echo:x"), "withdrawing the install leaves the operator's x: {after}");
+    assert!(key_left, "the bridge's tools/x/{{node}} stands");
+    assert_eq!(reinstall, Err(crate::McpToolRefused::Held), "a later install is refused: the declared bridge holds x");
+}

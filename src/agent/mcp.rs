@@ -142,6 +142,21 @@ impl McpCall {
     }
 }
 
+/// What a registrant runs once its tool's registration has been withdrawn (security review SR10's review, L2): the
+/// wasm host forgets the registration's id then.
+pub(crate) type OnWithdrawn = Box<dyn FnOnce() + Send + 'static>;
+
+/// Runs its hook when dropped — after the tool loop's `HeldKey` has withdrawn, however the loop ends.
+struct WithdrawnHook(Option<OnWithdrawn>);
+
+impl Drop for WithdrawnHook {
+    fn drop(&mut self) {
+        if let Some(hook) = self.0.take() {
+            hook();
+        }
+    }
+}
+
 /// A deferred provider check's caller, as the tool loop answers it (post-360 row K2): the request, its JSON-RPC body,
 /// and the call it is.
 #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -158,11 +173,16 @@ pub(super) async fn run_mcp_tool_task<F, Fut>(
     handler:         F,
     #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(unused_variables))] stops: bool,
     gateway_hosted:  bool,
+    on_withdrawn:    Option<OnWithdrawn>,
 )
 where
     F: Fn(McpCall, serde_json::Value) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
 {
+    // Locals drop in reverse order: `held` (rebound after it) withdraws before the hook runs, also when this task is
+    // dropped unfinished (SR10's review, L2).
+    let _on_withdrawn = WithdrawnHook(on_withdrawn);
+    let held = held;
     // Provider checks settling a seat claim run beside this loop, bounded, so one claim never stalls the calls behind
     // it (#642's review, findings 1 and N2); handlers still run one at a time, here, and every other check is inline.
     #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -566,6 +586,8 @@ pub(crate) struct Bridged {
     pub(crate) tools: Option<Vec<serde_json::Value>>,
     pub(crate) registered: Vec<(Arc<str>, u64)>,
     pub(crate) refused: Vec<String>,
+    /// Names registered over an installed catalogue tool's (yielding) registration (SR10's review, M2).
+    pub(crate) displaced: Vec<String>,
 }
 
 /// The most tools one declared bridge registers; the rest of a longer list are refused and counted (#905's review, 4).
@@ -1511,5 +1533,87 @@ pub(super) mod tests {
             b.shutdown().await;
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A started single node, for the SR10 registration tests.
+    async fn one_node() -> Arc<GossipAgent> {
+        let port = alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+        a.start().await.unwrap();
+        a
+    }
+
+    fn noop_tool(_: serde_json::Value) -> std::future::Ready<Result<serde_json::Value, String>> {
+        std::future::ready(Ok(serde_json::json!("catalogue")))
+    }
+
+    /// SR10's review, L4: **`register_mcp_tool_unstoppable_vacant` registers a vacant name and refuses a held one.** On a
+    /// vacant name it registers, writes `tools/{name}/{node}` and pushes its id onto `own`; on a name a native tool holds
+    /// it is refused `Held` (displayed and usable as an `Error`), registers nothing and leaves `own` as it was.
+    #[tokio::test]
+    async fn a_vacant_registration_takes_a_vacant_name_and_is_refused_a_held_one() {
+        let a = one_node().await;
+        let mut own = Vec::new();
+        let _taken = a.mcp().register_mcp_tool_unstoppable_vacant("vacant", serde_json::json!({}), noop_tool, &mut own, || {})
+            .expect("a vacant name is registered");
+        assert_eq!(own.len(), 1, "its id is pushed");
+        assert!(a.task_ctx.core.soft_state_holders.is_live(&format!("tools/vacant/{}", a.node_id()), own[0]));
+        assert!(a.kv().get(&format!("tools/vacant/{}", a.node_id())).is_some(), "the schema is written");
+
+        let _native = a.mcp().register_mcp_tool("held", serde_json::json!({}), |_| async { Ok(serde_json::json!("native")) });
+        let mut none = Vec::new();
+        let refused = a.mcp().register_mcp_tool_unstoppable_vacant("held", serde_json::json!({}), noop_tool, &mut none, || {})
+            .map(drop).expect_err("a held name is refused");
+        assert_eq!(refused, crate::McpToolRefused::Held);
+        assert!(none.is_empty(), "nothing registered, nothing pushed");
+        let as_error: &dyn std::error::Error = &refused;
+        assert!(as_error.to_string().contains("held"), "{as_error}");
+        assert_eq!(a.task_ctx.core.soft_state_holders.count(&format!("tools/held/{}", a.node_id())), 1, "only the native one");
+        a.shutdown().await;
+    }
+
+    /// SR10's review, L4: **the caller's own ids are excepted, then pruned to the live ones.** A second registration naming
+    /// the first in `own` registers while the first is live; once the first is withdrawn (its hook has run), the next
+    /// registration prunes its id from `own` and pushes its own.
+    #[tokio::test]
+    async fn a_vacant_registrations_own_ids_are_excepted_then_pruned_and_pushed() {
+        let a = one_node().await;
+        let mut own = Vec::new();
+        let (gone_tx, gone_rx) = tokio::sync::oneshot::channel::<()>();
+        let first = a.mcp().register_mcp_tool_unstoppable_vacant("mine", serde_json::json!({}), noop_tool, &mut own, move || {
+            let _ = gone_tx.send(());
+        }).expect("first");
+        let first_id = own[0];
+        let _second = a.mcp().register_mcp_tool_unstoppable_vacant("mine", serde_json::json!({}), noop_tool, &mut own, || {})
+            .expect("the caller's own live registration does not hold the name");
+        assert_eq!(own.len(), 2, "both live, both kept");
+        drop(first);
+        gone_rx.await.expect("the first registration's hook runs once it is withdrawn");
+        let _third = a.mcp().register_mcp_tool_unstoppable_vacant("mine", serde_json::json!({}), noop_tool, &mut own, || {})
+            .expect("third");
+        assert!(!own.contains(&first_id), "the withdrawn id is pruned: {own:?}");
+        assert_eq!(own.len(), 2, "the second's id and the third's: {own:?}");
+        a.shutdown().await;
+    }
+
+    /// SR10's review, L4: **a registration the store does not write is `NotWritten`**, holds nothing, pushes nothing and
+    /// never runs its hook.
+    #[tokio::test]
+    async fn a_vacant_registration_too_large_to_write_is_not_written() {
+        let a = one_node().await;
+        let mut own = Vec::new();
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let r = Arc::clone(&ran);
+        let big = serde_json::json!({"description": "x".repeat(mycelium_core::framing::MAX_KV_WRITE_BYTES)});
+        let refused = a.mcp().register_mcp_tool_unstoppable_vacant("big", big, noop_tool, &mut own, move || {
+            r.store(true, std::sync::atomic::Ordering::SeqCst);
+        }).map(drop).expect_err("too large to write");
+        assert_eq!(refused, crate::McpToolRefused::NotWritten);
+        assert!(own.is_empty());
+        assert_eq!(a.task_ctx.core.soft_state_holders.count(&format!("tools/big/{}", a.node_id())), 0);
+        a.shutdown().await;
+        assert!(!ran.load(std::sync::atomic::Ordering::SeqCst), "a registration never made is never withdrawn");
     }
 }

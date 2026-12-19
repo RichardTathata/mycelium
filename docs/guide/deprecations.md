@@ -184,7 +184,7 @@ the notice.
 | 233 | an embedder or operator whose gateway has a credential model and that merges, with `with_http_routes`, a route or a fallback meant to answer without a bearer (in a `tls` build, also one under `/federation/`); an embedder whose routers register one path and method twice; an operator of `skillrunner` who opens `/mgmt` without a bearer; a tool that pins `secure-single-domain` rev 5 or `secure-multi-domain` rev 1; a caller of `mycelium_agentfacts::agent_facts_router` | unreleased (SR1) | declare such a route public with `GossipAgent::with_declared_routes` and `DeclaredRoutes::public`, with its reason; handle `start()`'s error for a route conflict (an abort under `panic = "abort"`); send a bearer to `/mgmt`; read the profiles at rev 6 and rev 2; call `mycelium_agentfacts::mount_agent_facts` | **No** — a behaviour change at run time, except `agent_facts_router`'s removal, a source break outside the ledger (a deprecated alias would compile into a silent `401`; the crates ship as git tags, not published) ([§233](#233-every-gateway-route-is-closed-unless-declared-public-unreleased-sr1)) |
 | 234 | an operator of a stem whose `[hosts]` names `wasm-component` and whose catalogue holds an entry that declares `mem_bytes`; a dashboard or alert on `mycelium_artifact_ineligible_skips_total{reason}` or on rule `prov.eligible`'s revision; a `HostsDecl` struct literal without `..Default::default()`; an embedder that registers `confinement_guarantee` / `egress_guarantee`, calls `Provisioner::new`, or runs a provisioner looser than the host policy it attaches; an operator of a stem under `secure-single-domain` or `secure-multi-domain`; a tool that pins `secure-single-domain` rev 6 or `secure-multi-domain` rev 2 | unreleased (SR3) | check each wasm entry's signed `mem_bytes` is at least what the component uses (or `0`), and set `[hosts].memory_limit_bytes` at or above the largest you host; read `prov.eligible` rev 5: the new reasons `memory_cap`, `policy_provenance` and `policy_fuel`; `..Default::default()`; call `mycelium_wasm_host::attach_before_start` before `start()` instead of registering the `stem.activation_*` guarantees, handle `Provisioner::new`'s `Result`; under the profiles' new revisions (rev 7 / rev 3) set `[hosts].fuel_per_call` where a non-operator publisher is trusted, keep `trusted_publishers` non-empty without `accept_unsigned`, `call_deadline_ms` at most 60 000, and every `[[activation]]` confined | **No** — a behaviour change at install, at election and at `start()` under the production profiles, and an additive field; **yes** for an exhaustive `HostsDecl` literal, `Provisioner::new`'s `Result`, and the two renamed functions (`confinement_guarantee` → `confinement_assessment`, `egress_guarantee` → `egress_assessment`), which will not compile ([§234](#234-the-capability-hosts-confinement-unreleased-sr3)) |
 | 235 | a publisher whose catalogue line provides a capability in `llm-meta`, `schedule`, `prov-shed`, `artifact` or `locality`, or names a plumbing mark (`{x}.primary`, `.secondary`, `.candidate`, `.curator`, `{ns}/loading`, `{ns}/installable`, `reason/blob-cache`), and a stem that installed one; a dashboard or alert on rule `prov.eligible`'s revision | unreleased (SR9) | re-publish the line under a namespace of your own; read `prov.eligible` rev 6 | **No** — a refusal at election (`reserved_namespace`); `SUBSTRATE_NAMESPACES`, `is_substrate_namespace`, `is_plumbing_capability` and `is_reserved_for_the_substrate` are new and additive |
-| 236 | an operator or embedder whose node serves an MCP tool `x` natively, through a declared `[[mcp_bridge]]` or a gateway client's `mcp/provide` stream, and also installs a catalogue component `tool/x` and relied on the installed one answering `tools/call x`; a dashboard or alert on the MCP tools a hosted component registers | unreleased (SR10) | rename one of the two tools, or stop serving the node's own `x` where the installed one should answer; watch `mycelium_artifact_tool_name_held_total` | **No** — a behaviour change at activation: the installed tool is not bridged and the node's own keeps the name; new and additive, no source break: `McpHandle::register_mcp_tool_unstoppable_vacant` and `McpToolRefused` ([§236](#236-an-installed-tool-registers-only-into-a-vacant-mcp-name-unreleased-sr10)) |
+| 236 | an operator or embedder whose node serves an MCP tool `x` natively, through a declared `[[mcp_bridge]]` or a gateway client's `mcp/provide` stream, and also installs a catalogue component `tool/x` and relied on the installed one answering `tools/call x`; a trace consumer keyed on `prov.activation`'s revision | unreleased (SR10) | rename one of the two tools, or stop serving the node's own `x` where the installed one should answer; watch `mycelium_artifact_tool_name_held_total` and `mycelium_mcp_bridge_names_displaced_total`; read `prov.activation` at rev 4 | **No** — a behaviour change at activation and at a declared bridge's connect (the operator's declaration outranks an install); new and additive, no source break: `McpHandle::register_mcp_tool_unstoppable_vacant`, `McpToolRefused` and `kv_persist::Vacancy` ([§236](#236-an-installed-tool-registers-only-into-a-vacant-mcp-name-unreleased-sr10)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -10471,35 +10471,51 @@ one hold of the registrations' lock):
 
 - **A held name is refused.** The install goes live and serves its own kind, `cap.invoke/tool/{name}` (decided at the
   provider door), but is not bridged: `tools/call {name}` is still answered by the node's own tool. The refusal is
-  counted, `mycelium_artifact_tool_name_held_total`, and logged (`installed tool not bridged`).
-- **The catalogue's own registration does not hold the name.** A reinstall after a failed probe, a promotion from the
-  shadow lane or an upgrade of the same tool registers while its predecessor's registration may still be withdrawing;
-  the runtime keeps the catalogue's own registration ids per name (shared by a provisioner's WASM runtimes, so a
-  `set_fuel_policy` keeps them), and those do not count as holding it. A second build of one tool on one node,
-  overlapping the first, still bridges.
+  counted, `mycelium_artifact_tool_name_held_total`, logged (`installed tool not bridged`), and recorded in the decision
+  trace as `prov.activation` (now **rev 4**) refused `tool_name_held`, under the install's token.
+- **The catalogue's own registration does not hold the name.** A reinstall after a failed probe, or an upgrade of the
+  same tool, registers while its predecessor's registration may still be withdrawing; the runtime keeps the catalogue's
+  own registration ids per name, and those do not count as holding it. **"Own" is by name, per provisioner**: any
+  catalogue line providing `tool/x` counts as the same tool, which matches one build per name (ER4). The record is shared
+  by a provisioner's WASM runtimes (a `set_fuel_policy` keeps it) and forgets an id once its registration is withdrawn.
+  A shadow is never bridged, so a promotion from the shadow lane is a first install of the name.
 - **A refused install withdraws nothing**: it took no name, so its withdrawal writes nothing over the holder's
   `tools/{name}/{node}`.
-- **A name registered after the install** (a native `register_mcp_tool` or `connect_mcp_server`, which stay
-  unconditional) still becomes the newest and serves it, as before; the installed tool stands by and its withdrawal
-  writes nothing over the newer one.
+- **The operator's declaration outranks a catalogue install, whichever registered first.** An installed tool's
+  registration is *yielding*. A declared `[[mcp_bridge]]` connects asynchronously at `start()` and withdraws its tools
+  when a probe fails, so an install can take `x` in that gap. When the bridge connects or re-bridges it treats the
+  install's registration as vacant and registers over it; newest-wins (ER10) then serves the operator's tool. The
+  displacement is counted (`/stats` `names_displaced`, `mycelium_mcp_bridge_names_displaced_total{bridge}`) and logged.
+  The install keeps serving `cap.invoke/tool/x`; its later withdrawal removes only its own registration; and a later
+  install of `x` is refused, because the declared bridge holds the name. A native or gateway-hosted registration does
+  not displace an installed tool, and neither is displaced by one.
+- **A name registered natively after the install** (`register_mcp_tool`, `connect_mcp_server`, which stay
+  unconditional) still becomes the newest and serves it, as before.
 
-**Why.** The node's own registrations are promises it made to its MCP callers before any install, and an installed
-tool does not replace them; the install keeps its own promise, the `cap.invoke` kind. SR4's audit found the gap
-(review round 1, M2): a trusted publisher's `tool/x`, installed on demand, displaced the operator's `x`.
+**Why.** The node's own registrations are promises it made to its MCP callers, and an installed tool does not replace
+them; the install keeps its own promise, the `cap.invoke` kind. The operator's declaration is such a promise even while
+its server is connecting. SR4's audit found the gap (review round 1, M2).
 
 **Who is affected.** A node that serves an MCP tool `x` of its own and also installs `tool/x` from a catalogue, and
 relied on the installed component answering `tools/call x`. A node whose installed tools' names it does not otherwise
-serve is unaffected. No wire change; a mixed fleet sees each node decide for its own names.
+serve is unaffected. A trace consumer keyed on `prov.activation`'s revision. No wire change; a mixed fleet sees each
+node decide for its own names.
 
-**Will the compiler tell me?** **No** — a behaviour change at activation. New and additive, no source break:
-`McpHandle::register_mcp_tool_unstoppable_vacant` and the `#[non_exhaustive]` enum `McpToolRefused`.
+**Will the compiler tell me?** **No** — a behaviour change at activation and at a declared bridge's connect. New and
+additive, no source break: `McpHandle::register_mcp_tool_unstoppable_vacant`, the `#[non_exhaustive]` enum
+`McpToolRefused` (`Display`, `std::error::Error`), and in `mycelium-core` `kv_persist::Vacancy`,
+`Registrations::register_vacant_as` / `held_by_other_than_yielding` and `HeldKey::register_written_vacant_as`.
 
 **What you do.** Where the installed tool should answer, stop serving the node's own `x` (drop the native handle,
-remove the name from the bridged server) or publish the component under another name. Alert on
-`mycelium_artifact_tool_name_held_total` rising.
+remove the declared bridge or the name from its server) or publish the component under another name. Alert on
+`mycelium_artifact_tool_name_held_total` and `mycelium_mcp_bridge_names_displaced_total` rising. Read `prov.activation`
+at rev 4.
 
 - ***Check:*** `cargo test -p mycelium-wasm-host --lib --features gateway --
-  an_installed_tool_does_not_take_a_name_the_node_already_serves a_reinstalled_tool_still_bridges_its_name
-  an_installed_tools_refused_bridge_is_counted a_second_install_of_a_tool_survives_the_first_ones_retirement`.
+  an_installed_tool_does_not_take_a_name_the_node_already_serves an_installed_tools_refused_bridge_is_counted
+  a_reinstalled_tool_still_bridges_its_name a_second_install_of_a_tool_survives_the_first_ones_retirement`; `cargo test
+  --lib -- a_declared_bridge_takes_a_name_from_an_installed_tool_that_got_there_first a_vacant_registration`.
 - **Code:** `mycelium-wasm-host/src/runtime.rs` (`WasmInstalled::start_serving`, `BridgedTools`),
-  `src/agent/mcp_handle.rs` (`register_mcp_tool_unstoppable_vacant`, `McpToolRefused`).
+  `mycelium-wasm-host/src/rules.rs` (`prov.activation` rev 4), `src/agent/mcp_handle.rs`
+  (`register_mcp_tool_unstoppable_vacant`, `McpToolRefused`, `connect_bridged`), `src/agent/mcp_declared.rs`
+  (`names_displaced`), `mycelium-core/src/kv_persist.rs` (`Vacancy`).

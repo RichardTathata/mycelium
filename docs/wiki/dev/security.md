@@ -1117,9 +1117,11 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   is refused at eligibility for every publisher and not staged, while the advertise doors stay as they were; and an installed `tool/x` took over an MCP tool `x` the
   node already served, since the bridge registered unconditionally and the newest registration serves — **closed by
   SR10** (2026-12-19): the bridge registers only into a vacant name, as a gateway-hosted tool and a declared bridge do
-  (`register_mcp_tool_unstoppable_vacant`); a held name is refused, counted (`mycelium_artifact_tool_name_held_total`)
-  and logged, the install still serves `cap.invoke/tool/x`, and the catalogue's own earlier registration (a reinstall's
-  predecessor) does not hold the name. The table, per entry point:
+  (`register_mcp_tool_unstoppable_vacant`); a held name is refused, counted (`mycelium_artifact_tool_name_held_total`),
+  logged and recorded (`prov.activation` rev 4, `tool_name_held`), the install still serves `cap.invoke/tool/x`, and the
+  catalogue's own earlier registration (a reinstall's predecessor; by name, per provisioner) does not hold the name. The
+  install's registration is *yielding* (`kv_persist::Vacancy`): the operator's declared bridge registers over it,
+  whichever came first, and is counted (`names_displaced`). The table, per entry point:
   `docs/plans/external-security-review-2026-12-17.md` §SR4; the pins are SR4's characterisation tests in
   `mycelium-wasm-host/src/provisioner.rs`, `host.rs` and `secure_profile_tests.rs`.
 

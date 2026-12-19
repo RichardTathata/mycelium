@@ -98,6 +98,9 @@ pub(crate) struct BridgeStatus {
     rebridges: AtomicU64,
     /// Names the server listed that the latest connect did not register (another source holds them, or past the caps).
     names_refused: AtomicU64,
+    /// Names its connects registered over an installed catalogue tool (SR10's review, M2), cumulative: the operator's
+    /// declaration outranks a catalogue install.
+    names_displaced: AtomicU64,
     last_failure: AtomicU8,
 }
 
@@ -112,6 +115,7 @@ impl BridgeStatus {
             downs: AtomicU64::new(0),
             rebridges: AtomicU64::new(0),
             names_refused: AtomicU64::new(0),
+            names_displaced: AtomicU64::new(0),
             last_failure: AtomicU8::new(0),
         }
     }
@@ -129,6 +133,7 @@ impl BridgeStatus {
             "downs": n(&self.downs),
             "rebridges": n(&self.rebridges),
             "names_refused": n(&self.names_refused),
+            "names_displaced": n(&self.names_displaced),
             "last_failure": (last > 0).then(|| FAILURES.get(usize::from(last) - 1).map(|f| f.class())).flatten(),
         })
     }
@@ -173,6 +178,14 @@ fn count_refused(index: usize, n: usize) {
 
 #[cfg(not(feature = "metrics"))]
 fn count_refused(_index: usize, _n: usize) {}
+
+#[cfg(feature = "metrics")]
+fn count_displaced(index: usize, n: usize) {
+    metrics::counter!("mycelium_mcp_bridge_names_displaced_total", "bridge" => index.to_string()).increment(n as u64);
+}
+
+#[cfg(not(feature = "metrics"))]
+fn count_displaced(_index: usize, _n: usize) {}
 
 /// Start one supervisor per `[[mcp_bridge]]` — once per node: a second call finds the statuses set and starts nothing.
 pub(crate) fn start(ctx: &Arc<TaskCtx>) {
@@ -255,6 +268,15 @@ impl Supervisor {
                      serves it here, or past the bridge's caps)");
             }
         }
+        // SR10's review, M2: a name an installed catalogue tool held is the operator's — registered over it, counted
+        // and logged; the install keeps serving its `cap.invoke` kind.
+        self.status.names_displaced.fetch_add(b.displaced.len() as u64, Ordering::Relaxed);
+        count_displaced(self.index, b.displaced.len());
+        for name in &b.displaced {
+            tracing::warn!(bridge = self.index, server = %self.origin, tool = ?name,
+                "declared MCP bridge: registered over an installed catalogue tool of the same name — the operator's \
+                 declaration serves it; the install keeps its cap.invoke kind (SR10)");
+        }
         let Some(tools) = b.tools else { return Err(BridgeFailure::NoToolList) };
         let previous = std::mem::replace(&mut self.own, b.registered);
         self.retiring.extend(previous);
@@ -286,7 +308,8 @@ impl Supervisor {
             if name.len() > MAX_BRIDGED_TOOL_NAME || should.len() >= MAX_BRIDGED_TOOLS || should.contains(&name) {
                 continue;
             }
-            if !holders.held_by_other(&self.key(name), &ours) {
+            // An installed catalogue tool's registration does not hold a name against the declaration (SR10's review, M2).
+            if !holders.held_by_other_than_yielding(&self.key(name), &ours) {
                 should.push(name);
             }
         }

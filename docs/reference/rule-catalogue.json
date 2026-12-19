@@ -648,12 +648,12 @@
     },
     {
       "id": "prov.activation",
-      "revision": 3,
+      "revision": 4,
       "subsystem": "mycelium-wasm-host::activation",
       "responsibilities": [
         "response"
       ],
-      "trigger": "a placed blob whose capability a `[[activation]]` names",
+      "trigger": "a placed blob whose capability a `[[activation]]` names; a `tool/{name}` component's MCP bridge, at its activation",
       "inputs": [
         {
           "source": "the unit file (`[hosts]`, `[[presence]]`, `[[activation]]`)",
@@ -687,7 +687,8 @@
             "render_failed",
             "confinement_unavailable",
             "confinement_failed",
-            "egress_proxy_unavailable"
+            "egress_proxy_unavailable",
+            "tool_name_held"
           ]
         },
         {
@@ -721,10 +722,11 @@
         "a_confined_activation_reads_and_writes_only_what_its_profile_names",
         "a_confined_activation_reaches_only_its_declared_tcp_ports",
         "a_confined_activation_runs_in_a_stem_and_the_stem_says_which_applies",
-        "a_proxy_that_cannot_start_refuses_the_activation"
+        "a_proxy_that_cannot_start_refuses_the_activation",
+        "an_installed_tools_refused_bridge_is_counted"
       ],
       "trace": "instrumented",
-      "summary": "After placement the declared command hands the blob to its local runtime — confined when the unit names a profile, which a node that cannot apply it refuses by name rather than run unconfined, as it refuses one whose egress proxy is not running; a failure is an install failure at stage `activation`, retried next round."
+      "summary": "After placement the declared command hands the blob to its local runtime — confined when the unit names a profile, which a node that cannot apply it refuses by name rather than run unconfined, as it refuses one whose egress proxy is not running; a failure is an install failure at stage `activation`, retried next round. Rev 4 (SR10): an installed `tool/{name}` component whose MCP name the node already serves is not bridged — refused `tool_name_held`, the install live and serving its `cap.invoke` kind; the bridge registers only into a vacant name."
     },
     {
       "id": "prov.activation_egress",

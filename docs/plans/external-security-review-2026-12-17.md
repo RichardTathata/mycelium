@@ -1047,27 +1047,49 @@ install of `tool/x`; `x` still answers as the operator's (SR4's pin flips).
 - *"It registers only into a vacant name (`register_written_vacant`, as the two other doors do)"* —
   `WasmInstalled::start_serving` (`mycelium-wasm-host/src/runtime.rs`) calls the new
   `McpHandle::register_mcp_tool_unstoppable_vacant` (`src/agent/mcp_handle.rs`), which goes through `register_tool_as`
-  with a vacancy list, the path `register_gateway_hosted` takes: `HeldKey::register_written_vacant_or_holder`, the check
-  and the registration under one hold of the registrations' lock (no TOCTOU). Test:
-  `an_installed_tool_does_not_take_a_name_the_node_already_serves` (`provisioner.rs`; SR4's pin
-  `an_installed_tool_takes_over_a_name_the_node_already_serves`, rewritten in the open).
-- *"a name held by a registration that is not the catalogue's is refused"* — the same test: `tools/call calculate`
-  still answers as the native tool after `tool/calculate` goes live.
-- *"counted (`mycelium_artifact_tool_name_held_total`) and traced"* — the counter and a `tracing::warn!` in
-  `start_serving`'s refusal arm (no decision-trace record: no `prov.*` rule covers activation's bridge); test
-  `an_installed_tools_refused_bridge_is_counted` (`runtime.rs`), which also shows the refused install's retirement
-  withdraws nothing. Documented in `docs/operations/metrics.md`.
+  with a vacancy list, the path `register_gateway_hosted` takes: `HeldKey::register_written_vacant_as` (in
+  `mycelium-core/src/kv_persist.rs`), the check and the registration under one hold of the registrations' lock (no
+  TOCTOU). Tests: `an_installed_tool_does_not_take_a_name_the_node_already_serves` (`provisioner.rs`; SR4's pin
+  `an_installed_tool_takes_over_a_name_the_node_already_serves`, rewritten in the open); the root API's
+  `a_vacant_registration_takes_a_vacant_name_and_is_refused_a_held_one`,
+  `a_vacant_registrations_own_ids_are_excepted_then_pruned_and_pushed`,
+  `a_vacant_registration_too_large_to_write_is_not_written` (`src/agent/mcp.rs`).
+- *"a name held by a registration that is not the catalogue's is refused"* — the same provisioner test: `tools/call
+  calculate` still answers as the native tool after `tool/calculate` goes live.
+- *"counted (`mycelium_artifact_tool_name_held_total`) and traced"* — the counter, a `tracing::warn!` and a decision
+  record, `prov.activation` (rev 4) refused `tool_name_held` under the install's token, in `start_serving`'s refusal arm;
+  test `an_installed_tools_refused_bridge_is_counted` (`runtime.rs`), which also shows the refused install's retirement
+  withdraws nothing. The counter is in `docs/operations/metrics.md`; the reason in the rule catalogue.
 - *"the install serves `cap.invoke/tool/{name}` only"* — both tests call the install's own kind and are answered.
-- *Not in the row, decided here:* **the catalogue's own registration is not "held"** — the runtime keeps the ids its
-  bridge took per name (`BridgedTools`, lock-order row 89, shared across a provisioner's WASM runtimes), passed as the
-  vacancy list's exceptions and pruned to the live ones, so a reinstall after a failed probe, a promotion or an upgrade
-  overlapping a predecessor still withdrawing still bridges: `a_reinstalled_tool_still_bridges_its_name`
-  (`provisioner.rs`) and the deterministic overlap, `a_second_install_of_a_tool_survives_the_first_ones_retirement`
-  (`runtime.rs`). **A refused install withdraws nothing** (`_mcp_tool` stays `None`). A name registered natively
-  *after* the install is still the newest and serves (ER10, unchanged).
-- Seen failing first: with the vacancy check planted out (an unconditional registration) the provisioner test saw the
-  installed component answer `calculate` and the counter test counted nothing; with the catalogue's ids planted out (an
-  empty exception list) the overlap test's second bridge was refused. Upgrade note: `deprecations.md` §236.
+- *Decided in building, not in the row:* **the catalogue's own registration is not "held"**. The runtime keeps the ids
+  its bridge took per name (`BridgedTools`, lock-order row 89), shared across a provisioner's WASM runtimes. **"Own" is by
+  name, per provisioner**: any catalogue line providing `tool/x` counts as the same tool, which matches one build per
+  name (ER4). The ids are the vacancy list's exceptions, so a reinstall after a failed probe, or an upgrade overlapping a
+  predecessor still withdrawing, still bridges: `a_reinstalled_tool_still_bridges_its_name` and
+  `a_second_install_of_a_tool_survives_the_first_ones_retirement` (`runtime.rs`, deterministic). An id is forgotten once
+  its registration is withdrawn (a hook the tool loop runs after its withdrawal), and a name's entry with its last id,
+  so the record does not grow (the second test). (A shadow is never bridged, `runtime.rs` `bridge_tool`, so a
+  promotion is a first install of the name.) **A refused install withdraws nothing** (`_mcp_tool` stays `None`). A name
+  registered natively *after* the install is still the newest and serves (ER10, unchanged).
+- *Decided by the lead in review round 1 (M2):* **the operator's declaration outranks a catalogue install, whichever
+  registered first.** A declared bridge connects asynchronously at `start()` and withdraws its tools on a failed probe,
+  so an install could take `x` in that gap and lock the operator out. An installed tool's registration is therefore
+  *yielding* (`kv_persist::Vacancy::Yielding`, marked on the registration record under the registrations' lock), and a
+  declared bridge's vacancy check (`connect_bridged` with `declared`, `Vacancy::OverYielding`) treats it as vacant and
+  registers over it; newest-wins then serves the operator's tool. The displacement is counted (`/stats`
+  `names_displaced`, `mycelium_mcp_bridge_names_displaced_total{bridge}`) and logged. The install keeps serving
+  `cap.invoke/tool/x`, its later withdrawal removes only its own id, and a later reinstall is refused because the
+  declared bridge holds the name. Native and gateway-hosted registrations are unchanged. Test:
+  `a_declared_bridge_takes_a_name_from_an_installed_tool_that_got_there_first` (`src/agent/mcp_declared_tests.rs`).
+- Seen failing first:
+  - with the vacancy check planted out (an unconditional registration), the provisioner test saw the installed
+    component answer `calculate`, and the counter test counted nothing;
+  - with the trace record planted out, the counter test found no `tool_name_held` record;
+  - with the catalogue's ids planted out (`own.clear()`), both runtime overlap tests saw the second bridge refused;
+  - with the forgetting planted out, the record kept both ids;
+  - with the declared bridge's check planted back to `Plain`, the M2 test saw no displacement.
+
+  Upgrade note: `deprecations.md` §236.
 
 **Size:** S. **Decision needed:** whether a refused bridge still installs (serving only its `cap.invoke` kind) or the
 install is refused. *Recommendation:* install and serve the kind, refuse the bridge; the install's own kind is decided at
