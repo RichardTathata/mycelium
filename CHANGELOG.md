@@ -19,7 +19,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   election**, counted `mycelium_artifact_ineligible_skips_total{reason="memory_cap"}` (rule `prov.eligible` rev 4),
   where it was installed to run under 256 MiB. A replacement instance after a trap runs under the same limit. Blob
   entries are unaffected. New `ArtifactRuntime::memory_cap` (default `None`), `WasmHost::memory_cap` and
-  `instance_memory_limit`. SR3's §234 carries the upgrade note. *Check:* `cargo test -p mycelium-wasm-host --lib --
+  `instance_memory_limit`. Upgrade note: `deprecations.md` §234 (opened here; SR3's later PRs extend it). *Check:* `cargo test -p mycelium-wasm-host --lib --
   the_operator_memory_cap_bounds_an_instance_and_a_signed_request_only_lowers_it hosts_memory_limit_bytes_reaches_the_stems_wasm_host`.
 - **A hosted component's ambient grants are pinned by test** (2026-12-19, SR3's B2, test-only;
   `docs/plans/external-security-review-2026-12-17.md` row SR3). A new fixture, `ambient-probe-component`, tries to
