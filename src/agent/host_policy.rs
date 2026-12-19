@@ -1,0 +1,567 @@
+//! **The capability host's policy, as the node reports it** — `docs/plans/external-security-review-2026-12-17.md`
+//! row SR3.
+//!
+//! The node promises about itself, and a capability host (the wasm host's provisioner, run by `mycelium-stem` or
+//! an embedder) is part of the node's process. `guarantee.rs` cannot see the host — `mycelium-wasm-host` depends
+//! on `mycelium`, not the reverse — so the agent that owns the host **attaches a plain-data summary of its policy
+//! before `start()`** ([`GossipAgent::attach_host_policy`]), and the core-declared `host.*` guarantees resolve from
+//! it: what each component may use (memory, table, deadline, fuel), what it is not granted (filesystem,
+//! environment, network, subprocesses), and whose entries install (the provenance policy).
+//!
+//! The summary is written by the agent that configures the host from the same source — for a stem, its unit file's
+//! `[hosts]` table — so the report and the behaviour read one policy. A field the host does not state reads as the
+//! **open** answer ([`HostPolicy::from_hosts`] leaves every host fact unbounded and every grant given), so a host
+//! that forgets to say what it bounds is reported `not_configured`, never `enforced`.
+//!
+//! # The states
+//!
+//! - **No policy attached** — an embedded node, the `mycelium` binary, a stem with no `[hosts]` — every `host.*`
+//!   guarantee reads *not_applicable*: this node runs no capability host that it knows of. A `WasmHost` an embedder
+//!   drives without a provisioner and without attaching stays invisible to the report; that is a stated limit.
+//! - **Attached, no `wasm-component` kind** — `host.component_bounded` and `host.component_no_ambient` read
+//!   *not_applicable* (this host runs no component); `host.install_signed` still applies, because a blob install is
+//!   decided by the same publisher trust.
+//! - **Attached after `start()`** — refused by name, and counted (`late_attachments`): the report was computed and
+//!   logged without it.
+//!
+//! A provisioner built on a node with no policy attached asks [`GossipAgent::require_host_policy`]: refused by name
+//! when the selected profile requires a `host.*` guarantee, otherwise warned (and, after `start()`, counted).
+
+use serde::Serialize;
+
+use crate::capability_config::HostsDecl;
+use crate::error::GossipError;
+
+/// The longest per-call deadline `host.component_bounded` reads as a bound: 60 s (decided 2026-12-18). A larger one,
+/// or none, reads *not_configured*, naming `hosts.call_deadline_ms`.
+pub const HOST_CALL_DEADLINE_CAP_MS: u64 = 60_000;
+
+/// The largest per-instance memory limit `host.component_bounded` reads as a bound: 4 GiB, the wasm32 address
+/// space. A limit above it bounds nothing a 32-bit guest can reach; `0` admits nothing and is no limit either.
+pub const HOST_MEMORY_LIMIT_MAX_BYTES: u64 = 4 << 30;
+
+/// The artifact kind a host runs components of (`HOSTABLE_KINDS`' `wasm-component`).
+pub const WASM_COMPONENT_KIND: &str = "wasm-component";
+
+/// The `host.*` guarantees the core declares and resolves from an attached [`HostPolicy`].
+pub const HOST_GUARANTEE_IDS: &[&str] = &["host.component_bounded", "host.component_no_ambient", "host.install_signed", "host.os_bounded"];
+
+/// What a guest component is granted beyond its host functions — the WASI context its instance runs in.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct WasiGrants {
+    /// A preopened directory — any.
+    pub filesystem: bool,
+    /// The host's environment variables or arguments.
+    pub environment: bool,
+    /// A socket the guest may open, or name lookup.
+    pub network: bool,
+    /// A way to start a process.
+    pub subprocess: bool,
+    /// The wall and monotonic clocks.
+    pub clocks: bool,
+    /// The secure random source.
+    pub randomness: bool,
+}
+
+impl WasiGrants {
+    /// Every grant given — what a host that states nothing is read as.
+    pub const AMBIENT: WasiGrants =
+        WasiGrants { filesystem: true, environment: true, network: true, subprocess: true, clocks: true, randomness: true };
+    /// No filesystem, environment, network or subprocess; the clocks and the random source granted — the wasm
+    /// host's context (`WasiCtxBuilder::new().build()`), as `host.component_no_ambient` promises it.
+    pub const CLOCKS_AND_RANDOMNESS: WasiGrants =
+        WasiGrants { filesystem: false, environment: false, network: false, subprocess: false, clocks: true, randomness: true };
+}
+
+/// A capability host's policy, summarised as plain data for the guarantee report (SR3).
+///
+/// Built from `[hosts]` with [`Self::from_hosts`] — the kinds, the fuel rule and the provenance policy — and then
+/// given the host's own facts with the `with_*` setters. Every host fact starts at its open reading: no memory or
+/// table limit, no deadline, the threads proposal on, every WASI grant given.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HostPolicy {
+    /// `[hosts].kinds`: the artifact kinds this host runs.
+    pub kinds: Vec<String>,
+    /// `[hosts].fuel_per_call`: the budget an entry a non-operator publisher signed runs under (`None`: unmetered).
+    pub fuel_per_call: Option<u64>,
+    /// `[hosts].operator_fuel_per_call`: the operator's own entries' budget (`None`: unmetered).
+    pub operator_fuel_per_call: Option<u64>,
+    /// `[hosts].trusted_publishers`: the keys whose entries install here.
+    pub trusted_publishers: Vec<String>,
+    /// `[hosts].operator_publishers`: which of them are the operator's.
+    pub operator_publishers: Vec<String>,
+    /// `[hosts].accept_unsigned`: entries with no provenance install here.
+    pub accept_unsigned: bool,
+    /// `[hosts].trusted_reviewers`: the keys whose acceptance promotes a proposed entry.
+    pub trusted_reviewers: Vec<String>,
+    /// The wall-clock bound on each call and on start-up, in milliseconds (`None`: no deadline).
+    pub call_deadline_ms: Option<u64>,
+    /// The memory limit of one instance, across its memories, in bytes (`None`: no limit).
+    pub memory_limit_bytes: Option<u64>,
+    /// The table-element limit of one instance (`None`: no limit).
+    pub table_elements_limit: Option<u64>,
+    /// Whether the threads proposal is compiled into the engine.
+    pub threads: bool,
+    /// What a guest is granted beyond its host functions.
+    pub wasi: WasiGrants,
+}
+
+impl Default for HostPolicy {
+    /// The open reading of every field: nothing bounded, every grant given, no publisher.
+    fn default() -> Self {
+        HostPolicy {
+            kinds: Vec::new(),
+            fuel_per_call: None,
+            operator_fuel_per_call: None,
+            trusted_publishers: Vec::new(),
+            operator_publishers: Vec::new(),
+            accept_unsigned: false,
+            trusted_reviewers: Vec::new(),
+            call_deadline_ms: None,
+            memory_limit_bytes: None,
+            table_elements_limit: None,
+            threads: true,
+            wasi: WasiGrants::AMBIENT,
+        }
+    }
+}
+
+impl HostPolicy {
+    /// What `[hosts]` says: the kinds, the fuel rule and the provenance policy. The host's own facts — its deadline,
+    /// memory and table limits, threads and WASI grants — are left at their open reading for the host to state
+    /// (`[hosts].call_deadline_ms` absent means the host's default, which only the host knows).
+    pub fn from_hosts(h: &HostsDecl) -> Self {
+        HostPolicy {
+            kinds: h.kinds.clone(),
+            fuel_per_call: h.fuel_per_call,
+            operator_fuel_per_call: h.operator_fuel_per_call,
+            trusted_publishers: h.trusted_publishers.clone(),
+            operator_publishers: h.operator_publishers.clone(),
+            accept_unsigned: h.accept_unsigned,
+            trusted_reviewers: h.trusted_reviewers.clone(),
+            ..HostPolicy::default()
+        }
+    }
+    /// The per-call deadline the host enforces, in milliseconds (`None`: none).
+    pub fn with_call_deadline_ms(mut self, ms: Option<u64>) -> Self {
+        self.call_deadline_ms = ms;
+        self
+    }
+    /// The per-instance memory limit the host enforces, in bytes (`None`: none).
+    pub fn with_memory_limit_bytes(mut self, bytes: Option<u64>) -> Self {
+        self.memory_limit_bytes = bytes;
+        self
+    }
+    /// The per-instance table-element limit the host enforces (`None`: none).
+    pub fn with_table_elements_limit(mut self, elements: Option<u64>) -> Self {
+        self.table_elements_limit = elements;
+        self
+    }
+    /// Whether the engine compiles the threads proposal.
+    pub fn with_threads(mut self, threads: bool) -> Self {
+        self.threads = threads;
+        self
+    }
+    /// What a guest is granted beyond its host functions.
+    pub fn with_wasi(mut self, wasi: WasiGrants) -> Self {
+        self.wasi = wasi;
+        self
+    }
+    /// Whether this host runs wasm components (`[hosts].kinds` names `wasm-component`).
+    pub fn runs_components(&self) -> bool {
+        self.kinds.iter().any(|k| k == WASM_COMPONENT_KIND)
+    }
+    /// Whether an entry signed by a publisher other than the operator can install here: a trusted key that is not an
+    /// operator key, or any entry at all under `accept_unsigned`.
+    pub fn admits_non_operator(&self) -> bool {
+        self.accept_unsigned || self.trusted_publishers.iter().any(|k| !self.operator_publishers.contains(k))
+    }
+}
+
+// ── The resolutions (read by `guarantee.rs`) ────────────────────────────────────────────────────────────────────
+
+use super::guarantee::Resolution;
+
+/// `host.component_bounded`: memory, table and deadline on — the deadline at or below 60 s — no threads, and fuel
+/// for every non-operator publisher.
+pub(crate) fn component_bounded(p: &HostPolicy) -> Resolution {
+    if !p.memory_limit_bytes.is_some_and(|m| m > 0 && m <= HOST_MEMORY_LIMIT_MAX_BYTES) {
+        return Resolution::NotConfigured { missing: "hosts.memory_limit_bytes — a per-instance memory limit above 0 and at most 4 GiB (the host stated none, or one that bounds nothing)" };
+    }
+    if !p.table_elements_limit.is_some_and(|t| t > 0) {
+        return Resolution::NotConfigured { missing: "a per-instance table-element limit (the host stated none)" };
+    }
+    match p.call_deadline_ms {
+        None | Some(0) => return Resolution::NotConfigured { missing: "hosts.call_deadline_ms — the host runs a call with no wall-clock deadline" },
+        Some(ms) if ms > HOST_CALL_DEADLINE_CAP_MS => return Resolution::NotConfigured { missing: "hosts.call_deadline_ms at or below 60 000 — a longer deadline is not read as a bound" },
+        Some(_) => {}
+    }
+    if p.threads {
+        return Resolution::NotConfigured { missing: "an engine without the threads proposal — a guest thread runs outside its call's bound" };
+    }
+    if p.admits_non_operator() && p.fuel_per_call.is_none() {
+        return Resolution::NotConfigured { missing: "hosts.fuel_per_call — an entry a non-operator publisher signs runs unmetered" };
+    }
+    Resolution::Enforced
+}
+
+/// `host.component_no_ambient`: no filesystem, environment, network or subprocess. The clocks and the random source
+/// are granted and the promise says so; they do not decide the resolution.
+pub(crate) fn component_no_ambient(p: &HostPolicy) -> Resolution {
+    let w = &p.wasi;
+    if w.filesystem {
+        Resolution::NotConfigured { missing: "a WASI context with no preopened directory — this host grants a guest a filesystem" }
+    } else if w.environment {
+        Resolution::NotConfigured { missing: "a WASI context with no environment or arguments — this host passes a guest its own" }
+    } else if w.network {
+        Resolution::NotConfigured { missing: "a WASI context that refuses every socket address and name lookup — this host grants a guest the network" }
+    } else if w.subprocess {
+        Resolution::NotConfigured { missing: "no process interface — this host lets a guest start a process" }
+    } else {
+        Resolution::Enforced
+    }
+}
+
+/// `host.install_signed`: a non-empty `trusted_publishers`, and not `accept_unsigned`.
+pub(crate) fn install_signed(p: &HostPolicy) -> Resolution {
+    if p.accept_unsigned {
+        Resolution::NotConfigured { missing: "hosts.accept_unsigned unset — set, an entry with no provenance installs here" }
+    } else if p.trusted_publishers.is_empty() {
+        Resolution::NotConfigured { missing: "hosts.trusted_publishers — no publisher key is named" }
+    } else {
+        Resolution::Enforced
+    }
+}
+
+/// The role fact for every `host.*` guarantee: `None` when a host policy is attached.
+pub(crate) const NO_HOST: &str =
+    "no capability host attached: this node runs no component and installs nothing (an embedded node, the `mycelium` binary, a stem with no `[hosts]`)";
+/// The role fact for the component guarantees on a host that runs no component.
+pub(crate) const NO_COMPONENT_KIND: &str = "`[hosts].kinds` names no `wasm-component`: this host runs no component";
+
+/// Whether `profile` requires any `host.*` guarantee — when it does, a provisioner on a node with no host policy
+/// attached is refused ([`GossipAgent::require_host_policy`]).
+pub(crate) fn profile_requires_host(profile: &super::guarantee::Profile) -> bool {
+    profile.required.iter().any(|id| HOST_GUARANTEE_IDS.contains(id))
+}
+
+/// The refusal a provisioner on a node with no host policy reads under a profile that requires the `host.*` ids.
+pub(crate) fn unattached_refusal(what: &str, profile: &super::guarantee::Profile) -> GossipError {
+    let required: Vec<&str> = profile.required.iter().copied().filter(|id| HOST_GUARANTEE_IDS.contains(id)).collect();
+    GossipError::InvalidField {
+        field: "host_policy",
+        reason: format!(
+            "{what} on a node with no capability-host policy attached: profile `{}` rev {} requires {} — attach the \
+             host's policy with `GossipAgent::attach_host_policy` before start() (a stem attaches it from `[hosts]`)",
+            profile.name,
+            profile.revision,
+            required.join(", "),
+        ),
+    }
+}
+
+use super::GossipAgent;
+
+impl GossipAgent {
+    /// **Attach the capability host's policy** — what the host bounds, grants and installs — so the `host.*`
+    /// guarantees resolve from it (SR3). Call it **before `start()`**, from the same source the host is configured
+    /// from (a stem: its `[hosts]` table). An attachment after `start()` is refused by name and counted
+    /// (`late_attachments`): the report was computed and logged without it. A second attachment is refused.
+    pub fn attach_host_policy(&self, policy: HostPolicy) -> Result<(), GossipError> {
+        if self.task_ctx.started.load(std::sync::atomic::Ordering::Acquire) {
+            self.note_attachment("attach_host_policy");
+            return Err(GossipError::InvalidField {
+                field: "host_policy",
+                reason: "attach_host_policy after start(): refused — the startup report has already been computed and \
+                         logged without it; attach the host's policy before the lifecycle boundary"
+                    .into(),
+            });
+        }
+        self.task_ctx.host_policy.set(policy).map_err(|_| GossipError::InvalidField {
+            field: "host_policy",
+            reason: "attach_host_policy called twice: a node runs one capability host, and its policy is attached once".into(),
+        })
+    }
+
+    /// The capability host's policy, if one is attached.
+    pub fn host_policy(&self) -> Option<&HostPolicy> {
+        self.task_ctx.host_policy.get()
+    }
+
+    /// For a capability host built on this node (a `Provisioner`): `Ok` when a host policy is attached. Without one,
+    /// **refused by name** when the selected profile requires a `host.*` guarantee — the node would host while its
+    /// report read *not_applicable* — and otherwise warned, and counted in `late_attachments` once the node has
+    /// started (the report then reads *not_applicable* while this node hosts: a stated limit of SR3).
+    pub fn require_host_policy(&self, what: &'static str) -> Result<(), GossipError> {
+        if self.task_ctx.host_policy.get().is_some() {
+            return Ok(());
+        }
+        let (profile, _) = super::guarantee::selected_profile(&self.task_ctx.config);
+        if profile_requires_host(profile) {
+            return Err(unattached_refusal(what, profile));
+        }
+        tracing::warn!(
+            "{what}: no capability-host policy is attached to this node, so its guarantee report reads the `host.*` \
+             guarantees not_applicable while it hosts; attach one with `GossipAgent::attach_host_policy` before start()"
+        );
+        self.note_attachment(what);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::guarantee::{GuaranteeKind, GuaranteeReport, Profile};
+    use crate::{GossipConfig, NodeId};
+
+    fn agent(cfg: GossipConfig) -> GossipAgent {
+        GossipAgent::new(NodeId::new("127.0.0.1", crate::test_util::alloc_port()).unwrap(), cfg)
+    }
+    /// A node that can start: its id's port is the one it binds.
+    fn startable() -> GossipAgent {
+        let port = crate::test_util::alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg)
+    }
+    fn resolution(r: &GuaranteeReport, id: &str) -> Resolution {
+        r.entry(id).unwrap_or_else(|| panic!("{id} is registered")).resolution.clone()
+    }
+    fn state(r: &GuaranteeReport, id: &str) -> &'static str {
+        r.entry(id).unwrap_or_else(|| panic!("{id} is registered")).resolution.state()
+    }
+    fn missing(r: &GuaranteeReport, id: &str) -> &'static str {
+        match resolution(r, id) {
+            Resolution::NotConfigured { missing } => missing,
+            other => panic!("{id}: {other:?}, not not_configured"),
+        }
+    }
+
+    /// A stem's `[hosts]` as the wasm host would state it: a wasm kind, an agent publisher with fuel, a 5 s deadline,
+    /// the host's 256 MiB and table limits, no threads, and the clocks-and-randomness context.
+    fn bounded_hosts() -> HostsDecl {
+        HostsDecl {
+            kinds: vec![WASM_COMPONENT_KIND.into(), "blob".into()],
+            trusted_publishers: vec!["ed25519:aa".into()],
+            fuel_per_call: Some(1_000_000),
+            ..HostsDecl::default()
+        }
+    }
+    fn bounded(h: &HostsDecl) -> HostPolicy {
+        HostPolicy::from_hosts(h)
+            .with_call_deadline_ms(Some(5_000))
+            .with_memory_limit_bytes(Some(256 << 20))
+            .with_table_elements_limit(Some(1_000_000))
+            .with_threads(false)
+            .with_wasi(WasiGrants::CLOCKS_AND_RANDOMNESS)
+    }
+    fn attached(policy: HostPolicy) -> GuaranteeReport {
+        let a = agent(GossipConfig::default());
+        a.attach_host_policy(policy).expect("before start()");
+        a.guarantee_report()
+    }
+
+    /// SR3, planned test: a node with no capability host — nothing attached — reads every `host.*` guarantee
+    /// `not_applicable`, naming the role fact, and lists `host.os_bounded` neither unresolved nor unmet.
+    #[test]
+    fn a_node_with_no_capability_host_reads_not_applicable() {
+        let r = agent(GossipConfig::default()).guarantee_report();
+        for id in HOST_GUARANTEE_IDS {
+            assert_eq!(resolution(&r, id), Resolution::NotApplicable { because: NO_HOST }, "{id}");
+        }
+        assert!(!r.unresolved().contains(&"host.os_bounded"), "moot here, not unresolved");
+        assert!(r.unmet().iter().all(|id| !id.starts_with("host.")), "{:?}", r.unmet());
+    }
+
+    /// The ids are core-declared: in the catalogue, their kinds as SR3 states them, and a registration of one is
+    /// refused as any core id is.
+    #[test]
+    fn the_host_ids_are_core_declared() {
+        let core = crate::agent::guarantee::core_ids();
+        for id in HOST_GUARANTEE_IDS {
+            assert!(core.contains(id), "{id} is a core guarantee");
+        }
+        let r = agent(GossipConfig::default()).guarantee_report();
+        for id in ["host.component_bounded", "host.component_no_ambient", "host.install_signed"] {
+            assert_eq!(r.entry(id).unwrap().kind, GuaranteeKind::NodeEnforced, "{id}");
+        }
+        assert_eq!(r.entry("host.os_bounded").unwrap().kind, GuaranteeKind::ExternalPrerequisite);
+        let a = agent(GossipConfig::default());
+        let err = a
+            .register_guarantee(crate::GuaranteeDescriptor::new(
+                "host.install_signed", 9, "x", GuaranteeKind::NodeEnforced, "p", "n", &[], "d", |_| None, |_| Resolution::Enforced,
+            ))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("core guarantee"), "{err}");
+    }
+
+    /// The bounded host reads every node-enforced `host.*` id `enforced`, and `host.os_bounded` — what only the OS
+    /// bounds — `not_verifiable_here`, listed unresolved.
+    #[test]
+    fn a_bounded_host_reads_enforced_and_the_os_bound_unresolved() {
+        let r = attached(bounded(&bounded_hosts()));
+        for id in ["host.component_bounded", "host.component_no_ambient", "host.install_signed"] {
+            assert_eq!(state(&r, id), "enforced", "{id}: {:?}", resolution(&r, id));
+        }
+        assert_eq!(state(&r, "host.os_bounded"), "not_verifiable_here");
+        assert!(r.unresolved().contains(&"host.os_bounded"));
+    }
+
+    /// SR3, planned test: `call_deadline_ms` of 60 001 reads `not_configured` naming the setting; 60 000 reads
+    /// `enforced`; no deadline reads `not_configured` too.
+    #[test]
+    fn a_deadline_above_60s_reads_not_configured() {
+        let h = bounded_hosts();
+        let at = attached(bounded(&h).with_call_deadline_ms(Some(60_000)));
+        assert_eq!(state(&at, "host.component_bounded"), "enforced");
+        let over = attached(bounded(&h).with_call_deadline_ms(Some(60_001)));
+        assert!(missing(&over, "host.component_bounded").contains("hosts.call_deadline_ms"), "{over:?}");
+        let none = attached(bounded(&h).with_call_deadline_ms(None));
+        assert!(missing(&none, "host.component_bounded").contains("hosts.call_deadline_ms"));
+    }
+
+    /// `host.component_bounded` names what is missing: fuel for a non-operator publisher, the memory limit (absent,
+    /// `0`, or above 4 GiB), the table limit, and the threads proposal. An operator-only host needs no agent fuel.
+    #[test]
+    fn the_component_bound_names_the_setting_it_misses() {
+        let h = bounded_hosts();
+        let no_fuel = HostsDecl { fuel_per_call: None, ..h.clone() };
+        assert!(missing(&attached(bounded(&no_fuel)), "host.component_bounded").contains("hosts.fuel_per_call"));
+        let unsigned = HostsDecl { trusted_publishers: vec![], accept_unsigned: true, fuel_per_call: None, ..h.clone() };
+        assert!(missing(&attached(bounded(&unsigned)), "host.component_bounded").contains("hosts.fuel_per_call"), "an unsigned entry is not the operator's");
+        let operator_only = HostsDecl { operator_publishers: vec!["ed25519:aa".into()], fuel_per_call: None, ..h.clone() };
+        assert_eq!(state(&attached(bounded(&operator_only)), "host.component_bounded"), "enforced", "every trusted key is the operator's");
+        for mem in [None, Some(0), Some(HOST_MEMORY_LIMIT_MAX_BYTES + 1)] {
+            let r = attached(bounded(&h).with_memory_limit_bytes(mem));
+            assert!(missing(&r, "host.component_bounded").contains("hosts.memory_limit_bytes"), "{mem:?}");
+        }
+        assert_eq!(state(&attached(bounded(&h).with_memory_limit_bytes(Some(HOST_MEMORY_LIMIT_MAX_BYTES))), "host.component_bounded"), "enforced");
+        assert!(missing(&attached(bounded(&h).with_table_elements_limit(None)), "host.component_bounded").contains("table-element"));
+        assert!(missing(&attached(bounded(&h).with_threads(true)), "host.component_bounded").contains("threads"));
+        // A host that states nothing reads open, not bounded.
+        assert_eq!(state(&attached(HostPolicy::from_hosts(&h)), "host.component_bounded"), "not_configured");
+    }
+
+    /// `host.component_no_ambient` names each ambient grant; the clocks and the random source do not decide it (the
+    /// promise states them granted, decided 2026-12-18).
+    #[test]
+    fn the_no_ambient_promise_names_each_grant() {
+        let h = bounded_hosts();
+        let base = WasiGrants::CLOCKS_AND_RANDOMNESS;
+        let cases = [
+            (WasiGrants { filesystem: true, ..base }, "filesystem"),
+            (WasiGrants { environment: true, ..base }, "environment"),
+            (WasiGrants { network: true, ..base }, "network"),
+            (WasiGrants { subprocess: true, ..base }, "process"),
+        ];
+        for (grants, named) in cases {
+            assert!(missing(&attached(bounded(&h).with_wasi(grants)), "host.component_no_ambient").contains(named), "{named}");
+        }
+        let narrower = WasiGrants { clocks: false, randomness: false, ..base };
+        assert_eq!(state(&attached(bounded(&h).with_wasi(narrower)), "host.component_no_ambient"), "enforced");
+        let r = agent(GossipConfig::default()).guarantee_report();
+        let promise = r.entry("host.component_no_ambient").unwrap().promise;
+        assert!(promise.contains("clocks") && promise.contains("random"), "the grant is stated in the promise: {promise}");
+    }
+
+    /// `host.install_signed`: `accept_unsigned` and an empty `trusted_publishers` each read `not_configured`, named.
+    #[test]
+    fn install_signed_names_the_provenance_setting() {
+        let h = bounded_hosts();
+        let unsigned = HostsDecl { trusted_publishers: vec![], accept_unsigned: true, ..h.clone() };
+        assert!(missing(&attached(bounded(&unsigned)), "host.install_signed").contains("hosts.accept_unsigned"));
+        let none = HostsDecl { trusted_publishers: vec![], ..h.clone() };
+        assert!(missing(&attached(bounded(&none)), "host.install_signed").contains("hosts.trusted_publishers"));
+    }
+
+    /// A host whose `[hosts].kinds` names no `wasm-component` runs no component: the two component ids read
+    /// `not_applicable`, and `host.install_signed` still applies (a blob install is decided by the same trust).
+    #[test]
+    fn a_host_without_the_wasm_kind_reads_the_component_ids_not_applicable() {
+        let blob_only = HostsDecl { kinds: vec!["blob".into()], fuel_per_call: None, ..bounded_hosts() };
+        let r = attached(HostPolicy::from_hosts(&blob_only));
+        for id in ["host.component_bounded", "host.component_no_ambient"] {
+            assert_eq!(resolution(&r, id), Resolution::NotApplicable { because: NO_COMPONENT_KIND }, "{id}");
+        }
+        assert_eq!(state(&r, "host.install_signed"), "enforced");
+        assert_eq!(state(&r, "host.os_bounded"), "not_verifiable_here", "the process still hosts installs");
+    }
+
+    /// SR3, planned test: an attachment after `start()` is refused by name and counted; the report keeps reading
+    /// `not_applicable`. A second attachment before start is refused too, and the first stands.
+    #[tokio::test]
+    async fn a_host_policy_attached_after_start_is_refused_by_name() {
+        let twice = agent(GossipConfig::default());
+        twice.attach_host_policy(bounded(&bounded_hosts())).expect("first");
+        let err = twice.attach_host_policy(HostPolicy::default()).unwrap_err().to_string();
+        assert!(err.contains("attach_host_policy") && err.contains("twice"), "{err}");
+        assert_eq!(state(&twice.guarantee_report(), "host.component_bounded"), "enforced", "the first stands");
+
+        let a = startable();
+        a.start().await.expect("start");
+        assert_eq!(a.late_attachments(), 0);
+        let err = a.attach_host_policy(bounded(&bounded_hosts())).unwrap_err().to_string();
+        assert!(err.contains("attach_host_policy after start()"), "{err}");
+        assert_eq!(a.late_attachments(), 1, "the refused attachment is counted");
+        assert!(a.host_policy().is_none());
+        assert_eq!(state(&a.guarantee_report(), "host.install_signed"), "not_applicable");
+        a.shutdown().await;
+    }
+
+    /// A provisioner on a node with no host policy: warned and, after start, counted under a profile that does not
+    /// require the `host.*` ids; with a policy attached, admitted silently.
+    #[tokio::test]
+    async fn a_host_built_without_a_policy_is_warned_and_counted_outside_a_requiring_profile() {
+        let a = startable();
+        a.require_host_policy("Provisioner::new").expect("dev requires no host id");
+        assert_eq!(a.late_attachments(), 0, "before the boundary nothing is late");
+        a.start().await.expect("start");
+        a.require_host_policy("Provisioner::new").expect("still admitted");
+        assert_eq!(a.late_attachments(), 1, "after it, counted");
+        a.shutdown().await;
+
+        let b = agent(GossipConfig::default());
+        b.attach_host_policy(bounded(&bounded_hosts())).unwrap();
+        b.require_host_policy("Provisioner::new").expect("attached");
+        assert_eq!(b.late_attachments(), 0);
+    }
+
+    /// Under a profile that requires a `host.*` id, a host with no policy is refused, naming the profile, the ids and
+    /// the call to make. (No shipped profile requires them yet; their revision is SR3's last change.)
+    #[test]
+    fn a_requiring_profile_refuses_a_host_without_a_policy() {
+        let requiring = Profile { name: "p", revision: 7, required: &["mesh.tls", "host.component_bounded", "host.install_signed"], about: "" };
+        assert!(profile_requires_host(&requiring));
+        let err = unattached_refusal("Provisioner::new", &requiring).to_string();
+        for needle in ["Provisioner::new", "`p` rev 7", "host.component_bounded, host.install_signed", "attach_host_policy"] {
+            assert!(err.contains(needle), "{needle}: {err}");
+        }
+        for p in [&crate::agent::guarantee::DEV, &crate::agent::guarantee::SECURE_SINGLE_DOMAIN, &crate::agent::guarantee::SECURE_MULTI_DOMAIN] {
+            assert!(!profile_requires_host(p), "{} does not require the host ids before SR3's profile revision", p.name);
+        }
+    }
+
+    /// The summary reads `[hosts]` field for field, and leaves the host's facts open.
+    #[test]
+    fn from_hosts_reads_the_table_and_leaves_the_host_facts_open() {
+        let h = HostsDecl {
+            kinds: vec!["blob".into()],
+            trusted_publishers: vec!["ed25519:aa".into(), "ed25519:bb".into()],
+            operator_publishers: vec!["ed25519:bb".into()],
+            fuel_per_call: Some(3),
+            operator_fuel_per_call: Some(4),
+            trusted_reviewers: vec!["ed25519:cc".into()],
+            call_deadline_ms: Some(1_000),
+            ..HostsDecl::default()
+        };
+        let p = HostPolicy::from_hosts(&h);
+        assert_eq!((p.kinds.clone(), p.fuel_per_call, p.operator_fuel_per_call), (h.kinds.clone(), Some(3), Some(4)));
+        assert_eq!((p.trusted_publishers.clone(), p.operator_publishers.clone(), p.trusted_reviewers.clone()), (h.trusted_publishers.clone(), h.operator_publishers.clone(), h.trusted_reviewers.clone()));
+        assert!(!p.accept_unsigned && p.admits_non_operator() && !p.runs_components());
+        assert_eq!((p.call_deadline_ms, p.memory_limit_bytes, p.table_elements_limit, p.threads, p.wasi), (None, None, None, true, WasiGrants::AMBIENT), "the host states its own facts");
+    }
+}

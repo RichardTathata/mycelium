@@ -151,6 +151,10 @@ pub const MATRIX_ROWS: &[(&str, &str)] = &[
     ("fed.non_merger", "Cross-domain access (federated domains) (CC6)"),
     ("fed.clock_agreement", "Cross-domain access (federated domains) (CC6)"),
     ("trace.spans_not_evidence", "Metrics / observability (CC7)"),
+    ("host.component_bounded", "Hosted component confinement (CC6)"),
+    ("host.component_no_ambient", "Hosted component confinement (CC6)"),
+    ("host.install_signed", "Hosted component confinement (CC6)"),
+    ("host.os_bounded", "Hosted component confinement (CC6)"),
     ("net.confinement", "Egress control (Confidentiality & Availability)"),
     ("clock.sync", "Metrics / observability (CC7)"),
 ];

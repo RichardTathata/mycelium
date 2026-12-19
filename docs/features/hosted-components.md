@@ -55,6 +55,21 @@ installs a WASM component that arrives over the mesh, and the component is bridg
   or refused `protected_kind` (protected work, one of the substrate's own kinds, an RPC reply kind — each listed or
   not), `foreign_kind` or `malformed`; a refused emit is dropped and counted
   (`mycelium_wasm_host_emits_refused_total{reason}`).
+- **Guarantees** (SR3, [external security review](../plans/external-security-review-2026-12-17.md#sr3)):
+  [`host.component_bounded`](../reference/guarantee-catalogue.md#host.component_bounded) — memory and table caps, a
+  call deadline of at most 60 s, no threads, fuel for every non-operator publisher;
+  [`host.component_no_ambient`](../reference/guarantee-catalogue.md#host.component_no_ambient) — no filesystem,
+  environment, network or subprocess, with the clocks and the random source **granted** and said so;
+  [`host.install_signed`](../reference/guarantee-catalogue.md#host.install_signed) — a named publisher key, not
+  `accept_unsigned`; and the external prerequisite
+  [`host.os_bounded`](../reference/guarantee-catalogue.md#host.os_bounded) — the process's CPU share and memory, which
+  only the OS bounds. The node reports them from the plain-data policy the agent that owns the host attaches **before
+  `start()`** (`GossipAgent::attach_host_policy`; after it, refused by name and counted). With nothing attached — an
+  embedded node, the `mycelium` binary, a stem with no `[hosts]` — each reads `not_applicable`, and without
+  `wasm-component` in `[hosts].kinds` the two component ids do. **Not built yet:** the stem attaching its policy from
+  `[hosts]`, the `[hosts]` memory cap, and the production profiles requiring the ids — SR3's following changes; until
+  then every node reads the four `not_applicable`. A `WasmHost` an embedder drives without attaching stays invisible
+  to the report.
 - **How a hosted capability is called.** By a member: `rpc_call` on `cap.invoke/{namespace}/{name}`. Over HTTP:
   as a tool through `/mcp` (`mcp:invoke`, the preflight), for a capability in the `tool` namespace, which the
   runtime bridges. The gateway's raw routes and streams refuse the kind `403 protected_kind`
