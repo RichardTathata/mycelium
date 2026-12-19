@@ -2270,7 +2270,7 @@ as a row with this one, because these are the records succession touches.
 
 Decided (D4): `ca-commit.pem`, `tls commit`, `tls succeed`, the successor-signed record with its window end, act-once
 and persist, a **gateway door** *(new)* that publishes the record (as I1's does), the shadow counted, the offline node
-cut off and counted, `secure-single-domain` rev 6 / `secure-multi-domain` rev 2 requiring `id.ca_succession_committed`.
+cut off and counted, the next revision of each profile (`secure-single-domain`, `secure-multi-domain`) requiring `id.ca_succession_committed`.
 
 **From the spike:** a node on `cert_pem` with no CA key **re-roots live, without a restart**. Two live nodes (A, B)
 stayed up through widen, cut over and narrow. A fresh node holding a successor certificate joined live A, and A, once
@@ -2716,8 +2716,8 @@ by saying so. The exits named are below.
     re-issued record.
 11. **The other verifiers.** The bulk fetch and the node-certificate gateway work under the successor after cutover.
 12. **Removal and revocation.** A removed member and a revoked key are refused under either root during the window.
-13. **The profile.** Under the secure profile, `id.ca_succession_committed` is reported, with rev 6 and rev 2. A
-    node under `secure-single-domain` rev 6 with no commitment (`ca-commit.pem`) refuses to start, naming
+13. **The profile.** Under the secure profile, `id.ca_succession_committed` is reported, with the next revision of each
+    profile. A node under that revision of `secure-single-domain` with no commitment (`ca-commit.pem`) refuses to start, naming
     `id.ca_succession_committed`.
 14. **No silent drop.** A multi-certificate `ca_cert_pem` is refused by name, with its upgrade note; a chain in
     `cert_pem` is unaffected.

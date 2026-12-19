@@ -72,7 +72,10 @@ signed echo component, invoked by discovery, and recover when one goes. CI runs 
   stem with no `[hosts]` and no `[[activation]]` reads them `not_applicable`. Shown by
   `a_stem_without_agent_fuel_is_refused_under_secure_single_domain`, in
   [`mycelium-wasm-host/src/secure_profile_tests.rs`](../../mycelium-wasm-host/src/secure_profile_tests.rs), with its
-  control runs (the same stem with `fuel_per_call` starts; one with no `[hosts]` starts).
+  control runs (the same stem with `fuel_per_call` starts; one with no `[hosts]` starts). `Stem::start` refuses a unit
+  whose `[hosts]` or `[[activation]]`s differ from what was attached, so the report describes what runs
+  (`a_stem_whose_activations_differ_from_the_attached_assessor_is_refused`). Check a stem with
+  `mycelium-stem --doctor`: `mycelium doctor` does not read the unit.
 - **A stop and a drop stop what the stem installed** (ER5, R14-01). `Stem::stop()` waits for the ticker, which ends
   in `Provisioner::shutdown()`; dropping the stem aborts the ticker, and the provisioner it owned does the same as it
   drops. Either way every advertisement the provisioner made is withdrawn and every install is **retired**: its serve

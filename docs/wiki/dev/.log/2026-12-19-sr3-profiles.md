@@ -10,7 +10,7 @@
   A *registered* id in a profile would have refused every such node ("a requirement does not vanish with its
   registrar"). Shown by `a_node_without_a_stem_reads_the_activation_ids_not_applicable` (embedded and the binary's
   start path, in-process) and the no-`[hosts]` control of `a_stem_without_agent_fuel_is_refused_under_secure_single_domain`.
-- **An external prerequisite is never in a profile:** `check` reads one as unmet on every node, so `host.os_bounded`
+- **An external prerequisite is never in a profile:** `check` reads one as unmet on every node it applies to (for `host.os_bounded`, every node that hosts), so `host.os_bounded`
   stays listed, not required (`the_secure_profiles_required_set_is_pinned` asserts it is absent).
 - **A refusal test needs a control on the same fixture:** the stem test builds a node providing every other
   requirement from a configuration file (`[authority]`, no code attachments), so the refusal is the profile's; the same

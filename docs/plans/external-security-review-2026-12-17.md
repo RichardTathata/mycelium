@@ -543,7 +543,10 @@ promise next to the code or test that delivers it; line numbers are at #1048's h
   at `:211`; the policy is read from the host `wasm_host_for` (`stem.rs:811`) builds, so *"the report and the behaviour
   read one source"*: `the_guarantee_and_the_hosts_behaviour_read_one_policy` (`stem.rs:2206`), and `Stem::start`
   refuses a unit whose `[hosts]` differs from the attached policy (`stem.rs:347`;
-  `a_stem_whose_hosts_differ_from_the_attached_policy_is_refused`, `stem.rs:2332`) (#1047).
+  `a_stem_whose_hosts_differ_from_the_attached_policy_is_refused`, `stem.rs:2332`) (#1047); likewise a unit whose
+  `[[activation]]`s differ from the ones the attached assessor was built from (`ActivationAssessor::describing`,
+  `Stem::start`; `a_stem_whose_activations_differ_from_the_attached_assessor_is_refused`, both directions, #1048's
+  review M1).
 - *"An attachment after `start()` is refused by name, as `register_guarantee` is. A node that never attaches reads
   not_applicable"*: `attach_host_policy` (`host_policy.rs:393`) against `start()`'s seal (`src/agent/lifecycle.rs:517`);
   `a_host_policy_attached_after_start_is_refused_by_name` (`host_policy.rs:725`),
@@ -591,7 +594,7 @@ promise next to the code or test that delivers it; line numbers are at #1048's h
   `stem.activation_*` ids"*: `SECURE_SINGLE_DOMAIN` rev 7 (`guarantee.rs:298`, the five ids to `:325`) and
   `SECURE_MULTI_DOMAIN` rev 3 (`:349`, to `:376`); `the_secure_profiles_required_set_is_pinned`,
   `the_multi_domain_profile_is_the_single_domain_set_and_the_family` (#1048). `host.os_bounded` is not required: an
-  external prerequisite in a profile reads unmet on every node (`check`, `guarantee.rs`; the pinned test asserts it is
+  external prerequisite in a profile reads unmet on every node that hosts (`check`, `guarantee.rs`; the pinned test asserts it is
   absent), so it is listed unresolved on a node that hosts, as `net.confinement` and `clock.sync` are. *"A stem under
   `secure-single-domain` without `fuel_per_call` is then refused at start, naming the setting"*:
   `a_stem_without_agent_fuel_is_refused_under_secure_single_domain` (`secure_profile_tests.rs:98`) (#1048).
@@ -644,7 +647,8 @@ share bounded in-process (`host.os_bounded` is the OS's, listed unresolved); a g
 (the sim work's); a `WasmHost` an embedder drives without a `Provisioner` and without attaching a policy, which the
 report does not see (*not_applicable*); a late `Provisioner::new` outside the two production profiles, warned, counted
 and *not_applicable*; a blocking host import interrupted by the deadline (it is checked in guest code, said in
-`host.component_bounded`'s promise). **A behaviour this row adds that the plan did not name:** on Linux, an activation
+`host.component_bounded`'s promise); a Linux backend that limits an activation's connection by address (for example a network namespace with the proxy on a Unix socket); until then a Linux stem under the production profiles cannot use egress (decided at #1048's review: kept, since without `connect` seccomp
+refuses every socket, so what passes on Linux is strictly more confined). **A behaviour this row adds that the plan did not name:** on Linux, an activation
 with `[activation.confine.egress]` reads `stem.activation_egress` *not_configured* (Landlock bounds a port, not an
 address), so a Linux stem running one is refused under both profiles; §234 says so.
 

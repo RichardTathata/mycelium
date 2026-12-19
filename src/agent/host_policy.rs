@@ -240,15 +240,32 @@ impl StemAssessment {
 
 /// What a stem attaches for `stem.activation_confined` and `stem.activation_egress` before `start()`
 /// ([`GossipAgent::attach_activation_assessor`]). A node that attaches none reads both *not_applicable*.
+///
+/// It also keeps **what it was assessed from** ([`Self::describing`]): each `[[activation]]`'s `[activation.confine]`,
+/// in order, so a stem can refuse to run activations other than the ones the report describes (#1048's review, M1).
 #[derive(Clone)]
 pub struct ActivationAssessor {
     pub(crate) confined: StemAssessment,
     pub(crate) egress: StemAssessment,
+    described: Option<Vec<Option<crate::capability_config::ConfineDecl>>>,
 }
 
 impl ActivationAssessor {
     pub fn new(confined: StemAssessment, egress: StemAssessment) -> Self {
-        ActivationAssessor { confined, egress }
+        ActivationAssessor { confined, egress, described: None }
+    }
+
+    /// Record the activations this assessment was built from — their `[activation.confine]` tables, in order. The
+    /// stem's attachment (`mycelium_wasm_host::attach_before_start`) records the unit's.
+    pub fn describing(mut self, activations: &[crate::capability_config::ActivationDecl]) -> Self {
+        self.described = Some(activations.iter().map(|a| a.confine.clone()).collect());
+        self
+    }
+
+    /// Whether this assessment describes `activations` — the same number, each with the same `[activation.confine]`.
+    /// `None` when it records nothing ([`Self::describing`] was not called), so it cannot be checked.
+    pub fn describes(&self, activations: &[crate::capability_config::ActivationDecl]) -> Option<bool> {
+        self.described.as_ref().map(|d| d.len() == activations.len() && d.iter().zip(activations).all(|(c, a)| *c == a.confine))
     }
 }
 
@@ -507,6 +524,11 @@ impl GossipAgent {
     /// The capability host's policy, if one is attached.
     pub fn host_policy(&self) -> Option<&HostPolicy> {
         attached(&self.task_ctx)
+    }
+
+    /// The stem's activation assessor, if one is attached.
+    pub fn activation_assessor(&self) -> Option<&ActivationAssessor> {
+        self.task_ctx.activation_assessor.get().and_then(Option::as_ref)
     }
 
     /// For a capability host built on this node (a `Provisioner`): `Ok` when a host policy is attached. Without one,

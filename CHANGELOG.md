@@ -17,8 +17,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `[[activation]]` — an embedded node, the `mycelium` binary, a stem with no `[hosts]` — reads the five
   `not_applicable` and starts as before. A stem under either profile is refused at `start()`, naming the guarantee and
   the setting, without `[hosts].fuel_per_call` where a non-operator publisher is trusted, with `accept_unsigned`, with
-  `call_deadline_ms` above 60 000, or with an activation that is unconfined (on Linux, also one with
-  `[activation.confine.egress]`: Landlock bounds a port, not an address); `Provisioner::new` on a node with no host
+  `call_deadline_ms` above 60 000, with an activation that is unconfined or names a `*:<port>` or `localhost:<port>`
+  `connect` entry (on Linux, also one with `[activation.confine.egress]`: Landlock bounds a port, not an address), or
+  with activations other than the ones its attached assessor describes (`Stem::start`, #1048's review); `Provisioner::new` on a node with no host
   policy is refused under either. Upgrade note: `deprecations.md` §234, "The profiles require the host's confinement".
   *Check:* `cargo test -p mycelium-wasm-host --lib -- a_stem_without_agent_fuel_is_refused_under_secure_single_domain
   a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids`; `cargo test --lib --features compliance,a2a --

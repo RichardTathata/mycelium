@@ -18,7 +18,10 @@ this page is the index + the gate.
 > **First, `mycelium doctor <config.toml>`** ([diagnostics § Before you start](diagnostics.md#before-you-start-mycelium-doctor)):
 > it names every guarantee the configured profile would refuse on, in `start()`'s words, without starting a node, and
 > prints each field with its source. The items below that a node can answer for itself are what it reports; the
-> `not_verifiable_here` ones (the network, the clock, a counterparty) stay a human's.
+> `not_verifiable_here` ones (the network, the clock, a counterparty) stay a human's. **A stem runs
+> `mycelium-stem --units <unit.toml> -c <config.toml> --doctor` instead:** `mycelium doctor` does not read the unit, so it
+> reads the capability host's and the activations' guarantees `not_applicable` and can say *would start* for a stem
+> that `mycelium-stem` then refuses.
 >
 > **Then `mycelium test --faults <units-dir> --config <config.toml>`** ([diagnostics § Before the fleet carries
 > anything](diagnostics.md#before-the-fleet-carries-anything-mycelium-test---faults)): a fleet built from your
@@ -82,7 +85,9 @@ this page is the index + the gate.
   ids: a node that hosts no component and runs no `[[activation]]` (an embedded node, the `mycelium` binary, a stem with
   no `[hosts]`) reads them `not_applicable`, so rev 7 admits every such node rev 6 admitted; a stem must set
   `[hosts].fuel_per_call` where a non-operator publisher is trusted, keep its installs signed and its deadline at most
-  60 s, and confine every activation (`deprecations.md` §234). **Rev 6's addition** is `gw.extra_routes_auth` — a route handed to the gateway answers without a bearer only when it is declared public; it resolves on the credential model `gw.not_open` reads, so rev 6 admits every node rev 5 admitted (`deprecations.md` §233). **Rev 5's** is `mesh.signed_writes` — unsigned and bare-signed KV frames refused, which resolves on exactly what `mesh.tls` does, so rev 5 admits every node rev 4 admitted (`deprecations.md` §40). **Rev 4's** is `cons.safety_profile` (below); **rev 3's** is `gw.exposed_closed` (with `gw.not_open` at rev 2). **Upgrade note:** rev 3
+  60 s, and confine every activation (`deprecations.md` §234). A stem's operator checks these with
+  `mycelium-stem --doctor`, which attaches what the stem's start attaches; `mycelium doctor` reads them
+  `not_applicable` without the unit. **Rev 6's addition** is `gw.extra_routes_auth` — a route handed to the gateway answers without a bearer only when it is declared public; it resolves on the credential model `gw.not_open` reads, so rev 6 admits every node rev 5 admitted (`deprecations.md` §233). **Rev 5's** is `mesh.signed_writes` — unsigned and bare-signed KV frames refused, which resolves on exactly what `mesh.tls` does, so rev 5 admits every node rev 4 admitted (`deprecations.md` §40). **Rev 4's** is `cons.safety_profile` (below); **rev 3's** is `gw.exposed_closed` (with `gw.not_open` at rev 2). **Upgrade note:** rev 3
   refuses one node rev 2 admitted — a gateway whose only credential was a blank `gateway_auth_token`, which
   `gw.not_open` rev 1 read as enforced (`validate()` now refuses a blank token in every profile; set a real
   secret). Otherwise an open gateway already failed `gw.not_open`, and the new id names the waiver when

@@ -10379,8 +10379,10 @@ least as tightly as the policy.
     none names a `*:<port>` or `localhost:<port>` `connect` entry (`stem.activation_egress`). **On Linux, an activation
     with `[activation.confine.egress]` reads `stem.activation_egress` not configured** — Landlock limits a TCP port,
     not an address, so the proxy's hostname limit is not the only way out — and a Linux stem that runs such an
-    activation is refused under both profiles; run it on macOS (Seatbelt), or under `dev`, until a backend that limits
-    a connection by address exists on Linux.
+    activation is refused under both profiles; run it on macOS (Seatbelt), or under `dev`. ***Not built:*** a Linux backend that limits an activation's connection by address (for example a network namespace with the proxy on a Unix socket); until then a Linux stem under the production profiles cannot use egress.
+  - **the `[[activation]]`s it starts are the ones its attached assessor was built from** (`Stem::start`, #1048's
+    review): an embedder that attaches with `attach_before_start` from one unit and starts the stem with another is
+    refused by name; `ActivationAssessor::describing` records what an assessor was built from.
 - **`Provisioner::new` on a node with no host policy attached is refused under both profiles** (it was warned and
   counted under every shipped profile, since none required a `host.*` id).
 
@@ -10405,8 +10407,9 @@ revision to rev 7 / rev 3.
 
 - ***Check:*** `cargo test -p mycelium-wasm-host --lib --
   a_stem_without_agent_fuel_is_refused_under_secure_single_domain
-  a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids`; `cargo test --lib --features compliance,a2a --
-  a_node_without_a_stem_reads_the_activation_ids_not_applicable the_secure_profiles_required_set_is_pinned
-  a_node_with_no_capability_host_reads_not_applicable`.
+  a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids`; `cargo test -p mycelium-wasm-host --lib
+  --features stem,gateway -- a_stem_whose_activations_differ_from_the_attached_assessor_is_refused`; `cargo test --lib
+  --features compliance,a2a -- a_node_without_a_stem_reads_the_activation_ids_not_applicable
+  the_secure_profiles_required_set_is_pinned a_node_with_no_capability_host_reads_not_applicable`.
 - **Code:** `src/agent/guarantee.rs` (`SECURE_SINGLE_DOMAIN` rev 7, `SECURE_MULTI_DOMAIN` rev 3),
   `src/agent/host_policy.rs` (`require_host_policy`, `require_activation_assessor`).

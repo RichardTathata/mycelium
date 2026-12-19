@@ -342,6 +342,31 @@ impl Stem {
         if !units.activations.is_empty() {
             agent.require_activation_assessor("Stem::start").map_err(|e| StemError(e.to_string()))?;
         }
+        // SR3 (#1048's review, M1): an attached activation assessor must describe this unit's `[[activation]]`s, or the
+        // report reads one set of activations while another runs — as the host policy below. An assessor that records
+        // nothing cannot be checked, and is refused when this unit runs activations. Refused before anything is declared.
+        if let Some(assessor) = agent.activation_assessor() {
+            match assessor.describes(&units.activations) {
+                Some(true) => {}
+                None if units.activations.is_empty() => {}
+                Some(false) => {
+                    return Err(StemError(format!(
+                        "the activation assessor attached to this node does not describe this unit's [[activation]]s \
+                         ({} here, each [activation.confine] compared): the report would describe activations that do \
+                         not run — attach with `attach_before_start` from the unit the stem starts with",
+                        units.activations.len()
+                    )));
+                }
+                None => {
+                    return Err(StemError(
+                        "the activation assessor attached to this node records no [[activation]]s \
+                         (`ActivationAssessor::describing` was not called), so it does not describe this unit's \
+                         [[activation]]s: attach with `attach_before_start` from the unit the stem starts with"
+                            .into(),
+                    ));
+                }
+            }
+        }
         // SR3 (#1047's review, M2): an attached host policy must be the one this unit's `[hosts]` and its host give, or
         // the report reads one host while another runs. Refused before anything is declared.
         if let Some(attached) = agent.host_policy() {
@@ -844,7 +869,8 @@ pub fn attach_before_start(agent: &GossipAgent, units: &NodeCapabilityConfig) ->
     let assessor = mycelium::ActivationAssessor::new(
         crate::activation_sandbox::confinement_assessment(units),
         crate::activation_egress::egress_assessment(units),
-    );
+    )
+    .describing(&units.activations);
     agent.attach_stem(policy, assessor).map_err(|e| StemError(e.to_string()))
 }
 
@@ -2343,5 +2369,39 @@ mod tests {
         drop(stem);
         agent.shutdown().await;
         let _ = std::fs::remove_dir_all(&lib);
+    }
+
+    /// #1048's review, M1: **a stem whose `[[activation]]`s differ from the ones the attached assessor was built from
+    /// is refused**, by name, before anything is declared — in both directions: attached from a unit with no activation
+    /// and started with an unconfined one (the report would read `not_applicable` while it runs unconfined), and
+    /// attached from an unconfined activation and started with a confined one in its place. The unit the assessor was
+    /// built from starts. Seen failing first on #1048's head (`4d3a7092`): both mismatched stems started.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stem_whose_activations_differ_from_the_attached_assessor_is_refused() {
+        let place = scratch("sr3-r1-m1");
+        let hosts = format!("[hosts]\nkinds = [\"blob\"]\naccept_unsigned = true\nplacement_root = \"{}\"\n", place.display());
+        let none = NodeCapabilityConfig::from_toml_str(&hosts).unwrap();
+        let unconfined = NodeCapabilityConfig::from_toml_str(&format!(
+            "{hosts}[[activation]]\nns = \"a\"\nname = \"b\"\ncommand = [\"true\"]\n"
+        ))
+        .unwrap();
+        let confined = NodeCapabilityConfig::from_toml_str(&format!(
+            "{hosts}[[activation]]\nns = \"a\"\nname = \"b\"\ncommand = [\"true\"]\n[activation.confine]\n"
+        ))
+        .unwrap();
+        let lib = scratch("sr3-r1-m1-lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        for (attached, started) in [(&none, &unconfined), (&unconfined, &confined)] {
+            let agent = unstarted();
+            attach_before_start(&agent, attached).unwrap();
+            agent.start().await.unwrap();
+            let err = Stem::start(Arc::clone(&agent), started, stem_opts(&lib)).err().expect("refused").to_string();
+            assert!(err.contains("[[activation]]") && err.contains("does not describe"), "{err}");
+            let stem = Stem::start(Arc::clone(&agent), attached, stem_opts(&lib)).expect("the unit the assessor describes");
+            drop(stem);
+            agent.shutdown().await;
+        }
+        let _ = std::fs::remove_dir_all(&lib);
+        let _ = std::fs::remove_dir_all(&place);
     }
 }
