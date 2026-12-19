@@ -1,0 +1,11 @@
+// The WASI interfaces the ambient probe calls directly, beside what Rust's std imports for it: the preopened
+// directories (std has no way to list them) and name lookup (std's error cannot tell a refusal from a failure).
+// deps/ holds the WASI 0.2.12 WIT as vendored by wasmtime-wasi 51.0.2 (Apache-2.0 WITH LLVM-exception), the
+// version the host links.
+package mycelium:ambient-probe;
+
+world probe-imports {
+    import wasi:filesystem/preopens@0.2.12;
+    import wasi:sockets/instance-network@0.2.12;
+    import wasi:sockets/ip-name-lookup@0.2.12;
+}
