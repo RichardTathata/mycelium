@@ -9,6 +9,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Test flake: the cancelled-before-sent test reads the revoke's durable write, not the KV** (2026-12-19). Test
+  builds only; no runtime change. `a_call_cancelled_before_sent_answers_within_the_bound` asserted the term was not
+  yet revoked in the gateway's KV while its revoke write was held, and failed so on PR #1050's strict CI run. The
+  mint's own checkpoint write wakes the gateway's re-assertion; drained after `begin_revoke` (late on a loaded runner),
+  it finds the first checkpoint under the revoking one held as issued and writes that over it without an fsync — as
+  designed: it cannot tell that wake from a member writing the first checkpoint back (#775's H1), and `begin_revoke`
+  documents that the KV may hold the revoking checkpoint before its sync (#794's review, K1). The test now reads what
+  the gate holds — the durable write (`Issued::durable_seq`, through a new test hook) — and drives the late drain
+  itself every run. Reproduced first with that drain planted into the old test ("not yet on record"); the new test
+  fails with the revoke planted back inline in `cancelled_before_sent`.
 - **Behaviour change: a catalogue line in a substrate namespace is never installed** (2026-12-19, SR9;
   `docs/plans/external-security-review-2026-12-17.md` row SR9, closed on evidence). The provisioner refuses at
   eligibility, for every publisher, signed or not, a line providing a capability in `llm-meta`, `schedule`, `prov-shed`,

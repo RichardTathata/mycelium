@@ -3055,9 +3055,19 @@ async fn mcp_notifications_cancelled_answers_202_while_the_write_is_held() {
 
 /// **§9 O17: a call cancelled before it was sent is answered within the bound.** The door's handle is cancelled before
 /// the mint; the gateway's revoke writes are held and the bound is 500 ms. The dispatch mints, sees the flag and answers
-/// `cancelled_before_sent` while the revoke is held at its gate (counted `revokes_past_bound`); released, the term is
-/// revoked on record. Seen failing first with the revoke planted back inline (`call_issuer::revoke` awaited in
-/// `cancelled_before_sent`): the dispatch waited for the gate.
+/// `cancelled_before_sent` while the revoke is held at its gate (counted `revokes_past_bound`) and the revoking
+/// checkpoint is not on disk; released, the write runs on and the term is revoked on disk and on record. Seen failing
+/// first with the revoke planted back inline (`call_issuer::revoke` awaited in `cancelled_before_sent`): the dispatch
+/// waited for the gate.
+///
+/// What is held is the durable write, not the KV: the gateway's KV may hold the revoking checkpoint before its sync,
+/// because the re-assertion writes what the gateway holds as issued without an fsync (`begin_revoke`'s note; #794's
+/// review, K1). Here the mint's own checkpoint write wakes the re-assertion; drained after `begin_revoke` — late on a
+/// loaded runner — it found the first checkpoint in the KV under the revoking one held and wrote that over it, which
+/// is how this test once read "not yet on record" false (CI run 50539545674). It cannot tell that wake from a member
+/// writing the first checkpoint back (#775's H1), where writing at once is the point, so the test reads the disk
+/// (`durable_seq`), not the KV, and drives that late drain itself so both orders are run every time. Seen failing
+/// first on the KV reading with the drain driven: "not yet on record".
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_cancelled_before_sent_answers_within_the_bound() {
     let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, no_journal: true, ..Opts::default() }).await;
@@ -3075,9 +3085,15 @@ async fn a_call_cancelled_before_sent_answers_within_the_bound() {
     let term = sink.term().expect("the dispatch filled the term").to_string();
     let cp = call_checkpoint_key(&g.gateway(), &term);
     let revoked = || g.kv(&cp).and_then(|b| serde_json::from_slice::<SignedRevocationCheckpoint>(&b).ok()).is_some_and(|c| c.checkpoint.revoked.iter().any(|t| t.as_str() == term));
-    assert!(!revoked(), "not yet on record");
+    let on_disk = || call_issuer::test_hooks::seq_and_durable_seq(g.ctx(), &term);
+    assert_eq!(on_disk(), Some((2, 1)), "the revoking checkpoint is held as issued, and not yet on disk");
+    // The re-assertion's wake from the mint's write, drained late (whether or not its task drained it already).
+    let _ = call_issuer::reassert(g.ctx(), &term);
+    assert_eq!(on_disk(), Some((2, 1)), "a re-assertion is no durable write");
+    assert_eq!(held.reached(), 1, "still held");
     held.release(1);
-    assert!(until(revoked, Duration::from_secs(10)).await, "the write ran on: the term is revoked on record");
+    assert!(until(|| on_disk() == Some((2, 2)), Duration::from_secs(10)).await, "the write ran on: the revoking checkpoint is on disk");
+    assert!(revoked(), "and the term is revoked on record");
     assert_eq!(p.started.load(Ordering::SeqCst), 0, "nothing was sent");
     drop(held);
     g.a.shutdown().await;

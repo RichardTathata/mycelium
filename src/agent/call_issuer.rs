@@ -882,6 +882,12 @@ pub(crate) mod test_hooks {
     pub(crate) fn window_end_ms(ctx: &super::TaskCtx, term: &str) -> Option<u64> {
         ctx.call_issuer.issued.pin().get(term).map(|i| i.until_ms.saturating_add(2 * super::skew_ms(ctx)))
     }
+    /// `term`'s sequence as held, and the highest sequence this process wrote durably (`Issued::durable_seq`) — what
+    /// tells a revoking checkpoint on disk from one the re-assertion put in the KV without an fsync (K1).
+    #[cfg_attr(not(feature = "compliance"), allow(dead_code))] // read by `call_cancel_tests`
+    pub(crate) fn seq_and_durable_seq(ctx: &super::TaskCtx, term: &str) -> Option<(u64, u64)> {
+        ctx.call_issuer.issued.pin().get(term).map(|i| (i.seq, i.durable_seq))
+    }
     /// Hold `node`'s revoke writes at a gate until it is released or dropped.
     #[cfg_attr(not(feature = "compliance"), allow(dead_code))] // read by `call_cancel_tests`
     pub(crate) fn hold_revoke_writes(node: &crate::node_id::NodeId) -> HeldRevokeWrites {

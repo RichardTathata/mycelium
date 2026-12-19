@@ -1239,6 +1239,22 @@ leaves no record (it would pass with apply-then-persist too, #1006's second revi
 `mode` is the WAL's sync mode; their 30 s bound after the release passed under the same 16 s plant, so a stall past
 about 30 s would still fail them.
 
+**A held revoke write is not an empty KV** (PR #1050's CI, run 50539545674, 2026-12-19).
+`a_call_cancelled_before_sent_answers_within_the_bound` asserted "not yet on record" — the term absent from the
+gateway's KV — while its revoke write was held, and found it there. The writer was the re-assertion
+(`call_issuer::reassert`, woken by `start_reassertion`'s prefix watch), not `finish_revoke`: the mint's own checkpoint
+write queues a wake, and in this test the mint and `begin_revoke` are back to back, so a late drain finds the first
+checkpoint in the KV under the revoking one held as issued and writes that over it with `write_owned_kv` — no fsync.
+That is the design, not a leak: the re-assertion cannot tell its own stale wake from a member writing the identical
+first checkpoint back (#775's H1, where writing at once is the point), and `begin_revoke` says the KV may hold the
+revoking checkpoint before its sync (#794's review, K1); only `Issued::durable_seq` says what is on disk. **The rule:**
+an assertion that a held revoke is "not yet on record" reads `durable_seq`
+(`call_issuer::test_hooks::seq_and_durable_seq`), not the KV, and a test whose mint is close to its revoke drives the
+late drain itself (`reassert` called directly) so both orders run every time. The other "nothing in the gateway's KV
+before the sync" assertions in `call_cancel_tests.rs` (and `a_not_sent_dispatch_answers_within_the_bound`) share the
+race in principle but mint a running call, or wait out a 1.5 s dispatch, before the revoke, so the wake has drained;
+they are unchanged.
+
 **The harness's directories** (#1006's review). `node` and `pair_with` named their directories by port alone
 (`i4-mint-{port}`, `i4-mint-ca-{port}`) and removed them before use; ports are unique within a test process, not across
 the test binaries one machine runs at once, so another process could delete a live node's directory. They are named
