@@ -802,6 +802,32 @@ impl Provisioner {
                 require = entry.requires.mem_bytes, cap, "memory requirement exceeds the host's memory cap — not electing");
             return Err("memory_cap");
         }
+        // SR3 (#1047's review, M3): with a host policy attached, the provisioner installs nothing **looser** than the
+        // policy the node reports — read live, as `policy_allows` reads it. (a) The policy states `host.install_signed`'s
+        // conditions and this provisioner requires no provenance (`require_provenance` not called: every entry passes);
+        // (b) the policy names a fuel budget for the entry's publisher class and this runtime would run it unmetered.
+        if let Some(policy) = self.agent.host_policy() {
+            let reason = if !policy.accept_unsigned && !policy.trusted_publishers.is_empty() && self.trusted_publishers.is_empty() {
+                Some(("policy_provenance", "the attached host policy requires signed entries and this provisioner requires no provenance (require_provenance)"))
+            } else if let Some(budget) = runtime.fuel_budget_for(&entry.signer) {
+                let operator = policy
+                    .operator_publishers
+                    .iter()
+                    .filter_map(|k| crate::tools::publisher_from_str(k).ok())
+                    .any(|k| k.as_slice() == entry.signer.as_slice());
+                let named = if operator { policy.operator_fuel_per_call } else { policy.fuel_per_call };
+                (named.is_some() && budget.is_none())
+                    .then_some(("policy_fuel", "the attached host policy names a fuel budget for this entry's publisher and this runtime would run it unmetered (set_fuel_policy)"))
+            } else {
+                None
+            };
+            if let Some((reason, why)) = reason {
+                self.ineligible.fetch_add(1, Ordering::Relaxed);
+                metrics::counter!("mycelium_artifact_ineligible_skips_total", "reason" => reason).increment(1);
+                tracing::warn!(ns = %entry.provides.namespace, name = %entry.provides.name, "{why} — not electing");
+                return Err(reason);
+            }
+        }
         if let Some((probe, headroom)) = &self.resource_policy
             && (entry.requires.mem_bytes > 0 || entry.requires.disk_bytes > 0)
         {
@@ -2165,8 +2191,39 @@ mod tests {
         prov.restrict_kinds([ArtifactKind::WasmComponent, ArtifactKind::Blob]);
         prov.register_runtime(Arc::new(WasmComponentRuntime::new(Arc::new(WasmHost::new().unwrap()))));
         assert!(!prov.runtimes.contains_key(&ArtifactKind::WasmComponent), "the WASM runtime is not registered");
+        assert!(!prov.declared_kinds.as_ref().is_some_and(|d| d.contains(&ArtifactKind::WasmComponent)), "nor declared");
         let wasm = InstallableEntry::new(Capability::new("text", "echo"), ArtifactId::of(ECHO_COMPONENT));
         assert_eq!(prov.eligibility(&wasm), Err("kind_not_declared"));
+    }
+
+    /// #1047's review, M3: **with a host policy attached, a provisioner looser than the policy installs nothing.** The
+    /// policy trusts one publisher and names `fuel_per_call`; a provisioner built on a matching metered host but not
+    /// configured to match refuses the entry `policy_provenance` (no `require_provenance`), then `policy_fuel` (no fuel
+    /// policy: the metered host's default budget is none), each counted; configured to match, the entry is eligible.
+    /// Seen failing first with each check planted out: the entry was eligible while the report read the policy.
+    #[tokio::test]
+    async fn a_provisioner_looser_than_the_attached_policy_installs_nothing() {
+        let key = [0xabu8; 32];
+        let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        let h = mycelium::HostsDecl {
+            kinds: vec!["wasm-component".into()],
+            trusted_publishers: vec![format!("ed25519:{hex}")],
+            fuel_per_call: Some(1_000),
+            ..Default::default()
+        };
+        let host = Arc::new(WasmHost::metered().unwrap());
+        let agent = unstarted_agent();
+        agent.attach_host_policy(host.host_policy(&h)).unwrap();
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0).unwrap();
+        let mut entry = InstallableEntry::new(Capability::new("text", "echo"), ArtifactId::of(ECHO_COMPONENT));
+        entry.signer = key.to_vec();
+        let before = prov.ineligible_skips();
+        assert_eq!(prov.eligibility(&entry), Err("policy_provenance"), "no provenance required");
+        prov.require_provenance(vec![key]);
+        assert_eq!(prov.eligibility(&entry), Err("policy_fuel"), "unmetered for an agent publisher");
+        assert_eq!(prov.ineligible_skips(), before + 2, "each refusal counted");
+        prov.set_fuel_policy(FuelPolicy { operator_publishers: Vec::new(), agent_budget: Some(1_000), operator_budget: None });
+        assert_eq!(prov.eligibility(&entry), Ok(()), "configured to match the policy");
     }
 
     /// Structural poll: installs run as background tasks, so completion is awaited, not assumed.

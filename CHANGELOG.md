@@ -29,7 +29,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   no assessor attached, is refused under a profile requiring a `stem.activation_*` id and warned and counted otherwise
   (`GossipAgent::require_activation_assessor`); `Provisioner::new` refuses a host whose deadline, limits, grants or
   metering differ from the attached policy (`WasmHost::check_policy`), and reads the policy's kinds live; an unmetered
-  host reports no fuel, and a deadline is reported rounded up to the millisecond. `GossipAgent::attach_stem` attaches the
+  host reports no fuel, and a deadline is reported rounded up to the millisecond. With a host policy attached, a provisioner looser
+  than it installs nothing: `prov.eligible` (rev 4) refuses `policy_provenance` when the policy requires signed entries
+  and no provenance is required, and `policy_fuel` when the policy names a budget for the entry's publisher and the
+  runtime would run it unmetered (new `ArtifactRuntime::fuel_budget_for`, defaulted). `GossipAgent::attach_stem` attaches the
   host policy and the assessor together or neither. The shared-responsibility matrix maps the two activation ids to
   *Stem activation commands* (CC8). The profiles do not yet require these ids (SR3's last PR; `deprecations.md` §234's
   part for this change is in the PR, to land with §234). *Check:* `cargo test -p mycelium-wasm-host --lib --features
