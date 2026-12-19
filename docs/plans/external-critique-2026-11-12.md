@@ -521,7 +521,9 @@ no decision, only who makes the call.
 
 1. **Provenance before staging**: the stem's staging loop (`stem.rs:505`–`517`) filters by `provenance_ok` before
    it stages, and `size_bytes` — which sets the staging ceiling and the install budget — moves inside the signed
-   message, or is replaced by the signed `requires.disk_bytes` as the ceiling.
+   message, or is replaced by the signed `requires.disk_bytes` as the ceiling. The stem's object-store mirror is a second
+   staging site, filtered the same way (found by the security review's SR4 audit, 2026-12-19:
+   `mycelium-wasm-host/src/bin/mycelium-stem.rs:243`–`249` stages every manifest entry, whatever its signer).
 2. **Ranking on signed fields**: candidates for one capability are ordered by what the publisher signed, not by
    the two unsigned hints (`provisioner.rs:1147`).
 3. **Version, expiry and revocation**: a line's signed message gains a publisher sequence per `(ns, name)` and an
