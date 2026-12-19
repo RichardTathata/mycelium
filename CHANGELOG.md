@@ -11,13 +11,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A hosted component's ambient grants are pinned by test** (2026-12-19, SR3's B2, test-only;
   `docs/plans/external-security-review-2026-12-17.md` row SR3). A new fixture, `ambient-probe-component`, tries to
-  list `/`, read a file, read its environment and arguments, connect a TCP socket to a listening loopback port and
-  resolve a name, and reads the clocks and the secure random source. `a_guest_opening_a_file_or_socket_or_reading_env_gets_nothing`
-  pins that the first six get nothing, which held only by wasmtime-wasi's defaults until now;
-  `the_clocks_and_randomness_grant_is_as_stated` pins that the clocks and the random source are granted, as SR3's
-  `host.component_no_ambient` states them. Found while planting: the network has two locks in wasmtime-wasi 51 — the
-  address check and the TCP use (`allow_tcp`) — and opening either alone still refuses the connect. No behaviour
-  change. *Check:* `cargo test -p mycelium-wasm-host --test ambient`.
+  count its preopened directories (`wasi:filesystem/preopens.get-directories`, at any guest path), list `/`, read a
+  file, read its environment and arguments, connect TCP to a listening loopback port, listen on TCP, send a UDP
+  datagram to a socket the test holds, and resolve a name, and it reads the clocks and the secure random source.
+  `a_guest_opening_a_file_or_socket_or_reading_env_gets_nothing` pins that each of the first is refused **by the host**
+  (no preopens; `PermissionDenied`; a lookup refused at once) and that nothing reaches the test's sockets, which held
+  only by wasmtime-wasi's defaults until now; `the_clocks_and_randomness_grant_is_as_stated` pins that the clocks (the
+  monotonic one advancing) and the random source are granted, as SR3's `host.component_no_ambient` states them.
+  **Stdio is not pinned**: stdin empty and stdout/stderr discarded remain wasmtime-wasi's default, unasserted. Found
+  while planting: the network has two locks in wasmtime-wasi 51 — the address check and each protocol's use
+  (`allow_tcp`, `allow_udp`, off by default) — and opening either alone still refuses. No behaviour change. *Check:* `cargo test -p mycelium-wasm-host --test ambient`.
 - **The capability host's confinement is reported as core guarantees** (2026-12-19, SR3's first PR;
   `docs/plans/external-security-review-2026-12-17.md` row SR3). New `GossipAgent::attach_host_policy(HostPolicy)`:
   the agent that owns a capability host attaches a plain-data summary of its policy (`HostPolicy::from_hosts(&[hosts])`

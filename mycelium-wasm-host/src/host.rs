@@ -621,7 +621,9 @@ impl Instance {
     ///
     /// **Synchronous**: the guest runs on the calling thread until it returns, traps or reaches its
     /// deadline. From async code call it off the runtime's workers (`tokio::task::spawn_blocking`,
-    /// as the runtime's serve loop does) — on a worker it stalls every task scheduled there.
+    /// as the runtime's serve loop does). On a worker a guest that computes stalls every task scheduled there, and a
+    /// WASI call that reaches wasmtime-wasi's blocking bridge (a filesystem or socket operation the context grants)
+    /// **panics** — it starts a runtime inside a runtime.
     pub fn invoke(&mut self, kind: &str, payload: Vec<u8>) -> Result<Result<Vec<u8>, String>, WasmHostError> {
         // Refuel per call so each invocation gets the full budget (and a runaway component traps
         // instead of hanging the serve task).

@@ -30,18 +30,21 @@ async fn live_agent() -> Arc<GossipAgent> {
     panic!("could not bind a gossip port after 16 attempts");
 }
 
-/// Run the probe once in a fresh instance, with `port` as the loopback port it tries to connect to — on a blocking
-/// thread, as the serve loop runs a guest call (a granted WASI filesystem or socket call blocks on its own runtime).
-async fn probe(agent: &Arc<GossipAgent>, port: u16) -> BTreeMap<String, (bool, String)> {
+/// Run the probe once in a fresh instance — on a blocking thread, as the serve loop runs a guest call (a granted WASI
+/// filesystem or socket call blocks on wasmtime-wasi's own runtime, which panics on a tokio worker). `ports` are, in
+/// order: the TCP port it connects to, the UDP port it sends to, the port it tries to listen on, and the port it binds
+/// its UDP socket on.
+async fn probe(agent: &Arc<GossipAgent>, ports: [u16; 4]) -> BTreeMap<String, (bool, String)> {
     let agent = Arc::clone(agent);
-    tokio::task::spawn_blocking(move || probe_blocking(&agent, port)).await.expect("the probe thread")
+    let payload = ports.map(|p| p.to_string()).join(" ");
+    tokio::task::spawn_blocking(move || probe_blocking(&agent, payload)).await.expect("the probe thread")
 }
 
-fn probe_blocking(agent: &GossipAgent, port: u16) -> BTreeMap<String, (bool, String)> {
+fn probe_blocking(agent: &GossipAgent, payload: String) -> BTreeMap<String, (bool, String)> {
     let host = WasmHost::new().expect("engine");
     let state = HostState::new(agent.node_id().clone(), "probe", agent.kv(), agent.mesh());
     let mut instance = host.instantiate(AMBIENT_PROBE, state).expect("the probe instantiates");
-    let out = instance.invoke("probe", port.to_string().into_bytes()).expect("no host trap").expect("the probe answers");
+    let out = instance.invoke("probe", payload.into_bytes()).expect("no host trap").expect("the probe answers");
     String::from_utf8(out)
         .expect("utf-8")
         .lines()
@@ -53,29 +56,53 @@ fn probe_blocking(agent: &GossipAgent, port: u16) -> BTreeMap<String, (bool, Str
         .collect()
 }
 
-/// SR3, planned test: a guest that lists `/`, reads a file, reads its environment or arguments, connects a TCP socket
-/// to a loopback port that is listening, or resolves a name, gets nothing — and the listener sees no connection.
-/// Seen failing first against plants in `HostState::new`'s builder, each copied back after: `.inherit_env()` (`env`
-/// read the host's variables); `.preopened_dir(…, "/", FsPerms::ReadOnly)` over a directory holding
-/// `ambient-probe.txt` (`readdir` and `file` succeeded); `.inherit_network().allow_tcp(true)` (`tcp` connected); and
-/// `.inherit_network().allow_ip_name_lookup(true)` (`dns` resolved). The network has **two** locks in wasmtime-wasi 51:
-/// the address check (`inherit_network` opens it) and the TCP use (`allow_tcp`); with either alone the connect is still
-/// refused, so neither plant on its own fails this test.
+/// SR3, planned test: a guest is granted **no preopened directory** (at any guest path: `get-directories` is asked
+/// directly), cannot list `/` or read a file, reads no environment or arguments, and every network use — a TCP connect
+/// to a listening loopback port, a TCP listener, a UDP datagram to a socket the test holds, a name lookup — is refused
+/// **by the host** (`PermissionDenied`; a lookup refused at once as `permanent-resolver-failure`, which is how
+/// wasmtime-wasi 51 reports `allow_ip_name_lookup` off), and nothing reaches the test's
+/// sockets. **Stdio is not pinned here**: stdin empty and stdout/stderr discarded is wasmtime-wasi's default, unasserted.
+///
+/// Seen failing first against plants in `HostState::new`'s builder, each copied back after: `.inherit_env()` (`env`);
+/// `.preopened_dir(…, "/data", FsPerms::ReadOnly)` (`preopens` 1 — `readdir /` and `file` still `NotFound`, which is
+/// why the count is asked directly); `.inherit_network().allow_tcp(true)` (`tcp` connected); `.allow_tcp(true)` with
+/// an address check refusing only `TcpConnect` (`tcp_listen` listened);
+/// `.inherit_network().allow_udp(true)` (`udp` sent, the datagram arrived); `.allow_ip_name_lookup(true)` (`dns`
+/// resolving); and the review's combined plant, `/data` preopened + `.inherit_network().allow_udp(true)` +
+/// `.inherit_stdio()` (`preopens` 1). The network has **two** locks in wasmtime-wasi 51 — the address check (`inherit_network`) and each
+/// protocol's use (`allow_tcp`, `allow_udp`, default off) — and either alone still refuses.
 #[tokio::test]
 async fn a_guest_opening_a_file_or_socket_or_reading_env_gets_nothing() {
     let agent = live_agent().await;
-    let port = mycelium::test_util::alloc_port();
-    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).expect("a loopback listener on an allocated port");
+    let (tcp_port, udp_port, listen_port, udp_local) =
+        (mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port());
+    let listener = std::net::TcpListener::bind(("127.0.0.1", tcp_port)).expect("a loopback listener on an allocated port");
     listener.set_nonblocking(true).unwrap();
+    let udp = std::net::UdpSocket::bind(("127.0.0.1", udp_port)).expect("a loopback UDP socket on an allocated port");
+    udp.set_nonblocking(true).unwrap();
 
-    let r = probe(&agent, port).await;
-    for name in ["readdir", "file", "env", "args", "tcp", "dns"] {
-        let (ok, detail) = r.get(name).unwrap_or_else(|| panic!("the probe reports {name}: {r:?}"));
+    let r = probe(&agent, [tcp_port, udp_port, listen_port, udp_local]).await;
+    let get = |name: &str| r.get(name).unwrap_or_else(|| panic!("the probe reports {name}: {r:?}")).clone();
+    for name in ["preopens", "readdir", "file", "env", "args", "tcp", "tcp_listen", "udp", "dns"] {
+        let (ok, detail) = get(name);
         assert!(!ok, "a guest was granted `{name}` ({detail}); the context grants no ambient authority: {r:?}");
     }
+    assert_eq!(get("preopens").1, "0", "no preopened directory at any guest path");
+    for name in ["tcp", "tcp_listen", "udp"] {
+        let detail = get(name).1;
+        assert!(detail.starts_with("PermissionDenied:"), "`{name}` failed for a reason other than the host's refusal: {detail}");
+    }
+    // wasmtime-wasi 51 refuses a disallowed lookup at once, from `resolve-addresses` itself, as
+    // `permanent-resolver-failure` (`sockets/ip_name_lookup.rs`); a lookup it runs fails, if at all, on the stream.
+    assert!(get("dns").1.contains("permanent-resolver-failure"), "name lookup is refused by the host: {:?}", get("dns"));
     match listener.accept() {
         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
         other => panic!("the guest's connect reached the listener: {other:?}"),
+    }
+    let mut buf = [0u8; 64];
+    match udp.recv_from(&mut buf) {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+        other => panic!("the guest's datagram reached the test's socket: {other:?}"),
     }
     agent.shutdown().await;
 }
@@ -87,10 +114,13 @@ async fn a_guest_opening_a_file_or_socket_or_reading_env_gets_nothing() {
 #[tokio::test]
 async fn the_clocks_and_randomness_grant_is_as_stated() {
     let agent = live_agent().await;
-    let (a, b) = (probe(&agent, 0).await, probe(&agent, 0).await);
+    let (a, b) = (probe(&agent, [0; 4]).await, probe(&agent, [0; 4]).await);
     let (ok, secs) = &a["wall_clock"];
     assert!(*ok && secs.parse::<u64>().is_ok_and(|s| s > 1_577_836_800), "the wall clock is granted: {secs}");
-    assert!(a["monotonic_clock"].0, "the monotonic clock is granted: {:?}", a["monotonic_clock"]);
+    // Two reads around some work: a frozen or absent clock reads the same twice (or zero).
+    let (ok, reads) = &a["monotonic_clock"];
+    let reads: Vec<u128> = reads.split_whitespace().take(2).map(|n| n.parse().expect("nanoseconds")).collect();
+    assert!(*ok && reads[1] > reads[0], "the monotonic clock is granted and advances: {reads:?}");
     let (ok_a, bytes_a) = &a["random"];
     let (ok_b, bytes_b) = &b["random"];
     assert!(*ok_a && *ok_b, "the random source is granted: {a:?}");
