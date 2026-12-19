@@ -188,7 +188,7 @@ use super::guarantee::Resolution;
 /// for every non-operator publisher.
 pub(crate) fn component_bounded(p: &HostPolicy) -> Resolution {
     if !p.memory_limit_bytes.is_some_and(|m| m > 0 && m <= HOST_MEMORY_LIMIT_MAX_BYTES) {
-        return Resolution::NotConfigured { missing: "hosts.memory_limit_bytes — a per-instance memory limit above 0 and at most 4 GiB (the host stated none, or one that bounds nothing)" };
+        return Resolution::NotConfigured { missing: "a per-instance memory limit above 0 and at most 4 GiB — the host stated none, or one that bounds nothing (SR3, not built yet: the `[hosts].memory_limit_bytes` setting)" };
     }
     if !p.table_elements_limit.is_some_and(|t| t > 0) {
         return Resolution::NotConfigured { missing: "a per-instance table-element limit (the host stated none)" };
@@ -262,32 +262,51 @@ pub(crate) fn unattached_refusal(what: &str, profile: &super::guarantee::Profile
     }
 }
 
-use super::GossipAgent;
+use super::{GossipAgent, TaskCtx};
+
+/// The attached host policy, if any (a sealed or empty slot reads `None`).
+pub(crate) fn attached(ctx: &TaskCtx) -> Option<&HostPolicy> {
+    ctx.host_policy.get().and_then(Option::as_ref)
+}
+
+/// `start()`'s seal: from here an attachment fails, whatever `started` reads (L1, #1044's review).
+pub(crate) fn seal(ctx: &TaskCtx) {
+    let _ = ctx.host_policy.get_or_init(|| None);
+}
 
 impl GossipAgent {
     /// **Attach the capability host's policy** — what the host bounds, grants and installs — so the `host.*`
     /// guarantees resolve from it (SR3). Call it **before `start()`**, from the same source the host is configured
     /// from (a stem: its `[hosts]` table). An attachment after `start()` is refused by name and counted
     /// (`late_attachments`): the report was computed and logged without it. A second attachment is refused.
+    ///
+    /// The check is atomic with the boundary: `start()` seals the slot before it computes the report, so an
+    /// attachment racing it either lands before the seal (and the report sees it) or is refused. A `start()` that was
+    /// refused keeps the seal — its report was computed — so an attachment after it is refused as late too.
     pub fn attach_host_policy(&self, policy: HostPolicy) -> Result<(), GossipError> {
-        if self.task_ctx.started.load(std::sync::atomic::Ordering::Acquire) {
-            self.note_attachment("attach_host_policy");
-            return Err(GossipError::InvalidField {
+        match self.task_ctx.host_policy.set(Some(policy)) {
+            Ok(()) => Ok(()),
+            Err(_) if attached(&self.task_ctx).is_some() => Err(GossipError::InvalidField {
                 field: "host_policy",
-                reason: "attach_host_policy after start(): refused — the startup report has already been computed and \
-                         logged without it; attach the host's policy before the lifecycle boundary"
-                    .into(),
-            });
+                reason: "attach_host_policy called twice: a node runs one capability host, and its policy is attached once".into(),
+            }),
+            Err(_) => {
+                // Sealed by `start()`: counted whether or not `started` still reads true (a refused start resets it).
+                self.task_ctx.late_attachments.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tracing::warn!("attach_host_policy after start(): refused, and counted as a late attachment");
+                Err(GossipError::InvalidField {
+                    field: "host_policy",
+                    reason: "attach_host_policy after start(): refused — the startup report has already been computed and \
+                             logged without it; attach the host's policy before the lifecycle boundary"
+                        .into(),
+                })
+            }
         }
-        self.task_ctx.host_policy.set(policy).map_err(|_| GossipError::InvalidField {
-            field: "host_policy",
-            reason: "attach_host_policy called twice: a node runs one capability host, and its policy is attached once".into(),
-        })
     }
 
     /// The capability host's policy, if one is attached.
     pub fn host_policy(&self) -> Option<&HostPolicy> {
-        self.task_ctx.host_policy.get()
+        attached(&self.task_ctx)
     }
 
     /// For a capability host built on this node (a `Provisioner`): `Ok` when a host policy is attached. Without one,
@@ -295,10 +314,16 @@ impl GossipAgent {
     /// report read *not_applicable* — and otherwise warned, and counted in `late_attachments` once the node has
     /// started (the report then reads *not_applicable* while this node hosts: a stated limit of SR3).
     pub fn require_host_policy(&self, what: &'static str) -> Result<(), GossipError> {
-        if self.task_ctx.host_policy.get().is_some() {
+        let (profile, _) = super::guarantee::selected_profile(&self.task_ctx.config);
+        self.require_host_policy_under(profile, what)
+    }
+
+    /// [`Self::require_host_policy`] against a given profile — the seam its refusal is tested through, since no
+    /// shipped profile requires a `host.*` id until SR3's profile revision.
+    pub(crate) fn require_host_policy_under(&self, profile: &super::guarantee::Profile, what: &'static str) -> Result<(), GossipError> {
+        if attached(&self.task_ctx).is_some() {
             return Ok(());
         }
-        let (profile, _) = super::guarantee::selected_profile(&self.task_ctx.config);
         if profile_requires_host(profile) {
             return Err(unattached_refusal(what, profile));
         }
@@ -437,10 +462,13 @@ mod tests {
         assert_eq!(state(&attached(bounded(&operator_only)), "host.component_bounded"), "enforced", "every trusted key is the operator's");
         for mem in [None, Some(0), Some(HOST_MEMORY_LIMIT_MAX_BYTES + 1)] {
             let r = attached(bounded(&h).with_memory_limit_bytes(mem));
-            assert!(missing(&r, "host.component_bounded").contains("hosts.memory_limit_bytes"), "{mem:?}");
+            assert!(missing(&r, "host.component_bounded").contains("memory limit"), "{mem:?}");
         }
         assert_eq!(state(&attached(bounded(&h).with_memory_limit_bytes(Some(HOST_MEMORY_LIMIT_MAX_BYTES))), "host.component_bounded"), "enforced");
         assert!(missing(&attached(bounded(&h).with_table_elements_limit(None)), "host.component_bounded").contains("table-element"));
+        // #1044's review, L3: a zero limit and a zero deadline bound nothing and read unmet, named.
+        assert!(missing(&attached(bounded(&h).with_table_elements_limit(Some(0))), "host.component_bounded").contains("table-element"));
+        assert!(missing(&attached(bounded(&h).with_call_deadline_ms(Some(0))), "host.component_bounded").contains("hosts.call_deadline_ms"));
         assert!(missing(&attached(bounded(&h).with_threads(true)), "host.component_bounded").contains("threads"));
         // A host that states nothing reads open, not bounded.
         assert_eq!(state(&attached(HostPolicy::from_hosts(&h)), "host.component_bounded"), "not_configured");
@@ -543,6 +571,51 @@ mod tests {
         for p in [&crate::agent::guarantee::DEV, &crate::agent::guarantee::SECURE_SINGLE_DOMAIN, &crate::agent::guarantee::SECURE_MULTI_DOMAIN] {
             assert!(!profile_requires_host(p), "{} does not require the host ids before SR3's profile revision", p.name);
         }
+    }
+
+    /// #1044's review, L3: the kind the component ids test for is one `[hosts].kinds` accepts.
+    #[test]
+    fn the_wasm_kind_is_a_hostable_kind() {
+        assert!(crate::capability_config::HOSTABLE_KINDS.contains(&WASM_COMPONENT_KIND));
+    }
+
+    /// #1044's review, M1: under a profile that requires a `host.*` id, a host built with no policy attached is
+    /// **refused** — through the seam `require_host_policy` uses with the selected profile — and nothing is counted;
+    /// with a policy attached it is admitted. Seen failing first with the refusal's `return` removed: it read `Ok`.
+    #[tokio::test]
+    async fn a_host_without_a_policy_is_refused_under_a_requiring_profile() {
+        let requiring = Profile { name: "p", revision: 7, required: &["host.component_bounded"], about: "" };
+        let a = startable();
+        let err = a.require_host_policy_under(&requiring, "Provisioner::new").unwrap_err().to_string();
+        assert!(err.contains("Provisioner::new") && err.contains("`p` rev 7") && err.contains("attach_host_policy"), "{err}");
+        a.start().await.expect("start");
+        assert!(a.require_host_policy_under(&requiring, "Provisioner::new").is_err(), "after start too");
+        assert_eq!(a.late_attachments(), 0, "a refusal is not a late attachment");
+        a.shutdown().await;
+
+        let b = agent(GossipConfig::default());
+        b.attach_host_policy(bounded(&bounded_hosts())).unwrap();
+        b.require_host_policy_under(&requiring, "Provisioner::new").expect("attached");
+        assert_eq!(b.late_attachments(), 0);
+    }
+
+    /// #1044's review, L1: `start()` seals the slot before it computes the report, so an attachment after the
+    /// boundary fails atomically — even when the start was refused and `started` reads false again. Seen failing first
+    /// with the seal removed: the attachment after a refused start landed, uncounted, on a node whose report was
+    /// computed without it.
+    #[tokio::test]
+    async fn an_attachment_after_a_refused_start_is_refused_and_counted() {
+        let port = crate::test_util::alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.profile = Some("secure-single-domain".into());
+        let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+        assert!(a.start().await.is_err(), "precondition: the bare node fails the profile");
+        assert!(!a.guarantee_report().started, "a refused start un-marks the boundary");
+        let err = a.attach_host_policy(bounded(&bounded_hosts())).unwrap_err().to_string();
+        assert!(err.contains("after start()"), "{err}");
+        assert_eq!(a.late_attachments(), 1);
+        assert!(a.host_policy().is_none());
     }
 
     /// The summary reads `[hosts]` field for field, and leaves the host's facts open.

@@ -511,6 +511,10 @@ impl GossipAgent {
         // The lifecycle boundary (plan G13): every attachment is in and the configuration is what it
         // is. Resolve every registered guarantee against this node and say so, once, before traffic.
         self.task_ctx.started.store(true, std::sync::atomic::Ordering::Release);
+        // SR3: seal the host-policy slot before the report reads it — an `attach_host_policy` racing this boundary
+        // then fails (and is counted) instead of landing after the report was computed without it. A start refused
+        // below keeps the seal: its report was computed, so a later attachment is late too.
+        super::host_policy::seal(&self.task_ctx);
         // Identity-and-lifecycle I7-S, PR 2: the start fence's origin — a node that cannot remember what an earlier
         // process answered refuses the signed issues that process could have admitted. Marked on every start (a memory
         // never marked fences every signed issue: fail closed); the replay corpus records this clock read.

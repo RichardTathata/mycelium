@@ -1488,8 +1488,10 @@ pub(crate) struct TaskCtx {
     /// the task context, not the agent).
     pub(crate) at_rest_cipher_attached: AtomicBool,
     /// The capability host's policy (SR3), attached before `start()` by the agent that owns the host; the `host.*`
-    /// guarantees resolve from it. A `OnceLock`, set once and read lock-free: no lock-order row.
-    pub(crate) host_policy: std::sync::OnceLock<host_policy::HostPolicy>,
+    /// guarantees resolve from it. `Some(policy)` once attached; **sealed** `None` by `start()` before it computes the
+    /// report, so an attachment racing the boundary fails atomically rather than landing unseen. A `OnceLock`, set
+    /// once and read lock-free: no lock-order row.
+    pub(crate) host_policy: std::sync::OnceLock<Option<host_policy::HostPolicy>>,
     /// Closure plan C4: H6's cohort budget at this provider, set via `with_cohort_budget`.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) cohort_budget: std::sync::OnceLock<Arc<provider_enforcement::ProviderBudget>>,
