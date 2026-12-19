@@ -2119,6 +2119,10 @@ mod tests {
         assert!(installs(None, 16 << 20, "asks_enough").await, "a request below the cap that the component fits in runs");
         assert!(installs(None, 0, "undeclared").await, "an undeclared entry under the default cap runs");
         assert!(installs(Some(32 << 20), 0, "capped_enough").await, "a cap the component fits in runs it");
+        // A request above the cap does not raise it: the runtime runs the install under the cap (the provisioner refuses
+        // such an entry at election first, below; a direct caller of `install` gets the cap).
+        assert!(!installs(Some(64 * 1024), 256 << 20, "asks_more").await, "a request above the cap is held to the cap");
+        assert!(installs(Some(32 << 20), u64::MAX, "asks_everything").await, "held to a cap it fits in, it runs");
 
         // Election: above the cap refused by name; at the cap eligible; a blob's memory is not the cap's.
         let cap = 32 << 20;
@@ -4794,7 +4798,9 @@ mod tests {
         let id = source.insert(ECHO_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id)
-            .with_requirements(0, 1_000)); // resource-checked election (real probe, default policy)
+            // Resource-checked election (real probe, default policy). Since SR3 the signed `mem_bytes` is also the
+            // instance's limit, so it is what echo needs (it was 1 000 bytes, a headroom hint below one page).
+            .with_requirements(0, 16 << 20));
 
         // Snapshot every key before the provisioner exists.
         let before: std::collections::HashSet<String> =

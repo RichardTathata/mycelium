@@ -263,7 +263,8 @@ artifact *consumes*, as opposed to `with_cost` (transfer-size ranking hints):
   and an entry whose `mem_bytes` is above the cap is refused at election (`prov.eligible`, reason `memory_cap`),
   never installed with less than it signed for. Declare too little and the component's start-up or growth is
   refused.
-- `0` = undeclared = unchecked. Declare honestly: nodes **refuse to self-elect**
+- `0` = undeclared = unchecked **for headroom** (for a WASM component, `0` gets the host's cap as its limit, and
+  reserves nothing for the headroom check while it may use up to the cap). Declare honestly: nodes **refuse to self-elect**
   for entries whose requirements exceed their headroom
   (`headroom × available − reserved`, default 0.8 — `Provisioner::set_resource_policy`),
   so an undeclared 5 GB model will be attempted by nodes that cannot host it,

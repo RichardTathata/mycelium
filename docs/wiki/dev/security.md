@@ -1107,7 +1107,9 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
 
 Beside them, bounds rather than refusals: a component's linear memory (`DEFAULT_MEMORY_LIMIT_BYTES`), a
 stage's pull (`DEFAULT_MAX_STAGE_BYTES` and the entry's `size_bytes`), and a shadow install never bridged
-as an MCP tool. Not built: a unit-file field for extra emit kinds or the memory cap.
+as an MCP tool. The memory cap is the operator's since SR3's B1 (`[hosts].memory_limit_bytes`, 0 and above 4 GiB
+refused; an entry's signed `mem_bytes` honoured only downward, an entry above the cap refused at election,
+`prov.eligible` reason `memory_cap`; `deprecations.md` §234). Not built: a unit-file field for extra emit kinds.
 
 **Execution limits (row D, 2026-10-10).** A guest call is bounded in wall-clock time, not only in
 instructions: every engine has epoch interruption on, and each call and each instantiation gets

@@ -1182,8 +1182,9 @@ impl RuleDecl {
     }
 }
 
-/// The largest `[hosts].memory_limit_bytes` a unit may set: 4 GiB, the wasm32 address space. A cap above it bounds
-/// nothing a 32-bit guest can reach, so it is refused rather than read as a limit (SR3).
+/// The largest `[hosts].memory_limit_bytes` a unit may set: 4 GiB. The cap is a total across an instance's memories,
+/// so a larger value is not meaningless, but SR3's lead decided (2026-12-18, under the maintainer's delegation) that a
+/// cap a profile can call *bounded* stays at most the wasm32 address space; a larger value is refused, not clamped.
 pub const MAX_HOSTED_MEMORY_LIMIT_BYTES: u64 = 4 << 30;
 
 /// The artifact kinds a hosting unit may name — the names of `ArtifactKind` in the wasm-host
@@ -1238,8 +1239,9 @@ pub struct HostsDecl {
     /// memories — the operator's cap. An entry's signed `mem_bytes` is a request honoured only **downward** (the
     /// instance gets the lesser of the two; `0` = undeclared gets the cap), and an entry whose `mem_bytes` is above
     /// the cap is refused at election (`prov.eligible`, reason `memory_cap`). Absent = the wasm host's
-    /// `DEFAULT_MEMORY_LIMIT_BYTES` (256 MiB). `0` and anything above [`MAX_HOSTED_MEMORY_LIMIT_BYTES`] (4 GiB, the
-    /// wasm32 address space) are refused: neither is a bound. Blob entries' memory is not set by it.
+    /// `DEFAULT_MEMORY_LIMIT_BYTES` (256 MiB). `0` (no component could start) and anything above
+    /// [`MAX_HOSTED_MEMORY_LIMIT_BYTES`] (4 GiB, the bound SR3 decided a cap must keep) are refused. Blob entries' memory
+    /// is not set by it.
     #[serde(default)]
     pub memory_limit_bytes: Option<u64>,
     /// D20: the reviewer keys whose acceptance promotes a proposed entry from the shadow lane
@@ -1477,7 +1479,7 @@ impl NodeCapabilityConfig {
                 Some(0) => return Err(invalid("hosts.memory_limit_bytes", "a memory limit of 0 admits no component's start-up")),
                 Some(m) if m > MAX_HOSTED_MEMORY_LIMIT_BYTES => return Err(invalid(
                     "hosts.memory_limit_bytes",
-                    format!("{m} is above 4 GiB ({MAX_HOSTED_MEMORY_LIMIT_BYTES}), the wasm32 address space: a cap there bounds nothing"),
+                    format!("{m} is above 4 GiB ({MAX_HOSTED_MEMORY_LIMIT_BYTES}), the most a hosted component's memory cap may be (SR3: at most the wasm32 address space)"),
                 )),
                 _ => {}
             }
@@ -2391,7 +2393,7 @@ max_providers = 4
         let e = refused("[hosts]\ncall_deadline_ms = 0\n");
         assert!(e.contains("hosts.call_deadline_ms") && e.contains("deadline of 0"), "{e}");
 
-        // SR3: the operator's memory cap is a bound or refused — 0 admits nothing, above 4 GiB bounds nothing.
+        // SR3: the operator's memory cap is refused at 0 (nothing could start) and above 4 GiB (the decided bound).
         let e = refused("[hosts]\nmemory_limit_bytes = 0\n");
         assert!(e.contains("hosts.memory_limit_bytes") && e.contains("limit of 0"), "{e}");
         let e = refused(&format!("[hosts]\nmemory_limit_bytes = {}\n", MAX_HOSTED_MEMORY_LIMIT_BYTES + 1));

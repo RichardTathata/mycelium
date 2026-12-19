@@ -436,6 +436,10 @@ impl WasmHost {
     /// (default [`DEFAULT_MEMORY_LIMIT_BYTES`]; a stem reads `[hosts].memory_limit_bytes`, which `validate()` holds
     /// above 0 and at most 4 GiB). An entry's signed `mem_bytes` only lowers it ([`instance_memory_limit`](Self::instance_memory_limit)),
     /// and the provisioner refuses an entry asking for more. A [`HostState`] built directly keeps its own limit.
+    ///
+    /// **Not validated here**: `0` makes every install fail at instantiation, and a value above the wasm32 range is
+    /// accepted. The unit-file path is guarded by `[hosts]` validation (above 0, at most 4 GiB); a caller in code
+    /// passes a value it has checked.
     pub fn with_memory_cap(mut self, bytes: u64) -> Self {
         self.memory_cap = bytes;
         self
@@ -1031,6 +1035,21 @@ mod tests {
         let atomic = r#"(module (memory 1) (func (export "f") (result i32) i32.const 0 i32.atomic.load))"#;
         let err = wasmtime::Module::new(host.engine(), atomic).expect_err("an atomic load compiled");
         assert!(format!("{err:?}").contains("threads"), "refused for another reason: {err:?}");
+    }
+
+    /// SR3: a signed `mem_bytes` is honoured only downward — above the cap (up to `u64::MAX`) the instance gets the cap,
+    /// at the cap the cap, below it the request, and `0` (undeclared) the cap. Seen failing first with the `min`
+    /// removed (`requested` returned as is).
+    #[test]
+    fn a_signed_request_only_lowers_the_instance_memory_limit() {
+        let cap = 32u64 << 20;
+        let host = WasmHost::new().expect("engine").with_memory_cap(cap);
+        assert_eq!(host.instance_memory_limit(u64::MAX), cap as usize);
+        assert_eq!(host.instance_memory_limit(cap + 1), cap as usize);
+        assert_eq!(host.instance_memory_limit(cap), cap as usize);
+        assert_eq!(host.instance_memory_limit(cap - 1), (cap - 1) as usize);
+        assert_eq!(host.instance_memory_limit(0), cap as usize, "undeclared gets the cap");
+        assert_eq!(WasmHost::new().unwrap().instance_memory_limit(0), DEFAULT_MEMORY_LIMIT_BYTES, "the default cap");
     }
 
     /// `deprecations.md` §200: the memory cap is the instance's total across its memories. Three memories, each grown by
