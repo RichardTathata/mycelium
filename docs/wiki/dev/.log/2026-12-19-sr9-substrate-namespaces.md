@@ -4,6 +4,11 @@
   `locality` is never installed, whoever signed it — refused at `Provisioner::eligibility` as `reserved_namespace`,
   counted and traced (`prov.eligible` rev 6). The list is one constant, `SUBSTRATE_NAMESPACES` in
   `src/capability.rs`, beside `reserved_capability_namespace`; a later reserved namespace is added there.
+- **Widened in review round 1 (M1):** a line claiming a plumbing mark is refused too — a role the fleet elects
+  (`tuple/orders.primary` would be read by the tuple space's election), a provisioning tier, `artifact/librarian`,
+  `reason/blob-cache`. The predicate is `is_plumbing_capability`, moved out of the A2A card's
+  `is_infrastructure_capability` (which now calls it), so the card and the provisioner read one list. A stem's mesh
+  staging skips the same lines (L1): it had pulled every line of a declared kind, regardless of eligibility.
 - **Two lists, on purpose:** the install list is wider than the advertise list. The substrate advertises in most of
   these namespaces itself (the librarian's `artifact/librarian`, a stem's `prov-shed` marks, a served model's `llm-meta`
   ad), so the advertise doors keep their narrower check (`schedule`; `llm-meta` at the gateway's client doors; `locality/self` by key shape). Feeding the

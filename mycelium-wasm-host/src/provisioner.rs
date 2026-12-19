@@ -766,16 +766,18 @@ impl Provisioner {
     pub(crate) fn eligibility(&self, entry: &InstallableEntry) -> Result<(), &'static str> {
         // SR9 (after post-360 row R's `llm-meta`): a namespace the substrate gives a meaning — a model's metadata ad,
         // a schedule's candidacy, a stem's shed marks, the librarian's ad, a node's locality — carries the substrate's
-        // own promise to every member. A line's `provides` there would let a publisher say it for whichever node
-        // installs the line; refused for every publisher, signed or not. One list (`SUBSTRATE_NAMESPACES`), read here
-        // on the demand pass, the shadow lane and the presence pass alike. The advertise doors keep their own, narrower
-        // check: the substrate advertises in these namespaces itself.
-        if mycelium::capability::is_substrate_namespace(&entry.provides.namespace) {
+        // own promise to every member; a plumbing mark (a role the fleet elects, `{x}.primary` and its kin, a
+        // provisioning tier, the reason blob cache — review round 1, M1) is a node's promise about its own role,
+        // written by its own loop. A line's `provides` there would let a publisher say it for whichever node installs
+        // the line; refused for every publisher, signed or not. One predicate (`is_reserved_for_the_substrate`), read
+        // here on the demand pass, the shadow lane and the presence pass alike, and by a stem's staging. The advertise
+        // doors keep their own, narrower check: the substrate advertises these itself.
+        if mycelium::capability::is_reserved_for_the_substrate(&entry.provides.namespace, &entry.provides.name) {
             self.ineligible.fetch_add(1, Ordering::Relaxed);
             metrics::counter!("mycelium_artifact_ineligible_skips_total", "reason" => "reserved_namespace")
                 .increment(1);
             tracing::warn!(ns = %entry.provides.namespace, name = %entry.provides.name,
-                "an entry providing a capability in a substrate namespace is not installed: the substrate speaks there for itself");
+                "an entry providing a substrate namespace or a plumbing mark is not installed: the substrate speaks there for itself");
             return Err("reserved_namespace");
         }
         if !self.kind_declared(entry.kind) {
@@ -5618,7 +5620,10 @@ mod tests {
             assert_eq!(prov.provision_round(), 0, "round {round}: a line in `schedule` started an install");
         }
         sr4_settled(&prov, 0).await;
-        assert!(!prov.is_hosted(&id), "nothing serves cap.invoke/schedule/nightly");
+        assert!(!prov.is_hosted(&id), "nothing is hosted for schedule/nightly");
+        let call = agent.service().rpc_call(agent.node_id().clone(), crate::runtime::cap_invoke_kind("schedule", "nightly"),
+            b"served".to_vec(), Duration::from_millis(500)).await;
+        assert!(call.is_err(), "no serve loop answers cap.invoke/schedule/nightly: {call:?}");
         assert!(agent.capabilities().resolve(&CapFilter::new("schedule", "nightly")).is_empty(), "and nothing is advertised");
         agent.shutdown().await;
     }
@@ -5701,6 +5706,53 @@ mod tests {
             }
             assert!(resolved, "{filter} is still advertised: SR9 closes eligibility, not the advertise door");
         }
+        agent.shutdown().await;
+    }
+
+    /// SR9 review round 1, M1: **a catalogue line claiming a plumbing mark is refused at eligibility** — a role the fleet
+    /// elects (`tuple/orders.primary`, `blackboard/x.curator`), a provisioning tier (`text/loading`), the reason blob
+    /// cache — `mycelium::capability::is_plumbing_capability`, the list the A2A card reads. Each is a node's promise about
+    /// its own role, written by its own loop; a trusted publisher's line must not make it for the installing node.
+    /// Refused `reserved_namespace` on both passes, counted and traced; nothing installs. Seen failing first: before M1
+    /// all four lines were eligible.
+    #[tokio::test]
+    async fn a_line_claiming_a_plumbing_mark_is_refused_at_eligibility() {
+        use ed25519_dalek::SigningKey;
+        const MARKS: [(&str, &str); 4] = [("tuple", "orders.primary"), ("blackboard", "x.curator"), ("text", "loading"), ("reason", "blob-cache")];
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let publisher = SigningKey::from_bytes(&[78u8; 32]);
+        let mut source = InMemorySource::new();
+        let id = source.insert(ECHO_COMPONENT.to_vec());
+        let mut catalog = InstallableCatalog::new();
+        let mut demands = Vec::new();
+        for (ns, name) in MARKS {
+            catalog.add(InstallableEntry::new(Capability::new(ns, name), id).signed_by(&publisher));
+            demands.push(declare_and_await_demand(&agent, ns, name).await);
+        }
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog.clone(), Arc::new(source), 1.0).expect("provisioner");
+        prov.require_provenance(vec![publisher.verifying_key().to_bytes()]);
+        let sink = Arc::new(DecisionSink::default());
+        prov.with_decision_trace(Arc::clone(&sink));
+        for (ns, name) in MARKS {
+            prov.supervise(CapFilter::new(ns, name), 1);
+        }
+        for entry in catalog.entries() {
+            assert_eq!(prov.eligibility(entry), Err("reserved_namespace"), "{}/{}", entry.provides.namespace, entry.provides.name);
+        }
+        let before = prov.ineligible_skips();
+        assert_eq!(prov.provision_round(), 0, "a line claiming a plumbing mark started an install");
+        assert_eq!(prov.ineligible_skips() - before, 2 * MARKS.len() as u64, "counted on the demand and the presence pass");
+        sr4_settled(&prov, 0).await;
+        let records = sink.snapshot();
+        for (ns, name) in MARKS {
+            let target = format!("{ns}/{name}");
+            let refused = records.iter()
+                .filter(|r| r.rule == "prov.eligible" && r.reason == "reserved_namespace" && r.target.as_deref() == Some(target.as_str()))
+                .count();
+            assert_eq!(refused, 2, "{target}: traced on both passes, {records:?}");
+        }
+        drop(demands);
         agent.shutdown().await;
     }
 

@@ -579,12 +579,14 @@ impl Stem {
                             // Stage every catalogue entry of a kind this stem declares, once (idempotent:
                             // a staged id is a size check, no request) — a component whole, a blob in
                             // ranges, each bounded by the entry's size hint and the stage's ceiling. A
-                            // kind it cannot run is neither pulled nor re-served (#738's review).
+                            // kind it cannot run is neither pulled nor re-served (#738's review). A line the
+                            // provisioner refuses by name — a substrate namespace or a plumbing mark (SR9) — is
+                            // not pulled either: it can never be installed here.
                             let wanted: Vec<_> = prov
                                 .catalog()
                                 .entries()
                                 .iter()
-                                .filter(|e| prov.kind_declared(e.kind))
+                                .filter(|e| stageable(&prov, e))
                                 .map(|e| (e.artifact, e.size_bytes))
                                 .collect();
                             backoff.retain(|id| wanted.iter().any(|(w, _)| w == id));
@@ -833,6 +835,14 @@ impl StageBackoff {
 /// declared (who pays is the provisioner's policy, decided per entry from its verified signer).
 /// Row D: every call is bounded in wall-clock time, metered or not — `call_deadline_ms`, or the
 /// host's `DEFAULT_CALL_DEADLINE`.
+/// Whether a stem's mesh staging pulls `entry`'s bytes: a kind this stem declares, and a line the provisioner does not
+/// refuse by name — a substrate namespace or a plumbing mark (`mycelium::capability::is_reserved_for_the_substrate`,
+/// SR9), which can never be installed here, so its bytes are neither pulled nor re-served.
+fn stageable(prov: &Provisioner, entry: &crate::catalog::InstallableEntry) -> bool {
+    prov.kind_declared(entry.kind)
+        && !mycelium::capability::is_reserved_for_the_substrate(&entry.provides.namespace, &entry.provides.name)
+}
+
 fn wasm_host_for(h: &mycelium::HostsDecl) -> Result<WasmHost, StemError> {
     let metered = h.fuel_per_call.is_some() || h.operator_fuel_per_call.is_some();
     let host = if metered { WasmHost::metered() } else { WasmHost::new() }
@@ -2261,6 +2271,22 @@ mod tests {
         let prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::new(crate::InMemorySource::new()), 1.0).unwrap();
         let entry = InstallableEntry::new(Capability::new("text", "echo"), crate::artifact::ArtifactId::of(ECHO_COMPONENT));
         assert_eq!(prov.eligibility(&entry), Err("kind_not_declared"), "the provisioner runs only the policy's kinds");
+    }
+
+    /// SR9 review round 1, L1: **a stem's mesh staging pulls no line the provisioner refuses by name.** Staging ran over
+    /// every catalogue line of a declared kind, regardless of eligibility, so a line in a substrate namespace or claiming
+    /// a plumbing mark had its bytes pulled and re-served though it can never be installed. Seen failing first: with
+    /// the kind-only filter `stageable` held for every line below.
+    #[tokio::test]
+    async fn a_stem_stages_no_line_the_provisioner_refuses_by_name() {
+        let prov = Provisioner::new(unstarted(), Arc::new(WasmHost::new().unwrap()), InstallableCatalog::new(),
+            Arc::new(crate::InMemorySource::new()), 1.0).unwrap();
+        let id = crate::artifact::ArtifactId::of(ECHO_COMPONENT);
+        assert!(stageable(&prov, &InstallableEntry::new(Capability::new("text", "echo"), id)), "an ordinary line stages");
+        for (ns, name) in [("schedule", "nightly"), ("artifact", "librarian"), ("locality", "x"), ("tuple", "orders.primary"),
+                           ("blackboard", "x.curator"), ("text", "loading"), ("reason", "blob-cache")] {
+            assert!(!stageable(&prov, &InstallableEntry::new(Capability::new(ns, name), id)), "{ns}/{name} is not staged");
+        }
     }
 
     /// SR3, planned test: **`stem.activation_confined` and `stem.activation_egress` are core guarantees**, and the stem

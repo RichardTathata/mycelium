@@ -532,6 +532,30 @@ pub fn is_substrate_namespace(namespace: &str) -> bool {
     SUBSTRATE_NAMESPACES.contains(&namespace)
 }
 
+/// Whether an advertised capability is the fleet's plumbing rather than a skill: a provisioning tier
+/// (`{ns}/loading`, `{ns}/installable`), a stem's shed mark (`prov-shed/*`), model metadata (`llm-meta/*`), the
+/// artifact librarian (`artifact/librarian`), the reason blob cache (`reason/blob-cache`), and a companion's
+/// election and role marks (`{ns}/{x}.primary`, `.secondary`, `.candidate`, `.curator` — tuple space, blackboard,
+/// wiki). Each is a node's promise about its own role, written by its own loop, and serves its own RPC or none.
+/// The one list: the A2A agent card leaves these out (`is_infrastructure_capability`), and the wasm host's
+/// provisioner refuses a catalogue line providing one ([`is_reserved_for_the_substrate`], SR9 review round 1, M1).
+/// A new kind of plumbing capability is added here.
+pub fn is_plumbing_capability(namespace: &str, name: &str) -> bool {
+    matches!(namespace, "prov-shed" | "llm-meta")
+        || matches!(name, "loading" | "installable")
+        || (namespace, name) == ("artifact", "librarian")
+        || (namespace, name) == ("reason", "blob-cache")
+        || [".primary", ".secondary", ".candidate", ".curator"].iter().any(|s| name.ends_with(s))
+}
+
+/// Whether no catalogue line may provide `(namespace, name)`: its namespace is one the substrate gives a meaning
+/// ([`is_substrate_namespace`]) or it names the fleet's plumbing ([`is_plumbing_capability`]). Read by the wasm
+/// host's provisioner at eligibility (`prov.eligible`, reason `reserved_namespace`) and by a stem's staging; the
+/// advertise doors do not read it, since the substrate advertises these itself.
+pub fn is_reserved_for_the_substrate(namespace: &str, name: &str) -> bool {
+    is_substrate_namespace(namespace) || is_plumbing_capability(namespace, name)
+}
+
 /// Why `(namespace, name)` cannot name a capability or a requirement, or `None` when it can.
 ///
 /// The pair is two segments of `cap/{node}/{ns}/{name}` (and of `req/…` and
@@ -713,6 +737,13 @@ mod tests {
         assert!(is_substrate_namespace(crate::schedule::CANDIDATE_NS));
         assert!(is_substrate_namespace("locality"), "cap/{{node}}/locality/self");
         assert!(!is_substrate_namespace("llm") && !is_substrate_namespace("text"));
+        // Review round 1, M1: the plumbing marks, and the union the provisioner reads.
+        for (ns, name) in [("tuple", "orders.primary"), ("blackboard", "x.secondary"), ("wiki", "w.curator"), ("x", "y.candidate"),
+                           ("text", "loading"), ("data", "installable"), ("artifact", "librarian"), ("reason", "blob-cache")] {
+            assert!(is_plumbing_capability(ns, name) && is_reserved_for_the_substrate(ns, name), "{ns}/{name}");
+        }
+        assert!(is_reserved_for_the_substrate("schedule", "nightly") && !is_plumbing_capability("schedule", "nightly"));
+        assert!(!is_reserved_for_the_substrate("text", "echo") && !is_reserved_for_the_substrate("reason", "plan"));
     }
 
     /// ER36 (R12-09): a filter shows every constraint a provider must meet — each attribute, the `schema_id`, the

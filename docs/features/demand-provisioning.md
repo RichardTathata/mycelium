@@ -56,8 +56,9 @@ same way.
   [`prov.health_pass`](../reference/rule-catalogue.md#provhealth_pass) and
   [`prov.withdraw`](../reference/rule-catalogue.md#provwithdraw). An unmet requirement is a reason to consider an
   install, never an instruction; an entry providing a capability in a namespace the substrate gives a meaning —
-  `llm-meta`, `schedule`, `prov-shed`, `artifact`, `locality` — is never installed, whoever signed it
-  (`reserved_namespace`, rev 6, SR9); a stem runs only the
+  `llm-meta`, `schedule`, `prov-shed`, `artifact`, `locality` — or claiming a plumbing mark (a role the fleet elects,
+  `{x}.primary` and its kin; a provisioning tier; `reason/blob-cache`) is never installed, whoever signed it, nor
+  staged by a stem (`reserved_namespace`, rev 6, SR9); a stem runs only the
   kinds its `[hosts].kinds` declares, and refuses an entry of any other kind at `prov.eligible` as `kind_not_declared`
   (rev 3) — an empty `kinds` installs nothing.
 - **A name ending `.shadow` is the shadow lane's** (ER4-F2): a gossiped catalogue line providing one is dropped at

@@ -183,7 +183,7 @@ the notice.
 | 229 | every operator or embedder of a node that does not set `consensus_votes_to_proposer` (file, `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, or code); an operator who set it on in 2.42.0 or 2.43.0 (a plain group's votes return to the group's scope); an embedder whose in-process code reads other proposers' phase-2 votes; a dashboard or alert on `individual_flood_fallbacks`, `gossip_signals_delivered_total{kind="consensus.vote"}`, `electorate_route_floods` or a node's outbound connection count; a proposer near its `max_connections`; a verified electorate whose voters cannot dial its proposer | 2.44.0 (#874 PR 4) | nothing, to take the default; re-baseline those counters and connection counts; where an electorate's proposer cannot be dialled from its voters (about 1.7× the group scope's sends, measured), or to keep 2.43.0's default behaviour, set `consensus_votes_to_proposer = false` on the nodes concerned, in any order; to get one-send votes for a plain group, declare it an electorate | **No** — a behaviour change at run time on every node that does not opt out ([§229](#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)) |
 | 233 | an embedder or operator whose gateway has a credential model and that merges, with `with_http_routes`, a route or a fallback meant to answer without a bearer (in a `tls` build, also one under `/federation/`); an embedder whose routers register one path and method twice; an operator of `skillrunner` who opens `/mgmt` without a bearer; a tool that pins `secure-single-domain` rev 5 or `secure-multi-domain` rev 1; a caller of `mycelium_agentfacts::agent_facts_router` | unreleased (SR1) | declare such a route public with `GossipAgent::with_declared_routes` and `DeclaredRoutes::public`, with its reason; handle `start()`'s error for a route conflict (an abort under `panic = "abort"`); send a bearer to `/mgmt`; read the profiles at rev 6 and rev 2; call `mycelium_agentfacts::mount_agent_facts` | **No** — a behaviour change at run time, except `agent_facts_router`'s removal, a source break outside the ledger (a deprecated alias would compile into a silent `401`; the crates ship as git tags, not published) ([§233](#233-every-gateway-route-is-closed-unless-declared-public-unreleased-sr1)) |
 | 234 | an operator of a stem whose `[hosts]` names `wasm-component` and whose catalogue holds an entry that declares `mem_bytes`; a dashboard or alert on `mycelium_artifact_ineligible_skips_total{reason}` or on rule `prov.eligible`'s revision; a `HostsDecl` struct literal without `..Default::default()`; an embedder that registers `confinement_guarantee` / `egress_guarantee`, calls `Provisioner::new`, or runs a provisioner looser than the host policy it attaches; an operator of a stem under `secure-single-domain` or `secure-multi-domain`; a tool that pins `secure-single-domain` rev 6 or `secure-multi-domain` rev 2 | unreleased (SR3) | check each wasm entry's signed `mem_bytes` is at least what the component uses (or `0`), and set `[hosts].memory_limit_bytes` at or above the largest you host; read `prov.eligible` rev 5: the new reasons `memory_cap`, `policy_provenance` and `policy_fuel`; `..Default::default()`; call `mycelium_wasm_host::attach_before_start` before `start()` instead of registering the `stem.activation_*` guarantees, handle `Provisioner::new`'s `Result`; under the profiles' new revisions (rev 7 / rev 3) set `[hosts].fuel_per_call` where a non-operator publisher is trusted, keep `trusted_publishers` non-empty without `accept_unsigned`, `call_deadline_ms` at most 60 000, and every `[[activation]]` confined | **No** — a behaviour change at install, at election and at `start()` under the production profiles, and an additive field; **yes** for an exhaustive `HostsDecl` literal, `Provisioner::new`'s `Result`, and the two renamed functions (`confinement_guarantee` → `confinement_assessment`, `egress_guarantee` → `egress_assessment`), which will not compile ([§234](#234-the-capability-hosts-confinement-unreleased-sr3)) |
-| 235 | a publisher whose catalogue line provides a capability in `llm-meta`, `schedule`, `prov-shed`, `artifact` or `locality`, and a stem that installed one; a dashboard or alert on rule `prov.eligible`'s revision | unreleased (SR9) | re-publish the line under a namespace of your own; read `prov.eligible` rev 6 | **No** — a refusal at election (`reserved_namespace`); `SUBSTRATE_NAMESPACES` and `is_substrate_namespace` are new and additive |
+| 235 | a publisher whose catalogue line provides a capability in `llm-meta`, `schedule`, `prov-shed`, `artifact` or `locality`, or names a plumbing mark (`{x}.primary`, `.secondary`, `.candidate`, `.curator`, `{ns}/loading`, `{ns}/installable`, `reason/blob-cache`), and a stem that installed one; a dashboard or alert on rule `prov.eligible`'s revision | unreleased (SR9) | re-publish the line under a namespace of your own; read `prov.eligible` rev 6 | **No** — a refusal at election (`reserved_namespace`); `SUBSTRATE_NAMESPACES`, `is_substrate_namespace`, `is_plumbing_capability` and `is_reserved_for_the_substrate` are new and additive |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -10422,30 +10422,37 @@ revision to rev 7 / rev 3.
 
 **What changes.** The provisioner refuses, at eligibility, every catalogue line whose `provides` is in a namespace the
 substrate gives a meaning — **`llm-meta`, `schedule`, `prov-shed`, `artifact`, `locality`**
-(`mycelium::capability::SUBSTRATE_NAMESPACES`) — whoever signed it, on the demand pass, the presence pass and the shadow
-lane alike: rule `prov.eligible` **rev 6**, reason `reserved_namespace` (the reason `llm-meta` already had, §52,
+(`mycelium::capability::SUBSTRATE_NAMESPACES`) — **or claiming a plumbing mark**: a role the fleet elects
+(`{x}.primary`, `.secondary`, `.candidate`, `.curator` — the tuple space, blackboard and wiki), a provisioning tier
+(`{ns}/loading`, `{ns}/installable`), `artifact/librarian` or `reason/blob-cache` (`is_plumbing_capability`, the list
+the A2A card already left out) — whoever signed it, on the demand pass, the presence pass and the shadow lane alike: rule `prov.eligible` **rev 6**, reason `reserved_namespace` (the reason `llm-meta` already had, §52,
 post-360 row R), counted in `mycelium_artifact_ineligible_skips_total{reason="reserved_namespace"}` and logged at warn.
 Before, only `llm-meta` was refused there: a line in `schedule` installed and served `cap.invoke/schedule/…` while its
-advertisement was refused, and a line in `prov-shed`, `artifact` or `locality` installed and was advertised. The
-advertise doors are unchanged: the substrate's own advertisements in these namespaces (the librarian's
+advertisement was refused, a line in `prov-shed`, `artifact` or `locality` installed and was advertised, and a line
+providing `tuple/orders.primary` installed and was read by the tuple space's election as a primary. A stem's mesh
+staging no longer pulls such a line's bytes. The advertise doors are unchanged: the substrate's own advertisements in these namespaces (the librarian's
 `artifact/librarian`, a stem's `prov-shed` marks, a served model's `llm-meta` ad, a schedule's candidacy) still go out.
 
 **Why.** Each of these namespaces carries the substrate's own promise to every member — a schedule's election, a stem's
-shed marks, where a library is served from, where a model runs, a node's locality. A publisher's line speaking in one
+shed marks, where a library is served from, where a model runs, a node's locality — and each plumbing mark is a node's
+promise about its own role, written by its own loop. A publisher's line speaking in one
 would make whichever node installs it say that for itself (SR9, decided 2026-12-19). One list, so a later reserved
 namespace is added in one place.
 
-**Who is affected.** A publisher whose catalogue line provides a capability in one of the five namespaces, and the
+**Who is affected.** A publisher whose catalogue line provides a capability in one of the five namespaces or names a
+plumbing mark, and the
 operator of a stem that installed one: it is no longer installed, and a live install of it stays until the stem
 restarts (a round decides new installs only). No shipped example, fixture or companion publishes such a line. A
 dashboard keyed on `prov.eligible`'s revision. No wire change; a mixed fleet sees each node decide by its own build.
 
 **Will the compiler tell me?** **No** — a refusal at election, by name. New and additive, no source break:
-`mycelium::capability::SUBSTRATE_NAMESPACES` and `mycelium::capability::is_substrate_namespace`.
+`mycelium::capability::SUBSTRATE_NAMESPACES`, `is_substrate_namespace`, `is_plumbing_capability` and
+`is_reserved_for_the_substrate`.
 
 **What you do.** Re-publish such a line under a namespace of your own. Move a pinned `prov.eligible` revision to 6.
 
-- ***Check:*** `cargo test -p mycelium-wasm-host --lib -- a_substrate_namespace_is_refused_at_eligibility
+- ***Check:*** `cargo test -p mycelium-wasm-host --lib --features stem -- a_substrate_namespace_is_refused_at_eligibility
+  a_line_claiming_a_plumbing_mark_is_refused_at_eligibility a_stem_stages_no_line_the_provisioner_refuses_by_name
   a_line_in_a_namespace_closed_at_advertise_is_refused_at_eligibility_and_never_served`.
-- **Code:** `src/capability.rs` (`SUBSTRATE_NAMESPACES`), `mycelium-wasm-host/src/provisioner.rs`
-  (`Provisioner::eligibility`), `mycelium-wasm-host/src/rules.rs` (`prov.eligible` rev 6).
+- **Code:** `src/capability.rs` (`SUBSTRATE_NAMESPACES`, `is_plumbing_capability`, `is_reserved_for_the_substrate`),
+  `mycelium-wasm-host/src/provisioner.rs` (`Provisioner::eligibility`), `mycelium-wasm-host/src/stem.rs` (`stageable`), `mycelium-wasm-host/src/rules.rs` (`prov.eligible` rev 6).
