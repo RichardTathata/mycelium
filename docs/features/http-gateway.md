@@ -66,7 +66,11 @@ token resolves to its own principal is `token_identities_are_qualified_by_the_is
   `an_undeclared_merged_route_outside_the_gated_prefixes_answers_401`,
   `a_route_declared_public_answers_without_a_bearer`, `a_merged_routers_fallback_is_gated`,
   `a_route_conflict_between_routers_is_an_error_of_start` and, under `compliance`,
-  `a_merged_route_requires_its_declared_scope`, in [`http_tests.rs`](../../src/agent/http/http_tests.rs).
+  `a_merged_route_requires_its_declared_scope`, in [`http_tests.rs`](../../src/agent/http/http_tests.rs); and that
+  the decision does not follow the raw path, `normalised_and_canonical_urls_get_the_same_decision` and
+  `a_fixed_table_of_known_confusions_is_unresolved_or_equal` (SR2,
+  [`route_normalisation_tests.rs`](../../src/agent/http/route_normalisation_tests.rs)): a URL spelled another way
+  resolves to nothing or to the same route under the same decision.
   **Not covered:** a router merged with `with_http_routes` has no table, so no test enumerates its routes (it is
   closed by construction, and the second test checks one); the `/gateway/*` nest is gated by its own layer and the
   scope table, not by a declaration.

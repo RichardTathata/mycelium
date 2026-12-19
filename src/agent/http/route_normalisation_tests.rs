@@ -14,8 +14,9 @@
 //! also name themselves in a header. Neither is consulted by any gate.
 //!
 //! The route patterns come from the route tables SR1 introduced (`library_routes`, `A2A_ROUTES`, the declared
-//! companion's table) plus the `/gateway` nest's patterns, which have no table of their own and are taken from
-//! `required_scope`'s keys. Each request is sent with no bearer, with a bearer that lacks the route's scope
+//! companion's table) plus eight of the `/gateway` nest's patterns, which have no table of their own and are listed
+//! by hand in `NEST`, one per shape. A path parameter is a short name or a companion's RPC kind
+//! (`blackboard.b.post`), so `companion_kind_gate`'s decision on the kind routes is compared too. Each request is sent with no bearer, with a bearer that lacks the route's scope
 //! (`compliance` builds only: without `compliance` no scope is checked anywhere), and with one that holds it.
 
 #[cfg(feature = "compliance")]
@@ -33,7 +34,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config as ProptestConfig, FileFailurePersistence, RngSeed, TestCaseError, TestRunner};
 use tokio::sync::watch;
 
-/// The response header the test's outer `route_layer` stamps: the pattern the router matched.
+/// The response header the test's outer `Router::layer` stamps: the pattern the router matched.
 const ROUTE: &str = "x-sr2-route";
 /// The response header the companion handlers name themselves in.
 const HANDLER: &str = "x-sr2-handler";
@@ -58,15 +59,28 @@ const NEST: &[&str] = &[
     "/gateway/capability/{handle_id}",
     "/gateway/signal/emit",
     "/gateway/mailbox/{kind}",
+    "/gateway/signal/sse/{kind}",
     #[cfg(feature = "tls")]
     "/gateway/grants/{agent}/{request}",
 ];
+
+/// A companion's RPC kind (`companion_kind_family`: the blackboard's): on a route that takes a kind in its path
+/// (`PATH_KIND_ROUTES`), `companion_kind_gate` requires `board:read`, which the holder does not hold.
+const COMPANION_KIND: &str = "blackboard.b.post";
 
 /// One route under test: its pattern and the method its canonical form resolves under.
 #[derive(Clone, Debug)]
 struct Route {
     pattern: String,
     method:  Method,
+}
+
+impl Route {
+    /// The pattern's literal segments: the only ones letter case is a spelling of. A parameter's value is
+    /// case-sensitive by design (a kind, a key, a slot), so upper-casing it names another value.
+    fn literals(&self) -> Vec<String> {
+        self.pattern.split('/').filter(|s| !s.is_empty() && !s.contains('{')).map(str::to_owned).collect()
+    }
 }
 
 /// What one request came back with, as far as the oracle reads it.
@@ -225,6 +239,21 @@ impl Fixture {
         Some(Outcome { status: response.status().as_u16(), route: header(ROUTE), handler: header(HANDLER) })
     }
 
+    /// The guard against a blind oracle: every canonical form's stamp names its own pattern. A wrapper in front of
+    /// routing would lose `MatchedPath`, every outcome would read `route: None`, and failures would mislead.
+    async fn not_blind(&self) -> Result<(), String> {
+        let params: Vec<String> = vec!["c0".into(), "c1".into(), "c2".into()];
+        for route in &self.routes {
+            let out = self.send(&route.method, &instantiate(&route.pattern, &params), Some(HOLDER)).await
+                .expect("a canonical path is a URI");
+            if out.route.as_deref() != Some(route.pattern.as_str()) {
+                return Err(format!("the oracle is blind: the canonical {} {} came back stamped {:?}, not with its own \
+                    pattern — something in front of the router hides `MatchedPath`", route.method, route.pattern, out.route));
+            }
+        }
+        Ok(())
+    }
+
     /// The bearers each request is sent with: none, one lacking the route's scope (`compliance` only), one
     /// holding it.
     fn bearers() -> Vec<Option<&'static str>> {
@@ -293,7 +322,8 @@ enum Mutation {
     /// `/sr2/../` in place of a separator.
     DotDot(usize),
     TrailingSlash,
-    /// A segment's letters upper-cased.
+    /// A literal segment's letters upper-cased (a parameter's value is another value in upper case, not another
+    /// spelling).
     UpperCase(usize),
     /// `;p=1` at a segment's end.
     SemicolonParam(usize),
@@ -318,7 +348,7 @@ fn segment_end(path: &str, seg: usize) -> usize {
 }
 
 impl Mutation {
-    fn apply(self, path: &str) -> String {
+    fn apply(self, path: &str, literals: &[String]) -> String {
         let s = slashes(path);
         let inner = &s[1..];
         let replace = |at: usize, with: &str| format!("{}{with}{}", &path[..at], &path[at + 1..]);
@@ -342,7 +372,12 @@ impl Mutation {
             Mutation::DotDot(n) => insert(s[n % s.len()], "/sr2/.."),
             Mutation::TrailingSlash => format!("{path}/"),
             Mutation::UpperCase(n) => {
-                let end = segment_end(path, n);
+                let candidates: Vec<usize> = (0..s.len()).filter(|&k| {
+                    let end = segment_end(path, k);
+                    literals.iter().any(|l| *l == path[s[k] + 1..end])
+                }).collect();
+                if candidates.is_empty() { return path.to_owned(); }
+                let end = segment_end(path, candidates[n % candidates.len()]);
                 let start = path[..end].rfind('/').expect("a separator") + 1;
                 format!("{}{}{}", &path[..start], path[start..end].to_ascii_uppercase(), &path[end..])
             }
@@ -382,7 +417,7 @@ struct Case {
 fn case() -> impl Strategy<Value = Case> {
     (
         0..1024usize,
-        proptest::collection::vec("[a-z][a-z0-9]{0,4}", 3),
+        proptest::collection::vec(prop_oneof![4 => "[a-z][a-z0-9]{0,4}", 1 => Just(COMPANION_KIND.to_owned())], 3),
         proptest::collection::vec(mutation(), 1..=3),
     ).prop_map(|(route, params, mutations)| Case { route, params, mutations })
 }
@@ -393,6 +428,9 @@ fn case() -> impl Strategy<Value = Case> {
 fn normalised_and_canonical_urls_get_the_same_decision() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let fixture = rt.block_on(Fixture::build());
+    if let Err(blind) = rt.block_on(fixture.not_blind()) {
+        panic!("{blind}");
+    }
     let config = ProptestConfig {
         cases: 512,
         rng_seed: RngSeed::Fixed(0x5352_3200),
@@ -404,7 +442,8 @@ fn normalised_and_canonical_urls_get_the_same_decision() {
     let result = runner.run(&case(), |case| {
         let route = &fixture.routes[case.route % fixture.routes.len()];
         let canonical = instantiate(&route.pattern, &case.params);
-        let mutated = case.mutations.iter().fold(canonical.clone(), |p, m| m.apply(&p));
+        let literals = route.literals();
+        let mutated = case.mutations.iter().fold(canonical.clone(), |p, m| m.apply(&p, &literals));
         let form = format!("{:?}", case.mutations);
         rt.block_on(fixture.check(route, &canonical, &mutated, &form)).map(drop).map_err(TestCaseError::fail)
     });
@@ -419,16 +458,26 @@ fn normalised_and_canonical_urls_get_the_same_decision() {
 fn a_fixed_table_of_known_confusions_is_unresolved_or_equal() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let fixture = rt.block_on(Fixture::build());
+    if let Err(blind) = rt.block_on(fixture.not_blind()) {
+        panic!("{blind}");
+    }
     let params: Vec<String> = vec!["p0".into(), "p1".into(), "p2".into()];
+    let kinds: Vec<String> = vec![COMPANION_KIND.into(); 3];
     let mut checked = 0usize;
     let mut resolved = 0usize;
     let mut failures = Vec::new();
-    for route in &fixture.routes {
-        let canonical = instantiate(&route.pattern, &params);
+    // Every route with short names for its parameters, and each kind route with a companion's kind as well.
+    let instances = fixture.routes.iter().flat_map(|r| {
+        let with_kind = r.pattern.contains("{kind}").then(|| (r, instantiate(&r.pattern, &kinds)));
+        std::iter::once((r, instantiate(&r.pattern, &params))).chain(with_kind)
+    });
+    for (route, canonical) in instances {
+        let literals = route.literals();
         let n = slashes(&canonical).len();
         let mut forms: Vec<Mutation> = vec![Mutation::TrailingSlash];
         for i in 0..canonical.len() {
             forms.push(Mutation::PercentUnreserved { at: i, lower: false });
+            forms.push(Mutation::PercentUnreserved { at: i, lower: true });
         }
         for i in 0..n {
             forms.extend([
@@ -438,7 +487,7 @@ fn a_fixed_table_of_known_confusions_is_unresolved_or_equal() {
             ]);
         }
         for form in forms {
-            let mutated = form.apply(&canonical);
+            let mutated = form.apply(&canonical, &literals);
             if mutated == canonical {
                 continue;
             }
@@ -464,10 +513,18 @@ fn a_fixed_table_of_known_confusions_is_unresolved_or_equal() {
         ("a NUL",                           "/gateway/companion/p0", "/gateway%00/companion/p0"),
         ("an escape from a public route",   "/companion/status",     "/companion/status/../../gateway/companion/p0"),
         ("an escape from a capability URL", "/bulk/p0",              "/bulk/p0/../../gateway/kv/keys"),
+        ("an encoded dot segment",          "/gateway/companion/p0", "/%2e/gateway/companion/p0"),
+        ("an encoded dot-dot segment",      "/gateway/companion/p0", "/x/%2e%2e/gateway/companion/p0"),
+        ("an upper-hex dot-dot segment",    "/gateway/companion/p0", "/gateway/%2E%2E/gateway/companion/p0"),
+        ("a double-encoded separator",      "/gateway/companion/p0", "/gateway%252Fcompanion/p0"),
+        ("a double-encoded character",      "/gateway/companion/p0", "/%2567ateway/companion/p0"),
+        ("lower-case hex",                  "/gateway/companion/p0", "/gateway/compa%6eion/p0"),
+        ("an encoded dot in a kind",        "/gateway/signal/sse/blackboard.b.post", "/gateway/signal/sse/blackboard%2eb%2Epost"),
+        ("a ;param after a kind",           "/signals/blackboard.b.post", "/signals/blackboard.b.post;p=1"),
     ];
     for (form, canonical, mutated) in named {
         let route = fixture.routes.iter()
-            .find(|r| instantiate(&r.pattern, &params) == *canonical)
+            .find(|r| instantiate(&r.pattern, &params) == *canonical || instantiate(&r.pattern, &kinds) == *canonical)
             .unwrap_or_else(|| panic!("{canonical} is a route under test"));
         checked += 1;
         match rt.block_on(fixture.check(route, canonical, mutated, form)) {
@@ -482,12 +539,8 @@ fn a_fixed_table_of_known_confusions_is_unresolved_or_equal() {
     eprintln!("SR2 table: {checked} forms checked, {resolved} requests resolved to a route, over {} routes", fixture.routes.len());
     assert!(failures.is_empty(), "{} of {checked} forms disagree:\n{}", failures.len(), failures.join("\n"));
 
-    // The oracle is not vacuous: each canonical form's stamp names its own pattern, the credential model is live on
-    // the companion's `/gateway/` route, and its handler names itself.
-    for route in &fixture.routes {
-        let out = rt.block_on(fixture.send(&route.method, &instantiate(&route.pattern, &params), Some(HOLDER))).unwrap();
-        assert_eq!(out.route.as_deref(), Some(route.pattern.as_str()), "{} resolves to its own pattern", route.pattern);
-    }
+    // The oracle is not vacuous: the credential model is live on the companion's `/gateway/` route, its handler
+    // names itself, and (compliance) the companion kind is refused where the holder lacks its family scope.
     let gw = fixture.routes.iter().find(|r| r.pattern == COMPANION_GATEWAY).expect("the companion's route");
     let canonical_gw = instantiate(COMPANION_GATEWAY, &params);
     let no_bearer = rt.block_on(fixture.send(&gw.method, &canonical_gw, None)).unwrap();
@@ -495,5 +548,11 @@ fn a_fixed_table_of_known_confusions_is_unresolved_or_equal() {
     let holder = rt.block_on(fixture.send(&gw.method, &canonical_gw, Some(HOLDER))).unwrap();
     assert_eq!((holder.status, holder.handler.as_deref()), (200, Some("companion-gateway")), "{holder:?}");
     #[cfg(feature = "compliance")]
-    assert_eq!(rt.block_on(fixture.send(&gw.method, &canonical_gw, Some(LACKER))).unwrap().status, 403);
+    {
+        assert_eq!(rt.block_on(fixture.send(&gw.method, &canonical_gw, Some(LACKER))).unwrap().status, 403);
+        let sse = format!("/gateway/signal/sse/{COMPANION_KIND}");
+        assert_eq!(rt.block_on(fixture.send(&Method::GET, &sse, Some(HOLDER))).unwrap().status, 403,
+            "the holder lacks `board:read`, so the companion's kind is refused on the stream");
+        assert_eq!(rt.block_on(fixture.send(&Method::GET, "/gateway/signal/sse/p0", Some(HOLDER))).unwrap().status, 200);
+    }
 }

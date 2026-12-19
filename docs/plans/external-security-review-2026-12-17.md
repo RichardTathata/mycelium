@@ -277,7 +277,7 @@ excluded) and `grep -rn 'from_fn\|route_layer\|\.layer(' src mycelium-*/src`:
 |---|---|---|
 | `route_policy_gate` (`mod.rs`), on every declared router and the merged one | `MatchedPath`, looked up in the router's own table | yes |
 | `gateway_auth` (`authz.rs`), on the `/gateway` nest and behind the gate above | `MatchedPath` → `required_scope`, or the declared scope; `alternative_scope(matched)` | yes |
-| `companion_kind_gate` (`authz.rs`), inside `gateway_auth` | `MatchedPath` to pick the route; the kind from `RawPathParams` (percent-decoded, as the handler's `Path` reads it) | its routes' decision, yes; a companion kind is not generated |
+| `companion_kind_gate` (`authz.rs`), inside `gateway_auth` | `MatchedPath` to pick the route; the kind from `RawPathParams` (percent-decoded, as the handler's `Path` reads it) | yes: a path parameter may be a companion's kind (`blackboard.b.post`), refused `403` for want of `board:read` on the kind routes, and its encoded spellings are compared |
 | `cors_reads` (`cors.rs`), outermost when origins are named | the raw `req.uri().path()`, exact match against `CORS_READ_PATHS` | ***not built***: no origin is configured. A spelling that misses the list gets no CORS header and no answered preflight, and the read itself still passes `gateway_auth`, so it can only be stricter |
 | `a2a_optional_auth`, `federation_auth` | headers only | `/a2a`, yes (an `a2a` build); `/federation/*`, ***not built*** (no edge attached) |
 
@@ -310,23 +310,31 @@ Each promise next to what delivers it (`src/agent/http/route_normalisation_tests
   `/gateway/companion/{item}` merged with `with_http_routes`, and `/companion/status` declared public, plus
   `/companion/report` declared gated; their handlers name themselves in a response header.
 - *"The generator takes each route pattern … from SR1's table"*: `library_routes().table()`, `A2A_ROUTES` and the
-  declared companion's table. The `/gateway` nest has no table: seven of its patterns are listed by hand (`NEST`, one
-  per shape). ***Not built:*** every nest route, and the federation edge's route.
+  declared companion's table. The `/gateway` nest has no table: eight of its patterns are listed by hand (`NEST`, one
+  per shape, `/gateway/signal/sse/{kind}` among them). ***Not built:*** every nest route, and the federation edge's
+  route.
 - *"It instantiates the pattern's parameters and applies one or more of the mutations above"*: `case()`, one to three
-  `Mutation`s, one per listed form, plus `%5C` beside the raw backslash. The `http` crate accepts a raw backslash in
+  `Mutation`s, one per listed form, plus `%5C` beside the raw backslash; letter case is applied to literal segments
+  only (a parameter's value is case-sensitive by design, so upper-casing it names another value).
+  Parameters are short names or a companion's kind. The `http` crate accepts a raw backslash in
   a path, so those forms reach the router; a target it refuses to parse would be counted unresolved, as hyper
   refuses it before any router.
 - *"Each request is sent three times … The wrong-scope bearer case is asserted only there"*: `Fixture::bearers`.
 - Promise 1, `normalised_and_canonical_urls_get_the_same_decision`; promise 2,
-  `a_fixed_table_of_known_confusions_is_unresolved_or_equal` (every form at every position on every route, 631 forms in
-  a default build, plus the listed forms spelled out, each failure naming its form).
+  `a_fixed_table_of_known_confusions_is_unresolved_or_equal` (every form at every position on every route, each kind
+  route also with a companion's kind, upper- and lower-case hex: 1253 forms in a default build, 1408 under
+  `compliance,a2a`; plus the listed forms spelled out, encoded and double-encoded dot segments and separators among
+  them, each failure naming its form). Both tests first check the oracle is not blind: every canonical form's stamp
+  names its own pattern.
 - Promise 3, *"A planted fault is seen failing first"*: the plant (not committed) wrapped the assembled router in a
   normalising layer that percent-decoded unreserved characters and collapsed `//`, stashing the raw path in an
   extension, and made `route_policy_gate`'s undeclared arm pass a request whose stashed raw path was outside
   `/gateway/`, `/federation/` and `/a2a`, as the pre-SR1 guard did. With it, both tests failed in the default build
   and in `--features compliance,a2a`: the property's shrunk case was `/%67ateway/companion/a`, 401 canonical and 200
   mutated with the companion's handler, no bearer; the table listed 13 forms (`%67ateway` … `gatewa%79`, `//gateway`).
-  With the plant removed, both pass in the default, `compliance,a2a` and `tls,metrics,a2a,llm` builds.
+  With the plant removed, both pass in the default, `compliance,a2a` and `tls,metrics,a2a,llm` builds. Since the
+  review's blind-oracle guard, the same plant fails both tests earlier, as *"the oracle is blind"*: its wrapper hides
+  `MatchedPath` from the stamp.
 - *"Does not: test a reverse proxy's normalisation"*: not tested.
 
 <a id="sr3"></a>
