@@ -9,6 +9,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Behaviour change: an installed tool registers only into a vacant MCP name** (2026-12-19, SR10;
+  `docs/plans/external-security-review-2026-12-17.md` row SR10, now closed on evidence). A catalogue component
+  providing `tool/{name}` was bridged unconditionally, and the newest registration serves a name, so it took `{name}`
+  over from the operator's `[[mcp_bridge]]`, the application's native tool or a gateway-hosted tool. It now registers
+  only where no other registration of the name is live, as those two doors already did: a held name is refused,
+  counted (`mycelium_artifact_tool_name_held_total`) and logged, the holder keeps answering `tools/call`, and the
+  install still serves `cap.invoke/tool/{name}`. The catalogue's own earlier registration (a reinstall's, a
+  promotion's or an upgrade's predecessor) does not hold the name, and a refused install withdraws nothing. New,
+  additive, no source break: `McpHandle::register_mcp_tool_unstoppable_vacant` and `McpToolRefused`. SR4's pin
+  `an_installed_tool_takes_over_a_name_the_node_already_serves` is flipped. Upgrade note: `deprecations.md` §236.
+  *Check:* `cargo test -p mycelium-wasm-host --lib --features gateway -- an_installed_tool a_reinstalled_tool
+  a_second_install_of_a_tool`.
 - **An audit of capability installation against five decisions** (2026-12-19, SR4;
   `docs/plans/external-security-review-2026-12-17.md` §SR4). Tests and a plan table, no behaviour change. Integrity,
   authenticity, namespace authorisation, confinement and lifecycle, and two invariants (demand confers no installation

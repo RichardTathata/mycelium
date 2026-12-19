@@ -122,7 +122,12 @@ installs a WASM component that arrives over the mesh, and the component is bridg
 - **One receiver per name from one provisioner** (ER4, R12-01): a call on `cap.invoke/{namespace}/{name}` is delivered
   to every receiver on the kind, so the provisioner runs one build per name — a second line for the name waits until
   the first build's entry leaves its map — and one call runs on one component. A `tool/{name}` build is bridged as
-  one MCP tool for the same reason. **Not built:** the guard is per provisioner; a receiver on the same kind
+  one MCP tool for the same reason, and **only into a vacant name** (SR10, [§236](../guide/deprecations.md)): a name
+  the node already serves — the operator's `[[mcp_bridge]]`, the application's native tool, a gateway-hosted tool —
+  keeps its holder; the bridge is refused, counted (`mycelium_artifact_tool_name_held_total`) and logged, and the
+  install still serves `cap.invoke/tool/{name}` (`an_installed_tool_does_not_take_a_name_the_node_already_serves`). A
+  reinstall, promotion or upgrade of the same tool still bridges: the catalogue's own earlier registration does not
+  hold the name (`a_reinstalled_tool_still_bridges_its_name`). **Not built:** the guard is per provisioner; a receiver on the same kind
   registered by other code, or by a second provisioner on the node, still receives the call.
 - **An install serves only once its reservation is confirmed** (ER5-F1): the WASM runtime's `install` returns an
   install that serves nothing; the provisioner's completion hold calls `Installed::activate` — the receiver, the serve

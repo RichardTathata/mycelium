@@ -15,6 +15,16 @@ use {
 };
 use crate::signal::signal_kind;
 
+/// Why [`McpHandle::register_mcp_tool_unstoppable_vacant`] registered nothing (security review SR10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum McpToolRefused {
+    /// Another registration of the name — not one of the caller's own — is live on this node, and keeps it.
+    Held,
+    /// The write was refused: the schema too large for a gossip frame, the store at its cap, or the node shutting down.
+    NotWritten,
+}
+
 /// Why [`McpHandle::register_gateway_hosted`] registered nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unregistered {
@@ -146,6 +156,47 @@ impl McpHandle {
         Fut: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
     {
         self.register_tool(name, schema, move |_call, args| handler(args), false)
+    }
+
+    /// [`register_mcp_tool_unstoppable`](Self::register_mcp_tool_unstoppable), **only into a vacant name**: registered
+    /// only if no registration of the name other than one of `own` is live on this node — checked and registered under
+    /// one hold of the registrations' lock ([`HeldKey::register_written_vacant`]), as a gateway-hosted tool and a
+    /// declared `[[mcp_bridge]]` register (security review SR10). What the wasm host's catalogue bridge registers an
+    /// installed `tool/{name}` with: a name the node already serves — the operator's declared bridge, the
+    /// application's native tool — stays theirs.
+    ///
+    /// `own` lists the caller's own earlier registrations of the name (their ids), which do not count as holding it: a
+    /// reinstall of the same tool registers while its predecessor, dropped, is still withdrawing. On return the ids in
+    /// `own` that are no longer live have been removed and, when this registered, its id has been pushed — so the
+    /// caller keeps one list per name and it never grows past the registrations still live.
+    ///
+    /// `Err(`[`McpToolRefused::Held`]`)` when another registration holds the name; `Err(`[`McpToolRefused::NotWritten`]`)`
+    /// when nothing was registered (the schema too large for a gossip frame, the store at its cap, or the node shutting
+    /// down). Nothing is left registered either way, so nothing is withdrawn.
+    ///
+    /// [`HeldKey::register_written_vacant`]: mycelium_core::kv_persist::HeldKey::register_written_vacant
+    pub fn register_mcp_tool_unstoppable_vacant<F, Fut>(
+        &self,
+        name:    impl Into<Arc<str>>,
+        schema:  serde_json::Value,
+        handler: F,
+        own:     &mut Vec<u64>,
+    ) -> Result<McpToolHandle, McpToolRefused>
+    where
+        F: Fn(serde_json::Value) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
+    {
+        let name: Arc<str> = name.into();
+        let kv_key = format!("tools/{}/{}", name, self.ctx.node_id);
+        own.retain(|id| self.ctx.core.soft_state_holders.is_live(&kv_key, *id));
+        match self.register_tool_as(name, schema, move |_call, args| handler(args), false, Some(own.as_slice()), false) {
+            Ok((handle, id)) => {
+                own.push(id);
+                Ok(handle)
+            }
+            Err(Unregistered::Held(_)) => Err(McpToolRefused::Held),
+            Err(Unregistered::NotWritten) => Err(McpToolRefused::NotWritten),
+        }
     }
 
     fn register_tool<F, Fut>(
