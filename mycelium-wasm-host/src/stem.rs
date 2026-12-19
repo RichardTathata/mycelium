@@ -825,7 +825,7 @@ fn wasm_host_for(h: &mycelium::HostsDecl) -> Result<WasmHost, StemError> {
 
 /// **What a stem attaches to its node before `start()`** (SR3, `docs/plans/external-security-review-2026-12-17.md`):
 /// the capability host's policy, read from the host `[hosts]` builds ([`WasmHost::host_policy`] over the same
-/// [`wasm_host_for`] [`Stem::start`] configures its provisioner from), so the `host.*` guarantees and the host's
+/// `wasm_host_for` that [`Stem::start`] configures its provisioner from), so the `host.*` guarantees and the host's
 /// behaviour read one source; and the activation assessor behind `stem.activation_confined` and
 /// `stem.activation_egress`, read live when the report is read (ER36). A unit with no `[hosts]` attaches no host
 /// policy (the `host.*` ids read *not_applicable*). `mycelium-stem` calls it before `agent.start()`, and its `--doctor`

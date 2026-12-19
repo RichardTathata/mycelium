@@ -120,7 +120,16 @@ impl Drop for InstallTaskGuard {
 /// Await an install task and record a panic only when tokio reports one (`JoinError::is_panic`): `prov.install`
 /// `panicked`, `mycelium_artifact_installs_failed_total{stage="panicked"}`. The node records only a cause it observed:
 /// at a runtime shutdown this watcher is dropped with the task, and nothing is written (E1 review, ADV-1).
-fn watch_install_task(task: tokio::task::JoinHandle<()>, trace: Option<Arc<Trace>>, trigger: String, target: String) {
+///
+/// Every resolution — success, failure, deadline, panic — then wakes [`Provisioner::installs_resolved`]'s waiters, so a
+/// caller waits on the install's own resolution, not on a count of rounds.
+fn watch_install_task(
+    task: tokio::task::JoinHandle<()>,
+    trace: Option<Arc<Trace>>,
+    trigger: String,
+    target: String,
+    resolved: Arc<tokio::sync::Notify>,
+) {
     tokio::spawn(async move {
         if let Err(e) = task.await
             && e.is_panic()
@@ -131,6 +140,7 @@ fn watch_install_task(task: tokio::task::JoinHandle<()>, trace: Option<Arc<Trace
                 t.record("prov.install", trigger, OutcomeKind::Refusal, "panicked", target, Vec::new(), None);
             }
         }
+        resolved.notify_waiters();
     });
 }
 
@@ -329,6 +339,8 @@ pub struct Provisioner {
     invocations:  InvocationLog,
     /// How long one install may run before it fails and its reservation — the name with it — is released (ER4-F1).
     install_deadline: Duration,
+    /// Woken each time an install task resolves (`watch_install_task`), for [`Self::installs_resolved`].
+    install_resolved: Arc<tokio::sync::Notify>,
 }
 
 use crate::runtime::TraceCtx as Trace;
@@ -444,6 +456,7 @@ impl Provisioner {
             wasm_host: host,
             invocations,
             install_deadline: DEFAULT_INSTALL_DEADLINE,
+            install_resolved: Arc::new(tokio::sync::Notify::new()),
         };
         if let Some(kinds) = policy_kinds {
             prov.restrict_kinds(kinds);
@@ -963,6 +976,21 @@ impl Provisioner {
             .count()
     }
 
+    /// Resolves once no install is in flight — each install has succeeded, failed, passed its deadline
+    /// ([`set_install_deadline`](Self::set_install_deadline)) or panicked — waking on each install's resolution rather
+    /// than polling. Returns at once when none is in flight.
+    pub async fn installs_resolved(&self) {
+        loop {
+            let notified = self.install_resolved.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable(); // registered before the check, so a resolution between the two is not lost
+            if self.installing_count() == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     /// Number of installs currently in flight (reserved, background task running).
     pub fn installing_count(&self) -> usize {
         self.hosted()
@@ -1209,7 +1237,7 @@ impl Provisioner {
                 }
             }
         });
-        watch_install_task(task, watch_trace, watch_trigger, watch_target);
+        watch_install_task(task, watch_trace, watch_trigger, watch_target, Arc::clone(&self.install_resolved));
         StartOutcome::Started
     }
 
@@ -3196,19 +3224,19 @@ mod tests {
 
         // The listed reviewer's acceptance promotes it: the shadow is withdrawn, then the entry
         // loads for real under its own name and takes the demand.
+        //
+        // #1047's CI: this waited a fixed 40 rounds × 50 ms for the real install to go live, so an install slower than
+        // that window (a loaded runner compiling the component) failed the test while the provisioner was right. One
+        // round withdraws the shadow and starts the install — both synchronous, asserted at once — and the test then
+        // waits on the install's own resolution (`installs_resolved`), bounded by the install deadline, not a count.
         let mut cat = InstallableCatalog::new();
         cat.add(proposed.clone().accepted_by(&reviewer).unwrap());
         prov.refresh_catalog(cat);
-        let mut promoted = false;
-        for _ in 0..40 {
-            prov.provision_round();
-            if prov.shadow_count() == 0 && prov.hosted_count() == 1 {
-                promoted = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert!(promoted, "accepted: withdrawn from the shadow lane and loaded for real");
+        prov.set_install_deadline(Duration::from_secs(60));
+        assert_eq!(prov.provision_round(), 1, "the accepted entry's install starts in the round that withdraws its shadow");
+        assert_eq!(prov.shadow_count(), 0, "accepted: withdrawn from the shadow lane");
+        prov.installs_resolved().await;
+        assert_eq!(prov.hosted_count(), 1, "accepted: loaded for real once its install resolved");
         let mut real_seen = false;
         for _ in 0..40 {
             if !agent.capabilities().resolve(&CapFilter::new("text", "echo")).is_empty() {
