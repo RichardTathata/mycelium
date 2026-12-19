@@ -288,7 +288,7 @@ use super::guarantee::Resolution;
 /// for every non-operator publisher.
 pub(crate) fn component_bounded(p: &HostPolicy) -> Resolution {
     if !p.memory_limit_bytes.is_some_and(|m| m > 0 && m <= HOST_MEMORY_LIMIT_MAX_BYTES) {
-        return Resolution::NotConfigured { missing: "a per-instance memory limit above 0 and at most 4 GiB — the host stated none, or one that bounds nothing (SR3, not built yet: the `[hosts].memory_limit_bytes` setting)" };
+        return Resolution::NotConfigured { missing: "a per-instance memory limit above 0 and at most 4 GiB — the host stated none, or one that bounds nothing (`hosts.memory_limit_bytes`)" };
     }
     if !p.table_elements_limit.is_some_and(|t| t > 0) {
         return Resolution::NotConfigured { missing: "a per-instance table-element limit (the host stated none)" };
@@ -476,8 +476,8 @@ impl GossipAgent {
         self.require_activation_assessor_under(profile, what)
     }
 
-    /// [`Self::require_activation_assessor`] against a given profile — its test seam (no shipped profile requires a
-    /// `stem.activation_*` id until SR3's profile revision).
+    /// [`Self::require_activation_assessor`] against a given profile — its test seam (a profile built in a test).
+    /// `secure-single-domain` rev 7 and `secure-multi-domain` rev 3 require both `stem.activation_*` ids (SR3).
     pub(crate) fn require_activation_assessor_under(&self, profile: &super::guarantee::Profile, what: &'static str) -> Result<(), GossipError> {
         if self.task_ctx.activation_assessor.get().is_some_and(Option::is_some) {
             return Ok(());
@@ -518,8 +518,8 @@ impl GossipAgent {
         self.require_host_policy_under(profile, what)
     }
 
-    /// [`Self::require_host_policy`] against a given profile — the seam its refusal is tested through, since no
-    /// shipped profile requires a `host.*` id until SR3's profile revision.
+    /// [`Self::require_host_policy`] against a given profile — the seam its refusal is tested through with a profile
+    /// built in a test. `secure-single-domain` rev 7 and `secure-multi-domain` rev 3 require the `host.*` ids (SR3).
     pub(crate) fn require_host_policy_under(&self, profile: &super::guarantee::Profile, what: &'static str) -> Result<(), GossipError> {
         if attached(&self.task_ctx).is_some() {
             return Ok(());
@@ -759,7 +759,7 @@ mod tests {
     }
 
     /// Under a profile that requires a `host.*` id, a host with no policy is refused, naming the profile, the ids and
-    /// the call to make. (No shipped profile requires them yet; their revision is SR3's last change.)
+    /// the call to make. Both production profiles require them since SR3's revision (rev 7 / rev 3); `dev` does not.
     #[test]
     fn a_requiring_profile_refuses_a_host_without_a_policy() {
         let requiring = Profile { name: "p", revision: 7, required: &["mesh.tls", "host.component_bounded", "host.install_signed"], about: "" };
@@ -768,8 +768,10 @@ mod tests {
         for needle in ["Provisioner::new", "`p` rev 7", "host.component_bounded, host.install_signed", "attach_host_policy"] {
             assert!(err.contains(needle), "{needle}: {err}");
         }
-        for p in [&crate::agent::guarantee::DEV, &crate::agent::guarantee::SECURE_SINGLE_DOMAIN, &crate::agent::guarantee::SECURE_MULTI_DOMAIN] {
-            assert!(!profile_requires_host(p), "{} does not require the host ids before SR3's profile revision", p.name);
+        assert!(!profile_requires_host(&crate::agent::guarantee::DEV), "dev requires nothing");
+        for p in [&crate::agent::guarantee::SECURE_SINGLE_DOMAIN, &crate::agent::guarantee::SECURE_MULTI_DOMAIN] {
+            assert!(profile_requires_host(p), "{} rev {} requires the host ids (SR3)", p.name, p.revision);
+            assert!(profile_requires_activation(p), "{} rev {} requires the activation ids (SR3)", p.name, p.revision);
         }
     }
 
@@ -886,7 +888,8 @@ mod tests {
         let b = agent(GossipConfig::default());
         b.attach_activation_assessor(an_assessor()).unwrap();
         b.require_activation_assessor_under(&requiring, "Stem::start").expect("attached");
-        assert!(!profile_requires_activation(&crate::agent::guarantee::SECURE_SINGLE_DOMAIN), "not before SR3's revision");
+        assert!(profile_requires_activation(&crate::agent::guarantee::SECURE_SINGLE_DOMAIN), "since SR3's revision (rev 7)");
+        assert!(!profile_requires_activation(&crate::agent::guarantee::DEV));
     }
 
     /// #1047's review, L4: `attach_stem` attaches both or neither — a second call while one slot is taken, or a call

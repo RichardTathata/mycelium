@@ -31,8 +31,13 @@ The report is always on. A profile is a setting; the two-domain scaffold's
   or a late registration is refused by name.
 - `mycelium doctor` prints the same report without starting a node ([doctor](doctor.md)).
 - `a_node_providing_every_requirement_starts_under_the_secure_profile`, in [`src/lib_tests.rs`](../../src/lib_tests.rs):
-  under `secure-single-domain` (revision 6 today), the node starts, its report says so, and its gateway refuses an
-  unauthenticated request.
+  under `secure-single-domain` (revision 7 today), the node starts, its report says so, and its gateway refuses an
+  unauthenticated request. Revision 7 (SR3) requires the capability host's [`host.component_bounded`](../reference/guarantee-catalogue.md#host.component_bounded),
+  [`host.component_no_ambient`](../reference/guarantee-catalogue.md#host.component_no_ambient) and [`host.install_signed`](../reference/guarantee-catalogue.md#host.install_signed) and the stem's [`stem.activation_confined`](../reference/guarantee-catalogue.md#stem.activation_confined) and
+  [`stem.activation_egress`](../reference/guarantee-catalogue.md#stem.activation_egress); a node that hosts no component and runs no activation reads them not applicable
+  (`a_node_without_a_stem_reads_the_activation_ids_not_applicable`, in
+  [`src/agent/declared_authority_tests.rs`](../../src/agent/declared_authority_tests.rs), over an embedded node and the
+  `mycelium` binary's start path).
 
 ## See it work
 

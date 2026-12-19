@@ -68,12 +68,31 @@ installs a WASM component that arrives over the mesh, and the component is bridg
   `accept_unsigned`; and the external prerequisite
   [`host.os_bounded`](../reference/guarantee-catalogue.md#host.os_bounded) — the process's CPU share and memory, which
   only the OS bounds. The node reports them from the plain-data policy the agent that owns the host attaches **before
-  `start()`** (`GossipAgent::attach_host_policy`; after it, refused by name and counted). With nothing attached — an
-  embedded node, the `mycelium` binary, a stem with no `[hosts]` — each reads `not_applicable`, and without
-  `wasm-component` in `[hosts].kinds` the two component ids do. **Not built yet:** the stem attaching its policy from
-  `[hosts]`, the `[hosts]` memory cap, and the production profiles requiring the ids — SR3's following changes; until
-  then every node reads the four `not_applicable`. A `WasmHost` an embedder drives without attaching stays invisible
-  to the report.
+  `start()`** (`GossipAgent::attach_host_policy`; after it, refused by name and counted); a stem attaches it from its
+  `[hosts]` (`mycelium_wasm_host::attach_before_start`, which `mycelium-stem` and its `--doctor` run). With nothing
+  attached — an embedded node, the `mycelium` binary, a stem with no `[hosts]` — each reads `not_applicable`, and
+  without `wasm-component` in `[hosts].kinds` the two component ids do.
+- **The production profiles require the three node-enforced ids** — `secure-single-domain` rev 7 and
+  `secure-multi-domain` rev 3 ([deprecations §234](../guide/deprecations.md#234-the-capability-hosts-confinement-unreleased-sr3)),
+  [guarantee report](guarantee-report.md). A stem under either is refused at `start()` without `[hosts].fuel_per_call`
+  where a non-operator publisher is trusted, with `accept_unsigned`, or with `call_deadline_ms` above 60 000, naming the
+  guarantee and the setting; a node that hosts nothing reads them `not_applicable` and starts. `host.os_bounded` is not
+  required: no node can verify it from inside. Under either profile `Provisioner::new` on a node with no policy attached
+  is refused by name.
+- **What the guest's WASI context grants, and how it is pinned.** No preopened directory, no environment or arguments,
+  and no network: a socket is refused by **two locks**, both off — wasmtime-wasi 51 lets a guest use a socket only when
+  the address check admits it (`inherit_network` or a `socket_addr_check`) **and** the protocol is allowed
+  (`allow_tcp` / `allow_udp`), so either alone still refuses; name lookup is off (`allow_ip_name_lookup`). Each is pinned
+  by `a_guest_opening_a_file_or_socket_or_reading_env_gets_nothing`
+  ([`tests/ambient.rs`](../../mycelium-wasm-host/tests/ambient.rs)), seen failing on each plant. **Stdio is the
+  dependency's default and is not pinned:** stdin empty, stdout and stderr discarded, as wasmtime-wasi's
+  `WasiCtxBuilder` leaves them; a later wasmtime-wasi that changed the default would change it unasserted. The wall and
+  monotonic clocks and the secure random source are granted, and a test pins that they are
+  (`the_clocks_and_randomness_grant_is_as_stated`).
+- **Not built (SR3's stated limits):** a `WasmHost` an embedder drives without a `Provisioner` and without attaching a
+  policy stays invisible to the report (`not_applicable`); a late `Provisioner::new` outside the production profiles is
+  warned and counted, and the node reads `not_applicable` while it hosts; CPU share is not bounded in-process; a guest's
+  own clock and entropy do not replay; a revocation does not stop a running guest (CR7's D9).
 - **How a hosted capability is called.** By a member: `rpc_call` on `cap.invoke/{namespace}/{name}`. Over HTTP:
   as a tool through `/mcp` (`mcp:invoke`, the preflight), for a capability in the `tool` namespace, which the
   runtime bridges. The gateway's raw routes and streams refuse the kind `403 protected_kind`

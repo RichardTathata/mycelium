@@ -1,9 +1,9 @@
 mycelium doctor — 2.38.0
 configuration: nodes/foodbank-1.toml
 build features: gateway, tls, compliance, a2a, consensus
-profile: secure-multi-domain rev 2
+profile: secure-multi-domain rev 3
 start(): would start
-guarantees: enforced 12 · not_applicable 22 · not_configured 3 · not_in_build 1 · not_verifiable_here 2
+guarantees: enforced 12 · not_applicable 27 · not_configured 3 · not_in_build 1 · not_verifiable_here 2
 enforced: mesh.tls, mesh.signed_writes, id.proofs_required, id.ca_key_off_node, prov.enforcement, authz.durable_epochs, egress.allow_list, persist.configured, persist.sync_mode, persist.unreadable_refused, cons.safety_profile, fed.domain_enforced
   enforced → matrix: Node authentication (CC6) · Encryption in transit (gossip) (CC6): mesh.tls
   enforced → matrix: Peer-identity integrity (CC6): mesh.signed_writes, id.proofs_required
@@ -38,6 +38,11 @@ federation: this node faces no federation partner — no edge and no client atta
   fed.catalogue_signed: not_applicable — no federation edge or client attached: this node faces no partner → docs/operations/federation.md → matrix: Cross-domain access (federated domains) (CC6)
   fed.partner_egress: not_applicable — no federation client attached: this node calls no partner → docs/operations/federation.md → matrix: Cross-domain access (federated domains) (CC6)
   trace.spans_not_evidence: not_in_build — otel → docs/features/span-export.md → matrix: Metrics / observability (CC7)
+  host.component_bounded: not_applicable — no capability host attached: this node runs no component and installs nothing (an embedded node, the `mycelium` binary, a stem with no `[hosts]`) → docs/features/hosted-components.md → matrix: Hosted component confinement (CC6)
+  host.component_no_ambient: not_applicable — no capability host attached: this node runs no component and installs nothing (an embedded node, the `mycelium` binary, a stem with no `[hosts]`) → docs/features/hosted-components.md → matrix: Hosted component confinement (CC6)
+  host.install_signed: not_applicable — no capability host attached: this node runs no component and installs nothing (an embedded node, the `mycelium` binary, a stem with no `[hosts]`) → docs/features/hosted-components.md → matrix: Hosted component confinement (CC6)
+  stem.activation_confined: not_applicable — no stem activation policy attached: this node runs no `[[activation]]` (an embedded node, the `mycelium` binary) → docs/reference/unit-file.md → matrix: Stem activation commands (`[[activation]]`) (CC8)
+  stem.activation_egress: not_applicable — no stem activation policy attached: this node runs no `[[activation]]` (an embedded node, the `mycelium` binary) → docs/reference/unit-file.md → matrix: Stem activation commands (`[[activation]]`) (CC8)
   net.confinement: not_verifiable_here — the reference deployment's test (scripts/test-confined-fleet.sh) or the network's own telemetry — a node cannot observe its own network policy → docs/design/confined-fleet.md → matrix: Egress control (Confidentiality & Availability)
   clock.sync: not_verifiable_here — the deployment's time-sync monitoring; a node cannot verify its own clock against real time (closure plan C11) → docs/threat-model.md → matrix: Metrics / observability (CC7)
   fed.partner_posture: not_applicable — no federation edge or client attached: this node faces no partner → docs/operations/federation.md → matrix: Cross-domain access (federated domains) (CC6)

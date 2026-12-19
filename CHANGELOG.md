@@ -9,6 +9,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Behaviour change: both production profiles require the capability host's confinement** (2026-12-19, SR3's last PR;
+  `docs/plans/external-security-review-2026-12-17.md` row SR3, now closed on evidence). `secure-single-domain` moves to
+  **rev 7** (26 ids) and `secure-multi-domain` to **rev 3** (33): each requires `host.component_bounded`,
+  `host.component_no_ambient`, `host.install_signed`, `stem.activation_confined` and `stem.activation_egress`.
+  `host.os_bounded`, an external prerequisite, is listed and not required. A node that hosts no component and runs no
+  `[[activation]]` — an embedded node, the `mycelium` binary, a stem with no `[hosts]` — reads the five
+  `not_applicable` and starts as before. A stem under either profile is refused at `start()`, naming the guarantee and
+  the setting, without `[hosts].fuel_per_call` where a non-operator publisher is trusted, with `accept_unsigned`, with
+  `call_deadline_ms` above 60 000, or with an activation that is unconfined (on Linux, also one with
+  `[activation.confine.egress]`: Landlock bounds a port, not an address); `Provisioner::new` on a node with no host
+  policy is refused under either. Upgrade note: `deprecations.md` §234, "The profiles require the host's confinement".
+  *Check:* `cargo test -p mycelium-wasm-host --lib -- a_stem_without_agent_fuel_is_refused_under_secure_single_domain
+  a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids`; `cargo test --lib --features compliance,a2a --
+  a_node_without_a_stem_reads_the_activation_ids_not_applicable the_secure_profiles_required_set_is_pinned`.
 - **A stem attaches its capability host's policy and its activation assessor before start; `Provisioner::new` is
   fallible** (2026-12-19, SR3's B3; `docs/plans/external-security-review-2026-12-17.md` row SR3). New
   `mycelium_wasm_host::attach_before_start(&agent, &units)`, which `mycelium-stem` runs before `agent.start()`: the

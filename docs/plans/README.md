@@ -192,7 +192,9 @@ confinement reported by the node and required by the production profiles; its ta
 what is not pinned (§234 reserved). SR1 and SR3 are *buildable* (decided 2026-12-18: `/mgmt` closed, `gw.extra_routes_auth`
 an enforced guarantee in both secure profiles, SR1 before CR6; the ids `host.component_bounded`, `host.component_no_ambient`
 and `host.install_signed` plus the two `stem.activation_*` ids required, a 60 s deadline cap, memory set in `[hosts]`).
-SR2 is *closed on evidence* (2026-12-19: a test, no behaviour change; it found no disagreement). **SR4**, an audit of
+SR2 is *closed on evidence* (2026-12-19: a test, no behaviour change; it found no disagreement). SR3 is *closed on
+evidence* (2026-12-19: #1044–#1047 and #PRNUM; `secure-single-domain` rev 7 and `secure-multi-domain` rev 3 require the
+five ids, §234). **SR4**, an audit of
 capability installation against integrity, authenticity, namespace authorisation, confinement and lifecycle (*buildable
 as an audit*; each gap becomes its own row; first pass in the row, which finds no publisher-to-namespace binding).
 

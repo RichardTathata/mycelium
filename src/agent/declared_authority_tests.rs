@@ -368,6 +368,101 @@ async fn the_table_meets_the_secure_profiles_authority_requirements() {
     a.shutdown().await;
 }
 
+/// A node meeting every requirement of `profile` that needs no code attachment, as a TOML file the `mycelium` binary
+/// loads (`-c`): a certificate issued off-node, a closed HTTPS gateway, identity proofs, an egress list, persistence,
+/// the electorate rule and the governed-call scaffold's `[authority]`. Returns the file and the node's id.
+#[cfg(feature = "a2a")]
+async fn secure_node_toml(root: &Path, profile: &str) -> (PathBuf, NodeId) {
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let ca_dir = root.join("issuer");
+    {
+        let issuer_port = alloc_port();
+        let mut icfg = GossipConfig::auto();
+        icfg.bind_port = issuer_port;
+        icfg.tls = Some({
+            let mut tls = TlsConfig::default();
+            tls.auto_cert_dir = ca_dir.clone();
+            tls
+        });
+        let issuer = GossipAgent::new(NodeId::new("127.0.0.1", issuer_port).unwrap(), icfg);
+        issuer.start().await.expect("the issuer node mints the fleet CA");
+        issuer.shutdown().await;
+    }
+    let cert_dir = root.join("tls");
+    let (cert_pem, key_pem) = crate::issue_node_cert(&ca_dir, &id, &cert_dir).expect("a node certificate issued off-node");
+    std::fs::copy(ca_dir.join("ca-cert.pem"), cert_dir.join("ca-cert.pem")).unwrap();
+    let declarations = units(root, &[("purchaser", PURCHASER)]);
+    // `secure-multi-domain`'s `fed.domain_enforced`, on a member that faces no partner (the side-specific `fed.*` ids
+    // read not applicable).
+    let domain = if profile == "secure-multi-domain" { "domain_profile = \"enforced\"\nswim_failure_detector = false\n" } else { "" };
+    let toml = format!(
+        "{domain}profile = \"{profile}\"\nbind_address = \"127.0.0.1\"\nbind_port = {port}\nhttp_port = {http}\nhttp_addr = \"127.0.0.1\"\n\
+         gateway_auth_token = \"s3cret\"\nrequire_identity_proofs = true\nconsensus_require_electorate = true\n\n\
+         [tls]\nauto_cert_dir = \"{tls}\"\ncert_pem = \"{cert}\"\nkey_pem = \"{key}\"\n\n[gateway_tls]\n\n\
+         [egress]\nallow_hosts = [\"idp.coop.example\"]\n\n[persistence]\nbase_path = \"{persist}\"\nsync_mode = \"Flush\"\n\n\
+         [authority]\ndeclarations = \"{decl}\"\nunit = \"purchaser\"\njournal = \"{journal}\"\n",
+        http = alloc_port(),
+        tls = cert_dir.display(),
+        cert = cert_pem.display(),
+        key = key_pem.display(),
+        persist = root.join("persist").display(),
+        decl = declarations.display(),
+        journal = root.join("evidence.log").display(),
+    );
+    let path = root.join("node.toml");
+    std::fs::write(&path, toml).unwrap();
+    (path, id)
+}
+
+/// SR3, planned test (`docs/plans/external-security-review-2026-12-17.md` §SR3): **a node that runs no stem reads the
+/// activation ids — and the capability host's — `not_applicable`, and starts under the profiles' revision that
+/// requires them.** Both start paths with no stem: an embedded node (`GossipAgent::new` over its configuration, then
+/// `start()`, attaching nothing) and the `mycelium` binary's (`GossipConfig::load_from_file` as `-c` loads it, then the
+/// same two calls `main.rs`'s `run` makes), under `secure-single-domain` and `secure-multi-domain`; `mycelium doctor`
+/// over the same file says it would start. Seen failing first on `main` at `64a114f2` (rev 6 / rev 2): neither profile
+/// required a `stem.activation_*` or `host.*` id, so the check that the revision requires them failed.
+#[cfg(feature = "a2a")]
+#[tokio::test]
+async fn a_node_without_a_stem_reads_the_activation_ids_not_applicable() {
+    use crate::agent::guarantee::{check, profile_named};
+    const SR3_IDS: [&str; 5] =
+        ["host.component_bounded", "host.component_no_ambient", "host.install_signed", "stem.activation_confined", "stem.activation_egress"];
+    for (profile, rev) in [("secure-single-domain", 7), ("secure-multi-domain", 3)] {
+        let p = profile_named(profile).unwrap();
+        assert_eq!(p.revision, rev, "{profile}");
+        for id in SR3_IDS {
+            assert!(p.required.contains(&id), "{profile} rev {} requires {id}", p.revision);
+        }
+        for embedded in [true, false] {
+            let root = scratch(if embedded { "sr3-embedded" } else { "sr3-binary" });
+            let (path, id) = secure_node_toml(&root, profile).await;
+            let cfg = GossipConfig::load_from_file(&path).expect("the binary's loader reads it");
+            let a = if embedded {
+                // The embedder's path: the same configuration, built in code — `id` is the node's own.
+                GossipAgent::new(id, cfg)
+            } else {
+                // `main.rs`'s `run`: the node id from the loaded configuration, then `start()`.
+                GossipAgent::new(NodeId::new(&cfg.bind_address, cfg.bind_port).unwrap(), cfg)
+            };
+            if !embedded {
+                let d = crate::doctor::run(Some(&path));
+                assert!(d.refusal.is_none(), "{profile}: `mycelium doctor` says it would start: {:?}", d.refusal);
+            }
+            a.start().await.unwrap_or_else(|e| panic!("{profile} (embedded: {embedded}): a node with no stem starts: {e}"));
+            let r = a.guarantee_report();
+            check(&r, p).expect("the profile's check passes");
+            assert_eq!(r.profile.as_ref().map(|q| (q.name, q.revision)), Some((profile, rev)));
+            for sr3 in SR3_IDS {
+                assert_eq!(r.entry(sr3).map(|e| e.resolution.state()), Some("not_applicable"), "{profile}: {sr3}");
+            }
+            assert!(!r.unresolved().contains(&"host.os_bounded"), "no host: the OS bound is moot, not unresolved");
+            a.shutdown().await;
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+}
+
 /// **A skill rule admits at this node** (#733's review, finding 5): a bare `skill:<ns>/<name>` is qualified to this
 /// node, as a tool is — the door presents `skill:<ns>/<name>@<node>`. A skill on another node is not admitted.
 #[test]
