@@ -807,8 +807,13 @@ impl Provisioner {
         // conditions and this provisioner requires no provenance (`require_provenance` not called: every entry passes);
         // (b) the policy names a fuel budget for the entry's publisher class and this runtime would run it unmetered.
         if let Some(policy) = self.agent.host_policy() {
-            let reason = if !policy.accept_unsigned && !policy.trusted_publishers.is_empty() && self.trusted_publishers.is_empty() {
+            let policy_keys: Vec<[u8; 32]> =
+                policy.trusted_publishers.iter().filter_map(|k| crate::tools::publisher_from_str(k).ok()).collect();
+            let signed = !policy.accept_unsigned && !policy.trusted_publishers.is_empty();
+            let reason = if signed && self.trusted_publishers.is_empty() {
                 Some(("policy_provenance", "the attached host policy requires signed entries and this provisioner requires no provenance (require_provenance)"))
+            } else if signed && self.trusted_publishers.iter().any(|k| !policy_keys.contains(k)) {
+                Some(("policy_provenance", "this provisioner trusts a publisher key the attached host policy does not list"))
             } else if let Some(budget) = runtime.fuel_budget_for(&entry.signer) {
                 let operator = policy
                     .operator_publishers
@@ -816,8 +821,9 @@ impl Provisioner {
                     .filter_map(|k| crate::tools::publisher_from_str(k).ok())
                     .any(|k| k.as_slice() == entry.signer.as_slice());
                 let named = if operator { policy.operator_fuel_per_call } else { policy.fuel_per_call };
-                (named.is_some() && budget.is_none())
-                    .then_some(("policy_fuel", "the attached host policy names a fuel budget for this entry's publisher and this runtime would run it unmetered (set_fuel_policy)"))
+                named
+                    .is_some_and(|n| budget.is_none_or(|b| b > n))
+                    .then_some(("policy_fuel", "the attached host policy names a fuel budget for this entry's publisher and this runtime would run it unmetered, or under a larger one (set_fuel_policy)"))
             } else {
                 None
             };
@@ -2199,8 +2205,9 @@ mod tests {
     /// #1047's review, M3: **with a host policy attached, a provisioner looser than the policy installs nothing.** The
     /// policy trusts one publisher and names `fuel_per_call`; a provisioner built on a matching metered host but not
     /// configured to match refuses the entry `policy_provenance` (no `require_provenance`), then `policy_fuel` (no fuel
-    /// policy: the metered host's default budget is none), each counted; configured to match, the entry is eligible.
-    /// Seen failing first with each check planted out: the entry was eligible while the report read the policy.
+    /// policy: the metered host's default budget is none), each counted; a budget larger than the policy's, and a
+    /// trusted key the policy does not list, are looser and refused too; configured to match (or tighter), the entry is
+    /// eligible. Seen failing first with each check planted out: the entry was eligible while the report read the policy.
     #[tokio::test]
     async fn a_provisioner_looser_than_the_attached_policy_installs_nothing() {
         let key = [0xabu8; 32];
@@ -2222,8 +2229,16 @@ mod tests {
         prov.require_provenance(vec![key]);
         assert_eq!(prov.eligibility(&entry), Err("policy_fuel"), "unmetered for an agent publisher");
         assert_eq!(prov.ineligible_skips(), before + 2, "each refusal counted");
+        prov.set_fuel_policy(FuelPolicy { operator_publishers: Vec::new(), agent_budget: Some(u64::MAX), operator_budget: None });
+        assert_eq!(prov.eligibility(&entry), Err("policy_fuel"), "a larger budget than the policy's is looser");
         prov.set_fuel_policy(FuelPolicy { operator_publishers: Vec::new(), agent_budget: Some(1_000), operator_budget: None });
         assert_eq!(prov.eligibility(&entry), Ok(()), "configured to match the policy");
+        prov.set_fuel_policy(FuelPolicy { operator_publishers: Vec::new(), agent_budget: Some(500), operator_budget: None });
+        assert_eq!(prov.eligibility(&entry), Ok(()), "a tighter budget is admitted");
+        prov.require_provenance(vec![key, [0xcdu8; 32]]);
+        assert_eq!(prov.eligibility(&entry), Err("policy_provenance"), "a trusted key the policy does not list is looser");
+        prov.require_provenance(vec![key]);
+        assert_eq!(prov.eligibility(&entry), Ok(()), "the policy's own keys");
     }
 
     /// Structural poll: installs run as background tasks, so completion is awaited, not assumed.
