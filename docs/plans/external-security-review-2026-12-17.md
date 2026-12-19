@@ -207,7 +207,7 @@ own way (that is the operator's, stated in rbac.md).
 
 ### SR2 · A property test: URL normalisation and authorisation agree
 
-**State (2026-12-19):** *closed on evidence* by SR2's PR (the property, the fixed table and the regressions file);
+**State (2026-12-19):** *closed on evidence* by #1043 (the property, the fixed table and the regressions file);
 the closure, promise by promise, with the gates enumerated and what is *not built*, is at the end of this row. No
 behaviour change. (Was *buildable*, decided 2026-12-18 by the lead, under the maintainer's delegation of plan
 decisions.)
