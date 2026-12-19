@@ -277,6 +277,14 @@ pub trait ArtifactRuntime: Send + Sync {
         None
     }
 
+    /// SR3: the most memory one install of this kind may run with, in bytes, if this runtime caps it — the
+    /// provisioner refuses at election an entry whose signed `mem_bytes` is above it (`memory_cap`). `None` (the
+    /// default): the kind's memory is not set by the runtime (a blob, a model), and `mem_bytes` is only a headroom
+    /// request.
+    fn memory_cap(&self) -> Option<u64> {
+        None
+    }
+
     /// Pull (from `source`), verify, and bring the artifact live. May be long-running (a
     /// multi-GB blob) — the provisioner runs it as a background task against an `Installing`
     /// reservation, never blocking the provision tick. The returned install must have a live inbound
@@ -307,6 +315,16 @@ struct Reinstantiate {
     host:      Arc<WasmHost>,
     component: wasmtime::component::Component,
     budget:    Option<u64>,
+    /// SR3: the install's memory limit, so a replacement instance runs under the limit the first one did.
+    memory_limit: usize,
+}
+
+/// The context an installed component's instance runs in — the first one and every replacement alike (SR3: one
+/// constructor, so a replaced instance cannot run under a different memory limit).
+fn install_state(agent: &GossipAgent, ns: &Arc<str>, memory_limit: usize) -> HostState {
+    HostState::new(agent.node_id().clone(), ns.clone(), agent.kv(), agent.mesh())
+        .with_protected_kinds(agent.config().protected_rpc_kinds.iter().cloned())
+        .with_memory_limit(memory_limit)
 }
 
 /// What one serve loop knows about the install it serves: the record's identity and the means to
@@ -330,8 +348,7 @@ impl Served {
     }
 
     fn fresh(&self, agent: &GossipAgent) -> Result<Instance, WasmHostError> {
-        let state = HostState::new(agent.node_id().clone(), self.ns.clone(), agent.kv(), agent.mesh())
-            .with_protected_kinds(agent.config().protected_rpc_kinds.iter().cloned());
+        let state = install_state(agent, &self.ns, self.again.memory_limit);
         self.again.host.instantiate_compiled(&self.again.component, state, self.again.budget)
     }
 
@@ -661,6 +678,10 @@ impl ArtifactRuntime for WasmComponentRuntime {
         ArtifactKind::WasmComponent
     }
 
+    fn memory_cap(&self) -> Option<u64> {
+        Some(self.host.memory_cap())
+    }
+
     async fn install(
         &self,
         entry: InstallableEntry,
@@ -668,12 +689,12 @@ impl ArtifactRuntime for WasmComponentRuntime {
         ctx: RuntimeCtx,
         progress: ProgressFn,
     ) -> Result<Box<dyn Installed>, InstallError> {
+        // SR3: the entry's signed `mem_bytes` is a request honoured only downward; `0` (undeclared) gets the
+        // operator's cap. An entry above the cap never gets here — the provisioner refuses it at election.
+        let memory_limit = self.host.instance_memory_limit(entry.requires.mem_bytes);
         let make_state = {
             let (agent, ns) = (Arc::clone(&ctx.agent), entry.provides.namespace.clone());
-            move || {
-                HostState::new(agent.node_id().clone(), ns.clone(), agent.kv(), agent.mesh())
-                    .with_protected_kinds(agent.config().protected_rpc_kinds.iter().cloned())
-            }
+            move || install_state(&agent, &ns, memory_limit)
         };
         // Components are small (well under the mesh frame cap): pull + verify + instantiate in
         // one step. Chunked/ranged pulls with incremental progress are the blob runtime's job.
@@ -752,7 +773,7 @@ impl ArtifactRuntime for WasmComponentRuntime {
             provides,
             signer: entry.signer.clone(),
             ns: entry.provides.namespace.clone(),
-            again: Reinstantiate { host: Arc::clone(&self.host), component, budget },
+            again: Reinstantiate { host: Arc::clone(&self.host), component, budget, memory_limit },
             gone: Arc::clone(&gone),
         };
         #[cfg(feature = "gateway")]

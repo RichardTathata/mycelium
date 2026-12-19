@@ -9,6 +9,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **The operator caps a hosted wasm component's memory in `[hosts]`, and an entry's signed `mem_bytes` only lowers it**
+  (2026-12-19, SR3's B1; `docs/plans/external-security-review-2026-12-17.md` row SR3, decided 2026-12-18). New
+  `[hosts].memory_limit_bytes` (default 256 MiB, the wasm host's `DEFAULT_MEMORY_LIMIT_BYTES`; `0` and anything above
+  4 GiB refused by `validate()`, `MAX_HOSTED_MEMORY_LIMIT_BYTES`), read by the stem into `WasmHost::with_memory_cap`.
+  **Behaviour change** for a wasm entry that declares `mem_bytes`: the instance's limit was fixed at 256 MiB whatever it
+  declared; it is now the lesser of `mem_bytes` and the cap (`0`, undeclared, gets the cap, as before), so an entry
+  that under-declares has its start-up or growth refused. An entry whose `mem_bytes` is above the cap is now **refused at
+  election**, counted `mycelium_artifact_ineligible_skips_total{reason="memory_cap"}` (rule `prov.eligible` rev 4),
+  where it was installed to run under 256 MiB. A replacement instance after a trap runs under the same limit. Blob
+  entries are unaffected. New `ArtifactRuntime::memory_cap` (default `None`), `WasmHost::memory_cap` and
+  `instance_memory_limit`. Upgrade note: `deprecations.md` §234 (opened here; SR3's later PRs extend it). *Check:* `cargo test -p mycelium-wasm-host --lib --
+  the_operator_memory_cap_bounds_an_instance_and_a_signed_request_only_lowers_it hosts_memory_limit_bytes_reaches_the_stems_wasm_host`.
 - **A hosted component's ambient grants are pinned by test** (2026-12-19, SR3's B2, test-only;
   `docs/plans/external-security-review-2026-12-17.md` row SR3). A new fixture, `ambient-probe-component`, tries to
   count its preopened directories (`wasi:filesystem/preopens.get-directories`, at any guest path), list `/`, read a

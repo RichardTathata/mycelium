@@ -182,6 +182,7 @@ the notice.
 | 228 | an operator who reads `commit_conflicts`, `mycelium_electorate_carry_conflicts_total`, the carry-conflict warning or a completion's `conflicts` while migrating between overlapping electorates with `consensus_record_acceptance_group` off at the carrier | unreleased (#1009) | read a new carry conflict as the stranded acceptance §107 describes; turn `consensus_record_acceptance_group` on at the carrier to prevent it | **No** — a counter and a report; nothing that is decided or read changes ([§228](#228-a-carry-superseded-at-the-live-record-counts-a-conflict-when-the-carriers-own-acceptor-holds-another-value-above-it-unreleased-1009)) |
 | 229 | every operator or embedder of a node that does not set `consensus_votes_to_proposer` (file, `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, or code); an operator who set it on in 2.42.0 or 2.43.0 (a plain group's votes return to the group's scope); an embedder whose in-process code reads other proposers' phase-2 votes; a dashboard or alert on `individual_flood_fallbacks`, `gossip_signals_delivered_total{kind="consensus.vote"}`, `electorate_route_floods` or a node's outbound connection count; a proposer near its `max_connections`; a verified electorate whose voters cannot dial its proposer | 2.44.0 (#874 PR 4) | nothing, to take the default; re-baseline those counters and connection counts; where an electorate's proposer cannot be dialled from its voters (about 1.7× the group scope's sends, measured), or to keep 2.43.0's default behaviour, set `consensus_votes_to_proposer = false` on the nodes concerned, in any order; to get one-send votes for a plain group, declare it an electorate | **No** — a behaviour change at run time on every node that does not opt out ([§229](#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)) |
 | 233 | an embedder or operator whose gateway has a credential model and that merges, with `with_http_routes`, a route or a fallback meant to answer without a bearer (in a `tls` build, also one under `/federation/`); an embedder whose routers register one path and method twice; an operator of `skillrunner` who opens `/mgmt` without a bearer; a tool that pins `secure-single-domain` rev 5 or `secure-multi-domain` rev 1; a caller of `mycelium_agentfacts::agent_facts_router` | unreleased (SR1) | declare such a route public with `GossipAgent::with_declared_routes` and `DeclaredRoutes::public`, with its reason; handle `start()`'s error for a route conflict (an abort under `panic = "abort"`); send a bearer to `/mgmt`; read the profiles at rev 6 and rev 2; call `mycelium_agentfacts::mount_agent_facts` | **No** — a behaviour change at run time, except `agent_facts_router`'s removal, a source break outside the ledger (a deprecated alias would compile into a silent `401`; the crates ship as git tags, not published) ([§233](#233-every-gateway-route-is-closed-unless-declared-public-unreleased-sr1)) |
+| 234 | an operator of a stem whose `[hosts]` names `wasm-component` and whose catalogue holds an entry that declares `mem_bytes`; a dashboard or alert on `mycelium_artifact_ineligible_skips_total{reason}` or on rule `prov.eligible`'s revision; a `HostsDecl` struct literal without `..Default::default()` | unreleased (SR3) | check each wasm entry's signed `mem_bytes` is at least what the component uses (or `0`), and set `[hosts].memory_limit_bytes` at or above the largest you host; read the new reason `memory_cap` and `prov.eligible` rev 4; `..Default::default()` | **No** — a behaviour change at install and at election, and an additive field; **yes** for an exhaustive `HostsDecl` literal, which will not compile ([§234](#234-the-capability-hosts-confinement-unreleased-sr3)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -10241,3 +10242,68 @@ skillrunner's `/mgmt`. Handle `start()`'s error where two of your routers could 
   `library_routes`, `A2A_ROUTES`, `FEDERATION_ROUTES`), `src/agent/http/authz.rs` (`DeclaredScope`, `gateway_auth`),
   `src/agent/lifecycle.rs` (the router assembled inside `start()`), `src/agent/guarantee.rs` (`gw.extra_routes_auth`,
   the two profiles), `mycelium-agentfacts/src/http.rs` (`agent_facts_routes`, `mount_agent_facts`).
+
+## 234. The capability host's confinement (unreleased, SR3)
+
+SR3 (`docs/plans/external-security-review-2026-12-17.md`, decided 2026-12-18) reports the wasm capability host's
+confinement as guarantees and makes the production profiles require them. It lands in several PRs, and **this section
+grows with them**: the memory cap first (below); the stem attaching its host policy, the two `stem.activation_*`
+guarantees moving to the core, `Provisioner::new` becoming fallible, and the profiles' revision follow, each adding its
+part here.
+
+### The memory cap (SR3's B1)
+
+**What changes.**
+
+- **`[hosts].memory_limit_bytes` is new**: the most linear memory one hosted wasm component instance may hold, in
+  total across its memories. Absent, it is the wasm host's `DEFAULT_MEMORY_LIMIT_BYTES` (256 MiB), the limit every
+  instance had before. `validate()` refuses `0` (no component could start) and anything above 4 GiB
+  (`MAX_HOSTED_MEMORY_LIMIT_BYTES`: the cap is a total across an instance's memories, and SR3 decided a cap stays at
+  most the wasm32 address space), by name. The stem passes it to `WasmHost::with_memory_cap`.
+- **An entry's signed `mem_bytes` is a request honoured only downward.** The instance's limit was 256 MiB whatever the
+  entry declared; it is now the lesser of `mem_bytes` and the cap. `mem_bytes = 0` (undeclared) gets the cap, so an
+  entry that declares nothing behaves as before under the default. **An entry that declares less than it uses has its
+  start-up refused, or a `memory.grow` past its declaration answered `-1`.** A requirement written as a headroom hint
+  now becomes the limit: the repository's own `self_election_writes_no_scheduler_state_to_the_fleet` signed echo with
+  `mem_bytes = 1000` (below one wasm page) and failed to instantiate under B1 until its requirement was raised to
+  16 MiB. A replacement instance after a trap runs under the same limit.
+- **An undeclared wasm entry reserves nothing.** `mem_bytes = 0` reserves 0 against the headroom check but may use up
+  to the cap; this predates SR3 and is unchanged.
+- **An entry whose `mem_bytes` is above the cap is refused at election**, rule `prov.eligible` **rev 4**, with the new
+  reason **`memory_cap`**, counted in `mycelium_artifact_ineligible_skips_total{reason="memory_cap"}`. Before, it was
+  installed and ran under 256 MiB, less than it signed for. The reason is distinct from the headroom reason `memory`
+  because the remedy is: raise the cap on this host, where `memory` means a node with more free memory.
+- **Blob and model entries are unaffected**: their `mem_bytes` remains a headroom request; the cap is the wasm
+  runtime's (`ArtifactRuntime::memory_cap`, `None` by default).
+
+**Why.** The instance limit was fixed: the operator could not lower it for a host that runs many components, and a
+signed requirement was read only for headroom, never as the instance's bound. SR3 decided the cap is the operator's and
+the signed request may only lower it, so a publisher cannot raise a host's bound and an entry is never run with less
+than it declared.
+
+**Who is affected.** An operator of a stem that hosts wasm components whose entries declare `mem_bytes`: an entry
+that under-declares now fails to start or to grow, and one above 256 MiB (or above a cap you set) is no longer
+installed. A publisher of such an entry. A dashboard keyed on `prov.eligible`'s reasons or revision. An entry that
+declares `0` under the default cap, and every blob, are unchanged. No wire change; a mixed fleet sees each host decide
+by its own cap.
+
+**Will the compiler tell me?** Not for the behaviour change, at election and at install. **Yes** for an exhaustive
+`HostsDecl` struct literal: `HostsDecl` is not `#[non_exhaustive]` and gains the public field `memory_limit_bytes`, so a
+literal without `..Default::default()` will not compile (as with `install_deadline_secs`, §156). The new trait method
+`ArtifactRuntime::memory_cap` has a default, so an `ArtifactRuntime` written outside the crate still compiles.
+
+**What you do.** **Check each wasm entry's signed `mem_bytes` is at least what the component actually uses** — its
+start-up and its largest working set — or declare `0`; a value written as a headroom hint is now the limit. Set
+`[hosts].memory_limit_bytes` at or above the largest you host (or leave it at 256 MiB). Add `..Default::default()` to a
+`HostsDecl` literal. An entry refused `memory_cap` is one to re-publish with a true
+`mem_bytes`, or to host where the cap allows it.
+
+- ***Check:*** `cargo test -p mycelium-wasm-host --lib --
+  the_operator_memory_cap_bounds_an_instance_and_a_signed_request_only_lowers_it
+  a_signed_request_only_lowers_the_instance_memory_limit hosts_memory_limit_bytes_reaches_the_stems_wasm_host
+  self_election_writes_no_scheduler_state_to_the_fleet`; `cargo test --lib -- the_loader_refuses_by_name`.
+- **Code:** `src/capability_config.rs` (`HostsDecl::memory_limit_bytes`, `MAX_HOSTED_MEMORY_LIMIT_BYTES`),
+  `mycelium-wasm-host/src/host.rs` (`WasmHost::with_memory_cap`, `instance_memory_limit`),
+  `mycelium-wasm-host/src/runtime.rs` (`install_state`, `ArtifactRuntime::memory_cap`),
+  `mycelium-wasm-host/src/provisioner.rs` (`eligibility`, `memory_cap`), `mycelium-wasm-host/src/stem.rs`
+  (`wasm_host_for`), `mycelium-wasm-host/src/rules.rs` (`prov.eligible` rev 4).

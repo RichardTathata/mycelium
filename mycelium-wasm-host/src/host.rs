@@ -337,6 +337,11 @@ pub struct WasmHost {
     /// How many guest calls a serve loop has begun on this host (counted as each enters its blocking
     /// thread, before the guest runs). Lets a test wait for a call to be in flight rather than sleep.
     serve_calls_begun: AtomicU64,
+    /// SR3: the operator's cap on one installed instance's memory, in bytes (`[hosts].memory_limit_bytes`;
+    /// [`DEFAULT_MEMORY_LIMIT_BYTES`] unless [`with_memory_cap`](Self::with_memory_cap)). The WASM runtime gives an
+    /// install [`instance_memory_limit`](Self::instance_memory_limit) of its entry's signed `mem_bytes`, and the
+    /// provisioner refuses at election an entry that asks for more than this.
+    memory_cap:    u64,
 }
 
 /// Errors from host setup / instantiation / invocation.
@@ -424,7 +429,33 @@ impl WasmHost {
         cfg.epoch_interruption(true);
         let engine = Engine::new(&cfg).map_err(|e| WasmHostError::Engine(e.to_string()))?;
         spawn_epoch_ticker(&engine)?;
-        Ok(Self { engine, metered, fuel_per_call, call_deadline: Some(DEFAULT_CALL_DEADLINE), compiles: AtomicU64::new(0), instantiations: AtomicU64::new(0), serve_calls_begun: AtomicU64::new(0) })
+        Ok(Self { engine, metered, fuel_per_call, call_deadline: Some(DEFAULT_CALL_DEADLINE), compiles: AtomicU64::new(0), instantiations: AtomicU64::new(0), serve_calls_begun: AtomicU64::new(0), memory_cap: DEFAULT_MEMORY_LIMIT_BYTES as u64 })
+    }
+
+    /// SR3: cap the memory of every instance an install on this host makes — in total across its memories, in bytes
+    /// (default [`DEFAULT_MEMORY_LIMIT_BYTES`]; a stem reads `[hosts].memory_limit_bytes`, which `validate()` holds
+    /// above 0 and at most 4 GiB). An entry's signed `mem_bytes` only lowers it ([`instance_memory_limit`](Self::instance_memory_limit)),
+    /// and the provisioner refuses an entry asking for more. A [`HostState`] built directly keeps its own limit.
+    ///
+    /// **Not validated here**: `0` makes every install fail at instantiation, and a value above the wasm32 range is
+    /// accepted. The unit-file path is guarded by `[hosts]` validation (above 0, at most 4 GiB); a caller in code
+    /// passes a value it has checked.
+    pub fn with_memory_cap(mut self, bytes: u64) -> Self {
+        self.memory_cap = bytes;
+        self
+    }
+
+    /// The operator's cap on one installed instance's memory, in bytes.
+    pub fn memory_cap(&self) -> u64 {
+        self.memory_cap
+    }
+
+    /// The memory limit an install whose entry signed `requested` bytes (`mem_bytes`) runs under: the lesser of the
+    /// request and [`memory_cap`](Self::memory_cap) — a request is honoured only downward — and the cap when the entry
+    /// declared none (`0`).
+    pub fn instance_memory_limit(&self, requested: u64) -> usize {
+        let limit = if requested == 0 { self.memory_cap } else { requested.min(self.memory_cap) };
+        usize::try_from(limit).unwrap_or(usize::MAX)
     }
 
     /// Bound each call into an instance this host makes — and each instantiation, which runs the
@@ -1004,6 +1035,21 @@ mod tests {
         let atomic = r#"(module (memory 1) (func (export "f") (result i32) i32.const 0 i32.atomic.load))"#;
         let err = wasmtime::Module::new(host.engine(), atomic).expect_err("an atomic load compiled");
         assert!(format!("{err:?}").contains("threads"), "refused for another reason: {err:?}");
+    }
+
+    /// SR3: a signed `mem_bytes` is honoured only downward — above the cap (up to `u64::MAX`) the instance gets the cap,
+    /// at the cap the cap, below it the request, and `0` (undeclared) the cap. Seen failing first with the `min`
+    /// removed (`requested` returned as is).
+    #[test]
+    fn a_signed_request_only_lowers_the_instance_memory_limit() {
+        let cap = 32u64 << 20;
+        let host = WasmHost::new().expect("engine").with_memory_cap(cap);
+        assert_eq!(host.instance_memory_limit(u64::MAX), cap as usize);
+        assert_eq!(host.instance_memory_limit(cap + 1), cap as usize);
+        assert_eq!(host.instance_memory_limit(cap), cap as usize);
+        assert_eq!(host.instance_memory_limit(cap - 1), (cap - 1) as usize);
+        assert_eq!(host.instance_memory_limit(0), cap as usize, "undeclared gets the cap");
+        assert_eq!(WasmHost::new().unwrap().instance_memory_limit(0), DEFAULT_MEMORY_LIMIT_BYTES, "the default cap");
     }
 
     /// `deprecations.md` §200: the memory cap is the instance's total across its memories. Three memories, each grown by
