@@ -64,9 +64,11 @@ const NEST: &[&str] = &[
     "/gateway/grants/{agent}/{request}",
 ];
 
-/// A companion's RPC kind (`companion_kind_family`: the blackboard's): on a route that takes a kind in its path
-/// (`PATH_KIND_ROUTES`), `companion_kind_gate` requires `board:read`, which the holder does not hold.
-const COMPANION_KIND: &str = "blackboard.b.post";
+/// One instance of the blackboard's `blackboard.{ns}.{op}` family (`companion_kind_family`), not a kind constant of its
+/// own: on a route that takes a kind in its path (`PATH_KIND_ROUTES`), `companion_kind_gate` requires `board:read`,
+/// which the holder does not hold. Named as a family sample so `substrate_kind_tests`' scan of `…KIND…` constants
+/// does not read it as a new kind; that test states that the format-built families are gated by family scope.
+const BLACKBOARD_FAMILY_SAMPLE: &str = "blackboard.b.post";
 
 /// One route under test: its pattern and the method its canonical form resolves under.
 #[derive(Clone, Debug)]
@@ -411,7 +413,7 @@ impl Mutation {
                 let (start, end) = (s[k] + 1, segment_end(path, k));
                 // A companion's kind decides its own scope, so replacing it names another kind, not another
                 // spelling: the climb is appended after it instead.
-                if append || path[start..end] == *COMPANION_KIND {
+                if append || path[start..end] == *BLACKBOARD_FAMILY_SAMPLE {
                     let tail = format!("{}{sep}{public}", format!("{sep}..").repeat(climb));
                     format!("{}{tail}{}", &path[..end], &path[end..])
                 } else {
@@ -459,7 +461,7 @@ struct Case {
 fn case() -> impl Strategy<Value = Case> {
     (
         0..1024usize,
-        proptest::collection::vec(prop_oneof![4 => "[a-z][a-z0-9]{0,4}", 1 => Just(COMPANION_KIND.to_owned())], 3),
+        proptest::collection::vec(prop_oneof![4 => "[a-z][a-z0-9]{0,4}", 1 => Just(BLACKBOARD_FAMILY_SAMPLE.to_owned())], 3),
         any::<bool>(),
         proptest::collection::vec(mutation(), 1..=3),
     ).prop_map(|(route, params, kind, mutations)| Case { route, params, kind, mutations })
@@ -484,7 +486,7 @@ fn normalised_and_canonical_urls_get_the_same_decision() {
     let mut runner = TestRunner::new(config);
     let result = runner.run(&case(), |case| {
         let route = &fixture.routes[case.route % fixture.routes.len()];
-        let params = if case.kind && route.pattern.contains("{kind}") { vec![COMPANION_KIND.to_owned(); 3] } else { case.params.clone() };
+        let params = if case.kind && route.pattern.contains("{kind}") { vec![BLACKBOARD_FAMILY_SAMPLE.to_owned(); 3] } else { case.params.clone() };
         let canonical = instantiate(&route.pattern, &params);
         let literals = route.literals();
         let mutated = case.mutations.iter().fold(canonical.clone(), |p, m| m.apply(&p, &literals));
@@ -506,7 +508,7 @@ fn a_fixed_table_of_known_confusions_is_unresolved_or_equal() {
         panic!("{blind}");
     }
     let params: Vec<String> = vec!["p0".into(), "p1".into(), "p2".into()];
-    let kinds: Vec<String> = vec![COMPANION_KIND.into(); 3];
+    let kinds: Vec<String> = vec![BLACKBOARD_FAMILY_SAMPLE.into(); 3];
     let mut checked = 0usize;
     let mut resolved = 0usize;
     let mut failures = Vec::new();
@@ -551,7 +553,7 @@ fn a_fixed_table_of_known_confusions_is_unresolved_or_equal() {
         }
     }
     // The forms named in the plan, spelled out, on the companion's `/gateway/` route and a public one.
-    let mut named: Vec<(&str, &str, &str)> = vec![
+    let named: Vec<(&str, &str, &str)> = vec![
         ("an encoded unreserved character", "/gateway/companion/p0", "/%67ateway/companion/p0"),
         ("an encoded separator",            "/gateway/companion/p0", "/gateway%2Fcompanion/p0"),
         ("a doubled leading separator",     "/gateway/companion/p0", "//gateway/companion/p0"),
@@ -578,12 +580,15 @@ fn a_fixed_table_of_known_confusions_is_unresolved_or_equal() {
         ("an escape through a parameter",   "/gateway/companion/p0", "/gateway/companion/..%2F..%2Fhealth"),
         ("an escape through a kind",        "/signals/p0",           "/signals/..%2F..%2Fhealth"),
     ];
+    // The wildcard escapes exist only where the consensus routes are built.
     #[cfg(feature = "consensus")]
-    named.extend([
+    let wildcard: &[(&str, &str, &str)] = &[
         ("an escape through a wildcard",    "/consensus/p0",         "/consensus/p0/../../health"),
         ("an escape through a wildcard's encoded separators", "/consensus/p0", "/consensus/p0%2F..%2F..%2Fhealth"),
-    ]);
-    for (form, canonical, mutated) in named.iter().copied() {
+    ];
+    #[cfg(not(feature = "consensus"))]
+    let wildcard: &[(&str, &str, &str)] = &[];
+    for (form, canonical, mutated) in named.iter().chain(wildcard).copied() {
         let route = fixture.routes.iter()
             .find(|r| instantiate(&r.pattern, &params) == *canonical || instantiate(&r.pattern, &kinds) == *canonical)
             .unwrap_or_else(|| panic!("{canonical} is a route under test"));
@@ -611,7 +616,7 @@ fn a_fixed_table_of_known_confusions_is_unresolved_or_equal() {
     #[cfg(feature = "compliance")]
     {
         assert_eq!(rt.block_on(fixture.send(&gw.method, &canonical_gw, Some(LACKER))).unwrap().status, 403);
-        let sse = format!("/gateway/signal/sse/{COMPANION_KIND}");
+        let sse = format!("/gateway/signal/sse/{BLACKBOARD_FAMILY_SAMPLE}");
         assert_eq!(rt.block_on(fixture.send(&Method::GET, &sse, Some(HOLDER))).unwrap().status, 403,
             "the holder lacks `board:read`, so the companion's kind is refused on the stream");
         assert_eq!(rt.block_on(fixture.send(&Method::GET, "/gateway/signal/sse/p0", Some(HOLDER))).unwrap().status, 200);
