@@ -5482,4 +5482,280 @@ mod tests {
         std::fs::remove_dir_all(&place).ok();
         assert!(still, "the stale install removed the file the live install reused");
     }
+
+    // ── SR4: characterisation tests of capability installation ───────────────────────────────────────────────────
+    // `docs/plans/external-security-review-2026-12-17.md` §SR4, the audit of installation against five decisions. Each
+    // test pins what today's code does, so a later row that changes it changes a pinned test in the open. Where a test
+    // pins a gap the audit recorded, its doc names the row that holds the gap; none asserts a behaviour the code lacks.
+
+    /// Structural poll for a condition another task makes true (an advertisement written or withdrawn).
+    async fn sr4_eventually(mut cond: impl FnMut() -> bool) -> bool {
+        for _ in 0..200 {
+            if cond() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        false
+    }
+
+    async fn sr4_call(agent: &GossipAgent, ns: &str, name: &str, payload: &[u8]) -> bytes::Bytes {
+        agent
+            .service()
+            .rpc_call(agent.node_id().clone(), crate::runtime::cap_invoke_kind(ns, name), payload.to_vec(), Duration::from_secs(10))
+            .await
+            .expect("the serve loop answers")
+    }
+
+    /// SR4, invariant 1: **unmet demand confers no installation authority.** A requirement is declared (demand is unsigned
+    /// `req/`, which any member can write) and the catalogue holds only lines any member could gossip — one unsigned, one
+    /// signed by a key this node does not trust: the demand pass installs nothing, round after round. The same demand
+    /// installs at once when a trusted publisher's line for the same bytes arrives. Characterises the order in the demand
+    /// pass: `provenance_ok` is read before the demand is (`provision_round`'s demand-driven loop).
+    #[tokio::test]
+    async fn demand_confers_no_installation_authority_only_a_trusted_signature_does() {
+        use ed25519_dalek::SigningKey;
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let trusted = SigningKey::from_bytes(&[71u8; 32]);
+        let stranger = SigningKey::from_bytes(&[72u8; 32]);
+        let mut source = InMemorySource::new();
+        let id = source.insert(ECHO_COMPONENT.to_vec());
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id));
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&stranger));
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog.clone(), Arc::new(source), 1.0).expect("provisioner");
+        prov.require_provenance(vec![trusted.verifying_key().to_bytes()]);
+        let _req = declare_and_await_demand(&agent, "text", "echo").await;
+        for round in 0..3 {
+            assert_eq!(prov.provision_round(), 0, "round {round}: demand alone started an install");
+        }
+        assert_eq!((prov.hosted_count(), prov.installing_count()), (0, 0), "nothing reserved or live");
+
+        // Control: the trusted publisher's line for the same bytes, under the same demand, installs.
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&trusted));
+        prov.refresh_catalog(catalog);
+        assert_eq!(prov.provision_round(), 1, "the trusted line installs on the same demand");
+        wait_live(&prov, 1).await;
+        agent.shutdown().await;
+    }
+
+    /// SR4, authenticity: **a library `Provisioner` that never called `require_provenance` installs an unsigned line any
+    /// member gossiped, on demand alone** — with no host policy attached and no profile requiring one (SR3 refuses the
+    /// constructor under a profile that requires the `host.*` ids; a stem refuses an empty `trusted_publishers` unless
+    /// `accept_unsigned`). The line is written to `installable/` as any member could and read back by
+    /// `InstallableCatalog::from_kv`. Pins the library default that critique plan CR7 item 4 changes (§5 D13, decided:
+    /// refuse unsigned lines by default) — that PR changes this pin in the open.
+    #[tokio::test]
+    async fn without_require_provenance_demand_installs_an_unsigned_gossiped_line() {
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let mut source = InMemorySource::new();
+        let id = source.insert(ECHO_COMPONENT.to_vec());
+        let line = InstallableEntry::new(Capability::new("text", "echo"), id);
+        let _ = crate::catalog::publish_installable(&agent.kv(), &line);
+        assert!(agent.kv().get(&line.kv_key()).is_some(), "the unsigned line is in the store");
+        let catalog = InstallableCatalog::from_kv(&agent.kv());
+        assert_eq!(catalog.entries().len(), 1);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("no profile: warned");
+        let _req = declare_and_await_demand(&agent, "text", "echo").await;
+        assert_eq!(prov.provision_round(), 1, "an unsigned line installs on demand when no provenance is required");
+        wait_live(&prov, 1).await;
+        agent.shutdown().await;
+    }
+
+    /// SR4, authorisation by namespace (the gap the audit records as proposed row SR5): **any trusted publisher may provide
+    /// any `(ns, name)`, and between two trusted lines for one name an unsigned hint chooses.** Two keys are trusted; each
+    /// signs a line providing `text/echo` with different bytes and the same size hint. After signing, the second line's
+    /// `size_bytes` is lowered — it is outside the signature, so the line still verifies — and the presence floor installs
+    /// the second publisher's bytes, not the first's. Nothing binds a publisher to a namespace or name; the ranking half is
+    /// critique plan CR7 item 2.
+    #[tokio::test]
+    async fn any_trusted_publisher_may_provide_any_name_and_an_unsigned_hint_chooses_between_them() {
+        use ed25519_dalek::SigningKey;
+        const SPIN_COMPONENT: &[u8] = include_bytes!("../tests/fixtures/spin_component.wasm");
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let first = SigningKey::from_bytes(&[73u8; 32]);
+        let second = SigningKey::from_bytes(&[74u8; 32]);
+        let mut source = InMemorySource::new();
+        let first_bytes = source.insert(ECHO_COMPONENT.to_vec());
+        let second_bytes = source.insert(SPIN_COMPONENT.to_vec());
+        let firsts = InstallableEntry::new(Capability::new("text", "echo"), first_bytes).with_cost(1_000, 0).signed_by(&first);
+        let mut seconds = InstallableEntry::new(Capability::new("text", "echo"), second_bytes).with_cost(1_000, 0).signed_by(&second);
+        seconds.size_bytes = 1; // anyone holding the line can do this
+        let trusted = vec![first.verifying_key().to_bytes(), second.verifying_key().to_bytes()];
+        assert!(seconds.verify_provenance(&trusted), "the re-hinted line still verifies: size_bytes is outside the signature");
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(firsts);
+        catalog.add(seconds);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
+        prov.require_provenance(trusted);
+        prov.supervise(CapFilter::new("text", "echo"), 1);
+        assert_eq!(prov.provision_round(), 1);
+        wait_live(&prov, 1).await;
+        assert!(prov.is_hosted(&second_bytes), "the second publisher's bytes hold text/echo");
+        assert!(!prov.is_hosted(&first_bytes), "the first publisher's line lost on an unsigned hint");
+        agent.shutdown().await;
+    }
+
+    /// SR4, authorisation by namespace: **a line in the `schedule` namespace — closed to every publisher only where it is
+    /// advertised — passes eligibility, installs and serves, unadvertised.** `llm-meta` is refused at eligibility
+    /// (`an_entry_providing_a_model_metadata_ad_is_never_installed`); `schedule` is refused only by
+    /// `advertise_capability`, so the install goes live, holds the name, and answers a direct call on
+    /// `cap.invoke/schedule/…` while no `cap/` entry resolves. Pins the gap proposed row SR5 closes at eligibility.
+    #[tokio::test]
+    async fn a_line_in_a_namespace_closed_only_at_advertise_installs_and_serves_unadvertised() {
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let mut source = InMemorySource::new();
+        let id = source.insert(ECHO_COMPONENT.to_vec());
+        let mut catalog = InstallableCatalog::new();
+        let line = InstallableEntry::new(Capability::new("schedule", "nightly"), id);
+        catalog.add(line.clone());
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
+        assert_eq!(prov.eligibility(&line), Ok(()), "the closed namespace is not read at eligibility");
+        prov.supervise(CapFilter::new("schedule", "nightly"), 1);
+        assert_eq!(prov.provision_round(), 1);
+        wait_live(&prov, 1).await;
+        assert_eq!(sr4_call(&agent, "schedule", "nightly", b"served").await.as_ref(), b"served", "the install serves");
+        assert!(agent.capabilities().resolve(&CapFilter::new("schedule", "nightly")).is_empty(), "and is not advertised");
+        assert_eq!(prov.provision_round(), 0, "the held name answers the floor: nothing more starts");
+        agent.shutdown().await;
+    }
+
+    /// SR4, lifecycle: **a live install is not re-decided when the provisioner's trust list changes.** A line signed by
+    /// a trusted publisher installs; `require_provenance` is then called again with that publisher removed, and the
+    /// install stays live and serving across later rounds — each round reads provenance for new installs only (the
+    /// demand and presence passes), never for what it already hosts. In a stem the list cannot change in process
+    /// (`Stem::start` refuses a `[hosts]` that differs from the attached policy, and SIGHUP re-reads only egress), so there
+    /// it changes by a restart, which re-decides
+    /// (`a_provisioner_started_again_re_decides_against_its_own_trust_list`). Pins the gap proposed row SR7 holds.
+    #[tokio::test]
+    async fn a_live_install_is_not_re_decided_when_the_trust_list_changes() {
+        use ed25519_dalek::SigningKey;
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let publisher = SigningKey::from_bytes(&[75u8; 32]);
+        let other = SigningKey::from_bytes(&[76u8; 32]);
+        let mut source = InMemorySource::new();
+        let id = source.insert(ECHO_COMPONENT.to_vec());
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&publisher));
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
+        prov.require_provenance(vec![publisher.verifying_key().to_bytes()]);
+        prov.supervise(CapFilter::new("text", "echo"), 1);
+        assert_eq!(prov.provision_round(), 1);
+        wait_live(&prov, 1).await;
+
+        prov.require_provenance(vec![other.verifying_key().to_bytes()]);
+        for _ in 0..3 {
+            prov.provision_round();
+        }
+        assert_eq!(prov.hosted_count(), 1, "the install the new list would refuse is still hosted");
+        assert_eq!(sr4_call(&agent, "text", "echo", b"still").await.as_ref(), b"still", "and still serves");
+        agent.shutdown().await;
+    }
+
+    /// SR4, lifecycle: **a provisioner started again re-decides against its own trust list.** What a provisioner hosts is
+    /// held in memory only (`Hosted`); a new one — a stem's restart — starts from the catalogue and reads provenance afresh.
+    /// After the first provisioner (trusting the publisher) shuts down and its advertisement leaves the view, one trusting
+    /// another key installs nothing for the same floor, and one trusting the publisher again installs.
+    #[tokio::test]
+    async fn a_provisioner_started_again_re_decides_against_its_own_trust_list() {
+        use ed25519_dalek::SigningKey;
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let signer = SigningKey::from_bytes(&[77u8; 32]);
+        let publisher = signer.verifying_key().to_bytes();
+        let other = SigningKey::from_bytes(&[78u8; 32]).verifying_key().to_bytes();
+        let mut source = InMemorySource::new();
+        let id = source.insert(ECHO_COMPONENT.to_vec());
+        let source: Arc<dyn crate::ArtifactSource + Send + Sync> = Arc::new(source);
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&signer));
+        let build = |trusted: [u8; 32]| {
+            let mut p = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), catalog.clone(), Arc::clone(&source), 1.0)
+                .expect("provisioner");
+            p.require_provenance(vec![trusted]);
+            p.supervise(CapFilter::new("text", "echo"), 1);
+            p
+        };
+        let mut first = build(publisher);
+        assert_eq!(first.provision_round(), 1);
+        wait_live(&first, 1).await;
+        first.shutdown();
+        drop(first);
+        let filter = CapFilter::new("text", "echo");
+        assert!(
+            sr4_eventually(|| agent.capabilities().demand(&filter).providers.is_empty()).await,
+            "the stopped provisioner's advertisement leaves the view"
+        );
+
+        let mut narrowed = build(other);
+        for round in 0..3 {
+            assert_eq!(narrowed.provision_round(), 0, "round {round}: a restart under a narrowed list installs nothing");
+        }
+        assert_eq!((narrowed.hosted_count(), narrowed.installing_count()), (0, 0));
+        drop(narrowed);
+
+        let mut again = build(publisher);
+        assert_eq!(again.provision_round(), 1, "control: the publisher trusted again, the same floor installs");
+        wait_live(&again, 1).await;
+        agent.shutdown().await;
+    }
+
+    /// SR4, reviewer acceptance (D20) and confinement: **a shadow-lane install runs under the live lane's fuel, and in its
+    /// namespace's KV subtree.** Two proposals, one by an agent publisher and one by an operator publisher, no reviewer
+    /// listed, under demand: both load into the shadow lane. Called by its shadow name, the agent's looping one is stopped
+    /// at the agent budget — fuel by signer, as in the live lane — and the record names `text/spin.shadow`; the operator's
+    /// echo, unmetered as configured, writes `last-input` at `comp/{node}/text/` — the subtree every `text/*` install on this
+    /// node, the accepted incumbent included, reads and writes, since `install_state` confines by namespace and the shadow
+    /// keeps the entry's namespace. The fuel, deadline and memory limit are the live lane's because the shadow goes through
+    /// the same runtime and `install_state` (`try_start_install_as`, `WasmComponentRuntime::install`); its kind
+    /// `cap.invoke/{ns}/{name}.shadow` is decided at an enforcing provider as its own resource
+    /// (`a_hosted_capability_is_derived_from_its_kind`). The shared subtree is the gap proposed row SR6 holds.
+    #[tokio::test]
+    async fn a_shadow_lane_install_runs_under_the_live_lanes_fuel_and_in_its_namespaces_kv_subtree() {
+        use crate::runtime::InvocationOutcome;
+        use ed25519_dalek::SigningKey;
+        const SPIN_COMPONENT: &[u8] = include_bytes!("../tests/fixtures/spin_component.wasm");
+        const AGENT_BUDGET: u64 = 1_000;
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::metered().expect("engine"));
+        let author = SigningKey::from_bytes(&[79u8; 32]);
+        let operator = SigningKey::from_bytes(&[80u8; 32]);
+        let mut source = InMemorySource::new();
+        let spin = source.insert(SPIN_COMPONENT.to_vec());
+        let echo = source.insert(ECHO_COMPONENT.to_vec());
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(InstallableEntry::new(Capability::new("text", "spin"), spin).as_proposed().signed_by(&author));
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), echo).as_proposed().signed_by(&operator));
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
+        prov.require_provenance(vec![author.verifying_key().to_bytes(), operator.verifying_key().to_bytes()]);
+        prov.set_fuel_policy(FuelPolicy {
+            operator_publishers: vec![operator.verifying_key().to_bytes()],
+            agent_budget: Some(AGENT_BUDGET),
+            operator_budget: None,
+        });
+        let _spin_req = declare_and_await_demand(&agent, "text", "spin").await;
+        let _echo_req = declare_and_await_demand(&agent, "text", "echo").await;
+        assert_eq!(prov.provision_round(), 2, "both proposals load into the shadow lane");
+        wait_live(&prov, 2).await;
+        assert_eq!(prov.shadow_count(), 2);
+
+        let spun = String::from_utf8_lossy(&sr4_call(&agent, "text", "spin.shadow", b"payload").await).into_owned();
+        assert!(spun.contains("fuel exhausted") && spun.contains(&AGENT_BUDGET.to_string()), "stopped at the agent budget: {spun}");
+        let outcomes: Vec<(String, InvocationOutcome)> = prov.invocations().into_iter().map(|r| (r.provides, r.outcome)).collect();
+        assert_eq!(outcomes, vec![("text/spin.shadow".to_string(), InvocationOutcome::FuelExhausted { budget: AGENT_BUDGET })]);
+
+        assert_eq!(sr4_call(&agent, "text", "echo.shadow", b"shadow wrote").await.as_ref(), b"shadow wrote");
+        let incumbents_key = format!("{}{}/text/last-input", crate::confine::COMPONENT_KV_PREFIX, agent.node_id());
+        assert_eq!(
+            agent.kv().get(&incumbents_key).as_deref(),
+            Some(&b"shadow wrote"[..]),
+            "the shadow wrote in the namespace's subtree, which a live text/* install on this node shares"
+        );
+        agent.shutdown().await;
+    }
 }

@@ -155,3 +155,26 @@ async fn a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids() 
     agent.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// SR4, invariant 1 under the production profiles: **a stem accepting unsigned entries is refused under
+/// `secure-single-domain`**, naming `host.install_signed` and `hosts.accept_unsigned`. Under `accept_unsigned` any
+/// catalogue line any peer gossips installs on demand alone (the library form is
+/// `provisioner::tests::without_require_provenance_demand_installs_an_unsigned_gossiped_line`); SR3's
+/// `host.install_signed` keeps such a stem from starting under the profile. The `[hosts]` sets `fuel_per_call`, so the
+/// refusal is that id's alone. Control: the fuel stem of `a_stem_without_agent_fuel_is_refused_under_secure_single_domain`
+/// on the same fixture, which starts with `host.install_signed` enforced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stem_accepting_unsigned_entries_is_refused_under_secure_single_domain() {
+    let units = NodeCapabilityConfig::from_toml_str(
+        "[hosts]\nkinds = [\"wasm-component\"]\naccept_unsigned = true\nfuel_per_call = 1000000\n",
+    )
+    .unwrap();
+    let (agent, started, root) = stem_start(&units, "unsigned").await;
+    let err = started.expect_err("refused: host.install_signed is not enforced").to_string();
+    for needle in ["profile `secure-single-domain` rev 7", "host.install_signed", "hosts.accept_unsigned"] {
+        assert!(err.contains(needle), "{needle}: {err}");
+    }
+    assert!(!err.contains("host.component_bounded") && !err.contains("host.component_no_ambient"), "only the unmet id: {err}");
+    drop(agent);
+    let _ = std::fs::remove_dir_all(&root);
+}

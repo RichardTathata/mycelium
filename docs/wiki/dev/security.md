@@ -1104,6 +1104,15 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   (`NodeCapabilityConfig::validate`) unless `accept_unsigned = true` says otherwise on purpose — the 2.18.1
   rule: a setting a node cannot be seen to mean is refused, not run silently. The provisioner's own
   predicate (`provenance_ok`) still reads an empty list as *admit all*; the refusal lives at the unit file.
+- **What an install decides, and what it does not (SR4's audit, 2026-12-19).** Integrity and authenticity are
+  decided before every install the provisioner starts, and demand alone installs nothing where provenance is required
+  (provenance is read before demand). Not decided: **which namespace a trusted key may provide** — any trusted key may
+  hold any name, and with it the namespace's KV subtree, the operator's `[[activation]]` for it, the MCP tool and the
+  rules written for it (proposed row SR5); a shadow-lane proposal runs under the live lane's bounds but **in the
+  incumbent's KV subtree** (SR6); a trust list narrowed in process leaves live installs serving, while a restart
+  re-decides (SR7); `WasmHost::provision_for` makes none of the provisioner's checks (SR8). The table, per entry point:
+  `docs/plans/external-security-review-2026-12-17.md` §SR4; the pins are SR4's characterisation tests in
+  `mycelium-wasm-host/src/provisioner.rs`, `host.rs` and `secure_profile_tests.rs`.
 
 Beside them, bounds rather than refusals: a component's linear memory (`DEFAULT_MEMORY_LIMIT_BYTES`), a
 stage's pull (`DEFAULT_MAX_STAGE_BYTES` and the entry's `size_bytes`), and a shadow install never bridged

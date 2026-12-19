@@ -195,8 +195,12 @@ and `host.install_signed` plus the two `stem.activation_*` ids required, a 60 s 
 SR2 is *closed on evidence* (2026-12-19: a test, no behaviour change; it found no disagreement). SR3 is *closed on
 evidence* (2026-12-19: #1044–#1047 and #1048; `secure-single-domain` rev 7 and `secure-multi-domain` rev 3 require the
 five ids, §234). **SR4**, an audit of
-capability installation against integrity, authenticity, namespace authorisation, confinement and lifecycle (*buildable
-as an audit*; each gap becomes its own row; first pass in the row, which finds no publisher-to-namespace binding).
+capability installation against integrity, authenticity, namespace authorisation, confinement and lifecycle, is *closed
+on evidence* (2026-12-19: a table over every install entry point and nine characterisation tests, no behaviour change).
+Its gaps are four *proposed* rows awaiting the maintainer: **SR5**, a publisher bound by the node's operator to the
+namespaces it may provide (with CR7's rollback sequence, and substrate namespaces closed at eligibility); **SR6**, the
+shadow lane's KV state apart from the incumbent's; **SR7**, a narrowed trust list re-deciding what a library provisioner
+hosts; **SR8**, `WasmHost::provision_for` without the provisioner's checks. The rest are CR7 items 1–4, D9 and CR4.
 
 [`post-quantum.md`](post-quantum.md) — **post-quantum cryptography: hybrid key exchange now, crypto agility designed,
 hybrid signatures blocked** (**agreed with the maintainer 2026-12-08**, rev 0.1; decisions D1–D9). Three rows from the

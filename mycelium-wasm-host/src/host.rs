@@ -827,6 +827,34 @@ mod tests {
         agent.shutdown().await;
     }
 
+    /// SR4, authenticity and reviewer acceptance at a sibling door: **`WasmHost::provision_for` instantiates the line
+    /// `resolve_best` picks with no provenance and no acceptance check.** The line is unsigned and a proposal no reviewer
+    /// accepted — which a `Provisioner` would load only into the shadow lane, and only with provenance passing — and it is
+    /// pulled, verified (integrity holds) and instantiated, and it runs. The provisioner's checks live in
+    /// `Provisioner::provision_round`, not in the host, and no code in the repository calls this method outside
+    /// `tests/e2e.rs`. Pins the gap proposed row SR8 holds.
+    #[tokio::test]
+    async fn provision_for_instantiates_an_unsigned_unaccepted_proposal_with_no_check() {
+        use crate::artifact::InMemorySource;
+        use crate::catalog::{InstallableCatalog, InstallableEntry};
+        const ECHO_COMPONENT: &[u8] = include_bytes!("../tests/fixtures/echo_component.wasm");
+        let agent = live_agent().await;
+        let host = WasmHost::new().expect("engine");
+        let mut src = InMemorySource::new();
+        let id = src.insert(ECHO_COMPONENT.to_vec());
+        let line = InstallableEntry::new(mycelium::Capability::new("text", "echo"), id).as_proposed();
+        assert!(!line.verify_provenance(&[]) && !line.is_loadable(&[]), "unsigned, and a proposal nobody accepted");
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(line);
+        let state = HostState::new(agent.node_id().clone(), "text", agent.kv(), agent.mesh());
+        let mut instance = host
+            .provision_for(&catalog, &mycelium::CapFilter::new("text", "echo"), &src, state)
+            .expect("pulled, verified and instantiated")
+            .expect("the line matched");
+        assert_eq!(instance.invoke("greet", b"ran".to_vec()).unwrap().unwrap(), b"ran", "and it runs");
+        agent.shutdown().await;
+    }
+
     #[tokio::test]
     async fn instantiate_rejects_non_component_bytes() {
         // The instantiate path is wired (linker + bindgen + Store); feeding it garbage proves it
