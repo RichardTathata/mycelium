@@ -964,9 +964,11 @@ provisioner's own ranking reads it after its checks), with its doc saying it che
 
 <a id="sr9"></a>
 
-#### SR9 · Substrate namespaces closed at eligibility, for every publisher *(proposed)*
+#### SR9 · Substrate namespaces closed at eligibility, for every publisher *(closed on evidence)*
 
-**State (2026-12-19):** *proposed* by SR4 (split out of SR5 in review round 1, L5); needs none of SR5's decisions.
+**State (2026-12-19):** *closed on evidence* (this PR; decided 2026-12-19: the five namespaces in one constant, at
+eligibility only — the advertise doors unchanged, since the substrate advertises in these namespaces itself). Proposed
+by SR4 (split out of SR5 in review round 1, L5).
 
 **The gap.** Namespaces the substrate gives a meaning are closed unevenly. `llm-meta` is refused at eligibility
 (`provisioner.rs:771`). `schedule` is refused only when advertised (`capability_handle.rs:99`), so a line providing it
@@ -983,6 +985,33 @@ refused at eligibility (`reserved_namespace`), counted and traced, whoever signe
 
 **Size:** S. **Decision needed:** the list. *Recommendation:* the four above plus `llm-meta`, kept in one constant
 beside `reserved_capability_namespace`, so a later reserved namespace is added in one place.
+
+**Evidence (2026-12-19), each promise beside what delivers it:**
+
+| Promise | Delivered by |
+|---|---|
+| "the four above plus `llm-meta`, kept in one constant beside `reserved_capability_namespace`" | `SUBSTRATE_NAMESPACES` and `is_substrate_namespace` in `src/capability.rs`, beside `reserved_capability_namespace`; the list pinned by `the_substrate_namespaces_are_the_decided_five` (and tied to `schedule::CANDIDATE_NS`, `SHED_NS`, `LIBRARIAN_NS` there and in the fail-first test) |
+| "each is refused at eligibility (`reserved_namespace`)" | `Provisioner::eligibility` (`mycelium-wasm-host/src/provisioner.rs`) reads `is_substrate_namespace` first; `llm-meta`'s own refusal now reads the same list. Eligibility is the one check on the demand pass, the shadow lane (`!loadable` branch) and the presence pass (`eligible_traced`) |
+| "counted and traced … as `llm-meta` is" | the same `ineligible` counter, `mycelium_artifact_ineligible_skips_total{reason="reserved_namespace"}`, a warn log, and the `prov.eligible` Refusal record; the test asserts two counts and two `prov.eligible`/`reserved_namespace` records per namespace (demand and presence pass) |
+| "whoever signed it" | the test's lines are signed by a publisher the provisioner trusts (`require_provenance`); the control line from the same publisher, same bytes, in `text`, installs |
+| "`a_substrate_namespace_is_refused_at_eligibility` over `schedule`, `prov-shed`, `artifact`, `locality`" (and `llm-meta`) | that test; seen failing first on the unfixed eligibility (the `schedule` line was `Ok(())`) |
+| "SR4's pin flips" | renamed in the open to `a_line_in_a_namespace_closed_at_advertise_is_refused_at_eligibility_and_never_served`: the `schedule` line is refused, nothing reserved or live, nothing advertised; seen failing first on the unfixed code |
+| eligibility only, the advertise doors unchanged (the decision) | `reserved_capability_namespace` does not read the list; the fail-first test's last part advertises the librarian's `artifact/librarian`, a `prov-shed` mark and an `llm-meta` ad through `advertise_capability` and resolves each |
+
+Rule `prov.eligible` moves to **rev 6** (`mycelium-wasm-host/src/rules.rs`; the catalogue regenerated). Upgrade note:
+`docs/guide/deprecations.md` §235.
+
+**Entry points enumerated** (grep: `eligibility(`, `provision\b`/`provision_for`, `from_kv`, `publish_installable`,
+`reserved_capability_namespace`, `capability_name_problem`, `.route(` over `src/` and `mycelium-wasm-host/src/`):
+both provisioning passes and the shadow lane read the list through `eligibility`. Not changed, by decision or because
+eligibility already covers them: the advertise doors (`advertise_capability`, `capability/advertise`, `units/declare`,
+the unit-file loader — the substrate advertises here itself); `capability_name_problem` (a key-shape check for every
+door); `InstallableCatalog::from_kv` (a refusal there would never reach `prov.eligible`, so it would be neither counted
+nor traced as the promise requires); the gateway's `POST /gateway/artifacts/publish` (*a* door, not *the* door — a
+peer writes `installable/` through Layer I, so the provisioner is the check that holds; a refusal there would be a
+convenience, not a guarantee); staging (`HttpLibrarySource::stage_artifact`, `MeshArtifactSource`: bytes by artifact id, pulled for an install that already passed eligibility);
+`WasmHost::provision` / `provision_for` (a library call that checks nothing — SR8's row); a line installed before the
+change stays live until a restart (SR7's row).
 
 <a id="sr10"></a>
 

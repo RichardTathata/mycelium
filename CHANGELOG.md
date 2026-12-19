@@ -9,6 +9,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Behaviour change: a catalogue line in a substrate namespace is never installed** (2026-12-19, SR9;
+  `docs/plans/external-security-review-2026-12-17.md` row SR9, closed on evidence). The provisioner refuses at
+  eligibility, for every publisher, signed or not, a line providing a capability in `llm-meta`, `schedule`, `prov-shed`,
+  `artifact` or `locality` — reason `reserved_namespace`, counted and traced as `llm-meta` was; rule `prov.eligible`
+  **rev 6**. Before, only `llm-meta` was refused there: a `schedule` line installed and served unadvertised, and the
+  other three installed. The list is one constant, `mycelium::capability::SUBSTRATE_NAMESPACES` (new, additive, with
+  `is_substrate_namespace`). The advertise doors are unchanged: the librarian's `artifact/librarian`, a stem's
+  `prov-shed` marks and a served model's `llm-meta` ad still advertise. SR4's pin on `schedule` flips in the open.
+  Upgrade note: `deprecations.md` §235.
+  *Check:* `cargo test -p mycelium-wasm-host --lib -- a_substrate_namespace_is_refused_at_eligibility
+  a_line_in_a_namespace_closed_at_advertise_is_refused_at_eligibility_and_never_served`.
 - **An audit of capability installation against five decisions** (2026-12-19, SR4;
   `docs/plans/external-security-review-2026-12-17.md` §SR4). Tests and a plan table, no behaviour change. Integrity,
   authenticity, namespace authorisation, confinement and lifecycle, and two invariants (demand confers no installation

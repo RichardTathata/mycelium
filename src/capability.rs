@@ -511,6 +511,27 @@ pub fn reserved_capability_namespace(namespace: &str) -> Option<&'static str> {
     )
 }
 
+/// The capability namespaces the substrate gives a meaning (security review SR9): a catalogue line providing a
+/// capability in any of them is never installed, whoever signed it — the provisioner refuses it at eligibility
+/// (`prov.eligible`, reason `reserved_namespace`, `mycelium_wasm_host::Provisioner`). Each holds the substrate's own
+/// promise to every member, so no publisher may speak in it for the node that installs the line:
+///
+/// - `llm-meta` — a model's metadata ad, its `locality` above all, the serving node's own declaration
+///   (`mycelium_reason::serve_model`; post-360 row R);
+/// - `schedule` — a schedule's candidacy and holding ([`crate::schedule::CANDIDATE_NS`]);
+/// - `prov-shed` — a stem's shed marks (`mycelium_wasm_host::provisioner::SHED_NS`);
+/// - `artifact` — the librarian's ad (`mycelium_wasm_host::librarian::LIBRARIAN_NS`);
+/// - `locality` — the node's own locality entry, `cap/{node}/locality/self`.
+///
+/// A later reserved namespace is added here, in one place. The advertise doors keep their own, narrower check
+/// ([`reserved_capability_namespace`]): the substrate itself advertises in most of these namespaces.
+pub const SUBSTRATE_NAMESPACES: &[&str] = &["llm-meta", "schedule", "prov-shed", "artifact", "locality"];
+
+/// Whether `namespace` is one of [`SUBSTRATE_NAMESPACES`], in which no catalogue line may provide a capability.
+pub fn is_substrate_namespace(namespace: &str) -> bool {
+    SUBSTRATE_NAMESPACES.contains(&namespace)
+}
+
 /// Why `(namespace, name)` cannot name a capability or a requirement, or `None` when it can.
 ///
 /// The pair is two segments of `cap/{node}/{ns}/{name}` (and of `req/…` and
@@ -683,6 +704,16 @@ impl_fixint_codec!(ReqEntry);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SR9: the substrate namespaces this crate names by constant are in the one list (the wasm host's `prov-shed` and
+    /// `artifact` are checked there), and the list is exactly the five decided — a namespace leaves it in the open.
+    #[test]
+    fn the_substrate_namespaces_are_the_decided_five() {
+        assert_eq!(SUBSTRATE_NAMESPACES, ["llm-meta", "schedule", "prov-shed", "artifact", "locality"]);
+        assert!(is_substrate_namespace(crate::schedule::CANDIDATE_NS));
+        assert!(is_substrate_namespace("locality"), "cap/{{node}}/locality/self");
+        assert!(!is_substrate_namespace("llm") && !is_substrate_namespace("text"));
+    }
 
     /// ER36 (R12-09): a filter shows every constraint a provider must meet — each attribute, the `schema_id`, the
     /// `max_age` — and not its ranking, which decides no match.
