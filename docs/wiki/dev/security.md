@@ -1111,9 +1111,12 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   rules written for it (proposed row SR5); a shadow-lane proposal runs under the live lane's bounds but **in the
   incumbent's KV subtree** (SR6); a trust list narrowed in process leaves live installs serving, while a restart
   re-decides (SR7); `WasmHost::provision_for` and the hand-wired install the operations guide shows choose before they
-  check (SR8); substrate namespaces are closed unevenly (SR9); and an installed `tool/x` **takes over an MCP tool `x`
-  the node already serves**, since the bridge registers unconditionally and the newest registration serves (SR10). The
-  table, per entry point:
+  check (SR8); substrate namespaces are closed unevenly (SR9); and an installed `tool/x` took over an MCP tool `x` the
+  node already served, since the bridge registered unconditionally and the newest registration serves — **closed by
+  SR10** (2026-12-19): the bridge registers only into a vacant name, as a gateway-hosted tool and a declared bridge do
+  (`register_mcp_tool_unstoppable_vacant`); a held name is refused, counted (`mycelium_artifact_tool_name_held_total`)
+  and logged, the install still serves `cap.invoke/tool/x`, and the catalogue's own earlier registration (a reinstall's
+  predecessor) does not hold the name. The table, per entry point:
   `docs/plans/external-security-review-2026-12-17.md` §SR4; the pins are SR4's characterisation tests in
   `mycelium-wasm-host/src/provisioner.rs`, `host.rs` and `secure_profile_tests.rs`.
 
