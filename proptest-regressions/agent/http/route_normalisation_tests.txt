@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ab7df9fc15e8ff64275720a08fa1596eba7bb535d97ec1f617fe67aadb216dab # shrinks to Case { route: 89, params: ["a", "a", "a"], mutations: [PercentUnreserved { at: 0, lower: false }] }
+cc d4ef8d047ee0729f9b00e74d0e02703efdd32c48cee089ed698a68a1a6cd982c # shrinks to Case { route: 230, params: ["a", "a", "a"], mutations: [PercentUnreserved { at: 0, lower: false }] }

@@ -20,7 +20,7 @@ recommendations are architectural. This plan takes four of them as rows. The rev
 | The review recommends | Outcome |
 |---|---|
 | Every gateway route closed unless declared public | **SR1** (buildable, decided 2026-12-18) |
-| URL normalisation and authorisation proven to agree | **SR2** (buildable, decided 2026-12-18) |
+| URL normalisation and authorisation proven to agree | **SR2** (closed on evidence 2026-12-19) |
 | The capability host's confinement in the production profiles | **SR3** (buildable, decided 2026-12-18) |
 | Capability installation checked against integrity, authenticity, authorisation, confinement and lifecycle | **SR4** (buildable, as an audit) |
 | Replicated state signed by its owner | **Already tracked**: the owner-signed rule and its inventory ([owner-signed-records](../wiki/dev/owner-signed-records.md)), planned by group in the critique plan (CR2–CR5, [`external-critique-2026-11-12.md`](external-critique-2026-11-12.md)). The roster half is identity-and-lifecycle §9 O16, proposed in #1025 |
@@ -207,8 +207,10 @@ own way (that is the operator's, stated in rbac.md).
 
 ### SR2 · A property test: URL normalisation and authorisation agree
 
-**State (2026-12-18):** *buildable* (decided 2026-12-18 by the lead, under the maintainer's delegation of plan
-decisions). No behaviour change is intended; the row adds a test. It is buildable on today's code, and stronger after SR1.
+**State (2026-12-19):** *closed on evidence* by SR2's PR (the property, the fixed table and the regressions file);
+the closure, promise by promise, with the gates enumerated and what is *not built*, is at the end of this row. No
+behaviour change. (Was *buildable*, decided 2026-12-18 by the lead, under the maintainer's delegation of plan
+decisions.)
 
 **The invariant.** Two request URLs that the router resolves to the same handler get the same authorisation decision.
 The URLs may differ by percent-encoding of an unreserved character, `%2F` for `/`, `//`, `/./`, `seg/../`, a trailing
@@ -264,6 +266,68 @@ The property runs in both the default lib run and the `compliance` run, because 
 **Does not:** test a reverse proxy's normalisation, which is out of process and the operator's; or change any decision.
 
 **Size:** S–M, mostly the router extraction.
+
+**Closure (2026-12-19, on evidence).** Built after SR1, which had already moved the router's assembly into
+`build_gateway` (`src/agent/http/mod.rs`) and replaced the merged-router guard this row cites (`authz.rs:220`–`227`, a
+prefix test on the raw `request.uri().path()`) with the default-closed layer. **The gates that decide on a path, at
+closure**, found by `grep -rnE 'uri\(\)|\.path\(\)|MatchedPath|OriginalUri|RawPathParams' src mycelium-*/src` (tests
+excluded) and `grep -rn 'from_fn\|route_layer\|\.layer(' src mycelium-*/src`:
+
+| Gate | Decides on | In the property |
+|---|---|---|
+| `route_policy_gate` (`mod.rs`), on every declared router and the merged one | `MatchedPath`, looked up in the router's own table | yes |
+| `gateway_auth` (`authz.rs`), on the `/gateway` nest and behind the gate above | `MatchedPath` → `required_scope`, or the declared scope; `alternative_scope(matched)` | yes |
+| `companion_kind_gate` (`authz.rs`), inside `gateway_auth` | `MatchedPath` to pick the route; the kind from `RawPathParams` (percent-decoded, as the handler's `Path` reads it) | its routes' decision, yes; a companion kind is not generated |
+| `cors_reads` (`cors.rs`), outermost when origins are named | the raw `req.uri().path()`, exact match against `CORS_READ_PATHS` | ***not built***: no origin is configured. A spelling that misses the list gets no CORS header and no answered preflight, and the read itself still passes `gateway_auth`, so it can only be stricter |
+| `a2a_optional_auth`, `federation_auth` | headers only | `/a2a`, yes (an `a2a` build); `/federation/*`, ***not built*** (no edge attached) |
+
+No gate reads the raw path to decide authorisation, and none was found to disagree with the router.
+
+Each promise next to what delivers it (`src/agent/http/route_normalisation_tests.rs` unless named):
+
+- *"Two request URLs that the router resolves to the same handler get the same authorisation decision … Resolving to
+  no handler (404 or 405) is always allowed. Resolving to a handler under a weaker decision never is"*: `Fixture::check`,
+  the oracle: the mutated request is unresolved (a 405, or a 404 with no matched route and no handler named) or has
+  the canonical's matched route, handler and decision (401, 403, or let through); a handler reached under a weaker
+  decision is reported as that.
+- *"A proptest in the lib suite, `src/agent/http/route_normalisation_tests.rs`"*, *"It is not a fuzz target"*: the
+  module is `#[cfg(test)]` under `src/agent/http/mod.rs`, so it runs in every lib run with `gateway`; 512 cases at a
+  fixed seed (`RngSeed::Fixed`), about a quarter of a second.
+- *"A failing case is kept in a checked-in regressions file"*: `proptest-regressions/agent/http/route_normalisation_tests.txt`,
+  holding the two cases the plant produced (one per build it was run in); they replay first on every run.
+- *"The router assembly moves out of `run_http_server` into a function that returns the `Router`"*: SR1's
+  `build_gateway` / `BuiltGateway`, used as they are; no seam was added.
+- *"It drives the real axum router with the real auth layers, in process"*: `Fixture::build` hands `build_gateway` the
+  routes a `GossipAgent` collected (`with_a2a`, `with_declared_routes`, `with_http_routes`). The one addition is a
+  test-side `Router::layer`, outermost, stamping the `MatchedPath` on the response; no gate reads it.
+- *"The test sends requests with `tower::ServiceExt::oneshot` … `tower`, with its `util` feature, is added as a
+  dev-dependency if it is not already reachable"*: delivered as `tower_service::Service::{poll_ready, call}`, which is
+  what `oneshot` does, through `tower-service`, already a `gateway` dependency; no dependency added.
+- *"a credential model of two scoped tokens"*: under `compliance`, `HOLDER` (every scope the routes under test
+  require, read from the declared tables and `required_scope`, no wildcard) and `LACKER` (`sr2:none`). Without
+  `compliance` no scoped token exists, and the holder is the legacy token.
+- *"a merged companion-shaped router that has one route under `/gateway/` and one declared public"*:
+  `/gateway/companion/{item}` merged with `with_http_routes`, and `/companion/status` declared public, plus
+  `/companion/report` declared gated; their handlers name themselves in a response header.
+- *"The generator takes each route pattern … from SR1's table"*: `library_routes().table()`, `A2A_ROUTES` and the
+  declared companion's table. The `/gateway` nest has no table: seven of its patterns are listed by hand (`NEST`, one
+  per shape). ***Not built:*** every nest route, and the federation edge's route.
+- *"It instantiates the pattern's parameters and applies one or more of the mutations above"*: `case()`, one to three
+  `Mutation`s, one per listed form, plus `%5C` beside the raw backslash. The `http` crate accepts a raw backslash in
+  a path, so those forms reach the router; a target it refuses to parse would be counted unresolved, as hyper
+  refuses it before any router.
+- *"Each request is sent three times … The wrong-scope bearer case is asserted only there"*: `Fixture::bearers`.
+- Promise 1, `normalised_and_canonical_urls_get_the_same_decision`; promise 2,
+  `a_fixed_table_of_known_confusions_is_unresolved_or_equal` (every form at every position on every route, 631 forms in
+  a default build, plus the listed forms spelled out, each failure naming its form).
+- Promise 3, *"A planted fault is seen failing first"*: the plant (not committed) wrapped the assembled router in a
+  normalising layer that percent-decoded unreserved characters and collapsed `//`, stashing the raw path in an
+  extension, and made `route_policy_gate`'s undeclared arm pass a request whose stashed raw path was outside
+  `/gateway/`, `/federation/` and `/a2a`, as the pre-SR1 guard did. With it, both tests failed in the default build
+  and in `--features compliance,a2a`: the property's shrunk case was `/%67ateway/companion/a`, 401 canonical and 200
+  mutated with the companion's handler, no bearer; the table listed 13 forms (`%67ateway` … `gatewa%79`, `//gateway`).
+  With the plant removed, both pass in the default, `compliance,a2a` and `tls,metrics,a2a,llm` builds.
+- *"Does not: test a reverse proxy's normalisation"*: not tested.
 
 <a id="sr3"></a>
 

@@ -987,3 +987,6 @@ mod substrate_kind_tests;
 /// Adopter-surface Y4's last promise: a record a span names, read by its hash on the node, and verified there.
 #[cfg(all(test, feature = "compliance"))]
 mod record_read_tests;
+/// SR2: URL normalisation and authorisation agree — a property over the assembled router, in process.
+#[cfg(test)]
+mod route_normalisation_tests;
