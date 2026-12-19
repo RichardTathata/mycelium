@@ -831,10 +831,6 @@ impl StageBackoff {
     }
 }
 
-/// The wasm host a `[hosts]` table asks for. D19: the engine counts fuel whenever any budget is
-/// declared (who pays is the provisioner's policy, decided per entry from its verified signer).
-/// Row D: every call is bounded in wall-clock time, metered or not — `call_deadline_ms`, or the
-/// host's `DEFAULT_CALL_DEADLINE`.
 /// Whether a stem's mesh staging pulls `entry`'s bytes: a kind this stem declares, and a line the provisioner does not
 /// refuse by name — a substrate namespace or a plumbing mark (`mycelium::capability::is_reserved_for_the_substrate`,
 /// SR9), which can never be installed here, so its bytes are neither pulled nor re-served.
@@ -843,6 +839,10 @@ fn stageable(prov: &Provisioner, entry: &crate::catalog::InstallableEntry) -> bo
         && !mycelium::capability::is_reserved_for_the_substrate(&entry.provides.namespace, &entry.provides.name)
 }
 
+/// The wasm host a `[hosts]` table asks for. D19: the engine counts fuel whenever any budget is
+/// declared (who pays is the provisioner's policy, decided per entry from its verified signer).
+/// Row D: every call is bounded in wall-clock time, metered or not — `call_deadline_ms`, or the
+/// host's `DEFAULT_CALL_DEADLINE`.
 fn wasm_host_for(h: &mycelium::HostsDecl) -> Result<WasmHost, StemError> {
     let metered = h.fuel_per_call.is_some() || h.operator_fuel_per_call.is_some();
     let host = if metered { WasmHost::metered() } else { WasmHost::new() }
