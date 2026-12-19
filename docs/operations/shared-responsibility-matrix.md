@@ -48,6 +48,7 @@ board. Mycelium contributes only as a well-documented **vendor** in your CC9 ven
 | Encryption at rest | **S** | Optional at-rest cipher hook (WS3) | Supply the cipher + key custody |
 | **Cross-domain access (federated domains)** | **S** | Bilateral, credentialed, policy-revisioned federation: a partner domain never enters membership, the native namespaces, anti-entropy or a quorum. Every call carries a credential bound to **one** export; absence is denial, with no wildcard and no default-allow. The filtered catalogue never discloses the full export list | **Populate the trust bundle deliberately** — there is no registry and no discovery of trust. Revoke **both** halves (trust *and* grant): either alone leaves half the relationship live. Set the overlap on a key rotation wider than the partner's deployment window. TLS on the federation edge **itself** ships since 2026-09-23 and is **off unless pinned**: `PartnerTrust::tls_spki_sha256` + `FederationClient::with_tls_pins`, anchored on a key you already chose rather than a CA. Also bound what a partner may send you — `CallPolicy::max_in_flight_per_partner` is **0 (unlimited) by default**, and the cap is **per gateway**. → [federation](federation.md) |
 | **Scoped authority over a resource (mandates)** | **S** | An appointment with **enumerated** operations (no wildcard), ordered by a monotonic epoch. Once a resource installs a later epoch, nothing authorised only under an earlier one can commit there — whatever the holder retries or restarts. The refusal is `MandateSuperseded`, deliberately **not** a retryable conflict | Issue, renew and withdraw appointments, and keep the three lifecycle events apart in your evidence (*expired* ≠ *withdrawn*). **One resource-side fence ships** (the wiki's store); any other resource wanting this guarantee implements it in its own atomic boundary. → [audit §8](audit.md), [guide 21](../guide/21-mandates.md) |
+| Hosted component confinement | **S** | The capability host bounds each wasm component — memory and table caps, a call deadline of at most 60 s, fuel for every non-operator publisher — and grants it no filesystem, environment, network or subprocess (the clocks and the random source are granted); it installs only entries signed by a key it trusts. Reported as `host.component_bounded`, `host.component_no_ambient` and `host.install_signed` from the policy the host attaches before `start()` — no host attaches one yet (SR3, not built yet: the stem's attachment) — ([hosted components](../features/hosted-components.md)) | Set `[hosts]` `trusted_publishers` and `fuel_per_call`; bound the host process's CPU share and memory with a cgroup or ulimit (`host.os_bounded`, which the node cannot see) |
 
 ## CC7 — System operations (monitoring, detection, response)
 
@@ -133,6 +134,10 @@ and that a line no row covers says so and why.
 | `fed.non_merger` | Cross-domain access (federated domains) (CC6) |
 | `fed.clock_agreement` | Cross-domain access (federated domains) (CC6) |
 | `trace.spans_not_evidence` | Metrics / observability (CC7) |
+| `host.component_bounded` | Hosted component confinement (CC6) |
+| `host.component_no_ambient` | Hosted component confinement (CC6) |
+| `host.install_signed` | Hosted component confinement (CC6) |
+| `host.os_bounded` | Hosted component confinement (CC6) |
 | `net.confinement` | Egress control (Confidentiality & Availability) |
 | `clock.sync` | Metrics / observability (CC7) |
 

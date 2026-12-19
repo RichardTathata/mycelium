@@ -9,6 +9,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **The capability host's confinement is reported as core guarantees** (2026-12-19, SR3's first PR;
+  `docs/plans/external-security-review-2026-12-17.md` row SR3). New `GossipAgent::attach_host_policy(HostPolicy)`:
+  the agent that owns a capability host attaches a plain-data summary of its policy (`HostPolicy::from_hosts(&[hosts])`
+  plus the host's own facts: deadline, memory and table limits, threads, `WasiGrants`) **before `start()`**; after it
+  the attachment is refused by name and counted in `late_attachments`, and a second one is refused. Four core
+  guarantees resolve from it: `host.component_bounded` (memory and table caps, a deadline of at most 60 s, no threads,
+  `fuel_per_call` for every non-operator publisher), `host.component_no_ambient` (no filesystem, environment, network
+  or subprocess; the clocks and the random source granted, and said so), `host.install_signed` (a named publisher key,
+  not `accept_unsigned`), and the external prerequisite `host.os_bounded`. With nothing attached each reads
+  `not_applicable`, and the two component ids do on a host without `wasm-component`. `GossipAgent::require_host_policy`
+  is the check a host built on an unattached node makes: refused by name under a profile that requires a `host.*` id,
+  otherwise warned and, after `start()`, counted. **Nothing changes for a running node yet:** no profile requires the
+  ids and nothing attaches a policy until SR3's following PRs (the stem's attachment, the `[hosts]` memory cap, the
+  profiles' revision, `deprecations.md` §234). The shared-responsibility matrix gains the row *Hosted component
+  confinement (CC6)*. *Check:* `cargo test --lib host_policy`.
 - **A property test: URL normalisation and authorisation agree on the gateway** (2026-12-19, SR2;
   `docs/plans/external-security-review-2026-12-17.md`). A test, no behaviour change. It drives the router
   `build_gateway` assembles, with its real credential layers, in process: the library's route table, the `/gateway`

@@ -49,6 +49,7 @@ pub(crate) mod gateway_caller;
 #[cfg(all(feature = "tls", feature = "compliance"))]
 pub(crate) mod fault_probes;
 pub(crate) mod guarantee;
+pub(crate) mod host_policy;
 /// The AE evaluator seam lives exactly where it is enforced: a gateway that can attest (`tls`
 /// carries both the caller attestation and `sha2` for the argument digest). In any other build it
 /// would be dead code — the feature-gated dead-code trap (CLAUDE.md).
@@ -1486,6 +1487,11 @@ pub(crate) struct TaskCtx {
     /// Mirror of `GossipAgent::data_at_rest_cipher` being set, for the guarantee resolver (which reads
     /// the task context, not the agent).
     pub(crate) at_rest_cipher_attached: AtomicBool,
+    /// The capability host's policy (SR3), attached before `start()` by the agent that owns the host; the `host.*`
+    /// guarantees resolve from it. `Some(policy)` once attached; **sealed** `None` by `start()` before it computes the
+    /// report, so an attachment racing the boundary fails atomically rather than landing unseen. A `OnceLock`, set
+    /// once and read lock-free: no lock-order row.
+    pub(crate) host_policy: std::sync::OnceLock<Option<host_policy::HostPolicy>>,
     /// Closure plan C4: H6's cohort budget at this provider, set via `with_cohort_budget`.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) cohort_budget: std::sync::OnceLock<Arc<provider_enforcement::ProviderBudget>>,
@@ -2169,6 +2175,7 @@ impl GossipAgent {
             started: AtomicBool::new(false),
             late_attachments: std::sync::atomic::AtomicU32::new(0),
             at_rest_cipher_attached: AtomicBool::new(false),
+            host_policy: std::sync::OnceLock::new(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             cohort_budget: std::sync::OnceLock::new(),
             #[cfg(all(feature = "gateway", feature = "tls"))]

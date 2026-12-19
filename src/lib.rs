@@ -474,6 +474,8 @@ pub use agent::egress_client;
 /// Credentials attached at egress (post-360 plan row L).
 #[cfg(feature = "gateway")]
 pub use agent::egress_credentials::{CredentialError, CredentialUse, EgressCredentials, RedactStream, Redactor};
+/// The capability host's policy, as the guarantee report reads it (SR3).
+pub use agent::host_policy::{HostPolicy, WasiGrants, HOST_CALL_DEADLINE_CAP_MS, HOST_GUARANTEE_IDS, HOST_MEMORY_LIMIT_MAX_BYTES};
 pub use agent::confinement::{ClockSync, ConfinementReport, NetworkConfinement, Setting as ConfinementSetting};
 pub use agent::guarantee::{
     GuaranteeDescriptor, GuaranteeEntry, GuaranteeId, GuaranteeKind, GuaranteeReport, ProfileRef,

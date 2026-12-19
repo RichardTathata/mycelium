@@ -464,6 +464,54 @@
       "docs": "docs/features/span-export.md"
     },
     {
+      "id": "host.component_bounded",
+      "revision": 1,
+      "subsystem": "host",
+      "kind": "node_enforced",
+      "promise": "every wasm component this node hosts runs bounded: one instance's memory (across its memories) and table elements are capped, each call and each start-up is interrupted past a wall-clock deadline of at most 60 s, the threads proposal is not compiled, and every call of an entry a non-operator publisher signed is metered by `fuel_per_call` (the operator's own entries run under `operator_fuel_per_call`, absent = unmetered). **Not covered:** a blocking host import is not interrupted by the deadline (it is checked in guest code); the CPU share and memory of the host process, which only the OS bounds (`host.os_bounded`); a `WasmHost` an embedder drives without attaching its policy, which the report does not see",
+      "needs": "a capability host's policy attached before `start()` (`GossipAgent::attach_host_policy`; SR3, not built yet: `mycelium-stem` attaching it from `[hosts]`) whose `[hosts].kinds` names `wasm-component`; a per-instance memory limit above 0 and at most 4 GiB (SR3, not built yet: the `[hosts].memory_limit_bytes` setting); `hosts.call_deadline_ms` at most 60 000; `hosts.fuel_per_call` when a non-operator publisher is trusted or `accept_unsigned` is set",
+      "enforcement_points": [
+        "mycelium_wasm_host::WasmHost::instantiate_compiled (InstanceLimits, epoch deadline, fuel)",
+        "mycelium_wasm_host::FuelPolicy::budget_for"
+      ],
+      "docs": "docs/features/hosted-components.md"
+    },
+    {
+      "id": "host.component_no_ambient",
+      "revision": 1,
+      "subsystem": "host",
+      "kind": "node_enforced",
+      "promise": "a wasm component this node hosts is granted no ambient authority beyond its host functions (KV confined to its own subtree, emit to its own kinds and the listed ones): no filesystem (no preopened directory), no environment variables or arguments, no network (every socket address refused, no name lookup) and no subprocess. **Granted, and stated rather than narrowed:** the wall and monotonic clocks and the secure random source — outside the sim seam, so a guest's own time and entropy do not replay",
+      "needs": "a capability host's policy attached before `start()` whose `[hosts].kinds` names `wasm-component`, stating a WASI context with no filesystem, environment, network or process grant (the wasm host's `WasiCtxBuilder::new().build()`)",
+      "enforcement_points": [
+        "mycelium_wasm_host::WasmHost::instantiate_compiled (WasiCtxBuilder, no preopens)",
+        "mycelium_wasm_host::confine"
+      ],
+      "docs": "docs/features/hosted-components.md"
+    },
+    {
+      "id": "host.install_signed",
+      "revision": 1,
+      "subsystem": "host",
+      "kind": "node_enforced",
+      "promise": "this node's capability host installs only an entry whose provenance verifies under a publisher key it names — a wasm component or a blob alike — never an unsigned one",
+      "needs": "a capability host's policy attached before `start()`; `hosts.trusted_publishers` non-empty and `hosts.accept_unsigned` unset",
+      "enforcement_points": [
+        "mycelium_wasm_host::Provisioner (provenance check before install)"
+      ],
+      "docs": "docs/features/hosted-components.md"
+    },
+    {
+      "id": "host.os_bounded",
+      "revision": 1,
+      "subsystem": "host",
+      "kind": "external_prerequisite",
+      "promise": "the process that hosts components has a bounded share of the machine: its CPU share and its memory are capped by the OS (a cgroup, a ulimit, a container's limits) — the in-process bounds cap one component's call, not the host's share",
+      "needs": "the deployment: a cgroup, ulimit or container limit on the node's process",
+      "enforcement_points": [],
+      "docs": "docs/features/hosted-components.md"
+    },
+    {
       "id": "net.confinement",
       "revision": 1,
       "subsystem": "deployment",

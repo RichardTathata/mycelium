@@ -379,6 +379,7 @@ fn spawn_handler_on(
         started: std::sync::atomic::AtomicBool::new(false),
         late_attachments: std::sync::atomic::AtomicU32::new(0),
         at_rest_cipher_attached: std::sync::atomic::AtomicBool::new(false),
+        host_policy: std::sync::OnceLock::new(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         cohort_budget: std::sync::OnceLock::new(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -6171,6 +6172,7 @@ async fn test_subscribe_notified_via_gossip() {
         started: std::sync::atomic::AtomicBool::new(false),
         late_attachments: std::sync::atomic::AtomicU32::new(0),
         at_rest_cipher_attached: std::sync::atomic::AtomicBool::new(false),
+        host_policy: std::sync::OnceLock::new(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         cohort_budget: std::sync::OnceLock::new(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
