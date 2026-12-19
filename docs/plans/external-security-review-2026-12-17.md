@@ -1,6 +1,6 @@
 # The external security architecture review of 2026-12-17 — four rows
 
-**Status:** rev 0.4, 2026-12-19. Rev 0.4 records SR4's audit: **SR4 is *closed on evidence*** (2026-12-19), and its
+**Status:** rev 0.5, 2026-12-19. Rev 0.5 records the decisions on **SR5–SR10**, taken 2026-12-19 by the lead under the maintainer's delegation of plan decisions, each checked against the architecture and Promise Theory: **all six are *buildable***, each on its row's recommendation, SR7 as option (b); built SR9, SR10, SR6, SR7, SR8, then SR5 (§3). Rev 0.4 records SR4's audit: **SR4 is *closed on evidence*** (2026-12-19), and its
 gaps add six *proposed* rows, **SR5–SR10**, each waiting on the maintainer's decisions (§SR4). Rev 0.3 records the maintainer's decisions of 2026-12-18, which accept all of SR1's
 and SR3's recommendations: **SR1 and SR3 are *buildable*** (decided 2026-12-18), SR1 first, and each row's decisions
 list now reads *Decided 2026-12-18*. Rev 0.2 took #1031's independent review: SR4's install and execute split was already built; SR3 attaches from `[hosts]` before `start()`; SR2's plant needs a normalising layer; SR1 supplies only the HTTP half of CR6's table. Four rows the maintainer asked for on 2026-12-17. **SR2 is
@@ -23,7 +23,7 @@ recommendations are architectural. This plan takes four of them as rows. The rev
 | Every gateway route closed unless declared public | **SR1** (buildable, decided 2026-12-18) |
 | URL normalisation and authorisation proven to agree | **SR2** (closed on evidence 2026-12-19) |
 | The capability host's confinement in the production profiles | **SR3** (closed on evidence 2026-12-19) |
-| Capability installation checked against integrity, authenticity, authorisation, confinement and lifecycle | **SR4** (closed on evidence 2026-12-19, an audit); its gaps are **SR5–SR10** (proposed) and CR7, D9 and CR4 |
+| Capability installation checked against integrity, authenticity, authorisation, confinement and lifecycle | **SR4** (closed on evidence 2026-12-19, an audit); its gaps are **SR5–SR10** (buildable, decided 2026-12-19) and CR7, D9 and CR4 |
 | Replicated state signed by its owner | **Already tracked**: the owner-signed rule and its inventory ([owner-signed-records](../wiki/dev/owner-signed-records.md)), planned by group in the critique plan (CR2–CR5, [`external-critique-2026-11-12.md`](external-critique-2026-11-12.md)). The roster half is identity-and-lifecycle §9 O16, proposed in #1025 |
 | Provenance enforced where work runs | **Already tracked**: `prov.enforcement`, required by both production profiles (`src/agent/guarantee.rs:297`, `:339`; `with_provider_enforcement`) |
 
@@ -659,8 +659,9 @@ address), so a Linux stem running one is refused under both profiles; §234 says
 
 **State (2026-12-19):** *closed on evidence* by #1049: the audit's table below, with ten characterisation tests and no
 behaviour change (review round 1 added an entry point, the MCP bridge's takeover and two rows). Its gaps went to six
-proposed rows, **SR5–SR10**, and to rows that already hold them (CR7 items 1–4, D9, CR4). SR5–SR10 are *proposed*;
-none is buildable until decided (*Decisions needed*, in each row). (Was *buildable, as an audit*.)
+proposed rows, **SR5–SR10**, and to rows that already hold them (CR7 items 1–4, D9, CR4). SR5–SR10 were
+*proposed* and are *buildable* since the decisions of 2026-12-19 (rev 0.5; each row's *Decided* paragraph). (Was
+*buildable, as an audit*.)
 
 **The five decisions** an install must make:
 
@@ -722,7 +723,7 @@ verifies, stages, publishes or executes a catalogued artifact:
 | The shadow lane | the demand pass's unloadable branch, `:1447`–`1476`, installing under `shadow_name` (`:1044`–`1046`); the promotion pass, `:1358`–`1375` | the same grep; `grep -n "shadow" mycelium-wasm-host/src/provisioner.rs` |
 | The runtimes | `WasmComponentRuntime::install` (`runtime.rs:701`), `BlobRuntime::install` (`runtime.rs:1117`) | `grep -rn "async fn install" mycelium-wasm-host/src` |
 | The library one-shot door | `WasmHost::provision` / `provision_with_fuel` / `provision_for` (`mycelium-wasm-host/src/host.rs:655`–`696`) | `grep -rn "verify_artifact(" mycelium-wasm-host/src` (outside tests: `host.rs:676`, `runtime.rs:726`, `:1092`, `mesh_source.rs:257`, `http_source.rs:114`, `tools.rs:328`), and the streamed checks `grep -rn "hasher.finalize" mycelium-wasm-host/src` (`runtime.rs:1081`, `DiskStagedSource::try_stage` at `http_source.rs:551`) |
-| The hand-wired install the operator documents *(review round 1, M1)* | `InstallableCatalog::resolve_best` (`catalog.rs:680`), then `verify_provenance` on that one entry, then `WasmHost::provision`: `docs/operations/artifacts.md:374`–`389`, `examples/coop/src/bin/catalog.rs:137`–`147`, `examples/coop/src/bin/catalog_viz.rs:315`–`342`, `examples/coop/src/bin/mcp_toolgrowth.rs:160`–`186` | `git grep -n "resolve_best(" -- '*.rs' '*.md'` |
+| The hand-wired install the operator documents *(review round 1, M1)* | `InstallableCatalog::resolve_best` (`catalog.rs:680`), then `verify_provenance` on that one entry, then `WasmHost::provision`: `docs/operations/artifacts.md:374`–`389`, `examples/coop/src/bin/catalog.rs:137`–`147` and its late joiner's `:239`–`268`, `examples/coop/src/bin/catalog_viz.rs:315`–`342`, `examples/coop/src/bin/mcp_toolgrowth.rs:160`–`186` | `git grep -n "resolve_best(" -- '*.rs' '*.md'` |
 | The librarian *(round 1, L1)* | `sync_once` (`mycelium-wasm-host/src/librarian.rs:115`–`176`) publishes the manifest's rows whose `signer` field is its publisher's (`:163`); it compares the field and checks no signature | `grep -rn "publish_installable(" mycelium-wasm-host/src` |
 | The stem's object-store mirror *(round 1, L1)* | `mycelium-wasm-host/src/bin/mycelium-stem.rs:243`–`249`: stages every manifest entry, whatever its signer, bounded by the unsigned `size_bytes` | `grep -rn "stage_artifact_bounded\|try_stage(" mycelium-wasm-host/src` |
 | The artifact CLI *(round 1, L1)* | `tools::accept` (`tools.rs:149`) and `tools::publish` (`:169`): the publisher's and the reviewer's side, writing the manifest; `tools::verify` (`:302`) checks a library | `grep -n "^pub fn" mycelium-wasm-host/src/tools.rs` |
@@ -794,9 +795,11 @@ verifies, stages, publishes or executes a catalogued artifact:
   and reads *not_configured*.
 
 *The characterisation tests added* (each passes on today's code and was seen failing against a planted change; none is
-`#[ignore]`d; a later row that changes the behaviour changes the pin in the open; each waits on the installs' own
-resolution, `installs_resolved`, not a fixed window — the one window kept, in the takeover test, waits for a native
-tool's KV registration, which has no notifier): in `mycelium-wasm-host/src/provisioner.rs`,
+`#[ignore]`d; a later row that changes the behaviour changes the pin in the open; the eight provisioner tests wait on
+the installs' own resolution, `installs_resolved` (through `sr4_settled`), not a fixed window; four of them first await
+demand through the module's older helper `declare_and_await_demand`, a poll of a structural condition bounded at one
+second (40 × 25 ms), and the takeover test keeps one bounded poll for a native tool's KV registration, which has no
+notifier; the `host.rs` and `secure_profile_tests.rs` tests wait on no install): in `mycelium-wasm-host/src/provisioner.rs`,
 `demand_confers_no_installation_authority_only_a_trusted_signature_does`,
 `without_require_provenance_demand_installs_an_unsigned_gossiped_line`,
 `any_trusted_publisher_may_provide_any_name_and_an_unsigned_hint_chooses_between_them`,
@@ -819,9 +822,9 @@ signature). New, proposed below: SR5–SR10.
 
 <a id="sr5"></a>
 
-#### SR5 · A publisher bound to the namespaces it may provide *(proposed)*
+#### SR5 · A publisher bound to the namespaces it may provide *(buildable)*
 
-**State (2026-12-19):** *proposed* by SR4; needs the maintainer's decisions (below).
+**State (2026-12-19):** *buildable* (decided 2026-12-19, below); proposed by SR4.
 
 **The gap.** Any key in `[hosts].trusted_publishers` may sign a line for any `(ns, name)`, and the line is installed
 (`any_trusted_publisher_may_provide_any_name_and_an_unsigned_hint_chooses_between_them`). What a name reaches comes with
@@ -862,11 +865,19 @@ grain: namespace, or `ns/name` patterns. *Recommendation:* namespace, with `ns/n
 (`tool`) is shared by unrelated tools. (3) Whether `host.install_signed` covers the binding or a new id
 `host.install_namespaced` does. *Recommendation:* a new id, so a profile revision can require it on its own schedule.
 
+**Decided 2026-12-19** (the lead, under delegation): all three as recommended. (1) Counted and warned for one release,
+then refused; an unbound key reads *not_configured* from the start. (2) Namespace, with `ns/name` patterns. (3) A new id,
+`host.install_namespaced`. *Why, in promises:* the signature stays the publisher's promise about its own bytes; whom the
+node accepts for a namespace is its operator's promise about the node, made in `[hosts]`; counting before refusing is
+how new refusals ship (identity-and-lifecycle §9 O3, O5, O6), so an operator sees the effect a release before it binds; a new id
+leaves `host.install_signed`'s meaning, which both production profiles require, unchanged. A contested name goes to the first
+key in `trusted_publishers`' order, the one ordered thing the operator wrote. Built last, beside CR7 (§3).
+
 <a id="sr6"></a>
 
-#### SR6 · The shadow lane's state apart from the incumbent's *(proposed)*
+#### SR6 · The shadow lane's state apart from the incumbent's *(buildable)*
 
-**State (2026-12-19):** *proposed* by SR4; needs the maintainer's decision.
+**State (2026-12-19):** *buildable* (decided 2026-12-19, below); proposed by SR4.
 
 **The gap.** A proposal no reviewer accepted runs in the shadow lane under the live lane's fuel, deadline and memory,
 and its calls are decided as its own resource, but it keeps the entry's namespace, so it reads and writes
@@ -893,11 +904,15 @@ emits; the row adds one or states the half as unpinned.
 **Size:** S. **Decision needed:** whether a shadow loses the incumbent's state for comparison. *Recommendation:* yes;
 an operator who wants a shadow compared on real state accepts it.
 
+**Decided 2026-12-19** (the lead, under delegation): yes, a subtree and signal family of its own, and a line whose
+namespace ends `.shadow` refused. *Why:* the incumbent's state is the node's promise to the incumbent's callers; a
+proposal no reviewer accepted has promised them nothing and must not be able to change what they read.
+
 <a id="sr7"></a>
 
-#### SR7 · A narrowed trust list re-decides what is hosted *(proposed)*
+#### SR7 · A narrowed trust list re-decides what is hosted *(buildable)*
 
-**State (2026-12-19):** *proposed* by SR4; needs the maintainer's decision.
+**State (2026-12-19):** *buildable* (decided 2026-12-19, below); proposed by SR4.
 
 **The gap.** In a library `Provisioner`, `require_provenance` called again with a publisher removed leaves that
 publisher's live installs serving (`a_live_install_is_not_re_decided_when_the_trust_list_changes`), until a probe
@@ -921,16 +936,25 @@ read at once would withdraw the old key's installs mid-rotation, before the new 
 *Recommendation:* **(b)**. It makes the library match the stem, needs no grace period to choose, and a restart is
 already the re-decision point the audit pinned; (a) adds a policy (the grace) that only an embedder would exercise.
 
-**Fail-first test.** (b): `require_provenance_after_the_first_round_is_refused_by_name` (today it is accepted and the
+**Fail-first test.** (b): `require_provenance_after_the_first_round_is_refused_by_name` and
+`require_reviewers_after_the_first_round_is_refused_by_name` (today each is accepted and the
 pin above holds). (a): `a_narrowed_trust_list_withdraws_once_a_trusted_line_provides_the_name` (SR4's pin flips).
 
 **Size:** S. **Decision needed:** (a) or (b).
 
+**Decided 2026-12-19** (the lead, under delegation): **(b)**, for `require_provenance` and `require_reviewers` alike.
+*Why:* a node's trust list is a promise fixed for the life of its process, as the stem's already is; a restart is the
+re-decision point, which SR4's pins show works. (a) would withdraw installs mid-rotation or need a grace only an
+embedder would set. *The refusal's form:* both setters return `()` today; each returns a `#[must_use]` `Result` whose
+error names the reason (the list is fixed after the first round), so the caller is told rather than ignored. A call as a
+statement still compiles, with the `must_use` warning; the callers in `stem.rs` and the coop `provisioning` example
+handle it; a `deprecations.md` § states the change.
+
 <a id="sr8"></a>
 
-#### SR8 · One chooser that checks before it chooses, for every hand-wired install *(proposed)*
+#### SR8 · One chooser that checks before it chooses, for every hand-wired install *(buildable)*
 
-**State (2026-12-19):** *proposed* by SR4, widened in review round 1 (M1); needs the maintainer's decision.
+**State (2026-12-19):** *buildable* (decided 2026-12-19, below); proposed by SR4, widened in review round 1 (M1).
 
 **The gap.** Two doors outside the `Provisioner` choose a catalogue line and install it without its checks:
 
@@ -939,7 +963,7 @@ pin above holds). (a): `a_narrowed_trust_list_withdraws_once_a_trusted_line_prov
   (`provision_for_instantiates_an_unsigned_unaccepted_proposal_with_no_check`). No code calls it outside
   `tests/e2e.rs`; `mycelium-wasm-host/README.md` documents it.
 - **The hand-wired install the operator documents**: `docs/operations/artifacts.md:374`–`389` and the coop examples
-  `catalog.rs:137`–`147`, `catalog_viz.rs:315`–`342` and `mcp_toolgrowth.rs:160`–`186` call `resolve_best(&filter)`,
+  `catalog.rs:137`–`147` (and its late joiner's, `:239`–`268`), `catalog_viz.rs:315`–`342` and `mcp_toolgrowth.rs:160`–`186` call `resolve_best(&filter)`,
   then `verify_provenance` on that one entry, then `WasmHost::provision`. That **chooses, then checks** — #736's defect,
   fixed in the presence pass: any member's unsigned line with a smaller `size_bytes` is the one chosen, so the guide's
   `assert!` panics and `mcp_toolgrowth`'s loop retries the same choice for ever. A trusted **proposal** goes live, not
@@ -962,11 +986,17 @@ pointing at `Provisioner` (as post-360 row J deprecated unused API), removal at 
 provisioner's own ranking reads it after its checks), with its doc saying it checks nothing and pointing at
 `resolve_trusted`.
 
+**Decided 2026-12-19** (the lead, under delegation): both as recommended — `resolve_trusted` added and the guide and
+the three examples moved onto it; `provision_for` deprecated on 2.x, removed at 3.0; `resolve_best` kept, documented
+as checking nothing. *Why:* the node promises to run only what its trust list admits; a chooser that picks before it
+checks lets any member's decoy decide what the node is offered, and so whether it installs at all.
+
 <a id="sr9"></a>
 
-#### SR9 · Substrate namespaces closed at eligibility, for every publisher *(proposed)*
+#### SR9 · Substrate namespaces closed at eligibility, for every publisher *(buildable)*
 
-**State (2026-12-19):** *proposed* by SR4 (split out of SR5 in review round 1, L5); needs none of SR5's decisions.
+**State (2026-12-19):** *buildable* (decided 2026-12-19, below); proposed by SR4 (split out of SR5 in review round 1,
+L5); needs none of SR5's decisions.
 
 **The gap.** Namespaces the substrate gives a meaning are closed unevenly. `llm-meta` is refused at eligibility
 (`provisioner.rs:771`). `schedule` is refused only when advertised (`capability_handle.rs:99`), so a line providing it
@@ -984,11 +1014,20 @@ refused at eligibility (`reserved_namespace`), counted and traced, whoever signe
 **Size:** S. **Decision needed:** the list. *Recommendation:* the four above plus `llm-meta`, kept in one constant
 beside `reserved_capability_namespace`, so a later reserved namespace is added in one place.
 
+**Decided 2026-12-19** (the lead, under delegation): the five — `llm-meta`, `schedule`, `prov-shed`, `artifact`,
+`locality` — in one constant, read **at eligibility only**: the advertise-time refusal
+(`reserved_capability_namespace`, `capability_handle.rs:99`) is unchanged, since the substrate advertises in these
+namespaces itself (the librarian's `artifact/librarian`, the provisioner's `prov-shed` marks, `mycelium-reason`'s
+`llm-meta` ads). No catalogue line in `examples/`, `docs/` or the tests provides one today, apart from SR4's `schedule`
+pin, which flips. *Why:* each of these namespaces holds a node's promise about itself, written by its own loop (the
+librarian, the provisioner, the model server, the schedule loop); a catalogue line there would have a publisher make
+that promise for the installing node, whoever signed it.
+
 <a id="sr10"></a>
 
-#### SR10 · An installed tool registers only into a vacant name *(proposed)*
+#### SR10 · An installed tool registers only into a vacant name *(buildable)*
 
-**State (2026-12-19):** *proposed* by SR4 in review round 1 (M2); needs the maintainer's decision.
+**State (2026-12-19):** *buildable* (decided 2026-12-19, below); proposed by SR4 in review round 1 (M2).
 
 **The gap.** A `tool/{name}` install's bridge registers with `register_mcp_tool_unstoppable`
 (`mycelium-wasm-host/src/runtime.rs:861`) without condition, and the newest registration of a name serves it (ER10,
@@ -1011,6 +1050,14 @@ install of `tool/x`; `x` still answers as the operator's (SR4's pin flips).
 install is refused. *Recommendation:* install and serve the kind, refuse the bridge; the install's own kind is decided at
 the provider door, and the refusal is visible.
 
+**Decided 2026-12-19** (the lead, under delegation): as recommended. *Why:* the node's earlier registrations are its
+promises to its MCP callers and stand; the install keeps its own promise, the `cap.invoke` kind, which the provider
+door decides. *Two points for the build:* "held" means held by a registration that is not this catalogue tool's own,
+so a reinstall, an upgrade or a promotion from the shadow lane of the same `tool/x` still bridges (the `own` path the
+gateway-hosted door uses, `register_tool_as(…, Some(own), …)`, `src/agent/mcp_handle.rs:200`, `:240`), and a
+withdrawal removes only a name the install took; the wasm host is another crate, so it needs a public vacant-only
+`McpHandle` method, which changes the MCP feature's page and registry entry (rule 5).
+
 **Exit (met):** the table complete over the scope, each cell cited; each gap a proposed row (SR5–SR10) or a sentence
 naming the row that holds it (CR7 items 1–4, D9, CR4); the audit's PR reviewed independently.
 
@@ -1020,8 +1067,8 @@ naming the row that holds it (CR7 items 1–4, D9, CR4); the audit's PR reviewed
 
 ## 3 · Sequence
 
-SR4 first: it is buildable and its findings may add rows. (Closed 2026-12-19; it added SR5–SR10, proposed. Once
-decided, SR5 is built beside CR7, since CR7's rollback sequence and SR5's binding meet at one check, and SR6–SR10 can go
-at any time.) SR2 can follow at any time, because it changes no behaviour.
+SR4 first: it is buildable and its findings may add rows. (Closed 2026-12-19; it added SR5–SR10, decided
+2026-12-19 and built in this order: SR9, SR10, SR6, SR7, SR8 — each small and independent — then SR5, beside CR7, since
+CR7's rollback sequence and SR5's binding meet at one check.) SR2 can follow at any time, because it changes no behaviour.
 SR1 and SR3 are buildable since the maintainer's decisions of 2026-12-18, are each a MINOR, and carry §233 and §234.
 SR1 is built before CR6, which builds on its route table afterwards.
