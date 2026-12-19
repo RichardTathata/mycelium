@@ -1,0 +1,23 @@
+# WASM guest fixture for SR3's ambient-authority tests (tests/ambient.rs). Built out-of-band for
+# wasm32-wasip2 (produces a component); the resulting .wasm is committed as a fixture so CI needs no
+# wasm toolchain. Regenerate with build.sh.
+# Standalone (not part of the parent workspace — it's a wasm32 cdylib).
+[workspace]
+
+[package]
+name = "ambient-probe-component"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.46"
+# The secure random source (`wasi:random/random`) on wasm32-wasip2.
+getrandom = "0.3"
+
+[profile.release]
+opt-level = "s"
+strip = true
