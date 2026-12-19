@@ -9,6 +9,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **`mycelium-agentfacts` declares its routes public** (2026-12-18, SR1's agentfacts PR; `deprecations.md` §233).
+  `GET /.well-known/agent-facts.json` and `GET /.well-known/agent-facts/domain.json` are handed to the gateway through
+  `DeclaredRoutes::public`, each with its reason, so on a gateway with a credential model they answer without a bearer
+  again (under SR1's first PR they answered `401`). **Source break, named by the compiler:** `agent_facts_router` is
+  gone; `mount_agent_facts(&agent, opts)` mounts the routes with `with_declared_routes`, and `agent_facts_routes(agent,
+  opts)` returns them as `DeclaredRoutes`; `AGENT_FACTS_PATH` and `DOMAIN_FACTS_PATH` name the two paths. The release
+  blocker `SR1_AGENTFACTS_UNDECLARED` and its self-test cases are removed from `scripts/check-release-blockers.sh`,
+  whose self-test reads the repository itself again; `--release` reports no blocker. *Check:* `cargo test -p
+  mycelium-agentfacts -- on_a_credentialed_gateway_each_public_route_answers_without_a_bearer
+  every_route_is_declared_public_with_a_reason`; `scripts/check-release-blockers.sh --release`.
 - **Every gateway route is closed unless declared public** (2026-12-18, SR1's first PR;
   `docs/plans/external-security-review-2026-12-17.md`; `deprecations.md` §233). **Behaviour change** on a gateway with
   a credential model. A router merged with `with_http_routes` is now gated, every route of it and its fallback:
@@ -24,9 +34,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `/stats`, `/metrics`, `/bulk/{corr_id}`, the A2A card paths, `/a2a` admitted) is read from the tables;
   `http::PUBLIC_PATHS` and `COMPANION_PUBLIC_PATHS` are gone. skillrunner's `/mgmt` now needs a bearer. A gateway with
   no credential model, the CORS preflight, the library's 404 and 405 and the wire are unchanged.
-  `mycelium-agentfacts`' two `/.well-known/agent-facts*` routes answer `401` on a credentialed gateway until SR1's
-  agentfacts PR declares them; `scripts/check-release-blockers.sh --release` refuses a release until then
-  (`SR1_AGENTFACTS_UNDECLARED`). *Check:* `cargo test --lib -- every_registered_route_is_in_the_public_set_or_closed`.
+  `mycelium-agentfacts` declares its two `/.well-known/agent-facts*` routes public in SR1's third PR (above).
+  *Check:* `cargo test --lib -- every_registered_route_is_in_the_public_set_or_closed`.
 - **`gw.extra_routes_auth` is a guarantee, and both secure profiles require it** (2026-12-18, SR1's second PR;
   `deprecations.md` §233). The class was DOC-ONLY. The guarantee (rev 1) resolves `enforced` on a gateway with a
   credential model, the predicate `gw.not_open` reads, and `not_configured` on an open one. **`secure-single-domain`

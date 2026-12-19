@@ -20,7 +20,7 @@ serde         = { version = "1.0", features = ["derive"] }
 serde_json    = "1.0.157"
 base64        = "0.22"
 ed25519-dalek = "3"
-# The edge endpoint mounts onto the agent's embedded gateway via `with_http_routes`.
+# The edge endpoint mounts onto the agent's embedded gateway declared public, via `with_declared_routes`.
 axum          = "0.8"
 
 [dev-dependencies]

@@ -2,7 +2,7 @@
 //! at the federation edge. This is selection #3 ("AgentFacts views on every example") implemented
 //! as shared infrastructure rather than a standalone demo.
 //!
-//! - [`mount`] mounts the WS-F edge router on the agent's embedded gateway (`/.well-known/
+//! - [`mount`] mounts the WS-F edge routes, declared public, on the agent's embedded gateway (`/.well-known/
 //!   agent-facts.json` — the self-certified PULL doc — plus the converged CRDT board). Must be
 //!   called **before** `agent.start()` (extra routes are consumed at startup).
 //! - [`publish_baseline`] publishes a couple of per-field-signed facts (`status`, `zone`) **after**
@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use mycelium::GossipAgent;
-use mycelium_agentfacts::{agent_facts_router, publish_field, FactsOptions};
+use mycelium_agentfacts::{mount_agent_facts, publish_field, FactsOptions};
 use serde_json::json;
 
 /// Mount the AgentFacts edge endpoint on `agent`'s gateway. `http_port` is the agent's gateway
@@ -23,7 +23,7 @@ pub fn mount(agent: &Arc<GossipAgent>, zone: &str, http_port: u16) {
         ttl_secs:  300,
         ..Default::default()
     };
-    agent.with_http_routes(agent_facts_router(Arc::clone(agent), opts));
+    mount_agent_facts(agent, opts);
 }
 
 /// Publish this depot's baseline self-signed facts onto the intra-domain CRDT board. Call after
