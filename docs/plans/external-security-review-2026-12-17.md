@@ -1022,7 +1022,8 @@ change stays live until a restart (SR7's row).
 
 #### SR10 · An installed tool registers only into a vacant name *(proposed)*
 
-**State (2026-12-19):** *proposed* by SR4 in review round 1 (M2); needs the maintainer's decision.
+**State (2026-12-19):** *closed on evidence* (built 2026-12-19, decided 2026-12-19 as recommended; evidence below);
+proposed by SR4 in review round 1 (M2).
 
 **The gap.** A `tool/{name}` install's bridge registers with `register_mcp_tool_unstoppable`
 (`mycelium-wasm-host/src/runtime.rs:861`) without condition, and the newest registration of a name serves it (ER10,
@@ -1040,6 +1041,33 @@ not the catalogue's is refused, counted (`mycelium_artifact_tool_name_held_total
 
 **Fail-first test.** `an_installed_tool_does_not_take_a_name_the_node_already_serves`: the operator's `x`, then an
 install of `tool/x`; `x` still answers as the operator's (SR4's pin flips).
+
+**Evidence (closed 2026-12-19).** Each promise beside what delivers it:
+
+- *"It registers only into a vacant name (`register_written_vacant`, as the two other doors do)"* —
+  `WasmInstalled::start_serving` (`mycelium-wasm-host/src/runtime.rs`) calls the new
+  `McpHandle::register_mcp_tool_unstoppable_vacant` (`src/agent/mcp_handle.rs`), which goes through `register_tool_as`
+  with a vacancy list, the path `register_gateway_hosted` takes: `HeldKey::register_written_vacant_or_holder`, the check
+  and the registration under one hold of the registrations' lock (no TOCTOU). Test:
+  `an_installed_tool_does_not_take_a_name_the_node_already_serves` (`provisioner.rs`; SR4's pin
+  `an_installed_tool_takes_over_a_name_the_node_already_serves`, rewritten in the open).
+- *"a name held by a registration that is not the catalogue's is refused"* — the same test: `tools/call calculate`
+  still answers as the native tool after `tool/calculate` goes live.
+- *"counted (`mycelium_artifact_tool_name_held_total`) and traced"* — the counter and a `tracing::warn!` in
+  `start_serving`'s refusal arm (no decision-trace record: no `prov.*` rule covers activation's bridge); test
+  `an_installed_tools_refused_bridge_is_counted` (`runtime.rs`), which also shows the refused install's retirement
+  withdraws nothing. Documented in `docs/operations/metrics.md`.
+- *"the install serves `cap.invoke/tool/{name}` only"* — both tests call the install's own kind and are answered.
+- *Not in the row, decided here:* **the catalogue's own registration is not "held"** — the runtime keeps the ids its
+  bridge took per name (`BridgedTools`, lock-order row 89, shared across a provisioner's WASM runtimes), passed as the
+  vacancy list's exceptions and pruned to the live ones, so a reinstall after a failed probe, a promotion or an upgrade
+  overlapping a predecessor still withdrawing still bridges: `a_reinstalled_tool_still_bridges_its_name`
+  (`provisioner.rs`) and the deterministic overlap, `a_second_install_of_a_tool_survives_the_first_ones_retirement`
+  (`runtime.rs`). **A refused install withdraws nothing** (`_mcp_tool` stays `None`). A name registered natively
+  *after* the install is still the newest and serves (ER10, unchanged).
+- Seen failing first: with the vacancy check planted out (an unconditional registration) the provisioner test saw the
+  installed component answer `calculate` and the counter test counted nothing; with the catalogue's ids planted out (an
+  empty exception list) the overlap test's second bridge was refused. Upgrade note: `deprecations.md` §236.
 
 **Size:** S. **Decision needed:** whether a refused bridge still installs (serving only its `cap.invoke` kind) or the
 install is refused. *Recommendation:* install and serve the kind, refuse the bridge; the install's own kind is decided at

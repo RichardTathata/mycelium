@@ -50,6 +50,14 @@ Tools are registered in code; an external server can also be bridged from the co
   dropping the old handle. On one node the newest registration's schema is the one `tools/{name}/{node}` carries and
   its handler the only one that serves the name; dropping the old handle writes nothing, dropping the newest writes the
   older one's schema back, and only the last tombstones the key. A bridged server's tools take part in the same way.
+- **Three doors register only into a vacant name**, so they never take a name this node already serves: a declared
+  `[[mcp_bridge]]` (below), a gateway client's `mcp/provide` stream, and, since SR10 ([§236](../guide/deprecations.md)),
+  an installed `tool/{name}` component's bridge — [`register_mcp_tool_unstoppable_vacant`](../../src/agent/mcp_handle.rs),
+  which checks and registers under one hold of the registrations' lock. An installed tool whose name is held is not
+  bridged: the refusal is counted (`mycelium_artifact_tool_name_held_total`) and logged, the holder keeps answering
+  `tools/call`, and the install still serves its own kind, `cap.invoke/tool/{name}`. The catalogue's own earlier
+  registration of the name (a reinstall's predecessor, still withdrawing) does not hold it, and an install that was
+  refused withdraws nothing. `register_mcp_tool` and `connect_mcp_server` are unconditional: the newest serves.
 - **The `tools/` value is the arguments' JSON Schema**, its top-level `description` the tool's. A WASM host before
   ER23 (R22) wrote a `{description, inputSchema}` envelope there; `tools/list` lists what such an envelope wraps, so a
   mixed fleet lists both right (`test_mcp_tools_list_unwraps_an_older_hosts_envelope`). A hosted tool's result is
