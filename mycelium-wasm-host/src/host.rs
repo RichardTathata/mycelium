@@ -500,8 +500,9 @@ impl WasmHost {
             .map(|d| u64::try_from(d.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX));
         let mut policy = mycelium::HostPolicy::from_hosts(hosts)
             .with_call_deadline_ms(deadline_ms)
-            // SR3's B1 (#1045) makes the memory limit the operator's cap (`self.memory_cap()`); until then it is fixed.
-            .with_memory_limit_bytes(Some(DEFAULT_MEMORY_LIMIT_BYTES as u64))
+            // SR3's B1: the per-instance memory limit is the operator's cap (`[hosts].memory_limit_bytes`); an entry's signed
+            // `mem_bytes` only lowers it, so the cap is the bound every instance runs under.
+            .with_memory_limit_bytes(Some(self.memory_cap()))
             .with_table_elements_limit(Some(DEFAULT_TABLE_ELEMENTS_LIMIT as u64))
             .with_threads(ENGINE_THREADS)
             .with_wasi(WASI_GRANTS);
@@ -1126,6 +1127,19 @@ mod tests {
         let host = WasmHost::new().unwrap().with_call_deadline(Some(Duration::from_micros(60_000_900)));
         assert_eq!(host.host_policy(&h).call_deadline_ms, Some(60_001));
         assert!(host.host_policy(&h).call_deadline_ms.unwrap() > mycelium::HOST_CALL_DEADLINE_CAP_MS, "past the cap");
+    }
+
+    /// SR3: the memory limit a host reports is **its** cap (`[hosts].memory_limit_bytes`, `with_memory_cap`), the bound
+    /// every instance it makes runs under — not the default. Seen failing first with the default reported: a 32 MiB host
+    /// read 256 MiB.
+    #[test]
+    fn a_host_reports_its_own_memory_cap() {
+        let h = mycelium::HostsDecl::default();
+        let capped = WasmHost::new().unwrap().with_memory_cap(32 << 20);
+        assert_eq!(capped.host_policy(&h).memory_limit_bytes, Some(32 << 20));
+        assert_eq!(WasmHost::new().unwrap().host_policy(&h).memory_limit_bytes, Some(DEFAULT_MEMORY_LIMIT_BYTES as u64));
+        // A provisioner given a host with another cap than the attached policy's is refused (`check_policy`).
+        assert_eq!(WasmHost::new().unwrap().check_policy(&capped.host_policy(&h)), Err("the memory limit"));
     }
 
     /// `deprecations.md` §200: the memory cap is the instance's total across its memories. Three memories, each grown by

@@ -38,7 +38,7 @@ pub const HOST_CALL_DEADLINE_CAP_MS: u64 = 60_000;
 
 /// The largest per-instance memory limit `host.component_bounded` reads as a bound: 4 GiB, the wasm32 address
 /// space. A limit above it bounds nothing a 32-bit guest can reach; `0` admits nothing and is no limit either.
-pub const HOST_MEMORY_LIMIT_MAX_BYTES: u64 = 4 << 30;
+pub const HOST_MEMORY_LIMIT_MAX_BYTES: u64 = crate::capability_config::MAX_HOSTED_MEMORY_LIMIT_BYTES;
 
 /// The artifact kind a host runs components of (`HOSTABLE_KINDS`' `wasm-component`). An artifact kind, not a
 /// signal kind: named `…ARTIFACT` so the gateway doors' scan of `…KIND…` constants (`substrate_kind_tests`) does not

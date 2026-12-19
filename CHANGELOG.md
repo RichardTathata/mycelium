@@ -30,13 +30,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`GossipAgent::require_activation_assessor`); `Provisioner::new` refuses a host whose deadline, limits, grants or
   metering differ from the attached policy (`WasmHost::check_policy`), and reads the policy's kinds live; an unmetered
   host reports no fuel, and a deadline is reported rounded up to the millisecond. With a host policy attached, a provisioner looser
-  than it installs nothing: `prov.eligible` (rev 4) refuses `policy_provenance` when the policy requires signed entries
+  than it installs nothing: `prov.eligible` (rev 5) refuses `policy_provenance` when the policy requires signed entries
   and no provenance is required or a key the policy does not list is trusted, and `policy_fuel` when the policy names a
   budget for the entry's publisher and the runtime would run it unmetered or under a larger one (new
   `ArtifactRuntime::fuel_budget_for`, defaulted). `GossipAgent::attach_stem` attaches the
   host policy and the assessor together or neither. The shared-responsibility matrix maps the two activation ids to
-  *Stem activation commands* (CC8). The profiles do not yet require these ids (SR3's last PR; `deprecations.md` §234's
-  part for this change is in the PR, to land with §234). *Check:* `cargo test -p mycelium-wasm-host --lib --features
+  *Stem activation commands* (CC8). The profiles do not yet require these ids (SR3's last PR). The host reports its
+  memory limit as its `[hosts].memory_limit_bytes` cap, and `HOST_MEMORY_LIMIT_MAX_BYTES` is `MAX_HOSTED_MEMORY_LIMIT_BYTES`.
+  Upgrade note: `deprecations.md` §234, "The stem's attachment and the activation guarantees". *Check:* `cargo test -p mycelium-wasm-host --lib --features
   stem,gateway -- a_stem_attaches_its_host_policy_from_hosts_before_start the_guarantee_and_the_hosts_behaviour_read_one_policy
   the_activation_ids_are_core_declared_and_the_stem_no_longer_registers_them the_stem_doctor_reads_what_the_stems_start_would
   a_late_provisioner_without_a_requiring_profile_is_warned_and_counted`.

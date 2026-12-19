@@ -182,7 +182,7 @@ the notice.
 | 228 | an operator who reads `commit_conflicts`, `mycelium_electorate_carry_conflicts_total`, the carry-conflict warning or a completion's `conflicts` while migrating between overlapping electorates with `consensus_record_acceptance_group` off at the carrier | unreleased (#1009) | read a new carry conflict as the stranded acceptance §107 describes; turn `consensus_record_acceptance_group` on at the carrier to prevent it | **No** — a counter and a report; nothing that is decided or read changes ([§228](#228-a-carry-superseded-at-the-live-record-counts-a-conflict-when-the-carriers-own-acceptor-holds-another-value-above-it-unreleased-1009)) |
 | 229 | every operator or embedder of a node that does not set `consensus_votes_to_proposer` (file, `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, or code); an operator who set it on in 2.42.0 or 2.43.0 (a plain group's votes return to the group's scope); an embedder whose in-process code reads other proposers' phase-2 votes; a dashboard or alert on `individual_flood_fallbacks`, `gossip_signals_delivered_total{kind="consensus.vote"}`, `electorate_route_floods` or a node's outbound connection count; a proposer near its `max_connections`; a verified electorate whose voters cannot dial its proposer | 2.44.0 (#874 PR 4) | nothing, to take the default; re-baseline those counters and connection counts; where an electorate's proposer cannot be dialled from its voters (about 1.7× the group scope's sends, measured), or to keep 2.43.0's default behaviour, set `consensus_votes_to_proposer = false` on the nodes concerned, in any order; to get one-send votes for a plain group, declare it an electorate | **No** — a behaviour change at run time on every node that does not opt out ([§229](#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)) |
 | 233 | an embedder or operator whose gateway has a credential model and that merges, with `with_http_routes`, a route or a fallback meant to answer without a bearer (in a `tls` build, also one under `/federation/`); an embedder whose routers register one path and method twice; an operator of `skillrunner` who opens `/mgmt` without a bearer; a tool that pins `secure-single-domain` rev 5 or `secure-multi-domain` rev 1; a caller of `mycelium_agentfacts::agent_facts_router` | unreleased (SR1) | declare such a route public with `GossipAgent::with_declared_routes` and `DeclaredRoutes::public`, with its reason; handle `start()`'s error for a route conflict (an abort under `panic = "abort"`); send a bearer to `/mgmt`; read the profiles at rev 6 and rev 2; call `mycelium_agentfacts::mount_agent_facts` | **No** — a behaviour change at run time, except `agent_facts_router`'s removal, a source break outside the ledger (a deprecated alias would compile into a silent `401`; the crates ship as git tags, not published) ([§233](#233-every-gateway-route-is-closed-unless-declared-public-unreleased-sr1)) |
-| 234 | an operator of a stem whose `[hosts]` names `wasm-component` and whose catalogue holds an entry that declares `mem_bytes`; a dashboard or alert on `mycelium_artifact_ineligible_skips_total{reason}` or on rule `prov.eligible`'s revision; a `HostsDecl` struct literal without `..Default::default()` | unreleased (SR3) | check each wasm entry's signed `mem_bytes` is at least what the component uses (or `0`), and set `[hosts].memory_limit_bytes` at or above the largest you host; read the new reason `memory_cap` and `prov.eligible` rev 4; `..Default::default()` | **No** — a behaviour change at install and at election, and an additive field; **yes** for an exhaustive `HostsDecl` literal, which will not compile ([§234](#234-the-capability-hosts-confinement-unreleased-sr3)) |
+| 234 | an operator of a stem whose `[hosts]` names `wasm-component` and whose catalogue holds an entry that declares `mem_bytes`; a dashboard or alert on `mycelium_artifact_ineligible_skips_total{reason}` or on rule `prov.eligible`'s revision; a `HostsDecl` struct literal without `..Default::default()`; an embedder that registers `confinement_guarantee` / `egress_guarantee`, calls `Provisioner::new`, or runs a provisioner looser than the host policy it attaches | unreleased (SR3) | check each wasm entry's signed `mem_bytes` is at least what the component uses (or `0`), and set `[hosts].memory_limit_bytes` at or above the largest you host; read the new reason `memory_cap` and `prov.eligible` rev 4; `..Default::default()`; call `mycelium_wasm_host::attach_before_start` before `start()` instead of registering the `stem.activation_*` guarantees, handle `Provisioner::new`'s `Result`, read `prov.eligible` rev 5's `policy_provenance` and `policy_fuel` | **No** — a behaviour change at install and at election, and an additive field; **yes** for an exhaustive `HostsDecl` literal, which will not compile ([§234](#234-the-capability-hosts-confinement-unreleased-sr3)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -10307,3 +10307,51 @@ start-up and its largest working set — or declare `0`; a value written as a he
   `mycelium-wasm-host/src/runtime.rs` (`install_state`, `ArtifactRuntime::memory_cap`),
   `mycelium-wasm-host/src/provisioner.rs` (`eligibility`, `memory_cap`), `mycelium-wasm-host/src/stem.rs`
   (`wasm_host_for`), `mycelium-wasm-host/src/rules.rs` (`prov.eligible` rev 4).
+
+### The stem's attachment and the activation guarantees (SR3's B3)
+
+**What changes.**
+
+- **`stem.activation_confined` and `stem.activation_egress` are core guarantees.** A stem attaches the assessor behind
+  them before `start()` — `mycelium_wasm_host::attach_before_start(&agent, &units)`, which `mycelium-stem` runs, or
+  `GossipAgent::attach_activation_assessor` — and no longer registers them; a registration of either id is refused as
+  a core id's. A node with no stem reads both `not_applicable`. `attach_before_start` also attaches the capability
+  host's policy (`WasmHost::host_policy`, read from the host the stem runs), so the `host.*` guarantees read the stem's
+  `[hosts]`; it attaches both or neither (`GossipAgent::attach_stem`).
+- **`Stem::start`** refuses a unit whose `[hosts]` gives a different policy than the one attached, and, when it runs
+  `[[activation]]`s with no assessor attached, is refused under a profile requiring a `stem.activation_*` id and warned
+  and counted otherwise.
+- **`Provisioner::new` returns `Result<Provisioner, GossipError>`**: refused, naming the missing attachment, when the
+  node's profile requires a `host.*` id and no host policy is attached, or when the host it is given differs from the
+  attached policy (deadline, limits, threads, WASI grants, metering); otherwise `Ok`, warned and (on a started node)
+  counted. With a policy attached it runs only the kinds the policy names, read live.
+- **`prov.eligible` rev 5**: with a host policy attached, an entry is refused when the provisioner is looser than the
+  policy — `policy_provenance` (no provenance required where the policy requires signed entries, or a trusted key the
+  policy does not list) and `policy_fuel` (unmetered, or a larger budget than the policy names, for the entry's
+  publisher).
+- **`confinement_guarantee` and `egress_guarantee` are replaced** by `confinement_assessment` and `egress_assessment`,
+  which return a `mycelium::StemAssessment`.
+
+**Why.** A profile may require only a core guarantee — a registered one refuses every node that did not register it —
+and the report must describe the host that runs (SR3).
+
+**Who is affected.** An embedder that builds a `Provisioner`, registers the two activation guarantees, or calls the two
+functions; an embedder whose provisioner is configured more loosely than the policy it attaches; a dashboard keyed on
+`prov.eligible`'s reasons or revision. `mycelium-stem` users: nothing to do.
+
+**Will the compiler tell me?** **Yes** for `Provisioner::new`'s return type and the two renamed functions — source
+breaks outside the ledger (the crates ship as git tags). No for the refusals at run time.
+
+**What you do.** Call `mycelium_wasm_host::attach_before_start(&agent, &units)` before `agent.start()` instead of
+registering the guarantees; handle `Provisioner::new`'s error (`?` or `expect`); build the host from the `[hosts]` the
+policy was read from; list every kind you run in `[hosts].kinds`; configure the provisioner's provenance and fuel at
+least as tightly as the policy.
+
+- ***Check:*** `cargo test -p mycelium-wasm-host --lib --features stem,gateway --
+  a_stem_attaches_its_host_policy_from_hosts_before_start the_guarantee_and_the_hosts_behaviour_read_one_policy
+  the_activation_ids_are_core_declared_and_the_stem_no_longer_registers_them a_stem_whose_hosts_differ_from_the_attached_policy_is_refused
+  a_provisioner_looser_than_the_attached_policy_installs_nothing a_host_reports_its_own_memory_cap`.
+- **Code:** `mycelium-wasm-host/src/stem.rs` (`attach_before_start`, `stem_doctor`, `Stem::start`),
+  `mycelium-wasm-host/src/host.rs` (`host_policy`, `check_policy`), `mycelium-wasm-host/src/provisioner.rs` (`new`,
+  `eligibility`), `src/agent/host_policy.rs` (`ActivationAssessor`, `attach_stem`, `require_activation_assessor`),
+  `src/agent/guarantee.rs` (the two descriptors), `mycelium-wasm-host/src/rules.rs` (`prov.eligible` rev 5).
