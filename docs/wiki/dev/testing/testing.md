@@ -1248,12 +1248,15 @@ checkpoint in the KV under the revoking one held as issued and writes that over 
 That is the design, not a leak: the re-assertion cannot tell its own stale wake from a member writing the identical
 first checkpoint back (#775's H1, where writing at once is the point), and `begin_revoke` says the KV may hold the
 revoking checkpoint before its sync (#794's review, K1); only `Issued::durable_seq` says what is on disk. **The rule:**
-an assertion that a held revoke is "not yet on record" reads `durable_seq`
-(`call_issuer::test_hooks::seq_and_durable_seq`), not the KV, and a test whose mint is close to its revoke drives the
-late drain itself (`reassert` called directly) so both orders run every time. The other "nothing in the gateway's KV
-before the sync" assertions in `call_cancel_tests.rs` (and `a_not_sent_dispatch_answers_within_the_bound`) share the
-race in principle but mint a running call, or wait out a 1.5 s dispatch, before the revoke, so the wake has drained;
-they are unchanged.
+an assertion that a held revoke is not yet on disk reads `durable_seq`, not the KV, and drives the late drain itself:
+`call_issuer::test_hooks::durable_around_a_late_reassertion` reads `(seq, durable_seq)`, calls `reassert`, and reads
+it again — `(Some((2, 1)), Some((2, 1)))` for a held revoke — so both orders run every time. Nothing orders the
+watcher's drain before the revoke in any test (a running call, or a 1.5 s dispatch, only makes it likely), so all six
+assertions of the old shape moved to it: the cancelled-before-sent test, the four "nothing in the gateway's KV before
+the sync" assertions in `call_cancel_tests.rs` (the two `…_while_the_revoke_write_is_held` modes, the stop-before-sync
+test, `a_cancel_whose_record_is_held_past_the_bound_…` and `mcp_notifications_cancelled_…`) and
+`a_not_sent_dispatch_answers_within_the_bound`. #1053's review planted `reassert` before the old MCP assertion and
+failed it; `a_cancel_whose_record_is_held_past_the_bound_…` failed the same way.
 
 **The harness's directories** (#1006's review). `node` and `pair_with` named their directories by port alone
 (`i4-mint-{port}`, `i4-mint-ca-{port}`) and removed them before use; ports are unique within a test process, not across

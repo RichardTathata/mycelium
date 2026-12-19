@@ -5,8 +5,11 @@
 //! **A test that holds the revoke write (`hold_revoke_writes`) to order a cancel's answer, and bounds that answer once
 //! the write is released, runs its gateway without `[persistence]` and without an evidence journal** (`no_journal`;
 //! none of them reads it). The gate is the test's stand-in for the durable write's wait, and its "answered once on
-//! disk" and "nothing in the KV before the sync" assertions read the gate (`finish_revoke`'s `before_revoke_write`),
-//! not the disk; under it a real WAL adds only the runner's disk, whose `fdatasync` has no bound of its own, and a
+//! disk" assertions read the gate (`finish_revoke`'s `before_revoke_write`), not the disk. "Not yet on disk" is read
+//! from `Issued::durable_seq`, never from the KV: the gateway's KV may hold the revoking checkpoint before its sync,
+//! because the re-assertion writes what the gateway holds as issued without an fsync (#794's review, K1), so each such
+//! test drives that write itself (`call_issuer::test_hooks::durable_around_a_late_reassertion`; the wiki's *A held
+//! revoke write is not an empty KV*). Under the gate a real WAL adds only the runner's disk, whose `fdatasync` has no bound of its own, and a
 //! `Lenient` journal up to 5 s a door decision. On PR #1000's CI a stall consistent with the disk held the released
 //! write past the F1 test's 15 s (`docs/wiki/dev/testing/testing.md`, *A held write needs no disk under it*). Without
 //! a WAL, `finish_revoke` writes through `kv_set_with_receipt`: the same gate, the same hooks, the same KV and gossip.
@@ -1334,7 +1337,7 @@ async fn the_stop_beats_the_acknowledgement_while_the_revoke_write_is_held(mode:
     let stop_took = asked.elapsed();
     assert!(stopped, "the call did not stop at the provider inside bound 1 (F = {F_MS} ms) while the gateway's revoke write was held: the forward waited for the gateway's own sync");
     assert!(!cancel.is_finished(), "cancel_call answered before its revocation was on disk");
-    assert_eq!(checkpoint_seq(&term), 1, "nothing in the gateway's KV before the sync");
+    assert_eq!(call_issuer::test_hooks::durable_around_a_late_reassertion(g.ctx(), &term), (Some((2, 1)), Some((2, 1))), "held as issued, not yet on disk, and a re-assertion is no durable write (the KV may hold the revoke before its sync, K1)");
     held.release(1);
     let receipt = tokio::time::timeout(Duration::from_secs(30), cancel).await.expect("answered once on disk").unwrap().expect("on disk");
     eprintln!("§9 O10, {mode:?}, the gateway's revoke write held: the provider's stop seen {stop_took:?} after the cancel; receipt {receipt:?}");
@@ -1507,7 +1510,7 @@ async fn the_forward_goes_out_while_the_durable_write_is_held_at_every_door() {
     let reply = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the client is answered").unwrap();
     assert!(reply.to_string().contains("cancelled"), "{reply}");
     assert!(!cancel.is_finished(), "cancel_call answered before its revocation was on disk");
-    assert_eq!(checkpoint_seq(&term), 1, "nothing in the gateway's KV before the sync");
+    assert_eq!(call_issuer::test_hooks::durable_around_a_late_reassertion(g.ctx(), &term), (Some((2, 1)), Some((2, 1))), "held as issued, not yet on disk, and a re-assertion is no durable write (the KV may hold the revoke before its sync, K1)");
     held.release(1);
     let receipt = tokio::time::timeout(Duration::from_secs(10), cancel).await.expect("answered once on disk").unwrap().expect("on disk");
     assert_eq!(receipt.class, CancelClass::Stopped, "{receipt:?}");
@@ -2787,8 +2790,7 @@ async fn a_cancel_whose_record_is_held_past_the_bound_answers_delivery_unknown()
     assert_delivery_unknown(&v);
     assert!(asked.elapsed() >= Duration::from_millis(1_000), "not before the bound: the write had its chance");
     assert_eq!(held.reached(), 1, "the write is still held");
-    let seq = serde_json::from_slice::<SignedRevocationCheckpoint>(&g.kv(&call_checkpoint_key(&g.gateway(), &term)).unwrap()).unwrap().checkpoint.seq;
-    assert_eq!(seq, 1, "nothing in the gateway's KV before its sync");
+    assert_eq!(call_issuer::test_hooks::durable_around_a_late_reassertion(g.ctx(), &term), (Some((2, 1)), Some((2, 1))), "held as issued, not yet on disk, and a re-assertion is no durable write (the KV may hold the revoke before its sync, K1)");
     assert_eq!(door_stat(&g, "door_answers_delivery_unknown"), 1, "counted");
     held.release(1);
     let sent = tokio::time::timeout(Duration::from_secs(15), answered).await.expect("the send is answered").unwrap();
@@ -3041,9 +3043,10 @@ async fn mcp_notifications_cancelled_answers_202_while_the_write_is_held() {
     assert!(until(|| held.reached() == 1, Duration::from_secs(10)).await, "the write runs on in the background");
     let (_, reply) = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the call stopped").unwrap();
     assert!(reply.contains("cancelled"), "{reply}");
-    assert_eq!(seq(), 1, "nothing in the gateway's KV before its sync");
+    assert_eq!(call_issuer::test_hooks::durable_around_a_late_reassertion(g.ctx(), &term), (Some((2, 1)), Some((2, 1))), "held as issued, not yet on disk, and a re-assertion is no durable write (the KV may hold the revoke before its sync, K1)");
     held.release(1);
-    assert!(until(|| seq() == 2, Duration::from_secs(10)).await, "the released write is applied");
+    assert!(until(|| call_issuer::test_hooks::seq_and_durable_seq(g.ctx(), &term) == Some((2, 2)), Duration::from_secs(10)).await, "the released write is on disk");
+    assert_eq!(seq(), 2, "and applied");
     // #1028's review, M4: and gossiped — the provider's KV receives the revoking checkpoint.
     let at_provider = || p.kv(&call_checkpoint_key(&g.gateway(), &term)).and_then(|b| serde_json::from_slice::<SignedRevocationCheckpoint>(&b).ok()).map_or(0, |c| c.checkpoint.seq);
     assert!(until(|| at_provider() == 2, Duration::from_secs(10)).await, "the released write is gossiped to the provider");
@@ -3086,10 +3089,7 @@ async fn a_call_cancelled_before_sent_answers_within_the_bound() {
     let cp = call_checkpoint_key(&g.gateway(), &term);
     let revoked = || g.kv(&cp).and_then(|b| serde_json::from_slice::<SignedRevocationCheckpoint>(&b).ok()).is_some_and(|c| c.checkpoint.revoked.iter().any(|t| t.as_str() == term));
     let on_disk = || call_issuer::test_hooks::seq_and_durable_seq(g.ctx(), &term);
-    assert_eq!(on_disk(), Some((2, 1)), "the revoking checkpoint is held as issued, and not yet on disk");
-    // The re-assertion's wake from the mint's write, drained late (whether or not its task drained it already).
-    let _ = call_issuer::reassert(g.ctx(), &term);
-    assert_eq!(on_disk(), Some((2, 1)), "a re-assertion is no durable write");
+    assert_eq!(call_issuer::test_hooks::durable_around_a_late_reassertion(g.ctx(), &term), (Some((2, 1)), Some((2, 1))), "held as issued, not yet on disk, and a re-assertion is no durable write (the KV may hold the revoke before its sync, K1)");
     assert_eq!(held.reached(), 1, "still held");
     held.release(1);
     assert!(until(|| on_disk() == Some((2, 2)), Duration::from_secs(10)).await, "the write ran on: the revoking checkpoint is on disk");
