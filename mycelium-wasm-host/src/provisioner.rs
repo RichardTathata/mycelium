@@ -121,7 +121,7 @@ impl Drop for InstallTaskGuard {
 /// `panicked`, `mycelium_artifact_installs_failed_total{stage="panicked"}`. The node records only a cause it observed:
 /// at a runtime shutdown this watcher is dropped with the task, and nothing is written (E1 review, ADV-1).
 ///
-/// Every resolution — success, failure, deadline, panic — then wakes [`Provisioner::installs_resolved`]'s waiters, so a
+/// Every resolution — success, failure, deadline, panic — then wakes `Provisioner::installs_resolved`'s waiters (a test seam), so a
 /// caller waits on the install's own resolution, not on a count of rounds.
 fn watch_install_task(
     task: tokio::task::JoinHandle<()>,
@@ -339,7 +339,7 @@ pub struct Provisioner {
     invocations:  InvocationLog,
     /// How long one install may run before it fails and its reservation — the name with it — is released (ER4-F1).
     install_deadline: Duration,
-    /// Woken each time an install task resolves (`watch_install_task`), for [`Self::installs_resolved`].
+    /// Woken each time an install task resolves (`watch_install_task`), for `installs_resolved` (a test seam).
     install_resolved: Arc<tokio::sync::Notify>,
 }
 
@@ -979,7 +979,8 @@ impl Provisioner {
     /// Resolves once no install is in flight — each install has succeeded, failed, passed its deadline
     /// ([`set_install_deadline`](Self::set_install_deadline)) or panicked — waking on each install's resolution rather
     /// than polling. Returns at once when none is in flight.
-    pub async fn installs_resolved(&self) {
+    #[cfg(test)]
+    pub(crate) async fn installs_resolved(&self) {
         loop {
             let notified = self.install_resolved.notified();
             tokio::pin!(notified);
