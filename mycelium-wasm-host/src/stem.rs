@@ -787,8 +787,13 @@ fn wasm_host_for(h: &mycelium::HostsDecl) -> Result<WasmHost, StemError> {
     let metered = h.fuel_per_call.is_some() || h.operator_fuel_per_call.is_some();
     let host = if metered { WasmHost::metered() } else { WasmHost::new() }
         .map_err(|e| StemError(format!("wasm host: {e}")))?;
-    Ok(match h.call_deadline_ms {
+    let host = match h.call_deadline_ms {
         Some(ms) => host.with_call_deadline(Some(Duration::from_millis(ms))),
+        None => host,
+    };
+    // SR3: the operator's memory cap (`validate()` holds it in (0, 4 GiB]); absent, the host's 256 MiB stands.
+    Ok(match h.memory_limit_bytes {
+        Some(bytes) => host.with_memory_cap(bytes),
         None => host,
     })
 }
@@ -832,6 +837,15 @@ mod tests {
         assert!(host.is_metered());
         assert_eq!(host.call_deadline(), Some(Duration::from_millis(250)));
         assert_eq!(wasm_host_for(&mycelium::HostsDecl::default()).unwrap().call_deadline(), Some(crate::host::DEFAULT_CALL_DEADLINE));
+    }
+
+    /// SR3: `[hosts].memory_limit_bytes` reaches the host the stem builds — the cap the WASM runtime limits each
+    /// install by and the provisioner elects against; absent, the host's 256 MiB stands.
+    #[test]
+    fn hosts_memory_limit_bytes_reaches_the_stems_wasm_host() {
+        let h = mycelium::HostsDecl { memory_limit_bytes: Some(32 << 20), ..Default::default() };
+        assert_eq!(wasm_host_for(&h).unwrap().memory_cap(), 32 << 20);
+        assert_eq!(wasm_host_for(&mycelium::HostsDecl::default()).unwrap().memory_cap(), crate::host::DEFAULT_MEMORY_LIMIT_BYTES as u64);
     }
 
 

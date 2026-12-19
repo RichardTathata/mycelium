@@ -258,7 +258,11 @@ artifact *consumes*, as opposed to `with_cost` (transfer-size ranking hints):
 - `mem_bytes` — the working set once live. For a model: the loaded size, not the
   file size (a 4 GB quantised model typically wants 5 GB+ activated — weights +
   KV-cache/session overhead; measure with your runtime). For a WASM component:
-  the instance memory bound you run it with.
+  the instance memory bound you run it with — **a request honoured only downward** (SR3): the instance's limit is
+  the lesser of `mem_bytes` and the host's cap (`[hosts].memory_limit_bytes`, default 256 MiB), `0` gets the cap,
+  and an entry whose `mem_bytes` is above the cap is refused at election (`prov.eligible`, reason `memory_cap`),
+  never installed with less than it signed for. Declare too little and the component's start-up or growth is
+  refused.
 - `0` = undeclared = unchecked. Declare honestly: nodes **refuse to self-elect**
   for entries whose requirements exceed their headroom
   (`headroom × available − reserved`, default 0.8 — `Provisioner::set_resource_policy`),

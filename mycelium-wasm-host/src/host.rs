@@ -337,6 +337,11 @@ pub struct WasmHost {
     /// How many guest calls a serve loop has begun on this host (counted as each enters its blocking
     /// thread, before the guest runs). Lets a test wait for a call to be in flight rather than sleep.
     serve_calls_begun: AtomicU64,
+    /// SR3: the operator's cap on one installed instance's memory, in bytes (`[hosts].memory_limit_bytes`;
+    /// [`DEFAULT_MEMORY_LIMIT_BYTES`] unless [`with_memory_cap`](Self::with_memory_cap)). The WASM runtime gives an
+    /// install [`instance_memory_limit`](Self::instance_memory_limit) of its entry's signed `mem_bytes`, and the
+    /// provisioner refuses at election an entry that asks for more than this.
+    memory_cap:    u64,
 }
 
 /// Errors from host setup / instantiation / invocation.
@@ -424,7 +429,29 @@ impl WasmHost {
         cfg.epoch_interruption(true);
         let engine = Engine::new(&cfg).map_err(|e| WasmHostError::Engine(e.to_string()))?;
         spawn_epoch_ticker(&engine)?;
-        Ok(Self { engine, metered, fuel_per_call, call_deadline: Some(DEFAULT_CALL_DEADLINE), compiles: AtomicU64::new(0), instantiations: AtomicU64::new(0), serve_calls_begun: AtomicU64::new(0) })
+        Ok(Self { engine, metered, fuel_per_call, call_deadline: Some(DEFAULT_CALL_DEADLINE), compiles: AtomicU64::new(0), instantiations: AtomicU64::new(0), serve_calls_begun: AtomicU64::new(0), memory_cap: DEFAULT_MEMORY_LIMIT_BYTES as u64 })
+    }
+
+    /// SR3: cap the memory of every instance an install on this host makes — in total across its memories, in bytes
+    /// (default [`DEFAULT_MEMORY_LIMIT_BYTES`]; a stem reads `[hosts].memory_limit_bytes`, which `validate()` holds
+    /// above 0 and at most 4 GiB). An entry's signed `mem_bytes` only lowers it ([`instance_memory_limit`](Self::instance_memory_limit)),
+    /// and the provisioner refuses an entry asking for more. A [`HostState`] built directly keeps its own limit.
+    pub fn with_memory_cap(mut self, bytes: u64) -> Self {
+        self.memory_cap = bytes;
+        self
+    }
+
+    /// The operator's cap on one installed instance's memory, in bytes.
+    pub fn memory_cap(&self) -> u64 {
+        self.memory_cap
+    }
+
+    /// The memory limit an install whose entry signed `requested` bytes (`mem_bytes`) runs under: the lesser of the
+    /// request and [`memory_cap`](Self::memory_cap) — a request is honoured only downward — and the cap when the entry
+    /// declared none (`0`).
+    pub fn instance_memory_limit(&self, requested: u64) -> usize {
+        let limit = if requested == 0 { self.memory_cap } else { requested.min(self.memory_cap) };
+        usize::try_from(limit).unwrap_or(usize::MAX)
     }
 
     /// Bound each call into an instance this host makes — and each instantiation, which runs the

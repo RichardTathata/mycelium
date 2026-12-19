@@ -560,7 +560,7 @@ pub use capability::{
 pub use capability_config::{
     CapDecl, CapabilityProbeEntry, FilterDecl, GroupDecl, HostsDecl, ActivationDecl, ACTIVATION_PLACEHOLDERS, ConfineDecl, ConfineBackend, CONFINE_PATH_PLACEHOLDERS, parse_confine_connect, EgressDecl, EgressHost, parse_activation_egress_host, ACTIVATION_EGRESS_BASE_ENV, ACTIVATION_EGRESS_PROXY_ENV, ServeDecl, LaneDecl, LaneRole, MandateDecl,
     NodeCapabilityConfig, PresenceDecl, ProbeEvent, ProbeState, RankingDecl, RuleDecl, SemverTriple,
-    TomlCapValue, TomlConstraint, HOSTABLE_KINDS,
+    TomlCapValue, TomlConstraint, HOSTABLE_KINDS, MAX_HOSTED_MEMORY_LIMIT_BYTES,
 };
 #[cfg(feature = "gateway")]
 pub use capability_config::run_capability_probes;

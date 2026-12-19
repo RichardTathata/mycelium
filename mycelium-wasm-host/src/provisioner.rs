@@ -747,6 +747,19 @@ impl Provisioner {
                 size = entry.size_bytes, budget = max, "entry exceeds install budget — not electing");
             return Err("budget");
         }
+        // SR3: an entry whose signed `mem_bytes` is above the runtime's memory cap (`[hosts].memory_limit_bytes` for a
+        // wasm component) is refused here — never installed to run with less memory than it signed for. A runtime
+        // with no cap (blob) leaves `mem_bytes` to the headroom check below.
+        if let Some(cap) = runtime.memory_cap()
+            && entry.requires.mem_bytes > cap
+        {
+            self.ineligible.fetch_add(1, Ordering::Relaxed);
+            metrics::counter!("mycelium_artifact_ineligible_skips_total", "reason" => "memory_cap")
+                .increment(1);
+            tracing::debug!(ns = %entry.provides.namespace, name = %entry.provides.name,
+                require = entry.requires.mem_bytes, cap, "memory requirement exceeds the host's memory cap — not electing");
+            return Err("memory_cap");
+        }
         if let Some((probe, headroom)) = &self.resource_policy
             && (entry.requires.mem_bytes > 0 || entry.requires.disk_bytes > 0)
         {
@@ -2071,6 +2084,58 @@ mod tests {
         assert!(prov.runtimes.contains_key(&ArtifactKind::Blob), "a declared kind registers");
         let entry = InstallableEntry::new(Capability::new("text", "echo"), ArtifactId::of(ECHO_COMPONENT));
         assert_eq!(prov.eligibility(&entry), Err("kind_not_declared"));
+        agent.shutdown().await;
+    }
+
+    /// SR3 (`docs/plans/external-security-review-2026-12-17.md`, decided 2026-12-18): **the operator's memory cap bounds
+    /// an instance, and an entry's signed `mem_bytes` only lowers it.** The echo component's start-up needs more than
+    /// 64 KiB (`a_component_cannot_grow_its_memory_past_the_cap`) and runs in 16 MiB. Under a 64 KiB cap an undeclared
+    /// entry (`mem_bytes = 0`) gets the cap and cannot start; under the 256 MiB default a 64 KiB request is its limit
+    /// and cannot start, while a 16 MiB request and an undeclared entry run. An entry asking for more than the cap is
+    /// refused at election (`memory_cap`) — never installed with less than it signed for — while a blob entry asking
+    /// as much is not (its memory is not the cap's), and an entry at the cap is eligible. (`[hosts]`' refusal of a cap
+    /// of `0` or above 4 GiB is `hosts_refuses_an_unknown_key`, in `mycelium`; the stem's wiring is
+    /// `hosts_memory_limit_bytes_reaches_the_stems_wasm_host`.) Seen failing first: the instance limit was fixed at
+    /// 256 MiB, so the 64 KiB cap and the 64 KiB request both started, and nothing refused the entry above the cap.
+    #[tokio::test]
+    async fn the_operator_memory_cap_bounds_an_instance_and_a_signed_request_only_lowers_it() {
+        use crate::runtime::{ArtifactRuntime, RuntimeCtx};
+        let agent = live_agent().await;
+        let mut source = InMemorySource::new();
+        let id = source.insert(ECHO_COMPONENT.to_vec());
+        let source: Arc<dyn ArtifactSource + Send + Sync> = Arc::new(source);
+        let installs = |cap: Option<u64>, mem_bytes: u64, name: &'static str| {
+            let (agent, source) = (Arc::clone(&agent), Arc::clone(&source));
+            async move {
+                let host = WasmHost::new().expect("engine");
+                let host = Arc::new(match cap { Some(c) => host.with_memory_cap(c), None => host });
+                let entry = InstallableEntry::new(Capability::new("text", name), id).with_requirements(0, mem_bytes);
+                let ctx = RuntimeCtx { agent, trace: None, install_token: 0, shadow: false };
+                WasmComponentRuntime::new(host).install(entry, source, ctx, Arc::new(|_, _| {})).await.map(drop).is_ok()
+            }
+        };
+        assert!(!installs(Some(64 * 1024), 0, "capped").await, "an undeclared entry runs under the operator's cap, not the default");
+        assert!(!installs(None, 64 * 1024, "asks_little").await, "a signed request below the cap is the instance's limit");
+        assert!(installs(None, 16 << 20, "asks_enough").await, "a request below the cap that the component fits in runs");
+        assert!(installs(None, 0, "undeclared").await, "an undeclared entry under the default cap runs");
+        assert!(installs(Some(32 << 20), 0, "capped_enough").await, "a cap the component fits in runs it");
+
+        // Election: above the cap refused by name; at the cap eligible; a blob's memory is not the cap's.
+        let cap = 32 << 20;
+        let host = Arc::new(WasmHost::new().expect("engine").with_memory_cap(cap));
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::clone(&source), 1.0);
+        prov.set_resource_policy(Arc::new(FixedProbe { mem: u64::MAX / 2, disk: u64::MAX / 2 }), 1.0);
+        prov.register_runtime(Arc::new(crate::runtime::BlobRuntime::new(std::env::temp_dir())));
+        let wasm = |mem: u64| InstallableEntry::new(Capability::new("text", "echo"), id).with_requirements(0, mem);
+        let before = prov.ineligible_skips();
+        assert_eq!(prov.eligibility(&wasm(cap + 1)), Err("memory_cap"));
+        assert_eq!(prov.ineligible_skips(), before + 1, "the refusal is counted");
+        assert_eq!(prov.eligibility(&wasm(cap)), Ok(()));
+        assert_eq!(prov.eligibility(&wasm(0)), Ok(()));
+        assert_eq!(prov.eligibility(&wasm(cap + 1).with_kind(ArtifactKind::Blob)), Ok(()), "a blob's memory is not the cap's");
+        // A fuel policy rebuilds the WASM runtime over the same host, and the cap holds.
+        prov.set_fuel_policy(FuelPolicy::default());
+        assert_eq!(prov.eligibility(&wasm(cap + 1)), Err("memory_cap"), "the cap survives a fuel policy");
         agent.shutdown().await;
     }
 

@@ -29,7 +29,11 @@ neither installs nor stages a component (`kind_not_declared`); `wasmtime` is con
 `mycelium` or `mycelium-core`.
 
 - `[hosts]` ([unit-file § hosts](../reference/unit-file.md#hosts)): `fuel_per_call` for entries an agent signed,
-  `operator_fuel_per_call` for the operator's own keys, and `call_deadline_ms` (default 5 s) for every call.
+  `operator_fuel_per_call` for the operator's own keys, `call_deadline_ms` (default 5 s) for every call, and
+  `memory_limit_bytes` (default 256 MiB; `0` and above 4 GiB refused) for each instance's memory. An entry's signed
+  `mem_bytes` is a request honoured only downward — the instance's limit is the lesser of the two, `0` gets the cap —
+  and an entry asking for more than the cap is refused at election (`prov.eligible`, reason `memory_cap`), never
+  installed with less memory than it signed for.
 - In code, [`WasmHost::new`](../../mycelium-wasm-host/src/host.rs) and a [`HostState`](../../mycelium-wasm-host/src/host.rs)
   per component, with [`with_protected_kinds`](../../mycelium-wasm-host/src/host.rs) for the node's own
   `protected_rpc_kinds` — only the built-in protected kinds are refused without it; the provisioner's runtime passes the

@@ -142,7 +142,7 @@
 //! lane or rule with an empty name or field; a mandate with an empty holder or scope, or one that
 //! enumerates nothing; a presence floor of zero or a ceiling below it; a `[hosts]` table naming an
 //! unknown kind, a headroom outside `(0, 1]`, a `fuel_per_call`, `operator_fuel_per_call` or
-//! `call_deadline_ms` or `install_deadline_secs` of `0`,
+//! `call_deadline_ms` or `install_deadline_secs` of `0`, a `memory_limit_bytes` of `0` or above 4 GiB,
 //! or `operator_publishers` that are not all in `trusted_publishers`; an `[[activation]]` with an
 //! empty `command`, `timeout_secs = 0`, a placeholder outside `{path} {dir} {artifact} {ns} {name}
 //! {rendered}`, `{rendered}` without `resolve_artifact_refs = true`, or in a unit whose `[hosts]`
@@ -1182,6 +1182,10 @@ impl RuleDecl {
     }
 }
 
+/// The largest `[hosts].memory_limit_bytes` a unit may set: 4 GiB, the wasm32 address space. A cap above it bounds
+/// nothing a 32-bit guest can reach, so it is refused rather than read as a limit (SR3).
+pub const MAX_HOSTED_MEMORY_LIMIT_BYTES: u64 = 4 << 30;
+
 /// The artifact kinds a hosting unit may name — the names of `ArtifactKind` in the wasm-host
 /// crate, which this crate does not depend on.
 pub const HOSTABLE_KINDS: &[&str] = &["wasm-component", "blob"];
@@ -1230,6 +1234,14 @@ pub struct HostsDecl {
     /// default (`mycelium_wasm_host::DEFAULT_INSTALL_DEADLINE`, 3 600 s). `0` is refused.
     #[serde(default)]
     pub install_deadline_secs: Option<u64>,
+    /// SR3: the most linear memory one hosted wasm component instance may hold, in bytes, in total across its
+    /// memories — the operator's cap. An entry's signed `mem_bytes` is a request honoured only **downward** (the
+    /// instance gets the lesser of the two; `0` = undeclared gets the cap), and an entry whose `mem_bytes` is above
+    /// the cap is refused at election (`prov.eligible`, reason `memory_cap`). Absent = the wasm host's
+    /// `DEFAULT_MEMORY_LIMIT_BYTES` (256 MiB). `0` and anything above [`MAX_HOSTED_MEMORY_LIMIT_BYTES`] (4 GiB, the
+    /// wasm32 address space) are refused: neither is a bound. Blob entries' memory is not set by it.
+    #[serde(default)]
+    pub memory_limit_bytes: Option<u64>,
     /// D20: the reviewer keys whose acceptance promotes a proposed entry from the shadow lane
     /// to a real load. Absent = a proposal never loads for real on this host.
     #[serde(default)]
@@ -1460,6 +1472,14 @@ impl NodeCapabilityConfig {
             }
             if h.install_deadline_secs == Some(0) {
                 return Err(invalid("hosts.install_deadline_secs", "a deadline of 0 fails every install before it starts"));
+            }
+            match h.memory_limit_bytes {
+                Some(0) => return Err(invalid("hosts.memory_limit_bytes", "a memory limit of 0 admits no component's start-up")),
+                Some(m) if m > MAX_HOSTED_MEMORY_LIMIT_BYTES => return Err(invalid(
+                    "hosts.memory_limit_bytes",
+                    format!("{m} is above 4 GiB ({MAX_HOSTED_MEMORY_LIMIT_BYTES}), the wasm32 address space: a cap there bounds nothing"),
+                )),
+                _ => {}
             }
             if !h.operator_publishers.is_empty() && h.trusted_publishers.is_empty() {
                 return Err(invalid(
@@ -2173,6 +2193,7 @@ max_providers = 4
             ("operator_fuel_per_cal = 10", "operator_fuel_per_call = 10"),
             ("call_deadline = 10", "call_deadline_ms = 10"),
             ("install_deadline = 10", "install_deadline_secs = 10"),
+            ("memory_limit = 10", "memory_limit_bytes = 10"),
             (&format!("trusted_reviewer = [\"{key}\"]"), &format!("trusted_reviewers = [\"{key}\"]")),
             ("kind = [\"blob\"]", "kinds = [\"blob\", \"wasm-component\"]"),
         ] {
@@ -2369,6 +2390,17 @@ max_providers = 4
 
         let e = refused("[hosts]\ncall_deadline_ms = 0\n");
         assert!(e.contains("hosts.call_deadline_ms") && e.contains("deadline of 0"), "{e}");
+
+        // SR3: the operator's memory cap is a bound or refused — 0 admits nothing, above 4 GiB bounds nothing.
+        let e = refused("[hosts]\nmemory_limit_bytes = 0\n");
+        assert!(e.contains("hosts.memory_limit_bytes") && e.contains("limit of 0"), "{e}");
+        let e = refused(&format!("[hosts]\nmemory_limit_bytes = {}\n", MAX_HOSTED_MEMORY_LIMIT_BYTES + 1));
+        assert!(e.contains("hosts.memory_limit_bytes") && e.contains("above 4 GiB"), "{e}");
+        let key = format!("ed25519:{}", "ab".repeat(32));
+        for ok in [1, 64 << 20, MAX_HOSTED_MEMORY_LIMIT_BYTES] {
+            NodeCapabilityConfig::from_toml_str(&format!("[hosts]\nkinds = [\"wasm-component\"]\ntrusted_publishers = [\"{key}\"]\nmemory_limit_bytes = {ok}\n"))
+                .unwrap_or_else(|e| panic!("memory_limit_bytes = {ok}: {e}"));
+        }
 
         let e = refused("[hosts]\ninstall_deadline_secs = 0\n");
         assert!(e.contains("hosts.install_deadline_secs") && e.contains("deadline of 0"), "{e}");
