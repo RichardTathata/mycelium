@@ -659,8 +659,9 @@ address), so a Linux stem running one is refused under both profiles; §234 says
 
 **State (2026-12-19):** *closed on evidence* by #1049: the audit's table below, with ten characterisation tests and no
 behaviour change (review round 1 added an entry point, the MCP bridge's takeover and two rows). Its gaps went to six
-proposed rows, **SR5–SR10**, and to rows that already hold them (CR7 items 1–4, D9, CR4). SR5–SR10 are *proposed*;
-none is buildable until decided (*Decisions needed*, in each row). (Was *buildable, as an audit*.)
+proposed rows, **SR5–SR10**, and to rows that already hold them (CR7 items 1–4, D9, CR4). SR5–SR10 were
+*proposed* and are *buildable* since the decisions of 2026-12-19 (rev 0.5; each row's *Decided* paragraph). (Was
+*buildable, as an audit*.)
 
 **The five decisions** an install must make:
 
@@ -722,7 +723,7 @@ verifies, stages, publishes or executes a catalogued artifact:
 | The shadow lane | the demand pass's unloadable branch, `:1447`–`1476`, installing under `shadow_name` (`:1044`–`1046`); the promotion pass, `:1358`–`1375` | the same grep; `grep -n "shadow" mycelium-wasm-host/src/provisioner.rs` |
 | The runtimes | `WasmComponentRuntime::install` (`runtime.rs:701`), `BlobRuntime::install` (`runtime.rs:1117`) | `grep -rn "async fn install" mycelium-wasm-host/src` |
 | The library one-shot door | `WasmHost::provision` / `provision_with_fuel` / `provision_for` (`mycelium-wasm-host/src/host.rs:655`–`696`) | `grep -rn "verify_artifact(" mycelium-wasm-host/src` (outside tests: `host.rs:676`, `runtime.rs:726`, `:1092`, `mesh_source.rs:257`, `http_source.rs:114`, `tools.rs:328`), and the streamed checks `grep -rn "hasher.finalize" mycelium-wasm-host/src` (`runtime.rs:1081`, `DiskStagedSource::try_stage` at `http_source.rs:551`) |
-| The hand-wired install the operator documents *(review round 1, M1)* | `InstallableCatalog::resolve_best` (`catalog.rs:680`), then `verify_provenance` on that one entry, then `WasmHost::provision`: `docs/operations/artifacts.md:374`–`389`, `examples/coop/src/bin/catalog.rs:137`–`147`, `examples/coop/src/bin/catalog_viz.rs:315`–`342`, `examples/coop/src/bin/mcp_toolgrowth.rs:160`–`186` | `git grep -n "resolve_best(" -- '*.rs' '*.md'` |
+| The hand-wired install the operator documents *(review round 1, M1)* | `InstallableCatalog::resolve_best` (`catalog.rs:680`), then `verify_provenance` on that one entry, then `WasmHost::provision`: `docs/operations/artifacts.md:374`–`389`, `examples/coop/src/bin/catalog.rs:137`–`147` and its late joiner's `:239`–`268`, `examples/coop/src/bin/catalog_viz.rs:315`–`342`, `examples/coop/src/bin/mcp_toolgrowth.rs:160`–`186` | `git grep -n "resolve_best(" -- '*.rs' '*.md'` |
 | The librarian *(round 1, L1)* | `sync_once` (`mycelium-wasm-host/src/librarian.rs:115`–`176`) publishes the manifest's rows whose `signer` field is its publisher's (`:163`); it compares the field and checks no signature | `grep -rn "publish_installable(" mycelium-wasm-host/src` |
 | The stem's object-store mirror *(round 1, L1)* | `mycelium-wasm-host/src/bin/mycelium-stem.rs:243`–`249`: stages every manifest entry, whatever its signer, bounded by the unsigned `size_bytes` | `grep -rn "stage_artifact_bounded\|try_stage(" mycelium-wasm-host/src` |
 | The artifact CLI *(round 1, L1)* | `tools::accept` (`tools.rs:149`) and `tools::publish` (`:169`): the publisher's and the reviewer's side, writing the manifest; `tools::verify` (`:302`) checks a library | `grep -n "^pub fn" mycelium-wasm-host/src/tools.rs` |
@@ -794,10 +795,11 @@ verifies, stages, publishes or executes a catalogued artifact:
   and reads *not_configured*.
 
 *The characterisation tests added* (each passes on today's code and was seen failing against a planted change; none is
-`#[ignore]`d; a later row that changes the behaviour changes the pin in the open; the tests SR4 added wait on the
-installs' own resolution, `installs_resolved`, not a fixed window; five of them first await demand through the module's
-older helper `declare_and_await_demand`, a poll of a structural condition bounded at one second (40 × 25 ms), and the
-takeover test keeps one bounded wait for a native tool's KV registration, which has no notifier): in `mycelium-wasm-host/src/provisioner.rs`,
+`#[ignore]`d; a later row that changes the behaviour changes the pin in the open; the eight provisioner tests wait on
+the installs' own resolution, `installs_resolved` (through `sr4_settled`), not a fixed window; four of them first await
+demand through the module's older helper `declare_and_await_demand`, a poll of a structural condition bounded at one
+second (40 × 25 ms), and the takeover test keeps one bounded poll for a native tool's KV registration, which has no
+notifier; the `host.rs` and `secure_profile_tests.rs` tests wait on no install): in `mycelium-wasm-host/src/provisioner.rs`,
 `demand_confers_no_installation_authority_only_a_trusted_signature_does`,
 `without_require_provenance_demand_installs_an_unsigned_gossiped_line`,
 `any_trusted_publisher_may_provide_any_name_and_an_unsigned_hint_chooses_between_them`,
@@ -934,7 +936,8 @@ read at once would withdraw the old key's installs mid-rotation, before the new 
 *Recommendation:* **(b)**. It makes the library match the stem, needs no grace period to choose, and a restart is
 already the re-decision point the audit pinned; (a) adds a policy (the grace) that only an embedder would exercise.
 
-**Fail-first test.** (b): `require_provenance_after_the_first_round_is_refused_by_name` (today it is accepted and the
+**Fail-first test.** (b): `require_provenance_after_the_first_round_is_refused_by_name` and
+`require_reviewers_after_the_first_round_is_refused_by_name` (today each is accepted and the
 pin above holds). (a): `a_narrowed_trust_list_withdraws_once_a_trusted_line_provides_the_name` (SR4's pin flips).
 
 **Size:** S. **Decision needed:** (a) or (b).
@@ -942,7 +945,10 @@ pin above holds). (a): `a_narrowed_trust_list_withdraws_once_a_trusted_line_prov
 **Decided 2026-12-19** (the lead, under delegation): **(b)**, for `require_provenance` and `require_reviewers` alike.
 *Why:* a node's trust list is a promise fixed for the life of its process, as the stem's already is; a restart is the
 re-decision point, which SR4's pins show works. (a) would withdraw installs mid-rotation or need a grace only an
-embedder would set.
+embedder would set. *The refusal's form:* both setters return `()` today; each returns a `#[must_use]` `Result` whose
+error names the reason (the list is fixed after the first round), so the caller is told rather than ignored. A call as a
+statement still compiles, with the `must_use` warning; the callers in `stem.rs` and the coop `provisioning` example
+handle it; a `deprecations.md` § states the change.
 
 <a id="sr8"></a>
 
@@ -957,7 +963,7 @@ embedder would set.
   (`provision_for_instantiates_an_unsigned_unaccepted_proposal_with_no_check`). No code calls it outside
   `tests/e2e.rs`; `mycelium-wasm-host/README.md` documents it.
 - **The hand-wired install the operator documents**: `docs/operations/artifacts.md:374`–`389` and the coop examples
-  `catalog.rs:137`–`147`, `catalog_viz.rs:315`–`342` and `mcp_toolgrowth.rs:160`–`186` call `resolve_best(&filter)`,
+  `catalog.rs:137`–`147` (and its late joiner's, `:239`–`268`), `catalog_viz.rs:315`–`342` and `mcp_toolgrowth.rs:160`–`186` call `resolve_best(&filter)`,
   then `verify_provenance` on that one entry, then `WasmHost::provision`. That **chooses, then checks** — #736's defect,
   fixed in the presence pass: any member's unsigned line with a smaller `size_bytes` is the one chosen, so the guide's
   `assert!` panics and `mcp_toolgrowth`'s loop retries the same choice for ever. A trusted **proposal** goes live, not
@@ -1009,8 +1015,13 @@ refused at eligibility (`reserved_namespace`), counted and traced, whoever signe
 beside `reserved_capability_namespace`, so a later reserved namespace is added in one place.
 
 **Decided 2026-12-19** (the lead, under delegation): the five — `llm-meta`, `schedule`, `prov-shed`, `artifact`,
-`locality` — in one constant. *Why:* those namespaces carry the substrate's own promises to every member; no
-publisher can speak in them for a node, whoever signed the line.
+`locality` — in one constant, read **at eligibility only**: the advertise-time refusal
+(`reserved_capability_namespace`, `capability_handle.rs:99`) is unchanged, since the substrate advertises in these
+namespaces itself (the librarian's `artifact/librarian`, the provisioner's `prov-shed` marks, `mycelium-reason`'s
+`llm-meta` ads). No catalogue line in `examples/`, `docs/` or the tests provides one today, apart from SR4's `schedule`
+pin, which flips. *Why:* each of these namespaces holds a node's promise about itself, written by its own loop (the
+librarian, the provisioner, the model server, the schedule loop); a catalogue line there would have a publisher make
+that promise for the installing node, whoever signed it.
 
 <a id="sr10"></a>
 
@@ -1041,7 +1052,11 @@ the provider door, and the refusal is visible.
 
 **Decided 2026-12-19** (the lead, under delegation): as recommended. *Why:* the node's earlier registrations are its
 promises to its MCP callers and stand; the install keeps its own promise, the `cap.invoke` kind, which the provider
-door decides.
+door decides. *Two points for the build:* "held" means held by a registration that is not this catalogue tool's own,
+so a reinstall, an upgrade or a promotion from the shadow lane of the same `tool/x` still bridges (the `own` path the
+gateway-hosted door uses, `register_tool_as(…, Some(own), …)`, `src/agent/mcp_handle.rs:200`, `:240`), and a
+withdrawal removes only a name the install took; the wasm host is another crate, so it needs a public vacant-only
+`McpHandle` method, which changes the MCP feature's page and registry entry (rule 5).
 
 **Exit (met):** the table complete over the scope, each cell cited; each gap a proposed row (SR5–SR10) or a sentence
 naming the row that holds it (CR7 items 1–4, D9, CR4); the audit's PR reviewed independently.

@@ -182,7 +182,7 @@ then relayed once more from the counter's data; forwarding stays unconditional (
 and an entity's ownership lifecycle are an open question for the maintainer, not a row.
 
 [`external-security-review-2026-12-17.md`](external-security-review-2026-12-17.md) — **the external security
-architecture review of 2026-12-17: four rows** (rev 0.3, 2026-12-18; the maintainer asked for the rows on 2026-12-17 and decided SR1's and SR3's questions on 2026-12-18). The
+architecture review of 2026-12-17: four rows** (rev 0.5, 2026-12-19; the maintainer asked for the rows on 2026-12-17 and decided SR1's and SR3's questions on 2026-12-18). The
 review read v2.43.0's documentation only and reports no confirmed vulnerability; its other points are already tracked
 (owner-signed records and §9 O16; `prov.enforcement` in both profiles). **SR1**, every gateway route closed unless
 declared public: a default-closed layer deciding on the matched route, and route policy at registration, which gives
