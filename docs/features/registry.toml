@@ -38,10 +38,10 @@ name = "Activation egress proxy"
 page = "activation-egress-proxy.md"
 example = "none"
 example_watch = ["activation_egress", "egress_proxy"]
-ids = ["unit:[activation.confine.egress]", "rule:prov.activation_egress", "companion-guarantee:stem.activation_egress"]
+ids = ["unit:[activation.confine.egress]", "rule:prov.activation_egress", "guarantee:stem.activation_egress"]
 links = ["concept:activation", "concept:stem", "concept:credential-binding", "unit:[activation.confine]",
          "rule:prov.activation", "guarantee:egress.credentials", "guarantee:egress.allow_list",
-         "companion-guarantee:stem.activation_confined", "cargo:mycelium-wasm-host/gateway",
+         "guarantee:stem.activation_confined", "cargo:mycelium-wasm-host/gateway",
          "cargo:mycelium-wasm-host/llm"]
 
 [[feature]]
@@ -463,7 +463,7 @@ name = "Confined activations"
 page = "confined-activations.md"
 example = "none"
 example_watch = ["confined_activation", "activation_confine"]
-ids = ["unit:[activation.confine]", "companion-guarantee:stem.activation_confined"]
+ids = ["unit:[activation.confine]", "guarantee:stem.activation_confined"]
 
 [[feature]]
 name = "Serving a model as a skill"

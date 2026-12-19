@@ -42,6 +42,7 @@ fn usage() -> ! {
              --tick-ms <n>              provisioner tick (default 500)\n\
              --self-elect <p>           self-election probability per round (default 0.5)\n\
              --trace-dir <dir>          write the decision trace (decisions.jsonl + its counters) there on shutdown\n\
+             --doctor                   print the readiness report this stem would start with, and exit (1 if refused)\n\
          -h, --help"
     );
     std::process::exit(2)
@@ -73,6 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut trace_dir: Option<String> = None;
     let mut manifest_source: Option<String> = None;
     let mut stage_dir: Option<String> = None;
+    let mut doctor = false;
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -101,6 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--manifest-source" => manifest_source = Some(val()),
 
             "--stage-dir" => stage_dir = Some(val()),
+            "--doctor" => doctor = true,
             // One line, the crate's version: what the release workflow's smoke runs (adopter-surface X0).
             "-V" | "--version" => { println!("mycelium-stem {}", env!("CARGO_PKG_VERSION")); std::process::exit(0) }
             _ => usage(),
@@ -108,6 +111,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let Some(units_path) = units_path else { usage() };
     let units = NodeCapabilityConfig::load_from_file(&units_path)?;
+    // SR3 (#1044's review, M2): the readiness report of this stem, as its start would compute it — the node built from
+    // `-c` (or the environment) and never started, with the stem's own pre-start attachment. `-p`, `--host` and `-r`
+    // are not applied: the doctor reads the configuration file and the environment, as `mycelium doctor` does.
+    if doctor {
+        let d = tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(async {
+            mycelium_wasm_host::activation_sandbox::settle_seatbelt().await;
+            mycelium_wasm_host::stem_doctor(config_path.as_deref().map(std::path::Path::new), &units)
+        });
+        print!("{}", d.render());
+        std::process::exit(if d.refusal.is_some() { 1 } else { 0 });
+    }
 
     let mut config = match config_path {
         Some(p) => GossipConfig::load_from_file(p)?,
@@ -187,15 +201,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 agent.with_http_routes(mycelium_wasm_host::artifact_router(Arc::clone(&agent), trusted, librarian_publisher));
             }
         }
-        // Post-360 row M: the guarantee report (`GET /gateway/guarantees`, the start-time log block) says
-        // whether this stem's activations run confined, unconfined, or are refused — registered before
-        // start(), the lifecycle boundary after which a registration is refused.
         // ER36 (R15-02): settle whether Seatbelt can apply a profile here — off the async runtime — before the
-        // guarantees that read it are registered and the first activation is prepared.
+        // guarantees that read it are reported and the first activation is prepared.
         mycelium_wasm_host::activation_sandbox::settle_seatbelt().await;
-        agent.register_guarantee(mycelium_wasm_host::confinement_guarantee(&units))?;
-        // Rows L and M: whether each activation reaches other hosts only through its egress proxy, by name.
-        agent.register_guarantee(mycelium_wasm_host::egress_guarantee(&units))?;
+        // SR3: the capability host's policy (from `[hosts]`, read from the host it configures) and the activation
+        // assessor behind `stem.activation_confined` / `stem.activation_egress` — core guarantees, attached before
+        // start(), the lifecycle boundary after which an attachment is refused. `--doctor` runs this same function.
+        mycelium_wasm_host::attach_before_start(&agent, &units)?;
         agent.start().await?;
 
         let _librarian = match (&librarian, &library) {

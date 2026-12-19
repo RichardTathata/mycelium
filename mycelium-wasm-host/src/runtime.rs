@@ -285,6 +285,14 @@ pub trait ArtifactRuntime: Send + Sync {
         None
     }
 
+    /// SR3 (#1047's review, M3): whether this runtime meters an entry of this kind, and the fuel budget an entry signed
+    /// by `signer` would run under — `Some(None)` metered-capable but unbounded for that signer, `None` (the default)
+    /// for a kind that runs no guest code under fuel (a blob). The provisioner refuses an entry when the attached host
+    /// policy names a budget for its publisher and this says there is none.
+    fn fuel_budget_for(&self, _signer: &[u8]) -> Option<Option<u64>> {
+        None
+    }
+
     /// Pull (from `source`), verify, and bring the artifact live. May be long-running (a
     /// multi-GB blob) — the provisioner runs it as a background task against an `Installing`
     /// reservation, never blocking the provision tick. The returned install must have a live inbound
@@ -680,6 +688,14 @@ impl ArtifactRuntime for WasmComponentRuntime {
 
     fn memory_cap(&self) -> Option<u64> {
         Some(self.host.memory_cap())
+    }
+
+    fn fuel_budget_for(&self, signer: &[u8]) -> Option<Option<u64>> {
+        // The budget `install` gives the entry, computed the same way.
+        Some(match &self.policy {
+            Some(p) => p.budget_for(signer),
+            None => self.host.fuel_per_call(),
+        })
     }
 
     async fn install(

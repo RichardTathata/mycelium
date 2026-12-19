@@ -9,6 +9,38 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **A stem attaches its capability host's policy and its activation assessor before start; `Provisioner::new` is
+  fallible** (2026-12-19, SR3's B3; `docs/plans/external-security-review-2026-12-17.md` row SR3). New
+  `mycelium_wasm_host::attach_before_start(&agent, &units)`, which `mycelium-stem` runs before `agent.start()`: the
+  `host.*` guarantees resolve from `WasmHost::host_policy(&[hosts])` — `[hosts]`' kinds, fuel and provenance, and the
+  host's own deadline, memory and table limits, threads and WASI grants, read from the host `Stem::start` configures its
+  provisioner from, so the report and the behaviour read one source. **`stem.activation_confined` and
+  `stem.activation_egress` are core guarantees**, resolved from a `mycelium::ActivationAssessor` the stem attaches
+  (`GossipAgent::attach_activation_assessor`, refused after `start()` and counted), read live as before (ER36); a node
+  with no stem reads both `not_applicable`, and a registration of either is refused as a core id. New
+  `mycelium-stem --doctor` and `mycelium_wasm_host::stem_doctor`: `doctor::run_attached` with the same attachment, so the
+  doctor's verdict is the start's. **Source breaks, named by the compiler:** `Provisioner::new` returns
+  `Result<Provisioner, GossipError>` — refused by name when the node's profile requires a `host.*` id and no host policy is
+  attached, otherwise warned and, on a started node, counted in `late_attachments` — and runs only the kinds an attached
+  policy names (`restrict_kinds` cannot widen past them); `confinement_guarantee` and `egress_guarantee` are replaced by
+  `confinement_assessment` and `egress_assessment`, which return a `mycelium::StemAssessment`. `HostPolicy`'s
+  non-operator test compares publisher keys as keys. **What runs must be what is reported:** `Stem::start` refuses a
+  unit whose `[hosts]` differs from the attached host policy, naming the field, and, when it runs `[[activation]]`s with
+  no assessor attached, is refused under a profile requiring a `stem.activation_*` id and warned and counted otherwise
+  (`GossipAgent::require_activation_assessor`); `Provisioner::new` refuses a host whose deadline, limits, grants or
+  metering differ from the attached policy (`WasmHost::check_policy`), and reads the policy's kinds live; an unmetered
+  host reports no fuel, and a deadline is reported rounded up to the millisecond. With a host policy attached, a provisioner looser
+  than it installs nothing: `prov.eligible` (rev 5) refuses `policy_provenance` when the policy requires signed entries
+  and no provenance is required or a key the policy does not list is trusted, and `policy_fuel` when the policy names a
+  budget for the entry's publisher and the runtime would run it unmetered or under a larger one (new
+  `ArtifactRuntime::fuel_budget_for`, defaulted). `GossipAgent::attach_stem` attaches the
+  host policy and the assessor together or neither. The shared-responsibility matrix maps the two activation ids to
+  *Stem activation commands* (CC8). The profiles do not yet require these ids (SR3's last PR). The host reports its
+  memory limit as its `[hosts].memory_limit_bytes` cap, and `HOST_MEMORY_LIMIT_MAX_BYTES` is `MAX_HOSTED_MEMORY_LIMIT_BYTES`.
+  Upgrade note: `deprecations.md` §234, "The stem's attachment and the activation guarantees". *Check:* `cargo test -p mycelium-wasm-host --lib --features
+  stem,gateway -- a_stem_attaches_its_host_policy_from_hosts_before_start the_guarantee_and_the_hosts_behaviour_read_one_policy
+  the_activation_ids_are_core_declared_and_the_stem_no_longer_registers_them the_stem_doctor_reads_what_the_stems_start_would
+  a_late_provisioner_without_a_requiring_profile_is_warned_and_counted`.
 - **The operator caps a hosted wasm component's memory in `[hosts]`, and an entry's signed `mem_bytes` only lowers it**
   (2026-12-19, SR3's B1; `docs/plans/external-security-review-2026-12-17.md` row SR3, decided 2026-12-18). New
   `[hosts].memory_limit_bytes` (default 256 MiB, the wasm host's `DEFAULT_MEMORY_LIMIT_BYTES`; `0` and anything above

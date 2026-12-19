@@ -193,7 +193,7 @@ fn the_egress_guarantee_says_which_applies() {
         let units = mycelium::NodeCapabilityConfig::from_toml_str(&format!("[hosts]\nkinds = [\"blob\"]\naccept_unsigned = true\n{activations}")).unwrap();
         let id = mycelium::NodeId::new("127.0.0.1", mycelium::test_util::alloc_port()).unwrap();
         let agent = mycelium::GossipAgent::new(id, mycelium::GossipConfig::default());
-        agent.register_guarantee(egress_guarantee(&units)).expect("registered before start");
+        crate::attach_before_start(&agent, &units).expect("attached before start");
         let r = agent.guarantee_report();
         let e = r.entry("stem.activation_egress").expect("the report carries it");
         (e.resolution.state().to_string(), format!("{:?}", e.resolution))

@@ -120,7 +120,16 @@ impl Drop for InstallTaskGuard {
 /// Await an install task and record a panic only when tokio reports one (`JoinError::is_panic`): `prov.install`
 /// `panicked`, `mycelium_artifact_installs_failed_total{stage="panicked"}`. The node records only a cause it observed:
 /// at a runtime shutdown this watcher is dropped with the task, and nothing is written (E1 review, ADV-1).
-fn watch_install_task(task: tokio::task::JoinHandle<()>, trace: Option<Arc<Trace>>, trigger: String, target: String) {
+///
+/// Every resolution — success, failure, deadline, panic — then wakes `Provisioner::installs_resolved`'s waiters (a test seam), so a
+/// caller waits on the install's own resolution, not on a count of rounds.
+fn watch_install_task(
+    task: tokio::task::JoinHandle<()>,
+    trace: Option<Arc<Trace>>,
+    trigger: String,
+    target: String,
+    resolved: Arc<tokio::sync::Notify>,
+) {
     tokio::spawn(async move {
         if let Err(e) = task.await
             && e.is_panic()
@@ -131,6 +140,7 @@ fn watch_install_task(task: tokio::task::JoinHandle<()>, trace: Option<Arc<Trace
                 t.record("prov.install", trigger, OutcomeKind::Refusal, "panicked", target, Vec::new(), None);
             }
         }
+        resolved.notify_waiters();
     });
 }
 
@@ -329,6 +339,8 @@ pub struct Provisioner {
     invocations:  InvocationLog,
     /// How long one install may run before it fails and its reservation — the name with it — is released (ER4-F1).
     install_deadline: Duration,
+    /// Woken each time an install task resolves (`watch_install_task`), for `installs_resolved` (a test seam).
+    install_resolved: Arc<tokio::sync::Notify>,
 }
 
 use crate::runtime::TraceCtx as Trace;
@@ -377,24 +389,51 @@ fn demand_inputs(demand: &mycelium::DemandStatus, hosted: usize) -> Vec<InputSna
     ]
 }
 
+/// The artifact kinds a host policy names (an unknown name, which `[hosts]` validation refuses, names none).
+fn policy_kinds_of(policy: &mycelium::HostPolicy) -> Vec<ArtifactKind> {
+    policy.kinds.iter().filter_map(|k| crate::tools::kind_from_name(k)).collect()
+}
+
 impl Provisioner {
     /// Build a provisioner that self-elects with probability `self_elect_p` (use `1.0` for a
     /// single provisioner; lower for a fleet of them). Registers the WASM-component runtime over
     /// `host`; add other kinds via [`register_runtime`](Self::register_runtime).
+    ///
+    /// **SR3: fallible** (`deprecations.md` §234). The node reports its capability host from the policy attached before
+    /// `start()` (`GossipAgent::attach_host_policy`; a stem's is attached by `crate::attach_before_start`). With one
+    /// attached, the provisioner runs only the kinds it names. With none: **refused, by name,** when the node's profile
+    /// requires a `host.*` guarantee — it would host while its report read *not_applicable* — and otherwise warned
+    /// and, on a started node, counted in `late_attachments` (`GossipAgent::require_host_policy`).
     pub fn new(
         agent: Arc<GossipAgent>,
         host: Arc<WasmHost>,
         catalog: InstallableCatalog,
         source: Arc<dyn ArtifactSource + Send + Sync>,
         self_elect_p: f64,
-    ) -> Self {
+    ) -> Result<Self, mycelium::GossipError> {
+        agent.require_host_policy("Provisioner::new")?;
+        // #1047's review, M2: the attached policy must describe the host this provisioner runs on — its deadline,
+        // limits, threads, WASI grants, and metering wherever the policy names fuel — or the report reads one host while
+        // another runs.
+        if let Some(policy) = agent.host_policy()
+            && let Err(differs) = host.check_policy(policy)
+        {
+            return Err(mycelium::GossipError::InvalidField {
+                field: "host_policy",
+                reason: format!(
+                    "Provisioner::new: the node's attached host policy does not describe the host it was given ({differs} \
+                     differs) — build the host from the same `[hosts]` the policy was read from (`WasmHost::host_policy`)"
+                ),
+            });
+        }
+        let policy_kinds: Option<Vec<ArtifactKind>> = agent.host_policy().map(policy_kinds_of);
         let invocations: InvocationLog = Arc::new(Mutex::new(std::collections::VecDeque::new()));
         let mut runtimes: HashMap<ArtifactKind, Arc<dyn ArtifactRuntime>> = HashMap::new();
         runtimes.insert(
             ArtifactKind::WasmComponent,
             Arc::new(WasmComponentRuntime::new(Arc::clone(&host)).with_invocation_log(Arc::clone(&invocations))),
         );
-        Self {
+        let mut prov = Self {
             agent,
             catalog,
             source,
@@ -417,7 +456,12 @@ impl Provisioner {
             wasm_host: host,
             invocations,
             install_deadline: DEFAULT_INSTALL_DEADLINE,
+            install_resolved: Arc::new(tokio::sync::Notify::new()),
+        };
+        if let Some(kinds) = policy_kinds {
+            prov.restrict_kinds(kinds);
         }
+        Ok(prov)
     }
 
     /// Bound every install this provisioner starts from now on (default [`DEFAULT_INSTALL_DEADLINE`], an hour; floored
@@ -574,7 +618,12 @@ impl Provisioner {
     /// - **A call after installs does not withdraw them.** An install already live of a kind now
     ///   undeclared keeps serving until it is withdrawn; only new installs are refused.
     pub fn restrict_kinds(&mut self, kinds: impl IntoIterator<Item = ArtifactKind>) {
-        let kinds: Vec<ArtifactKind> = kinds.into_iter().collect();
+        let (kinds, outside): (Vec<ArtifactKind>, Vec<ArtifactKind>) =
+            kinds.into_iter().partition(|k| self.policy_allows(*k));
+        if !outside.is_empty() {
+            // SR3: the attached host policy is what the report says this host runs; a kind outside it is not run.
+            tracing::warn!(?outside, "restrict_kinds: kinds outside the attached host policy's [hosts].kinds are not run");
+        }
         self.runtimes.retain(|k, _| kinds.contains(k));
         self.declared_kinds = Some(kinds);
     }
@@ -582,7 +631,13 @@ impl Provisioner {
     /// Is `kind` one this node may run (always, when no kinds were declared)? The stem stages over the
     /// mesh only the kinds this answers yes for.
     pub(crate) fn kind_declared(&self, kind: ArtifactKind) -> bool {
-        self.declared_kinds.as_ref().is_none_or(|d| d.contains(&kind))
+        self.declared_kinds.as_ref().is_none_or(|d| d.contains(&kind)) && self.policy_allows(kind)
+    }
+
+    /// SR3: whether the node's attached host policy — read **live**, so a policy attached after this provisioner was
+    /// built still binds it (#1047's review, L1) — names `kind`. With none attached, every kind.
+    fn policy_allows(&self, kind: ArtifactKind) -> bool {
+        self.agent.host_policy().is_none_or(|p| policy_kinds_of(p).contains(&kind))
     }
 
     /// Replace the catalogue this provisioner resolves against — the gossiped catalogue is a
@@ -708,7 +763,7 @@ impl Provisioner {
     /// permissive). A miss is silent non-participation — some node that fits elects; this is
     /// the fleet's placement algorithm, with no scheduler and no resource gossip — plus a
     /// tripwire tick, see [`ineligible_skips`](Self::ineligible_skips).
-    fn eligibility(&self, entry: &InstallableEntry) -> Result<(), &'static str> {
+    pub(crate) fn eligibility(&self, entry: &InstallableEntry) -> Result<(), &'static str> {
         // Post-360 row R: an `llm-meta/{model}` ad — its `locality` above all — is what an inference-routing policy
         // decides on, and it is the serving node's own declaration (`mycelium_reason::serve_model` writes it beside
         // the `llm/{model}` skill). A manifest's `provides` in that namespace would let a publisher declare where a
@@ -759,6 +814,38 @@ impl Provisioner {
             tracing::debug!(ns = %entry.provides.namespace, name = %entry.provides.name,
                 require = entry.requires.mem_bytes, cap, "memory requirement exceeds the host's memory cap — not electing");
             return Err("memory_cap");
+        }
+        // SR3 (#1047's review, M3): with a host policy attached, the provisioner installs nothing **looser** than the
+        // policy the node reports — read live, as `policy_allows` reads it. (a) The policy states `host.install_signed`'s
+        // conditions and this provisioner requires no provenance (`require_provenance` not called: every entry passes);
+        // (b) the policy names a fuel budget for the entry's publisher class and this runtime would run it unmetered.
+        if let Some(policy) = self.agent.host_policy() {
+            let policy_keys: Vec<[u8; 32]> =
+                policy.trusted_publishers.iter().filter_map(|k| crate::tools::publisher_from_str(k).ok()).collect();
+            let signed = !policy.accept_unsigned && !policy.trusted_publishers.is_empty();
+            let reason = if signed && self.trusted_publishers.is_empty() {
+                Some(("policy_provenance", "the attached host policy requires signed entries and this provisioner requires no provenance (require_provenance)"))
+            } else if signed && self.trusted_publishers.iter().any(|k| !policy_keys.contains(k)) {
+                Some(("policy_provenance", "this provisioner trusts a publisher key the attached host policy does not list"))
+            } else if let Some(budget) = runtime.fuel_budget_for(&entry.signer) {
+                let operator = policy
+                    .operator_publishers
+                    .iter()
+                    .filter_map(|k| crate::tools::publisher_from_str(k).ok())
+                    .any(|k| k.as_slice() == entry.signer.as_slice());
+                let named = if operator { policy.operator_fuel_per_call } else { policy.fuel_per_call };
+                named
+                    .is_some_and(|n| budget.is_none_or(|b| b > n))
+                    .then_some(("policy_fuel", "the attached host policy names a fuel budget for this entry's publisher and this runtime would run it unmetered, or under a larger one (set_fuel_policy)"))
+            } else {
+                None
+            };
+            if let Some((reason, why)) = reason {
+                self.ineligible.fetch_add(1, Ordering::Relaxed);
+                metrics::counter!("mycelium_artifact_ineligible_skips_total", "reason" => reason).increment(1);
+                tracing::warn!(ns = %entry.provides.namespace, name = %entry.provides.name, "{why} — not electing");
+                return Err(reason);
+            }
         }
         if let Some((probe, headroom)) = &self.resource_policy
             && (entry.requires.mem_bytes > 0 || entry.requires.disk_bytes > 0)
@@ -887,6 +974,22 @@ impl Provisioner {
             .values()
             .filter(|s| matches!(s, HostedState::Live(_)))
             .count()
+    }
+
+    /// Resolves once no install is in flight — each install has succeeded, failed, passed its deadline
+    /// ([`set_install_deadline`](Self::set_install_deadline)) or panicked — waking on each install's resolution rather
+    /// than polling. Returns at once when none is in flight.
+    #[cfg(test)]
+    pub(crate) async fn installs_resolved(&self) {
+        loop {
+            let notified = self.install_resolved.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable(); // registered before the check, so a resolution between the two is not lost
+            if self.installing_count() == 0 {
+                return;
+            }
+            notified.await;
+        }
     }
 
     /// Number of installs currently in flight (reserved, background task running).
@@ -1135,7 +1238,7 @@ impl Provisioner {
                 }
             }
         });
-        watch_install_task(task, watch_trace, watch_trigger, watch_target);
+        watch_install_task(task, watch_trace, watch_trigger, watch_target, Arc::clone(&self.install_resolved));
         StartOutcome::Started
     }
 
@@ -2049,6 +2152,124 @@ mod tests {
         panic!("could not bind a gossip port after 16 attempts");
     }
 
+    /// SR3, planned test: **a provisioner built on a started node with no host policy attached, under a profile that
+    /// does not require the `host.*` ids, is warned and counted** — `Provisioner::new` returns `Ok`, and the node's
+    /// `late_attachments` rises by one (its report reads the `host.*` ids `not_applicable` while it hosts: SR3's stated
+    /// limit). With a policy attached before start, nothing is counted. Seen failing first with
+    /// `require_host_policy` not called from `new`: the count stayed 0.
+    #[tokio::test]
+    async fn a_late_provisioner_without_a_requiring_profile_is_warned_and_counted() {
+        let agent = live_agent().await;
+        assert_eq!(agent.late_attachments(), 0);
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let _prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0)
+            .expect("dev requires no host id: warned, not refused");
+        assert_eq!(agent.late_attachments(), 1, "counted");
+        assert_eq!(agent.guarantee_report().entry("host.component_bounded").unwrap().resolution.state(), "not_applicable");
+        agent.shutdown().await;
+    }
+
+    fn unstarted_agent() -> Arc<GossipAgent> {
+        let port = alloc_port();
+        let mut cfg = mycelium::GossipConfig::default();
+        cfg.bind_port = port;
+        Arc::new(GossipAgent::new(mycelium::NodeId::new("127.0.0.1", port).unwrap(), cfg))
+    }
+
+    fn blob_only() -> mycelium::HostsDecl {
+        mycelium::HostsDecl { kinds: vec!["blob".into()], accept_unsigned: true, ..Default::default() }
+    }
+
+    /// #1047's review, M2: **a provisioner given another host than the attached policy describes is refused**, naming
+    /// what differs — the deadline, or metering where the policy names fuel — and the host the policy was read from is
+    /// admitted. Seen failing first with the check removed from `new`: both other hosts were admitted.
+    #[tokio::test]
+    async fn a_provisioner_given_another_host_than_the_policy_describes_is_refused() {
+        let h = mycelium::HostsDecl { kinds: vec!["wasm-component".into()], fuel_per_call: Some(1_000), accept_unsigned: true, ..Default::default() };
+        let described = WasmHost::metered().unwrap().with_call_deadline(Some(Duration::from_secs(7)));
+        let agent = unstarted_agent();
+        agent.attach_host_policy(described.host_policy(&h)).unwrap();
+        let build = |host: WasmHost| Provisioner::new(Arc::clone(&agent), Arc::new(host), InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0);
+        let err = build(WasmHost::metered().unwrap()).err().expect("another deadline").to_string();
+        assert!(err.contains("call deadline"), "{err}");
+        let err = build(WasmHost::new().unwrap().with_call_deadline(Some(Duration::from_secs(7)))).err().expect("unmetered").to_string();
+        assert!(err.contains("metering"), "{err}");
+        build(described).expect("the host the policy describes");
+    }
+
+    /// #1047's review, L1: **a policy attached after the provisioner was built still bounds its kinds** — read live, not
+    /// snapshotted at `new`. Seen failing first with the kinds read once in `new`: the wasm entry stayed eligible.
+    #[tokio::test]
+    async fn a_policy_attached_after_the_provisioner_still_bounds_its_kinds() {
+        let agent = unstarted_agent();
+        let host = Arc::new(WasmHost::new().unwrap());
+        let prov = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0)
+            .expect("no policy, dev: warned");
+        let wasm = InstallableEntry::new(Capability::new("text", "echo"), ArtifactId::of(ECHO_COMPONENT));
+        assert_eq!(prov.eligibility(&wasm), Ok(()), "before the policy: any kind");
+        agent.attach_host_policy(host.host_policy(&blob_only())).unwrap();
+        assert_eq!(prov.eligibility(&wasm), Err("kind_not_declared"), "the later policy binds it");
+    }
+
+    /// #1047's review, L2: **`restrict_kinds` cannot widen past the attached policy** — a blob-only policy, then
+    /// `restrict_kinds([WasmComponent, Blob])` and a WASM runtime registered again: it is not registered, and a wasm
+    /// entry is `kind_not_declared`. Two guards hold it, each alone enough: the partition in `restrict_kinds` keeps a
+    /// kind outside the policy out of the declared list, and `kind_declared` reads the policy live (L1), which
+    /// `register_runtime` and `eligibility` both ask. Planting either alone leaves this green; seen failing with both
+    /// planted (the partition admitting every kind and the policy dropped from `kind_declared`): the runtime registered.
+    #[tokio::test]
+    async fn restrict_kinds_cannot_widen_past_the_policy() {
+        let agent = unstarted_agent();
+        let host = Arc::new(WasmHost::new().unwrap());
+        agent.attach_host_policy(host.host_policy(&blob_only())).unwrap();
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0).unwrap();
+        prov.restrict_kinds([ArtifactKind::WasmComponent, ArtifactKind::Blob]);
+        prov.register_runtime(Arc::new(WasmComponentRuntime::new(Arc::new(WasmHost::new().unwrap()))));
+        assert!(!prov.runtimes.contains_key(&ArtifactKind::WasmComponent), "the WASM runtime is not registered");
+        assert!(!prov.declared_kinds.as_ref().is_some_and(|d| d.contains(&ArtifactKind::WasmComponent)), "nor declared");
+        let wasm = InstallableEntry::new(Capability::new("text", "echo"), ArtifactId::of(ECHO_COMPONENT));
+        assert_eq!(prov.eligibility(&wasm), Err("kind_not_declared"));
+    }
+
+    /// #1047's review, M3: **with a host policy attached, a provisioner looser than the policy installs nothing.** The
+    /// policy trusts one publisher and names `fuel_per_call`; a provisioner built on a matching metered host but not
+    /// configured to match refuses the entry `policy_provenance` (no `require_provenance`), then `policy_fuel` (no fuel
+    /// policy: the metered host's default budget is none), each counted; a budget larger than the policy's, and a
+    /// trusted key the policy does not list, are looser and refused too; configured to match (or tighter), the entry is
+    /// eligible. Seen failing first with each check planted out: the entry was eligible while the report read the policy.
+    #[tokio::test]
+    async fn a_provisioner_looser_than_the_attached_policy_installs_nothing() {
+        let key = [0xabu8; 32];
+        let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        let h = mycelium::HostsDecl {
+            kinds: vec!["wasm-component".into()],
+            trusted_publishers: vec![format!("ed25519:{hex}")],
+            fuel_per_call: Some(1_000),
+            ..Default::default()
+        };
+        let host = Arc::new(WasmHost::metered().unwrap());
+        let agent = unstarted_agent();
+        agent.attach_host_policy(host.host_policy(&h)).unwrap();
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0).unwrap();
+        let mut entry = InstallableEntry::new(Capability::new("text", "echo"), ArtifactId::of(ECHO_COMPONENT));
+        entry.signer = key.to_vec();
+        let before = prov.ineligible_skips();
+        assert_eq!(prov.eligibility(&entry), Err("policy_provenance"), "no provenance required");
+        prov.require_provenance(vec![key]);
+        assert_eq!(prov.eligibility(&entry), Err("policy_fuel"), "unmetered for an agent publisher");
+        assert_eq!(prov.ineligible_skips(), before + 2, "each refusal counted");
+        prov.set_fuel_policy(FuelPolicy { operator_publishers: Vec::new(), agent_budget: Some(u64::MAX), operator_budget: None });
+        assert_eq!(prov.eligibility(&entry), Err("policy_fuel"), "a larger budget than the policy's is looser");
+        prov.set_fuel_policy(FuelPolicy { operator_publishers: Vec::new(), agent_budget: Some(1_000), operator_budget: None });
+        assert_eq!(prov.eligibility(&entry), Ok(()), "configured to match the policy");
+        prov.set_fuel_policy(FuelPolicy { operator_publishers: Vec::new(), agent_budget: Some(500), operator_budget: None });
+        assert_eq!(prov.eligibility(&entry), Ok(()), "a tighter budget is admitted");
+        prov.require_provenance(vec![key, [0xcdu8; 32]]);
+        assert_eq!(prov.eligibility(&entry), Err("policy_provenance"), "a trusted key the policy does not list is looser");
+        prov.require_provenance(vec![key]);
+        assert_eq!(prov.eligibility(&entry), Ok(()), "the policy's own keys");
+    }
+
     /// Structural poll: installs run as background tasks, so completion is awaited, not assumed.
     async fn wait_live(prov: &Provisioner, n: usize) {
         for _ in 0..200 {
@@ -2072,7 +2293,7 @@ mod tests {
     async fn declared_kinds_hold_against_a_fuel_policy_and_a_registration() {
         let agent = live_agent().await;
         let host = Arc::new(WasmHost::new().expect("engine"));
-        let mut prov = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0).expect("provisioner");
         assert!(prov.runtimes.contains_key(&ArtifactKind::WasmComponent), "registered by new()");
         prov.restrict_kinds([ArtifactKind::Blob]);
         assert!(prov.runtimes.is_empty(), "the undeclared WASM runtime is dropped");
@@ -2127,7 +2348,7 @@ mod tests {
         // Election: above the cap refused by name; at the cap eligible; a blob's memory is not the cap's.
         let cap = 32 << 20;
         let host = Arc::new(WasmHost::new().expect("engine").with_memory_cap(cap));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::clone(&source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::clone(&source), 1.0).expect("provisioner");
         prov.set_resource_policy(Arc::new(FixedProbe { mem: u64::MAX / 2, disk: u64::MAX / 2 }), 1.0);
         prov.register_runtime(Arc::new(crate::runtime::BlobRuntime::new(std::env::temp_dir())));
         let wasm = |mem: u64| InstallableEntry::new(Capability::new("text", "echo"), id).with_requirements(0, mem);
@@ -2179,7 +2400,7 @@ mod tests {
                     .with_cost(ECHO_COMPONENT.len() as u64, 1)
                     .signed_by(&trusted),
             );
-            let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+            let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
             prov.require_provenance(vec![trusted.verifying_key().to_bytes()]);
             prov.supervise(CapFilter::new("text", "echo"), 1);
             if case == "untrusted, naming a hosted artifact" {
@@ -2209,7 +2430,7 @@ mod tests {
         let bad = source.insert(ECHO_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), bad).signed_by(&stranger));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.require_provenance(vec![trusted.verifying_key().to_bytes()]);
         prov.supervise(CapFilter::new("text", "echo"), 1);
         let sink = Arc::new(mycelium::decision::DecisionSink::default());
@@ -2267,7 +2488,7 @@ mod tests {
         let id = source.insert(ECHO_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.with_install_rights(rights_ledger("none"), principal("node-a"), "installs", None);
         agent.set_control_profile(mycelium::control::Profile::EnforceAllocated);
 
@@ -2300,7 +2521,7 @@ mod tests {
         let id = source.insert(ECHO_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.with_install_rights(rights_ledger("shadow"), principal("node-s"), "installs", None);
         assert_eq!(agent.control_profile(), mycelium::control::Profile::Legacy, "the default");
 
@@ -2348,7 +2569,7 @@ mod tests {
         let signing = SigningKey::from_bytes(&[7u8; 32]);
         let public = signing.verifying_key().to_bytes();
 
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.with_install_rights(ledger, principal("node-b"), "installs", Some(signing));
         agent.set_control_profile(mycelium::control::Profile::EnforceAllocated);
 
@@ -2391,7 +2612,7 @@ mod tests {
             catalog,
             Arc::new(source),
             1.0, // single provisioner: always self-elect
-        );
+        ).expect("provisioner");
 
         // No requirement yet → nothing to provision.
         assert_eq!(prov.provision_round(), 0, "no demand, no provisioning");
@@ -2464,7 +2685,7 @@ mod tests {
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo").with("edition", CapValue::Integer(1)), v1));
         catalog.add(InstallableEntry::new(Capability::new("text", "echo").with("edition", CapValue::Integer(2)), v2));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         let wanted = CapFilter::new("text", "echo").with("edition", CapConstraint::Eq(CapValue::Integer(2)));
         let _req = agent.capabilities().declare_requirement(wanted.clone(), Duration::from_secs(30));
         for _ in 0..40 {
@@ -2493,7 +2714,7 @@ mod tests {
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id));
 
         let mut prov =
-            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
 
         // No demand and no policy yet → nothing happens.
         assert_eq!(prov.provision_round(), 0, "no demand, no policy");
@@ -2548,7 +2769,7 @@ mod tests {
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id));
 
         let mut prov =
-            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
 
         // Bring it live via a min>=1 invariant.
         prov.supervise(CapFilter::new("text", "echo"), 1);
@@ -2593,7 +2814,7 @@ mod tests {
         let mut unsigned_cat = InstallableCatalog::new();
         unsigned_cat.add(InstallableEntry::new(Capability::new("text", "echo"), id));
         let mut p1 = Provisioner::new(
-            Arc::clone(&agent), Arc::clone(&host), unsigned_cat, Arc::clone(&source), 1.0);
+            Arc::clone(&agent), Arc::clone(&host), unsigned_cat, Arc::clone(&source), 1.0).expect("provisioner");
         p1.require_provenance(vec![trusted]);
         p1.supervise(CapFilter::new("text", "echo"), 1);
         assert_eq!(p1.provision_round(), 0, "unsigned artifact refused under provenance policy");
@@ -2602,7 +2823,7 @@ mod tests {
         // Signed by the trusted publisher → installed.
         let mut signed_cat = InstallableCatalog::new();
         signed_cat.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&sk));
-        let mut p2 = Provisioner::new(Arc::clone(&agent), host, signed_cat, source, 1.0);
+        let mut p2 = Provisioner::new(Arc::clone(&agent), host, signed_cat, source, 1.0).expect("provisioner");
         p2.require_provenance(vec![trusted]);
         p2.supervise(CapFilter::new("text", "echo"), 1);
         assert_eq!(p2.provision_round(), 1, "trusted-signed artifact starts installing");
@@ -2640,7 +2861,7 @@ mod tests {
         catalog.add(InstallableEntry::new(Capability::new("text", "spin"), spin).signed_by(&author));
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), echo).signed_by(&operator));
 
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.require_provenance(vec![operator_key, author_key]);
         prov.set_fuel_policy(FuelPolicy {
             operator_publishers: vec![operator_key],
@@ -2708,7 +2929,7 @@ mod tests {
         let spin = source.insert(SPIN_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "spin"), spin).signed_by(&author));
-        let mut prov = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.require_provenance(vec![author.verifying_key().to_bytes()]);
         if budget.is_some() {
             prov.set_fuel_policy(FuelPolicy { operator_publishers: vec![], agent_budget: budget, operator_budget: None });
@@ -2836,7 +3057,7 @@ mod tests {
         let id = source.insert(include_bytes!("../tests/fixtures/calculate_tool_component.wasm").to_vec());
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("tool", "calculate"), id).signed_by(&key));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         let _req = agent.capabilities().declare_requirement(CapFilter::new("tool", "calculate"), Duration::from_secs(30));
         for _ in 0..40 {
             if !agent.capabilities().demand(&CapFilter::new("tool", "calculate")).demanding_nodes.is_empty() { break; }
@@ -2888,7 +3109,7 @@ mod tests {
         let id = source.insert(SPIN_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("tool", "spin"), id));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.supervise(CapFilter::new("tool", "spin"), 1);
         let key = format!("tools/spin/{}", agent.node_id());
         for _ in 0..200 {
@@ -2960,7 +3181,7 @@ mod tests {
         let mut catalog = InstallableCatalog::new();
         catalog.add(proposed.clone());
 
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.require_provenance(vec![author.verifying_key().to_bytes()]);
         prov.require_reviewers(vec![reviewer.verifying_key().to_bytes()]);
 
@@ -3004,19 +3225,19 @@ mod tests {
 
         // The listed reviewer's acceptance promotes it: the shadow is withdrawn, then the entry
         // loads for real under its own name and takes the demand.
+        //
+        // #1047's CI: this waited a fixed 40 rounds × 50 ms for the real install to go live, so an install slower than
+        // that window (a loaded runner compiling the component) failed the test while the provisioner was right. One
+        // round withdraws the shadow and starts the install — both synchronous, asserted at once — and the test then
+        // waits on the install's own resolution (`installs_resolved`), bounded by the install deadline, not a count.
         let mut cat = InstallableCatalog::new();
         cat.add(proposed.clone().accepted_by(&reviewer).unwrap());
         prov.refresh_catalog(cat);
-        let mut promoted = false;
-        for _ in 0..40 {
-            prov.provision_round();
-            if prov.shadow_count() == 0 && prov.hosted_count() == 1 {
-                promoted = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert!(promoted, "accepted: withdrawn from the shadow lane and loaded for real");
+        prov.set_install_deadline(Duration::from_secs(60));
+        assert_eq!(prov.provision_round(), 1, "the accepted entry's install starts in the round that withdraws its shadow");
+        assert_eq!(prov.shadow_count(), 0, "accepted: withdrawn from the shadow lane");
+        prov.installs_resolved().await;
+        assert_eq!(prov.hosted_count(), 1, "accepted: loaded for real once its install resolved");
         let mut real_seen = false;
         for _ in 0..40 {
             if !agent.capabilities().resolve(&CapFilter::new("text", "echo")).is_empty() {
@@ -3056,7 +3277,7 @@ mod tests {
         let mut catalog = InstallableCatalog::new();
         catalog.add(proposed.clone());
 
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.require_provenance(vec![author.verifying_key().to_bytes()]);
         prov.require_reviewers(vec![reviewer.verifying_key().to_bytes()]);
 
@@ -3120,7 +3341,7 @@ mod tests {
         let id = source.insert(ECHO_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("tool", "echo"), id));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.supervise(CapFilter::new("tool", "echo"), 1);
         assert_eq!(prov.provision_round(), 1);
         wait_live(&prov, 1).await;
@@ -3235,7 +3456,7 @@ mod tests {
             .with_kind(ArtifactKind::Blob).with_requirements(0, 12_000)); // never fits alone
 
         let mut prov =
-            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         prov.register_runtime(Arc::new(GatedRuntime { gate: Arc::clone(&gate) }));
         prov.set_resource_policy(Arc::new(FixedProbe { mem: 10_000, disk: 10_000 }), 1.0);
@@ -3297,7 +3518,7 @@ mod tests {
         );
 
         let mut prov =
-            Provisioner::new(Arc::clone(&agent), host, catalog, lib as Arc<_>, 1.0);
+            Provisioner::new(Arc::clone(&agent), host, catalog, lib as Arc<_>, 1.0).expect("provisioner");
         prov.register_runtime(Arc::new(BlobRuntime::new(&place_dir).with_chunk_bytes(16)));
         prov.supervise(CapFilter::new("llm", "weights"), 1);
 
@@ -3388,7 +3609,7 @@ mod tests {
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id));
 
         let mut prov =
-            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
 
         // Act 1 — install + serve.
         prov.supervise(CapFilter::new("text", "echo"), 1);
@@ -3470,7 +3691,7 @@ mod tests {
         );
 
         let mut prov =
-            Provisioner::new(Arc::clone(&agent), host, catalog, lib as Arc<_>, 1.0);
+            Provisioner::new(Arc::clone(&agent), host, catalog, lib as Arc<_>, 1.0).expect("provisioner");
         prov.register_runtime(Arc::new(BlobRuntime::new(&place_dir).with_chunk_bytes(64)));
 
         // Act 1 — install: streamed, placed, advertised.
@@ -3533,7 +3754,7 @@ mod tests {
             .with_kind(ArtifactKind::Blob));
 
         let mut prov =
-            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         let uninstalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         prov.register_runtime(Arc::new(TrackingRuntime {
             gate:           None,
@@ -3577,7 +3798,7 @@ mod tests {
             .with_kind(ArtifactKind::Blob));
 
         let mut prov =
-            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let uninstalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         prov.register_runtime(Arc::new(TrackingRuntime {
@@ -3627,7 +3848,7 @@ mod tests {
         let id = source.insert(ECHO_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id));
-        let mut prov = Provisioner::new(Arc::clone(agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.supervise(CapFilter::new("text", "echo"), 1);
         assert_eq!(prov.provision_round(), 1);
         wait_live(&prov, 1).await;
@@ -3690,7 +3911,7 @@ mod tests {
         let id = source.insert(ECHO_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id));
-        let mut prov = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), catalog, Arc::new(source), 1.0).expect("provisioner");
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         prov.register_runtime(Arc::new(GatedWasm { inner: crate::runtime::WasmComponentRuntime::new(host), gate: Arc::clone(&gate) }));
         let sink = Arc::new(DecisionSink::default());
@@ -3730,7 +3951,7 @@ mod tests {
     /// permit is added.
     fn gated_blob_prov(agent: &Arc<GossipAgent>, catalog: InstallableCatalog, source: InMemorySource, gate: &Arc<tokio::sync::Semaphore>) -> Provisioner {
         let host = Arc::new(WasmHost::new().expect("engine"));
-        let mut prov = Provisioner::new(Arc::clone(agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.register_runtime(Arc::new(GatedRuntime { gate: Arc::clone(gate) }));
         prov
     }
@@ -3759,7 +3980,7 @@ mod tests {
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), a));
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), b));
-        let mut prov = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), catalog, Arc::new(source), 1.0).expect("provisioner");
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let inner = crate::runtime::WasmComponentRuntime::new(host).with_invocation_log(Arc::clone(&prov.invocations));
         prov.register_runtime(Arc::new(GatedWasm { inner, gate: Arc::clone(&gate) }));
@@ -3876,7 +4097,7 @@ mod tests {
         let mut catalog = InstallableCatalog::new();
         catalog.add(blob_line("llm", "weights", a));
         catalog.add(blob_line("llm", "weights", b));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         prov.register_runtime(Arc::new(TrackingRuntime {
             gate:           Some(Arc::clone(&gate)),
@@ -4145,7 +4366,7 @@ mod tests {
         let _open_on_drop = OpenOnDrop(Arc::clone(&open));
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("llm", "weights"), id).with_kind(ArtifactKind::Blob).with_cost(160, 1));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.register_runtime(Arc::new(crate::runtime::BlobRuntime::new(&place).with_chunk_bytes(16)));
         let sink = Arc::new(DecisionSink::default());
         prov.with_decision_trace(Arc::clone(&sink));
@@ -4261,7 +4482,7 @@ mod tests {
         let a = source.insert(b"weights, build a".to_vec());
         let mut catalog = InstallableCatalog::new();
         catalog.add(blob_line("llm", "weights", a));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.register_runtime(Arc::new(PanickingRuntime));
         let sink = Arc::new(mycelium::decision::DecisionSink::default());
         prov.with_decision_trace(Arc::clone(&sink));
@@ -4339,7 +4560,7 @@ mod tests {
         let source = FirstPullHeld { id, bytes: payload.clone().into(), arrived: Arc::clone(&arrived), open: Arc::clone(&open) };
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("llm", "weights"), id).with_kind(ArtifactKind::Blob).with_cost(160, 1));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.register_runtime(Arc::new(crate::runtime::BlobRuntime::new(&place).with_chunk_bytes(16)));
         let sink = Arc::new(DecisionSink::default());
         prov.with_decision_trace(Arc::clone(&sink));
@@ -4413,7 +4634,7 @@ mod tests {
         let id = source.insert(ECHO_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id));
-        let mut prov = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), catalog, Arc::new(source), 1.0).expect("provisioner");
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let answered = Arc::new(Mutex::new(None));
         prov.register_runtime(Arc::new(AskingWasm {
@@ -4495,7 +4716,7 @@ mod tests {
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("llm", "weights-a"), a).with_kind(ArtifactKind::Blob).with_cost(160, 1));
         catalog.add(InstallableEntry::new(Capability::new("llm", "weights-b"), b).with_kind(ArtifactKind::Blob).with_cost(160, 1));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.register_runtime(Arc::new(crate::runtime::BlobRuntime::new(&place).with_chunk_bytes(16)));
         prov.supervise(CapFilter::new("llm", "weights-a"), 1);
         prov.supervise(CapFilter::new("llm", "weights-b"), 1);
@@ -4599,7 +4820,7 @@ mod tests {
         let _open_on_drop = OpenOnDrop(Arc::clone(&open));
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("llm", "weights"), id).with_kind(ArtifactKind::Blob).with_cost(160, 1));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.register_runtime(Arc::new(crate::runtime::BlobRuntime::new(&place).with_chunk_bytes(16)));
         prov.set_install_deadline(Duration::from_millis(300));
         prov.supervise(CapFilter::new("llm", "weights"), 1);
@@ -4662,7 +4883,7 @@ mod tests {
         };
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("llm", "weights"), id).with_kind(ArtifactKind::Blob));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.register_runtime(Arc::new(runtime));
         prov.set_install_deadline(Duration::from_millis(300));
         prov.supervise(CapFilter::new("llm", "weights"), 1);
@@ -4754,7 +4975,7 @@ mod tests {
             .with_kind(ArtifactKind::Blob));
 
         let mut prov =
-            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let uninstalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         prov.register_runtime(Arc::new(TrackingRuntime {
@@ -4807,7 +5028,7 @@ mod tests {
             agent.kv().keys().into_iter().map(|k| k.to_string()).collect();
 
         let mut prov =
-            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.supervise(CapFilter::new("text", "echo"), 1);
         assert_eq!(prov.provision_round(), 1);
         wait_live(&prov, 1).await;
@@ -4872,7 +5093,7 @@ mod tests {
             let mut catalog = InstallableCatalog::new();
             catalog.add(InstallableEntry::new(Capability::new("llm", "unhostable"), blob)
                 .with_kind(ArtifactKind::Blob));
-            let mut prov = Provisioner::new(agent, host, catalog, Arc::new(source), 1.0);
+            let mut prov = Provisioner::new(agent, host, catalog, Arc::new(source), 1.0).expect("provisioner");
             prov.supervise(CapFilter::new("llm", "unhostable"), 1);
             assert_eq!(prov.provision_round(), 0);
             assert!(prov.ineligible_skips() >= 1);
@@ -4910,7 +5131,7 @@ mod tests {
         let provides = Capability::new("llm-meta", "m").with("locality", mycelium::CapValue::Text("in_domain".into()));
         let entry = InstallableEntry::new(provides, blob).with_kind(ArtifactKind::Blob);
         catalog.add(entry.clone());
-        let mut prov = Provisioner::new(agent, host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(agent, host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.register_runtime(Arc::new(crate::runtime::BlobRuntime::new(std::env::temp_dir())));
         assert_eq!(prov.eligibility(&entry), Err("reserved_namespace"));
         prov.supervise(CapFilter::new("llm-meta", "m"), 1);
@@ -4941,7 +5162,7 @@ mod tests {
         );
 
         let mut prov =
-            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+            Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.set_install_budget(1_000); // below the wasm entry's 10_000 hint
         prov.supervise(CapFilter::new("llm", "weights"), 1);
         prov.supervise(CapFilter::new("text", "echo"), 1);
@@ -4975,7 +5196,7 @@ mod tests {
             let id = source.insert(ECHO_COMPONENT.to_vec());
             let mut catalog = InstallableCatalog::new();
             catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id));
-            let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+            let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
             if let Some(s) = &sink {
                 prov.with_decision_trace(Arc::clone(s));
             }
@@ -5035,7 +5256,7 @@ mod tests {
         let id = source.insert(ECHO_COMPONENT.to_vec());
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         let sink = Arc::new(DecisionSink::new(SinkConfig { max_records: 1, ..Default::default() }));
         prov.with_decision_trace(Arc::clone(&sink));
         let _req = declare_and_await_demand(&agent, "text", "echo").await;
@@ -5067,7 +5288,7 @@ mod tests {
                 cfg
             }));
             let host = Arc::new(WasmHost::new().expect("engine"));
-            let mut prov = Provisioner::new(agent, host, InstallableCatalog::new(), Arc::new(InMemorySource::new()), 0.5);
+            let mut prov = Provisioner::new(agent, host, InstallableCatalog::new(), Arc::new(InMemorySource::new()), 0.5).expect("provisioner");
             if let Some(s) = &sink { prov.with_decision_trace(Arc::clone(s)); }
             let outcomes: Vec<bool> = (0..16).map(|_| prov.self_elects_traced("text/echo")).collect();
             let ctx = take().expect("this thread's kernel");
@@ -5141,7 +5362,7 @@ mod tests {
         let a = source.insert(b"weights a".to_vec());
         let mut catalog = InstallableCatalog::new();
         catalog.add(blob_line("llm", "weights", a));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.register_runtime(Arc::new(PanicOnActivateRuntime { activations: Arc::new(AtomicU64::new(0)) }));
         let sink = Arc::new(mycelium::decision::DecisionSink::default());
         prov.with_decision_trace(Arc::clone(&sink));
@@ -5184,7 +5405,7 @@ mod tests {
         let mut catalog = InstallableCatalog::new();
         catalog.add(blob_line("llm", "weights", a));
         let delay = Arc::new(AtomicU64::new(0));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.register_runtime(Arc::new(DelayedRuntime { delay_us: Arc::clone(&delay) }));
         prov.set_install_deadline(Duration::from_millis(2));
         let sink = Arc::new(mycelium::decision::DecisionSink::default());
@@ -5238,7 +5459,7 @@ mod tests {
         };
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("llm", "weights"), id).with_kind(ArtifactKind::Blob));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
         prov.register_runtime(Arc::new(runtime));
         let sink = Arc::new(mycelium::decision::DecisionSink::default());
         prov.with_decision_trace(Arc::clone(&sink));

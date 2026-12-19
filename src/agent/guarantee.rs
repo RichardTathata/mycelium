@@ -1372,6 +1372,22 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           &[], "docs/features/hosted-components.md",
           |c| super::host_policy::attached(c).is_none().then_some(super::host_policy::NO_HOST),
           external("the deployment's own limits on this process (its cgroup or ulimit) — a node does not read its own share of the machine")),
+        // SR3: the stem's activations, core-declared so a profile can require them
+        // (a requirement must not vanish with its registrar). Resolved from the assessor the stem attaches before
+        // `start()` (`GossipAgent::attach_activation_assessor`), read live (ER36); nothing attached reads not applicable.
+        // Until SR3 they were registered by `mycelium-stem` itself, at these revisions.
+        g("stem.activation_confined", 2, "stem", Node,
+          "every `[[activation]]` command and probe runs under its OS confinement profile — reading only the placement directory, its declared paths and the system set (Linux: /usr/{bin,sbin,lib,lib32,lib64,libx32,libexec,share}, /bin, /sbin, /lib, /lib32, /lib64, /libx32, /etc/{ld.so.cache,ld.so.conf,ld.so.conf.d,hosts,resolv.conf,host.conf,gai.conf,nsswitch.conf,passwd,group,localtime,alternatives,ssl/certs,ssl/openssl.cnf,ca-certificates}; macOS: /usr/{bin,sbin,lib,libexec,share}, /bin, /sbin, /System, /private/var/select, /private/var/db/timezone, /private/etc/{hosts,resolv.conf,passwd,group,localtime,ssl/cert.pem,ssl/certs,ssl/openssl.cnf}, /private/var/run/resolv.conf; both: /dev/{null,zero,random,urandom}), writing only its declared write paths and /dev/null, connecting only to declared TCP ports and, with `[activation.confine.egress]`, its egress proxy's loopback port (no Fast Open, no listen) or nowhere — a host by name only through that proxy — and starting with a cleared environment (PATH, HOME, USER, LOGNAME, LANG, LC_ALL, LC_CTYPE, TZ, TMPDIR, the declared `env`, and the proxy's address)",
+          "`[activation.confine]` on every `[[activation]]`; Seatbelt (`sandbox-exec`, macOS) or Landlock ABI 3 (ABI 4 with `connect`) and seccomp (Linux)",
+          &["activation::hook", "activation::spawn_reprobe", "activation_sandbox::prepare_with", "activation_sandbox::run_confined"], "docs/reference/unit-file.md",
+          |c| super::host_policy::activation_applies(c, |a| &a.confined),
+          |c| super::host_policy::activation_resolve(c, |a| &a.confined)),
+        g("stem.activation_egress", 1, "stem", Node,
+          "every `[[activation]]` command and probe reaches another host only through its stem's egress proxy on loopback — to the `https://` or `http://` hosts its `[activation.confine.egress]` allow-list names, by name, under the node's egress allow-list, the list replaceable while the stem runs — or not at all; a credential is attached by the node's egress gate at the proxy, only where its binding authorises and only for a binding the activation names, its value is never in the command's environment (cleared but for PATH, HOME, USER, LOGNAME, LANG, LC_ALL, LC_CTYPE, TZ, TMPDIR, the declared `env` and the proxy's address) nor — as checked when the stem starts — in a file its profile lets it read (a file moved or linked there afterwards is not seen), and an echo of its bytes is masked in every answer relayed back",
+          "`[activation.confine]` on every `[[activation]]` with no `connect` entry (its network through `[activation.confine.egress]`, or none); Seatbelt (`sandbox-exec`, macOS) — Landlock limits a TCP port, not an address",
+          &["activation_egress::EgressProxy::start", "activation_sandbox::prepare_with", "activation::hook_with_egress", "EgressCredentials::send_once"], "docs/reference/unit-file.md",
+          |c| super::host_policy::activation_applies(c, |a| &a.egress),
+          |c| super::host_policy::activation_resolve(c, |a| &a.egress)),
         g("net.confinement", 1, "deployment", Ext,
           "agent pods reach nothing but their gateway",
           "the network: separate pods, an enforcing CNI, a NetworkPolicy",

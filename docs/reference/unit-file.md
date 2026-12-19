@@ -493,8 +493,8 @@ run could not — a declared path missing) or `egress_proxy_unavailable` (its eg
 
 The stem says which applies. At start it logs each activation as confined (and by which backend),
 unconfined, or refused; `Stem::activation_confinement` returns the current reading — refused while this node's
-Seatbelt answer is unsettled, and what applies once it settles (`deprecations.md` §217). `mycelium-stem` registers the
-guarantee `stem.activation_confined` before it starts, so the guarantee report (`GET /gateway/guarantees`)
+Seatbelt answer is unsettled, and what applies once it settles (`deprecations.md` §217). `mycelium-stem` attaches the
+assessor behind the core guarantee `stem.activation_confined` before it starts (SR3), so the guarantee report (`GET /gateway/guarantees`)
 reads `enforced` when every activation is confined here, `not_configured` naming *unconfined* or *refused*
 otherwise, and `not_applicable` with no `[[activation]]`.
 
@@ -621,8 +621,8 @@ reports it refused. A build of the stem without feature `gateway` or `llm` has n
 nothing else beyond its own `connect` entries, so every other host is reachable only through the proxy, by
 name. Under Landlock, which limits a port and not an address, the command can also open a TCP connection to
 **the proxy's port on any address**: the hostname limit holds for everything the proxy carries, and a host
-elsewhere listening on that port is reachable directly. `mycelium-stem` registers the guarantee
-`stem.activation_egress` before it starts: `enforced` when every activation is confined by a backend that limits
+elsewhere listening on that port is reachable directly. The core guarantee
+`stem.activation_egress` (SR3: resolved from the assessor `mycelium-stem` attaches before it starts) reads: `enforced` when every activation is confined by a backend that limits
 by address and has no `connect` entry — no `*:<port>` (any address on that port) and
 no `localhost:<port>` (a local service may forward it anywhere; list it in `hosts` as `http://localhost:<port>`
 instead) — and `not_configured` naming which otherwise (an unconfined or refused activation, either kind of

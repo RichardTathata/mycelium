@@ -116,7 +116,7 @@ async fn host(how: Authority) -> Host {
     let mut catalog = InstallableCatalog::new();
     catalog.add(InstallableEntry::new(Capability::new("tool", "calculate"), calculate));
     catalog.add(InstallableEntry::new(Capability::new("text", "echo"), echo));
-    let mut prov = Provisioner::new(Arc::clone(&agent), wasm, catalog, Arc::new(source), 1.0);
+    let mut prov = Provisioner::new(Arc::clone(&agent), wasm, catalog, Arc::new(source), 1.0).expect("provisioner");
     prov.supervise(CapFilter::new("tool", "calculate"), 1);
     prov.supervise(CapFilter::new("text", "echo"), 1);
     let tool_key = format!("tools/calculate/{id}");

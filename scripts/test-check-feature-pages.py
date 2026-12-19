@@ -236,14 +236,14 @@ fails('crate:mycelium-commitment (crate) is not mapped',
       {REG: [('ids = ["concept:award", "crate:mycelium-commitment"]', 'ids = ["concept:award"]')]})
 case('unmapped-companion-guarantee')
 fails('companion-guarantee:stem.planted_guarantee (companion-guarantee) is not mapped',
-      {'mycelium-wasm-host/src/activation_egress.rs': [('"stem.activation_egress",', '"stem.planted_guarantee",')]})
+      # SR3: the stem registers no guarantee of its own any more (its two are core-declared), so one is planted.
+      {'mycelium-wasm-host/src/rules.rs': [('\n];\n', '\n];\n\nfn planted() { let _ = mycelium::GuaranteeDescriptor::new("stem.planted_guarantee", 1); }\n')]})
 case('non-literal-guarantee-id')
 fails('takes an id that is not a string literal',
       {'mycelium-wasm-host/src/rules.rs': [('\n];\n', '\n];\n\nfn planted() { let _ = GuaranteeDescriptor::new(PLANTED_ID, 1); }\n')]})
 case('aliased-descriptor')
 fails('imports GuaranteeDescriptor as Gd',
-      {'mycelium-wasm-host/src/activation_egress.rs': [('use mycelium::{ConfineBackend, GuaranteeDescriptor,',
-                                                        'use mycelium::{ConfineBackend, GuaranteeDescriptor as Gd, GuaranteeDescriptor,')]})
+      {'mycelium-wasm-host/src/rules.rs': [('\n];\n', '\n];\n\nuse mycelium::{GuaranteeDescriptor as Gd};\n')]})
 case('type-alias-descriptor')
 fails('a type alias for GuaranteeDescriptor',
       {'mycelium-wasm-host/src/rules.rs': [('\n];\n', '\n];\n\ntype Planted = mycelium::GuaranteeDescriptor;\n')]})
@@ -277,9 +277,8 @@ fails('companion-guarantee:stem.hidden_after_char (companion-guarantee) is not m
                                              'const CLOSE: &str = "*/";\n')]})
 case('early-test-module')
 fails('companion-guarantee:stem.planted_after_a_test_module (companion-guarantee) is not mapped',
-      {'mycelium-wasm-host/src/activation_sandbox.rs': [
-          ('\n#[cfg(test)]\n', '\n#[cfg(test)]\nmod early_helpers {}\n\n#[cfg(test)]\n'),
-          ('"stem.activation_confined",', '"stem.planted_after_a_test_module",')]})
+      {'mycelium-wasm-host/src/rules.rs': [('\n];\n', '\n];\n\n#[cfg(test)]\nmod early_helpers {}\n\n'
+                                                        'fn planted() { let _ = mycelium::GuaranteeDescriptor::new("stem.planted_after_a_test_module", 1); }\n')]})
 case('brace-in-string')
 fails('companion-guarantee:stem.planted_after_a_brace (companion-guarantee) is not mapped',
       {'mycelium-wasm-host/src/rules.rs': [('\n];\n', '\n];\n\n#[cfg(test)]\nmod brace_helpers { const OPEN: &str = "{"; const C: char = \'{\'; }\n\n'
