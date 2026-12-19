@@ -99,7 +99,9 @@ scope **or** `"*"`. Unmapped routes require `admin` (deny-by-default).
 > router merged with `with_http_routes` declares nothing, so every route it brings, and its fallback, is gated: a bearer, and the
 > scope `required_scope` names for it — deny-by-default `admin` for a path not in the table above. A route
 > declared with `DeclaredRoutes::gated(path, scope, …)` requires that scope instead, and a `403` names it. The
-> layer decides on the route the router matched (`MatchedPath`), never on how the request's path is spelled.
+> layer decides on the route the router matched (`MatchedPath`), never on how the request's path is spelled; a
+> property test holds the two together — a URL spelled another way resolves to nothing or to the same route under
+> the same decision (`normalised_and_canonical_urls_get_the_same_decision`, SR2).
 > Until SR1 the gate's reach was a path prefix, and a merged route outside `/gateway/`, `/a2a` and
 > `/federation/` answered without a bearer. A reverse proxy in front of the node normalises paths its own
 > way; that is the operator's.

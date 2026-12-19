@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ab7df9fc15e8ff64275720a08fa1596eba7bb535d97ec1f617fe67aadb216dab # shrinks to Case { route: 89, params: ["a", "a", "a"], mutations: [PercentUnreserved { at: 0, lower: false }] }
+cc d4ef8d047ee0729f9b00e74d0e02703efdd32c48cee089ed698a68a1a6cd982c # shrinks to Case { route: 230, params: ["a", "a", "a"], mutations: [PercentUnreserved { at: 0, lower: false }] }
+cc 79070b041db35c0dfb7e0ffe9d83017be8103f01821842abfeccbb73519ee957 # shrinks to Case { route: 518, params: ["a", "a", "a"], kind: false, mutations: [Escape { target: 0, encoded: true, append: false }] }
+cc 3856c700074533fa911032eadc53bd2bb9fcf6ce68b1bf2e72de832bc4886633 # shrinks to Case { route: 645, params: ["a", "a", "a"], kind: false, mutations: [Escape { target: 0, encoded: false, append: false }] }
+cc cc539de9dcc6a8a417a5b0e8059fba4f1993a4b2b309eb4097ea5561a42a5a34 # shrinks to Case { route: 722, params: ["a", "a", "a"], kind: true, mutations: [PercentUnreserved { seg: 0, at: 0, lower: false, in_param: true }] }

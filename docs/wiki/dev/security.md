@@ -23,7 +23,9 @@ Four layers, all additive/opt-in (`src/agent/rbac.rs`, gateway middleware in
    their fallback; since SR1 (`deprecations.md` §233) the default-closed layer (`route_policy_gate`)
    decides on `MatchedPath`, and only a route declared public (`DeclaredRoutes`) answers without a
    bearer — until then a prefix test on the raw path left a merged path outside `/gateway/` public
-   by construction (`gw.extra_routes_auth`). *Fixed 2026-09-04:* the
+   by construction (`gw.extra_routes_auth`). SR2's property test (`route_normalisation_tests.rs`) holds router and
+   gates together: a URL spelled another way (percent-encoding, `%2F`, `//`, dot segments, case, `;param`,
+   backslash, `%00`) resolves to nothing or to the same route under the same decision. *Fixed 2026-09-04:* the
    layer wrapped only the library's nested router, so `/gateway/reason/route`,
    `/gateway/wiki/ingest`, `/gateway/tuple/put` … answered without a bearer while the
    companion docs claimed coverage — gates in core and `mycelium-reason`, ledger entry

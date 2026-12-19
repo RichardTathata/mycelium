@@ -9,6 +9,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **A property test: URL normalisation and authorisation agree on the gateway** (2026-12-19, SR2;
+  `docs/plans/external-security-review-2026-12-17.md`). A test, no behaviour change. It drives the router
+  `build_gateway` assembles, with its real credential layers, in process: the library's route table, the `/gateway`
+  nest, A2A, and a companion-shaped router (one undeclared route under `/gateway/`, one declared public, one declared
+  gated). Each route's canonical URL and a mutated spelling of it (a percent-encoded unreserved character, `%2F`, `//`,
+  `/./`, `seg/../`, a trailing slash, letter case, `;param`, a backslash or `%5C`, `%00`) are sent with no bearer, a
+  bearer lacking the route's scope (`compliance` builds) and one holding it. The mutated request must be unresolved (404
+  or 405) or reach the canonical's handler under the same decision. Seen failing first against a planted normalising
+  layer and a raw-path prefix guard (`/%67ateway/…` and `//gateway/…` reached a `/gateway/` handler with no bearer);
+  the plant's failing cases are kept in `proptest-regressions/agent/http/route_normalisation_tests.txt`.
+  *Check:* `cargo test --lib -- route_normalisation` (and with `--features compliance`).
 - **`mycelium-agentfacts` declares its routes public** (2026-12-18, SR1's agentfacts PR; `deprecations.md` §233).
   `GET /.well-known/agent-facts.json` and `GET /.well-known/agent-facts/domain.json` are handed to the gateway through
   `DeclaredRoutes::public`, each with its reason, so on a gateway with a credential model they answer without a bearer
