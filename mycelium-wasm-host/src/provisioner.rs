@@ -5488,15 +5488,11 @@ mod tests {
     // test pins what today's code does, so a later row that changes it changes a pinned test in the open. Where a test
     // pins a gap the audit recorded, its doc names the row that holds the gap; none asserts a behaviour the code lacks.
 
-    /// Structural poll for a condition another task makes true (an advertisement written or withdrawn).
-    async fn sr4_eventually(mut cond: impl FnMut() -> bool) -> bool {
-        for _ in 0..200 {
-            if cond() {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        false
+    /// SR4 review, M3: wait on the installs' own resolution (`installs_resolved`, woken by each install task, bounded by
+    /// the install deadline), then assert the settled state — no fixed window a slow compile can outlast.
+    async fn sr4_settled(prov: &Provisioner, live: usize) {
+        prov.installs_resolved().await;
+        assert_eq!((prov.hosted_count(), prov.installing_count()), (live, 0), "every install resolved, {live} live");
     }
 
     async fn sr4_call(agent: &GossipAgent, ns: &str, name: &str, payload: &[u8]) -> bytes::Bytes {
@@ -5536,7 +5532,7 @@ mod tests {
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&trusted));
         prov.refresh_catalog(catalog);
         assert_eq!(prov.provision_round(), 1, "the trusted line installs on the same demand");
-        wait_live(&prov, 1).await;
+        sr4_settled(&prov, 1).await;
         agent.shutdown().await;
     }
 
@@ -5560,7 +5556,7 @@ mod tests {
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("no profile: warned");
         let _req = declare_and_await_demand(&agent, "text", "echo").await;
         assert_eq!(prov.provision_round(), 1, "an unsigned line installs on demand when no provenance is required");
-        wait_live(&prov, 1).await;
+        sr4_settled(&prov, 1).await;
         agent.shutdown().await;
     }
 
@@ -5593,7 +5589,7 @@ mod tests {
         prov.require_provenance(trusted);
         prov.supervise(CapFilter::new("text", "echo"), 1);
         assert_eq!(prov.provision_round(), 1);
-        wait_live(&prov, 1).await;
+        sr4_settled(&prov, 1).await;
         assert!(prov.is_hosted(&second_bytes), "the second publisher's bytes hold text/echo");
         assert!(!prov.is_hosted(&first_bytes), "the first publisher's line lost on an unsigned hint");
         agent.shutdown().await;
@@ -5603,7 +5599,7 @@ mod tests {
     /// advertised — passes eligibility, installs and serves, unadvertised.** `llm-meta` is refused at eligibility
     /// (`an_entry_providing_a_model_metadata_ad_is_never_installed`); `schedule` is refused only by
     /// `advertise_capability`, so the install goes live, holds the name, and answers a direct call on
-    /// `cap.invoke/schedule/…` while no `cap/` entry resolves. Pins the gap proposed row SR5 closes at eligibility.
+    /// `cap.invoke/schedule/…` while no `cap/` entry resolves. Pins the gap proposed row SR9 closes at eligibility.
     #[tokio::test]
     async fn a_line_in_a_namespace_closed_only_at_advertise_installs_and_serves_unadvertised() {
         let agent = live_agent().await;
@@ -5617,7 +5613,7 @@ mod tests {
         assert_eq!(prov.eligibility(&line), Ok(()), "the closed namespace is not read at eligibility");
         prov.supervise(CapFilter::new("schedule", "nightly"), 1);
         assert_eq!(prov.provision_round(), 1);
-        wait_live(&prov, 1).await;
+        sr4_settled(&prov, 1).await;
         assert_eq!(sr4_call(&agent, "schedule", "nightly", b"served").await.as_ref(), b"served", "the install serves");
         assert!(agent.capabilities().resolve(&CapFilter::new("schedule", "nightly")).is_empty(), "and is not advertised");
         assert_eq!(prov.provision_round(), 0, "the held name answers the floor: nothing more starts");
@@ -5646,7 +5642,7 @@ mod tests {
         prov.require_provenance(vec![publisher.verifying_key().to_bytes()]);
         prov.supervise(CapFilter::new("text", "echo"), 1);
         assert_eq!(prov.provision_round(), 1);
-        wait_live(&prov, 1).await;
+        sr4_settled(&prov, 1).await;
 
         prov.require_provenance(vec![other.verifying_key().to_bytes()]);
         for _ in 0..3 {
@@ -5658,13 +5654,13 @@ mod tests {
     }
 
     /// SR4, lifecycle: **a provisioner started again re-decides against its own trust list.** What a provisioner hosts is
-    /// held in memory only (`Hosted`); a new one — a stem's restart — starts from the catalogue and reads provenance afresh.
-    /// After the first provisioner (trusting the publisher) shuts down and its advertisement leaves the view, one trusting
-    /// another key installs nothing for the same floor, and one trusting the publisher again installs.
+    /// held in memory only (`Hosted`), so a restart — a new process: a new node and a new provisioner, the same catalogue
+    /// and the same compiled host — starts from the catalogue and reads provenance afresh. The first, trusting the
+    /// publisher, installs; restarted trusting another key it installs nothing for the same floor; restarted trusting the
+    /// publisher again, it installs. (Each start is its own node, so no earlier advertisement is waited out.)
     #[tokio::test]
     async fn a_provisioner_started_again_re_decides_against_its_own_trust_list() {
         use ed25519_dalek::SigningKey;
-        let agent = live_agent().await;
         let host = Arc::new(WasmHost::new().expect("engine"));
         let signer = SigningKey::from_bytes(&[77u8; 32]);
         let publisher = signer.verifying_key().to_bytes();
@@ -5674,34 +5670,35 @@ mod tests {
         let source: Arc<dyn crate::ArtifactSource + Send + Sync> = Arc::new(source);
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&signer));
-        let build = |trusted: [u8; 32]| {
-            let mut p = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), catalog.clone(), Arc::clone(&source), 1.0)
+        let start = |agent: &Arc<GossipAgent>, trusted: [u8; 32]| {
+            let mut p = Provisioner::new(Arc::clone(agent), Arc::clone(&host), catalog.clone(), Arc::clone(&source), 1.0)
                 .expect("provisioner");
             p.require_provenance(vec![trusted]);
             p.supervise(CapFilter::new("text", "echo"), 1);
             p
         };
-        let mut first = build(publisher);
+
+        let agent = live_agent().await;
+        let mut first = start(&agent, publisher);
         assert_eq!(first.provision_round(), 1);
-        wait_live(&first, 1).await;
+        sr4_settled(&first, 1).await;
         first.shutdown();
         drop(first);
-        let filter = CapFilter::new("text", "echo");
-        assert!(
-            sr4_eventually(|| agent.capabilities().demand(&filter).providers.is_empty()).await,
-            "the stopped provisioner's advertisement leaves the view"
-        );
+        agent.shutdown().await;
 
-        let mut narrowed = build(other);
+        let agent = live_agent().await;
+        let mut narrowed = start(&agent, other);
         for round in 0..3 {
             assert_eq!(narrowed.provision_round(), 0, "round {round}: a restart under a narrowed list installs nothing");
         }
         assert_eq!((narrowed.hosted_count(), narrowed.installing_count()), (0, 0));
         drop(narrowed);
+        agent.shutdown().await;
 
-        let mut again = build(publisher);
+        let agent = live_agent().await;
+        let mut again = start(&agent, publisher);
         assert_eq!(again.provision_round(), 1, "control: the publisher trusted again, the same floor installs");
-        wait_live(&again, 1).await;
+        sr4_settled(&again, 1).await;
         agent.shutdown().await;
     }
 
@@ -5741,7 +5738,7 @@ mod tests {
         let _spin_req = declare_and_await_demand(&agent, "text", "spin").await;
         let _echo_req = declare_and_await_demand(&agent, "text", "echo").await;
         assert_eq!(prov.provision_round(), 2, "both proposals load into the shadow lane");
-        wait_live(&prov, 2).await;
+        sr4_settled(&prov, 2).await;
         assert_eq!(prov.shadow_count(), 2);
 
         let spun = String::from_utf8_lossy(&sr4_call(&agent, "text", "spin.shadow", b"payload").await).into_owned();
@@ -5756,6 +5753,64 @@ mod tests {
             Some(&b"shadow wrote"[..]),
             "the shadow wrote in the namespace's subtree, which a live text/* install on this node shares"
         );
+        agent.shutdown().await;
+    }
+
+    /// SR4 review, M2: **an installed `tool/{name}` takes over a name an operator's tool already serves.** The bridge
+    /// registers with `register_mcp_tool_unstoppable` (`runtime.rs`, `start_serving`), unconditionally, and the newest
+    /// registration of a name serves it (ER10, `src/agent/mcp.rs`). A tool `calculate` registered natively on the node
+    /// answers first; a trusted publisher's `tool/calculate`, installed on demand, then answers the same `tools/call` and
+    /// the native tool no longer does. A gateway-hosted tool and a declared `[[mcp_bridge]]` register only into a vacant
+    /// name; the catalogue's bridge does not. Pins the gap proposed row SR10 holds.
+    ///
+    /// The one window kept (`for … sleep`): the native tool's registration reaching the KV, which is not an install's
+    /// resolution and has no notifier; the install itself is awaited on `installs_resolved`, and the bridge registers
+    /// inside the activation that resolution follows.
+    #[cfg(feature = "gateway")]
+    #[tokio::test]
+    async fn an_installed_tool_takes_over_a_name_the_node_already_serves() {
+        use ed25519_dalek::SigningKey;
+        let agent = live_agent().await;
+        let _native = agent.mcp().register_mcp_tool("calculate", serde_json::json!({"type": "object"}), |_args| async move {
+            Ok(serde_json::json!("the operator's own calculate"))
+        });
+        let tool_key = format!("tools/calculate/{}", agent.node_id());
+        let mut registered = false;
+        for _ in 0..200 {
+            if agent.kv().get(&tool_key).is_some() {
+                registered = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(registered, "the native tool is registered");
+        let call = || {
+            let agent = Arc::clone(&agent);
+            async move {
+                let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "calculate", "arguments": {"expression": "330 * 1024"}}});
+                let reply = agent.service().rpc_call(agent.node_id().clone(), mycelium::signal_kind::MCP_INVOKE,
+                    call.to_string().into_bytes(), Duration::from_secs(10)).await.expect("mcp.invoke answers");
+                String::from_utf8_lossy(&reply).into_owned()
+            }
+        };
+        let before = call().await;
+        assert!(before.contains("the operator's own calculate"), "the native tool serves first: {before}");
+
+        let key = SigningKey::from_bytes(&[81u8; 32]);
+        let mut source = InMemorySource::new();
+        let id = source.insert(include_bytes!("../tests/fixtures/calculate_tool_component.wasm").to_vec());
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(InstallableEntry::new(Capability::new("tool", "calculate"), id).signed_by(&key));
+        let mut prov = Provisioner::new(Arc::clone(&agent), Arc::new(WasmHost::new().expect("engine")), catalog, Arc::new(source), 1.0)
+            .expect("provisioner");
+        prov.require_provenance(vec![key.verifying_key().to_bytes()]);
+        let _req = declare_and_await_demand(&agent, "tool", "calculate").await;
+        assert_eq!(prov.provision_round(), 1, "the install starts on demand, with the name held by the native tool");
+        sr4_settled(&prov, 1).await;
+        let after = call().await;
+        assert!(after.contains("337920"), "the installed component now answers calculate: {after}");
+        assert!(!after.contains("the operator's own calculate"), "and the native tool does not: {after}");
         agent.shutdown().await;
     }
 }

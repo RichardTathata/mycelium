@@ -13,11 +13,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `docs/plans/external-security-review-2026-12-17.md` §SR4). Tests and a plan table, no behaviour change. Integrity,
   authenticity, namespace authorisation, confinement and lifecycle, and two invariants (demand confers no installation
   authority; install is separate from execute), read at every entry point: both provisioning passes, the shadow lane,
-  the stem's staging, the gateway publish route, activations, the MCP bridge and `WasmHost::provision_for`. Nine
-  characterisation tests pin what holds and what does not, each seen failing against a planted change: a restart
-  re-decides against the trust list and an in-process change does not; the shadow lane runs under the live lane's fuel
-  but in the incumbent's KV subtree; any trusted key may provide any name; a stem with `accept_unsigned` is refused under
-  `secure-single-domain`. Four rows are proposed (SR5–SR8, awaiting decisions); the other gaps sit in CR7, D9 and CR4.
+  the stem's staging and its store mirror, the gateway publish route, activations, the MCP bridge, `WasmHost::provision_for`
+  and the hand-wired install the operations guide documents. Ten characterisation tests pin what holds and what does
+  not, each seen failing against a planted change: a restart re-decides against the trust list and an in-process change
+  does not; the shadow lane runs under the live lane's fuel but in the incumbent's KV subtree; any trusted key may
+  provide any name; an installed `tool/x` takes over an MCP tool `x` the node already serves; a stem with
+  `accept_unsigned` is refused under `secure-single-domain`. Six rows are proposed (SR5–SR10, awaiting decisions); the
+  other gaps sit in CR7, D9 and CR4.
   *Check:* `cargo test -p mycelium-wasm-host --lib -- provisioner::tests host::tests::provision_for secure_profile_tests`.
 - **Behaviour change: both production profiles require the capability host's confinement** (2026-12-19, SR3's last PR;
   `docs/plans/external-security-review-2026-12-17.md` row SR3, now closed on evidence). `secure-single-domain` moves to

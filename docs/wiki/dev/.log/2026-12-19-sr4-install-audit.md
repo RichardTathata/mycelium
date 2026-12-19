@@ -13,8 +13,13 @@
   changes a pinned test in the open; each was seen failing against a planted change before it was kept. None is
   `#[ignore]`d and none asserts a behaviour the code lacks.
 - **New, proposed:** SR5 (publisher-to-namespace binding, the operator's promise about its own node, with CR7's rollback
-  sequence compared within the bound set; substrate namespaces closed at eligibility), SR6 (shadow state apart), SR7 (a
-  narrowed trust list re-decides; distinct from D9, which is a publisher's revocation), SR8 (`provision_for`).
+  sequence compared within one key), SR6 (shadow state apart, and a `.shadow` namespace refused), SR7 (a library trust
+  list changed after the first round: refused, or counted then withdrawn — key rotation; distinct from D9), SR8 (one
+  chooser that checks before it chooses: `provision_for`, the guide and the coop examples choose-then-check, #736's
+  defect), SR9 (substrate namespaces at eligibility), SR10 (an installed tool takes an MCP name the node holds).
+- **Review round 1 found what reading the provisioner missed:** a documented door outside the crate's API (the guide and
+  the examples), and an effect of a registration rule in another module (ER10's newest-wins) on what an install reaches.
+  An entry-point list for an install audit includes the docs and examples that wire one by hand.
   Already held: CR7 items 1–4, D9, CR4. Wiki: [security](../security.md).
 - **Stale:** the owner-signed inventory's `installable/…` row cites pre-SR3 line numbers
   (`provisioner.rs:675`, `stem.rs:518`); its claims still hold. Left for the next `/wiki-lint`.
