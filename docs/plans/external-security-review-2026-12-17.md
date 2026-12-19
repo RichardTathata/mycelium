@@ -358,7 +358,7 @@ Each promise next to what delivers it (`src/agent/http/route_normalisation_tests
 
 **State (2026-12-19):** *closed on evidence* by #1044 (the `host.*` ids), #1046 (the ambient probe), #1045 (the
 `[hosts]` memory cap), #1047 (the stem's attachment, the activation ids in the core, `Provisioner::new` fallible) and
-#PRNUM (`secure-single-domain` rev 7 and `secure-multi-domain` rev 3 require the five ids); the closure, promise by
+#1048 (`secure-single-domain` rev 7 and `secure-multi-domain` rev 3 require the five ids); the closure, promise by
 promise, is at the end of this row, with what is *not built*. Behaviour change: `deprecations.md` §234. (Was
 *buildable*, decided 2026-12-18.)
 
@@ -528,8 +528,8 @@ counted and *not_applicable*, stated as a limit.
 
 **Closure (2026-12-19, on evidence).** Built in four PRs and this row's last: #1044 (the `host.*` ids and
 `attach_host_policy`), #1046 (the ambient probe, test-only), #1045 (the `[hosts]` memory cap), #1047 (the stem's
-attachment, the activation ids in the core, `Provisioner::new` fallible) and #PRNUM (the profiles' revision). Each
-promise next to the code or test that delivers it; line numbers are at #PRNUM's head.
+attachment, the activation ids in the core, `Provisioner::new` fallible) and #1048 (the profiles' revision). Each
+promise next to the code or test that delivers it; line numbers are at #1048's head.
 
 *The four points:*
 
@@ -551,7 +551,7 @@ promise next to the code or test that delivers it; line numbers are at #PRNUM's 
   (`host_policy.rs:595`) (#1044).
 - *"`Provisioner::new` refuses, naming the missing attachment … the PR states which"*: the fallible constructor
   (`mycelium-wasm-host/src/provisioner.rs:414`, `deprecations.md` §234) (#1047); refused under a shipped profile since
-  #PRNUM: `a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids`
+  #1048: `a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids`
   (`mycelium-wasm-host/src/secure_profile_tests.rs:141`). *"Under any other profile, or none, it warns and counts …
   stated as a limit"*: `require_host_policy` (`host_policy.rs:516`);
   `a_late_provisioner_without_a_requiring_profile_is_warned_and_counted` (`provisioner.rs:2161`); the limit is in
@@ -574,7 +574,7 @@ promise next to the code or test that delivers it; line numbers are at #PRNUM's 
 - *"The two existing `stem.activation_*` ids, moved to the same core-declared form … the stem must stop registering
   them"*: the descriptors (`guarantee.rs:1399`, `:1405`), resolved from the assessor `attach_activation_assessor` attaches
   (`host_policy.rs:417`); `the_activation_ids_are_core_declared_and_the_stem_no_longer_registers_them` (`stem.rs:2246`)
-  (#1047). *"and required by the profiles' revision"*: #PRNUM, below.
+  (#1047). *"and required by the profiles' revision"*: #1048, below.
 - *"A stem whose `[hosts].kinds` omits the wasm kind … `host.component_bounded` and `host.component_no_ambient` read
   not_applicable … `host.install_signed` still applies to any `[hosts]`"*:
   `a_host_without_the_wasm_kind_reads_the_component_ids_not_applicable` (`host_policy.rs:712`) (#1044), and the
@@ -584,18 +584,18 @@ promise next to the code or test that delivers it; line numbers are at #PRNUM's 
   `mycelium` binary and a stem with no `[hosts]` — `a_node_with_no_capability_host_reads_not_applicable` (#1044),
   `a_node_without_a_stem_reads_the_activation_ids_not_applicable` (`src/agent/declared_authority_tests.rs:427`, an
   embedded node and the binary's start path, under both profiles) and the no-`[hosts]` control run of
-  `a_stem_without_agent_fuel_is_refused_under_secure_single_domain` (#PRNUM); *not_in_build*: unused, as planned (no
+  `a_stem_without_agent_fuel_is_refused_under_secure_single_domain` (#1048); *not_in_build*: unused, as planned (no
   `host.*` resolution returns it); *not_verifiable_here*: `host.os_bounded`,
   `a_bounded_host_reads_enforced_and_the_os_bound_unresolved` (`host_policy.rs:630`) (#1044).
 - *"The profiles. A revision bump of both profiles requires these ids: the three `host.*` ids and the two
   `stem.activation_*` ids"*: `SECURE_SINGLE_DOMAIN` rev 7 (`guarantee.rs:298`, the five ids to `:325`) and
   `SECURE_MULTI_DOMAIN` rev 3 (`:349`, to `:376`); `the_secure_profiles_required_set_is_pinned`,
-  `the_multi_domain_profile_is_the_single_domain_set_and_the_family` (#PRNUM). `host.os_bounded` is not required: an
+  `the_multi_domain_profile_is_the_single_domain_set_and_the_family` (#1048). `host.os_bounded` is not required: an
   external prerequisite in a profile reads unmet on every node (`check`, `guarantee.rs`; the pinned test asserts it is
   absent), so it is listed unresolved on a node that hosts, as `net.confinement` and `clock.sync` are. *"A stem under
   `secure-single-domain` without `fuel_per_call` is then refused at start, naming the setting"*:
-  `a_stem_without_agent_fuel_is_refused_under_secure_single_domain` (`secure_profile_tests.rs:98`) (#PRNUM).
-  *"§234 is the upgrade note"*: `deprecations.md` §234, "The profiles require the host's confinement" (#PRNUM).
+  `a_stem_without_agent_fuel_is_refused_under_secure_single_domain` (`secure_profile_tests.rs:98`) (#1048).
+  *"§234 is the upgrade note"*: `deprecations.md` §234, "The profiles require the host's confinement" (#1048).
 
 *The checkable promises:*
 
@@ -606,9 +606,9 @@ promise next to the code or test that delivers it; line numbers are at #PRNUM's 
   needed both; stdio stays the dependency's default and is not pinned (said on
   [hosted-components](../features/hosted-components.md)).
 - `the_clocks_and_randomness_grant_is_as_stated` (`ambient.rs:115`) (#1046); the grant is a row of
-  [`replay-nondeterminism-inventory.md`](../design/replay-nondeterminism-inventory.md) §2.4 (#PRNUM, the §1 promise).
+  [`replay-nondeterminism-inventory.md`](../design/replay-nondeterminism-inventory.md) §2.4 (#1048, the §1 promise).
 - `a_node_with_no_capability_host_reads_not_applicable` (`host_policy.rs:595`) (#1044).
-- `a_stem_without_agent_fuel_is_refused_under_secure_single_domain` (`secure_profile_tests.rs:98`) (#PRNUM): the stem's
+- `a_stem_without_agent_fuel_is_refused_under_secure_single_domain` (`secure_profile_tests.rs:98`) (#1048): the stem's
   start path (`attach_before_start`, then `start()`) on a node configured from a file, as `mycelium-stem -c` loads one,
   providing every other requirement; the refusal names `profile \`secure-single-domain\` rev 7`,
   `host.component_bounded` and `hosts.fuel_per_call`. **Control runs:** the same stem with `fuel_per_call` starts, every
@@ -619,13 +619,13 @@ promise next to the code or test that delivers it; line numbers are at #PRNUM's 
 - `a_host_policy_attached_after_start_is_refused_by_name` (`host_policy.rs:725`) (#1044).
 - `a_deadline_above_60s_reads_not_configured` (`host_policy.rs:642`) (#1044).
 - `the_operator_memory_cap_bounds_an_instance_and_a_signed_request_only_lowers_it` (`provisioner.rs:2322`) (#1045).
-- `a_node_without_a_stem_reads_the_activation_ids_not_applicable` (`declared_authority_tests.rs:427`) (#PRNUM): an
+- `a_node_without_a_stem_reads_the_activation_ids_not_applicable` (`declared_authority_tests.rs:427`) (#1048): an
   embedded node and the `mycelium` binary's start path (`GossipConfig::load_from_file`, then `GossipAgent::new` and
   `start()`, as `main.rs`'s `run`; in-process — the built binary is not spawned), under `secure-single-domain` rev 7 and
   `secure-multi-domain` rev 3, read the five ids `not_applicable` and start; `mycelium doctor` over the same file says
   it would start. Failed first on `64a114f2`: neither profile required the ids.
 - `the_activation_ids_are_core_declared_and_the_stem_no_longer_registers_them` (`stem.rs:2246`) (#1047).
-- `a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids` (`secure_profile_tests.rs:141`) (#PRNUM): failed
+- `a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids` (`secure_profile_tests.rs:141`) (#1048): failed
   first on `64a114f2` (the provisioner was admitted, warned and counted); and
   `a_late_provisioner_without_a_requiring_profile_is_warned_and_counted` (`provisioner.rs:2161`) (#1047).
 - `a_stem_attaches_its_host_policy_from_hosts_before_start` (`stem.rs:2179`), with the report read before the first
