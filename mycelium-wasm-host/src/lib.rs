@@ -50,6 +50,9 @@ mod provisioner;
 mod resources;
 mod runtime;
 mod stem;
+// SR3's profile revision at the stem's start path, on a node providing every other requirement.
+#[cfg(test)]
+mod secure_profile_tests;
 mod task;
 mod tools;
 #[cfg(feature = "object_store")]

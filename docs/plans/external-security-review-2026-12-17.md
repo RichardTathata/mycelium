@@ -21,7 +21,7 @@ recommendations are architectural. This plan takes four of them as rows. The rev
 |---|---|
 | Every gateway route closed unless declared public | **SR1** (buildable, decided 2026-12-18) |
 | URL normalisation and authorisation proven to agree | **SR2** (closed on evidence 2026-12-19) |
-| The capability host's confinement in the production profiles | **SR3** (buildable, decided 2026-12-18) |
+| The capability host's confinement in the production profiles | **SR3** (closed on evidence 2026-12-19) |
 | Capability installation checked against integrity, authenticity, authorisation, confinement and lifecycle | **SR4** (buildable, as an audit) |
 | Replicated state signed by its owner | **Already tracked**: the owner-signed rule and its inventory ([owner-signed-records](../wiki/dev/owner-signed-records.md)), planned by group in the critique plan (CR2–CR5, [`external-critique-2026-11-12.md`](external-critique-2026-11-12.md)). The roster half is identity-and-lifecycle §9 O16, proposed in #1025 |
 | Provenance enforced where work runs | **Already tracked**: `prov.enforcement`, required by both production profiles (`src/agent/guarantee.rs:297`, `:339`; `with_provider_enforcement`) |
@@ -356,8 +356,11 @@ Each promise next to what delivers it (`src/agent/http/route_normalisation_tests
 
 ### SR3 · The wasm host's confinement in the production profiles
 
-**State (2026-12-18):** *buildable* (decided 2026-12-18). Requiring new guarantees refuses a node that the
-profiles admit today, so it is a behaviour change. **`deprecations.md` §234 is reserved** for it.
+**State (2026-12-19):** *closed on evidence* by #1044 (the `host.*` ids), #1046 (the ambient probe), #1045 (the
+`[hosts]` memory cap), #1047 (the stem's attachment, the activation ids in the core, `Provisioner::new` fallible) and
+#1048 (`secure-single-domain` rev 7 and `secure-multi-domain` rev 3 require the five ids); the closure, promise by
+promise, is at the end of this row, with what is *not built*. Behaviour change: `deprecations.md` §234. (Was
+*buildable*, decided 2026-12-18.)
 
 **What exists today.** `secure-single-domain` rev 5 (`src/agent/guarantee.rs:267`–`307`) requires 20 guarantees, and
 `secure-multi-domain` (`:327`–`356`) adds seven `fed.*` ones. None of them concerns the capability host. The host does
@@ -522,6 +525,132 @@ counted and *not_applicable*, stated as a limit.
   requires the host ids.** Otherwise it is warned and counted as before.
 
 **Size:** M.
+
+**Closure (2026-12-19, on evidence).** Built in four PRs and this row's last: #1044 (the `host.*` ids and
+`attach_host_policy`), #1046 (the ambient probe, test-only), #1045 (the `[hosts]` memory cap), #1047 (the stem's
+attachment, the activation ids in the core, `Provisioner::new` fallible) and #1048 (the profiles' revision). Each
+promise next to the code or test that delivers it; line numbers are at #1048's head.
+
+*The four points:*
+
+- *"Core-declared ids, resolved from what the host attaches before `start()` … a plain-data summary of the host's
+  policy: per-publisher-class fuel, the deadline, the memory and table caps, the threads setting, the WASI grants and
+  the provenance policy (trusted publishers, `accept_unsigned`, trusted reviewers), and the declared `[hosts].kinds`"*:
+  `HostPolicy` and `WasiGrants` (`src/agent/host_policy.rs:86`, `:54`); the descriptors (`src/agent/guarantee.rs:1363`–
+  `:1410`); `the_host_ids_are_core_declared` (`host_policy.rs:607`) (#1044).
+- *"The stem binary attaches it from its `[hosts]` table before `agent.start()`"*: `attach_before_start`
+  (`mycelium-wasm-host/src/stem.rs:839`), called at `mycelium-wasm-host/src/bin/mycelium-stem.rs:210`, before `start()`
+  at `:211`; the policy is read from the host `wasm_host_for` (`stem.rs:811`) builds, so *"the report and the behaviour
+  read one source"*: `the_guarantee_and_the_hosts_behaviour_read_one_policy` (`stem.rs:2206`), and `Stem::start`
+  refuses a unit whose `[hosts]` differs from the attached policy (`stem.rs:347`;
+  `a_stem_whose_hosts_differ_from_the_attached_policy_is_refused`, `stem.rs:2332`) (#1047); likewise a unit whose
+  `[[activation]]`s differ from the ones the attached assessor was built from (`ActivationAssessor::describing`,
+  `Stem::start`; `a_stem_whose_activations_differ_from_the_attached_assessor_is_refused`, both directions, #1048's
+  review M1).
+- *"An attachment after `start()` is refused by name, as `register_guarantee` is. A node that never attaches reads
+  not_applicable"*: `attach_host_policy` (`host_policy.rs:393`) against `start()`'s seal (`src/agent/lifecycle.rs:517`);
+  `a_host_policy_attached_after_start_is_refused_by_name` (`host_policy.rs:725`),
+  `an_attachment_after_a_refused_start_is_refused_and_counted`, `a_node_with_no_capability_host_reads_not_applicable`
+  (`host_policy.rs:595`) (#1044).
+- *"`Provisioner::new` refuses, naming the missing attachment … the PR states which"*: the fallible constructor
+  (`mycelium-wasm-host/src/provisioner.rs:414`, `deprecations.md` §234) (#1047); refused under a shipped profile since
+  #1048: `a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids`
+  (`mycelium-wasm-host/src/secure_profile_tests.rs:141`). *"Under any other profile, or none, it warns and counts …
+  stated as a limit"*: `require_host_policy` (`host_policy.rs:516`);
+  `a_late_provisioner_without_a_requiring_profile_is_warned_and_counted` (`provisioner.rs:2161`); the limit is in
+  *Does not* and on [hosted-components](../features/hosted-components.md).
+- *"`host.component_bounded`: memory, table and deadline on, with the deadline at or below 60 s; fuel set for every
+  non-operator publisher"*: `component_bounded` (`host_policy.rs:289`); `the_component_bound_names_the_setting_it_misses`
+  (`:655`), `a_deadline_above_60s_reads_not_configured` (`:642`) (#1044). *"The memory cap is the operator's, in
+  `[hosts]` … `[hosts]` validation refuses `0` and any value above 4 GiB"*: `HostsDecl::memory_limit_bytes` and its check
+  (`src/capability_config.rs:1246`, `:1478`), `WasmHost::with_memory_cap` (`mycelium-wasm-host/src/host.rs:453`);
+  `the_loader_refuses_by_name` (`capability_config.rs:2344`), `hosts_memory_limit_bytes_reaches_the_stems_wasm_host`
+  (`stem.rs:926`) (#1045). *"`mem_bytes` is a request, honoured only downward … refused at election"*:
+  `instance_memory_limit` (`host.rs:466`), the `memory_cap` refusal in `eligibility` (`provisioner.rs:808`–`:816`);
+  `the_operator_memory_cap_bounds_an_instance_and_a_signed_request_only_lowers_it` (`provisioner.rs:2322`),
+  `a_signed_request_only_lowers_the_instance_memory_limit` (`host.rs:1106`) (#1045).
+- *"`host.component_no_ambient` … with the clocks and randomness grant stated in the promise, not narrowed"*:
+  `component_no_ambient` (`host_policy.rs:312`), the promise text (`guarantee.rs:1374`);
+  `the_no_ambient_promise_names_each_grant` (`host_policy.rs:680`) (#1044).
+- *"`host.install_signed`: `trusted_publishers` non-empty, not `accept_unsigned`"*: `install_signed`
+  (`host_policy.rs:328`); `install_signed_names_the_provenance_setting` (`:701`) (#1044).
+- *"The two existing `stem.activation_*` ids, moved to the same core-declared form … the stem must stop registering
+  them"*: the descriptors (`guarantee.rs:1399`, `:1405`), resolved from the assessor `attach_activation_assessor` attaches
+  (`host_policy.rs:417`); `the_activation_ids_are_core_declared_and_the_stem_no_longer_registers_them` (`stem.rs:2246`)
+  (#1047). *"and required by the profiles' revision"*: #1048, below.
+- *"A stem whose `[hosts].kinds` omits the wasm kind … `host.component_bounded` and `host.component_no_ambient` read
+  not_applicable … `host.install_signed` still applies to any `[hosts]`"*:
+  `a_host_without_the_wasm_kind_reads_the_component_ids_not_applicable` (`host_policy.rs:712`) (#1044), and the
+  provisioner runs only the policy's kinds (the blob-only half of `the_guarantee_and_the_hosts_behaviour_read_one_policy`)
+  (#1047).
+- *The five states*: *enforced* and *not_configured*, the tests above; *not_applicable* for an embedded node, the
+  `mycelium` binary and a stem with no `[hosts]` — `a_node_with_no_capability_host_reads_not_applicable` (#1044),
+  `a_node_without_a_stem_reads_the_activation_ids_not_applicable` (`src/agent/declared_authority_tests.rs:427`, an
+  embedded node and the binary's start path, under both profiles) and the no-`[hosts]` control run of
+  `a_stem_without_agent_fuel_is_refused_under_secure_single_domain` (#1048); *not_in_build*: unused, as planned (no
+  `host.*` resolution returns it); *not_verifiable_here*: `host.os_bounded`,
+  `a_bounded_host_reads_enforced_and_the_os_bound_unresolved` (`host_policy.rs:630`) (#1044).
+- *"The profiles. A revision bump of both profiles requires these ids: the three `host.*` ids and the two
+  `stem.activation_*` ids"*: `SECURE_SINGLE_DOMAIN` rev 7 (`guarantee.rs:298`, the five ids to `:325`) and
+  `SECURE_MULTI_DOMAIN` rev 3 (`:349`, to `:376`); `the_secure_profiles_required_set_is_pinned`,
+  `the_multi_domain_profile_is_the_single_domain_set_and_the_family` (#1048). `host.os_bounded` is not required: an
+  external prerequisite in a profile reads unmet on every node that hosts (`check`, `guarantee.rs`; the pinned test asserts it is
+  absent), so it is listed unresolved on a node that hosts, as `net.confinement` and `clock.sync` are. *"A stem under
+  `secure-single-domain` without `fuel_per_call` is then refused at start, naming the setting"*:
+  `a_stem_without_agent_fuel_is_refused_under_secure_single_domain` (`secure_profile_tests.rs:98`) (#1048).
+  *"§234 is the upgrade note"*: `deprecations.md` §234, "The profiles require the host's confinement" (#1048).
+
+*The checkable promises:*
+
+- `a_guest_opening_a_file_or_socket_or_reading_env_gets_nothing` (`mycelium-wasm-host/tests/ambient.rs:75`) over the
+  `ambient-probe-component` fixture, seen failing on each plant the row names (`.inherit_env()`, a preopened directory,
+  `.inherit_network().allow_tcp(true)`, an allowing address check, UDP, name lookup) and passing once each was removed
+  (#1046). The network has two locks in wasmtime-wasi 51 — the address check and `allow_tcp` / `allow_udp` — so the plant
+  needed both; stdio stays the dependency's default and is not pinned (said on
+  [hosted-components](../features/hosted-components.md)).
+- `the_clocks_and_randomness_grant_is_as_stated` (`ambient.rs:115`) (#1046); the grant is a row of
+  [`replay-nondeterminism-inventory.md`](../design/replay-nondeterminism-inventory.md) §2.4 (#1048, the §1 promise).
+- `a_node_with_no_capability_host_reads_not_applicable` (`host_policy.rs:595`) (#1044).
+- `a_stem_without_agent_fuel_is_refused_under_secure_single_domain` (`secure_profile_tests.rs:98`) (#1048): the stem's
+  start path (`attach_before_start`, then `start()`) on a node configured from a file, as `mycelium-stem -c` loads one,
+  providing every other requirement; the refusal names `profile \`secure-single-domain\` rev 7`,
+  `host.component_bounded` and `hosts.fuel_per_call`. **Control runs:** the same stem with `fuel_per_call` starts, every
+  `host.*` id enforced; a stem with no `[hosts]` starts. **Fail-first:** on `main` at `64a114f2` (rev 6, with #1047's
+  attach-before-start in place) the stem without fuel *started* — today's profile admitted it — and the test failed at
+  its `expect_err`, after both control runs had passed.
+- `the_guarantee_and_the_hosts_behaviour_read_one_policy` (`stem.rs:2206`) (#1047).
+- `a_host_policy_attached_after_start_is_refused_by_name` (`host_policy.rs:725`) (#1044).
+- `a_deadline_above_60s_reads_not_configured` (`host_policy.rs:642`) (#1044).
+- `the_operator_memory_cap_bounds_an_instance_and_a_signed_request_only_lowers_it` (`provisioner.rs:2322`) (#1045).
+- `a_node_without_a_stem_reads_the_activation_ids_not_applicable` (`declared_authority_tests.rs:427`) (#1048): an
+  embedded node and the `mycelium` binary's start path (`GossipConfig::load_from_file`, then `GossipAgent::new` and
+  `start()`, as `main.rs`'s `run`; in-process — the built binary is not spawned), under `secure-single-domain` rev 7 and
+  `secure-multi-domain` rev 3, read the five ids `not_applicable` and start; `mycelium doctor` over the same file says
+  it would start. Failed first on `64a114f2`: neither profile required the ids.
+- `the_activation_ids_are_core_declared_and_the_stem_no_longer_registers_them` (`stem.rs:2246`) (#1047).
+- `a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids` (`secure_profile_tests.rs:141`) (#1048): failed
+  first on `64a114f2` (the provisioner was admitted, warned and counted); and
+  `a_late_provisioner_without_a_requiring_profile_is_warned_and_counted` (`provisioner.rs:2161`) (#1047).
+- `a_stem_attaches_its_host_policy_from_hosts_before_start` (`stem.rs:2179`), with the report read before the first
+  install (#1047); `the_stem_doctor_reads_what_the_stems_start_would` (`stem.rs:2277`) shows `mycelium-stem --doctor`
+  runs the same attachment.
+
+*Decided 2026-12-18:* the ids — the five, above; *"the deadline cap is 60 s"* — `HOST_CALL_DEADLINE_CAP_MS`
+(`host_policy.rs:37`); *"memory is configurable by the operator in `[hosts]` … honoured only downward … refusing an
+entry above the cap at election, and the cap's bound, above 0 and at most 4 GiB"* — #1045, above; *"the clocks and
+randomness grant is stated in the promise, not narrowed"* — the promise text and `the_clocks_and_randomness_grant_is_as_stated`;
+*"a late `Provisioner::new` … is refused when the selected profile requires the host ids. Otherwise it is warned and
+counted"* — the two late-provisioner tests.
+
+***Not built*** (each stated, none a promise of this row): stopping a running guest on revocation (D9 stands); a CPU
+share bounded in-process (`host.os_bounded` is the OS's, listed unresolved); a guest's clocks and entropy replaying
+(the sim work's); a `WasmHost` an embedder drives without a `Provisioner` and without attaching a policy, which the
+report does not see (*not_applicable*); a late `Provisioner::new` outside the two production profiles, warned, counted
+and *not_applicable*; a blocking host import interrupted by the deadline (it is checked in guest code, said in
+`host.component_bounded`'s promise); a Linux backend that limits an activation's connection by address (for example a network namespace with the proxy on a Unix socket); until then a Linux stem under the production profiles cannot use egress (decided at #1048's review: kept, since without `connect` seccomp
+refuses every socket, so what passes on Linux is strictly more confined). **A behaviour this row adds that the plan did not name:** on Linux, an activation
+with `[activation.confine.egress]` reads `stem.activation_egress` *not_configured* (Landlock bounds a port, not an
+address), so a Linux stem running one is refused under both profiles; §234 says so.
 
 <a id="sr4"></a>
 

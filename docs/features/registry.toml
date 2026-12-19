@@ -419,6 +419,9 @@ name = "The stem node"
 page = "stem.md"
 example = "first_stem_fleet"
 ids = ["concept:stem", "cargo:mycelium-wasm-host/stem", "cargo:mycelium-wasm-host/compliance"]
+# SR3: the stem attaches the policy and the assessor behind these five, which both production profiles require.
+links = ["guarantee:host.component_bounded", "guarantee:host.component_no_ambient", "guarantee:host.install_signed",
+         "guarantee:stem.activation_confined", "guarantee:stem.activation_egress"]
 
 [[feature]]
 name = "Demand-driven provisioning"
@@ -627,6 +630,8 @@ page = "guarantee-report.md"
 example = "none"
 example_watch = ["guarantee_report"]
 ids = ["concept:guarantee-report"]
+# The profiles' revisions that require them: secure-single-domain rev 7, secure-multi-domain rev 3 (SR3).
+links = ["guarantee:host.component_bounded", "guarantee:stem.activation_confined"]
 
 [[feature]]
 name = "Rule catalogue and decision trace"

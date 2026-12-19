@@ -56,7 +56,10 @@ the tests and where they run.
   SR3, resolved from the activation assessor the stem attaches before start (`attach_before_start`); their states are
   stated in [unit-file.md § `[activation.confine]`](../reference/unit-file.md#activationconfine) and
   [§ `[activation.confine.egress]`](../reference/unit-file.md#activationconfineegress). Under Landlock (Linux) the
-  proxy's port is open on any address, so `stem.activation_egress` reads `not_configured` there. The node's own
+  proxy's port is open on any address, so `stem.activation_egress` reads `not_configured` there — and since both
+  production profiles require it (`secure-single-domain` rev 7, `secure-multi-domain` rev 3; SR3,
+  [deprecations §234](../guide/deprecations.md#234-the-capability-hosts-confinement-unreleased-sr3)), a Linux stem
+  that runs an egress activation is refused under either. The node's own
   [`egress.credentials`](../reference/guarantee-catalogue.md#egress.credentials) and [`egress.allow_list`](../reference/guarantee-catalogue.md#egress.allow_list) apply
   through the proxy.
 - **Not built:** the *Not built* paragraph of

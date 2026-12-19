@@ -58,9 +58,24 @@ signed echo component, invoked by discovery, and recover when one goes. CI runs 
 
 ## What it guarantees, and what it does not
 
-- No guarantee id of its own: the stem registers its activation guarantees (on the
-  [activation pages](declared-activation.md)) and its provisioning rules are
-  [demand-driven provisioning](demand-provisioning.md)'s.
+- No guarantee id of its own, and it registers none: the stem **attaches before `start()`**
+  (`mycelium_wasm_host::attach_before_start`, SR3) the capability host's policy from its `[hosts]` — behind the core
+  guarantees [`host.component_bounded`](../reference/guarantee-catalogue.md#host.component_bounded), [`host.component_no_ambient`](../reference/guarantee-catalogue.md#host.component_no_ambient) and [`host.install_signed`](../reference/guarantee-catalogue.md#host.install_signed)
+  ([hosted components](hosted-components.md)) — and the assessor behind the core [`stem.activation_confined`](../reference/guarantee-catalogue.md#stem.activation_confined) and
+  [`stem.activation_egress`](../reference/guarantee-catalogue.md#stem.activation_egress) (the [activation pages](declared-activation.md)); `mycelium-stem --doctor` runs the same
+  attachment. Its provisioning rules are [demand-driven provisioning](demand-provisioning.md)'s.
+- **Under `secure-single-domain` (rev 7) or `secure-multi-domain` (rev 3) a stem must meet those five ids**
+  ([deprecations §234](../guide/deprecations.md#234-the-capability-hosts-confinement-unreleased-sr3)): `start()` refuses,
+  naming the guarantee and the setting, a `[hosts]` that trusts a non-operator publisher without `fuel_per_call`, sets
+  `accept_unsigned` or a `call_deadline_ms` above 60 000, and an `[[activation]]` without an `[activation.confine]` this
+  platform can apply — on Linux, one with `[activation.confine.egress]` too (Landlock bounds a port, not an address). A
+  stem with no `[hosts]` and no `[[activation]]` reads them `not_applicable`. Shown by
+  `a_stem_without_agent_fuel_is_refused_under_secure_single_domain`, in
+  [`mycelium-wasm-host/src/secure_profile_tests.rs`](../../mycelium-wasm-host/src/secure_profile_tests.rs), with its
+  control runs (the same stem with `fuel_per_call` starts; one with no `[hosts]` starts). `Stem::start` refuses a unit
+  whose `[hosts]` or `[[activation]]`s differ from what was attached, so the report describes what runs
+  (`a_stem_whose_activations_differ_from_the_attached_assessor_is_refused`). Check a stem with
+  `mycelium-stem --doctor`: `mycelium doctor` does not read the unit.
 - **A stop and a drop stop what the stem installed** (ER5, R14-01). `Stem::stop()` waits for the ticker, which ends
   in `Provisioner::shutdown()`; dropping the stem aborts the ticker, and the provisioner it owned does the same as it
   drops. Either way every advertisement the provisioner made is withdrawn and every install is **retired**: its serve

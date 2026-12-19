@@ -182,7 +182,7 @@ the notice.
 | 228 | an operator who reads `commit_conflicts`, `mycelium_electorate_carry_conflicts_total`, the carry-conflict warning or a completion's `conflicts` while migrating between overlapping electorates with `consensus_record_acceptance_group` off at the carrier | unreleased (#1009) | read a new carry conflict as the stranded acceptance §107 describes; turn `consensus_record_acceptance_group` on at the carrier to prevent it | **No** — a counter and a report; nothing that is decided or read changes ([§228](#228-a-carry-superseded-at-the-live-record-counts-a-conflict-when-the-carriers-own-acceptor-holds-another-value-above-it-unreleased-1009)) |
 | 229 | every operator or embedder of a node that does not set `consensus_votes_to_proposer` (file, `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, or code); an operator who set it on in 2.42.0 or 2.43.0 (a plain group's votes return to the group's scope); an embedder whose in-process code reads other proposers' phase-2 votes; a dashboard or alert on `individual_flood_fallbacks`, `gossip_signals_delivered_total{kind="consensus.vote"}`, `electorate_route_floods` or a node's outbound connection count; a proposer near its `max_connections`; a verified electorate whose voters cannot dial its proposer | 2.44.0 (#874 PR 4) | nothing, to take the default; re-baseline those counters and connection counts; where an electorate's proposer cannot be dialled from its voters (about 1.7× the group scope's sends, measured), or to keep 2.43.0's default behaviour, set `consensus_votes_to_proposer = false` on the nodes concerned, in any order; to get one-send votes for a plain group, declare it an electorate | **No** — a behaviour change at run time on every node that does not opt out ([§229](#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)) |
 | 233 | an embedder or operator whose gateway has a credential model and that merges, with `with_http_routes`, a route or a fallback meant to answer without a bearer (in a `tls` build, also one under `/federation/`); an embedder whose routers register one path and method twice; an operator of `skillrunner` who opens `/mgmt` without a bearer; a tool that pins `secure-single-domain` rev 5 or `secure-multi-domain` rev 1; a caller of `mycelium_agentfacts::agent_facts_router` | unreleased (SR1) | declare such a route public with `GossipAgent::with_declared_routes` and `DeclaredRoutes::public`, with its reason; handle `start()`'s error for a route conflict (an abort under `panic = "abort"`); send a bearer to `/mgmt`; read the profiles at rev 6 and rev 2; call `mycelium_agentfacts::mount_agent_facts` | **No** — a behaviour change at run time, except `agent_facts_router`'s removal, a source break outside the ledger (a deprecated alias would compile into a silent `401`; the crates ship as git tags, not published) ([§233](#233-every-gateway-route-is-closed-unless-declared-public-unreleased-sr1)) |
-| 234 | an operator of a stem whose `[hosts]` names `wasm-component` and whose catalogue holds an entry that declares `mem_bytes`; a dashboard or alert on `mycelium_artifact_ineligible_skips_total{reason}` or on rule `prov.eligible`'s revision; a `HostsDecl` struct literal without `..Default::default()`; an embedder that registers `confinement_guarantee` / `egress_guarantee`, calls `Provisioner::new`, or runs a provisioner looser than the host policy it attaches | unreleased (SR3) | check each wasm entry's signed `mem_bytes` is at least what the component uses (or `0`), and set `[hosts].memory_limit_bytes` at or above the largest you host; read the new reason `memory_cap` and `prov.eligible` rev 4; `..Default::default()`; call `mycelium_wasm_host::attach_before_start` before `start()` instead of registering the `stem.activation_*` guarantees, handle `Provisioner::new`'s `Result`, read `prov.eligible` rev 5's `policy_provenance` and `policy_fuel` | **No** — a behaviour change at install and at election, and an additive field; **yes** for an exhaustive `HostsDecl` literal, which will not compile ([§234](#234-the-capability-hosts-confinement-unreleased-sr3)) |
+| 234 | an operator of a stem whose `[hosts]` names `wasm-component` and whose catalogue holds an entry that declares `mem_bytes`; a dashboard or alert on `mycelium_artifact_ineligible_skips_total{reason}` or on rule `prov.eligible`'s revision; a `HostsDecl` struct literal without `..Default::default()`; an embedder that registers `confinement_guarantee` / `egress_guarantee`, calls `Provisioner::new`, or runs a provisioner looser than the host policy it attaches; an operator of a stem under `secure-single-domain` or `secure-multi-domain`; a tool that pins `secure-single-domain` rev 6 or `secure-multi-domain` rev 2 | unreleased (SR3) | check each wasm entry's signed `mem_bytes` is at least what the component uses (or `0`), and set `[hosts].memory_limit_bytes` at or above the largest you host; read `prov.eligible` rev 5: the new reasons `memory_cap`, `policy_provenance` and `policy_fuel`; `..Default::default()`; call `mycelium_wasm_host::attach_before_start` before `start()` instead of registering the `stem.activation_*` guarantees, handle `Provisioner::new`'s `Result`; under the profiles' new revisions (rev 7 / rev 3) set `[hosts].fuel_per_call` where a non-operator publisher is trusted, keep `trusted_publishers` non-empty without `accept_unsigned`, `call_deadline_ms` at most 60 000, and every `[[activation]]` confined | **No** — a behaviour change at install, at election and at `start()` under the production profiles, and an additive field; **yes** for an exhaustive `HostsDecl` literal, `Provisioner::new`'s `Result`, and the two renamed functions (`confinement_guarantee` → `confinement_assessment`, `egress_guarantee` → `egress_assessment`), which will not compile ([§234](#234-the-capability-hosts-confinement-unreleased-sr3)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -10246,10 +10246,9 @@ skillrunner's `/mgmt`. Handle `start()`'s error where two of your routers could 
 ## 234. The capability host's confinement (unreleased, SR3)
 
 SR3 (`docs/plans/external-security-review-2026-12-17.md`, decided 2026-12-18) reports the wasm capability host's
-confinement as guarantees and makes the production profiles require them. It lands in several PRs, and **this section
-grows with them**: the memory cap first (below); the stem attaching its host policy, the two `stem.activation_*`
-guarantees moving to the core, `Provisioner::new` becoming fallible, and the profiles' revision follow, each adding its
-part here.
+confinement as guarantees and makes the production profiles require them. It landed in four PRs (#1044–#1047 and the
+profiles' revision), each with its part here: the memory cap, the stem's attachment and the activation guarantees, and
+the profiles' revision.
 
 ### The memory cap (SR3's B1)
 
@@ -10355,3 +10354,65 @@ least as tightly as the policy.
   `mycelium-wasm-host/src/host.rs` (`host_policy`, `check_policy`), `mycelium-wasm-host/src/provisioner.rs` (`new`,
   `eligibility`), `src/agent/host_policy.rs` (`ActivationAssessor`, `attach_stem`, `require_activation_assessor`),
   `src/agent/guarantee.rs` (the two descriptors), `mycelium-wasm-host/src/rules.rs` (`prov.eligible` rev 5).
+
+### The profiles require the host's confinement (SR3's point 4)
+
+**What changes.**
+
+- **`secure-single-domain` moves to rev 7 and `secure-multi-domain` to rev 3.** Each now requires
+  `host.component_bounded`, `host.component_no_ambient`, `host.install_signed`, `stem.activation_confined` and
+  `stem.activation_egress` (26 and 33 ids). `host.os_bounded` is **not** required: it is an external prerequisite, which
+  a node cannot verify from inside, so a profile that required it would refuse every node that hosts; the report lists
+  it unresolved on a node that hosts, as it does `net.confinement` and `clock.sync`.
+- **A node that hosts nothing is unaffected.** An embedded node, the `mycelium` binary and a stem with no `[hosts]`
+  attach no host policy, so the three `host.*` ids read `not_applicable`; a node with no stem, or a stem whose unit
+  declares no `[[activation]]`, reads the two `stem.activation_*` ids `not_applicable`. Every node the old revisions
+  admitted and that runs no capability host and no activation is admitted by the new ones.
+- **A stem under either profile is refused at `start()`** unless, from its `[hosts]` (`attach_before_start`):
+  - **`[hosts].fuel_per_call` is set** whenever a publisher that is not the operator's is trusted — a key in
+    `trusted_publishers` not also in `operator_publishers`, or `accept_unsigned` — when `[hosts].kinds` names
+    `wasm-component` (`host.component_bounded`, naming `hosts.fuel_per_call`);
+  - **`[hosts].call_deadline_ms` is at most 60 000** (absent is the host's 5 s; `host.component_bounded`);
+  - **`[hosts].trusted_publishers` is non-empty and `accept_unsigned` is unset** (`host.install_signed`, for any
+    `[hosts]`, a blob-only one too);
+  - **every `[[activation]]` has an `[activation.confine]` this platform can apply** (`stem.activation_confined`), and
+    none names a `*:<port>` or `localhost:<port>` `connect` entry (`stem.activation_egress`). **On Linux, an activation
+    with `[activation.confine.egress]` reads `stem.activation_egress` not configured** — Landlock limits a TCP port,
+    not an address, so the proxy's hostname limit is not the only way out — and a Linux stem that runs such an
+    activation is refused under both profiles; run it on macOS (Seatbelt), or under `dev`. ***Not built:*** a Linux backend that limits an activation's connection by address (for example a network namespace with the proxy on a Unix socket); until then a Linux stem under the production profiles cannot use egress.
+  - **the `[[activation]]`s it starts are the ones its attached assessor was built from** (`Stem::start`, #1048's
+    review): an embedder that attaches with `attach_before_start` from one unit and starts the stem with another is
+    refused by name; `ActivationAssessor::describing` records what an assessor was built from.
+- **`Provisioner::new` on a node with no host policy attached is refused under both profiles** (it was warned and
+  counted under every shipped profile, since none required a `host.*` id).
+
+**Why.** The node promises about itself, and the capability host is part of the node's process: the profile an operator
+selects now requires that promise, so a node that runs unmetered agent components, installs unsigned entries or runs
+unconfined activations does not start under a production profile while its report reads *enforced* everywhere else
+(SR3, decided 2026-12-18). G12 lets a MINOR add a requirement a deployment meets by configuration.
+
+**Who is affected.** An operator of `mycelium-stem` (or an embedder of `mycelium_wasm_host::Stem`) under
+`secure-single-domain` or `secure-multi-domain` with a `[hosts]` table or an `[[activation]]`; an embedder that builds a
+`Provisioner` under either profile without attaching a host policy; a tool that pins `secure-single-domain` rev 6,
+`secure-multi-domain` rev 2, or either profile's size (21 and 28). A node with no stem: nothing to do.
+
+**Will the compiler tell me?** **No** — a refusal at `start()` (and at `Provisioner::new`), naming the profile, its
+revision, the guarantee and the setting. `mycelium-stem --doctor` gives the same refusal without starting.
+
+**What you do.** Run `mycelium-stem --doctor` over the stem's configuration and unit. Set `[hosts].fuel_per_call` when a
+non-operator publisher is trusted, keep `trusted_publishers` non-empty and `accept_unsigned` unset, keep
+`call_deadline_ms` at or below 60 000, and give every `[[activation]]` an `[activation.confine]`. An embedder that builds
+a `Provisioner` calls `GossipAgent::attach_host_policy` (or `attach_before_start`) before `start()`. Move a pinned
+revision to rev 7 / rev 3.
+
+- ***Check:*** `cargo test -p mycelium-wasm-host --lib --
+  a_stem_without_agent_fuel_is_refused_under_secure_single_domain
+  a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids`; `cargo test -p mycelium-wasm-host --lib
+  --features stem,gateway -- a_stem_whose_activations_differ_from_the_attached_assessor_is_refused`; `cargo test --lib
+  --features compliance,a2a -- a_node_without_a_stem_reads_the_activation_ids_not_applicable
+  the_secure_profiles_required_set_is_pinned a_node_with_no_capability_host_reads_not_applicable`.
+- **Code:** `src/agent/guarantee.rs` (`SECURE_SINGLE_DOMAIN` rev 7, `SECURE_MULTI_DOMAIN` rev 3),
+  `src/agent/host_policy.rs` (`require_host_policy`, `require_activation_assessor`; new and additive, no source
+  break: `ActivationAssessor::describing` and `ActivationAssessor::describes` — what an assessor was built from, and
+  whether it describes a unit's `[[activation]]`s — and `GossipAgent::activation_assessor`, the attached one),
+  `mycelium-wasm-host/src/stem.rs` (`Stem::start`, `attach_before_start`).

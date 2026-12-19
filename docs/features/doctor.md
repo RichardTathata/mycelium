@@ -29,7 +29,10 @@ schema `mycelium.doctor/1`, with the logs on stderr.
   values won, and where it came from.
 - **Not when** the node attaches an evaluator, a journal or an audit sink in code: `mycelium doctor` sees what the
   `mycelium` binary sees, which attaches none. An embedder runs `run_attached` with its own attaching function instead,
-  or reads its own `guarantee_report()` after attaching. Unreadable
+  or reads its own `guarantee_report()` after attaching. **A stem** runs `mycelium-stem --doctor` (`stem_doctor`, the
+  stem's own attachment from its unit): `mycelium doctor` does not read the unit, so it reads the `host.*` and
+  `stem.activation_*` guarantees `not_applicable` and can say *would start* for a stem that `mycelium-stem` refuses
+  under `secure-single-domain` rev 7 or `secure-multi-domain` rev 3. Unreadable
   persisted state is found only by opening the directory, which `doctor` does not do; that refusal stays with
   `start()`.
 

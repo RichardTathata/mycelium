@@ -287,7 +287,15 @@ pub const SECURE_SINGLE_DOMAIN: Profile = Profile {
     // Rev 6 (SR1, `deprecations.md` §233): `gw.extra_routes_auth` — a route handed to the gateway answers
     // without a bearer only when declared public. It resolves on the credential model `gw.not_open` reads,
     // so rev 6 admits every node rev 5 admits; it is required by name so the report says it.
-    revision: 6,
+    //
+    // Rev 7 (SR3, `deprecations.md` §234): the capability host's confinement — `host.component_bounded`,
+    // `host.component_no_ambient`, `host.install_signed` — and the stem's activations, `stem.activation_confined` and
+    // `stem.activation_egress`. Each reads not applicable on a node that attaches no host policy and no activation
+    // assessor (an embedded node, the `mycelium` binary, a stem with no `[hosts]` and no `[[activation]]`), so rev 7
+    // admits every such node rev 6 admits; a stem is met by configuration (`[hosts].fuel_per_call` where a non-operator
+    // publisher is trusted, signed installs, a deadline of at most 60 s, confined activations), which G12 lets a MINOR
+    // add. `host.os_bounded` is not required: it is an external prerequisite, never verifiable from inside the node.
+    revision: 7,
     required: &[
         "mesh.tls",
         "mesh.signed_writes",
@@ -310,11 +318,17 @@ pub const SECURE_SINGLE_DOMAIN: Profile = Profile {
         "persist.unreadable_refused",
         "id.ca_key_off_node",
         "cons.safety_profile",
+        "host.component_bounded",
+        "host.component_no_ambient",
+        "host.install_signed",
+        "stem.activation_confined",
+        "stem.activation_egress",
     ],
     about: "a node fronting agents in one trust domain: authenticated transport and identity, a closed \
             HTTPS gateway, authority checked and recorded at the gateway and the provider, revocation \
-            that survives a restart, a sealed audit chain, an egress allow-list, durable persistence, and exclusive \
-            outcomes decided only by an electorate group",
+            that survives a restart, a sealed audit chain, an egress allow-list, durable persistence, exclusive \
+            outcomes decided only by an electorate group, and — where it hosts — capability components bounded, \
+            without ambient authority and installed only when signed, and stem activations confined",
 };
 
 /// The production set for a node in one of several trust domains that federate (adopter-surface
@@ -328,10 +342,11 @@ pub const SECURE_SINGLE_DOMAIN: Profile = Profile {
 /// Rev 1 (2026-10-26). It copies the single-domain set rather than naming it, so a change there is a
 /// change here in the open: `the_multi_domain_profile_is_the_single_domain_set_and_the_family` fails
 /// until this list and its revision move with it. Rev 2 (SR1, `deprecations.md` §233): the single-domain
-/// set at its rev 6, which adds `gw.extra_routes_auth`.
+/// set at its rev 6, which adds `gw.extra_routes_auth`. Rev 3 (SR3, `deprecations.md` §234): the single-domain set
+/// at its rev 7, which adds the capability host's three `host.*` ids and the two `stem.activation_*` ids.
 pub const SECURE_MULTI_DOMAIN: Profile = Profile {
     name: "secure-multi-domain",
-    revision: 2,
+    revision: 3,
     required: &[
         "mesh.tls",
         "mesh.signed_writes",
@@ -354,6 +369,11 @@ pub const SECURE_MULTI_DOMAIN: Profile = Profile {
         "persist.unreadable_refused",
         "id.ca_key_off_node",
         "cons.safety_profile",
+        "host.component_bounded",
+        "host.component_no_ambient",
+        "host.install_signed",
+        "stem.activation_confined",
+        "stem.activation_egress",
         "fed.domain_enforced",
         "fed.pinned",
         "fed.body_bound",
@@ -1342,7 +1362,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
         // applicable — an embedded node, the `mycelium` binary, a stem with no `[hosts]`.
         g("host.component_bounded", 1, "host", Node,
           "every wasm component this node hosts runs bounded: one instance's memory (across its memories) and table elements are capped, each call and each start-up is interrupted past a wall-clock deadline of at most 60 s, the threads proposal is not compiled, and every call of an entry a non-operator publisher signed is metered by `fuel_per_call` (the operator's own entries run under `operator_fuel_per_call`, absent = unmetered). **Not covered:** a blocking host import is not interrupted by the deadline (it is checked in guest code); the CPU share and memory of the host process, which only the OS bounds (`host.os_bounded`); a `WasmHost` an embedder drives without attaching its policy, which the report does not see",
-          "a capability host's policy attached before `start()` (`GossipAgent::attach_host_policy`; SR3, not built yet: `mycelium-stem` attaching it from `[hosts]`) whose `[hosts].kinds` names `wasm-component`; a per-instance memory limit above 0 and at most 4 GiB (SR3, not built yet: the `[hosts].memory_limit_bytes` setting); `hosts.call_deadline_ms` at most 60 000; `hosts.fuel_per_call` when a non-operator publisher is trusted or `accept_unsigned` is set",
+          "a capability host's policy attached before `start()` (`GossipAgent::attach_host_policy`; a stem attaches it from `[hosts]`, `mycelium_wasm_host::attach_before_start`) whose `[hosts].kinds` names `wasm-component`; a per-instance memory limit above 0 and at most 4 GiB (`hosts.memory_limit_bytes`, default 256 MiB); `hosts.call_deadline_ms` at most 60 000; `hosts.fuel_per_call` when a non-operator publisher is trusted or `accept_unsigned` is set",
           &["mycelium_wasm_host::WasmHost::instantiate_compiled (InstanceLimits, epoch deadline, fuel)", "mycelium_wasm_host::FuelPolicy::budget_for"], "docs/features/hosted-components.md",
           |c| match super::host_policy::attached(c) {
               None => Some(super::host_policy::NO_HOST),
@@ -1808,14 +1828,18 @@ mod tests {
     /// bump and a release note), every id is a core guarantee, and none is an external prerequisite.
     #[test]
     fn the_secure_profiles_required_set_is_pinned() {
-        assert_eq!(SECURE_SINGLE_DOMAIN.revision, 6);
+        assert_eq!(SECURE_SINGLE_DOMAIN.revision, 7);
         assert_eq!(SECURE_SINGLE_DOMAIN.required, &[
             "mesh.tls", "mesh.signed_writes", "id.proofs_required", "gw.not_open", "gw.exposed_closed", "gw.extra_routes_auth", "gw.tls", "gw.caller_profile",
             "ae.authorised_at_seam", "ae.recorded_before_dispatch", "prov.enforcement", "a2a.admission",
             "authz.execution_authority", "authz.durable_epochs", "audit.chain", "egress.allow_list",
             "persist.configured", "persist.sync_mode", "persist.unreadable_refused", "id.ca_key_off_node",
             "cons.safety_profile",
+            // Rev 7 (SR3): the capability host's confinement and the stem's activations.
+            "host.component_bounded", "host.component_no_ambient", "host.install_signed",
+            "stem.activation_confined", "stem.activation_egress",
         ]);
+        assert!(!SECURE_SINGLE_DOMAIN.required.contains(&"host.os_bounded"), "an external prerequisite is listed, never required");
         let r = agent(GossipConfig::default()).guarantee_report();
         for id in SECURE_SINGLE_DOMAIN.required {
             assert!(core_ids().contains(id), "{id} is a core guarantee");
@@ -1823,14 +1847,14 @@ mod tests {
         }
     }
 
-    /// Y7: `secure-multi-domain` (rev 2) is the single-domain set, at its revision, and the seven
+    /// Y7: `secure-multi-domain` (rev 3) is the single-domain set, at its revision, and the seven
     /// federation node facts. Copied rather than named (a `const` slice cannot be concatenated), so a
     /// change to the single-domain set fails here until this profile moves with it, in the open.
     #[test]
     fn the_multi_domain_profile_is_the_single_domain_set_and_the_family() {
-        assert_eq!(SECURE_MULTI_DOMAIN.revision, 2);
+        assert_eq!(SECURE_MULTI_DOMAIN.revision, 3);
         let (single, family) = SECURE_MULTI_DOMAIN.required.split_at(SECURE_SINGLE_DOMAIN.required.len());
-        assert_eq!(single, SECURE_SINGLE_DOMAIN.required, "the single-domain set, in its order — move rev 2 with rev {}", SECURE_SINGLE_DOMAIN.revision);
+        assert_eq!(single, SECURE_SINGLE_DOMAIN.required, "the single-domain set, in its order — move rev 3 with rev {}", SECURE_SINGLE_DOMAIN.revision);
         assert_eq!(family, FED_NODE_IDS, "and the federation family's node facts");
         let r = agent(GossipConfig::default()).guarantee_report();
         for id in SECURE_MULTI_DOMAIN.required {
@@ -1925,7 +1949,7 @@ mod tests {
             .with_federation_edge(Arc::new(edge))
             .with_federation_clients([Arc::new(client)]);
         let e = a.start().await.expect_err("the rest of the single-domain set is unmet, so start() refuses").to_string();
-        assert!(e.contains("profile `secure-multi-domain` rev 2"), "{e}");
+        assert!(e.contains("profile `secure-multi-domain` rev 3"), "{e}");
         assert!(!a.guarantee_report().started, "the boundary was not passed");
         (e, a.guarantee_report())
     }
@@ -2034,7 +2058,7 @@ mod tests {
         cfg.profile = Some("secure-single-domain".into());
         let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
         let e = a.start().await.unwrap_err().to_string();
-        assert!(e.contains("profile `secure-single-domain` rev 6"), "{e}");
+        assert!(e.contains("profile `secure-single-domain` rev 7"), "{e}");
         // `cons.safety_profile` is `not_applicable` in a build without `consensus` — nothing proposes there.
         let consensus_id: &[&str] = if cfg!(feature = "consensus") { &["cons.safety_profile"] } else { &[] };
         for id in ["gw.not_open", "mesh.tls", "mesh.signed_writes", "egress.allow_list", "persist.configured", "ae.authorised_at_seam"].iter().chain(consensus_id) {
@@ -2066,7 +2090,7 @@ mod tests {
         };
         let os = start_under(SyncMode::Os);
         let e = os.start().await.unwrap_err().to_string();
-        assert!(e.contains("profile `secure-single-domain` rev 6"), "{e}");
+        assert!(e.contains("profile `secure-single-domain` rev 7"), "{e}");
         assert!(e.contains("persist.sync_mode"), "`os` is named as unmet — the writer treats it as `async`: {e}");
         assert!(e.contains("os: the OS buffers"), "what is missing says why: {e}");
         assert_eq!(os.guarantee_report().entry("persist.sync_mode").unwrap().resolution, Resolution::NotConfigured { missing: "sync_mode (os: the OS buffers; an ack is `buffered`)" });

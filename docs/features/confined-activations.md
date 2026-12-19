@@ -50,7 +50,9 @@ activations. The run inside a stem is `a_confined_activation_runs_in_a_stem_and_
   `mycelium_wasm_host::attach_before_start(&agent, &units)` itself, before `start()`; a registration of the id is refused,
   as any core id's is. It is `enforced` when every
   `[[activation]]` names a profile this node can apply, `not_configured` when one is unconfined or names one it cannot,
-  `not_applicable` with none. *Can apply* is asked of the platform: Landlock's arm asks the kernel; Seatbelt's launches
+  `not_applicable` with none. **`secure-single-domain` rev 7 and `secure-multi-domain` rev 3 require it** (SR3,
+  [deprecations §234](../guide/deprecations.md#234-the-capability-hosts-confinement-unreleased-sr3)): under either, a
+  stem with an unconfined activation is refused at `start()`. *Can apply* is asked of the platform: Landlock's arm asks the kernel; Seatbelt's launches
   `/usr/bin/true` under an allow-all profile, so a stem that is itself inside a Seatbelt sandbox (an agent harness, an
   App Sandbox parent), where `sandbox-exec` cannot apply another, reads `not_configured` and refuses its confined
   activations `confinement_unavailable` (ER36, R15-02; `deprecations.md` §217). The process keeps one answer, and only a
