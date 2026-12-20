@@ -517,7 +517,13 @@ pub(crate) fn core_ids() -> Vec<GuaranteeId> {
 }
 
 /// Register a guarantee from outside the core set — a companion's, before `start()`.
+///
+/// The boundary is read **under the registry's lock**: `start()` marks it and then reads the registry under this lock
+/// (`report`), so a registration either lands before that read or sees the mark. Read before the lock, a registration
+/// that saw the boundary unpassed could be pushed after the report was computed — accepted, and absent from the
+/// startup report and the profile check (#1067).
 pub(crate) fn register(ctx: &TaskCtx, desc: GuaranteeDescriptor) -> Result<(), GossipError> {
+    let mut regs = ctx.guarantees.lock();
     if ctx.started.load(std::sync::atomic::Ordering::Acquire) {
         return Err(GossipError::InvalidField {
             field: "guarantee",
@@ -528,7 +534,6 @@ pub(crate) fn register(ctx: &TaskCtx, desc: GuaranteeDescriptor) -> Result<(), G
             ),
         });
     }
-    let mut regs = ctx.guarantees.lock();
     if regs.iter().any(|g| g.id == desc.id) {
         let core = core_ids().contains(&desc.id);
         return Err(GossipError::InvalidField {
@@ -547,9 +552,11 @@ pub(crate) fn register(ctx: &TaskCtx, desc: GuaranteeDescriptor) -> Result<(), G
 /// Resolve one guarantee **without** its role predicate — what the check says of this node's
 /// configuration and attachments regardless of whether the role makes it moot. The confined-fleet
 /// view uses it; the report never does.
+/// The resolver runs outside the registry's lock, as in `report` (the lock-order table's row): a companion's resolver
+/// is arbitrary code, and one that reads the node's report would deadlock under it (#1067).
 pub(crate) fn resolve_ignoring_role(ctx: &TaskCtx, id: &str) -> Option<Resolution> {
-    let regs = ctx.guarantees.lock();
-    regs.iter().find(|g| g.id == id).map(|g| (g.resolve)(ctx))
+    let resolve = ctx.guarantees.lock().iter().find(|g| g.id == id).map(|g| Arc::clone(&g.resolve));
+    resolve.map(|r| r(ctx))
 }
 
 /// Resolve every registered guarantee against this node.
@@ -1711,6 +1718,60 @@ mod tests {
         let r = a.guarantee_report();
         assert_eq!(state(&r, "companion.thing"), "not_configured", "the companion's check read the config through the view");
         assert_eq!(state(&r, "egress.allow_list"), "not_configured", "the core result stood");
+    }
+
+    /// A registration racing the lifecycle boundary is either in the registry the boundary's report reads, or
+    /// refused — never accepted after that read. Before the fix `register` read `started` before taking the
+    /// registry's lock: a registration that read it unset, then waited on the lock while `start()` marked the
+    /// boundary and computed its report, was pushed after it and returned `Ok` — absent from the startup report and
+    /// the profile check. Here the test thread stands in for the report: it holds the registry, marks the boundary
+    /// once the racer is under way, and reads what is registered.
+    #[test]
+    fn a_registration_racing_the_boundary_is_in_its_report_or_refused() {
+        let a = agent(GossipConfig::default());
+        let ctx = Arc::clone(&a.task_ctx);
+        // Each round lands the boundary at a different point of the racer's call; one round suffices on the
+        // unfixed code about half the time, so the rounds make the interleaving all but certain.
+        for round in 0..200 {
+            let id: GuaranteeId = Box::leak(format!("companion.racer{round}").into_boxed_str());
+            ctx.started.store(false, std::sync::atomic::Ordering::Release);
+            let regs = ctx.guarantees.lock();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let racer = {
+                let ctx = Arc::clone(&ctx);
+                std::thread::spawn(move || {
+                    let desc = GuaranteeDescriptor::new(id, 1, "companion", GuaranteeKind::NodeEnforced, "p", "n", &[], "d", |_| None, |_| Resolution::Enforced);
+                    tx.send(()).unwrap();
+                    register(&ctx, desc)
+                })
+            };
+            rx.recv().unwrap();
+            ctx.started.store(true, std::sync::atomic::Ordering::Release);
+            let reported: Vec<GuaranteeId> = regs.iter().map(|g| g.id).collect();
+            drop(regs);
+            let outcome = racer.join().unwrap();
+            assert!(
+                outcome.is_err() || reported.contains(&id),
+                "round {round}: a registration was accepted after the boundary's report read the registry, and is absent from it"
+            );
+            assert!(outcome.unwrap_err().to_string().contains("after start()"));
+        }
+    }
+
+    /// The lock-order table's row for the registry: a resolver runs outside the registry's lock, in
+    /// `resolve_ignoring_role` as in `report`. A companion's resolver is arbitrary code; held across it, the lock
+    /// deadlocks one that reads the node's report. Before the fix `resolve_ignoring_role` called the resolver under it.
+    #[test]
+    fn resolve_ignoring_role_runs_the_resolver_outside_the_registry_lock() {
+        let a = agent(GossipConfig::default());
+        let mut desc = GuaranteeDescriptor::new("companion.reader", 1, "companion", GuaranteeKind::NodeEnforced, "p", "n", &[], "d", |_| None, |_| Resolution::Enforced);
+        desc.resolve = Arc::new(|c: &TaskCtx| match c.guarantees.try_lock() {
+            Some(_) => Resolution::Enforced,
+            None => Resolution::NotConfigured { missing: "the registry's lock was held across the resolver" },
+        });
+        a.register_guarantee(desc).expect("registered before start");
+        assert_eq!(resolve_ignoring_role(&a.task_ctx, "companion.reader"), Some(Resolution::Enforced));
+        assert_eq!(state(&a.guarantee_report(), "companion.reader"), "enforced", "the report already resolves outside it");
     }
 
     /// `dev` is the default, requires nothing, and the report says it was not selected.

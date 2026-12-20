@@ -9,6 +9,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Fixed: a guarantee registered while `start()` passed its boundary could be accepted and left out of the startup
+  report** (2026-12-20, #1067). `register_guarantee` read the lifecycle boundary before taking the guarantee
+  registry's lock, so a registration racing `start()` could be pushed after the report and profile check had read the
+  registry and still return `Ok`. The boundary is now read under the lock: such a registration is in the report or
+  refused as after `start()`. `resolve_ignoring_role` (the confined-fleet view) also called a guarantee's resolver with
+  the registry locked; it now resolves outside the lock, as the report does. Regression tests
+  `a_registration_racing_the_boundary_is_in_its_report_or_refused` (failed 30 runs of 30 before the fix, 0 of 30 after)
+  and `resolve_ignoring_role_runs_the_resolver_outside_the_registry_lock` (failed before the fix).
 - **Behaviour change, counted now and refused next release: a publisher is bound to the namespaces it may provide**
   (2026-12-20, SR5; `docs/plans/external-security-review-2026-12-17.md` row SR5, now closed on evidence — the plan's
   last row). `[hosts].publisher_namespaces` binds each key in `trusted_publishers` to the namespaces, or `ns/name`
