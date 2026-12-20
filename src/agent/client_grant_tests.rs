@@ -987,8 +987,9 @@ async fn the_request_door_refuses_an_unsafe_integer_and_accepts_an_exponent_form
 /// names, so its grant could only be refused at use. A grant this node issued in the window (the new request's grant,
 /// re-bound to the legacy digest and re-signed by this node's key) presented at `/mcp`, proved over RFC 8785, is refused
 /// there, bound to other arguments, and nothing runs; the genuine grant then runs once. `/stats` keeps the window's three
-/// counters for one release, reading zero. Seen failing first on the window's code (the pre-I3 request reused, its grant
-/// run), and the issue refusal on the first fix (the pre-I3 request issued, `200`); then passing.
+/// counters for one release, reading zero, and counts the issue refusal (`grant_issues_arguments_unverified`). Seen
+/// failing first on the window's code (the pre-I3 request reused, its grant run), the issue refusal on the first fix
+/// (the pre-I3 request issued, `200`), and its count on the second (the field absent); then passing.
 #[tokio::test]
 async fn a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the_door() {
     use crate::agent::action_evaluator::hex32;
@@ -1039,6 +1040,7 @@ async fn a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the
     assert_eq!(again["arguments_digest"], jcs.as_str(), "the new request names the RFC 8785 digest: {again}");
     assert_eq!((old_status, old_issued["error"].as_str()), (409, Some("arguments_unverified")), "ISSUE: the pre-I3 request was issued: {old_issued}");
     assert!(!old_written, "no grant written for the pre-I3 request");
+    assert_eq!(stats["grant_issues_arguments_unverified"].as_u64(), Some(1), "COUNTED: the issue refusal is on /stats: {stats}");
     assert_eq!(issue_status, 200, "{issued}");
     assert!(called_legacy.get("result").is_none(), "DOOR: the grant bound to the legacy digest ran: {called_legacy}");
     assert!(called_legacy.to_string().contains("bound"), "refused as bound to other arguments: {called_legacy}");

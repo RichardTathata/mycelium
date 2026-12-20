@@ -48,7 +48,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   wait; a possession proof over it is a possession mismatch; a standing request recorded with it is no longer reused by
   `POST /gateway/grants/request` or the agent's wait (a new request names the RFC 8785 digest); `mycelium dev` refuses
   such a record `arguments_unverified`, and the issue door refuses an issue on it `409 arguments_unverified` (its grant
-  could only be refused at use); no evidence record's `checked` names a match. Only a binder older than 2.40.0,
+  could only be refused at use), counted (`/stats` `grant_issues_arguments_unverified`,
+  `mycelium_gateway_issues_arguments_unverified_total`); no evidence record's `checked` names a match. Only a binder older than 2.40.0,
   for arguments whose two digests differ, is affected. `GET /stats` keeps `legacy_digest_matches`,
   `provider_legacy_digest_matches` and `agent_legacy_digest_matches` for one release, reading 0 (§40's precedent);
   `mycelium_legacy_digest_matches_total` is no longer emitted. `#[deprecated(since = "2.44.0")]`, never produced:

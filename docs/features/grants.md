@@ -340,7 +340,8 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     over it is a possession mismatch; a standing request recorded with it is not reused by the request door or the
     agent's wait, which write a new request naming the RFC 8785 digest; and an issue on such a record is refused `409
     arguments_unverified` at the issue door, as `mycelium dev` refuses to show it — when the record shows its arguments
-    and they hash to no RFC 8785 digest it names (withheld or cut arguments are not checked there) (`a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the_door`,
+    and they hash to no RFC 8785 digest it names (withheld or cut arguments are not checked there), counted on `/stats`
+    `grant_issues_arguments_unverified` and `mycelium_gateway_issues_arguments_unverified_total` (`a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the_door`,
     `the_agents_wait_does_not_reuse_a_request_asked_before_i3`, `dev_refuses_a_request_recorded_under_the_legacy_digest`).
     No evidence record's `checked` names a match. **The refusal is per node:** a gateway still on 2.43 in front of a
     provider without `with_provider_enforcement` still runs a legacy grant, so upgrade every gateway and every enforcing

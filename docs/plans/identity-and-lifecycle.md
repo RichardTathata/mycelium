@@ -3784,6 +3784,9 @@ Items found while building a row that the row does not own. Each names its home,
     - **Added in review (the lead's decision, 2026-12-20, #1066 round 1):** the issue door refuses an issue on a record
       whose shown arguments hash to no RFC 8785 digest it names, `409 arguments_unverified` — the name `dev` uses — so a
       person does not approve a grant that can only be refused at use; withheld or cut arguments are not checked there.
+      Counted (round 2, the lead's): `/stats` `grant_issues_arguments_unverified`,
+      `mycelium_gateway_issues_arguments_unverified_total`, a warning — asserted by the door test, seen failing first
+      with the field absent.
       Both end-to-end tests assert it, each seen failing first on the round's first head (`200`). With the pre-I3
       request no longer issued, their door and provider refusals are driven by the wait's own grant re-bound to the
       legacy digest and re-signed by the node's key — a grant as this node issued it in the window.

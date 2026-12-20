@@ -10780,7 +10780,10 @@ counted. This release ends that window, as §93 announced.
 - **An issue on such a request is refused** `409 arguments_unverified` (`POST /gateway/grants/{agent}/{request}`), as
   `dev` refuses it: when the record shows its arguments and they hash to no RFC 8785 digest it names, its grant could
   only be refused where it is presented, so none is issued. Arguments the record withholds or cuts are not checked
-  there, as before; the grant binds the digest either way.
+  there, as before; the grant binds the digest either way. Each such refusal is counted: `GET /stats`
+  `grant_issues_arguments_unverified` (in memory, from zero after a restart) and, with `metrics`,
+  `mycelium_gateway_issues_arguments_unverified_total`, with a warning in the log — a rising count is a supervisor
+  approving requests asked before 2.40.0 (or a record rewritten under its digest).
 - **`mycelium dev` refuses a request recorded with the older digest** `arguments_unverified`, and shows no prompt: it
   checks the record's digest against the arguments under RFC 8785 only, as the nodes do (`PromptRecord::find`).
 - **No evidence record names a match.** `checked` no longer carries the window's note (*"the mandate's arguments
@@ -10833,7 +10836,7 @@ with provider enforcement; until the last gateway is upgraded the older form is 
   (`dev_refuses_…` is compiled only under `provisional-consent-grade`, which needs the cfg);
   `cargo test --features compliance,a2a --test dev_consent_cli -- a_record_whose_arguments_do_not_hash_to_its_digest_prompts_nothing`.
 - **Code:** `src/agent/gateway_authority.rs` (`digest_forms`, `recorded_digest_matches`, `assess_arguments_at`, the
-  three counters), `src/agent/action_evaluator.rs` (`checked`), `src/agent/http/node.rs` (`/stats`), `src/agent/http/grants.rs` (the issue door), `src/dev_consent.rs`
+  three counters), `src/agent/action_evaluator.rs` (`checked`), `src/agent/http/node.rs` (`/stats`), `src/agent/http/grants.rs` (the issue door) and `src/agent/client_sig.rs` (its counter), `src/dev_consent.rs`
   (`PromptRecord::find`).
 
 Wire **v12** unchanged.

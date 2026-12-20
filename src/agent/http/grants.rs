@@ -590,12 +590,14 @@ pub(crate) async fn decide_grant(
         // rewritten under the digest — is not issued: its grant could only be refused where it is presented. `dev`
         // refuses to show such a record for the same reason, by the same name. Arguments the record withholds or cuts
         // (a summary naming `withheld`) cannot be checked here and are issued as before; the grant binds the digest.
+        // Counted (`/stats` `grant_issues_arguments_unverified`), as the owner-signed rule counts a record read as absent.
         let shown = &rec["arguments"];
         if !shown.is_null()
             && shown.get("withheld").is_none()
             && !crate::agent::client_sig::holds_unsafe_integer(shown)
             && !super::gateway_authority::recorded_digest_matches(&rec["arguments_digest"], shown)
         {
+            ctx.unsigned_actions.note_issue_arguments_unverified();
             return Err(GrantRefusal::door(StatusCode::CONFLICT, "arguments_unverified", format!("{key}: the arguments it records hash to no RFC 8785 digest it names (a request recorded under the pre-I3 digest is refused since identity-and-lifecycle §9 O5); ask again for a new request")));
         }
         fence(ctx, relayed, &key)?;
