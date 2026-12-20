@@ -1273,5 +1273,5 @@ SR4 first: it is buildable and its findings may add rows. (Closed 2026-12-19; it
 CR7's rollback sequence and SR5's binding meet at one check; all six are closed on evidence. SR5 was built ahead of CR7,
 which stays *after wave 1b*: SR5 narrows each name to one bound key, so CR7's per-(publisher, name) sequence will be
 compared within that key.) SR2 can follow at any time, because it changes no behaviour.
-SR1 and SR3 are buildable since the maintainer's decisions of 2026-12-18, are each a MINOR, and carry §233 and §234.
+SR1 and SR3 were decided by the maintainer on 2026-12-18 and are closed on evidence (2026-12-18 and 2026-12-19); each is a MINOR, and they carry §233 and §234.
 SR1 is built before CR6, which builds on its route table afterwards.

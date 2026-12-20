@@ -39,8 +39,9 @@ Sign entries where the key is, with the `mycelium-artifact` binary, and list the
   patterns, it may provide on this node; in code, [`Provisioner::bind_publishers`](../../mycelium-wasm-host/src/provisioner.rs)
   with a [`PublisherBindings`](../../mycelium-wasm-host/src/catalog.rs), set before the first round as the trust lists are.
   A line whose signer is bound elsewhere is refused `namespace_not_bound` at both provisioning passes, at the publish
-  route (403) and at a stem's staging; two bound keys for one name install the line of the key that comes first in
-  `trusted_publishers` and count the other `contested`. A key with no binding may still provide any name in this
+  route (403) and at a stem's staging; where two bound keys hold lines for one name, a new
+  install takes the line of the key that comes first in `trusted_publishers` and counts the other `contested` — a node
+  that already holds the name from another key's line keeps it until a probe failure, a withdrawal or a restart. A key with no binding may still provide any name in this
   release, its installs counted (`mycelium_artifact_publisher_unbound_total`) and warned, and is refused from the next
   ([deprecations § 240](../guide/deprecations.md#240-a-publisher-is-bound-to-the-namespaces-it-may-provide-unreleased-sr5)).
 - In code, [`refresh_catalog`](../../mycelium-wasm-host/src/provisioner.rs) each round: a provisioner's catalogue is a
