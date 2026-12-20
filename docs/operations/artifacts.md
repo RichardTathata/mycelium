@@ -83,9 +83,12 @@ hash) on arrival — a peer cannot substitute different bytes. That covers
 
 For *origin*, sign the catalogue entry. A publisher signs with a key
 (`InstallableEntry::signed_by(&key)`); an installer that sets
-`Provisioner::require_provenance([trusted_pubkey])` (or calls
-`entry.verify_provenance(&[trusted_pubkey])`) refuses any entry not signed by a
-trusted publisher — even if its bytes hash correctly. Publisher keys are an
+`Provisioner::require_provenance([trusted_pubkey])` (or, installing by hand,
+chooses with `catalog.resolve_trusted(&filter, &[trusted_pubkey], &reviewers)`,
+which checks before it chooses — [§ 3](#3--how-another-node-installs-it)) refuses
+any entry not signed by a trusted publisher — even if its bytes hash correctly.
+Calling `verify_provenance` on a line some other chooser already picked is not
+enough: a cheaper unsigned line is then the one picked, every time. Publisher keys are an
 operator concern (wrap a KMS); the demo uses a fixed seed. Set the list before
 the provisioner's first round: after it `require_provenance` (and
 `require_reviewers`) is refused by name and the list is unchanged, so rotating a
@@ -371,14 +374,19 @@ default does.
 The installing node needs no configuration beyond being in the cluster:
 
 ```rust
-use mycelium_wasm_host::{librarian_filter, InstallableCatalog, MeshArtifactSource,
+use mycelium_wasm_host::{librarian_filter, ArtifactKind, InstallableCatalog, MeshArtifactSource,
                          WasmHost, HostState};
 use mycelium::CapFilter;
 
 let filter = CapFilter::new("route", "optimize");
-let catalog = InstallableCatalog::from_kv(&agent.kv());   // the gossiped catalogue
-let entry = catalog.resolve_best(&filter).expect("in catalogue").clone();
-assert!(entry.verify_provenance(&[trusted_pub]));         // origin check
+// The gossiped catalogue, narrowed to the kind this host runs: `resolve_trusted` leaves the kind to the caller, and a
+// cheaper trusted line of another kind (a blob) would otherwise be chosen and fail to instantiate every time.
+let mut catalog = InstallableCatalog::new();
+for line in InstallableCatalog::from_kv(&agent.kv()).entries() {
+    if line.kind == ArtifactKind::WasmComponent { catalog.add(line.clone()); }
+}
+// Check, then choose: only lines `trusted_pub` signed, and no proposal a listed reviewer has not accepted.
+let entry = catalog.resolve_trusted(&filter, &[trusted_pub], &[]).expect("a trusted line").clone();
 
 // Holders are DISCOVERED via the capability ring — no node-ids in installer code.
 let src = MeshArtifactSource::resolving(agent.clone(), librarian_filter(), timeout);
@@ -390,6 +398,13 @@ let state = HostState::new(agent.node_id().clone(), entry.provides.namespace.clo
 let mut instance = host.provision(&src, &entry.artifact, state)?;  // verify + instantiate
 // register an rpc handler on `cap_invoke_kind(ns, name)`, advertise `entry.provides`, serve.
 ```
+
+`resolve_trusted` checks before it chooses. Choosing first — `resolve_best`, then `verify_provenance` on the one line
+it returned — lets any member gossip an unsigned line with a smaller `size_bytes`: that line is chosen every time, the
+check refuses it every time, and the trusted line is never reached. `resolve_best` checks nothing; it is for asking
+whether the catalogue names a capability at all. `resolve_trusted` does not read what depends on the node (a runtime
+for the line's kind, budget, headroom), which a `Provisioner` does; `WasmHost::provision_for` is deprecated
+([deprecations § 239](../guide/deprecations.md#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-unreleased-sr8)).
 
 The fully wired version (publisher + installer + caller, with the serve loop) is
 [`examples/coop/src/bin/catalog.rs`](../../examples/coop/src/bin/catalog.rs).

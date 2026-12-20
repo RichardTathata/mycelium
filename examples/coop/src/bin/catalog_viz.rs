@@ -37,11 +37,13 @@ use tokio::net::TcpListener;
 use tokio::{signal, time};
 
 use coop::common::{alloc_ports, spawn_depot, DepotOpts, Loads};
+use coop::install::trusted_line;
 use ed25519_dalek::SigningKey;
 use mycelium::{CapFilter, Capability};
 use mycelium_wasm_host::{
+    ArtifactKind,
     cap_invoke_kind, librarian_filter, serve_artifacts, spawn_librarian, ArtifactSource, FsLibrarySource,
-    HostState, InMemorySource, InstallableCatalog, InstallableEntry, LibrarianConfig, Manifest, MeshArtifactSource,
+    HostState, InMemorySource, InstallableEntry, LibrarianConfig, Manifest, MeshArtifactSource,
     WasmHost, LIBRARIAN_NAME, LIBRARIAN_NS, MANIFEST_FILE,
 };
 
@@ -311,12 +313,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ── Real end-to-end setup (mirrors catalog.rs): discover → verify → pull → provision → serve ─
     let filter = CapFilter::new("route", "optimize");
+    // The choice checks before it chooses (SR8): a cheaper unsigned line any member gossips is never the one chosen.
     let seen = wait_until(20, || {
-        InstallableCatalog::from_kv(&installer.agent.kv()).resolve_best(&filter).is_some()
+        trusted_line(&installer.agent.kv(), &filter, ArtifactKind::WasmComponent, &[publisher_pub], &[]).is_some()
     }).await;
-    assert!(seen, "the installer discovers the entry via the gossiped catalogue (no registry server)");
-    let entry = InstallableCatalog::from_kv(&installer.agent.kv())
-        .resolve_best(&filter).expect("entry").clone();
+    assert!(seen, "the installer discovers the signed entry via the gossiped catalogue (no registry server)");
+    let entry = trusted_line(&installer.agent.kv(), &filter, ArtifactKind::WasmComponent, &[publisher_pub], &[]).expect("entry");
     assert!(entry.verify_provenance(&[publisher_pub]), "entry signed by the trusted publisher key");
     println!("[installer] found route/optimize in the catalogue + verified provenance");
 

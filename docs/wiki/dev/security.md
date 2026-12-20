@@ -1115,8 +1115,12 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   left live installs serving — **closed by SR7** (2026-12-20): after a provisioner's first round `require_provenance`
   and `require_reviewers` are refused by name (`TrustListError::FixedAfterFirstRound`, `fixed_after_first_round`), so a
   library's list is fixed for the process as a stem's is, and a change of list is a new `Provisioner` (in process, with
-  an availability gap while it re-installs, or on restart), which re-decides; `WasmHost::provision_for` and the hand-wired install the operations guide shows choose before they
-  check (SR8); substrate namespaces were closed unevenly — **closed by SR9** (2026-12-19): a catalogue line in
+  an availability gap while it re-installs, or on restart), which re-decides; `WasmHost::provision_for` and the hand-wired install the operations guide shows chose before they
+  checked — **closed by SR8** (2026-12-20): `InstallableCatalog::resolve_trusted(filter, trusted, reviewers)` keeps only
+  lines whose provenance verifies and that are loadable, and none in a `.shadow` or substrate name, before it takes the
+  cheapest (an empty trust list chooses nothing), so a member's cheaper unsigned line is never the one chosen; the guide
+  and the coop demos choose through it, `provision_for` is deprecated (removed at 3.0.0) and `resolve_best` is
+  documented as checking nothing; substrate namespaces were closed unevenly — **closed by SR9** (2026-12-19): a catalogue line in
   `llm-meta`, `schedule`, `prov-shed`, `artifact` or `locality` (`SUBSTRATE_NAMESPACES`), or claiming a plumbing mark
   (`is_plumbing_capability`: `{x}.primary` and its kin, a provisioning tier, `reason/blob-cache`; `src/capability.rs`),
   is refused at eligibility for every publisher and not staged, while the advertise doors stay as they were; and an installed `tool/x` took over an MCP tool `x` the

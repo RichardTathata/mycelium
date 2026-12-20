@@ -83,6 +83,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   *Check:* `cargo test -p mycelium-wasm-host --lib --features stem -- a_substrate_namespace_is_refused_at_eligibility
   a_line_claiming_a_plumbing_mark_is_refused_at_eligibility a_stem_stages_no_line_the_provisioner_refuses_by_name
   a_line_in_a_namespace_closed_at_advertise_is_refused_at_eligibility_and_never_served`.
+- **Deprecated: `WasmHost::provision_for`; a hand-wired install chooses with `InstallableCatalog::resolve_trusted`**
+  (2026-12-20, SR8; `docs/plans/external-security-review-2026-12-17.md` row SR8, closed on evidence). New, additive:
+  `InstallableCatalog::resolve_trusted(filter, trusted, reviewers)` (`mycelium-wasm-host`) checks before it chooses — it
+  keeps only lines whose provenance verifies under `trusted` and that are loadable (not a proposal, or one a listed
+  reviewer accepted), and none in a name or namespace a provisioner refuses for every node (`.shadow`, the substrate's),
+  then returns the cheapest; an empty `trusted` chooses nothing. The operations guide and the coop `catalog` (its late
+  joiner included), `catalog_viz` and `mcp_toolgrowth` demos used `resolve_best` and then checked that one line, so a
+  member's cheaper unsigned line was chosen every time and the trusted line never reached; they now choose through it
+  (the demos through one shared helper, `coop::install::trusted_line`). `WasmHost::provision_for`, which installs
+  whatever `resolve_best` picks, is `#[deprecated(since = "2.44.0")]`, removed at 3.0.0: run a `Provisioner`, or
+  `resolve_trusted` then `WasmHost::provision`. `resolve_best` is kept and documented as checking nothing. Upgrade note:
+  `deprecations.md` §239. *Check:* `cargo test -p mycelium-wasm-host --lib --
+  resolve_trusted_never_returns_an_unsigned_or_unaccepted_line_even_when_cheaper`; `cargo test -p mycelium-wasm-host
+  --doc -- provision_for`; `cargo test -p mycelium-coop-examples --features wasm --lib`.
 - **An audit of capability installation against five decisions** (2026-12-19, SR4;
   `docs/plans/external-security-review-2026-12-17.md` §SR4). Tests and a plan table, no behaviour change. Integrity,
   authenticity, namespace authorisation, confinement and lifecycle, and two invariants (demand confers no installation
@@ -92,7 +106,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   not, each seen failing against a planted change: a restart re-decides against the trust list and an in-process change
   does not; the shadow lane runs under the live lane's fuel but in the incumbent's KV subtree; any trusted key may
   provide any name; an installed `tool/x` takes over an MCP tool `x` the node already serves; a stem with
-  `accept_unsigned` is refused under `secure-single-domain`. Six rows follow from it (SR5–SR10, decided 2026-12-19 and buildable; SR9, SR10, SR6 and SR7 since closed); the
+  `accept_unsigned` is refused under `secure-single-domain`. Six rows follow from it (SR5–SR10, decided 2026-12-19 and buildable; SR9, SR10, SR6, SR7 and SR8 since closed); the
   other gaps sit in CR7, D9 and CR4.
   *Check:* `cargo test -p mycelium-wasm-host --lib -- provisioner::tests host::tests::provision_for secure_profile_tests`.
 - **Behaviour change: both production profiles require the capability host's confinement** (2026-12-19, SR3's last PR;

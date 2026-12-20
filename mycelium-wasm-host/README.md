@@ -102,8 +102,14 @@ instantiated, invoked, and its `kv` import is observed crossing into the confine
 **M15 selection (landed):** `InstallableCatalog` / `InstallableEntry` (`src/catalog.rs`) resolve a
 requirement against installable artifacts using the **same `CapFilter::matches`** the live resolver
 uses — pointed at each entry's declared-provide `Capability` instead of a running `cap/` entry —
-and pick the cheapest match. `WasmHost::provision_for(catalog, filter, source, state)` ties it to
-M12: resolve → pull → verify → instantiate (`Ok(None)` if nothing satisfies the requirement). This
+and pick the cheapest match. To choose a line to install by hand, use
+`InstallableCatalog::resolve_trusted(filter, trusted, reviewers)`: it keeps only lines whose provenance verifies under
+`trusted` and that are loadable (not a proposal, or one a listed reviewer accepted), then picks the cheapest, so a
+cheaper unsigned line gossiped by any member is never the one chosen; then `WasmHost::provision` pulls, verifies and
+instantiates it. `resolve_best` ranks and checks nothing. `WasmHost::provision_for(catalog, filter, source, state)`
+— `resolve_best`, then pull, verify and instantiate — is **deprecated since 2.44.0** and removed at 3.0.0, because it
+installs whatever is cheapest (SR8, `docs/guide/deprecations.md` §239): run a `Provisioner`, or `resolve_trusted` then
+`provision`. This
 is **one hop, not a constraint solver** by design — *service* dependencies are runtime-mesh-resolved
 (a component imports the mesh), never frozen into an install closure.
 
