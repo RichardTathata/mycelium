@@ -331,6 +331,8 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     builds always had it, through a dev-dependency, so CI could not see the gap); before, a release build read some
     17-digit decimals one ulp low, and a grant bound by an SDK over such a float (`95728.27934372761`, a `digest_cases`
     entry in all three languages) was refused at use. `scripts/check-serde-float-roundtrip.sh` reads the shipped graph.
+    An older node still parses inexactly: every node that assesses or re-reads arguments (a provider under
+    `with_provider_enforcement` included) needs the fixed release.
   - **The window:** for one release a grant bound to, or a proof made over, the older `serde_json` digest
     (`legacy_arguments_digest`) is still honoured — either pairing of the two, since both are computed from the call's
     own arguments — and a standing request asked before the change is reused by the request door and the agent's

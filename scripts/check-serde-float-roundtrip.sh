@@ -19,6 +19,8 @@
 # WHAT IT CHECKS
 #   For each (package, feature set) below, the normal-edge feature tree of serde_json names `float_roundtrip`. Each
 #   package is resolved alone (not `--workspace`, which would unify the members' features and mask one that lacks it).
+#   The root-crate lines pass through `mycelium-core`'s entry whatever the root manifest's own entry says: they guard
+#   the dependency graph a shipped `mycelium` resolves, not the root entry itself.
 #
 # USAGE: scripts/check-serde-float-roundtrip.sh
 set -euo pipefail

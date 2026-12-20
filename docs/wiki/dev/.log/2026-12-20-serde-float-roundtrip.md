@@ -12,7 +12,8 @@
   (`serde_json_parses_floats_to_the_nearest_double`) guards only beside the script.
 - **The fix:** `features = ["float_roundtrip"]` on serde_json in `mycelium-core` and the root crate; feature
   unification carries it to every companion that links either (checked per package; `mycelium-wiki` without
-  `control-plane` links neither and computes no digest). Gate: `scripts/check-serde-float-roundtrip.sh` (in
+  `control-plane` links neither and computes no digest; so does `mycelium-wiki` with `git-store` alone, which
+  handles no floats). Gate: `scripts/check-serde-float-roundtrip.sh` (in
   `make check` and CI's clippy job), failing on origin/main's manifests and passing after.
 - **Vector:** `tests/fixtures/possession/vector.json` gains the `digest_cases` entry `{"price":95728.27934372761}`,
   checked by Rust, jest and pytest.
