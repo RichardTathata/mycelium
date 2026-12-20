@@ -852,19 +852,41 @@ impl Provisioner {
     /// - where **two bound keys** hold lines for one name, the line of the key that comes first in the trusted list is
     ///   the one installed, and the other key's is refused `contested`
     ///   (`mycelium_artifact_publisher_contested_total{pass}`) — decided per name, on the lines, so every node with
-    ///   the same lists agrees which key holds a name, even one that cannot host that key's line itself. A trusted key
-    ///   with no binding loses a name a bound key holds;
+    ///   the same lists picks the same key's line for a new install, even one that cannot host that key's line itself. A
+    ///   trusted key with no binding loses a name a bound key holds;
     /// - a trusted key with **no binding** may still provide any name in this release; each install it starts is
     ///   warned and counted (`mycelium_artifact_publisher_unbound_total{at="install"}`), and from the next release it is
     ///   refused (`deprecations.md` §240).
     ///
     /// Like the trust lists (SR7), set it before the first [`provision_round`](Self::provision_round): after it the call
-    /// is refused and the bindings are unchanged.
+    /// is refused and the bindings are unchanged. A bound key that is not in the trusted list binds nothing; the first
+    /// round warns once for each such key (it is not refused).
+    ///
+    /// **The contest decides which key's line a node installs, not what it keeps** (review round 1, M1): a node that
+    /// already holds a name — installed from a later key's line before the first key's line arrived — keeps that install
+    /// until a probe failure, a withdrawal or a restart; the first key's line waits behind the held name, as any sibling
+    /// does (ER4). Converging an already-held name to the first key is not built: a catalogue change does not stop a
+    /// running install (D9), and a member that tombstones and restores a line must not be able to force reinstalls.
     #[must_use = "a call after the provisioner's first round is refused and leaves the bindings unchanged"]
     pub fn bind_publishers(&mut self, bindings: PublisherBindings) -> Result<(), TrustListError> {
         self.trust_list_open("bind_publishers")?;
         self.publisher_bindings = bindings;
         Ok(())
+    }
+
+    /// SR5 (review round 1, L2): once, at the first round, a warning for each bound key that is not in the trusted list —
+    /// it binds nothing (a binding is read only for a line whose provenance verified under that list). Not refused: an
+    /// embedder may bind before it settles its list, and the binding of an untrusted key can widen nothing.
+    fn warn_bindings_outside_the_trust_list(&self) {
+        for (key, patterns) in self.publisher_bindings.bound() {
+            if !self.trusted_publishers.contains(key) {
+                let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+                let patterns: Vec<String> = patterns.iter().map(ToString::to_string).collect();
+                tracing::warn!(key = %format!("ed25519:{hex}"), patterns = %patterns.join(", "),
+                    "Provisioner::bind_publishers bound a key that is not in the trusted list (require_provenance): the binding \
+                     is never read — add the key to the trusted list, or drop the binding");
+            }
+        }
     }
 
     /// SR5: how many installs an unbound trusted key started, how many lines lost their name to a bound key that
@@ -1552,6 +1574,9 @@ impl Provisioner {
             return 0;
         }
         let mut started = 0;
+        if self.rounds == 0 {
+            self.warn_bindings_outside_the_trust_list();
+        }
         self.rounds += 1;
         let hosted_now = self.hosted_count();
 
@@ -1820,8 +1845,25 @@ impl Provisioner {
                 }
                 continue; // nothing a trusted publisher signed provides it
             }
+            // One build per name (ER4): a name this node holds, reserved or live — started by this floor, by
+            // demand, or a line since replaced in the catalogue — answers the floor here. `already_hosted` when the
+            // holder is a trusted candidate, as before; `capability_already_held` when it is another build.
+            if let Some(holder) = self.name_held(&policy.filter.namespace, &policy.filter.name) {
+                if let Some(t) = self.round_trace() {
+                    if candidates.iter().any(|e| e.artifact == holder) {
+                        t.record("prov.presence_floor", OutcomeKind::Refusal, "already_hosted", target, inputs(), None);
+                    } else {
+                        let mut inputs = inputs();
+                        inputs.push(holder_input(&holder));
+                        t.record("prov.presence_floor", OutcomeKind::Deferral, "capability_already_held", target, inputs, None);
+                    }
+                }
+                continue;
+            }
             // SR5: a line whose signer is bound elsewhere is refused by name; of the rest, only the lines of the bound
-            // key that holds the name (first in the trusted list) are candidates — the demand pass's reading.
+            // key that holds the name (first in the trusted list) are candidates — the demand pass's reading. Read
+            // after the name-held check, so a node that already holds the name counts nothing (review round 1, M2): as
+            // on the demand pass, counted only where the floor would otherwise act.
             candidates.retain(|e| {
                 let bound_elsewhere = self.standing(e) == PublisherStanding::NotBound;
                 if bound_elsewhere {
@@ -1847,21 +1889,6 @@ impl Provisioner {
                     t.record("prov.presence_floor", OutcomeKind::Refusal, "contested", target, inputs(), None);
                 }
                 continue; // the bound key that holds the name has no candidate this floor can take
-            }
-            // One build per name (ER4): a name this node holds, reserved or live — started by this floor, by
-            // demand, or a line since replaced in the catalogue — answers the floor here. `already_hosted` when the
-            // holder is a trusted candidate, as before; `capability_already_held` when it is another build.
-            if let Some(holder) = self.name_held(&policy.filter.namespace, &policy.filter.name) {
-                if let Some(t) = self.round_trace() {
-                    if candidates.iter().any(|e| e.artifact == holder) {
-                        t.record("prov.presence_floor", OutcomeKind::Refusal, "already_hosted", target, inputs(), None);
-                    } else {
-                        let mut inputs = inputs();
-                        inputs.push(holder_input(&holder));
-                        t.record("prov.presence_floor", OutcomeKind::Deferral, "capability_already_held", target, inputs, None);
-                    }
-                }
-                continue;
             }
             // D4b (R17-01): the name is free, so a candidate whose artifact is hosted here is hosted as another
             // capability. One placed file is not served under two names (aliasing is a later decision): drop it
@@ -5998,6 +6025,59 @@ mod tests {
         let _ = (first, second);
     }
 
+    /// SR5 review round 1: one node holding `text/echo` from the **second** bound key (the first key's line had not
+    /// arrived), then the first key's line arriving, under an unmet floor of two (so the presence pass acts each round).
+    /// Returns the provisioner after three rounds with both lines, and the two artifact ids.
+    async fn sr5_held_by_the_second_key(agent: &Arc<GossipAgent>) -> (Provisioner, ArtifactId, ArtifactId) {
+        let (catalog, source, trusted, first_bytes, second_bytes, _) = sr5_two_publishers_of_one_name();
+        let both = sr5_bind(&[(trusted[0], &["text"]), (trusted[1], &["text"])]);
+        let mut only_second = InstallableCatalog::new();
+        for e in catalog.entries().iter().filter(|e| e.artifact == second_bytes) {
+            only_second.add(e.clone());
+        }
+        let mut prov = Provisioner::new(Arc::clone(agent), Arc::new(WasmHost::new().expect("engine")), only_second, Arc::new(source), 1.0)
+            .expect("provisioner");
+        prov.require_provenance(trusted).expect("before the first round");
+        prov.bind_publishers(both).expect("before the first round");
+        prov.supervise(CapFilter::new("text", "echo"), 2);
+        assert_eq!(prov.provision_round(), 1, "the only line, the second key's, installs");
+        sr4_settled(&prov, 1).await;
+        prov.refresh_catalog(catalog);
+        for round in 0..3 {
+            assert_eq!(prov.provision_round(), 0, "round {round}: nothing more starts while the name is held");
+        }
+        sr4_settled(&prov, 1).await;
+        (prov, first_bytes, second_bytes)
+    }
+
+    /// SR5 review round 1, M1 — **the contest decides which key's line a node installs; a held install stays.** A node
+    /// that installed the second bound key's line before the first key's line arrived keeps it: the name is held
+    /// (`name_held`), so neither pass starts the first key's line, and nothing withdraws the second's. Converging an
+    /// already-held name to the first key is *not built* (a catalogue change does not stop a running install, D9; a
+    /// member that tombstones and restores the first key's line must not be able to force reinstalls). Seen failing
+    /// first with `name_holder` planted to report no holder (round 0 started the first key's line beside it).
+    #[tokio::test]
+    async fn a_name_held_from_a_later_bound_key_is_kept_when_the_first_keys_line_arrives() {
+        let agent = live_agent().await;
+        let (prov, first_bytes, second_bytes) = sr5_held_by_the_second_key(&agent).await;
+        assert!(prov.is_hosted(&second_bytes), "the held install stays");
+        assert!(!prov.is_hosted(&first_bytes), "the first key's line is not installed beside it or in its place");
+        agent.shutdown().await;
+    }
+
+    /// SR5 review round 1, M2: **a node that already holds the name counts no contest**, though its floor is unmet and
+    /// the presence pass reads the name every round — `contested` and `namespace_not_bound` are counted only where the
+    /// floor would otherwise start an install, as on the demand pass. Seen failing first with the binding filter read
+    /// before the name-held check, as it was (`contested` counted 3, once a round).
+    #[tokio::test]
+    async fn a_node_holding_a_name_counts_no_contest_while_its_floor_is_unmet() {
+        let agent = live_agent().await;
+        let (prov, _, _) = sr5_held_by_the_second_key(&agent).await;
+        assert_eq!(prov.binding_counts(), BindingCounts { unbound_installs: 0, contested: 0, namespace_not_bound: 0 },
+            "nothing counted on a node that would not act");
+        agent.shutdown().await;
+    }
+
     /// SR5: **a line whose signer is bound, but not to the line's namespace or name, is refused by name
     /// (`namespace_not_bound`), counted and traced, at the demand pass, the presence pass and the gateway's publish
     /// route** — and the stem's staging does not pull it. One trusted key, bound to `text/echo` only (the `ns/name`
@@ -6309,6 +6389,11 @@ mod tests {
         assert_eq!(
             prov.require_provenance(vec![[4u8; 32]]),
             Err(TrustListError::FixedAfterFirstRound { setter: "require_provenance" })
+        );
+        // SR5 (review round 1, L1): and the publisher bindings with them.
+        assert_eq!(
+            prov.bind_publishers(PublisherBindings::new()),
+            Err(TrustListError::FixedAfterFirstRound { setter: "bind_publishers" })
         );
         agent.shutdown().await;
     }

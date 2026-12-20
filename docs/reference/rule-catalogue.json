@@ -1330,7 +1330,9 @@
         "a_catalogue_line_in_a_shadow_namespace_is_refused",
         "a_publisher_not_bound_to_a_namespace_is_refused_at_both_passes_and_the_route",
         "two_bound_publishers_for_one_name_install_the_first_in_trusted_order_and_count_the_other",
-        "an_unbound_trusted_publisher_still_installs_this_release_and_is_counted"
+        "an_unbound_trusted_publisher_still_installs_this_release_and_is_counted",
+        "a_name_held_from_a_later_bound_key_is_kept_when_the_first_keys_line_arrives",
+        "a_node_holding_a_name_counts_no_contest_while_its_floor_is_unmet"
       ],
       "trace": "instrumented",
       "summary": "Fewer live providers than the declared floor, as this node sees it, makes this node a candidate installer of the cheapest loadable entry that passes provenance and eligibility; a name this node already holds answers the floor, and a line whose artifact is hosted here as another capability is passed over; a floor on a name ending `.shadow` is refused `reserved_name` (rev 5; rev 4 could install a line named for the shadow lane), and so is a floor in a namespace ending `.shadow` (rev 6; rev 5 installed a line there, which shared a shadow's KV subtree and signal family). Rev 3 started a second build of a held name; earlier revisions chose the cheapest before checking, so a cheaper bad line any member gossiped stalled the floor. Rev 7 (SR5): a candidate whose verified signer is bound to other namespaces is dropped (`namespace_not_bound` when none is left), and where a bound key holds the name only that key's lines are candidates (`contested` when none is left) — so the cheapest is chosen among one bound publisher's lines; rev 6 chose among every trusted key's on an unsigned hint."
@@ -1536,7 +1538,7 @@
         "a_publisher_not_bound_to_a_namespace_is_refused_at_both_passes_and_the_route"
       ],
       "trace": "catalogue_only",
-      "summary": "An entry is a candidate only if a trusted publisher signed it; an empty trust list trusts everything, which the report says. Rev 3 (SR5): and, where its signer is bound, only for a namespace or name it is bound to (`namespace_not_bound` otherwise); a trusted key with no binding may still provide any name in this release, its installs counted (`mycelium_artifact_publisher_unbound_total`; refused from the next release, `deprecations.md` §240)."
+      "summary": "An entry is a candidate only if a trusted publisher signed it; an empty trust list trusts everything, which the report says. Rev 3 (SR5): and, where its signer is bound, only for a namespace or name it is bound to — a described answer of this rule, not one `provenance_ok` returns: the refusal is read after it and traced `namespace_not_bound` under `prov.demand_response` and `prov.presence_floor`; a trusted key with no binding may still provide any name in this release, its installs counted (`mycelium_artifact_publisher_unbound_total`; refused from the next release, `deprecations.md` §240)."
     },
     {
       "id": "prov.rights_admission",

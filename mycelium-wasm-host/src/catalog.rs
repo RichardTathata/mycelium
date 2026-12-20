@@ -736,7 +736,8 @@ impl InstallableCatalog {
     /// [`resolve_trusted`](Self::resolve_trusted), **with the operator's publisher bindings** (SR5): a line whose signer
     /// is bound by `bindings`, but not to the line's namespace or name, is never chosen; and where a bound key holds a
     /// line for the filter's `ns/name`, only the lines of the bound key that comes first in `trusted` are candidates —
-    /// another key's line for the name is *contested* and not chosen, whatever its hints say. Then the cheapest, as
+    /// another key's line for the name is *contested* and not chosen, whatever its hints say. (A choice among lines: what
+    /// an install already running holds is not re-decided here.) Then the cheapest, as
     /// [`resolve_best`](Self::resolve_best) ranks, which is then a choice among one publisher's lines — where critique
     /// plan CR7's per-(publisher, name) sequence will be compared. A trusted key `bindings` does not name may provide
     /// any name, as before, and competes as before (this release; `deprecations.md` §240). The contest is decided on
@@ -834,6 +835,11 @@ impl PublisherBindings {
         self.bound.iter().find(|(k, _)| k == key).map(|(_, p)| p.as_slice())
     }
 
+    /// Every bound key with its patterns, in the order bound.
+    pub fn bound(&self) -> impl Iterator<Item = (&[u8; 32], &[mycelium::capability::NamespacePattern])> {
+        self.bound.iter().map(|(k, p)| (k, p.as_slice()))
+    }
+
     /// The trusted keys no binding names, in trusted order — each may provide any name (this release).
     pub fn unbound<'a>(&'a self, trusted: &'a [[u8; 32]]) -> impl Iterator<Item = &'a [u8; 32]> + 'a {
         trusted.iter().filter(|k| self.patterns(k).is_none())
@@ -852,8 +858,9 @@ impl PublisherBindings {
         }
     }
 
-    /// Of `lines` (checked lines for one name), the rank of the first bound key holding one — the key that holds the
-    /// name — or `None` when no bound key does (then every unbound key's line competes, as before SR5).
+    /// Of `lines` (checked lines for one name), the rank of the first bound key holding one — the key whose line a new
+    /// install takes — or `None` when no bound key does (then every unbound key's line competes, as before SR5). It
+    /// decides a choice, not what a node already runs: a provisioner keeps a name it holds from another key's line.
     pub fn first_bound<'a>(&self, trusted: &[[u8; 32]], lines: impl IntoIterator<Item = &'a InstallableEntry>) -> Option<usize> {
         lines
             .into_iter()
@@ -1324,12 +1331,8 @@ mod d20_tests {
         assert!(entry().signed_by(&publisher).is_loadable(&[]), "an entry that is not a proposal always loads");
     }
 
-    /// SR8: the chooser checks before it chooses. Beside one line a trusted publisher signed, every cheaper line a
-    /// `Provisioner` would refuse — unsigned, signed by a stranger, a trusted proposal no listed reviewer accepted,
-    /// a trusted line whose provenance was tampered with — is never the one returned, however small its hint;
-    /// `resolve_best` over the same catalogue picks the cheapest of them (it checks nothing). A proposal a listed
-    /// reviewer accepted is loadable and so may be chosen; an empty trust list chooses nothing (fail closed); a line in
-    /// a name or namespace the provisioner refuses for every node (the shadow lane's, the substrate's) is never chosen.
+    /// SR5: where a signer stands under the bindings — bound with its rank, bound elsewhere at the namespace and at the
+    /// `ns/name` grain, unbound, untrusted — and a binding to nothing or a key bound twice refused.
     #[test]
     fn publisher_bindings_read_where_a_signer_stands_and_refuse_an_empty_or_repeated_binding() {
         use mycelium::capability::NamespacePattern;
@@ -1350,6 +1353,12 @@ mod d20_tests {
         assert_eq!(bindings.unbound(&trusted).collect::<Vec<_>>(), vec![&trusted[1]]);
     }
 
+    /// SR8: the chooser checks before it chooses. Beside one line a trusted publisher signed, every cheaper line a
+    /// `Provisioner` would refuse — unsigned, signed by a stranger, a trusted proposal no listed reviewer accepted,
+    /// a trusted line whose provenance was tampered with — is never the one returned, however small its hint;
+    /// `resolve_best` over the same catalogue picks the cheapest of them (it checks nothing). A proposal a listed
+    /// reviewer accepted is loadable and so may be chosen; an empty trust list chooses nothing (fail closed); a line in
+    /// a name or namespace the provisioner refuses for every node (the shadow lane's, the substrate's) is never chosen.
     #[test]
     fn resolve_trusted_never_returns_an_unsigned_or_unaccepted_line_even_when_cheaper() {
         let publisher = SigningKey::from_bytes(&[3u8; 32]);
