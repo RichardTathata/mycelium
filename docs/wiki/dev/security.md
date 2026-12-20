@@ -764,7 +764,8 @@ The SDKs sign and prove possession as the service (I1, PR 3): `McpClient` and `A
 possession proof's bytes are pinned by `tests/fixtures/possession/vector.json`, which the gateway's own `GrantVerifier`
 accepts in `the_possession_vector_is_the_gateways`. The gateway checks a client's signature (and the key's standing, not `cn`) before
 its preflight claims a grant's use, at `/mcp` and both `/a2a` doors (I1, PR 4), so a refused signature spends nothing. Since I3's PR 1 the mandate/grant arguments digest is RFC 8785 in every language,
-with a one-release window for the pre-I3 `serde_json` form (counted, named on the record) and a number of magnitude 2^53
+with a one-release window for the pre-I3 `serde_json` form (counted, named on the record; closed by §9 O5, so a
+mandate on that form is refused, `deprecations.md` §241) and a number of magnitude 2^53
 or more refused wherever a mandate binds it. Rust's canonical numbers are ECMAScript's, ties to even, from `ryu`. Before
 #750's review, `{:e}` rounded a tie up, so 1 220 of 299 896 sampled doubles were written differently in Rust than in
 Python and TypeScript, in `cs` too. `tests/fixtures/cs/es_numbers.json` pins 606 of them in all three suites. The digest is of the
@@ -772,8 +773,8 @@ value the gateway parsed, so it needs the double every language reads: until 202
 `float_roundtrip` (only test builds had it, through a dev-dependency) and read some 17-digit decimals one ulp low
 (`95728.27934372761`), so an SDK's digest over one was not reproduced; `scripts/check-serde-float-roundtrip.sh` now
 reads the shipped graph, and the possession vector pins that decimal in all three languages. In the
-window, a grant's binding and its proof may each be in either digest form: both are computed from the call's own
-arguments, so either pairing binds exactly them. Since I3's PR 2 a grant decision may be **signed** by a supervisor holding a client
+window (2.40.0 to 2.43.x), a grant's binding and its proof could each be in either digest form: both are computed from
+the call's own arguments, so either pairing bound exactly them. Since I3's PR 2 a grant decision may be **signed** by a supervisor holding a client
 certificate (`src/agent/grant_decision.rs`): the node it is addressed to verifies the signature, the decider's key
 standing, the request, its own address and freshness, and records the **signer** as the actor; a client carrying it
 needs only `grant:relay`, the route's second admitted scope (`authz::alternative_scope`). Unsigned decisions under

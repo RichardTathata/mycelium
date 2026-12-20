@@ -143,8 +143,8 @@ pub fn mandate_operation(operation: &str, resource: &str) -> String {
 /// ([`client_arguments_digest`](super::client_sig::client_arguments_digest)), which Rust, Python and TypeScript
 /// reproduce byte for byte. It was `serde_json`'s own encoding, which writes `1e-5` where Python writes `1e-05` and
 /// JavaScript `0.00001`, so a Python or TypeScript holder with such a float was refused. A grant issued before the
-/// change binds that older form; for one release a verifier accepts either ([`legacy_arguments_digest`],
-/// [`ExecutionAuthority::assess_arguments`]). An integer outside ±(2^53 − 1) is not bound exactly by this digest:
+/// change binds that older form ([`legacy_arguments_digest`]); it was accepted for one release (2.40.0 to 2.43.x) and is
+/// refused since identity-and-lifecycle §9 O5 (`deprecations.md` §241). An integer outside ±(2^53 − 1) is not bound exactly by this digest:
 /// [`ExecutionAuthority::assess_arguments`] refuses it, as the grant door does.
 pub fn arguments_digest(arguments: &serde_json::Value) -> [u8; 32] {
     super::client_sig::client_arguments_digest(arguments)
@@ -153,9 +153,10 @@ pub fn arguments_digest(arguments: &serde_json::Value) -> [u8; 32] {
 /// The arguments' digest **before** identity-and-lifecycle I3: SHA-256 of `serde_json`'s encoding (members by UTF-8
 /// bytes, numbers as serde_json writes them: ryu's digits through 1.0.156, zmij's from 1.0.157, which add a `+` to a
 /// positive exponent — `1e+16`, not `1e16` — only at magnitudes of 2^53 or more, which [`ExecutionAuthority::assess_arguments`]
-/// refuses before this digest is taken). Accepted beside [`arguments_digest`] for one release, so a grant issued and a
-/// possession proof made under the older SDKs is honoured — each match counted
-/// ([`ExecutionAuthority::legacy_digest_matches`]) and named on the record — and refused after it.
+/// refuses before this digest is taken). Accepted beside [`arguments_digest`] for one release (2.40.0 to 2.43.x); since
+/// identity-and-lifecycle §9 O5 (`deprecations.md` §241) **no verifier calls it**: a mandate bound to, or proved over,
+/// this form is refused. Kept to compute the older form — the possession vector's `legacy_digest_cases`, an exporter
+/// joining records across the 2.40.0 upgrade.
 pub fn legacy_arguments_digest(arguments: &serde_json::Value) -> [u8; 32] {
     super::action_evaluator::arguments_digest(&serde_json::to_vec(arguments).unwrap_or_default())
 }
@@ -165,19 +166,23 @@ pub fn legacy_arguments_digest(arguments: &serde_json::Value) -> [u8; 32] {
 pub enum DigestForm {
     /// RFC 8785 (JCS): [`arguments_digest`].
     Jcs,
-    /// The pre-I3 `serde_json` form: [`legacy_arguments_digest`], accepted for one release.
+    /// The pre-I3 `serde_json` form: [`legacy_arguments_digest`], accepted for one release. Never produced since
+    /// identity-and-lifecycle §9 O5 (`deprecations.md` §241).
+    #[deprecated(since = "2.44.0", note = "never produced: a mandate on the pre-I3 digest is refused (identity-and-lifecycle §9 O5, docs/guide/deprecations.md §241)")]
     Legacy,
 }
 
-/// Whether a recorded `arguments_digest` (hex) is one of these arguments' digest forms — a standing grant request
-/// asked before identity-and-lifecycle I3 carries the legacy form, and is the same request for the window (#750's
-/// review, item 4). Read by the request door's reuse and the agent's wait.
+/// Whether a recorded `arguments_digest` (hex) is these arguments' digest — RFC 8785 only. A standing grant request
+/// asked before identity-and-lifecycle I3 carries the legacy form and was the same request for I3's window (#750's
+/// review, item 4); since §9 O5 it is not (`deprecations.md` §241). Read by the request door's reuse, the agent's wait
+/// and `dev`'s `PromptRecord::find`.
 pub(crate) fn recorded_digest_matches(recorded: &serde_json::Value, arguments: &serde_json::Value) -> bool {
     digest_forms(arguments).iter().any(|(_, d)| recorded == hex32(d).as_str())
 }
 
-/// Where a legacy-digest match is counted (identity-and-lifecycle I3's window, `deprecations.md` §93): a gateway door,
-/// this node as a provider, or this node's agent verifying the grant its own wait read.
+/// The point that assesses a mandate: a gateway door, this node as a provider, or this node's agent verifying the grant
+/// its own wait read. It counted a legacy-digest match there in I3's window (`deprecations.md` §93); since §9 O5 nothing
+/// is counted (§241).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CountAt {
     Gateway,
@@ -185,11 +190,11 @@ pub(crate) enum CountAt {
     Agent,
 }
 
-/// The digests a verifier tries, JCS first and the legacy form only where it differs.
+/// The digests a verifier tries: RFC 8785 only. The pre-I3 form was tried after it, where it differed, for I3's window;
+/// identity-and-lifecycle §9 O5 removed it (`deprecations.md` §241), so a mandate bound to it is refused
+/// `BoundToOtherArguments` and a proof over it is a possession mismatch.
 fn digest_forms(arguments: &serde_json::Value) -> Vec<(DigestForm, [u8; 32])> {
-    let jcs = arguments_digest(arguments);
-    let legacy = legacy_arguments_digest(arguments);
-    if legacy == jcs { vec![(DigestForm::Jcs, jcs)] } else { vec![(DigestForm::Jcs, jcs), (DigestForm::Legacy, legacy)] }
+    vec![(DigestForm::Jcs, arguments_digest(arguments))]
 }
 
 /// The request bytes a possession proof binds to: this operation, this resource (before `@`), these
@@ -489,11 +494,6 @@ pub struct ExecutionAuthority {
     /// and door — the single-use claim's atomic half (the marker under the request in the KV is its durable half).
     /// Leaf, µs.
     used_grants: Mutex<std::collections::HashMap<(String, String, String, String), u64>>,
-    /// Mandates established on the pre-I3 digest form (identity-and-lifecycle I3, §9 O1), at this node's gateway doors
-    /// and at it as a provider — two counters, so a call a node assesses at both is not one number counted twice.
-    legacy_digest_matches: std::sync::atomic::AtomicU64,
-    legacy_digest_matches_at_provider: std::sync::atomic::AtomicU64,
-    legacy_digest_matches_at_agent: std::sync::atomic::AtomicU64,
     /// Identity-and-lifecycle I4: copies of a `call:` checkpoint read from the KV and not used — see
     /// [`call_checkpoints_refused`](Self::call_checkpoints_refused).
     call_checkpoints_refused: std::sync::atomic::AtomicU64,
@@ -963,9 +963,6 @@ impl ExecutionAuthority {
             stops_evicted: std::sync::atomic::AtomicU64::new(0),
             ended: tokio::sync::Notify::new(),
             used_grants: Mutex::new(std::collections::HashMap::new()),
-            legacy_digest_matches: std::sync::atomic::AtomicU64::new(0),
-            legacy_digest_matches_at_provider: std::sync::atomic::AtomicU64::new(0),
-            legacy_digest_matches_at_agent: std::sync::atomic::AtomicU64::new(0),
             call_checkpoints_refused: std::sync::atomic::AtomicU64::new(0),
             call_checkpoints_stale: std::sync::atomic::AtomicU64::new(0),
             call_checkpoints_missing: std::sync::atomic::AtomicU64::new(0),
@@ -1591,11 +1588,11 @@ impl ExecutionAuthority {
     }
 
     /// **Assess one call from its arguments** (identity-and-lifecycle I3, §9 O1): the binding and the possession proof
-    /// are tried against the RFC 8785 digest ([`arguments_digest`]) and, for one release, the pre-I3 `serde_json` digest
-    /// ([`legacy_arguments_digest`]) — the form that matched is returned, and a legacy match counted as a gateway door's
-    /// ([`legacy_digest_matches`](Self::legacy_digest_matches)). Arguments holding an integer outside ±(2^53 − 1) are
-    /// refused by name ([`MandateRefusal::UnsafeInteger`]) when a mandate is presented, since no digest binds them
-    /// exactly.
+    /// are checked against the RFC 8785 digest ([`arguments_digest`]); the form that matched is returned —
+    /// `Some(DigestForm::Jcs)` for an established mandate, `None` otherwise. The pre-I3 `serde_json` digest
+    /// ([`legacy_arguments_digest`]) was tried too for I3's window and is refused since §9 O5 (`deprecations.md` §241).
+    /// Arguments holding an integer outside ±(2^53 − 1) are refused by name ([`MandateRefusal::UnsafeInteger`]) when a
+    /// mandate is presented, since no digest binds them exactly.
     #[allow(clippy::too_many_arguments)]
     pub fn assess_arguments(
         &self,
@@ -1610,7 +1607,7 @@ impl ExecutionAuthority {
         self.assess_arguments_at(CountAt::Gateway, caller, operation, resource, arguments, presented, now_ms, members)
     }
 
-    /// [`assess_arguments`](Self::assess_arguments) at a point, which counts a legacy match as its own.
+    /// [`assess_arguments`](Self::assess_arguments) at a point (a gateway door, a provider, the agent's wait).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn assess_arguments_at(
         &self,
@@ -1623,28 +1620,14 @@ impl ExecutionAuthority {
         now_ms: u64,
         members: &impl MemberKeySource,
     ) -> (Assessment, Option<DigestForm>) {
+        // The point no longer changes the assessment: it counted a legacy-digest match in I3's window (§9 O5).
+        let _ = at;
         let unsafe_integer = super::client_sig::holds_unsafe_integer(arguments);
-        let (assessment, form) = self.assess_digests(caller, operation, resource, &digest_forms(arguments), unsafe_integer, presented, now_ms, members);
-        if form == Some(DigestForm::Legacy) {
-            let (counter, point) = match at {
-                CountAt::Gateway => (&self.legacy_digest_matches, "gateway"),
-                CountAt::Provider => (&self.legacy_digest_matches_at_provider, "provider"),
-                CountAt::Agent => (&self.legacy_digest_matches_at_agent, "agent"),
-            };
-            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            #[cfg(feature = "metrics")]
-            metrics::counter!("mycelium_legacy_digest_matches_total", "point" => point).increment(1);
-            #[cfg(not(feature = "metrics"))]
-            let _ = point;
-            let mut assessment = assessment;
-            assessment.binding = assessment.binding.map(MandateBinding::with_legacy_digest);
-            return (assessment, form);
-        }
-        (assessment, form)
+        self.assess_digests(caller, operation, resource, &digest_forms(arguments), unsafe_integer, presented, now_ms, members)
     }
 
-    /// [`assess_arguments`](Self::assess_arguments) without counting a legacy match: the provider's re-assessment of a
-    /// call its own preflight already assessed (and counted).
+    /// [`assess_arguments`](Self::assess_arguments) without the form: the provider's re-assessment of a call its own
+    /// preflight already assessed.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn reassess_arguments(
         &self,
@@ -1660,27 +1643,26 @@ impl ExecutionAuthority {
         self.assess_digests(caller, operation, resource, &digest_forms(arguments), unsafe_integer, presented, now_ms, members).0
     }
 
-    /// Mandates established on the pre-I3 digest form ([`legacy_arguments_digest`]) at this node's gateway doors since
-    /// this authority was built — what an operator watches fall to zero before the release that refuses that form.
-    /// In memory: it starts at zero when the node restarts. The durable record of each match is its evidence record's
-    /// `checked` field (the action evaluator's `LEGACY_DIGEST_CHECKED`). `GET /stats`
-    /// `legacy_digest_matches`; `mycelium_legacy_digest_matches_total{point="gateway"}`.
+    /// Always 0. In I3's window (2.40.0 to 2.43.x) it counted mandates established on the pre-I3 digest form at this
+    /// node's gateway doors; since identity-and-lifecycle §9 O5 that form is refused, so nothing is counted. Kept, with
+    /// `GET /stats` `legacy_digest_matches` reading 0, for one release (`deprecations.md` §241, §40's precedent).
+    #[deprecated(since = "2.44.0", note = "always 0: a mandate on the pre-I3 digest is refused (identity-and-lifecycle §9 O5, docs/guide/deprecations.md §241)")]
     pub fn legacy_digest_matches(&self) -> u64 {
-        self.legacy_digest_matches.load(std::sync::atomic::Ordering::Relaxed)
+        0
     }
 
-    /// [`legacy_digest_matches`](Self::legacy_digest_matches) at this node as a provider (`with_provider_enforcement`):
-    /// `GET /stats` `provider_legacy_digest_matches`; `mycelium_legacy_digest_matches_total{point="provider"}`.
+    /// Always 0: [`legacy_digest_matches`](Self::legacy_digest_matches) at this node as a provider (`GET /stats`
+    /// `provider_legacy_digest_matches`).
+    #[deprecated(since = "2.44.0", note = "always 0: a mandate on the pre-I3 digest is refused (identity-and-lifecycle §9 O5, docs/guide/deprecations.md §241)")]
     pub fn legacy_digest_matches_at_provider(&self) -> u64 {
-        self.legacy_digest_matches_at_provider.load(std::sync::atomic::Ordering::Relaxed)
+        0
     }
 
-    /// [`legacy_digest_matches`](Self::legacy_digest_matches) at this node's agent, verifying a grant its own wait read
-    /// (`AgentStateMachine::transition_invoking`) — counted there because a provider without `with_provider_enforcement`
-    /// never assesses the call, and the agent's wait writes no evidence record: `GET /stats`
-    /// `agent_legacy_digest_matches`; `mycelium_legacy_digest_matches_total{point="agent"}`.
+    /// Always 0: [`legacy_digest_matches`](Self::legacy_digest_matches) at this node's agent, verifying a grant its own
+    /// wait read (`GET /stats` `agent_legacy_digest_matches`).
+    #[deprecated(since = "2.44.0", note = "always 0: a mandate on the pre-I3 digest is refused (identity-and-lifecycle §9 O5, docs/guide/deprecations.md §241)")]
     pub fn legacy_digest_matches_at_agent(&self) -> u64 {
-        self.legacy_digest_matches_at_agent.load(std::sync::atomic::Ordering::Relaxed)
+        0
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1735,33 +1717,26 @@ impl ExecutionAuthority {
         // Adopter-surface X3: a grant's arguments binding is checked first, so a grant presented for other arguments
         // is refused **by name** rather than as a possession mismatch (the proof covers this call's digest, which the
         // bound one is not). Refusing on an as-yet-unverified binding is fail-closed: nothing is granted by it. In I3's
-        // window the binding may name either form, and the proof may be over either, independently: each digest is
-        // computed here from this call's own arguments, so either pairing binds exactly these arguments — and an
-        // un-upgraded binder (proving over the legacy form) can present a grant an upgraded door asked for (bound to
-        // RFC 8785), and an upgraded one a grant from a request asked for before the upgrade (#750's review, item 4).
+        // window the binding and the proof could each be in either digest form; since §9 O5 `digests` holds RFC 8785
+        // only, so a grant bound to the pre-I3 form is refused here, by name (`deprecations.md` §241).
         let grant_binding = m.grant_binding();
-        let bound_form = match &grant_binding {
-            Some(b) => match digests.iter().find(|(_, d)| b.arguments_digest == hex32(d)) {
-                Some((form, _)) => Some(*form),
-                None => {
-                    let (bound, presented) = (b.arguments_digest.clone(), hex32(&digests[0].1));
-                    return (refused(MandateRefusal::BoundToOtherArguments { bound, presented }), None);
-                }
-            },
-            None => None,
-        };
+        if let Some(b) = &grant_binding
+            && !digests.iter().any(|(_, d)| b.arguments_digest == hex32(d))
+        {
+            let (bound, presented) = (b.arguments_digest.clone(), hex32(&digests[0].1));
+            return (refused(MandateRefusal::BoundToOtherArguments { bound, presented }), None);
+        }
 
         let external = self.external.read().clone();
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let st = &mut *st;
-        // The possession proof over each digest form in turn: the first that verifies. The form matched is the legacy
-        // one if either the binding or the proof used it.
+        // The possession proof over each digest form in turn: the first that verifies.
         let mut matched: Option<DigestForm> = None;
         let mut first: Option<GrantVerdict> = None;
         for (form, digest) in digests {
             match st.verifier.check(&p.grant, &possession_request(operation, resource, digest), Some(&proof), now_ms, members, &external) {
                 GrantVerdict::Valid => {
-                    matched = Some(if bound_form == Some(DigestForm::Legacy) { DigestForm::Legacy } else { *form });
+                    matched = Some(*form);
                     break;
                 }
                 other => {
@@ -2118,16 +2093,18 @@ pub(crate) mod tests {
         );
     }
 
-    /// **The arguments' digest is RFC 8785, and for one release the pre-I3 form is accepted beside it**
-    /// (identity-and-lifecycle I3, §9 O1). Arguments whose keys the two forms order differently:
-    /// a grant bound to the RFC 8785 digest, proved over it, is established on the new form; a grant issued before
-    /// the change — bound to and proved over `serde_json`'s form — is established on the legacy form, counted, and the
-    /// binding marked so the record says it; a grant bound to one form presented with arguments that match neither
-    /// is refused by name; an integer outside ±(2^53 − 1) is refused by name before any digest is compared. Seen
-    /// failing first, one build per plant: the legacy form not tried (the pre-I3 grant refused), and the unsafe-integer
-    /// check removed (the call assessed on a digest that cannot bind it).
+    /// **The arguments' digest is RFC 8785, and the pre-I3 form is refused** (identity-and-lifecycle I3, §9 O1; its
+    /// window closed by §9 O5, `deprecations.md` §241). Arguments whose keys the two forms order differently: a grant
+    /// bound to the RFC 8785 digest, proved over it, is established; a grant issued before the change — bound to
+    /// `serde_json`'s form, proved over either — is refused `BoundToOtherArguments`, at a gateway door and at a
+    /// provider; a grant bound to RFC 8785 and proved over the older form is a possession mismatch (not established);
+    /// nothing is counted and no binding is marked; a grant bound to one form presented with arguments that match
+    /// neither is refused by name; an integer outside ±(2^53 − 1) is refused by name before any digest is compared.
+    /// Seen failing first on the window's code (the pre-I3 grant established on the legacy form, counted), then
+    /// passing with the legacy form no longer tried; the unsafe-integer plant is I3's.
     #[test]
-    fn a_grant_binds_the_jcs_digest_and_a_pre_i3_grant_is_honoured_for_one_release() {
+    #[allow(deprecated)]
+    fn a_grant_binds_the_jcs_digest_and_a_pre_i3_grant_is_refused() {
         use crate::mandate::grant::GRANT_SCOPE_PREFIX;
         let (authority_key, holder) = keys();
         let mut t = EntitlementTable::new();
@@ -2145,43 +2122,50 @@ pub(crate) mod tests {
         let args = serde_json::json!({"\u{ff01}": 1, "\u{1F600}": 2});
         let (jcs, legacy) = (arguments_digest(&args), legacy_arguments_digest(&args));
         assert_ne!(jcs, legacy, "the case is one where the two forms differ");
-        let grant = |request: &str, digest: &[u8; 32]| {
+        // A grant bound to `bound` whose possession proof is made over `proved`.
+        let grant = |request: &str, bound: &[u8; 32], proved: &[u8; 32]| {
             let m = Mandate {
                 holder: PrincipalId::new(CALLER).unwrap(),
                 established_by: PrincipalId::new("operator:acme").unwrap(),
                 purpose: format!("grant for {request}"),
                 scope: format!("{GRANT_SCOPE_PREFIX}{request}"),
-                operations: Mandate::grant_operations(mandate_operation(OP, RES), &hex32(digest), None),
+                operations: Mandate::grant_operations(mandate_operation(OP, RES), &hex32(bound), None),
                 epoch: 1,
                 term: TermId::new(request).unwrap(),
                 valid_from_ms: 1_000,
                 valid_until_ms: 20_000,
             };
             let signature = crate::tls::sign_bytes(&authority_key, &m.canonical_bytes()).to_vec();
-            let possession = crate::tls::sign_bytes(&holder, &possession_message(&m, &possession_request(OP, RES, digest)));
+            let possession = crate::tls::sign_bytes(&holder, &possession_message(&m, &possession_request(OP, RES, proved)));
             PresentedMandate { grant: SignedMandateGrant { mandate: m, signature }, possession: base64::engine::general_purpose::STANDARD.encode(possession) }
         };
-        for scope in ["grant:new", "grant:old", "grant:other"] {
+        for scope in ["grant:new", "grant:old", "grant:bound-old", "grant:proved-old", "grant:other"] {
             let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.into(), seq: 1, issued_at_ms: 5_000, revoked: Default::default() };
             let signed = crate::mandate::authority::SignedRevocationCheckpoint { signature: crate::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c };
             let _ = a.offer_checkpoint(&signed, 5_000, &members);
         }
-        let (new, new_form) = a.assess_arguments(CALLER, OP, RES, &args, Some(&grant("new", &jcs)), 6_000, &members);
+        let (new, new_form) = a.assess_arguments(CALLER, OP, RES, &args, Some(&grant("new", &jcs, &jcs)), 6_000, &members);
         assert_eq!((state(&new), new_form), (Some(MandateState::Established), Some(DigestForm::Jcs)), "{new:?}");
         assert!(!new.binding.as_ref().unwrap().legacy_digest);
-        let (old, old_form) = a.assess_arguments(CALLER, OP, RES, &args, Some(&grant("old", &legacy)), 6_000, &members);
-        assert_eq!((state(&old), old_form), (Some(MandateState::Established), Some(DigestForm::Legacy)), "WINDOW: the pre-I3 grant: {old:?}");
-        assert!(old.binding.as_ref().unwrap().legacy_digest, "the binding says it matched the legacy form");
-        assert_eq!(a.legacy_digest_matches(), 1, "counted");
-        // The same call assessed again at this node as a provider is counted there, not at the doors a second time.
-        let (at_provider, form) = a.assess_arguments_at(CountAt::Provider, CALLER, OP, RES, &args, Some(&grant("old", &legacy)), 6_000, &members);
-        assert_eq!((state(&at_provider), form), (Some(MandateState::Established), Some(DigestForm::Legacy)));
-        assert_eq!((a.legacy_digest_matches(), a.legacy_digest_matches_at_provider()), (1, 1), "COUNT: one per point");
+        let bound_elsewhere = |a: &Assessment| matches!(state(a), Some(MandateState::Refused(MandateRefusal::BoundToOtherArguments { .. })));
+        // Bound to and proved over the pre-I3 form: refused by name, at a gateway door and at a provider.
+        let (old, old_form) = a.assess_arguments(CALLER, OP, RES, &args, Some(&grant("old", &legacy, &legacy)), 6_000, &members);
+        assert!(bound_elsewhere(&old) && old_form.is_none(), "REFUSED: the pre-I3 grant at a gateway door: {old:?} {old_form:?}");
+        let (at_provider, form) = a.assess_arguments_at(CountAt::Provider, CALLER, OP, RES, &args, Some(&grant("old", &legacy, &legacy)), 6_000, &members);
+        assert!(bound_elsewhere(&at_provider) && form.is_none(), "REFUSED: the pre-I3 grant at a provider: {at_provider:?}");
+        // Bound to the pre-I3 form, proved over RFC 8785: the binding is checked first, so refused by name.
+        let (bound_old, _) = a.assess_arguments(CALLER, OP, RES, &args, Some(&grant("bound-old", &legacy, &jcs)), 6_000, &members);
+        assert!(bound_elsewhere(&bound_old), "REFUSED: bound to the pre-I3 form: {bound_old:?}");
+        // Bound to RFC 8785, proved over the pre-I3 form: a possession mismatch, not established.
+        let (proved_old, proved_form) = a.assess_arguments(CALLER, OP, RES, &args, Some(&grant("proved-old", &jcs, &legacy)), 6_000, &members);
+        assert!(matches!(state(&proved_old), Some(MandateState::Unknown(_))) && proved_form.is_none(), "REFUSED: a proof over the pre-I3 form: {proved_old:?}");
+        // Nothing counted, at any point: the window's counters read zero for the release they are kept.
+        assert_eq!((a.legacy_digest_matches(), a.legacy_digest_matches_at_provider(), a.legacy_digest_matches_at_agent()), (0, 0, 0), "COUNT");
         let other = serde_json::json!({"tolerance": 0.5});
-        let (refused, _) = a.assess_arguments(CALLER, OP, RES, &other, Some(&grant("other", &jcs)), 6_000, &members);
+        let (refused, _) = a.assess_arguments(CALLER, OP, RES, &other, Some(&grant("other", &jcs, &jcs)), 6_000, &members);
         assert!(matches!(state(&refused), Some(MandateState::Refused(MandateRefusal::BoundToOtherArguments { .. }))), "{refused:?}");
         let big = serde_json::json!({"id": 9_007_199_254_740_993u64});
-        let (unsafe_int, _) = a.assess_arguments(CALLER, OP, RES, &big, Some(&grant("new", &arguments_digest(&big))), 6_000, &members);
+        let (unsafe_int, _) = a.assess_arguments(CALLER, OP, RES, &big, Some(&grant("new", &arguments_digest(&big), &arguments_digest(&big))), 6_000, &members);
         assert_eq!(state(&unsafe_int), Some(MandateState::Refused(MandateRefusal::UnsafeInteger)), "UNSAFE: {unsafe_int:?}");
     }
 

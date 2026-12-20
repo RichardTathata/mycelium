@@ -370,15 +370,14 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["consent_grades_unread"] = json!(c.grade_unread.load(std::sync::atomic::Ordering::Relaxed));
         body["consent_grades_not_accepted"] = json!(c.grade_not_accepted.load(std::sync::atomic::Ordering::Relaxed));
     }
-    // Identity-and-lifecycle I3 (§9 O1): mandates established on the pre-I3 arguments digest, at this gateway's doors
-    // and at this node as a provider — the one-release window (`deprecations.md` §93). Zero without an execution
-    // authority; in memory, so zero again after a restart (the evidence record's `checked` is the durable record).
     #[cfg(feature = "tls")]
     {
         let a = ctx.agent_ctx.execution_authority.get();
-        body["legacy_digest_matches"] = json!(a.map_or(0, |a| a.legacy_digest_matches()));
-        body["provider_legacy_digest_matches"] = json!(a.map_or(0, |a| a.legacy_digest_matches_at_provider()));
-        body["agent_legacy_digest_matches"] = json!(a.map_or(0, |a| a.legacy_digest_matches_at_agent()));
+        // I3's window counters (`deprecations.md` §93), kept for one release reading 0 since §9 O5 refused the pre-I3
+        // digest (§241; §40's precedent: a dashboard does not break on a missing key).
+        body["legacy_digest_matches"] = json!(0);
+        body["provider_legacy_digest_matches"] = json!(0);
+        body["agent_legacy_digest_matches"] = json!(0);
         // Reads of a grant's `…/issued` that each reader treated as absent — reads, not records (the SDKs poll every
         // 0.5 s): another request's grant copied under the key, or at the revoke route one that is not this node's
         // signature or names another holder (the owner-signed rule).

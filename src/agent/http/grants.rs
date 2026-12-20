@@ -918,8 +918,9 @@ pub(super) async fn gw_grant_request(
         .filter_map(|(k, v)| serde_json::from_slice::<serde_json::Value>(v).ok().map(|mut r| { r["key"] = json!(k.as_ref()); r }))
         .filter(|r| r["expires_at_ms"].as_u64().is_some_and(|e| e > now_ms))
         .collect();
-    // A request asked before identity-and-lifecycle I3 recorded the legacy digest form: for the window it is the same
-    // request (`deprecations.md` §93), and its answer names the digest its grant will bind.
+    // The RFC 8785 digest only: a request asked before identity-and-lifecycle I3 recorded the legacy form and was the
+    // same request for I3's window (`deprecations.md` §93); since §9 O5 it is not (§241). The answer names the digest
+    // the grant will bind.
     if let Some(r) = standing.iter().find(|r| r["tool"] == body.tool.as_str() && super::gateway_authority::recorded_digest_matches(&r["arguments_digest"], &body.arguments)) {
         return Json(json!({ "ok": true, "reused": true, "request": r["request"], "key": r["key"], "resource": r["resource"], "arguments_digest": r["arguments_digest"], "expires_at_ms": r["expires_at_ms"] })).into_response();
     }

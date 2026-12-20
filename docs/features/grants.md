@@ -320,7 +320,7 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   its window is out of window on the wall clock, however still the node's HLC stayed.
 - **The digest it binds is RFC 8785 (JCS)** since identity-and-lifecycle I3: the gateway's `arguments_digest`, Python's
   `arguments_digest` and TypeScript's `mandateArgumentsDigest` agree byte for byte, so a float in exponent form binds
-  from every language (`a_grant_binds_the_jcs_digest_and_a_pre_i3_grant_is_honoured_for_one_release`; the
+  from every language (`a_grant_binds_the_jcs_digest_and_a_pre_i3_grant_is_refused`; the
   possession vector's `digest_cases` and `float_grant`, checked in Rust, jest and pytest).
   - **Numbers as ECMAScript writes them, ties included:** the Rust digits come from `ryu` — the shortest that
     round-trip, a tie to the even digit — so `1000000000000000.25` is `1000000000000000.2` in all three languages
@@ -333,15 +333,16 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     entry in all three languages) was refused at use. `scripts/check-serde-float-roundtrip.sh` reads the shipped graph.
     An older node still parses inexactly: every node that assesses or re-reads arguments (a provider under
     `with_provider_enforcement` included) needs the fixed release.
-  - **The window:** for one release a grant bound to, or a proof made over, the older `serde_json` digest
-    (`legacy_arguments_digest`) is still honoured — either pairing of the two, since both are computed from the call's
-    own arguments — and a standing request asked before the change is reused by the request door and the agent's
-    wait (`a_request_asked_before_i3_is_reused_and_its_grant_runs_counted_on_stats`). Each match is counted per
-    enforcement point — `GET /stats` `legacy_digest_matches` (this gateway's doors),
-    `provider_legacy_digest_matches` (this node as a provider) and `agent_legacy_digest_matches` (this node's agent
-    verifying the grant its wait read), `mycelium_legacy_digest_matches_total{point}` — in memory, so from zero after a
-    restart; the durable record of a door's or a provider's match is the evidence record's `checked`
-    (`action_evaluator::LEGACY_DIGEST_CHECKED`). The release after refuses the older form (§9 O5 of the identity plan).
+  - **The older digest is refused** (identity-and-lifecycle §9 O5, `deprecations.md` §241; it was honoured for one
+    release, 2.40.0 to 2.43.x, §93). A grant bound to the pre-I3 `serde_json` digest (`legacy_arguments_digest`) is
+    refused `BoundToOtherArguments` at a gateway door, at a provider and at the agent's wait; a possession proof made
+    over it is a possession mismatch; a standing request recorded with it is not reused by the request door or the
+    agent's wait, which write a new request naming the RFC 8785 digest; and `mycelium dev` refuses such a record
+    `arguments_unverified` (`a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the_door`,
+    `the_agents_wait_does_not_reuse_a_request_asked_before_i3`, `dev_refuses_a_request_recorded_under_the_legacy_digest`).
+    No evidence record's `checked` names a match. The window's `GET /stats` fields `legacy_digest_matches`,
+    `provider_legacy_digest_matches` and `agent_legacy_digest_matches` are kept for one release, reading 0;
+    `mycelium_legacy_digest_matches_total` is no longer emitted.
   - **Large numbers:** arguments holding a number of magnitude 2^53 or more, `1e21` included, are refused where a
     mandate or grant binds them. This is deliberate (the maintainer's decision, 2026-11-09) and departs from plain RFC
     8785, which would write `1e21` as `1e+21`. Each door names the refusal differently: `400 unsafe_integer` at the request door

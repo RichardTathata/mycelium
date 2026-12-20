@@ -17,7 +17,7 @@ one and the old one goes on this page. Read the entry, adopt the replacement, ke
 
 ## Will the compiler tell me?
 
-Honest answer: **usually not**. Only six entries carry `#[deprecated]` (1, 3, 37, 40, 59 and 239), so for the rest this page is
+Honest answer: **usually not**. Only seven entries carry `#[deprecated]` (1, 3, 37, 40, 59, 239 and 241), so for the rest this page is
 the notice.
 
 | # | What | Since | Replacement | Compiler warns? |
@@ -189,6 +189,7 @@ the notice.
 | 238 | an embedder that calls `Provisioner::require_provenance` or `require_reviewers`, as a bare statement or after the provisioner's first `provision_round` (to rotate a publisher's key, add a reviewer, narrow a list) | unreleased (SR7) | handle the `Result` (`?` or `.expect`) and set both lists before the first round; to change a list, build a new `Provisioner` with it (in process, with an availability gap while it re-installs, or on restart) | Partly — a bare-statement call warns `unused_must_use`, so **a build with `-D warnings` fails** and any other build warns; the refusal itself is at run time, warned and counted (`mycelium_artifact_trust_list_refused_total{setter}`) ([§238](#238-a-provisioners-trust-lists-are-fixed-after-its-first-round-unreleased-sr7)) |
 | 239 | an embedder that calls `WasmHost::provision_for`, or that installs by hand by choosing with `InstallableCatalog::resolve_best` and then checking `verify_provenance` on the line it returned | unreleased (SR8): `#[deprecated(since = "2.44.0")]` | `InstallableCatalog::resolve_trusted(filter, trusted, reviewers)` then `WasmHost::provision`, or a `Provisioner` | **Yes** for `provision_for` — `#[deprecated]`, a warning, an error under `-D warnings`; no for `resolve_best`, which is kept and documented as checking nothing ([§239](#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-unreleased-sr8)) |
 | 240 | an operator of a stem whose `[hosts]` trusts publisher keys, and an embedder that runs a `Provisioner` with `require_provenance`; a publisher whose key signs lines for namespaces the node's operator did not bind it to; a dashboard or alert on the revisions of `prov.provenance`, `prov.demand_response`, `prov.presence_floor` or `prov.eligible`; a `HostsDecl` struct literal without `..Default::default()` | unreleased (SR5): **counted in this release, refused in the next** | bind every key in `trusted_publishers` in `[hosts].publisher_namespaces` (or `Provisioner::bind_publishers`) to the namespaces, or `ns/name`s, it may provide, before upgrading to the release that refuses; watch `mycelium_artifact_publisher_unbound_total`, `_namespace_not_bound_total` and `_publisher_contested_total`; read `prov.provenance` rev 3, `prov.demand_response` rev 6, `prov.presence_floor` rev 7 and `prov.eligible` rev 7 (`namespace_not_bound`, `contested`, `policy_binding`); `..Default::default()` | **No** — nothing changes for a key the operator has not bound (it is counted and warned); a refusal at install, at the publish route (403) and at staging for a key that is bound elsewhere; `host.install_namespaced` is a new guarantee no profile requires yet; **yes** for an exhaustive `HostsDecl` literal (a new field) ([§240](#240-a-publisher-is-bound-to-the-namespaces-it-may-provide-unreleased-sr5)) |
+| 241 | a holder presenting a grant issued, or a possession proof made, by a binder older than 2.40.0, for arguments whose two digests differ; a standing grant request recorded by a pre-2.40.0 node; a dashboard or alert on `/stats` `legacy_digest_matches`, `provider_legacy_digest_matches`, `agent_legacy_digest_matches` or `mycelium_legacy_digest_matches_total`; code naming `DigestForm::Legacy`, the three `ExecutionAuthority::legacy_digest_matches*` methods or `MandateBinding::with_legacy_digest`; a reader of the evidence journal's `checked` | unreleased (identity-and-lifecycle §9 O5): §93's window closes; `#[deprecated(since = "2.44.0")]` | upgrade every binder to 2.40.0 (`mycelium-py` 0.2.15, `mycelium-ts` 0.2.9) or later first; re-issue a grant asked for before 2.40.0; the three `/stats` fields stay, reading 0, for one release, and the metric is gone | **Yes** for code naming a deprecated item; otherwise **no** — a refusal (`BoundToOtherArguments`, or a possession mismatch) at run time ([§241](#241-a-mandate-on-the-pre-i3-arguments-digest-is-refused-93s-window-closes-unreleased-identity-and-lifecycle-9-o5)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -2966,7 +2967,7 @@ Two changes to the published binaries, both additive.
 
 Wire **v12** unchanged.
 
-## 93. A mandate's arguments digest is RFC 8785, with a one-release window (2.40.0, identity-and-lifecycle I3, §9 O1)
+## 93. A mandate's arguments digest is RFC 8785, with a one-release window (2.40.0, identity-and-lifecycle I3, §9 O1) — window closed by §241
 
 §92 is #749's. The digest a grant binds (`bound:args:`) and a possession proof covers is now RFC 8785 (JCS) in Rust,
 Python and TypeScript. It was each language's own JSON encoding, which disagreed on floats in exponent form, so an
@@ -3005,6 +3006,9 @@ honest Python or TypeScript holder could be refused.
     Read the journal to find a match from before a restart. The agent's wait writes no evidence record, so its matches
     are on its counter only.
   - Watch the counters fall to zero. The release after refuses the older form (the identity plan's §9 O5).
+    *Closed by [§241](#241-a-mandate-on-the-pre-i3-arguments-digest-is-refused-93s-window-closes-unreleased-identity-and-lifecycle-9-o5):*
+    the older form is refused at every door, a standing request recorded with it is not reused, and the counters read
+    zero for one release.
   - A grant is short-lived (at most an hour), so re-issue any older grant that still stands.
 - **Upgrade order: verifiers before binders.**
   - Verifiers first: every gateway and every provider, meaning any node that assesses a presented mandate.
@@ -5740,7 +5744,8 @@ fresh — up to 900 s of node time at the default `max_clock_drift_ms`. I7-S's s
   `a_decision_naming_nothing_is_refused_by_default_and_admitted_counted_under_the_opt_out`,
   `an_answered_decision_re_sent_after_the_window_is_told_it_was_answered`; in
   `src/agent/dev_consent_tests.rs`, `dev_names_what_it_showed_and_a_rewrite_after_its_second_read_is_refused`,
-  `dev_approves_a_request_recorded_under_the_legacy_digest`; the vector,
+  `dev_approves_a_request_recorded_under_the_legacy_digest` (since §241, `dev_refuses_a_request_recorded_under_the_legacy_digest`:
+  the pre-I3 form is refused); the vector,
   `the_shown_decision_vector_is_the_same_in_every_language` (Rust, jest, pytest).
 
 *Check:* `curl -s $GATEWAY/stats | jq '.grant_decisions_unnamed, .grant_decisions_naming_another'` — the first stays
@@ -10755,3 +10760,69 @@ refused, and `host.install_namespaced` reads *enforced* once all are bound. Wher
   `resolve_bound`), `mycelium-wasm-host/src/provisioner.rs` (`bind_publishers`, `binding_counts`, both passes,
   `policy_binding`), `mycelium-wasm-host/src/gateway.rs` (`artifact_router_with_bindings`), `mycelium-wasm-host/src/stem.rs`
   (the stem's wiring and staging).
+
+## 241. A mandate on the pre-I3 arguments digest is refused; §93's window closes (unreleased, identity-and-lifecycle §9 O5)
+
+§93 (2.40.0) moved a mandate's arguments digest to RFC 8785 and honoured the older `serde_json` digest for one release,
+counted. This release ends that window, as §93 announced.
+
+**What changes.**
+- **A grant bound to the older digest is refused `BoundToOtherArguments`** at every door that assesses a presented
+  mandate: a gateway door (`/mcp`, `/a2a`, the LLM doors and the federation call, each through the preflight's
+  assessment, `ExecutionAuthority::assess_arguments`), a provider under `with_provider_enforcement`, and the agent's own grant wait (`transition_invoking`). The binding is
+  checked first, so it is refused by name whatever form the possession proof is over.
+- **A possession proof made over the older digest** for a grant bound to RFC 8785 does not verify: the mandate is not
+  established (*grant not established*), as any possession mismatch.
+- **A standing request recorded with the older digest is not reused.** The request door (`POST
+  /gateway/grants/request`) and the agent's wait compare the record's digest with the RFC 8785 digest only, so asking
+  again writes a new request naming the RFC 8785 digest. The old request is still listed and can still be decided; a
+  grant issued on it binds the older digest, so it is refused where it is presented. Refuse it, or let it expire.
+- **`mycelium dev` refuses a request recorded with the older digest** `arguments_unverified`, and shows no prompt: it
+  checks the record's digest against the arguments under RFC 8785 only, as the nodes do (`PromptRecord::find`).
+- **No evidence record names a match.** `checked` no longer carries the window's note (*"the mandate's arguments
+  digest matched the pre-I3 serde_json form …"*), even for a binding a caller marked with
+  `MandateBinding::with_legacy_digest`. Records written in the window keep it. (The constant that held it,
+  `action_evaluator::LEGACY_DIGEST_CHECKED`, was crate-private and is removed.)
+
+**The window's counters, kept at zero for one release** — the precedent of §40, where row F's window counters were
+kept "at zero, so a 2.x dashboard does not break on a missing key":
+- `GET /stats` `legacy_digest_matches`, `provider_legacy_digest_matches` and `agent_legacy_digest_matches` are still
+  present and read `0`; nothing raises them.
+- `mycelium_legacy_digest_matches_total{point}` is no longer emitted.
+- `ExecutionAuthority::legacy_digest_matches`, `legacy_digest_matches_at_provider` and `legacy_digest_matches_at_agent`
+  return `0` and are `#[deprecated(since = "2.44.0")]`.
+
+**Kept, never produced** — on the 2.x line a public type does not change shape (this page's rule), so what O5's plan
+row says is *removed* is retired in place, as §59's `PolicyViolation::ApprovalTimedOut` was:
+- `DigestForm::Legacy` is `#[deprecated]`; `assess_arguments` returns `Some(DigestForm::Jcs)` or `None`.
+- `MandateBinding::with_legacy_digest` is `#[deprecated]`; `MandateBinding::legacy_digest` is always `false` on a
+  binding the substrate builds.
+- `legacy_arguments_digest` stays, undeprecated: it computes the older form, which an exporter joining records across
+  the 2.40.0 upgrade, or the possession vector's `legacy_digest_cases`, still needs. No verifier calls it.
+
+The deprecated items and the field go on the `3.0.0` ledger.
+
+**Who is affected.** Only a holder still presenting a grant issued under, or a possession proof made by, a binder
+older than 2.40.0, for arguments whose two digests differ (non-ASCII keys outside the Basic Multilingual Plane, some
+floats). For every other call the two forms were the same digest and nothing changes. A grant lives at most an hour,
+so a grant issued in the window has expired by the time a rolling upgrade reaches this release.
+
+**Will the compiler tell me?** **Yes**, for code that names `DigestForm::Legacy`, the three counter methods,
+or `with_legacy_digest`: a deprecation warning, an error under `-D warnings`. A `match` on
+`DigestForm` still compiles. Nothing else in the API changes.
+
+**What you do.** Before upgrading, check §93's watch on every node: all three counters at zero over a period longer
+than a grant's window with no restart in it, and no `checked` naming the pre-I3 match in the evidence journals
+since the last restart. Upgrade every binder first: agents to 2.40.0 or later, and SDK clients to the companions released
+with it (`mycelium-py` 0.2.15, `mycelium-ts` 0.2.9) or later, which compute RFC 8785. Move alerts off the three counters
+and the metric; afterwards an old binder shows as `BoundToOtherArguments` refusals in the evidence journal.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- a_grant_binds_the_jcs_digest_and_a_pre_i3_grant_is_refused
+  no_record_names_a_match_on_the_legacy_digest a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the_door
+  the_agents_wait_does_not_reuse_a_request_asked_before_i3 dev_refuses_a_request_recorded_under_the_legacy_digest`;
+  `cargo test --features compliance,a2a --test dev_consent_cli -- a_record_whose_arguments_do_not_hash_to_its_digest_prompts_nothing`.
+- **Code:** `src/agent/gateway_authority.rs` (`digest_forms`, `recorded_digest_matches`, `assess_arguments_at`, the
+  three counters), `src/agent/action_evaluator.rs` (`checked`), `src/agent/http/node.rs` (`/stats`), `src/dev_consent.rs`
+  (`PromptRecord::find`).
+
+Wire **v12** unchanged.

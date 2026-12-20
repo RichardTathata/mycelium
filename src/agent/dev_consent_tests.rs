@@ -353,13 +353,13 @@ async fn dev_names_what_it_showed_and_a_rewrite_after_its_second_read_is_refused
     assert_eq!(refusal(&missing), "decision_shown_missing", "{missing:?}");
 }
 
-/// **A request recorded under the pre-I3 digest form is approved by `dev` and admitted** (I7-S, the report's C2;
-/// `deprecations.md` §93, for as long as the nodes honour that form). `dev` checks the record's digest against the
-/// arguments it shows under either form, and signs the record's own digest string — so the node, comparing byte for
-/// byte, admits it. Seen failing first with `dev` signing the RFC 8785 digest it recomputed (`409
-/// decision_names_another_request`, naming the digest).
+/// **A request recorded under the pre-I3 digest form prompts nothing at `dev`** (identity-and-lifecycle §9 O5,
+/// closing I3's window, `deprecations.md` §241). `dev` checks the record's digest against the arguments it shows, now
+/// under RFC 8785 only, as the nodes do: a record naming the older form is refused `arguments_unverified`, no prompt
+/// is shown and nothing is issued. Seen failing first on the window's code (`dev` approved it and the node issued),
+/// then passing with the legacy form no longer tried.
 #[tokio::test]
-async fn dev_approves_a_request_recorded_under_the_legacy_digest() {
+async fn dev_refuses_a_request_recorded_under_the_legacy_digest() {
     let dir = scratch("dev-consent-legacy");
     let http_port = alloc_port();
     let unit = unit_with(&decides(ALEX, ""));
@@ -380,7 +380,7 @@ async fn dev_approves_a_request_recorded_under_the_legacy_digest() {
     let issued = mycelium_core::ops::kv_get(&a.task_ctx, &format!("{key}/issued")).is_some();
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(answer.admitted(), "LEGACY: {answer:?}");
-    assert!(issued, "issued");
-    assert_eq!(approver.prompts.borrow()[0].record.shown().arguments_digest, legacy, "dev names the record's own digest string");
+    assert!(matches!(answer, dc::Answer::NoRecord(dc::NoRecord::ArgumentsUnverified(_))), "LEGACY: {answer:?}");
+    assert!(!issued, "nothing issued");
+    assert!(approver.prompts.borrow().is_empty(), "no prompt shown");
 }

@@ -531,9 +531,9 @@ impl PromptRecord {
     /// Every field the prompt shows must be present, and the record must agree with itself:
     /// - its key is `grant/{segment}/{request}`;
     /// - its resource is `tool:{tool}@{node}`;
-    /// - **its arguments hash to its digest** — the RFC 8785 digest a grant binds, or the pre-I3 form for as long as
-    ///   the nodes still honour that one (`gateway_authority::recorded_digest_matches`, `deprecations.md` §93; when
-    ///   the nodes drop it, so does this). Arguments the record withholds (a data class the policy does not render)
+    /// - **its arguments hash to its digest** — the RFC 8785 digest a grant binds (`gateway_authority::recorded_digest_matches`).
+    ///   The pre-I3 form was accepted while the nodes honoured it (`deprecations.md` §93); since identity-and-lifecycle
+    ///   §9 O5 they refuse it, and so does this (§241). Arguments the record withholds (a data class the policy does not render)
     ///   or cuts (over the 16 KiB rendering cap) are an object that says so, which hashes to no call's digest: such
     ///   a request is **refused, not shown with a caveat** — a person cannot approve what this device cannot relate
     ///   to the digest. So are arguments holding a number of magnitude 2^53 or more, which the digest does not pin
