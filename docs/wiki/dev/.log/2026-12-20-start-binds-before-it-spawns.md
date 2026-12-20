@@ -1,6 +1,6 @@
 ## [2026-12-20] ingest | a start refused for a port holds no port and runs no loop
 
-**What (#1062):** `start()` binds every port it uses — the gossip listener's sockets (`bind_gossip_sockets`), the SWIM
+**What (#1062):** `start()` binds every port it uses — the gossip listener's sockets (`bind_gossip_listeners`), the SWIM
 UDP socket (`bind_swim_socket`), the gateway's port with its TLS material (`bind_gateway` → `http::prepare_gateway`) —
 right after the persistence directory and its `OwnershipLock` are taken, before replay, the TLS identity and any spawn.
 The TCP ports listen from the bind, so a connection made during replay queues in the backlog until the accept loops

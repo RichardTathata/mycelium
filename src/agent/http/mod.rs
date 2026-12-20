@@ -943,7 +943,7 @@ pub(crate) fn public_paths() -> Vec<String> {
 }
 
 /// What [`build_gateway_server_config`] resolved: an operator's certificate, read now, or the node's identity
-/// certificate, taken up once `start()` has loaded it ([`PreparedGateway::resolve_node_identity`]).
+/// certificate, taken up once `start()` has loaded it ([`PreparedGateway::ready`]).
 #[cfg(feature = "tls")]
 enum GatewayServerConfig {
     Ready(std::sync::Arc<rustls::ServerConfig>),
