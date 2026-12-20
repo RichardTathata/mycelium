@@ -158,7 +158,8 @@ This feature is turned on in code.
     - checks **its own record against itself, for every decision**, signed or not: its `request` and `agent` are the
       path's, and its `resource` is `tool:{tool}@{node}` — else `409 unreadable_request`, naming the field;
     - compares the block with that record field by field — the digest **byte for byte, as the record writes it**, never
-      recomputed (a request recorded under the pre-I3 form is named in that form) — and refuses a difference `409
+      recomputed (a request recorded under the pre-I3 form is named in that form; such a request is refused at issue
+      and its grant at use since §241) — and refuses a difference `409
       decision_names_another_request`, naming the field, counted (`/stats` `grant_decisions_naming_another`,
       `mycelium_gateway_decisions_mismatched_total{field}`), before the evaluator is asked; then an answer already
       written is `409 already_answered` — also for a re-send after the request's window — and only then is a block
@@ -337,10 +338,13 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     release, 2.40.0 to 2.43.x, §93). A grant bound to the pre-I3 `serde_json` digest (`legacy_arguments_digest`) is
     refused `BoundToOtherArguments` at a gateway door, at a provider and at the agent's wait; a possession proof made
     over it is a possession mismatch; a standing request recorded with it is not reused by the request door or the
-    agent's wait, which write a new request naming the RFC 8785 digest; and `mycelium dev` refuses such a record
-    `arguments_unverified` (`a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the_door`,
+    agent's wait, which write a new request naming the RFC 8785 digest; and an issue on such a record is refused `409
+    arguments_unverified` at the issue door, as `mycelium dev` refuses to show it — when the record shows its arguments
+    and they hash to no RFC 8785 digest it names (withheld or cut arguments are not checked there) (`a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the_door`,
     `the_agents_wait_does_not_reuse_a_request_asked_before_i3`, `dev_refuses_a_request_recorded_under_the_legacy_digest`).
-    No evidence record's `checked` names a match. The window's `GET /stats` fields `legacy_digest_matches`,
+    No evidence record's `checked` names a match. **The refusal is per node:** a gateway still on 2.43 in front of a
+    provider without `with_provider_enforcement` still runs a legacy grant, so upgrade every gateway and every enforcing
+    provider. The window's `GET /stats` fields `legacy_digest_matches`,
     `provider_legacy_digest_matches` and `agent_legacy_digest_matches` are kept for one release, reading 0;
     `mycelium_legacy_digest_matches_total` is no longer emitted.
   - **Large numbers:** arguments holding a number of magnitude 2^53 or more, `1e21` included, are refused where a

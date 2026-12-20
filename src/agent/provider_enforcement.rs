@@ -553,7 +553,7 @@ async fn admit_after(ctx: &Arc<TaskCtx>, principal: &str, call: Option<&Admitted
     {
         let now = ctx.hlc.decision_now_ms();
         super::gateway_authority::feed_grant_checkpoint(ctx, authority, &presented.grant.mandate, now);
-        // Both digest forms, as the preflight assessed them (identity-and-lifecycle I3, §9 O1).
+        // From the arguments, as the preflight assessed them: the RFC 8785 digest only since identity-and-lifecycle §9 O5.
         let assessed = authority.reassess_arguments(principal, &call.operation, &call.resource, &call.arguments, Some(&presented), now, &super::gateway_member_keys(ctx));
         let state = assessed.binding.map(|b| b.state);
         if let Some(why) = lapsed.as_mut() {

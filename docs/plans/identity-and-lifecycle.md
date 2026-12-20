@@ -3734,7 +3734,7 @@ Items found while building a row that the row does not own. Each names its home,
   the artifact. The evidence journal recorded `Execution::Completed`. Both doors now read the provider's refusal body
   (`provider_refusal` in `a2a.rs`): a JSON-RPC error and a failed task, each naming the reason, recorded `failed`
   (`a_providers_refusal_is_a_failed_task_at_both_a2a_doors_and_on_the_record`).
-- **O5 · Refusing the pre-I3 arguments digest** *(**built 2026-12-20, closed on evidence below**, scheduled by the maintainer for v2.44.0; I3's window, `deprecations.md` §93, closed by §241; from #750's review)*. For
+- **O5 · Refusing the pre-I3 arguments digest** *(**built 2026-12-20, closed on evidence below** — the closure sits inside this item, not as a row of its own; scheduled by the maintainer on 2026-12-20 for v2.44.0; I3's window, `deprecations.md` §93, closed by §241; from #750's review)*. For
   one release a mandate bound to, or proved over, the older `serde_json` digest is honoured, and a standing request
   recorded with it is reused. Each match is counted, in memory, on `GET /stats`: `legacy_digest_matches`,
   `provider_legacy_digest_matches` and `agent_legacy_digest_matches`. A match at a gateway door or a provider is also
@@ -3755,7 +3755,9 @@ Items found while building a row that the row does not own. Each names its home,
     and the federation call), the provider (`Provider` point there, and `reassess_arguments` in
     `provider_enforcement.rs`), the agent's wait (`state_machine.rs`); `recorded_digest_matches` — the request door's
     reuse (`http/grants.rs`), the agent's wait's reuse (`state_machine.rs`) and `dev`'s `PromptRecord::find`
-    (`dev_consent.rs`, which said it would drop the form when the nodes did)):
+    (`dev_consent.rs`, which said it would drop the form when the nodes did); and the issue door
+    (`http/grants.rs`), which compared the record's digest byte for byte and never recomputed it, so it still issued a
+    grant on a pre-I3 request — a grant that could only be refused at use)):
     - *"`legacy_arguments_digest`'s use in `digest_forms` and `recorded_digest_matches`"* — removed: both hold the
       RFC 8785 digest only (`src/agent/gateway_authority.rs`). `legacy_arguments_digest` itself stays, called by no
       verifier, for the possession vector's `legacy_digest_cases` and an exporter joining records across 2.40.0.
@@ -3771,14 +3773,20 @@ Items found while building a row that the row does not own. Each names its home,
     - *"A mandate on the older form is then refused `BoundToOtherArguments` or as a possession mismatch"* — at a
       gateway door and a provider, bound to the older form (proved over either) `BoundToOtherArguments`, bound to RFC
       8785 and proved over the older form not established
-      (`a_grant_binds_the_jcs_digest_and_a_pre_i3_grant_is_refused`); at `/mcp`, end to end, the grant of a request
-      recorded with the older form refused and nothing run, and the request not reused
+      (`a_grant_binds_the_jcs_digest_and_a_pre_i3_grant_is_refused`); at `/mcp`, end to end, a grant bound to the older
+      form refused and nothing run, and a request recorded with it not reused
       (`a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the_door`); the agent's wait writes a new
-      request rather than reuse the old one, and the old request's grant is refused at the provider
-      (`the_agents_wait_does_not_reuse_a_request_asked_before_i3`); `dev` refuses the record
+      request rather than reuse the old one, and a grant bound to the older form is refused at the provider
+      (`the_agents_wait_does_not_reuse_a_request_asked_before_i3`, asserting the refusal names the binding); `dev` refuses the record
       (`dev_refuses_a_request_recorded_under_the_legacy_digest`,
       `a_record_whose_arguments_do_not_hash_to_its_digest_prompts_nothing`). Each seen failing on the window's code,
       then passing.
+    - **Added in review (the lead's decision, 2026-12-20, #1066 round 1):** the issue door refuses an issue on a record
+      whose shown arguments hash to no RFC 8785 digest it names, `409 arguments_unverified` — the name `dev` uses — so a
+      person does not approve a grant that can only be refused at use; withheld or cut arguments are not checked there.
+      Both end-to-end tests assert it, each seen failing first on the round's first head (`200`). With the pre-I3
+      request no longer issued, their door and provider refusals are driven by the wait's own grant re-bound to the
+      legacy digest and re-signed by the node's key — a grant as this node issued it in the window.
     - **Not built:** nothing of the row. The `/stats` fields and the deprecated items leave at a later release or 3.0.
       Independent review: the PR's.
 - **O6 · Refusing an unsigned grant decision** *(open; I3's "an unsigned decision body counted then refused",

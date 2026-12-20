@@ -156,7 +156,9 @@ pub fn arguments_digest(arguments: &serde_json::Value) -> [u8; 32] {
 /// refuses before this digest is taken). Accepted beside [`arguments_digest`] for one release (2.40.0 to 2.43.x); since
 /// identity-and-lifecycle §9 O5 (`deprecations.md` §241) **no verifier calls it**: a mandate bound to, or proved over,
 /// this form is refused. Kept to compute the older form — the possession vector's `legacy_digest_cases`, an exporter
-/// joining records across the 2.40.0 upgrade.
+/// joining records across the 2.40.0 upgrade. **Never pass its output to a verifier:**
+/// [`ExecutionAuthority::assess`] trusts the digest it is given, so a caller that hands it this form re-opens the window
+/// for that call; [`ExecutionAuthority::assess_arguments`] computes the digest itself.
 pub fn legacy_arguments_digest(arguments: &serde_json::Value) -> [u8; 32] {
     super::action_evaluator::arguments_digest(&serde_json::to_vec(arguments).unwrap_or_default())
 }
@@ -1571,8 +1573,9 @@ impl ExecutionAuthority {
 
     /// **Assess one call.** `presented` is `params._meta.mandate`, if any; `caller` is the principal
     /// the auth layer resolved. `arguments_digest` is the one form the caller computed; a door that holds the
-    /// arguments calls [`assess_arguments`](Self::assess_arguments), which also accepts a grant issued before
-    /// identity-and-lifecycle I3 and refuses an integer no digest binds.
+    /// arguments calls [`assess_arguments`](Self::assess_arguments), which computes the RFC 8785 digest itself and
+    /// refuses an integer no digest binds. This one trusts the digest it is given: pass it [`arguments_digest`]'s, never
+    /// [`legacy_arguments_digest`]'s (the pre-I3 form is refused since identity-and-lifecycle §9 O5).
     #[allow(clippy::too_many_arguments)]
     pub fn assess(
         &self,

@@ -10775,8 +10775,12 @@ counted. This release ends that window, as §93 announced.
   established (*grant not established*), as any possession mismatch.
 - **A standing request recorded with the older digest is not reused.** The request door (`POST
   /gateway/grants/request`) and the agent's wait compare the record's digest with the RFC 8785 digest only, so asking
-  again writes a new request naming the RFC 8785 digest. The old request is still listed and can still be decided; a
-  grant issued on it binds the older digest, so it is refused where it is presented. Refuse it, or let it expire.
+  again writes a new request naming the RFC 8785 digest. The old request is still listed and can be refused, or left
+  to expire.
+- **An issue on such a request is refused** `409 arguments_unverified` (`POST /gateway/grants/{agent}/{request}`), as
+  `dev` refuses it: when the record shows its arguments and they hash to no RFC 8785 digest it names, its grant could
+  only be refused where it is presented, so none is issued. Arguments the record withholds or cuts are not checked
+  there, as before; the grant binds the digest either way.
 - **`mycelium dev` refuses a request recorded with the older digest** `arguments_unverified`, and shows no prompt: it
   checks the record's digest against the arguments under RFC 8785 only, as the nodes do (`PromptRecord::find`).
 - **No evidence record names a match.** `checked` no longer carries the window's note (*"the mandate's arguments
@@ -10817,12 +10821,19 @@ since the last restart. Upgrade every binder first: agents to 2.40.0 or later, a
 with it (`mycelium-py` 0.2.15, `mycelium-ts` 0.2.9) or later, which compute RFC 8785. Move alerts off the three counters
 and the metric; afterwards an old binder shows as `BoundToOtherArguments` refusals in the evidence journal.
 
-- ***Check:*** `cargo test --lib --features compliance,a2a -- a_grant_binds_the_jcs_digest_and_a_pre_i3_grant_is_refused
+**The refusal is per node.** Each node refuses where it assesses: a gateway at its doors, a provider only when it runs
+`with_provider_enforcement`, an agent at its own wait. A 2.43 gateway in front of a provider without provider
+enforcement still admits a legacy grant, and that provider runs it. Upgrade every gateway, and every provider that runs
+with provider enforcement; until the last gateway is upgraded the older form is still honoured at the doors it serves.
+
+- ***Check:*** `RUSTFLAGS="--cfg mycelium_unstable_provisional_oids" cargo test --lib --features
+  compliance,a2a,provisional-consent-grade -- a_grant_binds_the_jcs_digest_and_a_pre_i3_grant_is_refused
   no_record_names_a_match_on_the_legacy_digest a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the_door
   the_agents_wait_does_not_reuse_a_request_asked_before_i3 dev_refuses_a_request_recorded_under_the_legacy_digest`;
+  (`dev_refuses_…` is compiled only under `provisional-consent-grade`, which needs the cfg);
   `cargo test --features compliance,a2a --test dev_consent_cli -- a_record_whose_arguments_do_not_hash_to_its_digest_prompts_nothing`.
 - **Code:** `src/agent/gateway_authority.rs` (`digest_forms`, `recorded_digest_matches`, `assess_arguments_at`, the
-  three counters), `src/agent/action_evaluator.rs` (`checked`), `src/agent/http/node.rs` (`/stats`), `src/dev_consent.rs`
+  three counters), `src/agent/action_evaluator.rs` (`checked`), `src/agent/http/node.rs` (`/stats`), `src/agent/http/grants.rs` (the issue door), `src/dev_consent.rs`
   (`PromptRecord::find`).
 
 Wire **v12** unchanged.

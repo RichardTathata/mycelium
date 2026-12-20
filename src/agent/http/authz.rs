@@ -1256,7 +1256,8 @@ async fn ae_decide_verified(
         None => (gateway_caller::PRINCIPAL_ANONYMOUS.to_string(), Vec::new()),
     };
     // Canonical arguments: RFC 8785 (JCS) since identity-and-lifecycle I3 (§9 O1), the form Rust, Python and
-    // TypeScript reproduce byte for byte; a presented mandate is also tried against the pre-I3 form for one release.
+    // TypeScript reproduce byte for byte. A presented mandate was also tried against the pre-I3 form for I3's window;
+    // since §9 O5 it is not (`deprecations.md` §241).
     // `decision_now_ms`, not `current()`: this value decides whether a mandate has expired and
     // whether a checkpoint is stale. `current()` never reads the wall clock, so on a node whose
     // gossip has gone quiet — the partition case — it freezes and both checks fail OPEN.

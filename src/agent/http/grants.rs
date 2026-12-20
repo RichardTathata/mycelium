@@ -585,6 +585,19 @@ pub(crate) async fn decide_grant(
     }
     let request_expires_ms = rec["expires_at_ms"].as_u64().unwrap_or(0);
     if matches!(decision, GrantDecision::Issue { .. }) {
+        // A record whose arguments are shown and hash to no RFC 8785 digest it names — a request recorded under the
+        // pre-I3 form, refused at use since identity-and-lifecycle §9 O5 (`deprecations.md` §241), or arguments
+        // rewritten under the digest — is not issued: its grant could only be refused where it is presented. `dev`
+        // refuses to show such a record for the same reason, by the same name. Arguments the record withholds or cuts
+        // (a summary naming `withheld`) cannot be checked here and are issued as before; the grant binds the digest.
+        let shown = &rec["arguments"];
+        if !shown.is_null()
+            && shown.get("withheld").is_none()
+            && !crate::agent::client_sig::holds_unsafe_integer(shown)
+            && !super::gateway_authority::recorded_digest_matches(&rec["arguments_digest"], shown)
+        {
+            return Err(GrantRefusal::door(StatusCode::CONFLICT, "arguments_unverified", format!("{key}: the arguments it records hash to no RFC 8785 digest it names (a request recorded under the pre-I3 digest is refused since identity-and-lifecycle §9 O5); ask again for a new request")));
+        }
         fence(ctx, relayed, &key)?;
     }
 

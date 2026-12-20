@@ -447,8 +447,8 @@ impl Enrolment {
     /// Sign `decision` (`issue` or `refuse`) on `record`, addressed to `node`, at `now_ms`, naming the grade and
     /// **what the prompt showed** inside the signature (identity-and-lifecycle I7-S): the record's tool, resource,
     /// arguments digest and expiry ([`PromptRecord::shown`]). The digest is the record's own string, which
-    /// [`PromptRecord::find`] checked hashes from the arguments shown — so a request recorded in the pre-I3 form is
-    /// named in that form, which is what the node compares with.
+    /// [`PromptRecord::find`] checked hashes, under RFC 8785, from the arguments shown — what the node compares with. A
+    /// request recorded in the pre-I3 form is refused there since identity-and-lifecycle §9 O5 (`deprecations.md` §241).
     pub fn sign(&self, node: &str, record: &PromptRecord, decision: &str, ttl_secs: Option<u64>, reason: Option<&str>, now_ms: u64) -> Result<crate::SignedDecision, Refusal> {
         use base64::Engine as _;
         let b64 = base64::engine::general_purpose::STANDARD;

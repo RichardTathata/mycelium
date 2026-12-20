@@ -1258,14 +1258,15 @@ async fn an_answer_the_disk_will_not_take_is_refused_and_the_request_stays_pendi
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// **The agent's wait does not take a request asked before identity-and-lifecycle I3 as its own, and the provider
-/// refuses that request's grant** (identity-and-lifecycle §9 O5, closing I3's window, `deprecations.md` §241). A
-/// standing request recorded with the legacy digest — as a pre-I3 node wrote it, for arguments whose two forms differ
-/// — is not the request the agent waits on when it asks again: a second request is written, naming the RFC 8785
-/// digest. The pre-I3 request's grant (bound to the legacy digest), presented at the provider with this node's
-/// possession proof, is refused there and nothing runs; the new request's grant verifies at the agent and runs once.
-/// Nothing is counted at any point. Seen failing first on the window's code (the wait reused the pre-I3 request, no
-/// second one written, and its grant ran at the provider), then passing with the legacy form no longer tried.
+/// **The agent's wait does not take a request asked before identity-and-lifecycle I3 as its own, the pre-I3 request is
+/// not issued, and the provider refuses a grant bound to the older digest** (identity-and-lifecycle §9 O5, closing I3's
+/// window, `deprecations.md` §241). A standing request recorded with the legacy digest — as a pre-I3 node wrote it, for
+/// arguments whose two forms differ — is not the request the agent waits on when it asks again: a second request is
+/// written, naming the RFC 8785 digest. An issue on the pre-I3 request is refused `arguments_unverified`. The wait's
+/// grant, as this node issued such a grant in the window (re-bound to the legacy digest, re-signed by this node's key),
+/// presented at the provider with this node's possession proof, is refused there by name and nothing runs; the genuine
+/// grant then runs once. Nothing is counted at any point. Seen failing first on the window's code (the wait reused the
+/// pre-I3 request, no second one written), and the issue refusal on the first fix (`200`); then passing.
 #[tokio::test]
 #[allow(deprecated)]
 async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
@@ -1297,17 +1298,8 @@ async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
     let (sm2, args2) = (Arc::clone(&sm), args.clone());
     let waiting = tokio::spawn(async move { sm2.transition_invoking("deploy", &args2).await });
     let second = until(|| requests(&a).len() == 2, Duration::from_secs(5)).await;
-    // The pre-I3 request answered: its grant binds the legacy digest. Presented at the provider as this node's agent
-    // would present it, proved over the RFC 8785 digest.
-    let (status, body) = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_principal}/{old}"), Some(serde_json::json!({"decision": "issue"}))).await;
-    assert_eq!(status, 200, "{body}");
-    let old_grant: crate::mandate::grant::SignedMandateGrant = serde_json::from_slice(&mycelium_core::ops::kv_get(&a.task_ctx, &format!("{key}/issued")).expect("issued")).unwrap();
-    let resource = format!("tool:deploy@{}", a.node_id());
-    let request_bytes = crate::possession_request("tools/call", &resource, &crate::arguments_digest(&args));
-    let proof = mycelium_core::tls::sign_bytes(&a.task_ctx.tls.get().unwrap().signing_key(), &crate::mandate::grant::possession_message(&old_grant.mandate, &request_bytes));
-    let old_mandate = serde_json::to_value(crate::PresentedMandate { grant: old_grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap();
-    let old_called = call_deploy(&a, None, &old_mandate, &args).await;
-    let ran_after_old = ran.load(Ordering::SeqCst);
+    // An issue on the pre-I3 request: refused, as `dev` refuses it.
+    let (old_status, old_body) = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_principal}/{old}"), Some(serde_json::json!({"decision": "issue"}))).await;
     // The new request answered: the wait's own.
     let new = requests(&a).into_iter().map(|(k, _)| k.rsplit('/').next().unwrap().to_string()).find(|r| *r != old);
     if let Some(new) = &new {
@@ -1315,6 +1307,28 @@ async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
         assert_eq!(status, 200, "{body}");
     }
     let waited = waiting.await.unwrap();
+    // The wait's grant as this node issued it in the window: bound to the legacy digest, presented at the provider with
+    // this node's possession proof over the RFC 8785 digest, as its agent would present it.
+    let resource = format!("tool:deploy@{}", a.node_id());
+    let jcs = crate::agent::action_evaluator::hex32(&crate::arguments_digest(&args));
+    let windowed = match &waited {
+        Ok(Some(mandate)) => {
+            let grant: crate::mandate::grant::SignedMandateGrant = serde_json::from_value(mandate["grant"].clone()).unwrap();
+            let key = a.task_ctx.tls.get().unwrap().signing_key();
+            let mut m = grant.mandate.clone();
+            m.operations = m.operations.iter().map(|o| o.replace(&jcs, &legacy)).collect();
+            let signature = mycelium_core::tls::sign_bytes(&key, &m.canonical_bytes()).to_vec();
+            let request_bytes = crate::possession_request("tools/call", &resource, &crate::arguments_digest(&args));
+            let proof = mycelium_core::tls::sign_bytes(&key, &crate::mandate::grant::possession_message(&m, &request_bytes));
+            Some(serde_json::to_value(crate::PresentedMandate { grant: crate::mandate::grant::SignedMandateGrant { mandate: m, signature }, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap())
+        }
+        _ => None,
+    };
+    let windowed_called = match &windowed {
+        Some(mandate) => call_deploy(&a, None, mandate, &args).await,
+        None => Err("no grant to re-bind".into()),
+    };
+    let ran_after_windowed = ran.load(Ordering::SeqCst);
     let called = match &waited {
         Ok(Some(mandate)) => call_deploy(&a, None, mandate, &args).await,
         other => Err(format!("{other:?}")),
@@ -1322,8 +1336,10 @@ async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
     let authority = a.task_ctx.execution_authority.get().cloned();
     a.shutdown().await;
     assert!(second, "REUSE: the wait reused the pre-I3 request rather than asking again");
-    assert!(old_called.is_err(), "PROVIDER: the grant bound to the legacy digest ran: {old_called:?}");
-    assert_eq!(ran_after_old, 0, "nothing ran under the pre-I3 grant");
+    assert_eq!((old_status, old_body["error"].as_str()), (409, Some("arguments_unverified")), "ISSUE: the pre-I3 request was issued: {old_body}");
+    let refusal = windowed_called.as_ref().expect_err("PROVIDER: the grant bound to the legacy digest ran");
+    assert!(refusal.contains("bound"), "PROVIDER: refused as bound to other arguments: {refusal}");
+    assert_eq!(ran_after_windowed, 0, "nothing ran under the legacy-bound grant");
     assert!(called.is_ok(), "the new request's grant: {called:?}");
     assert_eq!(ran.load(Ordering::SeqCst), 1);
     let authority = authority.unwrap();
