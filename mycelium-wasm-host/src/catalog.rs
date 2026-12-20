@@ -691,14 +691,50 @@ impl InstallableCatalog {
         self.entries.iter().filter(|e| filter.matches(&e.provides)).collect()
     }
 
-    /// Resolve, then pick the single best candidate to pull: lowest `size_bytes`, then lowest
-    /// `est_install_secs` (cheapest to bring live). `None` if nothing satisfies the requirement.
-    /// One-shot "what should this node pull to satisfy `filter`?".
+    /// Resolve, then pick the single cheapest candidate: lowest `size_bytes`, then lowest
+    /// `est_install_secs`. `None` if nothing satisfies the requirement.
+    ///
+    /// **It checks nothing** (SR8): not provenance, not a proposal's acceptance, not a name the provisioner refuses.
+    /// The ranking hints are outside the publisher's signature and any admitted member can gossip a line, so the line it
+    /// returns is whichever is cheapest, a decoy included. To choose a line to *install*, use
+    /// [`resolve_trusted`](Self::resolve_trusted), which checks before it chooses, or run a `Provisioner`. This is for
+    /// asking whether the catalogue names a capability at all, and for ranking lines already checked.
     pub fn resolve_best(&self, filter: &CapFilter) -> Option<&InstallableEntry> {
-        self.resolve(filter)
-            .into_iter()
-            .min_by_key(|e| (e.size_bytes, e.est_install_secs))
+        cheapest(self.resolve(filter))
     }
+
+    /// **The chooser that checks before it chooses** (SR8): of the lines matching `filter`, keep only those a
+    /// `Provisioner` holding these lists would load for real — provenance verifies under `trusted`
+    /// ([`InstallableEntry::verify_provenance`]), and the line is loadable (not a proposal, or one a reviewer in
+    /// `reviewers` accepted: [`InstallableEntry::is_loadable`]) — and whose name and namespace the provisioner does not
+    /// refuse for every node: not the shadow lane's (a name or a namespace ending `.shadow`) and not the substrate's
+    /// (`mycelium::capability::is_reserved_for_the_substrate`, SR9). Then the cheapest, ranked as
+    /// [`resolve_best`](Self::resolve_best) ranks. `None` when no line passes.
+    ///
+    /// Checking first is the point: a choice made before the check (`resolve_best`, then `verify_provenance` on the one
+    /// line it returned) lets any member's unsigned line with a smaller `size_bytes` be the one chosen, and the trusted
+    /// line is never reached (#736's defect, fixed in the provisioner's presence pass the same way).
+    ///
+    /// **An empty `trusted` chooses nothing** — unlike a `Provisioner` with no `require_provenance`, which installs any
+    /// line; a caller that means to take unsigned lines has [`resolve_best`](Self::resolve_best), which says it checks
+    /// nothing. An unaccepted proposal is never returned: a provisioner loads one only into its shadow lane, which a
+    /// hand-wired install does not have. **Not checked here**, because they depend on the node and not on the line: the
+    /// eligibility a provisioner reads (a runtime for the line's kind, the install budget, resource headroom, the memory
+    /// cap) — a hand-wired caller installs one kind on one host and checks [`InstallableEntry::kind`] itself.
+    pub fn resolve_trusted(&self, filter: &CapFilter, trusted: &[[u8; 32]], reviewers: &[[u8; 32]]) -> Option<&InstallableEntry> {
+        cheapest(self.resolve(filter).into_iter().filter(|e| {
+            !names_the_shadow_lane(&e.provides.name)
+                && !in_a_shadow_namespace(&e.provides.namespace)
+                && !mycelium::capability::is_reserved_for_the_substrate(&e.provides.namespace, &e.provides.name)
+                && e.verify_provenance(trusted)
+                && e.is_loadable(reviewers)
+        }))
+    }
+}
+
+/// The catalogue's one ranking: lowest `size_bytes`, then lowest `est_install_secs` (cheapest to bring live).
+fn cheapest<'a>(lines: impl IntoIterator<Item = &'a InstallableEntry>) -> Option<&'a InstallableEntry> {
+    lines.into_iter().min_by_key(|e| (e.size_bytes, e.est_install_secs))
 }
 
 #[cfg(test)]
@@ -1158,6 +1194,60 @@ mod d20_tests {
         assert!(entry().signed_by(&publisher).accepted_by(&reviewer).unwrap_err().contains("not a proposal"));
         assert!(entry().as_proposed().accepted_by(&reviewer).unwrap_err().contains("unsigned proposal"));
         assert!(entry().signed_by(&publisher).is_loadable(&[]), "an entry that is not a proposal always loads");
+    }
+
+    /// SR8: the chooser checks before it chooses. Beside one line a trusted publisher signed, every cheaper line a
+    /// `Provisioner` would refuse — unsigned, signed by a stranger, a trusted proposal no listed reviewer accepted,
+    /// a trusted line whose provenance was tampered with — is never the one returned, however small its hint;
+    /// `resolve_best` over the same catalogue picks the cheapest of them (it checks nothing). A proposal a listed
+    /// reviewer accepted is loadable and so may be chosen; an empty trust list chooses nothing (fail closed); a line in
+    /// a name or namespace the provisioner refuses for every node (the shadow lane's, the substrate's) is never chosen.
+    #[test]
+    fn resolve_trusted_never_returns_an_unsigned_or_unaccepted_line_even_when_cheaper() {
+        let publisher = SigningKey::from_bytes(&[3u8; 32]);
+        let reviewer = SigningKey::from_bytes(&[4u8; 32]);
+        let stranger = SigningKey::from_bytes(&[5u8; 32]);
+        let trusted = [publisher.verifying_key().to_bytes()];
+        let reviewers = [reviewer.verifying_key().to_bytes()];
+        let line = |seed: &[u8], size: u64| {
+            InstallableEntry::new(Capability::new("route", "optimize"), ArtifactId::of(seed)).with_cost(size, 1)
+        };
+        let good = line(b"trusted", 1_000).signed_by(&publisher);
+        let mut tampered = line(b"tampered", 2).signed_by(&publisher);
+        tampered.artifact = ArtifactId::of(b"something else");
+
+        let mut cat = InstallableCatalog::new();
+        cat.add(good.clone());
+        cat.add(line(b"unsigned", 1));
+        cat.add(line(b"stranger", 1).signed_by(&stranger));
+        cat.add(line(b"proposal", 1).as_proposed().signed_by(&publisher));
+        cat.add(line(b"accepted by a stranger", 1).as_proposed().signed_by(&publisher).accepted_by(&stranger).unwrap());
+        cat.add(tampered);
+        let filter = CapFilter::new("route", "optimize");
+
+        assert_eq!(cat.resolve_best(&filter).map(|e| e.size_bytes), Some(1), "resolve_best checks nothing: a decoy wins");
+        assert_eq!(cat.resolve_trusted(&filter, &trusted, &reviewers), Some(&good),
+            "only the trusted, loadable line is chosen, though every other line is cheaper");
+        assert_eq!(cat.resolve_trusted(&filter, &trusted, &[]), Some(&good), "no reviewer listed: no proposal is loadable");
+        assert_eq!(cat.resolve_trusted(&filter, &[], &reviewers), None, "an empty trust list chooses nothing");
+        assert_eq!(cat.resolve_trusted(&CapFilter::new("route", "other"), &trusted, &reviewers), None);
+
+        // A proposal a listed reviewer accepted is loadable, and the cheapest trusted line wins as `resolve_best` ranks.
+        let accepted = line(b"accepted", 10).as_proposed().signed_by(&publisher).accepted_by(&reviewer).unwrap();
+        cat.add(accepted.clone());
+        assert_eq!(cat.resolve_trusted(&filter, &trusted, &reviewers), Some(&accepted));
+        assert_eq!(cat.resolve_trusted(&filter, &trusted, &[]), Some(&good), "unless its reviewer is not listed");
+
+        // Names and namespaces the provisioner refuses for every node, whoever signed the line: the shadow lane's
+        // (`names_the_shadow_lane`, `in_a_shadow_namespace` — refused at `from_kv`, but a catalogue built in code
+        // holds them) and the substrate's (`is_reserved_for_the_substrate`, SR9).
+        for (ns, name) in [("route", "optimize.shadow"), ("route.shadow", "optimize"), ("schedule", "nightly"), ("blackboard", "x.curator")] {
+            let mut cat = InstallableCatalog::new();
+            cat.add(InstallableEntry::new(Capability::new(ns, name), ArtifactId::of(name.as_bytes())).signed_by(&publisher));
+            let filter = CapFilter::new(ns, name);
+            assert!(cat.resolve_best(&filter).is_some());
+            assert_eq!(cat.resolve_trusted(&filter, &trusted, &reviewers), None, "{ns}/{name} is never chosen");
+        }
     }
 }
 

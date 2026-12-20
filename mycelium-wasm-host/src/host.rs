@@ -677,11 +677,39 @@ impl WasmHost {
         self.instantiate_with_fuel(&bytes, state, fuel_per_call)
     }
 
-    /// **The full autonomic step (M15 → M12):** resolve `filter` against `catalog` to pick the
-    /// best installable artifact, then pull + verify + instantiate it from `source`. `Ok(None)`
-    /// means *no catalog entry satisfies the requirement* (the loop simply does not fire — not an
-    /// error). This is the one-shot "a requirement appeared; become a provider of it" path; the
-    /// standing demand-watch loop that calls it is the provisioner agent (an app-layer concern).
+    /// Resolve `filter` against `catalog` with [`InstallableCatalog::resolve_best`], then pull + verify + instantiate
+    /// the line it picks from `source`. `Ok(None)` means no catalogue line matches.
+    ///
+    /// **Deprecated (SR8, `docs/guide/deprecations.md` §239; removed at 3.0.0): it checks nothing.** `resolve_best`
+    /// picks the cheapest line by its unsigned hints, so the instance is whatever any member gossiped with the smallest
+    /// `size_bytes` — unsigned, an untrusted signer's, or a proposal no reviewer accepted, which a `Provisioner` loads
+    /// only into its shadow lane. Run a [`Provisioner`](crate::Provisioner) (`require_provenance`,
+    /// `require_reviewers`), or choose with [`InstallableCatalog::resolve_trusted`] and call
+    /// [`provision`](Self::provision) on the line it returns.
+    ///
+    /// The deprecation is a compiler warning, so under `#![deny(deprecated)]` a call does not build:
+    ///
+    /// ```compile_fail
+    /// #![deny(deprecated)]
+    /// use mycelium_wasm_host::{HostState, InMemorySource, InstallableCatalog, WasmHost};
+    /// fn install(host: &WasmHost, cat: &InstallableCatalog, src: &InMemorySource, state: HostState) {
+    ///     let _ = host.provision_for(cat, &mycelium::CapFilter::new("text", "echo"), src, state);
+    /// }
+    /// ```
+    ///
+    /// The twin with the warning allowed builds, so the error above is the deprecation:
+    ///
+    /// ```
+    /// #![deny(deprecated)]
+    /// use mycelium_wasm_host::{HostState, InMemorySource, InstallableCatalog, WasmHost};
+    /// #[allow(deprecated)] // the twin of the block above
+    /// fn install(host: &WasmHost, cat: &InstallableCatalog, src: &InMemorySource, state: HostState) {
+    ///     let _ = host.provision_for(cat, &mycelium::CapFilter::new("text", "echo"), src, state);
+    /// }
+    /// ```
+    #[deprecated(since = "2.44.0", note = "checks nothing: it instantiates the cheapest line, signed or not, accepted or not (SR8). \
+        Run a `Provisioner`, or choose with `InstallableCatalog::resolve_trusted` and call `WasmHost::provision` \
+        (docs/guide/deprecations.md §239); removed at 3.0.0")]
     pub fn provision_for(
         &self,
         catalog: &InstallableCatalog,
@@ -832,8 +860,10 @@ mod tests {
     /// accepted — which a `Provisioner` would load only into the shadow lane, and only with provenance passing — and it is
     /// pulled, verified (integrity holds) and instantiated, and it runs. The provisioner's checks live in
     /// `Provisioner::provision_round`, not in the host, and no code in the repository calls this method outside
-    /// `tests/e2e.rs`. Pins the gap proposed row SR8 holds.
+    /// `tests/e2e.rs`. Pins the gap row SR8 answered by deprecating the method (§239): it still checks nothing, which
+    /// is why it is deprecated; `InstallableCatalog::resolve_trusted` is the chooser that checks.
     #[tokio::test]
+    #[allow(deprecated)] // SR8: the pin of what the deprecated method does
     async fn provision_for_instantiates_an_unsigned_unaccepted_proposal_with_no_check() {
         use crate::artifact::InMemorySource;
         use crate::catalog::{InstallableCatalog, InstallableEntry};

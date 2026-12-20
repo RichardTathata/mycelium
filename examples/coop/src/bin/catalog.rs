@@ -35,11 +35,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use coop::common::{alloc_ports, announce_loads, spawn_depot, DepotOpts, Loads};
+use coop::install::trusted_line;
 use ed25519_dalek::SigningKey;
 use mycelium::{CapFilter, Capability};
 use mycelium_wasm_host::{
     cap_invoke_kind, librarian_filter, spawn_librarian, FsLibrarySource, HostState,
-    InstallableCatalog, InstallableEntry, LibrarianConfig, Manifest, MeshArtifactSource,
+    InstallableEntry, LibrarianConfig, Manifest, MeshArtifactSource,
     WasmHost, serve_artifacts, LIBRARIAN_NAME, LIBRARIAN_NS, MANIFEST_FILE,
 };
 
@@ -132,16 +133,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }).await;
 
     // ── Phase 1 — the catalogue is cluster-wide: the installer sees the entry ────
+    // The choice checks before it chooses (SR8): only a line the trusted publisher signed, and not an unaccepted
+    // proposal, is a candidate — a cheaper unsigned line any member gossips is never the one chosen.
     let filter = CapFilter::new("route", "optimize");
     let seen = wait_until(20, || {
-        InstallableCatalog::from_kv(&installer.agent.kv()).resolve_best(&filter).is_some()
+        trusted_line(&installer.agent.kv(), &filter, &[publisher_pub], &[]).is_some()
     }).await;
-    assert!(seen, "the installer discovers the entry via the gossiped catalogue (no registry server)");
-    let catalog = InstallableCatalog::from_kv(&installer.agent.kv());
-    let entry = catalog.resolve_best(&filter).expect("entry").clone();
+    assert!(seen, "the installer discovers the signed entry via the gossiped catalogue (no registry server)");
+    let entry = trusted_line(&installer.agent.kv(), &filter, &[publisher_pub], &[]).expect("entry");
     println!("[installer] found route/optimize in the catalogue (synced from the library's manifest)");
 
-    // ── Phase 2 — verify provenance, then pull via a *discovered* holder ──────────
+    // ── Phase 2 — provenance was verified by the choice; pull via a *discovered* holder ──
     assert!(entry.verify_provenance(&[publisher_pub]),
         "the entry is signed by the trusted publisher key (provenance)");
     assert!(!entry.verify_provenance(&[[0u8; 32]]), "an untrusted key would be rejected");
@@ -237,11 +239,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }).await;
 
     let seen_late = wait_until(20, || {
-        InstallableCatalog::from_kv(&late.agent.kv()).resolve_best(&filter).is_some()
+        trusted_line(&late.agent.kv(), &filter, &[publisher_pub], &[]).is_some()
     }).await;
     assert!(seen_late, "the late joiner still sees the catalogue entry (it is ordinary KV)");
-    let late_entry = InstallableCatalog::from_kv(&late.agent.kv())
-        .resolve_best(&filter).expect("entry").clone();
+    let late_entry = trusted_line(&late.agent.kv(), &filter, &[publisher_pub], &[]).expect("entry");
     assert!(late_entry.verify_provenance(&[publisher_pub]));
 
     let late_source = MeshArtifactSource::resolving(

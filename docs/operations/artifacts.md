@@ -377,8 +377,8 @@ use mycelium::CapFilter;
 
 let filter = CapFilter::new("route", "optimize");
 let catalog = InstallableCatalog::from_kv(&agent.kv());   // the gossiped catalogue
-let entry = catalog.resolve_best(&filter).expect("in catalogue").clone();
-assert!(entry.verify_provenance(&[trusted_pub]));         // origin check
+// Check, then choose: only lines `trusted_pub` signed, and no proposal a listed reviewer has not accepted.
+let entry = catalog.resolve_trusted(&filter, &[trusted_pub], &[]).expect("a trusted line").clone();
 
 // Holders are DISCOVERED via the capability ring — no node-ids in installer code.
 let src = MeshArtifactSource::resolving(agent.clone(), librarian_filter(), timeout);
@@ -390,6 +390,13 @@ let state = HostState::new(agent.node_id().clone(), entry.provides.namespace.clo
 let mut instance = host.provision(&src, &entry.artifact, state)?;  // verify + instantiate
 // register an rpc handler on `cap_invoke_kind(ns, name)`, advertise `entry.provides`, serve.
 ```
+
+`resolve_trusted` checks before it chooses. Choosing first — `resolve_best`, then `verify_provenance` on the one line
+it returned — lets any member gossip an unsigned line with a smaller `size_bytes`: that line is chosen every time, the
+check refuses it every time, and the trusted line is never reached. `resolve_best` checks nothing; it is for asking
+whether the catalogue names a capability at all. `resolve_trusted` does not read what depends on the node (a runtime
+for the line's kind, budget, headroom), which a `Provisioner` does; `WasmHost::provision_for` is deprecated
+([deprecations § 239](../guide/deprecations.md#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-unreleased-sr8)).
 
 The fully wired version (publisher + installer + caller, with the serve loop) is
 [`examples/coop/src/bin/catalog.rs`](../../examples/coop/src/bin/catalog.rs).

@@ -17,7 +17,7 @@ one and the old one goes on this page. Read the entry, adopt the replacement, ke
 
 ## Will the compiler tell me?
 
-Honest answer: **usually not**. Only four entries carry `#[deprecated]` (1, 3, 37 and 40), so for the rest this page is
+Honest answer: **usually not**. Only five entries carry `#[deprecated]` (1, 3, 37, 40 and 239), so for the rest this page is
 the notice.
 
 | # | What | Since | Replacement | Compiler warns? |
@@ -187,6 +187,7 @@ the notice.
 | 236 | an operator or embedder whose node serves an MCP tool `x` natively, through a declared `[[mcp_bridge]]` or a gateway client's `mcp/provide` stream, and also installs a catalogue component `tool/x` and relied on the installed one answering `tools/call x`; a trace consumer keyed on `prov.activation`'s revision | unreleased (SR10) | rename one of the two tools, or stop serving the node's own `x` where the installed one should answer; watch `mycelium_artifact_tool_name_held_total` and `mycelium_mcp_bridge_names_displaced_total`; read `prov.activation` at rev 4 | **No** — a behaviour change at activation and at a declared bridge's connect (the operator's declaration outranks an install); new and additive, no source break: `McpHandle::register_mcp_tool_unstoppable_vacant`, `McpToolRefused` and `kv_persist::Vacancy` ([§236](#236-an-installed-tool-registers-only-into-a-vacant-mcp-name-unreleased-sr10)) |
 | 237 | a component published as a proposal (`proposed = true`) that, in the shadow lane, read or wrote the accepted incumbent's KV subtree or emitted in its signal family; a publisher whose catalogue line provides a capability in a namespace ending `.shadow`; a dashboard or alert on `mycelium_artifact_catalog_lines_refused_total{reason}` or on the revisions of `prov.demand_response`, `prov.presence_floor` or `host.emit_admission` | unreleased (SR6) | compare a shadow on its own state, or accept it to give it the incumbent's; re-publish such a line under a namespace that does not end `.shadow`; read `prov.demand_response` rev 5, `prov.presence_floor` rev 6, `host.emit_admission` rev 3 and the new reason `shadow_namespace` | **No** — a behaviour change at install and at load; `mycelium_wasm_host::shadow_namespace` is new and additive ([§237](#237-a-shadow-keeps-its-own-state-a-line-in-a-shadow-namespace-is-refused-unreleased-sr6)) |
 | 238 | an embedder that calls `Provisioner::require_provenance` or `require_reviewers`, as a bare statement or after the provisioner's first `provision_round` (to rotate a publisher's key, add a reviewer, narrow a list) | unreleased (SR7) | handle the `Result` (`?` or `.expect`) and set both lists before the first round; to change a list, build a new `Provisioner` with it (in process, with an availability gap while it re-installs, or on restart) | Partly — a bare-statement call warns `unused_must_use`, so **a build with `-D warnings` fails** and any other build warns; the refusal itself is at run time, warned and counted (`mycelium_artifact_trust_list_refused_total{setter}`) ([§238](#238-a-provisioners-trust-lists-are-fixed-after-its-first-round-unreleased-sr7)) |
+| 239 | an embedder that calls `WasmHost::provision_for`, or that installs by hand by choosing with `InstallableCatalog::resolve_best` and then checking `verify_provenance` on the line it returned | unreleased (SR8): `#[deprecated(since = "2.44.0")]` | `InstallableCatalog::resolve_trusted(filter, trusted, reviewers)` then `WasmHost::provision`, or a `Provisioner` | **Yes** for `provision_for` — `#[deprecated]`, a warning, an error under `-D warnings`; no for `resolve_best`, which is kept and documented as checking nothing ([§239](#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-unreleased-sr8)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -10631,3 +10632,43 @@ build a new one with it, or restart.
 - **Code:** `mycelium-wasm-host/src/provisioner.rs` (`TrustListError`, `Provisioner::require_provenance`,
   `Provisioner::require_reviewers`, `trust_list_open`), `mycelium-wasm-host/src/stem.rs` (the stem's two calls),
   `examples/coop/src/bin/provisioning.rs`.
+
+## 239. `WasmHost::provision_for` is deprecated; choose with `resolve_trusted` (unreleased, SR8)
+
+**What changes.** `mycelium-wasm-host` gains `InstallableCatalog::resolve_trusted(filter, trusted, reviewers)`, the
+chooser that checks before it chooses: of the lines matching `filter`, it keeps only those whose provenance verifies
+under `trusted` (`InstallableEntry::verify_provenance`) and that are loadable — not a proposal, or one a reviewer in
+`reviewers` accepted (`InstallableEntry::is_loadable`) — and whose name and namespace a provisioner does not refuse for
+every node (the shadow lane's `.shadow`, the substrate's namespaces and plumbing marks, §235 and §237); then it returns
+the cheapest, ranked as `resolve_best` ranks. An empty `trusted` chooses nothing. `WasmHost::provision_for` is
+**`#[deprecated(since = "2.44.0")]`**, removed at 3.0.0: it instantiates whatever `resolve_best` picks, with no check.
+`InstallableCatalog::resolve_best` is **kept**, and its documentation now says it checks nothing. No behaviour changes.
+
+**Why.** The ranking hints (`size_bytes`, `est_install_secs`) are outside the publisher's signature, and any admitted
+member can gossip a catalogue line. A hand-wired install that chooses first and checks after — `resolve_best`, then
+`verify_provenance` on the one line returned, as the operations guide and three coop demos did — is offered whatever
+line is cheapest: a member's unsigned line with a smaller `size_bytes` is chosen every time and refused every time,
+so the trusted line is never reached (the guide's `assert!` panicked; `mcp_toolgrowth` retried the same choice for
+ever), and a trusted *proposal* went live instead of waiting for a reviewer. The provisioner's presence pass had the
+same defect and was fixed the same way (#736). `provision_for` checked nothing at all.
+
+**Who is affected.** An embedder that calls `provision_for` (nothing in the repository does, outside its own tests), and
+one that hand-wires an install with `resolve_best`. A `Provisioner` and a stem are not: they check before they choose.
+No wire change.
+
+**Will the compiler tell me?** **Yes, for `provision_for`**: a call warns `deprecated`, and a build that denies
+warnings (`-D warnings`, `#![deny(deprecated)]`) fails on it. **No, for `resolve_best`**, which is not deprecated: it is
+the right call to ask whether the catalogue names a capability at all, and the wrong one to choose a line to install.
+
+**What you do.** To install by hand: `catalog.resolve_trusted(&filter, &trusted_publishers, &reviewers)`, then
+`WasmHost::provision(&source, &entry.artifact, state)`; check `entry.kind` if your host runs one kind, since
+`resolve_trusted` reads nothing that depends on the node (a runtime for the kind, budget, headroom — the provisioner's
+eligibility). Better, run a `Provisioner` with `require_provenance` and `require_reviewers`, which also loads a proposal
+into its shadow lane rather than not at all.
+
+- ***Check:*** `cargo test -p mycelium-wasm-host --lib -- resolve_trusted_never_returns_an_unsigned_or_unaccepted_line_even_when_cheaper`;
+  `cargo test -p mycelium-wasm-host --doc -- provision_for` (a `compile_fail` block under `#![deny(deprecated)]`, and
+  its twin that allows it); `cargo test -p mycelium-coop-examples --features wasm --lib -- a_gossiped_smaller_unsigned_line_does_not_stall_the_install`.
+- **Code:** `mycelium-wasm-host/src/catalog.rs` (`InstallableCatalog::resolve_trusted`, `resolve_best`),
+  `mycelium-wasm-host/src/host.rs` (`WasmHost::provision_for`), `examples/coop/src/lib.rs` (`install::trusted_line`,
+  which `catalog`, `catalog_viz` and `mcp_toolgrowth` use), `docs/operations/artifacts.md` § How another node installs it.

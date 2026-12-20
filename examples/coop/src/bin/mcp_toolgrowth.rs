@@ -34,10 +34,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use coop::common::{alloc_ports, announce_loads, spawn_depot, DepotOpts, Loads};
+use coop::install::trusted_line;
 use ed25519_dalek::SigningKey;
 use mycelium::{Capability, CapFilter, EchoBackend, LlmBackend, signal_kind};
 use mycelium_wasm_host::{
-    librarian_filter, spawn_librarian, FsLibrarySource, HostState, InstallableCatalog,
+    librarian_filter, spawn_librarian, FsLibrarySource, HostState,
     InstallableEntry, LibrarianConfig, Manifest, MeshArtifactSource, WasmHost, MANIFEST_FILE,
 };
 use serde_json::json;
@@ -156,18 +157,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let demand = host_agent.capabilities().demand(&filter);
             let unmet = demand.providers.is_empty() && !demand.demanding_nodes.is_empty();
             if unmet && _tool_handle.is_none() {
-                // 1. Resolve the *catalogue*: is there an installable artifact providing tool/unit-convert?
-                let Some(entry) =
-                    InstallableCatalog::from_kv(&host_agent.kv()).resolve_best(&filter).cloned()
-                else {
+                // 1–2. Resolve the *catalogue*, checking before choosing (SR8): the cheapest line providing
+                //      tool/unit-convert that a trusted publisher vouched for. Choosing first and checking after would
+                //      retry a cheaper unsigned line any member gossiped for ever.
+                let Some(entry) = trusted_line(&host_agent.kv(), &filter, &[publisher_pub], &[]) else {
                     tokio::time::sleep(Duration::from_millis(300)).await;
-                    continue; // catalogue entry not gossiped yet
+                    continue; // no trusted catalogue entry gossiped yet
                 };
-                // 2. Provenance: only install what a trusted publisher vouched for.
-                if !entry.verify_provenance(&[publisher_pub]) {
-                    tokio::time::sleep(Duration::from_millis(300)).await;
-                    continue;
-                }
                 // 3. Pull the bytes from a *discovered* holder (capability ring), verified.
                 let mesh = MeshArtifactSource::resolving(
                     Arc::clone(&host_agent), librarian_filter(), Duration::from_secs(3));
