@@ -31,8 +31,9 @@ The publisher marks the description `proposed = true`; each host lists its revie
 - `mycelium-artifact accept <library> <ns/name> --key <seed-file>` (or `--key-env <VAR>`) co-signs a proposal, and
   `mycelium-artifact verify --reviewer` names a forged or unlisted acceptance, in
   [`mycelium-wasm-host/src/bin/mycelium-artifact.rs`](../../mycelium-wasm-host/src/bin/mycelium-artifact.rs).
-- [`is_loadable`](../../mycelium-wasm-host/src/catalog.rs) and [`shadow_name`](../../mycelium-wasm-host/src/provisioner.rs)
-  for code that decides or calls the lane itself.
+- [`is_loadable`](../../mycelium-wasm-host/src/catalog.rs), [`shadow_name`](../../mycelium-wasm-host/src/provisioner.rs)
+  and `shadow_namespace` (the namespace a shadow keeps its state in) for code that decides, calls or reads the lane
+  itself.
 - `a_proposed_entry_loads_only_into_the_shadow_lane_until_a_listed_reviewer_accepts_it`, in
   [`mycelium-wasm-host/src/provisioner.rs`](../../mycelium-wasm-host/src/provisioner.rs).
 
@@ -50,12 +51,19 @@ CI runs it.
   accepted, or no longer in the catalogue, withdrawn (`accepted_withdraw_shadow`), or `still_proposed`.
 - **One shadow per name** (ER4, R12-01): the shadow lane holds `{name}.shadow` like any name, so two proposals for one
   name load one shadow and the second waits, `capability_already_held`. A shadow never holds the incumbent's name.
-- **A name ending `.shadow` is the shadow lane's** (ER4-F2): a catalogue line providing `x.shadow` is refused at load
-  (`InstallableCatalog::from_kv`; `mycelium_artifact_catalog_lines_refused_total{reason="shadow_name"}`) and, in a
-  catalogue built in code, by `provision_round` (`prov.demand_response` rev 4 and `prov.presence_floor` rev 5,
-  `reserved_name`), so it never holds the name a proposal of `x` is shadowed under
-  (`a_catalogue_line_named_for_the_shadow_lane_is_refused_by_name`). Not built: the publish routes still accept such a
-  line; it is refused where it would be installed.
+- **A shadow keeps its own state** (SR6): a shadow-lane install of `{ns}/{name}` is confined to the namespace
+  `{ns}.shadow` — it reads and writes `comp/{node}/{ns}.shadow/…` and emits only under `comp/{ns}.shadow/…`, never the
+  incumbent's `comp/{node}/{ns}/…` or `comp/{ns}/…` ([`host.emit_admission`](../reference/rule-catalogue.md#hostemit_admission)
+  rev 3). So a shadow is compared on its own state, starting empty; accepting it gives it the incumbent's
+  (`a_shadow_cannot_read_or_write_the_incumbents_subtree`, `a_shadow_emits_only_in_its_own_family`; the emit half is
+  pinned at the instance's constructor, since no committed fixture emits).
+- **A name or a namespace ending `.shadow` is the shadow lane's** (ER4-F2, SR6): a catalogue line providing `x.shadow`,
+  or any capability in a namespace `….shadow`, is refused at load (`InstallableCatalog::from_kv`;
+  `mycelium_artifact_catalog_lines_refused_total{reason="shadow_name"}` or `{reason="shadow_namespace"}`) and, in a
+  catalogue built in code, by `provision_round` (`prov.demand_response` rev 5 and `prov.presence_floor` rev 6,
+  `reserved_name`), so it never holds the name a proposal of `x` is shadowed under nor shares a shadow's state
+  (`a_catalogue_line_named_for_the_shadow_lane_is_refused_by_name`, `a_catalogue_line_in_a_shadow_namespace_is_refused`).
+  Not built: the publish routes still accept such a line; it is refused where it would be installed.
 - **Not built:** acceptance is per host — a host with a different reviewer list decides differently; reviewers are a
   separate key set from publishers, so the review is only as strong as who holds those keys; an accepted entry's fuel
   is still its signer's ([guide 16 § Agent-authored functions](../guide/16-guardrails.md#agent-authored-functions-the-legitimate-uses-of-dynamic-load)).
