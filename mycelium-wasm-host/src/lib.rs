@@ -79,7 +79,7 @@ pub use librarian::{
     LIBRARIAN_NS,
 };
 pub use mesh_source::{pull_artifact, serve_artifacts, MeshArtifactSource, ARTIFACT_FETCH_KIND, MeshRangedFetcher, ARTIFACT_SIZE_KIND, ARTIFACT_RANGE_KIND, MESH_RANGE_CHUNK_BYTES};
-pub use provisioner::{shadow_name, shadow_namespace, verify_published_head, InstallRights, Provisioner, SupervisionPolicy, DEFAULT_INSTALL_DEADLINE};
+pub use provisioner::{shadow_name, shadow_namespace, verify_published_head, InstallRights, Provisioner, SupervisionPolicy, TrustListError, DEFAULT_INSTALL_DEADLINE};
 pub use stem::{attach_before_start, resolve_serve_key, start_egress_proxies, start_egress_proxies_on, stem_doctor, Stem, StemError, StemOptions, StemSource};
 pub mod activation;
 // Confined activations (post-360 row M): an `[[activation]]` run under its `[activation.confine]` profile.

@@ -240,6 +240,45 @@ struct LiveHosted {
     shadow:    bool,
 }
 
+/// SR7: why [`Provisioner::require_provenance`] or [`Provisioner::require_reviewers`] refused a call. A node's trust list
+/// is a promise fixed for the life of its process, as a stem's already is: once the provisioner has run its first
+/// [`provision_round`](Provisioner::provision_round), a call is refused by name and the list it holds is unchanged. A
+/// change of list is a restart, which re-decides what is hosted against the new list
+/// (`deprecations.md` §238).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TrustListError {
+    /// The provisioner has run a round: its list — `setter` names which — is fixed.
+    FixedAfterFirstRound {
+        /// The setter refused: `"require_provenance"` or `"require_reviewers"`.
+        setter: &'static str,
+    },
+}
+
+impl TrustListError {
+    /// The stable reason, for a log line, a metric label or a test: `fixed_after_first_round`.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            TrustListError::FixedAfterFirstRound { .. } => "fixed_after_first_round",
+        }
+    }
+}
+
+impl std::fmt::Display for TrustListError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TrustListError::FixedAfterFirstRound { setter } => write!(
+                f,
+                "Provisioner::{setter} refused ({}): the trust list is fixed after the provisioner's first round; a \
+                 change of list is a restart, which re-decides what is hosted",
+                self.reason()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for TrustListError {}
+
 /// The name a proposed entry is advertised under while it is in the shadow lane (D20): beside the
 /// incumbent, resolvable on purpose for comparison, never by the incumbent's filter.
 pub fn shadow_name(name: &str) -> String {
@@ -700,16 +739,28 @@ impl Provisioner {
         sum
     }
 
-    /// Require **signed provenance**: only install catalog entries carrying a valid Ed25519
-    /// signature over the entry (kind + content address + declared-provide) from one of `trusted`
-    /// publisher keys. Without this, the provisioner trusts the catalog for integrity (hash match)
-    /// but not origin; with it, an unsigned or untrusted-signer artifact is refused even if its
-    /// bytes hash correctly.
     /// D20: the reviewers whose acceptance makes a proposed entry loadable for real. A proposal
     /// without a listed reviewer's acceptance loads only into the shadow lane
     /// ([`shadow_name`]), which takes no demand.
-    pub fn require_reviewers(&mut self, reviewers: Vec<[u8; 32]>) {
+    ///
+    /// **SR7: call it before the first [`provision_round`](Self::provision_round).** After it, the call is refused
+    /// ([`TrustListError::FixedAfterFirstRound`]) and the list is unchanged: a promoted proposal is never re-decided
+    /// in process, so a change of reviewers is a restart (`deprecations.md` §238). Before it, a later call replaces
+    /// the list.
+    #[must_use = "a call after the provisioner's first round is refused and leaves the reviewer list unchanged"]
+    pub fn require_reviewers(&mut self, reviewers: Vec<[u8; 32]>) -> Result<(), TrustListError> {
+        self.trust_list_open("require_reviewers")?;
         self.trusted_reviewers = reviewers;
+        Ok(())
+    }
+
+    /// SR7: the trust lists are open until the first round has run (`rounds` counts rounds that ran past the shutdown
+    /// check; a round and a setter both take `&mut self`, so they cannot interleave).
+    fn trust_list_open(&self, setter: &'static str) -> Result<(), TrustListError> {
+        if self.rounds > 0 {
+            return Err(TrustListError::FixedAfterFirstRound { setter });
+        }
+        Ok(())
     }
 
     /// D20: is `entry` loadable for real here (not a proposal, or accepted by a listed reviewer)?
@@ -736,8 +787,22 @@ impl Provisioner {
             .collect()
     }
 
-    pub fn require_provenance(&mut self, trusted: Vec<[u8; 32]>) {
+    /// Require **signed provenance**: only install catalog entries carrying a valid Ed25519
+    /// signature over the entry (kind + content address + declared-provide) from one of `trusted`
+    /// publisher keys. Without this, the provisioner trusts the catalog for integrity (hash match)
+    /// but not origin; with it, an unsigned or untrusted-signer artifact is refused even if its
+    /// bytes hash correctly.
+    ///
+    /// **SR7: call it before the first [`provision_round`](Self::provision_round).** After it, the call is refused
+    /// ([`TrustListError::FixedAfterFirstRound`]) and the list is unchanged: a round reads provenance only for a new
+    /// install, so a narrowed list in process would leave what the old list admitted serving. A change of list —
+    /// a publisher's key rotation included — is a restart, which re-decides (`deprecations.md` §238). Before it, a
+    /// later call replaces the list.
+    #[must_use = "a call after the provisioner's first round is refused and leaves the trust list unchanged"]
+    pub fn require_provenance(&mut self, trusted: Vec<[u8; 32]>) -> Result<(), TrustListError> {
+        self.trust_list_open("require_provenance")?;
         self.trusted_publishers = trusted;
+        Ok(())
     }
 
     /// True if `entry` may be installed under the current provenance policy.
@@ -2277,7 +2342,7 @@ mod tests {
         entry.signer = key.to_vec();
         let before = prov.ineligible_skips();
         assert_eq!(prov.eligibility(&entry), Err("policy_provenance"), "no provenance required");
-        prov.require_provenance(vec![key]);
+        prov.require_provenance(vec![key]).expect("before the first round");
         assert_eq!(prov.eligibility(&entry), Err("policy_fuel"), "unmetered for an agent publisher");
         assert_eq!(prov.ineligible_skips(), before + 2, "each refusal counted");
         prov.set_fuel_policy(FuelPolicy { operator_publishers: Vec::new(), agent_budget: Some(u64::MAX), operator_budget: None });
@@ -2286,9 +2351,9 @@ mod tests {
         assert_eq!(prov.eligibility(&entry), Ok(()), "configured to match the policy");
         prov.set_fuel_policy(FuelPolicy { operator_publishers: Vec::new(), agent_budget: Some(500), operator_budget: None });
         assert_eq!(prov.eligibility(&entry), Ok(()), "a tighter budget is admitted");
-        prov.require_provenance(vec![key, [0xcdu8; 32]]);
+        prov.require_provenance(vec![key, [0xcdu8; 32]]).expect("before the first round");
         assert_eq!(prov.eligibility(&entry), Err("policy_provenance"), "a trusted key the policy does not list is looser");
-        prov.require_provenance(vec![key]);
+        prov.require_provenance(vec![key]).expect("before the first round");
         assert_eq!(prov.eligibility(&entry), Ok(()), "the policy's own keys");
     }
 
@@ -2423,7 +2488,7 @@ mod tests {
                     .signed_by(&trusted),
             );
             let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-            prov.require_provenance(vec![trusted.verifying_key().to_bytes()]);
+            prov.require_provenance(vec![trusted.verifying_key().to_bytes()]).expect("before the first round");
             prov.supervise(CapFilter::new("text", "echo"), 1);
             if case == "untrusted, naming a hosted artifact" {
                 // This node already holds `bad`, as something else (a reservation stands in for it).
@@ -2453,7 +2518,7 @@ mod tests {
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), bad).signed_by(&stranger));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![trusted.verifying_key().to_bytes()]);
+        prov.require_provenance(vec![trusted.verifying_key().to_bytes()]).expect("before the first round");
         prov.supervise(CapFilter::new("text", "echo"), 1);
         let sink = Arc::new(mycelium::decision::DecisionSink::default());
         prov.with_decision_trace(Arc::clone(&sink));
@@ -2837,7 +2902,7 @@ mod tests {
         unsigned_cat.add(InstallableEntry::new(Capability::new("text", "echo"), id));
         let mut p1 = Provisioner::new(
             Arc::clone(&agent), Arc::clone(&host), unsigned_cat, Arc::clone(&source), 1.0).expect("provisioner");
-        p1.require_provenance(vec![trusted]);
+        p1.require_provenance(vec![trusted]).expect("before the first round");
         p1.supervise(CapFilter::new("text", "echo"), 1);
         assert_eq!(p1.provision_round(), 0, "unsigned artifact refused under provenance policy");
         assert_eq!(p1.hosted_count(), 0);
@@ -2846,7 +2911,7 @@ mod tests {
         let mut signed_cat = InstallableCatalog::new();
         signed_cat.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&sk));
         let mut p2 = Provisioner::new(Arc::clone(&agent), host, signed_cat, source, 1.0).expect("provisioner");
-        p2.require_provenance(vec![trusted]);
+        p2.require_provenance(vec![trusted]).expect("before the first round");
         p2.supervise(CapFilter::new("text", "echo"), 1);
         assert_eq!(p2.provision_round(), 1, "trusted-signed artifact starts installing");
         wait_live(&p2, 1).await;
@@ -2884,7 +2949,7 @@ mod tests {
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), echo).signed_by(&operator));
 
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![operator_key, author_key]);
+        prov.require_provenance(vec![operator_key, author_key]).expect("before the first round");
         prov.set_fuel_policy(FuelPolicy {
             operator_publishers: vec![operator_key],
             agent_budget: Some(AGENT_BUDGET),
@@ -2952,7 +3017,7 @@ mod tests {
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "spin"), spin).signed_by(&author));
         let mut prov = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![author.verifying_key().to_bytes()]);
+        prov.require_provenance(vec![author.verifying_key().to_bytes()]).expect("before the first round");
         if budget.is_some() {
             prov.set_fuel_policy(FuelPolicy { operator_publishers: vec![], agent_budget: budget, operator_budget: None });
         }
@@ -3204,8 +3269,8 @@ mod tests {
         catalog.add(proposed.clone());
 
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![author.verifying_key().to_bytes()]);
-        prov.require_reviewers(vec![reviewer.verifying_key().to_bytes()]);
+        prov.require_provenance(vec![author.verifying_key().to_bytes()]).expect("before the first round");
+        prov.require_reviewers(vec![reviewer.verifying_key().to_bytes()]).expect("before the first round");
 
         let _req = agent.capabilities().declare_requirement(CapFilter::new("text", "echo"), Duration::from_secs(30));
         for _ in 0..40 {
@@ -3300,8 +3365,8 @@ mod tests {
         catalog.add(proposed.clone());
 
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![author.verifying_key().to_bytes()]);
-        prov.require_reviewers(vec![reviewer.verifying_key().to_bytes()]);
+        prov.require_provenance(vec![author.verifying_key().to_bytes()]).expect("before the first round");
+        prov.require_reviewers(vec![reviewer.verifying_key().to_bytes()]).expect("before the first round");
 
         let _req = agent.capabilities().declare_requirement(CapFilter::new("tool", "echo"), Duration::from_secs(30));
         for _ in 0..40 {
@@ -5543,7 +5608,7 @@ mod tests {
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id));
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&stranger));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog.clone(), Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![trusted.verifying_key().to_bytes()]);
+        prov.require_provenance(vec![trusted.verifying_key().to_bytes()]).expect("before the first round");
         let _req = declare_and_await_demand(&agent, "text", "echo").await;
         for round in 0..3 {
             assert_eq!(prov.provision_round(), 0, "round {round}: demand alone started an install");
@@ -5608,7 +5673,7 @@ mod tests {
         catalog.add(firsts);
         catalog.add(seconds);
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(trusted);
+        prov.require_provenance(trusted).expect("before the first round");
         prov.supervise(CapFilter::new("text", "echo"), 1);
         assert_eq!(prov.provision_round(), 1);
         sr4_settled(&prov, 1).await;
@@ -5671,7 +5736,7 @@ mod tests {
             demands.push(declare_and_await_demand(&agent, ns, "x").await);
         }
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog.clone(), Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![publisher.verifying_key().to_bytes()]);
+        prov.require_provenance(vec![publisher.verifying_key().to_bytes()]).expect("before the first round");
         let sink = Arc::new(DecisionSink::default());
         prov.with_decision_trace(Arc::clone(&sink));
         for ns in NAMESPACES {
@@ -5749,7 +5814,7 @@ mod tests {
             demands.push(declare_and_await_demand(&agent, ns, name).await);
         }
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog.clone(), Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![publisher.verifying_key().to_bytes()]);
+        prov.require_provenance(vec![publisher.verifying_key().to_bytes()]).expect("before the first round");
         let sink = Arc::new(DecisionSink::default());
         prov.with_decision_trace(Arc::clone(&sink));
         for (ns, name) in MARKS {
@@ -5774,15 +5839,14 @@ mod tests {
         agent.shutdown().await;
     }
 
-    /// SR4, lifecycle: **a live install is not re-decided when the provisioner's trust list changes.** A line signed by
-    /// a trusted publisher installs; `require_provenance` is then called again with that publisher removed, and the
-    /// install stays live and serving across later rounds — each round reads provenance for new installs only (the
-    /// demand and presence passes), never for what it already hosts. In a stem the list cannot change in process
-    /// (`Stem::start` refuses a `[hosts]` that differs from the attached policy, and SIGHUP re-reads only egress), so there
-    /// it changes by a restart, which re-decides
-    /// (`a_provisioner_started_again_re_decides_against_its_own_trust_list`). Pins the gap proposed row SR7 holds.
+    /// SR4's lifecycle pin, reworked by SR7: **a trust list cannot be narrowed under a live install.** SR4 pinned the gap
+    /// — `require_provenance` called again with the publisher removed took effect, and the install it no longer admitted
+    /// stayed live and serving, since a round reads provenance for new installs only. Under SR7 that second call is
+    /// refused by name after the first round and the list is unchanged, so what is hosted and what the list admits agree;
+    /// a change of list is a restart, which re-decides (`a_provisioner_started_again_re_decides_against_its_own_trust_list`).
+    /// The install still stands and serves: SR7 adds no withdrawal (option (a), not chosen).
     #[tokio::test]
-    async fn a_live_install_is_not_re_decided_when_the_trust_list_changes() {
+    async fn a_trust_list_cannot_be_narrowed_under_a_live_install() {
         use ed25519_dalek::SigningKey;
         let agent = live_agent().await;
         let host = Arc::new(WasmHost::new().expect("engine"));
@@ -5793,17 +5857,82 @@ mod tests {
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&publisher));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![publisher.verifying_key().to_bytes()]);
+        prov.require_provenance(vec![publisher.verifying_key().to_bytes()]).expect("before the first round");
         prov.supervise(CapFilter::new("text", "echo"), 1);
         assert_eq!(prov.provision_round(), 1);
         sr4_settled(&prov, 1).await;
 
-        prov.require_provenance(vec![other.verifying_key().to_bytes()]);
+        let refused = prov.require_provenance(vec![other.verifying_key().to_bytes()]);
+        assert_eq!(refused, Err(TrustListError::FixedAfterFirstRound { setter: "require_provenance" }), "the narrowing is refused");
+        assert_eq!(prov.trusted_publishers, vec![publisher.verifying_key().to_bytes()], "the list is the one the round ran under");
         for _ in 0..3 {
             prov.provision_round();
         }
-        assert_eq!(prov.hosted_count(), 1, "the install the new list would refuse is still hosted");
+        assert_eq!(prov.hosted_count(), 1, "the install its unchanged list admits is still hosted");
         assert_eq!(sr4_call(&agent, "text", "echo", b"still").await.as_ref(), b"still", "and still serves");
+        agent.shutdown().await;
+    }
+
+    /// SR7: **`require_provenance` after the provisioner's first round is refused by name** — `fixed_after_first_round`,
+    /// the setter named in the message — and the list it holds is unchanged; a second call is refused the same way.
+    /// Seen failing first: with the check planted out the call was accepted and replaced the list.
+    #[tokio::test]
+    async fn require_provenance_after_the_first_round_is_refused_by_name() {
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0)
+            .expect("provisioner");
+        prov.require_provenance(vec![[1u8; 32]]).expect("before the first round");
+        assert_eq!(prov.provision_round(), 0);
+        for attempt in 0..2 {
+            let err = prov.require_provenance(vec![[2u8; 32]]).expect_err("a call after the first round");
+            assert_eq!(err, TrustListError::FixedAfterFirstRound { setter: "require_provenance" }, "attempt {attempt}");
+            assert_eq!(err.reason(), "fixed_after_first_round");
+            let said = err.to_string();
+            assert!(said.contains("require_provenance") && said.contains("fixed_after_first_round") && said.contains("restart"), "{said}");
+            assert_eq!(prov.trusted_publishers, vec![[1u8; 32]], "attempt {attempt}: the list is unchanged");
+        }
+        agent.shutdown().await;
+    }
+
+    /// SR7: **`require_reviewers` after the provisioner's first round is refused by name**, as `require_provenance` is,
+    /// and the reviewer list is unchanged — a promoted proposal is not re-decided in process either. Seen failing first:
+    /// with the check planted out the call was accepted and replaced the list.
+    #[tokio::test]
+    async fn require_reviewers_after_the_first_round_is_refused_by_name() {
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0)
+            .expect("provisioner");
+        prov.require_reviewers(vec![[3u8; 32]]).expect("before the first round");
+        assert_eq!(prov.provision_round(), 0);
+        let err = prov.require_reviewers(Vec::new()).expect_err("a call after the first round");
+        assert_eq!(err, TrustListError::FixedAfterFirstRound { setter: "require_reviewers" });
+        assert_eq!(err.reason(), "fixed_after_first_round");
+        assert!(err.to_string().contains("require_reviewers"), "{err}");
+        assert_eq!(prov.trusted_reviewers, vec![[3u8; 32]], "the list is unchanged");
+        // The two lists are fixed together: the first round closes both, whichever was set.
+        assert_eq!(
+            prov.require_provenance(vec![[4u8; 32]]),
+            Err(TrustListError::FixedAfterFirstRound { setter: "require_provenance" })
+        );
+        agent.shutdown().await;
+    }
+
+    /// SR7: **before the first round both setters are accepted, and a later call replaces the list** — the window the
+    /// stem and every embedder configure in.
+    #[tokio::test]
+    async fn trust_lists_set_before_the_first_round_are_accepted_and_replaced() {
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0)
+            .expect("provisioner");
+        assert_eq!(prov.require_provenance(vec![[5u8; 32]]), Ok(()));
+        assert_eq!(prov.require_provenance(vec![[6u8; 32], [7u8; 32]]), Ok(()));
+        assert_eq!(prov.require_reviewers(vec![[8u8; 32]]), Ok(()));
+        assert_eq!(prov.require_reviewers(Vec::new()), Ok(()));
+        assert_eq!(prov.trusted_publishers, vec![[6u8; 32], [7u8; 32]], "the later call replaced the list");
+        assert!(prov.trusted_reviewers.is_empty());
         agent.shutdown().await;
     }
 
@@ -5827,7 +5956,7 @@ mod tests {
         let start = |agent: &Arc<GossipAgent>, trusted: [u8; 32]| {
             let mut p = Provisioner::new(Arc::clone(agent), Arc::clone(&host), catalog.clone(), Arc::clone(&source), 1.0)
                 .expect("provisioner");
-            p.require_provenance(vec![trusted]);
+            p.require_provenance(vec![trusted]).expect("before the first round");
             p.supervise(CapFilter::new("text", "echo"), 1);
             p
         };
@@ -5884,7 +6013,7 @@ mod tests {
         catalog.add(InstallableEntry::new(Capability::new("text", "spin"), spin).as_proposed().signed_by(&author));
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), echo).as_proposed().signed_by(&operator));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![author.verifying_key().to_bytes(), operator.verifying_key().to_bytes()]);
+        prov.require_provenance(vec![author.verifying_key().to_bytes(), operator.verifying_key().to_bytes()]).expect("before the first round");
         prov.set_fuel_policy(FuelPolicy {
             operator_publishers: vec![operator.verifying_key().to_bytes()],
             agent_budget: Some(AGENT_BUDGET),
@@ -6032,7 +6161,7 @@ mod tests {
         catalog.add(InstallableEntry::new(Capability::new("tool", "calculate"), id).signed_by(&key));
         let mut prov = Provisioner::new(Arc::clone(&agent), Arc::new(WasmHost::new().expect("engine")), catalog, Arc::new(source), 1.0)
             .expect("provisioner");
-        prov.require_provenance(vec![key.verifying_key().to_bytes()]);
+        prov.require_provenance(vec![key.verifying_key().to_bytes()]).expect("before the first round");
         let _req = declare_and_await_demand(&agent, "tool", "calculate").await;
         assert_eq!(prov.provision_round(), 1, "the install starts on demand, with the name held by the native tool");
         sr4_settled(&prov, 1).await;

@@ -1111,8 +1111,10 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   rules written for it (proposed row SR5); a shadow-lane proposal ran under the live lane's bounds but in the
   incumbent's KV subtree and signal family — **closed by SR6** (2026-12-20): a shadow is confined to the namespace
   `{ns}.shadow` (`state_namespace`, `mycelium-wasm-host/src/runtime.rs`), and a catalogue line whose namespace ends
-  `.shadow` is refused at `from_kv` and by `provision_round` as a `.shadow` name is; a trust list narrowed in process leaves live installs serving, while a restart
-  re-decides (SR7); `WasmHost::provision_for` and the hand-wired install the operations guide shows choose before they
+  `.shadow` is refused at `from_kv` and by `provision_round` as a `.shadow` name is; a trust list narrowed in process
+  left live installs serving — **closed by SR7** (2026-12-20): after a provisioner's first round `require_provenance`
+  and `require_reviewers` are refused by name (`TrustListError::FixedAfterFirstRound`, `fixed_after_first_round`), so a
+  library's list is fixed for the process as a stem's is, and a change of list is a restart, which re-decides; `WasmHost::provision_for` and the hand-wired install the operations guide shows choose before they
   check (SR8); substrate namespaces were closed unevenly — **closed by SR9** (2026-12-19): a catalogue line in
   `llm-meta`, `schedule`, `prov-shed`, `artifact` or `locality` (`SUBSTRATE_NAMESPACES`), or claiming a plumbing mark
   (`is_plumbing_capability`: `{x}.primary` and its kin, a provisioning tier, `reason/blob-cache`; `src/capability.rs`),

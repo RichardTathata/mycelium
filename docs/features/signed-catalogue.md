@@ -30,7 +30,10 @@ Sign entries where the key is, with the `mycelium-artifact` binary, and list the
   URL — are refused rather than read as a library of zero lines.
 - `[hosts].trusted_publishers` ([unit-file § hosts](../reference/unit-file.md#hosts)), `ed25519:<hex>` keys; in code,
   [`require_provenance`](../../mycelium-wasm-host/src/provisioner.rs) — without it a provisioner checks only that the
-  bytes match their content address, not who signed them.
+  bytes match their content address, not who signed them. Call it before the provisioner's first round: after it the
+  call is refused by name (`TrustListError`, `fixed_after_first_round`) and the list is unchanged, so a change of list —
+  a publisher's key rotation included — is a restart, which re-decides what is hosted
+  ([deprecations § 238](../guide/deprecations.md#238-a-provisioners-trust-lists-are-fixed-after-its-first-round-unreleased-sr7)).
 - In code, [`refresh_catalog`](../../mycelium-wasm-host/src/provisioner.rs) each round: a provisioner's catalogue is a
   snapshot taken at construction, so entries gossiped later are unseen until it is refreshed (a stem does this every
   tick).

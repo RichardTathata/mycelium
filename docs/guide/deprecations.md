@@ -10580,3 +10580,46 @@ three rules. Read the new `shadow_namespace` reason.
 - **Code:** `mycelium-wasm-host/src/runtime.rs` (`state_namespace`, `install_state`),
   `mycelium-wasm-host/src/provisioner.rs` (`shadow_namespace`, `provision_round`), `mycelium-wasm-host/src/catalog.rs`
   (`in_a_shadow_namespace`, `from_kv`), `mycelium-wasm-host/src/rules.rs`.
+
+## 238. A provisioner's trust lists are fixed after its first round (unreleased, SR7)
+
+**What changes.** `Provisioner::require_provenance` and `Provisioner::require_reviewers` (`mycelium-wasm-host`) return
+`Result<(), TrustListError>` instead of `()`, and the `Result` is `#[must_use]`. A call **before** the provisioner's
+first `provision_round` is accepted as before, and a later call before it still replaces the list. A call **after** it
+— once a round has run on an open provisioner — is **refused by name**: `TrustListError::FixedAfterFirstRound { setter }`,
+stable reason `fixed_after_first_round` (`TrustListError::reason`), a message naming the setter; the list the
+provisioner holds is unchanged. The two lists close together, at the first round, whichever was set. `TrustListError`
+is new, `#[non_exhaustive]`, `Display` + `std::error::Error`, exported from the crate root.
+
+Before, a later call took effect for new installs only: a round reads provenance (and a proposal's acceptance) before
+it starts an install, never for what it already hosts, so a narrowed list left the installs it no longer admitted
+serving, until a probe failure reinstalled them through provenance (SR4's pin).
+
+**Why.** A node's trust list is its operator's promise about what the node runs. A stem's list was already fixed for
+the life of its process (its provisioner moves into the ticker, SIGHUP re-reads only egress); a library's could be
+narrowed under live installs, leaving the node's behaviour and its stated policy in disagreement. A change of list is
+now a **restart**, the point that already re-decides what is hosted against the new list
+(`a_provisioner_started_again_re_decides_against_its_own_trust_list`). Counting and withdrawing after a narrowing was
+rejected: it would withdraw a rotating publisher's installs before the new key's lines arrive, or need a grace only an
+embedder would set (plan row SR7, option (a)).
+
+**Who is affected.** An embedder that builds a `Provisioner` in code. A stem is not: it sets both lists before its first
+round and handles the `Result` (`stem.rs`). An embedder that called either setter after `provision_round` — to rotate a
+publisher's key, add a reviewer, or narrow the list — now gets the refusal and must restart the provisioner (a new
+`Provisioner` on a new process) with the new list. No wire change.
+
+**Will the compiler tell me?** **Yes, as a warning — and under `-D warnings` the build fails.** A call written as a
+bare statement, `prov.require_provenance(keys);`, compiles with an `unused_must_use` warning; a build that denies
+warnings (`-D warnings`, `RUSTFLAGS="-D warnings"`, `#![deny(warnings)]`, `cargo clippy -- -D warnings`) **fails to
+build** on it. A caller that used the `()` as a value (`let () = …`, a match on it) is a type error. The refusal
+itself is at run time.
+
+**What you do.** Set both lists before the first round and handle the result:
+`prov.require_provenance(keys)?` (or `.expect("before the first round")`). To change a list, restart with the new one.
+
+- ***Check:*** `cargo test -p mycelium-wasm-host --lib -- require_provenance_after_the_first_round_is_refused_by_name
+  require_reviewers_after_the_first_round_is_refused_by_name trust_lists_set_before_the_first_round_are_accepted_and_replaced
+  a_trust_list_cannot_be_narrowed_under_a_live_install a_provisioner_started_again_re_decides_against_its_own_trust_list`.
+- **Code:** `mycelium-wasm-host/src/provisioner.rs` (`TrustListError`, `Provisioner::require_provenance`,
+  `Provisioner::require_reviewers`, `trust_list_open`), `mycelium-wasm-host/src/stem.rs` (the stem's two calls),
+  `examples/coop/src/bin/provisioning.rs`.

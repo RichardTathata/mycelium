@@ -926,9 +926,10 @@ proposal no reviewer accepted has promised them nothing and must not be able to 
 
 <a id="sr7"></a>
 
-#### SR7 · A narrowed trust list re-decides what is hosted *(buildable)*
+#### SR7 · A narrowed trust list re-decides what is hosted *(closed on evidence)*
 
-**State (2026-12-19):** *buildable* (decided 2026-12-19, below); proposed by SR4.
+**State (2026-12-20):** *closed on evidence* (this PR; decided 2026-12-19: option (b), for `require_provenance` and
+`require_reviewers` alike). Proposed by SR4.
 
 **The gap.** In a library `Provisioner`, `require_provenance` called again with a publisher removed leaves that
 publisher's live installs serving (`a_live_install_is_not_re_decided_when_the_trust_list_changes`), until a probe
@@ -965,6 +966,31 @@ embedder would set. *The refusal's form:* both setters return `()` today; each r
 error names the reason (the list is fixed after the first round), so the caller is told rather than ignored. A call as a
 statement still compiles, with the `must_use` warning; the callers in `stem.rs` and the coop `provisioning` example
 handle it; a `deprecations.md` § states the change.
+
+**Evidence (2026-12-20), each promise of the decided row beside what delivers it:**
+
+| Promise | Delivered by |
+|---|---|
+| "(b) Refuse a second `require_provenance` after the first round, by name" | `Provisioner::trust_list_open` (`mycelium-wasm-host/src/provisioner.rs`): refused once `rounds > 0`, which `provision_round` increments as its first act past the shutdown check, so "after the first round" means once a round has run on an open provisioner (a round on a provisioner already shut down runs nothing and closes nothing). Race-free without a lock: both setters and `provision_round` take `&mut self`, so they cannot interleave, and a provisioner shared across threads is shared behind the caller's own lock; no lock added, the lock-order table unchanged. `require_provenance_after_the_first_round_is_refused_by_name`, two attempts each refused, the list unchanged; seen failing first with the check planted out (`a call after the first round: ()`) |
+| "for `require_provenance` and `require_reviewers` alike" | both setters call `trust_list_open`; `require_reviewers_after_the_first_round_is_refused_by_name` (the reviewer list unchanged, and `require_provenance` refused on the same provisioner: the first round closes both lists, whichever was set); seen failing first with the check planted out |
+| "each returns a `#[must_use]` `Result` whose error names the reason (the list is fixed after the first round)" | `#[must_use]` on both setters, returning `Result<(), TrustListError>`; `TrustListError` is `#[non_exhaustive]`, `Display` + `std::error::Error`, exported from the crate root; `FixedAfterFirstRound { setter }`, `reason()` = `fixed_after_first_round`, the message names the setter and says a change of list is a restart (asserted in both fail-first tests) |
+| "A call as a statement still compiles, with the `must_use` warning" | the `#[must_use]` attribute; every caller in the repository now uses the `Result` (the 22 test calls in `provisioner.rs` `.expect("before the first round")`), so the crate's `-D warnings` clippy lines are the check that none was left bare. *Not built:* a compile-fail test of the warning itself. `deprecations.md` §238 says that under `-D warnings` a bare call fails to build |
+| "the callers in `stem.rs` and the coop `provisioning` example handle it" | `stem.rs`'s two calls map a refusal to `StemError` with `?` (never refused there: both are set before the ticker runs the first round); `examples/coop/src/bin/provisioning.rs` `.expect`s each, set before its loop's first round. No other caller: the grep below finds none in companion crates, SDKs or documentation code blocks |
+| "a `deprecations.md` § states the change" | `docs/guide/deprecations.md` §238 (the `Result`, the `must_use` warning and the failed build under `-D warnings`, a change of list is a restart) |
+| "a change of list is a restart, which already re-decides" | `a_provisioner_started_again_re_decides_against_its_own_trust_list`, kept unchanged and passing |
+| SR4's pin, which the decision changes | `a_live_install_is_not_re_decided_when_the_trust_list_changes` reworked in the open as `a_trust_list_cannot_be_narrowed_under_a_live_install`: the narrowing call is refused, the list is the one the round ran under, and the install it admits still stands and serves (SR7 adds no withdrawal; option (a) not chosen); seen failing first with the check planted out (the narrowing was accepted) |
+| a call before the first round is still accepted | `trust_lists_set_before_the_first_round_are_accepted_and_replaced` (both setters `Ok`, a later call replaces the list) |
+
+**Entry points enumerated** (grep: `require_provenance\|require_reviewers` and `trusted_publishers\|trusted_reviewers` over
+`mycelium-wasm-host/`, `src/`, `examples/`, the companion crates and `docs/`): the trust lists are written only by the
+constructor (empty) and the two setters, both refused after the first round. Three doors that read a trust list and were
+not changed, and why: the host policy a stem attaches (`GossipAgent::attach_host_policy`, its `trusted_publishers` read
+live by `eligibility`) is write-once and sealed by `start()`, and can only refuse more, never admit what the
+provisioner's own list refuses (one attached after a round, which only a node not yet started allows, narrows new
+installs only: the residue of this row's gap, on a node that is not yet running); the gateway publish route's list is fixed when its router is built (`gateway.rs`); a
+stem's lists are set from `[hosts]` before its first round and its SIGHUP re-reads only egress. Outside the row, with
+the same shape and not changed here: `restrict_kinds` called after installs leaves them live (documented on the method).
+Upgrade note: `docs/guide/deprecations.md` §238.
 
 <a id="sr8"></a>
 
