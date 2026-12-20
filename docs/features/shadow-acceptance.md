@@ -25,7 +25,8 @@ The publisher marks the description `proposed = true`; each host lists its revie
 
 - `[hosts].trusted_reviewers` ([unit-file § hosts](../reference/unit-file.md#hosts)): reviewer keys whose acceptance
   promotes a proposal; empty means a proposal never loads for real on that host. In code,
-  [`require_reviewers`](../../mycelium-wasm-host/src/provisioner.rs). `mycelium wire-check` reads it the same way: an
+  [`require_reviewers`](../../mycelium-wasm-host/src/provisioner.rs), called before the provisioner's first round (after
+  it, refused by name and the list unchanged: a change of reviewers is a new `Provisioner` (in process, with an availability gap while it re-installs, or on restart), [deprecations § 238](../guide/deprecations.md#238-a-provisioners-trust-lists-are-fixed-after-its-first-round-unreleased-sr7)). `mycelium wire-check` reads it the same way: an
   edge only a proposal could fill, where no unit that could host it names a reviewer, is the error
   `unacceptable proposal` ([unit files and wire-check](unit-files-and-wire-check.md), §219).
 - `mycelium-artifact accept <library> <ns/name> --key <seed-file>` (or `--key-env <VAR>`) co-signs a proposal, and

@@ -86,7 +86,11 @@ For *origin*, sign the catalogue entry. A publisher signs with a key
 `Provisioner::require_provenance([trusted_pubkey])` (or calls
 `entry.verify_provenance(&[trusted_pubkey])`) refuses any entry not signed by a
 trusted publisher — even if its bytes hash correctly. Publisher keys are an
-operator concern (wrap a KMS); the demo uses a fixed seed.
+operator concern (wrap a KMS); the demo uses a fixed seed. Set the list before
+the provisioner's first round: after it `require_provenance` (and
+`require_reviewers`) is refused by name and the list is unchanged, so rotating a
+publisher's key means a new `Provisioner` with the new list — in process, with an
+availability gap while it re-installs, or on restart (SR7, deprecations §238).
 
 ### Publishing through a gateway (A3)
 

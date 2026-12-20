@@ -191,6 +191,9 @@ from `[hosts].trusted_publishers`. Gate: `tests/gateway.rs`.
 named); `InstallableEntry::signed_by(key)` adds *provenance* — an Ed25519 signature over the
 content address by a publisher. `Provisioner::require_provenance(trusted_keys)` then installs only
 artifacts a trusted publisher vouched for (unsigned / untrusted-signer / swapped-artifact refused).
+It and `require_reviewers` return a `#[must_use]` `Result`: set before the first `provision_round`,
+refused by name after it (`TrustListError`) — a change of list is a new `Provisioner`
+(in process, with an availability gap while it re-installs, or on restart; SR7).
 
 **Mesh artifact pull (landed):** `serve_artifacts(agent, source)` answers `artifact.fetch` RPCs
 with bytes by content address; `pull_artifact(agent, peer, id, …)` / `MeshArtifactSource` pull from

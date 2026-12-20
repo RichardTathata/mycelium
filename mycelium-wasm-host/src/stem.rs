@@ -523,7 +523,9 @@ impl Stem {
                         .iter()
                         .map(|s| parse_publisher("trusted_publishers", s))
                         .collect::<Result<Vec<_>, _>>()?;
-                    prov.require_provenance(keys);
+                    // SR7: set before the first round (the ticker below runs it), so never refused here; a refusal
+                    // would be a start-order bug, said by name rather than ignored.
+                    prov.require_provenance(keys).map_err(|e| StemError(e.to_string()))?;
                 } else if h.accept_unsigned {
                     // `validate()` refused the empty list unless this was said on purpose; say it
                     // back once, where the operator reads the start.
@@ -552,7 +554,7 @@ impl Stem {
                 }
                 if !h.trusted_reviewers.is_empty() {
                     let keys = h.trusted_reviewers.iter().map(|s| parse_publisher("trusted_reviewers", s)).collect::<Result<Vec<_>, _>>()?;
-                    prov.require_reviewers(keys);
+                    prov.require_reviewers(keys).map_err(|e| StemError(e.to_string()))?;
                 }
                 for p in &units.presence {
                     let filter = p.filter.to_filter().map_err(StemError)?;

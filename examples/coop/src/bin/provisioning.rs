@@ -99,8 +99,10 @@ fn spawn_provisioner(agent: Arc<mycelium::GossipAgent>) -> tokio::task::JoinHand
     let host = Arc::new(WasmHost::new().expect("wasm engine"));
     let catalog = InstallableCatalog::from_kv(&agent.kv());
     let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-    prov.require_provenance(vec![operator.verifying_key().to_bytes(), author.verifying_key().to_bytes()]);
-    prov.require_reviewers(vec![reviewer.verifying_key().to_bytes()]);
+    // Both lists are set before the first round: after it they are fixed, and a change is a new Provisioner (SR7).
+    prov.require_provenance(vec![operator.verifying_key().to_bytes(), author.verifying_key().to_bytes()])
+        .expect("the trust list, set before the first round");
+    prov.require_reviewers(vec![reviewer.verifying_key().to_bytes()]).expect("the reviewer list, set before the first round");
     tokio::spawn(async move {
         loop {
             prov.refresh_catalog(InstallableCatalog::from_kv(&agent.kv()));

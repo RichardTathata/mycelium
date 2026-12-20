@@ -1,6 +1,6 @@
 # The external security architecture review of 2026-12-17 — four rows
 
-**Status:** rev 0.5, 2026-12-19. Rev 0.5 records the decisions on **SR5–SR10**, taken 2026-12-19 by the lead under the maintainer's delegation of plan decisions, each checked against the architecture and Promise Theory: **all six are *buildable***, each on its row's recommendation, SR7 as option (b); **SR9, SR10 and SR6 are since *closed on evidence*** (2026-12-19, #1051 and #1052; 2026-12-20, #1055); built SR9, SR10, SR6, SR7, SR8, then SR5 (§3). Rev 0.4 records SR4's audit: **SR4 is *closed on evidence*** (2026-12-19), and its
+**Status:** rev 0.5, 2026-12-19. Rev 0.5 records the decisions on **SR5–SR10**, taken 2026-12-19 by the lead under the maintainer's delegation of plan decisions, each checked against the architecture and Promise Theory: **all six are *buildable***, each on its row's recommendation, SR7 as option (b); **SR9, SR10, SR6 and SR7 are since *closed on evidence*** (2026-12-19, #1051 and #1052; 2026-12-20, #1055 and #1056); built SR9, SR10, SR6, SR7, SR8, then SR5 (§3). Rev 0.4 records SR4's audit: **SR4 is *closed on evidence*** (2026-12-19), and its
 gaps add six *proposed* rows, **SR5–SR10**, each waiting on the maintainer's decisions (§SR4). Rev 0.3 records the maintainer's decisions of 2026-12-18, which accept all of SR1's
 and SR3's recommendations: **SR1 and SR3 are *buildable*** (decided 2026-12-18), SR1 first, and each row's decisions
 list now reads *Decided 2026-12-18*. Rev 0.2 took #1031's independent review: SR4's install and execute split was already built; SR3 attaches from `[hosts]` before `start()`; SR2's plant needs a normalising layer; SR1 supplies only the HTTP half of CR6's table. Four rows the maintainer asked for on 2026-12-17. **SR2 is
@@ -23,7 +23,7 @@ recommendations are architectural. This plan takes four of them as rows. The rev
 | Every gateway route closed unless declared public | **SR1** (buildable, decided 2026-12-18) |
 | URL normalisation and authorisation proven to agree | **SR2** (closed on evidence 2026-12-19) |
 | The capability host's confinement in the production profiles | **SR3** (closed on evidence 2026-12-19) |
-| Capability installation checked against integrity, authenticity, authorisation, confinement and lifecycle | **SR4** (closed on evidence 2026-12-19, an audit); its gaps are **SR5–SR10** (buildable, decided 2026-12-19; SR6, SR9 and SR10 closed on evidence) and CR7, D9 and CR4 |
+| Capability installation checked against integrity, authenticity, authorisation, confinement and lifecycle | **SR4** (closed on evidence 2026-12-19, an audit); its gaps are **SR5–SR10** (buildable, decided 2026-12-19; SR6, SR7, SR9 and SR10 closed on evidence) and CR7, D9 and CR4 |
 | Replicated state signed by its owner | **Already tracked**: the owner-signed rule and its inventory ([owner-signed-records](../wiki/dev/owner-signed-records.md)), planned by group in the critique plan (CR2–CR5, [`external-critique-2026-11-12.md`](external-critique-2026-11-12.md)). The roster half is identity-and-lifecycle §9 O16, proposed in #1025 |
 | Provenance enforced where work runs | **Already tracked**: `prov.enforcement`, required by both production profiles (`src/agent/guarantee.rs:297`, `:339`; `with_provider_enforcement`) |
 
@@ -763,7 +763,7 @@ verifies, stages, publishes or executes a catalogued artifact:
 | Reviewer acceptance | The shadow lane's execution | the same runtime and `install_state` as a live install, so the same fuel (by signer), deadline and memory limit (`provisioner.rs:1043`–`1047`, `runtime.rs:710`–`754`); its kind `cap.invoke/{ns}/{name}.shadow` is protected work decided as its own resource (`provider_enforcement.rs:1015`, `:1122`) | `a_shadow_lane_install_runs_under_the_live_lanes_fuel_and_in_its_own_kv_subtree` *(SR4; renamed and flipped by SR6)*, `a_hosted_capability_is_derived_from_its_kind` (`src/agent/hosted_capability_door_tests.rs:602`, the `.shadow` name at `:626`) | The shadow keeps the entry's namespace, so it reads and writes the **incumbent's KV subtree** and emits in its signal family: row **SR6**, *closed on evidence* 2026-12-20 (a shadow keeps `{ns}.shadow`'s subtree and family) |
 | **Confinement** | Every install | SR3's table | SR3's | SR3's *not built*, unchanged |
 | **Lifecycle** | A publisher's revocation | **not found**: the signed message has no sequence, expiry or revocation (`catalog.rs:152`–`166`); withdrawal is a tombstone; a live install stays after its line leaves the catalogue (`provisioner.rs:1023`–`1033`) | none | **CR7 item 3**, planned; a running install is not stopped by a revocation (**D9**, decided) |
-| Lifecycle | A trust list changed in process | each round reads provenance for new installs only (`:1411`, `:1551`); nothing re-reads it for what is hosted | `a_live_install_is_not_re_decided_when_the_trust_list_changes` *(SR4)* | **Proposed row SR7** (the library; a stem cannot change its list in process). Nuance: a live install **is** re-decided at its next probe failure, since the withdraw-and-reinstall (`provisioner.rs:1328`–`1346`) goes through provenance again (from code reading, not run) |
+| Lifecycle | A trust list changed in process | each round reads provenance for new installs only (`:1411`, `:1551`); nothing re-reads it for what is hosted | `a_live_install_is_not_re_decided_when_the_trust_list_changes` *(SR4; renamed and reworked by SR7 to `a_trust_list_cannot_be_narrowed_under_a_live_install`)* | **SR7, closed on evidence** (2026-12-20): after a provisioner's first round `require_provenance` and `require_reviewers` are refused by name and the list is unchanged, so a library's list cannot change in process either (a stem's never could). Nuance: a live install **is** re-decided at its next probe failure, since the withdraw-and-reinstall (`provisioner.rs:1328`–`1346`) goes through provenance again (from code reading, not run) |
 | Lifecycle | A restart | `Hosted` is in memory only (`provisioner.rs:327`); a new provisioner starts from the catalogue and reads provenance afresh; a stem's `[hosts]` is read at start | `a_provisioner_started_again_re_decides_against_its_own_trust_list` *(SR4)*, `a_restarted_stem_dispatches_only_to_the_current_build` (`stem.rs:1534`) | none: a restart re-decides (settled by test, was *inferred*) |
 | **Demand confers no authority** | The demand pass | provenance before demand is read (`provisioner.rs:1411`, demand at `:1428`); demand is unsigned `req/` (`demand.rs:23`, `:56`) | `demand_confers_no_installation_authority_only_a_trusted_signature_does` *(SR4)*, `demand_snapshot_counts_unique_demand_and_providers` (`demand.rs:130`) | Holds wherever provenance is required. Without it, demand plus any gossiped line installs (`without_require_provenance_…` *(SR4)*): **CR7 item 4**; under `accept_unsigned` the profiles refuse the stem (SR3; *(SR4)* test above). A forged `req/` still chooses *which* trusted line and *when*: **CR4** |
 | **Install separate from execute** | A member's direct call | at an enforcing provider every `cap.invoke/…` kind is decided (`provider_enforcement.rs:1015`, `:1122`; door `:503`; `rpc.rs:292`) | `a_members_direct_call_of_a_hosted_capability_is_decided_at_an_enforcing_provider` (`hosted_capability_door_tests.rs:247`), `the_bridge_is_decided_once_and_a_direct_call_is_decided_as_the_member` (`tests/hosted_capability_enforcement.rs:171`) | With enforcement off and no cohort budget, a direct call is not decided (`with_enforcement_off_a_hosted_capability_call_is_as_it_was`, `:433`); `prov.enforcement` is required by both profiles, so it is a stated limit, no row |
@@ -773,14 +773,16 @@ verifies, stages, publishes or executes a catalogued artifact:
 *The three questions the first pass left open, settled by test:*
 
 - **Is a placed install re-decided against a changed trust list?** In process, **no**:
-  `a_live_install_is_not_re_decided_when_the_trust_list_changes` keeps a live install serving after
-  `require_provenance` drops its publisher; each round reads provenance only before a new install. One exception, from
+  `a_live_install_is_not_re_decided_when_the_trust_list_changes` (SR4's pin, since renamed
+  `a_trust_list_cannot_be_narrowed_under_a_live_install` and reworked by SR7) kept a live install serving after
+  `require_provenance` dropped its publisher; each round reads provenance only before a new install. One exception, from
   code reading: a live install whose probe fails is withdrawn and reinstalled, and the reinstall reads provenance again.
   **A restart re-decides**: `a_provisioner_started_again_re_decides_against_its_own_trust_list` (nothing hosted survives
   a provisioner; a restart under a narrowed list installs nothing, and under the old one installs). A stem cannot change
   its list in process — its provisioner moves into the ticker task and `Stem` has no setter, SIGHUP calls only
   `reload_egress_hosts`, and the gateway route's list is fixed at start — so for a stem the answer is *yes, by restart*;
-  the library case is SR7.
+  the library case is SR7. *Since closed by SR7 (2026-12-20): after the first round both setters are refused by name and
+  the list is unchanged, so a change of list is a new `Provisioner` or a restart, which re-decides.*
 - **Is the shadow lane bounded and confined as a live install is?** **Bounded: yes**, the same fuel by signer, deadline
   and memory limit (one runtime, one `install_state`), and its kind is decided at an enforcing provider as its own
   resource. **Confined: as a live install of its namespace is, which is the gap**: it writes the subtree the accepted
@@ -805,7 +807,7 @@ notifier; the `host.rs` and `secure_profile_tests.rs` tests wait on no install):
 `without_require_provenance_demand_installs_an_unsigned_gossiped_line`,
 `any_trusted_publisher_may_provide_any_name_and_an_unsigned_hint_chooses_between_them`,
 `a_line_in_a_namespace_closed_at_advertise_is_refused_at_eligibility_and_never_served`,
-`a_live_install_is_not_re_decided_when_the_trust_list_changes`,
+`a_live_install_is_not_re_decided_when_the_trust_list_changes` (renamed and reworked by SR7 to `a_trust_list_cannot_be_narrowed_under_a_live_install`),
 `a_provisioner_started_again_re_decides_against_its_own_trust_list`,
 `a_shadow_lane_install_runs_under_the_live_lanes_fuel_and_in_its_namespaces_kv_subtree` (renamed by SR6 to `a_shadow_lane_install_runs_under_the_live_lanes_fuel_and_in_its_own_kv_subtree`) and (`gateway` builds)
 `an_installed_tool_takes_over_a_name_the_node_already_serves`; in `mycelium-wasm-host/src/host.rs`,
@@ -926,9 +928,10 @@ proposal no reviewer accepted has promised them nothing and must not be able to 
 
 <a id="sr7"></a>
 
-#### SR7 · A narrowed trust list re-decides what is hosted *(buildable)*
+#### SR7 · A narrowed trust list re-decides what is hosted *(closed on evidence)*
 
-**State (2026-12-19):** *buildable* (decided 2026-12-19, below); proposed by SR4.
+**State (2026-12-20):** *closed on evidence* (this PR; decided 2026-12-19: option (b), for `require_provenance` and
+`require_reviewers` alike). Proposed by SR4.
 
 **The gap.** In a library `Provisioner`, `require_provenance` called again with a publisher removed leaves that
 publisher's live installs serving (`a_live_install_is_not_re_decided_when_the_trust_list_changes`), until a probe
@@ -965,6 +968,34 @@ embedder would set. *The refusal's form:* both setters return `()` today; each r
 error names the reason (the list is fixed after the first round), so the caller is told rather than ignored. A call as a
 statement still compiles, with the `must_use` warning; the callers in `stem.rs` and the coop `provisioning` example
 handle it; a `deprecations.md` § states the change.
+
+**Evidence (2026-12-20), each promise of the decided row beside what delivers it:**
+
+| Promise | Delivered by |
+|---|---|
+| "(b) Refuse a second `require_provenance` after the first round, by name" | `Provisioner::trust_list_open` (`mycelium-wasm-host/src/provisioner.rs`): refused once `rounds > 0`, which `provision_round` increments as its first act past the shutdown check, so "after the first round" means once a round has run on an open provisioner (a round on a provisioner already shut down runs nothing and closes nothing). Race-free without a lock: both setters and `provision_round` take `&mut self`, so they cannot interleave, and a provisioner shared across threads is shared behind the caller's own lock; no lock added, the lock-order table unchanged. `require_provenance_after_the_first_round_is_refused_by_name`, two attempts each refused, the list unchanged; seen failing first with the check planted out (`a call after the first round: ()`) |
+| "for `require_provenance` and `require_reviewers` alike" | both setters call `trust_list_open`; `require_reviewers_after_the_first_round_is_refused_by_name` (the reviewer list unchanged, and `require_provenance` refused on the same provisioner: the first round closes both lists, whichever was set); seen failing first with the check planted out |
+| "each returns a `#[must_use]` `Result` whose error names the reason (the list is fixed after the first round)" | `#[must_use]` on both setters, returning `Result<(), TrustListError>`; `TrustListError` is `#[non_exhaustive]`, `Display` + `std::error::Error`, exported from the crate root; `FixedAfterFirstRound { setter }`, `reason()` = `fixed_after_first_round`, the message names the setter and says a change of list is a new `Provisioner` or a restart (asserted in both fail-first tests) |
+| "A call as a statement still compiles, with the `must_use` warning" | the `#[must_use]` attribute; every caller in the repository now uses the `Result` (the 23 test calls in `provisioner.rs` made before a round `.expect("before the first round")`), so the crate's `-D warnings` clippy lines are the check that none was left bare. *Not built:* a compile-fail test of the warning itself. `deprecations.md` §238 says that under `-D warnings` a bare call fails to build |
+| "the callers in `stem.rs` and the coop `provisioning` example handle it" | `stem.rs`'s two calls map a refusal to `StemError` with `?` (never refused there: both are set before the ticker runs the first round); `examples/coop/src/bin/provisioning.rs` `.expect`s each, set before its loop's first round. No other caller: the grep below finds none in companion crates, SDKs or documentation code blocks |
+| "a `deprecations.md` § states the change" | `docs/guide/deprecations.md` §238 (the `Result`, the `must_use` warning and the failed build under `-D warnings`, a change of list is a new `Provisioner`; its row in the index table, *Partly*) |
+| "a change of list is a restart, which already re-decides" | `a_provisioner_started_again_re_decides_against_its_own_trust_list`, kept unchanged and passing |
+| SR4's pin, which the decision changes | `a_live_install_is_not_re_decided_when_the_trust_list_changes` reworked in the open as `a_trust_list_cannot_be_narrowed_under_a_live_install`: the narrowing call is refused, the list is the one the round ran under, and the install it admits still stands and serves (SR7 adds no withdrawal; option (a) not chosen); seen failing first with the check planted out (the narrowing was accepted) |
+| a call before the first round is still accepted | `trust_lists_set_before_the_first_round_are_accepted_and_replaced` (both setters `Ok`, a later call replaces the list) |
+| Review round 1, F5: a refused call is not silent (a discarded `Result` on a *first* `require_provenance` after a round leaves the empty list, which accepts any signer; the refusal stays a refusal — an empty list failing closed would be a new policy outside the row) | `trust_list_open` warns naming the setter and ticks `mycelium_artifact_trust_list_refused_total{setter}` (`docs/operations/metrics.md`); `a_refused_trust_list_call_is_counted_by_setter`, seen failing first (no such series before the counter); §238 says a refused first call leaves the empty list accepting any signer |
+| Review round 1, F7: "a change of list is a restart" | stated as a new `Provisioner`: dropping one already shuts it down and withdraws what it hosts, so in process with an availability gap while it re-installs, or on restart (§238) |
+| Review round 1, F6 (pre-existing, outside the row) | **not pinned:** that a round reads provenance only for new installs, against a host policy attached late (only a node not yet started allows one), has no test |
+
+**Entry points enumerated** (grep: `require_provenance\|require_reviewers` and `trusted_publishers\|trusted_reviewers` over
+`mycelium-wasm-host/`, `src/`, `examples/`, the companion crates and `docs/`): the trust lists are written only by the
+constructor (empty) and the two setters, both refused after the first round. Three doors that read a trust list and were
+not changed, and why: the host policy a stem attaches (`GossipAgent::attach_host_policy`, its `trusted_publishers` read
+live by `eligibility`) is write-once and sealed by `start()`, and can only refuse more, never admit what the
+provisioner's own list refuses (one attached after a round, which only a node not yet started allows, narrows new
+installs only: the residue of this row's gap, on a node that is not yet running); the gateway publish route's list is fixed when its router is built (`gateway.rs`); a
+stem's lists are set from `[hosts]` before its first round and its SIGHUP re-reads only egress. Outside the row, with
+the same shape and not changed here: `restrict_kinds` called after installs leaves them live (documented on the method).
+Upgrade note: `docs/guide/deprecations.md` §238.
 
 <a id="sr8"></a>
 
@@ -1168,6 +1199,6 @@ naming the row that holds it (CR7 items 1–4, D9, CR4); the audit's PR reviewed
 
 SR4 first: it is buildable and its findings may add rows. (Closed 2026-12-19; it added SR5–SR10, decided
 2026-12-19 and built in this order: SR9, SR10, SR6, SR7, SR8 — each small and independent — then SR5, beside CR7, since
-CR7's rollback sequence and SR5's binding meet at one check; SR9, SR10 and SR6 are closed on evidence.) SR2 can follow at any time, because it changes no behaviour.
+CR7's rollback sequence and SR5's binding meet at one check; SR9, SR10, SR6 and SR7 are closed on evidence.) SR2 can follow at any time, because it changes no behaviour.
 SR1 and SR3 are buildable since the maintainer's decisions of 2026-12-18, are each a MINOR, and carry §233 and §234.
 SR1 is built before CR6, which builds on its route table afterwards.

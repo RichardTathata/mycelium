@@ -39,6 +39,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `an_installed_tool_takes_over_a_name_the_node_already_serves` is flipped. Upgrade note: `deprecations.md` §236.
   *Check:* `cargo test -p mycelium-wasm-host --lib --features gateway -- an_installed_tool a_reinstalled_tool
   a_second_install_of_a_tool`; `cargo test --lib -- a_declared_bridge_takes_a_name a_vacant_registration`.
+- **Behaviour change: a provisioner's trust lists are fixed after its first round** (2026-12-20, SR7;
+  `docs/plans/external-security-review-2026-12-17.md` row SR7, closed on evidence). `Provisioner::require_provenance`
+  and `require_reviewers` (`mycelium-wasm-host`) now return a `#[must_use]` `Result<(), TrustListError>`: accepted
+  before the provisioner's first `provision_round`, refused by name after it (`TrustListError::FixedAfterFirstRound`,
+  reason `fixed_after_first_round`) with the list unchanged. Before, a narrowed list took effect for new installs only
+  and left the installs it no longer admitted serving. A refusal is warned and counted
+  (`mycelium_artifact_trust_list_refused_total{setter}`, new); a refused *first* `require_provenance` leaves the
+  empty list, which still accepts any signer. A change of list — a publisher's key rotation included — is now a new
+  `Provisioner` (in process, with an availability gap while it re-installs, or on restart), which re-decides, as a
+  stem's restart already did. **Source break under `-D warnings`:** a call as a bare
+  statement warns `unused_must_use`, so a build that denies warnings fails until the `Result` is handled. The stem and
+  the coop `provisioning` example handle it. SR4's pin `a_live_install_is_not_re_decided_when_the_trust_list_changes`
+  is reworked in the open as `a_trust_list_cannot_be_narrowed_under_a_live_install`. Upgrade note: `deprecations.md`
+  §238. *Check:* `cargo test -p mycelium-wasm-host --lib -- require_provenance_after_the_first_round_is_refused_by_name
+  require_reviewers_after_the_first_round_is_refused_by_name trust_lists_set_before_the_first_round_are_accepted_and_replaced`.
 - **Test flake: the cancelled-before-sent test reads the revoke's durable write, not the KV** (2026-12-19). Test
   builds only; no runtime change. `a_call_cancelled_before_sent_answers_within_the_bound` asserted the term was not
   yet revoked in the gateway's KV while its revoke write was held, and failed so on PR #1050's strict CI run. The
@@ -77,7 +92,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   not, each seen failing against a planted change: a restart re-decides against the trust list and an in-process change
   does not; the shadow lane runs under the live lane's fuel but in the incumbent's KV subtree; any trusted key may
   provide any name; an installed `tool/x` takes over an MCP tool `x` the node already serves; a stem with
-  `accept_unsigned` is refused under `secure-single-domain`. Six rows follow from it (SR5–SR10, decided 2026-12-19 and buildable; SR9, SR10 and SR6 since closed); the
+  `accept_unsigned` is refused under `secure-single-domain`. Six rows follow from it (SR5–SR10, decided 2026-12-19 and buildable; SR9, SR10, SR6 and SR7 since closed); the
   other gaps sit in CR7, D9 and CR4.
   *Check:* `cargo test -p mycelium-wasm-host --lib -- provisioner::tests host::tests::provision_for secure_profile_tests`.
 - **Behaviour change: both production profiles require the capability host's confinement** (2026-12-19, SR3's last PR;
