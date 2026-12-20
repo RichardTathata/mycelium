@@ -504,6 +504,9 @@ async fn a_cancel_that_overtakes_its_call_refuses_the_call() {
     // The revocation's durable write is held, so it enters no KV and the KV carries it nowhere: only the forward on the
     // lane tells the provider (otherwise the revoking record, queued right behind the call on the data connection,
     // refuses the call whatever the provider held).
+    // #1054: the mint's own checkpoint write woke the re-assertion; it is handled before the revoke, so a late drain
+    // cannot write the revoking checkpoint to the KV (and by `append_try` to the WAL) before its sync (K1).
+    assert!(until(|| super::call_issuer::test_hooks::reassertion_drained(g.ctx(), 1), Duration::from_secs(10)).await, "the mint's re-assertion wake was handled");
     let revoke_held = super::call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
     let served = test_hooks::served(&pid);
     let (g2, t2) = (Arc::clone(&g), term.clone());

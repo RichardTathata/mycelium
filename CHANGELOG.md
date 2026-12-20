@@ -92,6 +92,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   assertions (this test, `mcp_notifications_cancelled_answers_202_while_the_write_is_held` and
   `a_cancel_whose_record_is_held_past_the_bound_answers_delivery_unknown` each failed); the new test fails with the
   revoke planted back inline in `cancelled_before_sent`.
+- **Test: the gateway-crash test waits for the mint's re-assertion wake, not on timing** (2026-12-20, #1054). Test
+  builds only; no runtime change. `a_gateway_crash_between_the_forward_and_the_sync_leaves_no_record_and_a_restarted_provider_admits_the_call_again`
+  asserted the restarted gateway held no record of the revocation, and only timing kept the mint's wake from being
+  drained after `begin_revoke`, writing the revoking checkpoint to the KV and, by `append_try`, to the WAL. It now
+  waits before the cancel until the re-assertion has handled every wake queued (a new test seam counting them,
+  `call_issuer::test_hooks::reassertion_drained`), and polls for the restarting nodes' ports to be free instead of
+  sleeping 300 ms. `a_cancel_the_disk_refuses_still_stops_the_call_and_cancel_call_says_not_durable` and
+  `a_cancel_that_overtakes_its_call_refuses_the_call` share the race and wait too. Reproduced first: with the drain
+  planted to wait until the term was revoked, the old crash and disk-refusal tests failed; with a 1.5 s planted delay,
+  the old crash test failed and the new forms pass.
 - **Behaviour change: a catalogue line in a substrate namespace is never installed** (2026-12-19, SR9;
   `docs/plans/external-security-review-2026-12-17.md` row SR9, closed on evidence). The provisioner refuses at
   eligibility, for every publisher, signed or not, a line providing a capability in `llm-meta`, `schedule`, `prov-shed`,
