@@ -27,17 +27,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `[tls]` is refused as before. Regression tests `a_start_refused_at_the_gateway_holds_no_port_or_loop`,
   `a_start_refused_at_the_swim_socket_holds_no_port_or_loop` and `a_start_refused_at_the_gossip_port_holds_no_port_or_loop`,
   each of which failed before the fix.
-- **Fixed: a start refused at the gateway or the SWIM socket left the node half-started** (2026-12-20, #1062). `start()`
-  bound the gateway's port and read its TLS certificate, and bound the SWIM UDP socket, only after the gossip
-  listener, the gossip loop, the health monitor and the GC task were running. A busy HTTP or UDP port, or an
-  unreadable gateway certificate, refused the start but left the gossip port held and those loops running, and a
-  second `start()` on the same agent panicked ("gossip loop started twice"). Both are now bound before anything is
-  replayed, bound or spawned, so such a refusal leaves nothing running and the agent can be started again. A gateway
-  that reuses the node's identity certificate takes it up once that identity is loaded; one configured without
-  `[tls]` is refused as before. A configuration with several faults may now be refused for the gateway first.
-  Regression tests `a_start_refused_at_the_gateway_leaves_nothing_running` and
-  `a_start_refused_at_the_swim_socket_leaves_nothing_running`, both of which failed before the fix (the gossip port
-  was still bound).
 - **Fixed: a guarantee registered while `start()` passed its boundary could be accepted and left out of the startup
   report** (2026-12-20, #1067). `register_guarantee` read the lifecycle boundary before taking the guarantee
   registry's lock, so a registration racing `start()` could be pushed after the report and profile check had read the
