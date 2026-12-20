@@ -1265,9 +1265,22 @@ check waits for `(2, 2)` first. The re-assertion and the released write carry th
 deterministically signed), so "the released write reaches the provider" (#1028's M4) is read by HLC stamp: the
 provider must hold the stamp the gateway's KV took from the released write, later than the re-assertion's. That pins
 arrival, not route: with the write planted to apply locally and never be forwarded, the MCP test failed but the a2a
-test passed, converged by the substrate. **Residual:** `a_gateway_crash_between_the_forward_and_the_sync_…` reads the
-first checkpoint back from the WAL after the crash; a late re-assertion would put seq 2 in the WAL by `append_try`
-before the crash, so it is still protected by timing only (its call runs before the hold).
+test passed, converged by the substrate. **Where the KV itself is the claim, the drain is ordered instead** (#1054):
+`a_gateway_crash_between_the_forward_and_the_sync_…` reads the first checkpoint back from the WAL after the crash, and a
+late re-assertion would have put seq 2 there by `append_try`. It waits, before the cancel, for
+`call_issuer::test_hooks::reassertion_drained(ctx, 1)` — the watcher's queued and taken wake counters equal, at least
+one — so the mint's wake is handled before `begin_revoke`. So do `a_cancel_the_disk_refuses_…` ("nothing applied to
+the gateway's KV") and the lane test `a_cancel_that_overtakes_its_call_refuses_the_call` (the KV must not carry the
+revocation for the lane to be the proof). With the drain planted to wait until a term was revoked, the old crash and
+disk-refusal tests failed; with a 1.5 s planted delay, the old crash test failed and the new forms passed.
+
+**A restart in the same process waits for the old context, not a sleep** (#1064's review). `shutdown` joins the
+node's own tasks and closes its WAL and four journals, but not the evidence journal (the adopter attaches it and may
+hold it), whose lock goes with the last `Arc<TaskCtx>`; detached loops (`call_cancel::serve`, `replica_sync::serve`)
+hold that until their `rpc_rx` ends. A restart over the same directory then failed at `evidence.log is owned by another
+handle` when such a loop was planted to hold the context 200 ms past shutdown. `call_mint_tests::released(weak)` polls
+`Weak<TaskCtx>::strong_count() == 0`, bounded, which covers ports, WAL and every journal: the crash test and
+`a_cancelled_call_presented_again_after_a_wal_only_restart_…` use it.
 
 **The harness's directories** (#1006's review). `node` and `pair_with` named their directories by port alone
 (`i4-mint-{port}`, `i4-mint-ca-{port}`) and removed them before use; ports are unique within a test process, not across

@@ -21,7 +21,7 @@
 
 use super::call_cancel::{self, CallSink, DoorCancel, CANCEL_RPC_KIND, MAX_MCP_CANCEL_ENTRIES};
 use super::call_issuer;
-use super::call_mint_tests::{node, pair_on_own_runtimes, until, Opts, F_MS, MCP, N};
+use super::call_mint_tests::{node, pair_on_own_runtimes, released, until, Opts, F_MS, MCP, N};
 use super::gateway_authority::call_checkpoint_key;
 use crate::mandate::authority::SignedRevocationCheckpoint;
 use crate::{CancelClass, NodeId};
@@ -1408,6 +1408,9 @@ async fn a_cancel_the_disk_refuses_still_stops_the_call_and_cancel_call_says_not
     p.running(1).await;
     p.began(1).await;
     let term = g.ctx().call_issuer.issued_terms().pop().expect("minted");
+    // #1054: the mint's own checkpoint write woke the re-assertion; it is handled before the revoke, so a late drain
+    // cannot write the revoking checkpoint to the KV (and by `append_try` to the WAL) before its sync (K1).
+    assert!(until(|| call_issuer::test_hooks::reassertion_drained(g.ctx(), 1), Duration::from_secs(10)).await, "the mint's re-assertion wake was handled");
     g.ctx().wal.get().expect("persists").poison_for_test("the disk is gone").await.unwrap();
     let refused = g.a.cancel_call(&term).await;
     // #821's review, F2: the refusal carries what the provider answered, so the caller learns its call stopped.
@@ -1572,7 +1575,9 @@ async fn the_forward_goes_out_while_the_durable_write_is_held_at_every_door() {
 /// that holds it, and at most to the call's window. A cancel asked again after the restart writes the revocation
 /// durably (`NotForwarded`: the restarted gateway does not know where the call went) and the KV then stops the
 /// re-presented call. Seen failing first with the forward planted after the write (the old order): the provider never
-/// stopped the call while the write was held.
+/// stopped the call while the write was held. The cancel waits for the mint's re-assertion wake to be handled (#1054):
+/// drained after `begin_revoke`, it would write the revoking checkpoint to the KV and the WAL before its sync (K1), and
+/// the restart would find it — seen failing so with that drain planted to wait for the revoke.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_gateway_crash_between_the_forward_and_the_sync_leaves_no_record_and_a_restarted_provider_admits_the_call_again() {
     use crate::test_util::{kv_dir_under, restore_start_snapshot, sabotage_exit_snapshot};
@@ -1598,6 +1603,9 @@ async fn a_gateway_crash_between_the_forward_and_the_sync_leaves_no_record_and_a
     let (g2, f2, pid2) = (Arc::clone(&g), framed.clone(), pid.clone());
     let first = tokio::spawn(async move { g2.send(&pid2, f2).await });
     p.running(1).await;
+    // #1054: the mint's own checkpoint write woke the re-assertion; it is handled before the revoke, so a late drain
+    // cannot write the revoking checkpoint to the KV (and by `append_try` to the WAL) before its sync (K1).
+    assert!(until(|| call_issuer::test_hooks::reassertion_drained(g.ctx(), 1), Duration::from_secs(10)).await, "the mint's re-assertion wake was handled");
     let held = call_issuer::test_hooks::hold_revoke_writes(&gid);
     let (g2, t2) = (Arc::clone(&g), term.clone());
     let cancel = tokio::spawn(async move { g2.a.cancel_call(&t2).await });
@@ -1612,9 +1620,10 @@ async fn a_gateway_crash_between_the_forward_and_the_sync_leaves_no_record_and_a
     let kv_dir = kv_dir_under(&gdir.join("persist"));
     sabotage_exit_snapshot(&kv_dir);
     g.a.shutdown().await;
+    let old = Arc::downgrade(&g.a.task_ctx);
     drop(held);
     drop(g);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(released(old).await, "the gateway's previous instance let go of its context (its ports, WAL and journals)");
     restore_start_snapshot(&kv_dir);
     let g = node(gopts).await;
     let cp = call_checkpoint_key(&g.gateway(), &term);
@@ -1623,8 +1632,9 @@ async fn a_gateway_crash_between_the_forward_and_the_sync_leaves_no_record_and_a
 
     // The provider restarts: the revocation it held in memory is gone, and the envelope, inside its window, runs.
     p.a.shutdown().await;
+    let old = Arc::downgrade(&p.a.task_ctx);
     drop(p);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(released(old).await, "the provider's previous instance let go of its context (its ports and journals)");
     let p = node(popts).await;
     // STOPGAP for #746 (plan §9 O2, which stays open; the transport fix reverts this): the gateway may still hold a
     // writer whose connection goes to the provider's previous process, so its first anti-entropy reply to the restarted

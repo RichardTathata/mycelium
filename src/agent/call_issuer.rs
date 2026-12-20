@@ -244,6 +244,10 @@ pub(crate) struct CallIssuer {
     /// ([`call_cancel::revoke_within_bound`](super::call_cancel::revoke_within_bound)). Set at the node's start
     /// ([`start_collector`]); a `Weak`, so it keeps nothing alive.
     pub(crate) owner: std::sync::OnceLock<std::sync::Weak<TaskCtx>>,
+    /// #1054: the re-assertion's wakes queued (by its prefix watch) and taken (each re-asserted), so a test can wait
+    /// for the mint's own wake to be handled before it revokes ([`test_hooks::reassertion_drained`]).
+    #[cfg(test)]
+    reassert_wakes: Arc<test_hooks::ReassertWakes>,
 }
 
 impl CallIssuer {
@@ -794,12 +798,20 @@ pub(crate) fn start_reassertion(ctx: &Arc<TaskCtx>) {
     let (tx, mut keys) = tokio::sync::mpsc::channel::<Arc<str>>(REASSERT_QUEUE);
     let lagged = Arc::new(AtomicBool::new(false));
     let raise = Arc::clone(&lagged);
+    #[cfg(test)]
+    let (queued, taken) = (Arc::clone(&ctx.call_issuer.reassert_wakes), Arc::clone(&ctx.call_issuer.reassert_wakes));
     let own = format!("{CALL_KEY_PREFIX}{}/", grant_holder_segment(&node_principal(&ctx.node_id)));
     let mut wake = mycelium_core::kv_handle::KvHandle::from_core(Arc::clone(&ctx.core)).subscribe_prefix_with_predicate(CALL_KEY_PREFIX, move |k: &str| {
         if !k.starts_with(own.as_str()) || !k.ends_with("/checkpoint") {
             return false;
         }
+        // Counted before the send, so `queued` is never behind a wake the task can take (#1064's review, N1).
+        #[cfg(test)]
+        queued.queued.fetch_add(1, Ordering::SeqCst);
         if mycelium_core::sim_seam::chan_try_send("authority/call-reassert", &tx, Arc::from(k)) != mycelium_core::sim_seam::ChanVerdict::Sent {
+            // A refused wake stays counted as queued, and is taken by the walk over every held term (#1064's review, M1).
+            #[cfg(test)]
+            queued.refused.fetch_add(1, Ordering::SeqCst);
             raise.store(true, Ordering::Release);
         }
         true
@@ -815,19 +827,33 @@ pub(crate) fn start_reassertion(ctx: &Arc<TaskCtx>) {
             // Each re-assertion signs what it holds: both walks yield every `COLLECT_PER_YIELD` terms, as the
             // collector does, so a burst of writes over this gateway's checkpoints does not hold its worker.
             if lagged.swap(false, Ordering::AcqRel) {
-                while keys.try_recv().is_ok() {}
+                // The wakes the queue refused before this walk, and (below) the keys it drops: the walk handles both.
+                #[cfg(test)]
+                let refused = taken.refused.swap(0, Ordering::SeqCst);
+                #[cfg(test)]
+                let mut dropped = 0u64;
+                while keys.try_recv().is_ok() {
+                    #[cfg(test)]
+                    {
+                        dropped += 1;
+                    }
+                }
                 for (n, term) in ctx2.call_issuer.issued_terms().into_iter().enumerate() {
                     if n > 0 && n.is_multiple_of(COLLECT_PER_YIELD) {
                         tokio::task::yield_now().await;
                     }
                     reassert(&ctx2, &term);
                 }
+                #[cfg(test)]
+                taken.taken.fetch_add(refused + dropped, Ordering::SeqCst);
             }
             let mut n = 0usize;
             while let Ok(key) = keys.try_recv() {
                 if let Some((_, term)) = call_key_names(&key) {
                     reassert(&ctx2, &term);
                 }
+                #[cfg(test)]
+                taken.taken.fetch_add(1, Ordering::SeqCst);
                 n += 1;
                 if n.is_multiple_of(COLLECT_PER_YIELD) {
                     tokio::task::yield_now().await;
@@ -899,6 +925,25 @@ pub(crate) mod test_hooks {
         let before = seq_and_durable_seq(ctx, term);
         let _ = super::reassert(ctx, term);
         (before, seq_and_durable_seq(ctx, term))
+    }
+    /// #1054: the re-assertion's wakes — queued by its prefix watch (counted before the send, the queue's refusals
+    /// among them), and taken (each one's re-assertion run, or a refused or dropped one covered by the walk over every
+    /// held term).
+    #[derive(Default)]
+    pub(crate) struct ReassertWakes {
+        pub(super) queued: std::sync::atomic::AtomicU64,
+        pub(super) taken: std::sync::atomic::AtomicU64,
+        /// Wakes the queue refused since the last walk; credited to `taken` once that walk has run.
+        pub(super) refused: std::sync::atomic::AtomicU64,
+    }
+    /// Whether the re-assertion has handled every wake queued so far, and at least `at_least` — what a test waits for
+    /// before it revokes, so the mint's own wake (queued by its checkpoint write) is not drained after `begin_revoke`
+    /// and the revoking checkpoint is not written to the KV, and by `append_try` to the WAL, before its sync (K1, #1054).
+    #[cfg_attr(not(feature = "compliance"), allow(dead_code))] // read by `call_cancel_tests`, `call_cancel_lane_tests`
+    pub(crate) fn reassertion_drained(ctx: &super::TaskCtx, at_least: u64) -> bool {
+        let w = &ctx.call_issuer.reassert_wakes;
+        let queued = w.queued.load(std::sync::atomic::Ordering::SeqCst);
+        queued >= at_least && w.taken.load(std::sync::atomic::Ordering::SeqCst) == queued
     }
     /// Hold `node`'s revoke writes at a gate until it is released or dropped.
     #[cfg_attr(not(feature = "compliance"), allow(dead_code))] // read by `call_cancel_tests`
