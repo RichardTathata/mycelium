@@ -607,10 +607,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bind-verify and the node's bind; both processes' nodes then bound it (`SO_REUSEPORT`), and every test directory keyed
   by the port was shared, so one process's `remove_dir_all` or WAL ownership lock refused the other's `start()` with
   `field 'persistence'` (`consensus_votes_to_proposer_tests`, seen under a full local run). The band is now leased in
-  blocks of 64 ports: a process holds an OS lock on `<temp>/mycelium-port-leases/block-N.lock` before handing out a
-  number from block N, and skips blocks another process holds; `tests/support/ports.rs` mirrors it. The votes tests
-  print `start()`'s error and remove their directories. Test-only. *Check:* `cargo test --lib --
-  a_port_block_another_process_leases_is_never_handed_out`.
+  blocks of 64 ports (`tests/support/port_lease.rs`, shared by `alloc_port` and `tests/support/ports.rs`): a process
+  hands out a number only from a block it holds an OS lock on (`<temp>/mycelium-port-leases/block-N.lock`), each
+  number once, retries blocks other processes held when it needs another, and panics by name when none is left
+  rather than reissue one — about six full lib suites fit on one host at once. The votes tests print `start()`'s
+  error and remove their directories. Test-only. *Check:* `cargo test --lib -- test_util::tests`.
 - **Tests: the peer-ready poll names its peer** (2026-12-15). `test_util::peered(x, y)` holds when each node holds the
   other in its peers table; the consensus pair helpers and the multi-node consensus and relay gates poll it instead of
   "each node has a peer", which a third node could satisfy before the peer the operation needs was connected. Test-only.

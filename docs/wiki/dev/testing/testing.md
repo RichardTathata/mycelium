@@ -698,12 +698,24 @@ earlier node's whole start. The node's listener sets `SO_REUSEADDR` *and* `SO_RE
 (`src/agent/tasks.rs::new_listener`), so **both binds succeeded** and incoming connections reached either node; and
 every test directory keyed by the port alone (`mycelium-votes2p-{port}`, `k2-fleet-{port}`, …) was shared, so one
 process's `remove_dir_all` or WAL ownership lock refused the other's `start()` with `field 'persistence'` (#1061's
-two `consensus_votes_to_proposer_tests` failures). Now a process hands out a number only from a block of 64 it holds
-an OS lock on (`<temp>/mycelium-port-leases/block-N.lock`, held until it exits), and skips blocks another process
-holds (`src/test_util.rs::alloc_port_leased`; `tests/support/ports.rs` mirrors it; pinned by
-`a_port_block_another_process_leases_is_never_handed_out`). A port-keyed test directory is therefore this process's.
-Not covered: an allocator that takes no lease (`src/faults.rs`'s production `free_ports`, an unrelated program), and a
-lease file that cannot be opened or locked, which falls back to bind-verify alone.
+two `consensus_votes_to_proposer_tests` failures). Now the band is leased in 250 blocks of 64
+(`tests/support/port_lease.rs`, the one copy, included by `src/test_util.rs::alloc_port` and `tests/support/ports.rs`):
+- a process hands out a number only from a block it holds an OS lock on (`<temp>/mycelium-port-leases/block-N.lock`,
+  held until it exits), and **each number of a block once** — a used-up block is never re-entered;
+- when its blocks are used up it leases another, retrying every block another process held before (it may have
+  exited);
+- when no block is left it **panics, naming the counts** (its own blocks, the others held), rather than reissue a
+  number. **The limit:** a full root-crate lib run leases about 36 blocks (measured 2026-12-20), so about six full
+  suites fit on one host at once; a seventh may hit the panic. Run fewer;
+- a lease file that cannot be opened or locked for any reason but another holder leaves that block unleased
+  (bind-verify alone, as before), logged once on stderr. The file is opened read-only, so a lease directory another
+  user created still serves; a directory a process creates is made `1777`, like `/tmp`;
+- on a network filesystem the locks do not exclude other hosts, which does not matter for loopback ports.
+
+Pinned by `a_port_block_another_process_leases_is_never_handed_out` and
+`a_process_never_reissues_a_port_and_retries_a_released_block`. A port-keyed test directory is therefore this
+process's. Not covered: an allocator that takes no lease (`src/faults.rs`'s production `free_ports`, an unrelated
+program).
 
 ## Replay — its own page
 
