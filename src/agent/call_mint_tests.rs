@@ -296,6 +296,15 @@ pub(super) fn test_dir(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("i4-mint-{}-{name}", std::process::id()))
 }
 
+/// **Whether a shut-down node's previous instance has let go of its context**, within 10 s (#1054, #1064's review):
+/// polled before a restart in this process over the same directory and ports. `shutdown` joins the node's own tasks
+/// and releases its WAL and four journals, but the evidence journal's lock goes with the last `Arc<TaskCtx>`, which
+/// detached loops (`call_cancel::serve`, `replica_sync::serve`) hold until their receiver ends; a fixed sleep raced
+/// them. Nothing holding the context holds anything of the node's.
+pub(super) async fn released(old: std::sync::Weak<super::TaskCtx>) -> bool {
+    until(|| old.strong_count() == 0, Duration::from_secs(10)).await
+}
+
 pub(super) async fn until(cond: impl Fn() -> bool, within: Duration) -> bool {
     let deadline = std::time::Instant::now() + within;
     while std::time::Instant::now() < deadline {
@@ -491,8 +500,9 @@ async fn a_cancelled_call_presented_again_after_a_wal_only_restart_is_refused_an
     let kv_dir = kv_dir_under(&dir.join("persist"));
     sabotage_exit_snapshot(&kv_dir);
     n.a.shutdown().await;
+    let old = Arc::downgrade(&n.a.task_ctx);
     drop(n);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(released(old).await, "the previous instance let go of its context (its WAL and journals)");
     restore_start_snapshot(&kv_dir);
     let n = node(opts).await;
     assert!(n.ctx().call_issuer.issued_terms().is_empty(), "nothing issued is kept in memory across a restart (D-4)");

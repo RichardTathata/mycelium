@@ -1272,8 +1272,15 @@ late re-assertion would have put seq 2 there by `append_try`. It waits, before t
 one — so the mint's wake is handled before `begin_revoke`. So do `a_cancel_the_disk_refuses_…` ("nothing applied to
 the gateway's KV") and the lane test `a_cancel_that_overtakes_its_call_refuses_the_call` (the KV must not carry the
 revocation for the lane to be the proof). With the drain planted to wait until a term was revoked, the old crash and
-disk-refusal tests failed; with a 1.5 s planted delay, the old crash test failed and the new forms passed. The crash
-test's restarts poll for the nodes' TCP and UDP ports to bind again, not a 300 ms sleep.
+disk-refusal tests failed; with a 1.5 s planted delay, the old crash test failed and the new forms passed.
+
+**A restart in the same process waits for the old context, not a sleep** (#1064's review). `shutdown` joins the
+node's own tasks and closes its WAL and four journals, but not the evidence journal (the adopter attaches it and may
+hold it), whose lock goes with the last `Arc<TaskCtx>`; detached loops (`call_cancel::serve`, `replica_sync::serve`)
+hold that until their `rpc_rx` ends. A restart over the same directory then failed at `evidence.log is owned by another
+handle` when such a loop was planted to hold the context 200 ms past shutdown. `call_mint_tests::released(weak)` polls
+`Weak<TaskCtx>::strong_count() == 0`, bounded, which covers ports, WAL and every journal: the crash test and
+`a_cancelled_call_presented_again_after_a_wal_only_restart_…` use it.
 
 **The harness's directories** (#1006's review). `node` and `pair_with` named their directories by port alone
 (`i4-mint-{port}`, `i4-mint-ca-{port}`) and removed them before use; ports are unique within a test process, not across

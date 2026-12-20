@@ -97,11 +97,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   asserted the restarted gateway held no record of the revocation, and only timing kept the mint's wake from being
   drained after `begin_revoke`, writing the revoking checkpoint to the KV and, by `append_try`, to the WAL. It now
   waits before the cancel until the re-assertion has handled every wake queued (a new test seam counting them,
-  `call_issuer::test_hooks::reassertion_drained`), and polls for the restarting nodes' ports to be free instead of
-  sleeping 300 ms. `a_cancel_the_disk_refuses_still_stops_the_call_and_cancel_call_says_not_durable` and
+  `call_issuer::test_hooks::reassertion_drained`; the queue's refusals are counted too). Its restarts, and
+  `a_cancelled_call_presented_again_after_a_wal_only_restart_is_refused_and_another_runs`'s, no longer sleep 300 ms:
+  each waits until nothing holds the previous instance's `TaskCtx` (a `Weak`'s strong count reaches 0), so its ports,
+  WAL and every journal lock, the evidence journal's among them, are free (#1064's review: a detached serve loop
+  holding the context 200 ms past shutdown failed the restart at the evidence journal's lock).
+  `a_cancel_the_disk_refuses_still_stops_the_call_and_cancel_call_says_not_durable` and
   `a_cancel_that_overtakes_its_call_refuses_the_call` share the race and wait too. Reproduced first: with the drain
   planted to wait until the term was revoked, the old crash and disk-refusal tests failed; with a 1.5 s planted delay,
-  the old crash test failed and the new forms pass.
+  the old crash test failed and the new forms pass; with `call_cancel::serve`'s loop planted to hold the context
+  200 ms (500 ms) after it ends, the old crash test (and the old WAL-only restart test) failed and the new forms pass.
 - **Behaviour change: a catalogue line in a substrate namespace is never installed** (2026-12-19, SR9;
   `docs/plans/external-security-review-2026-12-17.md` row SR9, closed on evidence). The provisioner refuses at
   eligibility, for every publisher, signed or not, a line providing a capability in `llm-meta`, `schedule`, `prov-shed`,

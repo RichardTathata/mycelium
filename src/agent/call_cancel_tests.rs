@@ -21,7 +21,7 @@
 
 use super::call_cancel::{self, CallSink, DoorCancel, CANCEL_RPC_KIND, MAX_MCP_CANCEL_ENTRIES};
 use super::call_issuer;
-use super::call_mint_tests::{node, pair_on_own_runtimes, until, Opts, F_MS, MCP, N};
+use super::call_mint_tests::{node, pair_on_own_runtimes, released, until, Opts, F_MS, MCP, N};
 use super::gateway_authority::call_checkpoint_key;
 use crate::mandate::authority::SignedRevocationCheckpoint;
 use crate::{CancelClass, NodeId};
@@ -1620,9 +1620,10 @@ async fn a_gateway_crash_between_the_forward_and_the_sync_leaves_no_record_and_a
     let kv_dir = kv_dir_under(&gdir.join("persist"));
     sabotage_exit_snapshot(&kv_dir);
     g.a.shutdown().await;
+    let old = Arc::downgrade(&g.a.task_ctx);
     drop(held);
     drop(g);
-    assert!(until(|| released(&[gport, ghttp], gport), Duration::from_secs(10)).await, "the gateway's ports are free for its restart");
+    assert!(released(old).await, "the gateway's previous instance let go of its context (its ports, WAL and journals)");
     restore_start_snapshot(&kv_dir);
     let g = node(gopts).await;
     let cp = call_checkpoint_key(&g.gateway(), &term);
@@ -1631,8 +1632,9 @@ async fn a_gateway_crash_between_the_forward_and_the_sync_leaves_no_record_and_a
 
     // The provider restarts: the revocation it held in memory is gone, and the envelope, inside its window, runs.
     p.a.shutdown().await;
+    let old = Arc::downgrade(&p.a.task_ctx);
     drop(p);
-    assert!(until(|| released(&[pport, phttp], pport), Duration::from_secs(10)).await, "the provider's ports are free for its restart");
+    assert!(released(old).await, "the provider's previous instance let go of its context (its ports and journals)");
     let p = node(popts).await;
     // STOPGAP for #746 (plan §9 O2, which stays open; the transport fix reverts this): the gateway may still hold a
     // writer whose connection goes to the provider's previous process, so its first anti-entropy reply to the restarted
@@ -1669,13 +1671,6 @@ async fn a_gateway_crash_between_the_forward_and_the_sync_leaves_no_record_and_a
     for d in [&cert_dir, &gdir, &pdir] {
         let _ = std::fs::remove_dir_all(d);
     }
-}
-
-/// Whether a node restarted in this process can bind its ports on 127.0.0.1 again (#1054: polled, not slept for): each
-/// TCP port in `tcp` (the gossip and gateway listeners) and the UDP port `udp` (SWIM's, the gossip port by default).
-/// Each probe is dropped at once.
-fn released(tcp: &[u16], udp: u16) -> bool {
-    tcp.iter().all(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok()) && std::net::UdpSocket::bind(("127.0.0.1", udp)).is_ok()
 }
 
 /// STOPGAP for #746 (plan §9 O2, open): whether a write at `from` reaches `to` within `within`, the write made again
