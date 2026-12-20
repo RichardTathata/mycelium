@@ -615,8 +615,8 @@ guard's lifetime (added Run 28 after exactly this race).
 
 ## Ports
 
-Use `crate::test_util::alloc_port` (process-unique, bind-verified, confined below the OS
-ephemeral floor — PR #110 retired the parallel-suite flake family). Never hardcode.
+Use `crate::test_util::alloc_port` (process-unique, leased against other test processes since #1061,
+bind-verified, confined below the OS ephemeral floor — PR #110 retired the parallel-suite flake family). Never hardcode.
 
 **A shell harness that hard-codes ports keeps them below 16000** (below the ephemeral floor and below
 `alloc_port`'s 16000..32000). A port inside the ephemeral range can be taken as the *source* port of any outbound
@@ -691,13 +691,36 @@ Two other ways to get a refusing port do not work:
 
 A UDP node that must not answer is a socket held and never read (`swim.rs::dead_node`).
 
-**`alloc_port` is not exclusive across processes, and a collision there is silent.** Its 16000..32000 windows are
-seeded by pid, and two concurrent `cargo test` binaries (CI's parallel steps, or a local run beside another worktree's)
-can land on the same number. The node's listener sets `SO_REUSEADDR` *and* `SO_REUSEPORT`
-(`src/agent/tasks.rs::new_listener`). So when two nodes in two processes bind one port, **both binds succeed** (seen on macOS;
-Linux allows it for the same user), **and incoming connections reach either node**. That is not `AddrInUse`: a test sees peers it never configured, or
-frames that go missing. The pid-seeded windows make this unlikely, not impossible. Suspect it when an unexplained
-membership or delivery failure only shows under concurrent runs.
+**`alloc_port` is exclusive across processes, by lease (#1061).** Its 16000..32000 windows are seeded by pid, and two
+concurrent test processes (CI's parallel steps, or a local run beside another worktree's) could land on the same
+number: the number is free between the bind-verify and the node's bind, which for a multi-node harness spans every
+earlier node's whole start. The node's listener sets `SO_REUSEADDR` *and* `SO_REUSEPORT`
+(`src/agent/tasks.rs::new_listener`), so **both binds succeeded** and incoming connections reached either node; and
+every test directory keyed by the port alone (`mycelium-votes2p-{port}`, `k2-fleet-{port}`, …) was shared, so one
+process's `remove_dir_all` or WAL ownership lock refused the other's `start()` with `field 'persistence'` (#1061's
+two `consensus_votes_to_proposer_tests` failures). Now the band is leased in 250 blocks of 64
+(`tests/support/port_lease.rs`, the one copy, included by `src/test_util.rs::alloc_port` and `tests/support/ports.rs`):
+- a process hands out a number only from a block it holds an OS lock on (`<temp>/mycelium-port-leases/block-N.lock`,
+  held until it exits), and **each number of a block once** — a used-up block is never re-entered;
+- when its blocks are used up it leases another, retrying every block another process held before (it may have
+  exited);
+- when no block is left it **panics, naming the counts** (its own blocks, the others held), rather than reissue a
+  number. **The limit:** a full root-crate lib run leases about 36 blocks (measured 2026-12-20), so about six full
+  suites fit on one host at once; a seventh may hit the panic. Run fewer;
+- a lease file that cannot be opened or locked for any reason but another holder leaves that block unleased
+  (bind-verify alone, as before), logged once on stderr;
+- on a shared `/tmp` (#1065's review): the lease directory is used only if it is a real directory of mode `1777`
+  (a process that creates or owns it makes it so). Another user's directory that is not `1777`, a symlink in its
+  place, or a lease file that is not a regular file leaves the block unleased and logged. An existing lease file is
+  opened read-only, so another user's block files still serve; a missing one is created with `O_CREAT | O_EXCL`, so a
+  symlink planted at its name is never followed (`a_symlink_planted_at_a_lease_file_is_not_followed`);
+- on a network filesystem the locks do not exclude other hosts (and on Linux NFS they are per process), which does
+  not matter for loopback ports.
+
+Pinned by `a_port_block_another_process_leases_is_never_handed_out` and
+`a_process_never_reissues_a_port_and_retries_a_released_block` (`src/test_util.rs`). A port-keyed test directory is therefore this
+process's. Not covered: an allocator that takes no lease (`src/faults.rs`'s production `free_ports`, an unrelated
+program).
 
 ## Replay — its own page
 
