@@ -44,8 +44,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and `require_reviewers` (`mycelium-wasm-host`) now return a `#[must_use]` `Result<(), TrustListError>`: accepted
   before the provisioner's first `provision_round`, refused by name after it (`TrustListError::FixedAfterFirstRound`,
   reason `fixed_after_first_round`) with the list unchanged. Before, a narrowed list took effect for new installs only
-  and left the installs it no longer admitted serving. A change of list — a publisher's key rotation included — is now
-  a restart, which re-decides, as a stem's already was. **Source break under `-D warnings`:** a call as a bare
+  and left the installs it no longer admitted serving. A refusal is warned and counted
+  (`mycelium_artifact_trust_list_refused_total{setter}`, new); a refused *first* `require_provenance` leaves the
+  empty list, which still accepts any signer. A change of list — a publisher's key rotation included — is now a new
+  `Provisioner` (in process, with an availability gap while it re-installs, or on restart), which re-decides, as a
+  stem's restart already did. **Source break under `-D warnings`:** a call as a bare
   statement warns `unused_must_use`, so a build that denies warnings fails until the `Result` is handled. The stem and
   the coop `provisioning` example handle it. SR4's pin `a_live_install_is_not_re_decided_when_the_trust_list_changes`
   is reworked in the open as `a_trust_list_cannot_be_narrowed_under_a_live_install`. Upgrade note: `deprecations.md`

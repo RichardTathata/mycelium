@@ -186,6 +186,7 @@ the notice.
 | 235 | a publisher whose catalogue line provides a capability in `llm-meta`, `schedule`, `prov-shed`, `artifact` or `locality`, or names a plumbing mark (`{x}.primary`, `.secondary`, `.candidate`, `.curator`, `{ns}/loading`, `{ns}/installable`, `reason/blob-cache`), and a stem that installed one; a dashboard or alert on rule `prov.eligible`'s revision | unreleased (SR9) | re-publish the line under a namespace of your own; read `prov.eligible` rev 6 | **No** — a refusal at election (`reserved_namespace`); `SUBSTRATE_NAMESPACES`, `is_substrate_namespace`, `is_plumbing_capability` and `is_reserved_for_the_substrate` are new and additive |
 | 236 | an operator or embedder whose node serves an MCP tool `x` natively, through a declared `[[mcp_bridge]]` or a gateway client's `mcp/provide` stream, and also installs a catalogue component `tool/x` and relied on the installed one answering `tools/call x`; a trace consumer keyed on `prov.activation`'s revision | unreleased (SR10) | rename one of the two tools, or stop serving the node's own `x` where the installed one should answer; watch `mycelium_artifact_tool_name_held_total` and `mycelium_mcp_bridge_names_displaced_total`; read `prov.activation` at rev 4 | **No** — a behaviour change at activation and at a declared bridge's connect (the operator's declaration outranks an install); new and additive, no source break: `McpHandle::register_mcp_tool_unstoppable_vacant`, `McpToolRefused` and `kv_persist::Vacancy` ([§236](#236-an-installed-tool-registers-only-into-a-vacant-mcp-name-unreleased-sr10)) |
 | 237 | a component published as a proposal (`proposed = true`) that, in the shadow lane, read or wrote the accepted incumbent's KV subtree or emitted in its signal family; a publisher whose catalogue line provides a capability in a namespace ending `.shadow`; a dashboard or alert on `mycelium_artifact_catalog_lines_refused_total{reason}` or on the revisions of `prov.demand_response`, `prov.presence_floor` or `host.emit_admission` | unreleased (SR6) | compare a shadow on its own state, or accept it to give it the incumbent's; re-publish such a line under a namespace that does not end `.shadow`; read `prov.demand_response` rev 5, `prov.presence_floor` rev 6, `host.emit_admission` rev 3 and the new reason `shadow_namespace` | **No** — a behaviour change at install and at load; `mycelium_wasm_host::shadow_namespace` is new and additive ([§237](#237-a-shadow-keeps-its-own-state-a-line-in-a-shadow-namespace-is-refused-unreleased-sr6)) |
+| 238 | an embedder that calls `Provisioner::require_provenance` or `require_reviewers`, as a bare statement or after the provisioner's first `provision_round` (to rotate a publisher's key, add a reviewer, narrow a list) | unreleased (SR7) | handle the `Result` (`?` or `.expect`) and set both lists before the first round; to change a list, build a new `Provisioner` with it (in process, with an availability gap while it re-installs, or on restart) | Partly — a bare-statement call warns `unused_must_use`, so **a build with `-D warnings` fails** and any other build warns; the refusal itself is at run time, warned and counted (`mycelium_artifact_trust_list_refused_total{setter}`) ([§238](#238-a-provisioners-trust-lists-are-fixed-after-its-first-round-unreleased-sr7)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -10587,8 +10588,11 @@ three rules. Read the new `shadow_namespace` reason.
 `Result<(), TrustListError>` instead of `()`, and the `Result` is `#[must_use]`. A call **before** the provisioner's
 first `provision_round` is accepted as before, and a later call before it still replaces the list. A call **after** it
 — once a round has run on an open provisioner — is **refused by name**: `TrustListError::FixedAfterFirstRound { setter }`,
-stable reason `fixed_after_first_round` (`TrustListError::reason`), a message naming the setter; the list the
-provisioner holds is unchanged. The two lists close together, at the first round, whichever was set. `TrustListError`
+stable reason `fixed_after_first_round` (`TrustListError::reason`), a message naming the setter, a warn log and a
+tick of `mycelium_artifact_trust_list_refused_total{setter}`; the list the provisioner holds is unchanged. **A refused
+call leaves the provisioner as it was** — so a *first* `require_provenance` made after a round leaves the publisher list
+empty, and an empty list still accepts any signer, as it always has: a caller that discards the `Result` (`let _ =`)
+gets no provenance, said only by the warning and the counter. The two lists close together, at the first round, whichever was set. `TrustListError`
 is new, `#[non_exhaustive]`, `Display` + `std::error::Error`, exported from the crate root.
 
 Before, a later call took effect for new installs only: a round reads provenance (and a proposal's acceptance) before
@@ -10598,15 +10602,17 @@ serving, until a probe failure reinstalled them through provenance (SR4's pin).
 **Why.** A node's trust list is its operator's promise about what the node runs. A stem's list was already fixed for
 the life of its process (its provisioner moves into the ticker, SIGHUP re-reads only egress); a library's could be
 narrowed under live installs, leaving the node's behaviour and its stated policy in disagreement. A change of list is
-now a **restart**, the point that already re-decides what is hosted against the new list
-(`a_provisioner_started_again_re_decides_against_its_own_trust_list`). Counting and withdrawing after a narrowing was
+now a **new `Provisioner`** — in process, with an availability gap while it re-installs (dropping the old one shuts it
+down and withdraws everything it hosts), or on restart — which reads provenance afresh and so re-decides what is hosted
+against the new list (`a_provisioner_started_again_re_decides_against_its_own_trust_list`). Counting and withdrawing after a narrowing was
 rejected: it would withdraw a rotating publisher's installs before the new key's lines arrive, or need a grace only an
 embedder would set (plan row SR7, option (a)).
 
 **Who is affected.** An embedder that builds a `Provisioner` in code. A stem is not: it sets both lists before its first
 round and handles the `Result` (`stem.rs`). An embedder that called either setter after `provision_round` — to rotate a
-publisher's key, add a reviewer, or narrow the list — now gets the refusal and must restart the provisioner (a new
-`Provisioner` on a new process) with the new list. No wire change.
+publisher's key, add a reviewer, or narrow the list — now gets the refusal and builds a new `Provisioner` with the new
+list (in process, with an availability gap while it re-installs, or on restart). A dashboard may watch
+`mycelium_artifact_trust_list_refused_total` (new). No wire change.
 
 **Will the compiler tell me?** **Yes, as a warning — and under `-D warnings` the build fails.** A call written as a
 bare statement, `prov.require_provenance(keys);`, compiles with an `unused_must_use` warning; a build that denies
@@ -10615,11 +10621,13 @@ build** on it. A caller that used the `()` as a value (`let () = …`, a match o
 itself is at run time.
 
 **What you do.** Set both lists before the first round and handle the result:
-`prov.require_provenance(keys)?` (or `.expect("before the first round")`). To change a list, restart with the new one.
+`prov.require_provenance(keys)?` (or `.expect("before the first round")`). To change a list, drop the provisioner and
+build a new one with it, or restart.
 
 - ***Check:*** `cargo test -p mycelium-wasm-host --lib -- require_provenance_after_the_first_round_is_refused_by_name
   require_reviewers_after_the_first_round_is_refused_by_name trust_lists_set_before_the_first_round_are_accepted_and_replaced
-  a_trust_list_cannot_be_narrowed_under_a_live_install a_provisioner_started_again_re_decides_against_its_own_trust_list`.
+  a_trust_list_cannot_be_narrowed_under_a_live_install a_provisioner_started_again_re_decides_against_its_own_trust_list
+  a_refused_trust_list_call_is_counted_by_setter`.
 - **Code:** `mycelium-wasm-host/src/provisioner.rs` (`TrustListError`, `Provisioner::require_provenance`,
   `Provisioner::require_reviewers`, `trust_list_open`), `mycelium-wasm-host/src/stem.rs` (the stem's two calls),
   `examples/coop/src/bin/provisioning.rs`.

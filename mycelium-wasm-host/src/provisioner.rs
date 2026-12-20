@@ -243,12 +243,14 @@ struct LiveHosted {
 /// SR7: why [`Provisioner::require_provenance`] or [`Provisioner::require_reviewers`] refused a call. A node's trust list
 /// is a promise fixed for the life of its process, as a stem's already is: once the provisioner has run its first
 /// [`provision_round`](Provisioner::provision_round), a call is refused by name and the list it holds is unchanged. A
-/// change of list is a restart, which re-decides what is hosted against the new list
+/// change of list is a new `Provisioner` — in process, with an availability gap while it re-installs, or on restart —
+/// which re-decides what is hosted against the new list
 /// (`deprecations.md` §238).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TrustListError {
     /// The provisioner has run a round: its list — `setter` names which — is fixed.
+    #[non_exhaustive]
     FixedAfterFirstRound {
         /// The setter refused: `"require_provenance"` or `"require_reviewers"`.
         setter: &'static str,
@@ -270,7 +272,7 @@ impl std::fmt::Display for TrustListError {
             TrustListError::FixedAfterFirstRound { setter } => write!(
                 f,
                 "Provisioner::{setter} refused ({}): the trust list is fixed after the provisioner's first round; a \
-                 change of list is a restart, which re-decides what is hosted",
+                 change of list is a new Provisioner (in process, or on restart), which re-decides what is hosted",
                 self.reason()
             ),
         }
@@ -745,8 +747,8 @@ impl Provisioner {
     ///
     /// **SR7: call it before the first [`provision_round`](Self::provision_round).** After it, the call is refused
     /// ([`TrustListError::FixedAfterFirstRound`]) and the list is unchanged: a promoted proposal is never re-decided
-    /// in process, so a change of reviewers is a restart (`deprecations.md` §238). Before it, a later call replaces
-    /// the list.
+    /// in process, so a change of reviewers is a new provisioner, or a restart (`deprecations.md` §238). Before it, a
+    /// later call replaces the list. A refusal is warned and counted (`mycelium_artifact_trust_list_refused_total`).
     #[must_use = "a call after the provisioner's first round is refused and leaves the reviewer list unchanged"]
     pub fn require_reviewers(&mut self, reviewers: Vec<[u8; 32]>) -> Result<(), TrustListError> {
         self.trust_list_open("require_reviewers")?;
@@ -755,9 +757,14 @@ impl Provisioner {
     }
 
     /// SR7: the trust lists are open until the first round has run (`rounds` counts rounds that ran past the shutdown
-    /// check; a round and a setter both take `&mut self`, so they cannot interleave).
+    /// check; a round and a setter both take `&mut self`, so they cannot interleave). A refusal is warned and counted,
+    /// `mycelium_artifact_trust_list_refused_total{setter}` (review round 1, F5): a caller that discards the `Result` of
+    /// a *first* `require_provenance` keeps the empty list, which accepts any signer, so the refusal must not be silent.
     fn trust_list_open(&self, setter: &'static str) -> Result<(), TrustListError> {
         if self.rounds > 0 {
+            metrics::counter!("mycelium_artifact_trust_list_refused_total", "setter" => setter).increment(1);
+            tracing::warn!(setter, "Provisioner::{setter} after the first round: refused, the list is unchanged — a change \
+                of list is a new Provisioner (deprecations.md §238)");
             return Err(TrustListError::FixedAfterFirstRound { setter });
         }
         Ok(())
@@ -796,8 +803,10 @@ impl Provisioner {
     /// **SR7: call it before the first [`provision_round`](Self::provision_round).** After it, the call is refused
     /// ([`TrustListError::FixedAfterFirstRound`]) and the list is unchanged: a round reads provenance only for a new
     /// install, so a narrowed list in process would leave what the old list admitted serving. A change of list —
-    /// a publisher's key rotation included — is a restart, which re-decides (`deprecations.md` §238). Before it, a
-    /// later call replaces the list.
+    /// a publisher's key rotation included — is a new provisioner (dropping this one withdraws what it hosts), or a
+    /// restart, which re-decides (`deprecations.md` §238). Before it, a later call replaces the list. A refusal is
+    /// warned and counted (`mycelium_artifact_trust_list_refused_total`), and leaves the provisioner as it was: a refused
+    /// *first* call leaves the list empty, which accepts any signer — so handle the `Result`.
     #[must_use = "a call after the provisioner's first round is refused and leaves the trust list unchanged"]
     pub fn require_provenance(&mut self, trusted: Vec<[u8; 32]>) -> Result<(), TrustListError> {
         self.trust_list_open("require_provenance")?;
@@ -5934,6 +5943,38 @@ mod tests {
         assert_eq!(prov.trusted_publishers, vec![[6u8; 32], [7u8; 32]], "the later call replaced the list");
         assert!(prov.trusted_reviewers.is_empty());
         agent.shutdown().await;
+    }
+
+    /// SR7 review round 1, F5: **a refused setter is counted and warned, by setter.** A caller that discards the
+    /// `Result` (`let _ =`) of a *first* `require_provenance` made after a round keeps an empty list, which accepts any
+    /// signer — the refusal stays a refusal (option (b)); what this pins is that it is not silent:
+    /// `mycelium_artifact_trust_list_refused_total{setter}` ticks once per refused call. Seen failing first: before the
+    /// counter, the snapshot held no such series.
+    #[test]
+    fn a_refused_trust_list_call_is_counted_by_setter() {
+        use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, || {
+            let host = Arc::new(WasmHost::new().expect("engine"));
+            let mut prov = Provisioner::new(unstarted_agent(), host, InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0)
+                .expect("provisioner");
+            assert_eq!(prov.provision_round(), 0);
+            let _ = prov.require_provenance(vec![[9u8; 32]]);
+            let _ = prov.require_provenance(vec![[9u8; 32]]);
+            let _ = prov.require_reviewers(vec![[9u8; 32]]);
+            assert!(prov.trusted_publishers.is_empty(), "refused: the empty list stands (it accepts any signer, as before)");
+        });
+        let snapshot = snapshotter.snapshot().into_vec();
+        let count = |setter: &str| {
+            snapshot.iter().find_map(|(key, _, _, value)| {
+                (key.key().name() == "mycelium_artifact_trust_list_refused_total"
+                    && key.key().labels().any(|l| l.key() == "setter" && l.value() == setter))
+                .then(|| match value { DebugValue::Counter(n) => *n, other => panic!("{other:?}") })
+            })
+        };
+        assert_eq!(count("require_provenance"), Some(2), "{snapshot:?}");
+        assert_eq!(count("require_reviewers"), Some(1), "{snapshot:?}");
     }
 
     /// SR4, lifecycle: **a provisioner started again re-decides against its own trust list.** What a provisioner hosts is
