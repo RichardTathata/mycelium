@@ -10878,8 +10878,9 @@ announced.
     the call it names and its caller, not signed;
   - the grant request door, `POST /gateway/grants/request`: the request is not signed; the grant it leads to is
     presented with a possession proof by the client's key;
-  - the KV routes, the signal routes, `/gateway/rpc/call`, `/gateway/scatter` and `/gateway/overlay/emit_reliable`
-    (which refuse `mcp.invoke` and `skill.invoke` as protected kinds), and a companion route that calls
+  - the KV routes, the signal routes, and the raw routes `/gateway/rpc/call`, `/gateway/scatter`,
+    `/gateway/overlay/emit_reliable`, `/gateway/mailbox/deliver` and `/gateway/shard/emit` (which refuse `mcp.invoke`
+    and `skill.invoke` as protected kinds), and a companion route that calls
     `gateway_preflight`: none carries a client signature.
 - **Whether a principal has a certificate on record is its mark**, the newest issuance this node has read for it
   (`ClientCertLedger::mark`), a floor that is only ever raised:

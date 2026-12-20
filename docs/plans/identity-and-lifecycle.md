@@ -3765,8 +3765,12 @@ Items found while building a row that the row does not own. Each names its home,
       `/gateway/llm/stream`, which refuse a signature, `client_signature_unbound`, so a holder cannot sign there),
       `/gateway/federation/call` (`call_as`, no client signature; the partner holds no certificate for the principal),
       the cancel doors (`notifications/cancelled`, `tasks/cancel`), the grant request door, the KV, signal and raw RPC
-      routes (`/gateway/rpc/call`, `/gateway/scatter`, `/gateway/overlay/emit_reliable` refuse the two invoke kinds)
-      and a companion route calling `gateway_preflight`. Each is listed as *not refused* in §242 and on the feature page.
+      routes (`/gateway/rpc/call`, `/gateway/scatter`, `/gateway/overlay/emit_reliable`, `/gateway/mailbox/deliver`,
+      `/gateway/shard/emit` refuse the two invoke kinds), a companion route calling `gateway_preflight`, **and every
+      other gateway route** — none reads `cs`: among them the overlay, govern and consensus routes (lock, elect,
+      `cross_group_propose`), `/gateway/schedules/*`, `/gateway/mcp/provide`, `/gateway/rpc/serve` and
+      `/gateway/rpc/respond`, `/gateway/prompts`, `/gateway/capability/*`, and the companions' routers (tuple-space,
+      blackboard) (#1063's review round 2, N1). Listed as *not refused* in §242 and on the feature page.
     - **Stated, not changed (S2):** "on record" is `ClientCertLedger::mark`, a floor only ever raised — enrolment is
       one-way; a node without `[persistence]` restarting while the record is hidden serves unsigned until anti-entropy
       (fails open, uncounted); a client not re-issued at a CA narrowing is locked out (fails closed). §242, the feature
