@@ -624,6 +624,14 @@ pub fn names_the_shadow_lane(name: &str) -> bool {
     name.ends_with(SHADOW_SUFFIX)
 }
 
+/// Is `namespace` one the shadow lane keeps its state in (SR6)? A proposal of `ns/x` in the shadow lane reads and writes
+/// `comp/{node}/{ns}.shadow/…` and emits under `comp/{ns}.shadow/…` (`provisioner::shadow_namespace`), so a catalogue line
+/// providing a capability in `{ns}.shadow` would share the shadow's subtree and signal family. Such a namespace is
+/// reserved as the name suffix is: refused at [`InstallableCatalog::from_kv`] and by `provision_round`.
+pub fn in_a_shadow_namespace(namespace: &str) -> bool {
+    namespace.ends_with(SHADOW_SUFFIX)
+}
+
 #[derive(Default, Clone)]
 pub struct InstallableCatalog {
     entries: Vec<InstallableEntry>,
@@ -651,7 +659,10 @@ impl InstallableCatalog {
     /// A line whose capability name ends `.shadow` is **refused here, by name** (ER4-F2): that suffix is the shadow
     /// lane's (`names_the_shadow_lane`, which this crate does not export), so such a line would hold the name a proposal of `x` is served under. It is
     /// counted (`mycelium_artifact_catalog_lines_refused_total{reason="shadow_name"}`) and logged at debug — a stem
-    /// reloads the catalogue every tick — and `provision_round` refuses one in a catalogue built in code.
+    /// reloads the catalogue every tick — and `provision_round` refuses one in a catalogue built in code. A line whose
+    /// **namespace** ends `.shadow` is refused the same way (SR6, `in_a_shadow_namespace`, not exported either): the shadow
+    /// lane keeps its state in `{ns}.shadow` ([`shadow_namespace`](crate::shadow_namespace)). Counted
+    /// `{reason="shadow_namespace"}`.
     pub fn from_kv(kv: &KvHandle) -> Self {
         let mut cat = Self::new();
         for (_key, bytes) in kv.scan_prefix(INSTALLABLE_PREFIX) {
@@ -660,6 +671,12 @@ impl InstallableCatalog {
                     metrics::counter!("mycelium_artifact_catalog_lines_refused_total", "reason" => "shadow_name").increment(1);
                     tracing::debug!(ns = %entry.provides.namespace, name = %entry.provides.name, artifact = %entry.artifact,
                         "catalogue line refused: a name ending `.shadow` is the shadow lane's");
+                    continue;
+                }
+                if in_a_shadow_namespace(&entry.provides.namespace) {
+                    metrics::counter!("mycelium_artifact_catalog_lines_refused_total", "reason" => "shadow_namespace").increment(1);
+                    tracing::debug!(ns = %entry.provides.namespace, name = %entry.provides.name, artifact = %entry.artifact,
+                        "catalogue line refused: a namespace ending `.shadow` holds the shadow lane's state");
                     continue;
                 }
                 cat.add(entry);

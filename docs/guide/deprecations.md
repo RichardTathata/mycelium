@@ -185,6 +185,7 @@ the notice.
 | 234 | an operator of a stem whose `[hosts]` names `wasm-component` and whose catalogue holds an entry that declares `mem_bytes`; a dashboard or alert on `mycelium_artifact_ineligible_skips_total{reason}` or on rule `prov.eligible`'s revision; a `HostsDecl` struct literal without `..Default::default()`; an embedder that registers `confinement_guarantee` / `egress_guarantee`, calls `Provisioner::new`, or runs a provisioner looser than the host policy it attaches; an operator of a stem under `secure-single-domain` or `secure-multi-domain`; a tool that pins `secure-single-domain` rev 6 or `secure-multi-domain` rev 2 | unreleased (SR3) | check each wasm entry's signed `mem_bytes` is at least what the component uses (or `0`), and set `[hosts].memory_limit_bytes` at or above the largest you host; read `prov.eligible` rev 5: the new reasons `memory_cap`, `policy_provenance` and `policy_fuel`; `..Default::default()`; call `mycelium_wasm_host::attach_before_start` before `start()` instead of registering the `stem.activation_*` guarantees, handle `Provisioner::new`'s `Result`; under the profiles' new revisions (rev 7 / rev 3) set `[hosts].fuel_per_call` where a non-operator publisher is trusted, keep `trusted_publishers` non-empty without `accept_unsigned`, `call_deadline_ms` at most 60 000, and every `[[activation]]` confined | **No** — a behaviour change at install, at election and at `start()` under the production profiles, and an additive field; **yes** for an exhaustive `HostsDecl` literal, `Provisioner::new`'s `Result`, and the two renamed functions (`confinement_guarantee` → `confinement_assessment`, `egress_guarantee` → `egress_assessment`), which will not compile ([§234](#234-the-capability-hosts-confinement-unreleased-sr3)) |
 | 235 | a publisher whose catalogue line provides a capability in `llm-meta`, `schedule`, `prov-shed`, `artifact` or `locality`, or names a plumbing mark (`{x}.primary`, `.secondary`, `.candidate`, `.curator`, `{ns}/loading`, `{ns}/installable`, `reason/blob-cache`), and a stem that installed one; a dashboard or alert on rule `prov.eligible`'s revision | unreleased (SR9) | re-publish the line under a namespace of your own; read `prov.eligible` rev 6 | **No** — a refusal at election (`reserved_namespace`); `SUBSTRATE_NAMESPACES`, `is_substrate_namespace`, `is_plumbing_capability` and `is_reserved_for_the_substrate` are new and additive |
 | 236 | an operator or embedder whose node serves an MCP tool `x` natively, through a declared `[[mcp_bridge]]` or a gateway client's `mcp/provide` stream, and also installs a catalogue component `tool/x` and relied on the installed one answering `tools/call x`; a trace consumer keyed on `prov.activation`'s revision | unreleased (SR10) | rename one of the two tools, or stop serving the node's own `x` where the installed one should answer; watch `mycelium_artifact_tool_name_held_total` and `mycelium_mcp_bridge_names_displaced_total`; read `prov.activation` at rev 4 | **No** — a behaviour change at activation and at a declared bridge's connect (the operator's declaration outranks an install); new and additive, no source break: `McpHandle::register_mcp_tool_unstoppable_vacant`, `McpToolRefused` and `kv_persist::Vacancy` ([§236](#236-an-installed-tool-registers-only-into-a-vacant-mcp-name-unreleased-sr10)) |
+| 237 | a component published as a proposal (`proposed = true`) that, in the shadow lane, read or wrote the accepted incumbent's KV subtree or emitted in its signal family; a publisher whose catalogue line provides a capability in a namespace ending `.shadow`; a dashboard or alert on `mycelium_artifact_catalog_lines_refused_total{reason}` or on the revisions of `prov.demand_response`, `prov.presence_floor` or `host.emit_admission` | unreleased (SR6) | compare a shadow on its own state, or accept it to give it the incumbent's; re-publish such a line under a namespace that does not end `.shadow`; read `prov.demand_response` rev 5, `prov.presence_floor` rev 6, `host.emit_admission` rev 3 and the new reason `shadow_namespace` | **No** — a behaviour change at install and at load; `mycelium_wasm_host::shadow_namespace` is new and additive ([§237](#237-a-shadow-keeps-its-own-state-a-line-in-a-shadow-namespace-is-refused-unreleased-sr6)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -10535,3 +10536,47 @@ at rev 4.
   `mycelium-wasm-host/src/rules.rs` (`prov.activation` rev 4), `src/agent/mcp_handle.rs`
   (`register_mcp_tool_unstoppable_vacant`, `McpToolRefused`, `connect_bridged`), `src/agent/mcp_declared.rs`
   (`names_displaced`), `mycelium-core/src/kv_persist.rs` (`Vacancy`).
+
+## 237. A shadow keeps its own state; a line in a shadow namespace is refused (unreleased, SR6)
+
+SR6 (`docs/plans/external-security-review-2026-12-17.md`, decided 2026-12-19).
+
+**Before.** A proposal no listed reviewer had accepted ran in the shadow lane as `{ns}/{name}.shadow`, but its instance
+was confined by the entry's own namespace: it read and wrote `comp/{node}/{ns}/…`, the subtree the accepted incumbent
+of `{ns}/{name}` (and every other live install in `{ns}` on the node) reads and writes, and it could emit under
+`comp/{ns}/…`, the incumbent's signal family. A catalogue line could provide a capability in a namespace ending
+`.shadow`.
+
+**Now.**
+- A shadow-lane install is confined to the namespace **`{ns}.shadow`**: its KV subtree is `comp/{node}/{ns}.shadow/…`
+  and it emits only under `comp/{ns}.shadow/…` (`WasmComponentRuntime::install`, `state_namespace`; the first instance
+  and every replacement). Its advertised name and call kind are unchanged: `{ns}/{name}.shadow`,
+  `cap.invoke/{ns}/{name}.shadow`. A live install is unchanged. Rule `host.emit_admission` is **rev 3**.
+- A catalogue line whose **namespace** ends `.shadow` is refused as a name ending `.shadow` is (§157):
+  `InstallableCatalog::from_kv` drops it, counted `mycelium_artifact_catalog_lines_refused_total{reason="shadow_namespace"}`
+  and logged at debug; `provision_round` refuses one in a catalogue built in code, and a `[[presence]]` floor in such a
+  namespace, as `reserved_name` (`prov.demand_response` **rev 5**, `prov.presence_floor` **rev 6**).
+
+**Why.** The incumbent's state is what the node promises the incumbent's callers. An unaccepted proposal has promised
+them nothing, and only a listed reviewer's acceptance lets it act for them, so it must not be able to change what they
+read. The namespace a shadow keeps its state in is one no catalogue line can provide, so nothing else shares it.
+
+**Who is affected.** A proposal whose comparison relied on reading the incumbent's state: a shadow now starts from an
+empty subtree of its own (accept it to give it the incumbent's). A consumer listening for a shadow's emits under
+`comp/{ns}/…`: they are refused there (`mycelium_wasm_host_emits_refused_total{reason="foreign_kind"}`); listen under
+`comp/{ns}.shadow/…`. A publisher of a line in a `….shadow` namespace: it is no longer installed. No shipped example,
+fixture or companion does any of these. No wire, key or value format changes; a mixed fleet sees each node confine its
+own shadows.
+
+**Will the compiler tell me?** **No** — a behaviour change at install and at load. New and additive:
+`mycelium_wasm_host::shadow_namespace(ns)`, beside `shadow_name`: the namespace whose subtree and family a shadow keeps.
+
+**What you do.** Re-publish a line in a `….shadow` namespace under another namespace. Move a pinned revision of the
+three rules. Read the new `shadow_namespace` reason.
+
+- ***Check:*** `cargo test -p mycelium-wasm-host --lib -- a_shadow_cannot_read_or_write_the_incumbents_subtree
+  a_catalogue_line_in_a_shadow_namespace_is_refused a_shadow_emits_only_in_its_own_family
+  a_shadow_lane_install_runs_under_the_live_lanes_fuel_and_in_its_own_kv_subtree`.
+- **Code:** `mycelium-wasm-host/src/runtime.rs` (`state_namespace`, `install_state`),
+  `mycelium-wasm-host/src/provisioner.rs` (`shadow_namespace`, `provision_round`), `mycelium-wasm-host/src/catalog.rs`
+  (`in_a_shadow_namespace`, `from_kv`), `mycelium-wasm-host/src/rules.rs`.

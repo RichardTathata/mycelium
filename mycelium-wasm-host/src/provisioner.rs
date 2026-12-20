@@ -246,6 +246,15 @@ pub fn shadow_name(name: &str) -> String {
     format!("{name}.shadow")
 }
 
+/// The namespace a shadow-lane install keeps its state in (SR6): `{ns}.shadow`. A proposal of `ns/x` is advertised and
+/// called as `ns/{x}.shadow`, but its KV subtree is `comp/{node}/{ns}.shadow/…` and its signal family
+/// `comp/{ns}.shadow/…` — never the accepted incumbent's `comp/{node}/{ns}/…` and `comp/{ns}/…`. No catalogue line can
+/// provide a capability in such a namespace (`catalog::in_a_shadow_namespace`, refused at `from_kv` and by
+/// `provision_round`), so the shadow's state is its own.
+pub fn shadow_namespace(namespace: &str) -> String {
+    format!("{namespace}{}", crate::catalog::SHADOW_SUFFIX)
+}
+
 /// A **capability-presence invariant** (M14 supervision): keep at least `min_providers` live
 /// providers of `filter` across the fleet. A standing desired-state, independent of organic demand
 /// — it is what makes provisioning *self-healing*: a provider that dies has its `cap/` entry
@@ -1398,7 +1407,9 @@ impl Provisioner {
             // ER4-F2: a name ending `.shadow` is the shadow lane's — a line providing `x.shadow` would hold the name a
             // proposal of `x` is served under. `InstallableCatalog::from_kv` refuses it at load; a catalogue built in
             // code is refused here, by name, before anything else is read.
-            if crate::catalog::names_the_shadow_lane(&entry.provides.name) {
+            // SR6: so is a namespace ending `.shadow` — the shadow lane keeps a proposal of `ns/x`'s state there
+            // (`shadow_namespace`), and a line providing `ns.shadow/y` would share it.
+            if crate::catalog::names_the_shadow_lane(&entry.provides.name) || crate::catalog::in_a_shadow_namespace(&entry.provides.namespace) {
                 if let Some(t) = self.round_trace() {
                     t.record("prov.demand_response", OutcomeKind::Refusal, "reserved_name", target, Vec::new(), None);
                 }
@@ -1521,8 +1532,9 @@ impl Provisioner {
             // so `providers` reflects only currently-live providers (this is the self-heal trigger).
             let target = format!("{}/{}", policy.filter.namespace, policy.filter.name);
             // ER4-F2: a floor on a `.shadow` name could only be met by a line the catalogue refuses (a filter matches
-            // the name exactly), so it is refused by name and installs nothing.
-            if crate::catalog::names_the_shadow_lane(&policy.filter.name) {
+            // the name exactly), so it is refused by name and installs nothing. SR6: likewise a floor in a namespace
+            // ending `.shadow`, which would otherwise install a line the demand pass refuses.
+            if crate::catalog::names_the_shadow_lane(&policy.filter.name) || crate::catalog::in_a_shadow_namespace(&policy.filter.namespace) {
                 if let Some(t) = self.round_trace() {
                     t.record("prov.presence_floor", OutcomeKind::Refusal, "reserved_name", target, Vec::new(), None);
                 }
@@ -5845,17 +5857,18 @@ mod tests {
     }
 
     /// SR4, reviewer acceptance (D20) and confinement: **a shadow-lane install runs under the live lane's fuel, and in its
-    /// namespace's KV subtree.** Two proposals, one by an agent publisher and one by an operator publisher, no reviewer
+    /// own KV subtree.** Two proposals, one by an agent publisher and one by an operator publisher, no reviewer
     /// listed, under demand: both load into the shadow lane. Called by its shadow name, the agent's looping one is stopped
     /// at the agent budget — fuel by signer, as in the live lane — and the record names `text/spin.shadow`; the operator's
-    /// echo, unmetered as configured, writes `last-input` at `comp/{node}/text/` — the subtree every `text/*` install on this
-    /// node, the accepted incumbent included, reads and writes, since `install_state` confines by namespace and the shadow
-    /// keeps the entry's namespace. The fuel, deadline and memory limit are the live lane's because the shadow goes through
-    /// the same runtime and `install_state` (`try_start_install_as`, `WasmComponentRuntime::install`); its kind
-    /// `cap.invoke/{ns}/{name}.shadow` is decided at an enforcing provider as its own resource
-    /// (`a_hosted_capability_is_derived_from_its_kind`). The shared subtree is the gap proposed row SR6 holds.
+    /// echo, unmetered as configured, writes `last-input` at `comp/{node}/text.shadow/` — the shadow lane's own subtree
+    /// (SR6, `state_namespace`), not `comp/{node}/text/`, which the accepted incumbent reads and writes. The fuel, deadline
+    /// and memory limit are the live lane's because the shadow goes through the same runtime and `install_state`
+    /// (`try_start_install_as`, `WasmComponentRuntime::install`); its kind `cap.invoke/{ns}/{name}.shadow` is decided at an
+    /// enforcing provider as its own resource (`a_hosted_capability_is_derived_from_its_kind`). SR4 pinned the shared
+    /// subtree (`…_in_its_namespaces_kv_subtree`); SR6 flipped the pin
+    /// (`a_shadow_cannot_read_or_write_the_incumbents_subtree`).
     #[tokio::test]
-    async fn a_shadow_lane_install_runs_under_the_live_lanes_fuel_and_in_its_namespaces_kv_subtree() {
+    async fn a_shadow_lane_install_runs_under_the_live_lanes_fuel_and_in_its_own_kv_subtree() {
         use crate::runtime::InvocationOutcome;
         use ed25519_dalek::SigningKey;
         const SPIN_COMPONENT: &[u8] = include_bytes!("../tests/fixtures/spin_component.wasm");
@@ -5889,12 +5902,82 @@ mod tests {
         assert_eq!(outcomes, vec![("text/spin.shadow".to_string(), InvocationOutcome::FuelExhausted { budget: AGENT_BUDGET })]);
 
         assert_eq!(sr4_call(&agent, "text", "echo.shadow", b"shadow wrote").await.as_ref(), b"shadow wrote");
-        let incumbents_key = format!("{}{}/text/last-input", crate::confine::COMPONENT_KV_PREFIX, agent.node_id());
-        assert_eq!(
-            agent.kv().get(&incumbents_key).as_deref(),
-            Some(&b"shadow wrote"[..]),
-            "the shadow wrote in the namespace's subtree, which a live text/* install on this node shares"
-        );
+        let subtree = |ns: &str| format!("{}{}/{ns}/last-input", crate::confine::COMPONENT_KV_PREFIX, agent.node_id());
+        assert_eq!(agent.kv().get(&subtree("text.shadow")).as_deref(), Some(&b"shadow wrote"[..]),
+            "the shadow wrote in its own subtree");
+        assert_eq!(agent.kv().get(&subtree("text")), None, "the shadow wrote in the incumbent's subtree");
+        agent.shutdown().await;
+    }
+
+    /// SR6: **a shadow cannot read or write the incumbent's subtree.** An accepted incumbent `text/echo` (an operator's
+    /// line, live) and an unaccepted proposal of the same name (in the shadow lane, as `text/echo.shadow`) both run the
+    /// echo component, which writes `last-input` and reads it back. The incumbent writes; the shadow writes the same
+    /// relative key: the incumbent's value at `comp/{node}/text/last-input` is unchanged, the shadow's lands at
+    /// `comp/{node}/text.shadow/last-input`, and the shadow reads back its own. Seen failing first: before SR6 the shadow
+    /// kept the entry's namespace, and its write replaced the incumbent's value.
+    #[tokio::test]
+    async fn a_shadow_cannot_read_or_write_the_incumbents_subtree() {
+        use ed25519_dalek::SigningKey;
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let operator = SigningKey::from_bytes(&[91u8; 32]);
+        let author = SigningKey::from_bytes(&[92u8; 32]);
+        let mut source = InMemorySource::new();
+        let incumbent = source.insert(echo_build(61));
+        let proposal = source.insert(echo_build(62));
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), incumbent).signed_by(&operator));
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), proposal).as_proposed().signed_by(&author));
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
+        prov.require_provenance(vec![operator.verifying_key().to_bytes(), author.verifying_key().to_bytes()]);
+        let _req = declare_and_await_demand(&agent, "text", "echo").await;
+        assert_eq!(prov.provision_round(), 2, "the incumbent installs live and the proposal into the shadow lane");
+        sr4_settled(&prov, 2).await;
+        assert_eq!(prov.shadow_count(), 1);
+
+        let subtree = |ns: &str| format!("{}{}/{ns}/last-input", crate::confine::COMPONENT_KV_PREFIX, agent.node_id());
+        assert_eq!(sr4_call(&agent, "text", "echo", b"incumbent wrote").await.as_ref(), b"incumbent wrote");
+        assert_eq!(agent.kv().get(&subtree("text")).as_deref(), Some(&b"incumbent wrote"[..]));
+        assert_eq!(sr4_call(&agent, "text", "echo.shadow", b"shadow wrote").await.as_ref(), b"shadow wrote",
+            "the shadow reads back its own write");
+        assert_eq!(agent.kv().get(&subtree("text")).as_deref(), Some(&b"incumbent wrote"[..]),
+            "the shadow's write reached the incumbent's subtree");
+        assert_eq!(agent.kv().get(&subtree("text.shadow")).as_deref(), Some(&b"shadow wrote"[..]),
+            "the shadow writes in its own subtree, `text.shadow`");
+        agent.shutdown().await;
+    }
+
+    /// SR6: **a catalogue line in a shadow namespace is refused**, at both doors, as a line named for the shadow lane is
+    /// (`a_catalogue_line_named_for_the_shadow_lane_is_refused_by_name`): the shadow lane keeps a proposal of `llm/x`'s
+    /// state in `llm.shadow`, so a line providing `llm.shadow/x` would share it. `provision_round` refuses it
+    /// `reserved_name` on the demand pass and a floor on it on the presence pass; `from_kv` keeps it out of the
+    /// catalogue. Seen failing first: the `llm.shadow/weights` line installed (round 1 started it) and the load kept it.
+    #[tokio::test]
+    async fn a_catalogue_line_in_a_shadow_namespace_is_refused() {
+        let agent = live_agent().await;
+        let mut source = InMemorySource::new();
+        let squatter = source.insert(b"a line in the shadow lane's namespace".to_vec());
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(blob_line("llm.shadow", "weights", squatter));
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut prov = gated_blob_prov(&agent, catalog, source, &gate);
+        prov.supervise(CapFilter::new("llm.shadow", "weights"), 1);
+        let sink = Arc::new(mycelium::decision::DecisionSink::default());
+        prov.with_decision_trace(Arc::clone(&sink));
+        let _wanted = declare_and_await_demand(&agent, "llm.shadow", "weights").await;
+        assert_eq!(prov.provision_round(), 0, "nothing starts");
+        assert!(!prov.is_hosted(&squatter), "the line in a shadow namespace installed");
+        let refused: Vec<(String, String)> = sink.snapshot().into_iter()
+            .filter(|r| r.reason == "reserved_name").map(|r| (r.rule, r.target.unwrap_or_default())).collect();
+        assert_eq!(refused, vec![("prov.demand_response".to_string(), "llm.shadow/weights".to_string()),
+            ("prov.presence_floor".to_string(), "llm.shadow/weights".to_string())], "refused by namespace, on both passes");
+
+        // And at load: a gossiped line in a shadow namespace does not enter the catalogue.
+        assert!(crate::catalog::publish_installable(&agent.kv(), &blob_line("llm.shadow", "weights", squatter)));
+        assert!(crate::catalog::publish_installable(&agent.kv(), &blob_line("llm", "weights", squatter)));
+        let loaded = InstallableCatalog::from_kv(&agent.kv());
+        let lines: Vec<String> = loaded.entries().iter().map(|e| format!("{}/{}", e.provides.namespace, e.provides.name)).collect();
+        assert_eq!(lines, vec!["llm/weights".to_string()], "the load kept a line in a shadow namespace");
         agent.shutdown().await;
     }
 

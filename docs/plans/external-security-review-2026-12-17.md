@@ -875,9 +875,10 @@ key in `trusted_publishers`' order, the one ordered thing the operator wrote. Bu
 
 <a id="sr6"></a>
 
-#### SR6 · The shadow lane's state apart from the incumbent's *(buildable)*
+#### SR6 · The shadow lane's state apart from the incumbent's *(closed on evidence)*
 
-**State (2026-12-19):** *buildable* (decided 2026-12-19, below); proposed by SR4.
+**State (2026-12-20):** *closed on evidence* (built 2026-12-20, decided 2026-12-19 as recommended; evidence below);
+proposed by SR4.
 
 **The gap.** A proposal no reviewer accepted runs in the shadow lane under the live lane's fuel, deadline and memory,
 and its calls are decided as its own resource, but it keeps the entry's namespace, so it reads and writes
@@ -907,6 +908,20 @@ an operator who wants a shadow compared on real state accepts it.
 **Decided 2026-12-19** (the lead, under delegation): yes, a subtree and signal family of its own, and a line whose
 namespace ends `.shadow` refused. *Why:* the incumbent's state is the node's promise to the incumbent's callers; a
 proposal no reviewer accepted has promised them nothing and must not be able to change what they read.
+
+**Evidence (2026-12-20), each promise beside what delivers it:**
+
+| Promise | Delivered by |
+|---|---|
+| "confines a shadow to a subtree and signal family of its own (for example the namespace `{ns}.shadow`, which `confine_kind` accepts)" | `state_namespace` (`mycelium-wasm-host/src/runtime.rs:348`): `{ns}.shadow` (`provisioner::shadow_namespace`, `provisioner.rs:254`) when `ctx.shadow`, the entry's namespace otherwise; read by the first instance's state (`:787`) and by every replacement (`Served.ns`, `:866`, through `Served::fresh`). Its advertised name and call kind are unchanged (`{ns}/{name}.shadow`) |
+| "so a comparison runs against the shadow's own state; that limit is stated" | `docs/features/shadow-acceptance.md` ("A shadow keeps its own state … starting empty; accepting it gives it the incumbent's"), guide 16 gate 4, `deprecations.md` §237 |
+| "`a_shadow_cannot_read_or_write_the_incumbents_subtree`: an accepted incumbent writes a key; a shadow of the same name writes the same relative key; the incumbent's value is unchanged and the shadow reads only its own" | that test (`provisioner.rs:5919`): an operator's live `text/echo` and an unaccepted proposal of `text/echo` (two builds of the echo fixture); the incumbent's `comp/{node}/text/last-input` keeps its value after the shadow's call, the shadow's lands at `comp/{node}/text.shadow/last-input` and is what the shadow reads back. Seen failing first on the unfixed code: the shadow's write replaced the incumbent's value |
+| "(today SR4's pin shows the shadow's write at the incumbent's key)" — the pin flips | renamed in the open to `a_shadow_lane_install_runs_under_the_live_lanes_fuel_and_in_its_own_kv_subtree` (`provisioner.rs:5871`): the shadow's write is at `text.shadow`, nothing at `text` |
+| "SR6 refuses a line whose namespace ends `.shadow`, at `from_kv` and in `provision_round`, as the name is refused" | `catalog::in_a_shadow_namespace` (`catalog.rs:631`); `from_kv` drops such a line, counted `mycelium_artifact_catalog_lines_refused_total{reason="shadow_namespace"}` (a sibling of `shadow_name`) and logged at debug (`:676`); `provision_round` refuses it `reserved_name` on the demand pass (`provisioner.rs:1412`), and a `[[presence]]` floor in such a namespace on the presence pass (`:1537`), which would otherwise install the line the demand pass refuses. `prov.demand_response` rev 5, `prov.presence_floor` rev 6 |
+| "`a_catalogue_line_in_a_shadow_namespace_is_refused`" | that test (`provisioner.rs:5956`), both doors: nothing starts, two `reserved_name` records (demand and presence pass), and `from_kv` keeps only the `llm/weights` line. Seen failing first on the unfixed code (round 1 started the `llm.shadow/weights` line), and the load door alone against a plant of `from_kv`'s check (the load kept `llm.shadow/weights`) |
+| "An emit pin, `a_shadow_emits_only_in_its_own_family`, needs a fixture that emits; the row adds one or states the half as unpinned" | **pinned at the instance's constructor, not through a guest**: `a_shadow_emits_only_in_its_own_family` (`runtime.rs:1490`) builds the state every WASM install's instance runs in (`install_state` over `state_namespace`, as `install` and `Served::fresh` do) for a shadow and a live install of `text`: the shadow's emit in `comp/text/…` is refused `foreign_kind` and in `comp/text.shadow/…` admitted and received; the live install's the reverse; and the KV likewise. Seen failing first with `state_namespace` planted to return the entry's namespace. **Not built:** an emitting fixture component — none is committed, so no guest's emit is driven end to end; the KV test above drives a guest through the same field (`HostState.namespace`), which the KV imports and `mesh.emit` both read. `host.emit_admission` rev 3 |
+
+**Entry points enumerated** (grep: `confine_key\|confine_kind\|COMPONENT_KV_PREFIX\|COMPONENT_SIGNAL_PREFIX\|HostState::new\|install_state(` over `src/`, `mycelium-core/src/`, `mycelium-wasm-host/src/`, and the `wit/host.wit` imports): the component world imports `kv.get`, `kv.set`, `kv.delete`, `mesh.emit` and `log` only — no subscription — and each maps to `HostState::kv_get`, `kv_set`, `kv_delete` (`confine_key`) and `emit` (`confine_kind`) (`host.rs:293`–`318`), all of which read `HostState.namespace`; in the library that state is built only by `install_state` (`runtime.rs:338`), for the first instance and every replacement, now over `state_namespace`. The blob runtime has no KV or signal API (an `[[activation]]` is matched by `(ns, name)`, and a shadow's name is `{name}.shadow`). **Not changed:** `WasmHost::provision` / `provision_for` and the coop examples build a `HostState` themselves and know no proposal flag (SR8's row); a shadow's loading tier is still advertised as `cap/{node}/{ns}/loading`, an advertisement beside the incumbent's (ER5-F3), not state; the publish routes still accept a `….shadow` line, refused where it would be installed, as the name is (ER4-F2). Upgrade note: `docs/guide/deprecations.md` §237.
 
 <a id="sr7"></a>
 

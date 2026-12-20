@@ -109,7 +109,9 @@ pub struct RuntimeCtx {
     /// D20: this install is the **shadow lane** — a proposed entry a listed reviewer has not yet
     /// accepted, served under `{name}.shadow` for comparison only. A shadow takes no demand, so a
     /// runtime must not register it anywhere demand arrives (an MCP tool, a served skill); it is
-    /// resolvable by its shadow name and nothing else.
+    /// resolvable by its shadow name and nothing else. Nor may it touch the incumbent's state (SR6): a
+    /// runtime that gives an install state confines a shadow's to `{ns}.shadow`
+    /// ([`shadow_namespace`](crate::shadow_namespace)), as the WASM runtime does.
     pub shadow: bool,
 }
 
@@ -329,10 +331,26 @@ struct Reinstantiate {
 
 /// The context an installed component's instance runs in — the first one and every replacement alike (SR3: one
 /// constructor, so a replaced instance cannot run under a different memory limit).
+///
+/// `ns` is the namespace the install's state is confined to — [`state_namespace`], which is the entry's own for a live
+/// install and `{ns}.shadow` for the shadow lane (SR6). It is the one field the KV imports (`get`, `set`, `delete`, through
+/// `confine_key`) and `mesh.emit` (through `confine_kind`) read.
 fn install_state(agent: &GossipAgent, ns: &Arc<str>, memory_limit: usize) -> HostState {
     HostState::new(agent.node_id().clone(), ns.clone(), agent.kv(), agent.mesh())
         .with_protected_kinds(agent.config().protected_rpc_kinds.iter().cloned())
         .with_memory_limit(memory_limit)
+}
+
+/// SR6: the namespace an install's KV subtree and signal family are confined to. A live install keeps its entry's
+/// namespace; a shadow-lane install (`ctx.shadow`, D20) keeps `{ns}.shadow` ([`crate::provisioner::shadow_namespace`]),
+/// so an unaccepted proposal neither reads nor writes the accepted incumbent's `comp/{node}/{ns}/…` and emits only under
+/// `comp/{ns}.shadow/…`. Its advertised name and call kind are unchanged (`ns/{name}.shadow`).
+fn state_namespace(namespace: &Arc<str>, shadow: bool) -> Arc<str> {
+    if shadow {
+        Arc::from(crate::provisioner::shadow_namespace(namespace))
+    } else {
+        Arc::clone(namespace)
+    }
 }
 
 /// What one serve loop knows about the install it serves: the record's identity and the means to
@@ -342,6 +360,7 @@ struct Served {
     artifact: ArtifactId,
     provides: String,
     signer:   Vec<u8>,
+    /// The namespace its state is confined to ([`state_namespace`]), for a replacement instance.
     ns:       Arc<str>,
     again:    Reinstantiate,
     /// Set when the install goes — `uninstall`, `retire` or a drop (review finding 2; ER5): a call in
@@ -765,7 +784,7 @@ impl ArtifactRuntime for WasmComponentRuntime {
         // operator's cap. An entry above the cap never gets here — the provisioner refuses it at election.
         let memory_limit = self.host.instance_memory_limit(entry.requires.mem_bytes);
         let make_state = {
-            let (agent, ns) = (Arc::clone(&ctx.agent), entry.provides.namespace.clone());
+            let (agent, ns) = (Arc::clone(&ctx.agent), state_namespace(&entry.provides.namespace, ctx.shadow));
             move || install_state(&agent, &ns, memory_limit)
         };
         // Components are small (well under the mesh frame cap): pull + verify + instantiate in
@@ -844,7 +863,7 @@ impl ArtifactRuntime for WasmComponentRuntime {
             artifact: entry.artifact,
             provides,
             signer: entry.signer.clone(),
-            ns: entry.provides.namespace.clone(),
+            ns: state_namespace(&entry.provides.namespace, ctx.shadow),
             again: Reinstantiate { host: Arc::clone(&self.host), component, budget, memory_limit },
             gone: Arc::clone(&gone),
         };
@@ -1458,6 +1477,53 @@ mod tests {
             },
         ));
         RuntimeCtx { agent, trace: None, install_token: 0, shadow: false }
+    }
+
+    /// SR6: **a shadow emits only in its own family**, `comp/{ns}.shadow/…`, and keeps its KV in `comp/{node}/{ns}.shadow/…`.
+    /// Pinned at the constructor every WASM install's instance is built with — the first and every replacement
+    /// (`install_state` over `state_namespace`, as `WasmComponentRuntime::install` and `Served::fresh` call them) — not
+    /// through a guest: no committed fixture component emits. A live install of `text` emits `comp/text/…` and not the
+    /// shadow's family; a shadow of `text` emits `comp/text.shadow/…` and not the incumbent's. Seen failing first with
+    /// `state_namespace` returning the entry's namespace for a shadow (before SR6): the shadow's emit in
+    /// `comp/text/…` was allowed.
+    #[tokio::test]
+    async fn a_shadow_emits_only_in_its_own_family() {
+        let mut agent = None;
+        for _ in 0..16 {
+            let port = mycelium::test_util::alloc_port();
+            let id = mycelium::NodeId::new("127.0.0.1", port).unwrap();
+            let a = Arc::new(GossipAgent::new(id, {
+                let mut cfg = mycelium::GossipConfig::default();
+                cfg.bind_port = port;
+                cfg
+            }));
+            if a.start().await.is_ok() {
+                agent = Some(a);
+                break;
+            }
+        }
+        let agent = agent.expect("a gossip port");
+        let text: Arc<str> = Arc::from("text");
+        let mut shadow_rx = agent.mesh().signal_rx("comp/text.shadow/seen");
+        let mut shadow = install_state(&agent, &state_namespace(&text, true), 1 << 20);
+        let mut live = install_state(&agent, &state_namespace(&text, false), 1 << 20);
+        assert_eq!(shadow.emit("comp/text/seen", b"x".to_vec()), Err(crate::confine::ConfinementError::ForeignKind),
+            "a shadow emitted in the incumbent's family");
+        assert_eq!(shadow.emit("comp/text.shadow/seen", b"shadow".to_vec()), Ok(()));
+        assert_eq!(live.emit("comp/text/seen", b"x".to_vec()), Ok(()));
+        assert_eq!(live.emit("comp/text.shadow/seen", b"x".to_vec()), Err(crate::confine::ConfinementError::ForeignKind),
+            "the incumbent emitted in the shadow's family");
+        let got = tokio::time::timeout(std::time::Duration::from_secs(5), shadow_rx.recv())
+            .await
+            .expect("the shadow's emit in its own family arrives")
+            .expect("channel open");
+        assert_eq!(got.payload.as_ref(), b"shadow");
+
+        shadow.kv_set("k", b"shadow".to_vec()).expect("a relative key");
+        assert_eq!(agent.kv().get(&format!("comp/{}/text.shadow/k", agent.node_id())).as_deref(), Some(&b"shadow"[..]));
+        assert_eq!(agent.kv().get(&format!("comp/{}/text/k", agent.node_id())), None, "a shadow wrote the incumbent's subtree");
+        assert_eq!(live.kv_get("k").expect("a relative key"), None, "the incumbent read the shadow's write");
+        agent.shutdown().await;
     }
 
     type ProgressLog = Arc<Mutex<Vec<(u64, u64)>>>;

@@ -42,7 +42,7 @@ pub static RULES: &[RuleDescriptor] = &[
         summary: "A shadow install whose entry a listed reviewer has since accepted, or whose entry has left the catalogue, is withdrawn from the shadow lane (D20); it does not replace a live provider.",
     },
     RuleDescriptor {
-        id: "prov.demand_response", revision: 4, subsystem: "mycelium-wasm-host::provisioner", responsibilities: &[Response],
+        id: "prov.demand_response", revision: 5, subsystem: "mycelium-wasm-host::provisioner", responsibilities: &[Response],
         trigger: "every provisioning round, per catalogue entry this node could host",
         inputs: &[DEMAND, HOSTED, CATALOG, UNIT],
         outcomes: &[
@@ -58,12 +58,12 @@ pub static RULES: &[RuleDescriptor] = &[
         tests: &["a_hosting_stem_re_serves_its_verified_cache_to_a_late_joiner", "a_proposed_entry_loads_only_into_the_shadow_lane_until_a_listed_reviewer_accepts_it",
             "a_sibling_build_does_not_start_on_the_next_round_while_the_first_installs", "the_trace_names_the_holder_when_a_name_is_held",
             "the_demand_pass_names_an_artifact_hosted_as_another_capability", "the_demand_pass_installs_the_edition_that_was_asked_for",
-            "a_catalogue_line_named_for_the_shadow_lane_is_refused_by_name"],
+            "a_catalogue_line_named_for_the_shadow_lane_is_refused_by_name", "a_catalogue_line_in_a_shadow_namespace_is_refused"],
         trace: Instrumented,
-        summary: "A requirement this line satisfies, attributes included, with no provider that satisfies it, as this node sees it, makes this node a candidate installer; an observed unmet requirement is not an instruction to install. A line no requirement of its name asks for is `no_matching_demand` (rev 3; rev 2 read every requirement of the name as wanting any line of it, so the first line was installed whatever edition was asked for). A line whose name ends `.shadow`, the shadow lane's, is refused `reserved_name` (rev 4; rev 3 installed it, and it blocked the proposal of the name it shadows). One build per capability name: a line whose name another build here holds, reserved or live, waits (rev 2; rev 1 held the name for one round only).",
+        summary: "A requirement this line satisfies, attributes included, with no provider that satisfies it, as this node sees it, makes this node a candidate installer; an observed unmet requirement is not an instruction to install. A line no requirement of its name asks for is `no_matching_demand` (rev 3; rev 2 read every requirement of the name as wanting any line of it, so the first line was installed whatever edition was asked for). A line whose name ends `.shadow`, the shadow lane's, is refused `reserved_name` (rev 4; rev 3 installed it, and it blocked the proposal of the name it shadows), and so is a line whose namespace ends `.shadow`, where the shadow lane keeps its state (rev 5; rev 4 installed it, and it shared a shadow's KV subtree and signal family). One build per capability name: a line whose name another build here holds, reserved or live, waits (rev 2; rev 1 held the name for one round only).",
     },
     RuleDescriptor {
-        id: "prov.presence_floor", revision: 5, subsystem: "mycelium-wasm-host::provisioner", responsibilities: &[Response],
+        id: "prov.presence_floor", revision: 6, subsystem: "mycelium-wasm-host::provisioner", responsibilities: &[Response],
         trigger: "every provisioning round, per `[[presence]]` declaration",
         inputs: &[DEMAND, HOSTED, CATALOG, UNIT],
         outcomes: &[
@@ -78,8 +78,8 @@ pub static RULES: &[RuleDescriptor] = &[
         symbol: "provisioner::Provisioner::provision_round", docs: "docs/reference/unit-file.md",
         tests: &["the_stem_fleet_fills_a_presence_floor_and_reheals", "a_cheaper_bad_entry_does_not_stall_the_presence_floor",
             "a_presence_started_install_blocks_a_demand_sibling_next_round", "a_demand_started_install_blocks_a_presence_sibling",
-            "a_floor_tries_another_digest_when_its_cheapest_is_hosted_as_another_capability", "a_floor_reads_its_candidates_own_shadow_as_already_hosted"], trace: Instrumented,
-        summary: "Fewer live providers than the declared floor, as this node sees it, makes this node a candidate installer of the cheapest loadable entry that passes provenance and eligibility; a name this node already holds answers the floor, and a line whose artifact is hosted here as another capability is passed over; a floor on a name ending `.shadow` is refused `reserved_name` (rev 5; rev 4 could install a line named for the shadow lane; rev 3 started a second build of a held name; earlier revisions chose the cheapest before checking, so a cheaper bad line any member gossiped stalled the floor).",
+            "a_floor_tries_another_digest_when_its_cheapest_is_hosted_as_another_capability", "a_floor_reads_its_candidates_own_shadow_as_already_hosted", "a_catalogue_line_in_a_shadow_namespace_is_refused"], trace: Instrumented,
+        summary: "Fewer live providers than the declared floor, as this node sees it, makes this node a candidate installer of the cheapest loadable entry that passes provenance and eligibility; a name this node already holds answers the floor, and a line whose artifact is hosted here as another capability is passed over; a floor on a name ending `.shadow` is refused `reserved_name` (rev 5; rev 4 could install a line named for the shadow lane), and so is a floor in a namespace ending `.shadow` (rev 6; rev 5 installed a line there, which shared a shadow's KV subtree and signal family); rev 3 started a second build of a held name; earlier revisions chose the cheapest before checking, so a cheaper bad line any member gossiped stalled the floor).",
     },
     RuleDescriptor {
         id: "prov.shed", revision: 2, subsystem: "mycelium-wasm-host::provisioner", responsibilities: &[Response],
@@ -239,7 +239,7 @@ pub static RULES: &[RuleDescriptor] = &[
         summary: "Withdrawal removes the install and tombstones its advertisement; restart ≡ provisioning is how it comes back.",
     },
     RuleDescriptor {
-        id: "host.emit_admission", revision: 2, subsystem: "mycelium-wasm-host::host", responsibilities: &[Admission, Authority],
+        id: "host.emit_admission", revision: 3, subsystem: "mycelium-wasm-host::host", responsibilities: &[Admission, Authority],
         trigger: "a hosted component calls its `mesh.emit(kind, payload)` import",
         inputs: &[Input { source: "the component's namespace, the kinds the host listed for it, and the node's `protected_rpc_kinds` — all set at instantiation", scope: "this component instance", freshness: "fixed at instantiation" }],
         outcomes: &[
@@ -249,8 +249,8 @@ pub static RULES: &[RuleDescriptor] = &[
         effects: &["the signal is emitted at cluster scope, or dropped — never sent — and counted: `mycelium_wasm_host_emits_refused_total{reason}`"],
         guards: &[Guard::Authority], may_trigger: &[], may_inhibit: &[], depends_on: &[],
         symbol: "host::HostState::emit", docs: "docs/reference/unit-file.md",
-        tests: &["a_component_cannot_emit_a_protected_kind_but_can_emit_in_its_own_namespace", "a_protected_kind_is_refused_even_when_listed", "a_substrate_kind_is_refused_even_when_listed"],
+        tests: &["a_component_cannot_emit_a_protected_kind_but_can_emit_in_its_own_namespace", "a_protected_kind_is_refused_even_when_listed", "a_substrate_kind_is_refused_even_when_listed", "a_shadow_emits_only_in_its_own_family"],
         trace: CatalogueOnly,
-        summary: "A component emits only under `comp/{namespace}/…` or a kind the host listed for it, and never — listed or not — a protected RPC kind, one of the substrate's own kinds (`consensus.*`, `sys.*`, `invoke.bulk`) or an RPC reply kind (`rpc.result`, `bulk.result`): an emit from inside the process is sent as the node, so it would reach a protected kind's handlers unframed, past the door that checks authority, the consensus acceptor and learner as a member's frame, and a waiting caller as its provider's reply (rev 2: the substrate's kinds and the reply kinds).",
+        summary: "A component emits only under `comp/{namespace}/…` (a shadow-lane install's namespace is `{ns}.shadow`, rev 3; rev 2 gave it the entry's, so an unaccepted proposal emitted in the accepted incumbent's family) or a kind the host listed for it, and never — listed or not — a protected RPC kind, one of the substrate's own kinds (`consensus.*`, `sys.*`, `invoke.bulk`) or an RPC reply kind (`rpc.result`, `bulk.result`): an emit from inside the process is sent as the node, so it would reach a protected kind's handlers unframed, past the door that checks authority, the consensus acceptor and learner as a member's frame, and a waiting caller as its provider's reply (rev 2: the substrate's kinds and the reply kinds).",
     },
 ];
