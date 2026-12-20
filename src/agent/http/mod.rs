@@ -314,15 +314,12 @@ fn prometheus_builder(cluster_name: Option<&str>) -> metrics_exporter_prometheus
 /// and reported ready without a gateway.
 ///
 /// Prepared before `start()` replays its store or spawns a loop (#1062), so a refusal here leaves no listener, socket
-/// or loop of the node's behind. The port is **bound, not listening**: it is held from here, and a connection to it is
-/// refused, as before, until [`PreparedGateway::ready`] listens just before the gateway is served. `ready` also takes
-/// up the node identity certificate for a gateway that reuses it, which is loaded after this; the configuration that
-/// would be missing it is refused here.
+/// or loop of the node's behind. The port is bound **and listening** from here — a bound socket that does not listen
+/// does not hold its port on Linux against another `SO_REUSEADDR` bind — so a connection made before the gateway is
+/// served queues in the backlog until it is. [`PreparedGateway::ready`] takes up the node identity certificate for a
+/// gateway that reuses it, which is loaded after this; the configuration that would be missing it is refused here.
 pub(super) struct PreparedGateway {
-    /// Bound by `prepare_gateway`; taken by `ready`.
-    socket:   Option<tokio::net::TcpSocket>,
-    /// Listening, from `ready`.
-    listener: Option<tokio::net::TcpListener>,
+    listener: tokio::net::TcpListener,
     #[cfg(feature = "tls")]
     server_config: Option<std::sync::Arc<rustls::ServerConfig>>,
     /// The gateway serves under the node's identity certificate, not resolved yet.
@@ -331,8 +328,8 @@ pub(super) struct PreparedGateway {
 }
 
 impl PreparedGateway {
-    /// Takes up the node identity certificate a gateway that reuses it serves under, and listens on the bound port;
-    /// called by `start()` once the identity is installed, before it spawns its listeners.
+    /// Takes up the node identity certificate a gateway that reuses it serves under; called by `start()` once the
+    /// identity is installed, before it spawns its listeners. Without a pending reuse, nothing to do.
     pub(super) fn ready(&mut self, ctx: &Arc<TaskCtx>) -> Result<(), std::io::Error> {
         #[cfg(feature = "tls")]
         if self.node_identity {
@@ -343,15 +340,12 @@ impl PreparedGateway {
         }
         #[cfg(not(feature = "tls"))]
         let _ = ctx;
-        if let Some(sock) = self.socket.take() {
-            self.listener = Some(sock.listen(1024)?);
-        }
         Ok(())
     }
 }
 
-/// Resolve the gateway's TLS material and bind its port (not listening yet); an error here fails `start()` before it
-/// replays its store or spawns a loop (#1062).
+/// Resolve the gateway's TLS material, bind its port and listen; an error here fails `start()` before it replays its
+/// store or spawns a loop (#1062).
 pub(super) fn prepare_gateway(addr: SocketAddr, ctx: &Arc<TaskCtx>) -> Result<PreparedGateway, std::io::Error> {
     // The TLS material first: a certificate that cannot be read never holds the port, even briefly.
     #[cfg(feature = "tls")]
@@ -376,9 +370,9 @@ pub(super) fn prepare_gateway(addr: SocketAddr, ctx: &Arc<TaskCtx>) -> Result<Pr
     }?;
     sock.set_reuseaddr(true)?;
     sock.bind(addr).map_err(|e| std::io::Error::new(e.kind(), format!("bind {addr}: {e}")))?;
+    let listener = sock.listen(1024)?;
     Ok(PreparedGateway {
-        socket:   Some(sock),
-        listener: None,
+        listener,
         #[cfg(feature = "tls")]
         server_config,
         #[cfg(feature = "tls")]
@@ -615,7 +609,6 @@ pub(super) fn serve_gateway(
 ) -> impl std::future::Future<Output = Result<(), std::io::Error>> + Send + 'static {
     let BuiltGateway { app, state } = built;
     let listener = prepared.listener;
-    let addr = listener.as_ref().and_then(|l| l.local_addr().ok());
     // One accept loop for both listeners (external review 2026-10-31, row R5): a connection cap, the TLS
     // handshake and the request preface each under `handshake_timeout_ms`, hyper's header-read bound live.
     // Native gateway TLS (SOC 2 WS-A) when `gateway_tls` is set; its material was resolved in
@@ -626,8 +619,8 @@ pub(super) fn serve_gateway(
     };
     #[cfg(feature = "tls")]
     let tls = prepared.server_config;
-    // A gateway `start()` did not make ready — a reuse of the node identity unresolved, a port not listening — is
-    // refused, never served as plain HTTP.
+    // A reuse of the node identity `start()` did not resolve (`PreparedGateway::ready`) is refused, never served as
+    // plain HTTP.
     #[cfg(feature = "tls")]
     let unresolved = prepared.node_identity;
     #[cfg(not(feature = "tls"))]
@@ -636,13 +629,13 @@ pub(super) fn serve_gateway(
     let scheme = if tls.is_some() { "HTTPS gateway listening (native TLS)" } else { "HTTP server listening" };
     #[cfg(not(feature = "tls"))]
     let scheme = "HTTP server listening";
-    info!(addr = ?addr, max_connections = bounds.max_connections,
+    info!(addr = %listener.local_addr().unwrap(), max_connections = bounds.max_connections,
           handshake_timeout = ?bounds.preface, "{scheme}");
     let transport_bounds = Arc::clone(&state.agent_ctx.transport_bounds);
     async move {
-        let Some(listener) = listener.filter(|_| !unresolved) else {
-            return Err(std::io::Error::other("the gateway was never made ready (`PreparedGateway::ready`)"));
-        };
+        if unresolved {
+            return Err(std::io::Error::other("gateway_tls reuses the node identity cert, which was never resolved"));
+        }
         listener::serve(
             listener,
             app,

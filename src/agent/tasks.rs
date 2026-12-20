@@ -1438,11 +1438,10 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
     }
 }
 
-/// On unix, a TCP socket bound with `SO_REUSEPORT` so multiple listener tasks can be bound to the same address; not
-/// listening yet. `start()` binds these before it replays or spawns anything (#1062) and listens just before it spawns
-/// the accept tasks, so a connection is refused until then.
+/// On unix, create a TCP listener with `SO_REUSEPORT` so multiple listener tasks
+/// can be bound to the same address.
 #[cfg(unix)]
-pub(super) fn bind_listener_socket(addr: SocketAddr) -> Result<tokio::net::TcpSocket, GossipError> {
+pub(super) async fn new_listener(addr: SocketAddr, backlog: u32) -> Result<TcpListener, GossipError> {
     let sock = if addr.is_ipv6() {
         tokio::net::TcpSocket::new_v6()
     } else {
@@ -1451,11 +1450,11 @@ pub(super) fn bind_listener_socket(addr: SocketAddr) -> Result<tokio::net::TcpSo
     sock.set_reuseport(true).map_err(GossipError::Io)?;
     sock.set_reuseaddr(true).map_err(GossipError::Io)?;
     sock.bind(addr).map_err(GossipError::Io)?;
-    Ok(sock)
+    sock.listen(backlog).map_err(GossipError::Io)
 }
 
 #[cfg(not(unix))]
-pub(super) fn bind_listener_socket(addr: SocketAddr) -> Result<tokio::net::TcpSocket, GossipError> {
+pub(super) async fn new_listener(addr: SocketAddr, backlog: u32) -> Result<TcpListener, GossipError> {
     let sock = if addr.is_ipv6() {
         tokio::net::TcpSocket::new_v6()
     } else {
@@ -1463,12 +1462,7 @@ pub(super) fn bind_listener_socket(addr: SocketAddr) -> Result<tokio::net::TcpSo
     }.map_err(GossipError::Io)?;
     sock.set_reuseaddr(true).map_err(GossipError::Io)?;
     sock.bind(addr).map_err(GossipError::Io)?;
-    Ok(sock)
-}
-
-/// A gossip TCP listener: [`bind_listener_socket`], listening.
-pub(super) async fn new_listener(addr: SocketAddr, backlog: u32) -> Result<TcpListener, GossipError> {
-    bind_listener_socket(addr)?.listen(backlog).map_err(GossipError::Io)
+    sock.listen(backlog).map_err(GossipError::Io)
 }
 
 #[allow(clippy::too_many_arguments)]

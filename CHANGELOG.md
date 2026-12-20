@@ -19,8 +19,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   directory's ownership is taken and before the store is replayed or any loop spawned; such a refusal leaves no
   listener, socket or loop of the node's, and the same agent starts once the cause is fixed. (`start()` has by then
   marked its lifecycle boundary and, with `gateway` + `tls`, started the run-once call-issuer loops, as before; neither
-  holds a port.) The TCP ports are bound, not listening, until just before the accept loops start, so a connection
-  during replay is still refused rather than queued. A busy gossip port's refusal now names the address (the error is
+  holds a port.) The gossip and gateway ports are now held and listening from the bind, so a connection made during
+  replay or identity loading queues in the backlog until the node serves, where it used to be refused (neither port
+  was bound yet). A busy gossip port's refusal now names the address (the error is
   still `Io` with kind `AddrInUse`), and a configuration with several faults may now be refused for a port first. A
   gateway that reuses the node's identity certificate takes it up once that identity is loaded; one configured without
   `[tls]` is refused as before. Regression tests `a_start_refused_at_the_gateway_holds_no_port_or_loop`,

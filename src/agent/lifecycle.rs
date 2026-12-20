@@ -25,7 +25,7 @@ use super::helpers::{kv_delete, kv_scan_prefix, kv_set, kv_subscribe_prefix};
 #[cfg(feature = "tls")]
 use super::helpers::kv_get;
 use super::tasks::{
-    ListenerContext, run_gossip_shard, run_health_monitor, run_gc_task, run_listener_task, bind_listener_socket,
+    ListenerContext, run_gossip_shard, run_health_monitor, run_gc_task, run_listener_task, new_listener,
 };
 
 /// **Test-only** hook, per node (`NodeId` as a string), run by graceful shutdown after the gate closes and
@@ -605,10 +605,11 @@ impl GossipAgent {
         // (`start()` has by now marked its boundary, and with `gateway` + `tls` started the run-once call-issuer loops;
         // neither holds a port). The bind used to come after the WAL writer, the identity watcher, the gossip listener
         // and four loops: a busy port left them running, the WAL's ownership held (a retry blamed "another" owner),
-        // and a second `start()` could panic ("gossip loop started twice"). The TCP sockets are bound, not listening:
-        // a connection is refused as before until they listen, just before the accept loops are spawned.
-        let gossip_sockets = match self.bind_gossip_sockets(bind_addr) {
-            Ok(sockets) => sockets,
+        // and a second `start()` could panic ("gossip loop started twice"). The TCP ports listen from here — on Linux a
+        // bound socket that does not listen does not hold its port against another `SO_REUSEADDR` bind — so a
+        // connection made during replay queues in the backlog until the accept loops are spawned below.
+        let gossip_listeners = match self.bind_gossip_listeners(bind_addr).await {
+            Ok(listeners) => listeners,
             Err(e) => {
                 self.state.store(AgentState::Idle as u8, Ordering::Release);
                 return Err(e);
@@ -936,8 +937,7 @@ impl GossipAgent {
         // Adopter-surface Y5: this node's exposure summary re-asserted the same way, for the same reason.
         #[cfg(all(feature = "gateway", feature = "tls"))]
         super::exposure::reassert_own(&self.task_ctx);
-        // The bound ports listen now (#1062), before any accept loop is spawned; a gateway that reuses the node's
-        // identity certificate takes it up now that it is loaded.
+        // A gateway that reuses the node's identity certificate takes it up now that it is loaded (#1062).
         #[cfg(feature = "gateway")]
         if let Some((prepared, _)) = gateway.as_mut()
             && let Err(e) = prepared.ready(&self.task_ctx)
@@ -945,9 +945,7 @@ impl GossipAgent {
             self.state.store(AgentState::Idle as u8, Ordering::Release);
             return Err(GossipError::InvalidField { field: "gateway", reason: format!("the gateway cannot come up: {e}") });
         }
-        self.start_listener(gossip_sockets, bind_addr).inspect_err(|_| {
-            self.state.store(AgentState::Idle as u8, Ordering::Release);
-        })?;
+        self.start_listener(gossip_listeners, bind_addr);
         self.start_gossip_loop();
         self.start_health_monitor();
         self.start_gc_task();
@@ -1139,34 +1137,28 @@ impl GossipAgent {
         ));
     }
 
-    /// Bind the gossip listener's sockets — one per accept task, sharing the address by `SO_REUSEPORT` on unix — not
-    /// listening yet, before `start()` replays or spawns anything (#1062). A failure names the address.
-    fn bind_gossip_sockets(&self, addr: SocketAddr) -> Result<Vec<tokio::net::TcpSocket>, GossipError> {
+    /// Bind the gossip listeners — one per accept task, sharing the address by `SO_REUSEPORT` on unix — listening,
+    /// before `start()` replays or spawns anything (#1062). A failure names the address and keeps the `Io` kind.
+    async fn bind_gossip_listeners(&self, addr: SocketAddr) -> Result<Vec<tokio::net::TcpListener>, GossipError> {
         #[cfg(unix)]
         let n_listeners = self.task_ctx.gossip_txs.len().clamp(1, 4);
         #[cfg(not(unix))]
         let n_listeners: usize = 1;
-        (0..n_listeners)
-            .map(|_| bind_listener_socket(addr).map_err(|e| match e {
+        let mut listeners = Vec::with_capacity(n_listeners);
+        for _ in 0..n_listeners {
+            listeners.push(new_listener(addr, self.config.tcp_accept_backlog).await.map_err(|e| match e {
                 GossipError::Io(e) => GossipError::Io(std::io::Error::new(e.kind(), format!("the gossip listener cannot bind {addr}: {e}"))),
                 other => other,
-            }))
-            .collect()
-    }
-
-    /// Listen on the sockets [`Self::bind_gossip_sockets`] bound — every one before any accept task is spawned — and
-    /// spawn an accept task on each.
-    fn start_listener(&self, sockets: Vec<tokio::net::TcpSocket>, addr: SocketAddr) -> Result<(), GossipError> {
-        let n_listeners = sockets.len();
-        info!("Listening on {} ({} accept task{})",
-            addr, n_listeners, if n_listeners == 1 { "" } else { "s" });
-
-        let mut listeners: Vec<tokio::net::TcpListener> = Vec::with_capacity(n_listeners);
-        for sock in sockets {
-            listeners.push(sock.listen(self.config.tcp_accept_backlog).map_err(|e| {
-                GossipError::Io(std::io::Error::new(e.kind(), format!("the gossip listener cannot listen on {addr}: {e}")))
             })?);
         }
+        Ok(listeners)
+    }
+
+    /// Spawn an accept task on each listener [`Self::bind_gossip_listeners`] bound.
+    fn start_listener(&self, listeners: Vec<tokio::net::TcpListener>, addr: SocketAddr) {
+        let n_listeners = listeners.len();
+        info!("Listening on {} ({} accept task{})",
+            addr, n_listeners, if n_listeners == 1 { "" } else { "s" });
 
         let conn = ConnContext {
             task_ctx:        Arc::clone(&self.task_ctx.core),
@@ -1196,7 +1188,6 @@ impl GossipAgent {
         for listener in listeners {
             handles.spawn(run_listener_task(listener, lctx.clone()));
         }
-        Ok(())
     }
 
     fn start_gossip_loop(&self) {
