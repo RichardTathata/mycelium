@@ -10701,19 +10701,23 @@ trusted_publishers = ["ed25519:<key A>", "ed25519:<key B>"]
 - **Two bound keys holding lines for one name:** the node installs the line of the key that comes **first in
   `trusted_publishers`** (a TOML array is ordered; the table is not) and counts the other's as `contested`
   (`mycelium_artifact_publisher_contested_total{pass}`) — whatever the lines' unsigned `size_bytes` hints say, which
-  until now chose between them. It is decided on the lines, not on the node, so every node with the same lists agrees
-  which key holds a name. A bound key also holds a name against an unbound one.
+  until now chose between them. It is decided on the lines, not on the node, so every node with the same lists picks
+  the same key's line **for a new install**. It decides a choice, not what a node already runs: a node that installed
+  another key's line before the first key's line arrived keeps it — a held install stays until a probe failure, a withdrawal or a restart (a catalogue
+  change does not stop a running install, D9, and a member that tombstones and restores a line must not be able to
+  force reinstalls). A bound key also takes a name against an unbound one.
 - **A trusted key with no binding** may still provide any name **in this release**: each install it starts is warned and
   counted (`mycelium_artifact_publisher_unbound_total{at="install"}`, and `{at="publish"}` at the route), and a stem
-  says at start which keys are unbound. **From the next release, an unbound trusted key is refused** — counting first
+  says at start which keys are unbound. **From the next release, an unbound trusted key is refused** (#1060) — counting first
   is how a new refusal ships, so an operator sees what it would refuse a release before it does.
 - **A new guarantee, `host.install_namespaced`**, reads *enforced* when every trusted key is bound and *not_configured*
   while any is not (and for `accept_unsigned` or an empty list). No profile requires it yet; a profile revision can
   require it in the release that refuses an unbound key. `host.install_signed` is unchanged.
 - **Validation:** `NodeCapabilityConfig::validate` refuses, naming the key, a key that is not in `trusted_publishers`
-  (compared as keys, hex in either case), one key bound twice under two spellings, a key bound to nothing, and a
+  (compared as keys, hex in either case), a key with white space in it, one key bound twice under two spellings, a key bound to nothing, and a
   malformed pattern (an empty segment, a second `/`, white space, a `*` — there is no wildcard — or a substrate
-  namespace, which no publisher may provide, §235).
+  namespace, which no publisher may provide, §235). Like `trusted_publishers`, the table is read at start: SIGHUP does
+  not re-read it.
 - A provisioner on a node whose attached host policy binds a key, and which does not bind it to the same patterns, is
   refused at eligibility, `policy_binding` (as §234's `policy_provenance`).
 - `InstallableCatalog::resolve_bound(filter, trusted, bindings, reviewers)` is `resolve_trusted` (§239) with the

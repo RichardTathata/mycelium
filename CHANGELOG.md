@@ -18,11 +18,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   not to its namespace or name, is refused `namespace_not_bound` at both provisioning passes (traced, counted
   `mycelium_artifact_namespace_not_bound_total{pass}`), **403** at `POST /gateway/artifacts/publish`
   (`artifact_router_with_bindings`, which the stem mounts) and at a stem's staging. Where two bound keys hold lines for
-  one name, the key first in `trusted_publishers` holds it on every node and the other's line is counted `contested`
+  one name, a new install takes the line of the key first in `trusted_publishers` and the other's line is counted `contested`
   (`mycelium_artifact_publisher_contested_total{pass}`) — the unsigned size hint no longer chooses between publishers,
-  so CR7's per-(publisher, name) sequence will be compared within one key. **A trusted key with no binding may still
+  so CR7's per-(publisher, name) sequence will be compared within one key; a node that already holds the name from another key's line keeps it (a held install stays until a probe failure, a withdrawal or a restart, D9). **A trusted key with no binding may still
   provide any name in this release**, warned at a stem's start and at each install, and counted
-  (`mycelium_artifact_publisher_unbound_total{at}`); **from the next release it is refused**. New guarantee
+  (`mycelium_artifact_publisher_unbound_total{at}`); **from the next release it is refused** (#1060). New guarantee
   `host.install_namespaced`, *enforced* only when every trusted key is bound (no profile requires it yet);
   `host.install_signed` unchanged. A provisioner that does not bind a key its attached host policy binds is refused at
   eligibility, `policy_binding`. Rules: `prov.provenance` **rev 3**, `prov.demand_response` **rev 6**,

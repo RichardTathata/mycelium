@@ -189,9 +189,9 @@ declared public: a default-closed layer deciding on the matched route, and route
 CR6 its route table (`deprecations.md` §233 reserved). **SR2**, a proptest that a URL the router resolves to one handler
 gets one authorisation decision, however it is spelled, against the real router in process. **SR3**, the wasm host's
 confinement reported by the node and required by the production profiles; its table of what a guest is granted, and
-what is not pinned (§234 reserved). SR1 and SR3 are *buildable* (decided 2026-12-18: `/mgmt` closed, `gw.extra_routes_auth`
+what is not pinned (§234 reserved). SR1 and SR3 were decided 2026-12-18 (`/mgmt` closed, `gw.extra_routes_auth`
 an enforced guarantee in both secure profiles, SR1 before CR6; the ids `host.component_bounded`, `host.component_no_ambient`
-and `host.install_signed` plus the two `stem.activation_*` ids required, a 60 s deadline cap, memory set in `[hosts]`).
+and `host.install_signed` plus the two `stem.activation_*` ids required, a 60 s deadline cap, memory set in `[hosts]`). SR1 is *closed on evidence* (2026-12-18: #1038, #1039 and #1042, §233).
 SR2 is *closed on evidence* (2026-12-19: a test, no behaviour change; it found no disagreement). SR3 is *closed on
 evidence* (2026-12-19: #1044–#1047 and #1048; `secure-single-domain` rev 7 and `secure-multi-domain` rev 3 require the
 five ids, §234). **SR4**, an audit of

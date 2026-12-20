@@ -110,7 +110,8 @@ trusted_publishers = ["ed25519:<the data team's key>", "ed25519:<the tools team'
 
 A line whose signer is bound, but not to its namespace or name, is refused `namespace_not_bound` at
 both provisioning passes, at the publish route (403) and at staging; where two bound keys provide one
-name, the key first in `trusted_publishers` holds it on every node and the other's line is counted
+name, a new install takes the line of the key first in `trusted_publishers` (a node already holding
+the name from another key's line keeps it until a probe failure, a withdrawal or a restart) and the other's line is counted
 `contested` (`mycelium_artifact_publisher_contested_total`), whatever the lines' unsigned size hints
 say. In code: `Provisioner::bind_publishers` with a `PublisherBindings`, before the first round, and
 `resolve_bound` for a hand-wired choice. **A key with no binding may still provide any name in this

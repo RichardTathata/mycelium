@@ -773,6 +773,11 @@ fn validate_publisher_namespaces(h: &HostsDecl) -> Result<(), GossipError> {
     let trusted: Vec<PublisherKey> = h.trusted_publishers.iter().map(|k| PublisherKey::parse(k)).collect();
     let mut seen: Vec<PublisherKey> = Vec::new();
     for (k, patterns) in &h.publisher_namespaces {
+        // Review round 1, L3: the comparison below trims, the stem's parser does not — a key written with white space
+        // would validate here and fail the stem's start. Refused here, so both read one rule.
+        if k.chars().any(char::is_whitespace) {
+            return Err(invalid(FIELD, format!("{k:?} holds white space: write the key as `ed25519:<64 hex>`, as in hosts.trusted_publishers")));
+        }
         let key = PublisherKey::parse(k);
         if !trusted.contains(&key) {
             return Err(invalid(FIELD, format!("{k:?} is not in hosts.trusted_publishers (only a trusted key can be bound to a namespace)")));
@@ -1284,7 +1289,8 @@ pub struct HostsDecl {
     /// to its namespaces (`"text"`, every name in it) or `ns/name` patterns (`"tool/echo"`, since a namespace such as
     /// `tool` is shared by unrelated tools). The operator's promise about its own node, read at the receiver; never a
     /// field of the signed line. A line whose signer is bound, but not to its namespace or name, is refused
-    /// `namespace_not_bound`; where two bound keys hold lines for one name, the first in `trusted_publishers` holds it.
+    /// `namespace_not_bound`; where two bound keys hold lines for one name, a new install takes the line of the key
+    /// first in `trusted_publishers` (a held install stays). Like `trusted_publishers`, read at start: SIGHUP does not re-read it.
     /// A trusted key it does not name may still provide any name — counted and warned in this release, refused from the
     /// next (`deprecations.md` §240) — and reads `host.install_namespaced` *not_configured*. `validate()` refuses a key
     /// that is not in `trusted_publishers`, one bound twice or to nothing, and a malformed pattern, each by name.
@@ -2480,6 +2486,8 @@ max_providers = 4
             (format!(r#""{a}" = ["a/b/c"]"#), vec!["one '/' at most"]),
             (format!(r#""{a}" = [""]"#), vec!["must not be empty"]),
             (format!(r#""{a}" = ["schedule"]"#), vec!["substrate"]),
+            (format!(r#"" {a}" = ["text"]"#), vec!["white space"]),
+            (format!(r#""{a} " = ["text"]"#), vec!["white space"]),
         ] {
             let e = refused(&hosts(&table));
             for n in needles {

@@ -7,9 +7,12 @@
 - **One rule for a contested name:** `PublisherBindings::first_bound` — of the loadable, verified lines for a name, the
   bound key first in `trusted_publishers` holds it. The provisioner computes it once a round per name
   (`name_holders`) for both passes; `resolve_bound` reads the same function. It is decided on lines, not on the node,
-  so nodes agree; a bound key holds a name against an unbound one; a proposal holds none.
+  so nodes pick the same key's line for a new install; a bound key takes a name against an unbound one; a proposal
+  holds none. **A choice, not a re-decision** (review round 1, M1): a node already holding the name from a later key's
+  line keeps it until a probe failure, a withdrawal or a restart — no switch, by D9; convergence of a held name is not
+  built.
 - **Counted before refused:** an unbound trusted key installs this release, warned and counted per install
-  (`mycelium_artifact_publisher_unbound_total`), and is refused from the next (§240). `namespace_not_bound` and
+  (`mycelium_artifact_publisher_unbound_total`), and is refused from the next (§240, #1060). `namespace_not_bound` and
   `contested` are counted only where the node would act (as eligibility's tripwire), not for every idle line.
 - **The report cannot be looser than the provisioner:** `host.install_namespaced` (new; no profile requires it yet)
   reads the attached policy, and a provisioner that does not bind a key the policy binds is refused `policy_binding`

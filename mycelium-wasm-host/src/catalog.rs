@@ -827,8 +827,10 @@ impl PublisherBindings {
 
     /// The bindings a `[hosts]` table names (`publisher_namespaces`), each key parsed as `ed25519:<64 hex>` and each
     /// pattern as [`mycelium::capability::NamespacePattern`]. `NodeCapabilityConfig::validate` has already refused a key
-    /// outside `trusted_publishers`, one bound twice or to nothing and a malformed pattern; a table built in code and
-    /// never validated gets the same refusals here, by name.
+    /// outside `trusted_publishers`, one bound twice or to nothing and a malformed pattern. A table built in code and
+    /// never validated gets some of those refusals here, by name — a key that does not parse, a malformed pattern, a key
+    /// bound to nothing or twice — but **not** a key absent from the trusted list: that binding is never read, and the
+    /// provisioner's first round warns once for it.
     pub fn from_hosts(h: &mycelium::HostsDecl) -> Result<Self, String> {
         let mut bindings = Self::new();
         for (k, patterns) in &h.publisher_namespaces {
