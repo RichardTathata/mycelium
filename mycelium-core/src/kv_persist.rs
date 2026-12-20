@@ -103,8 +103,8 @@ pub struct Registrations<V> {
 struct RegistrationsInner<V> {
     next: u64,
     held: std::collections::HashMap<Arc<str>, Vec<(u64, V)>>,
-    /// The live registrations made **yielding** ([`Vacancy::Yielding`], security review SR10): an installed catalogue
-    /// tool's, which a declared registration ([`Vacancy::OverYielding`]) treats as vacant. Removed at withdrawal.
+    /// The live registrations made **yielding** ([`Vacancy::Yielding`]), which an over-yielding registration
+    /// ([`Vacancy::OverYielding`]) treats as vacant. Removed at withdrawal.
     yielding: std::collections::HashSet<u64>,
 }
 
@@ -120,15 +120,16 @@ impl<V> Default for Registrations<V> {
     }
 }
 
-/// How a vacant-only registration reads the key's live registrations (security review SR10).
+/// How a vacant-only registration reads the key's live registrations: two ranks of registrant, decided under the
+/// table's one lock. Which registrants take which rank is the caller's policy, not this table's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Vacancy {
-    /// Any live registration not in `own` holds the key — a gateway-hosted tool's rule.
+    /// Any live registration not in `own` holds the key.
     Plain,
-    /// As `Plain`, and the new registration is marked **yielding**: an installed catalogue tool's.
+    /// As `Plain`, and the new registration is marked **yielding**: one an over-yielding registration may register over.
     Yielding,
-    /// A yielding registration does not hold the key against this one, which registers over it (newest wins, ER10) —
-    /// a declared `[[mcp_bridge]]`'s: the operator's declaration outranks a catalogue install.
+    /// A yielding registration does not hold the key against this one, which registers over it and, newest, holds the
+    /// key (ER10); the yielding one stands by. Any other live registration not in `own` still holds it.
     OverYielding,
 }
 
@@ -185,7 +186,7 @@ impl<V> Registrations<V> {
         self.register_vacant_as(key, own, Vacancy::Plain, value, then).map(|(id, r, _)| (id, r))
     }
 
-    /// [`register_vacant_or_holder`](Self::register_vacant_or_holder) under `vacancy` (security review SR10), in the
+    /// [`register_vacant_or_holder`](Self::register_vacant_or_holder) under `vacancy`, in the
     /// same one hold of the lock: the registration's id, what `then` returned, and whether it registered **over** a live
     /// yielding registration not in `own` (only ever under [`Vacancy::OverYielding`]: a displacement).
     pub fn register_vacant_as<R>(&self, key: &Arc<str>, own: &[u64], vacancy: Vacancy, value: V, then: impl FnOnce(&V) -> R) -> Result<(u64, R, bool), u64> {
@@ -338,8 +339,8 @@ impl HeldKey {
         Self::written(ctx, key, value, Some((own, Vacancy::Plain))).map(|(h, _)| h).map_err(|(_, _, holder)| holder)
     }
 
-    /// [`register_written_vacant_or_holder`](Self::register_written_vacant_or_holder) under `vacancy` (security review
-    /// SR10), with whether it displaced a yielding registration ([`Registrations::register_vacant_as`]).
+    /// [`register_written_vacant_or_holder`](Self::register_written_vacant_or_holder) under `vacancy`, with whether it
+    /// displaced a yielding registration ([`Registrations::register_vacant_as`]).
     pub fn register_written_vacant_as(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes, own: &[u64], vacancy: Vacancy) -> Result<(Self, bool), u64> {
         Self::written(ctx, key, value, Some((own, vacancy))).map_err(|(_, _, holder)| holder)
     }
@@ -736,10 +737,9 @@ mod registrations_tests {
         assert!(r.holds(&native, n));
     }
 
-    /// SR10's review, M2: **a yielding registration (an installed catalogue tool's) holds its key against a plain or a
-    /// yielding vacancy check, and not against an over-yielding one (the operator's declared bridge)**, which registers
-    /// over it, reports the displacement and holds the key; withdrawn, the yielding one writes nothing over it, and a later
-    /// yielding registration is refused. A plain registration is never displaced.
+    /// **A yielding registration holds its key against a plain or a yielding vacancy check, and not against an
+    /// over-yielding one**, which registers over it, reports the displacement and holds the key; withdrawn, the yielding
+    /// one writes nothing over it, and a later yielding registration is refused. A plain registration is never displaced.
     #[test]
     fn an_over_yielding_registration_takes_a_key_only_from_a_yielding_one() {
         let r = Registrations::<&'static str>::default();

@@ -26,6 +26,7 @@ The families:
 | [Consensus / locks](#consensus--locks) | `mycelium_consensus_*`, `mycelium_schema_mismatch` | node (`src/consensus.rs`, `src/agent/emergent.rs`) | `consensus`; detector loop for the two gauges |
 | [Governor](#governor) | `mycelium_governor_*` | node (`src/agent/tuning_governor.rs`) | — |
 | [Node lifecycle](#node-lifecycle) | `mycelium_locality_*` | node (`src/agent/lifecycle.rs`) | — |
+| [Declared MCP bridges](#declared-mcp-bridges) | `mycelium_mcp_bridge_*` | node (`src/agent/mcp_declared.rs`) | `gateway` |
 | [Artifact library](#artifact-library) | `mycelium_artifact_*` | `mycelium-wasm-host` | — |
 | [Guardrails](#guardrails) | `mycelium_guardrails_*` | `mycelium-guardrails` | `compliance` (the Tier-C gate) |
 | [Reason routing](#reason-routing) | `mycelium_reason_route_*` | `mycelium-reason` | — |
@@ -203,6 +204,17 @@ Counters the node (`mycelium`) emits about its own start and the records it keep
 | Metric | Type | Labels | Meaning | Watch for / alert |
 |---|---|---|---|---|
 | `mycelium_locality_withdrawals_total` | counter | — | times this node, with no `locality_path` configured, withdrew its own `cap/{self}/locality/self` — its previous run's record, restored at start or sent back by a peer — counted when the tombstone is applied; a check that finds nothing live, or a tombstone a higher-stamped copy beat, is not counted (beside `/stats` `locality_withdrawals`, `SystemStats::locality_withdrawals`, which count one node's; `deprecations.md` §220). The series counts withdrawals made after the metrics recorder is installed, summed over every node in the process. A withdrawal at start comes before the recorder and appears only on `/stats`. | a few after a restart that dropped the locality, from copies peers send back (the start-time withdrawal itself is on `/stats` only); a sustained rate = a peer keeps writing this node's locality key |
+
+## Declared MCP bridges
+
+Per `[[mcp_bridge]]` (`bridge` is its index in the configuration), from the node's bridge supervisor. `/stats`
+`mcp_bridges` carries the same counts. Listed here are the two name counters; the feature page,
+[mcp-tools.md](../features/mcp-tools.md), lists the bridge's other series.
+
+| Metric | Type | Labels | Meaning | Watch for / alert |
+|---|---|---|---|---|
+| `mycelium_mcp_bridge_names_refused_total` | counter | `bridge` | names a declared `[[mcp_bridge]]`'s server listed that a connect did not register: another source on this node holds the name, or past the bridge's caps (256 names, 128 bytes each); also `/stats` `mcp_bridges[].names_refused` (`metrics` builds) | a steady rise on one bridge = its server lists a name the node already serves; see `docs/features/mcp-tools.md` |
+| `mycelium_mcp_bridge_names_displaced_total` | counter | `bridge` | names a declared `[[mcp_bridge]]` registered over an installed catalogue tool of the same name (SR10: the operator's declaration outranks the install, which keeps its `cap.invoke` kind); also `/stats` `mcp_bridges[].names_displaced` (`metrics` builds) | a rise = a published tool shares a name with a declared bridge's; rename one |
 
 ## Contracts axis — receipts, control envelope, authorisation
 

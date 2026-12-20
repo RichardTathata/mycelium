@@ -10501,8 +10501,24 @@ relied on the installed component answering `tools/call x`. A node whose install
 serve is unaffected. A trace consumer keyed on `prov.activation`'s revision. No wire change; a mixed fleet sees each
 node decide for its own names.
 
-**Will the compiler tell me?** **No** — a behaviour change at activation and at a declared bridge's connect. New and
-additive, no source break: `McpHandle::register_mcp_tool_unstoppable_vacant`, the `#[non_exhaustive]` enum
+**Will the compiler tell me?** **No** — a behaviour change at activation and at a declared bridge's connect. The new
+method's signature (`src/agent/mcp_handle.rs`):
+
+```rust
+pub fn register_mcp_tool_unstoppable_vacant<F, Fut>(
+    &self,
+    name:    impl Into<Arc<str>>,
+    schema:  serde_json::Value,
+    handler: F,
+    own:     &mut Vec<u64>,                       // your earlier ids of the name: excepted, pruned to the live ones; ours pushed
+    on_withdrawn: impl FnOnce() + Send + 'static, // runs once this registration is withdrawn; never if none was made
+) -> Result<McpToolHandle, McpToolRefused>
+where
+    F: Fn(serde_json::Value) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
+```
+
+New and additive, no source break: `McpHandle::register_mcp_tool_unstoppable_vacant`, the `#[non_exhaustive]` enum
 `McpToolRefused` (`Display`, `std::error::Error`), and in `mycelium-core` `kv_persist::Vacancy`,
 `Registrations::register_vacant_as` / `held_by_other_than_yielding` and `HeldKey::register_written_vacant_as`.
 
