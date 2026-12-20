@@ -41,6 +41,7 @@ use coop::install::trusted_line;
 use ed25519_dalek::SigningKey;
 use mycelium::{CapFilter, Capability};
 use mycelium_wasm_host::{
+    ArtifactKind,
     cap_invoke_kind, librarian_filter, serve_artifacts, spawn_librarian, ArtifactSource, FsLibrarySource,
     HostState, InMemorySource, InstallableEntry, LibrarianConfig, Manifest, MeshArtifactSource,
     WasmHost, LIBRARIAN_NAME, LIBRARIAN_NS, MANIFEST_FILE,
@@ -314,10 +315,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let filter = CapFilter::new("route", "optimize");
     // The choice checks before it chooses (SR8): a cheaper unsigned line any member gossips is never the one chosen.
     let seen = wait_until(20, || {
-        trusted_line(&installer.agent.kv(), &filter, &[publisher_pub], &[]).is_some()
+        trusted_line(&installer.agent.kv(), &filter, ArtifactKind::WasmComponent, &[publisher_pub], &[]).is_some()
     }).await;
     assert!(seen, "the installer discovers the signed entry via the gossiped catalogue (no registry server)");
-    let entry = trusted_line(&installer.agent.kv(), &filter, &[publisher_pub], &[]).expect("entry");
+    let entry = trusted_line(&installer.agent.kv(), &filter, ArtifactKind::WasmComponent, &[publisher_pub], &[]).expect("entry");
     assert!(entry.verify_provenance(&[publisher_pub]), "entry signed by the trusted publisher key");
     println!("[installer] found route/optimize in the catalogue + verified provenance");
 

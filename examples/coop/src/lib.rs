@@ -19,14 +19,22 @@ pub mod common;
 #[cfg(feature = "wasm")]
 pub mod install {
     use mycelium::{CapFilter, KvHandle};
-    use mycelium_wasm_host::{InstallableCatalog, InstallableEntry};
+    use mycelium_wasm_host::{ArtifactKind, InstallableCatalog, InstallableEntry};
 
-    /// The line a hand-wired installer installs for `filter`, from the gossiped catalogue in `kv`: the cheapest one
+    /// The line a hand-wired installer installs for `filter`, from the gossiped catalogue in `kv`: of the lines of
+    /// `kind` — the kind this installer's host runs, which `resolve_trusted` leaves to the caller — the cheapest one
     /// whose provenance verifies under `trusted` and that is loadable under `reviewers`
     /// (`InstallableCatalog::resolve_trusted`, which checks before it chooses). `None` until such a line has gossiped
-    /// in — a cheaper unsigned line any member gossiped is never the one returned, so it cannot hold the install off.
-    pub fn trusted_line(kv: &KvHandle, filter: &CapFilter, trusted: &[[u8; 32]], reviewers: &[[u8; 32]]) -> Option<InstallableEntry> {
-        InstallableCatalog::from_kv(kv).resolve_trusted(filter, trusted, reviewers).cloned()
+    /// in — a cheaper unsigned line any member gossiped, or a cheaper trusted line of another kind, is never the one
+    /// returned, so neither can hold the install off.
+    pub fn trusted_line(
+        kv: &KvHandle, filter: &CapFilter, kind: ArtifactKind, trusted: &[[u8; 32]], reviewers: &[[u8; 32]],
+    ) -> Option<InstallableEntry> {
+        let mut of_kind = InstallableCatalog::new();
+        for line in InstallableCatalog::from_kv(kv).entries().iter().filter(|e| e.kind == kind) {
+            of_kind.add(line.clone());
+        }
+        of_kind.resolve_trusted(filter, trusted, reviewers).cloned()
     }
 
     #[cfg(test)]
@@ -50,15 +58,27 @@ pub mod install {
             let line = |seed: &[u8], size: u64| {
                 InstallableEntry::new(Capability::new("route", "optimize"), ArtifactId::of(seed)).with_cost(size, 1)
             };
+            let wasm = ArtifactKind::WasmComponent;
             let signed = line(b"the publisher's optimizer", 52_266).signed_by(&publisher);
             assert!(publish_installable(&kv, &signed));
-            assert_eq!(trusted_line(&kv, &filter, &trusted, &[]).as_ref(), Some(&signed), "alone, the signed line is chosen");
+            assert_eq!(trusted_line(&kv, &filter, wasm, &trusted, &[]).as_ref(), Some(&signed), "alone, the signed line is chosen");
 
             assert!(publish_installable(&kv, &line(b"a decoy", 1)));
             assert_eq!(InstallableCatalog::from_kv(&kv).resolve_best(&filter).map(|e| e.size_bytes), Some(1),
                 "the decoy is what `resolve_best` would choose");
-            assert_eq!(trusted_line(&kv, &filter, &trusted, &[]).as_ref(), Some(&signed),
+            assert_eq!(trusted_line(&kv, &filter, wasm, &trusted, &[]).as_ref(), Some(&signed),
                 "the decoy does not stall the install: the trusted line is still the one chosen");
+
+            // SR8 review round 1, L4: a cheaper line the *trusted* publisher signed, of a kind this host does not run (a
+            // blob), passes `resolve_trusted` — kind is the caller's check — and would be chosen every time and fail to
+            // instantiate every time. The helper chooses among the lines of the kind asked for.
+            let blob = line(b"the publisher's weights", 2).with_kind(ArtifactKind::Blob).signed_by(&publisher);
+            assert!(publish_installable(&kv, &blob));
+            assert_eq!(InstallableCatalog::from_kv(&kv).resolve_trusted(&filter, &trusted, &[]), Some(&blob),
+                "the blob line is trusted and cheaper");
+            assert_eq!(trusted_line(&kv, &filter, wasm, &trusted, &[]).as_ref(), Some(&signed),
+                "a trusted line of another kind does not stall the install either");
+            assert_eq!(trusted_line(&kv, &filter, ArtifactKind::Blob, &trusted, &[]).as_ref(), Some(&blob));
         }
     }
 }

@@ -720,7 +720,12 @@ impl InstallableCatalog {
     /// nothing. An unaccepted proposal is never returned: a provisioner loads one only into its shadow lane, which a
     /// hand-wired install does not have. **Not checked here**, because they depend on the node and not on the line: the
     /// eligibility a provisioner reads (a runtime for the line's kind, the install budget, resource headroom, the memory
-    /// cap) — a hand-wired caller installs one kind on one host and checks [`InstallableEntry::kind`] itself.
+    /// cap) — a hand-wired caller installs one kind on one host, so it narrows the catalogue to that
+    /// [`InstallableEntry::kind`] *before* calling this (a kind checked after the choice lets a cheaper trusted line of
+    /// another kind win every time).
+    /// **Nor is currency:** a validly signed line its publisher has since withdrawn still verifies, any member can
+    /// gossip it again with a smaller `size_bytes` (a hint outside the signature), and this may then choose it — a
+    /// `Provisioner` shares that residual, which is CR7 item 3's.
     pub fn resolve_trusted(&self, filter: &CapFilter, trusted: &[[u8; 32]], reviewers: &[[u8; 32]]) -> Option<&InstallableEntry> {
         cheapest(self.resolve(filter).into_iter().filter(|e| {
             !names_the_shadow_lane(&e.provides.name)

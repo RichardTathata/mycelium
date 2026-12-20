@@ -38,6 +38,7 @@ use coop::install::trusted_line;
 use ed25519_dalek::SigningKey;
 use mycelium::{Capability, CapFilter, EchoBackend, LlmBackend, signal_kind};
 use mycelium_wasm_host::{
+    ArtifactKind,
     librarian_filter, spawn_librarian, FsLibrarySource, HostState,
     InstallableEntry, LibrarianConfig, Manifest, MeshArtifactSource, WasmHost, MANIFEST_FILE,
 };
@@ -160,7 +161,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // 1–2. Resolve the *catalogue*, checking before choosing (SR8): the cheapest line providing
                 //      tool/unit-convert that a trusted publisher vouched for. Choosing first and checking after would
                 //      retry a cheaper unsigned line any member gossiped for ever.
-                let Some(entry) = trusted_line(&host_agent.kv(), &filter, &[publisher_pub], &[]) else {
+                let Some(entry) = trusted_line(&host_agent.kv(), &filter, ArtifactKind::WasmComponent, &[publisher_pub], &[]) else {
                     tokio::time::sleep(Duration::from_millis(300)).await;
                     continue; // no trusted catalogue entry gossiped yet
                 };

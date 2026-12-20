@@ -39,6 +39,7 @@ use coop::install::trusted_line;
 use ed25519_dalek::SigningKey;
 use mycelium::{CapFilter, Capability};
 use mycelium_wasm_host::{
+    ArtifactKind,
     cap_invoke_kind, librarian_filter, spawn_librarian, FsLibrarySource, HostState,
     InstallableEntry, LibrarianConfig, Manifest, MeshArtifactSource,
     WasmHost, serve_artifacts, LIBRARIAN_NAME, LIBRARIAN_NS, MANIFEST_FILE,
@@ -137,10 +138,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // proposal, is a candidate — a cheaper unsigned line any member gossips is never the one chosen.
     let filter = CapFilter::new("route", "optimize");
     let seen = wait_until(20, || {
-        trusted_line(&installer.agent.kv(), &filter, &[publisher_pub], &[]).is_some()
+        trusted_line(&installer.agent.kv(), &filter, ArtifactKind::WasmComponent, &[publisher_pub], &[]).is_some()
     }).await;
     assert!(seen, "the installer discovers the signed entry via the gossiped catalogue (no registry server)");
-    let entry = trusted_line(&installer.agent.kv(), &filter, &[publisher_pub], &[]).expect("entry");
+    let entry = trusted_line(&installer.agent.kv(), &filter, ArtifactKind::WasmComponent, &[publisher_pub], &[]).expect("entry");
     println!("[installer] found route/optimize in the catalogue (synced from the library's manifest)");
 
     // ── Phase 2 — provenance was verified by the choice; pull via a *discovered* holder ──
@@ -239,10 +240,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }).await;
 
     let seen_late = wait_until(20, || {
-        trusted_line(&late.agent.kv(), &filter, &[publisher_pub], &[]).is_some()
+        trusted_line(&late.agent.kv(), &filter, ArtifactKind::WasmComponent, &[publisher_pub], &[]).is_some()
     }).await;
     assert!(seen_late, "the late joiner still sees the catalogue entry (it is ordinary KV)");
-    let late_entry = trusted_line(&late.agent.kv(), &filter, &[publisher_pub], &[]).expect("entry");
+    let late_entry = trusted_line(&late.agent.kv(), &filter, ArtifactKind::WasmComponent, &[publisher_pub], &[]).expect("entry");
     assert!(late_entry.verify_provenance(&[publisher_pub]));
 
     let late_source = MeshArtifactSource::resolving(

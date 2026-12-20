@@ -17,7 +17,7 @@ one and the old one goes on this page. Read the entry, adopt the replacement, ke
 
 ## Will the compiler tell me?
 
-Honest answer: **usually not**. Only five entries carry `#[deprecated]` (1, 3, 37, 40 and 239), so for the rest this page is
+Honest answer: **usually not**. Only six entries carry `#[deprecated]` (1, 3, 37, 40, 59 and 239), so for the rest this page is
 the notice.
 
 | # | What | Since | Replacement | Compiler warns? |
@@ -10660,10 +10660,12 @@ No wire change.
 warnings (`-D warnings`, `#![deny(deprecated)]`) fails on it. **No, for `resolve_best`**, which is not deprecated: it is
 the right call to ask whether the catalogue names a capability at all, and the wrong one to choose a line to install.
 
-**What you do.** To install by hand: `catalog.resolve_trusted(&filter, &trusted_publishers, &reviewers)`, then
-`WasmHost::provision(&source, &entry.artifact, state)`; check `entry.kind` if your host runs one kind, since
+**What you do.** To install by hand: narrow the catalogue to the kind your host runs (`entry.kind ==
+ArtifactKind::WasmComponent` for a `WasmHost`), then `catalog.resolve_trusted(&filter, &trusted_publishers,
+&reviewers)`, then `WasmHost::provision(&source, &entry.artifact, state)`, as the operations guide shows.
 `resolve_trusted` reads nothing that depends on the node (a runtime for the kind, budget, headroom — the provisioner's
-eligibility). Better, run a `Provisioner` with `require_provenance` and `require_reviewers`, which also loads a proposal
+eligibility), and checking the kind *after* the choice repeats the defect: a cheaper trusted line of another kind is
+then chosen, and fails, every time. Better, run a `Provisioner` with `require_provenance` and `require_reviewers`, which also loads a proposal
 into its shadow lane rather than not at all.
 
 - ***Check:*** `cargo test -p mycelium-wasm-host --lib -- resolve_trusted_never_returns_an_unsigned_or_unaccepted_line_even_when_cheaper`;
