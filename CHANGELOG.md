@@ -9,6 +9,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Behaviour change: an installed tool registers only into a vacant MCP name** (2026-12-19, SR10;
+  `docs/plans/external-security-review-2026-12-17.md` row SR10, now closed on evidence). A catalogue component
+  providing `tool/{name}` was bridged unconditionally, and the newest registration serves a name, so it took `{name}`
+  over from the operator's `[[mcp_bridge]]`, the application's native tool or a gateway-hosted tool. It now registers
+  only where no other registration of the name is live, as those two doors already did: a held name is refused,
+  counted (`mycelium_artifact_tool_name_held_total`), logged and traced (`prov.activation` **rev 4**, refused
+  `tool_name_held`); the holder keeps answering `tools/call`, and the install still serves `cap.invoke/tool/{name}`.
+  The catalogue's own earlier registration of the name (a reinstall's or an upgrade's predecessor; "own" is by name,
+  per provisioner) does not hold it, and a refused install withdraws nothing. **The operator's declaration outranks a
+  catalogue install, whichever came first**: an installed tool's registration is yielding, and a declared
+  `[[mcp_bridge]]` that connects after it registers over it and serves the name, counted (`names_displaced`,
+  `mycelium_mcp_bridge_names_displaced_total{bridge}`) and logged; the install keeps its `cap.invoke` kind and a later
+  install of the name is refused. New, additive, no source break: `McpHandle::register_mcp_tool_unstoppable_vacant`,
+  `McpToolRefused`, and `mycelium_core::kv_persist::Vacancy`. SR4's pin
+  `an_installed_tool_takes_over_a_name_the_node_already_serves` is flipped. Upgrade note: `deprecations.md` §236.
+  *Check:* `cargo test -p mycelium-wasm-host --lib --features gateway -- an_installed_tool a_reinstalled_tool
+  a_second_install_of_a_tool`; `cargo test --lib -- a_declared_bridge_takes_a_name a_vacant_registration`.
 - **Test flake: the cancelled-before-sent test reads the revoke's durable write, not the KV** (2026-12-19). Test
   builds only; no runtime change. `a_call_cancelled_before_sent_answers_within_the_bound` asserted the term was not
   yet revoked in the gateway's KV while its revoke write was held, and failed so on PR #1050's strict CI run. The
@@ -23,8 +40,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   assertions (this test, `mcp_notifications_cancelled_answers_202_while_the_write_is_held` and
   `a_cancel_whose_record_is_held_past_the_bound_answers_delivery_unknown` each failed); the new test fails with the
   revoke planted back inline in `cancelled_before_sent`.
-  itself every run. Reproduced first with that drain planted into the old test ("not yet on record"); the new test
-  fails with the revoke planted back inline in `cancelled_before_sent`.
 - **Behaviour change: a catalogue line in a substrate namespace is never installed** (2026-12-19, SR9;
   `docs/plans/external-security-review-2026-12-17.md` row SR9, closed on evidence). The provisioner refuses at
   eligibility, for every publisher, signed or not, a line providing a capability in `llm-meta`, `schedule`, `prov-shed`,
@@ -297,7 +312,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   starts_no_second_write not_durable_on_repeat fresh_write applied_and_gossiped decided_once
   after_the_write_lands_returns_canceled answers_202_while_the_write_is_held
   answers_delivery_unknown spelling counted_unknown`.
-  after_the_write_lands_returns_canceled answers_202_while_the_write_is_held`.
 - **Test flake: the `flush` storm-of-cancels test's convergence check no longer stops at the test's own evidence hold**
   (2026-12-17). Test builds only; no runtime change. `WalHandle::hold_appends_under` (the M4 tests' held acknowledgement
   of quorum evidence) also held a record the connection reader *received* under the prefix. When the gateway's
@@ -468,7 +482,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   release) while a writer to its peer was started or redialling; brief (in practice `k + 1`) with a non-zero
   `writer_idle_timeout_secs`, persisting and able to accumulate with `0`. The owner-signed-records row and §227 also
   say that for a roster group without `[tls]` forged groups and proposals can direct up to one route per node at a
-  proposer (bounded by its `max_connections`); whether `[tls]` closes it is under investigation. The deprecations index gains §228's row.
+  proposer (bounded by its `max_connections`); `[tls]` does not close it, so only a verified electorate now opens a
+  route (maintainer, 2026-12-16; the entry above). The deprecations index gains §228's row.
 - **Tests: the strict relay line keeps its far end from dialling back** (2026-12-16). Test-only.
   `request_room_tests::a_request_with_no_direct_writer_is_relayed_through_the_shard_counted` (A → R → P, A capped to one
   active connection) asserted A had no writer to P, and failed in CI when the line took longer to link than P's second
@@ -477,8 +492,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   main and with #1010's first-Ping answer reverted, so it is not a regression of #1010 or #1005. P's peer table is now
   capped at one (`max_peers = 1`), so P never learns A, and the test asserts that. *Check:* `cargo test --lib
   request_room_tests::`.
-  proposer (bounded by its `max_connections`); `[tls]` does not close it, so only a verified electorate now opens a
-  route (maintainer, 2026-12-16; the entry above). The deprecations index gains §228's row.
 - **Fixed: a dialer could miss its bootstrap peer for a health interval, SWIM off only** (2026-12-15, #1010). The TCP
   Ping arm pinged back only a sender new to its peers table, which also fills from other nodes' piggybacked
   `known_peers`; a bootstrap that had heard of its dialer second-hand sent no ping-back, so the dialer did not list the

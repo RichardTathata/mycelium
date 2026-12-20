@@ -426,7 +426,7 @@ mod consensus_life;
 pub use agent::{
     AgentPolicy, ExecutionState, AgentStateMachine, PolicyViolation,
     BulkError, BulkServeHandle,
-    GossipAgent, MailboxHandle, McpCall, McpError, McpToolHandle, McpHandle,
+    GossipAgent, MailboxHandle, McpCall, McpError, McpToolHandle, McpToolRefused, McpHandle,
     MeshEvent, RpcError, RpcRequest, RpcRequestRx, ScatterError, ScatterResult, SystemStats,
     CallerAttestation, CallerError, GatewayCaller, RequestPrincipal,
     CALLER_CONTEXT_VERSION, PRINCIPAL_ANONYMOUS,

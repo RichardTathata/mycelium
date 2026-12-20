@@ -103,18 +103,41 @@ pub struct Registrations<V> {
 struct RegistrationsInner<V> {
     next: u64,
     held: std::collections::HashMap<Arc<str>, Vec<(u64, V)>>,
+    /// The live registrations made **yielding** ([`Vacancy::Yielding`]), which an over-yielding registration
+    /// ([`Vacancy::OverYielding`]) treats as vacant. Removed at withdrawal.
+    yielding: std::collections::HashSet<u64>,
 }
 
 impl<V> Default for Registrations<V> {
     fn default() -> Self {
-        Self { inner: std::sync::Mutex::new(RegistrationsInner { next: 1, held: std::collections::HashMap::new() }) }
+        Self {
+            inner: std::sync::Mutex::new(RegistrationsInner {
+                next: 1,
+                held: std::collections::HashMap::new(),
+                yielding: std::collections::HashSet::new(),
+            }),
+        }
     }
 }
 
+/// How a vacant-only registration reads the key's live registrations: two ranks of registrant, decided under the
+/// table's one lock. Which registrants take which rank is the caller's policy, not this table's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Vacancy {
+    /// Any live registration not in `own` holds the key.
+    Plain,
+    /// As `Plain`, and the new registration is marked **yielding**: one an over-yielding registration may register over.
+    Yielding,
+    /// A yielding registration does not hold the key against this one, which registers over it and, newest, holds the
+    /// key (ER10); the yielding one stands by. Any other live registration not in `own` still holds it.
+    OverYielding,
+}
+
 /// The newest live registration in `list` that is **not** one of `own` — the one that holds the key against them, never
-/// one of their own (#974's seventh review: the newest overall may be an excepted one).
-fn newest_not_in<V>(list: Option<&Vec<(u64, V)>>, own: &[u64]) -> Option<u64> {
-    list?.iter().rev().find(|(i, _)| !own.contains(i)).map(|(i, _)| *i)
+/// one of their own (#974's seventh review: the newest overall may be an excepted one) — and, with `skip`, not one of
+/// those either.
+fn newest_not_in<V>(list: Option<&Vec<(u64, V)>>, own: &[u64], skip: Option<&std::collections::HashSet<u64>>) -> Option<u64> {
+    list?.iter().rev().find(|(i, _)| !own.contains(i) && !skip.is_some_and(|s| s.contains(i))).map(|(i, _)| *i)
 }
 
 /// What a withdrawn registration finds, handed to [`Registrations::withdraw`]'s `then` under the lock.
@@ -160,18 +183,32 @@ impl<V> Registrations<V> {
     /// — the newest live one **not in `own`** — decided under the same hold of the lock (#974's sixth review: a caller that read it
     /// afterwards could read another).
     pub fn register_vacant_or_holder<R>(&self, key: &Arc<str>, own: &[u64], value: V, then: impl FnOnce(&V) -> R) -> Result<(u64, R), u64> {
-        let mut inner = self.lock();
-        if let Some(holder) = newest_not_in(inner.held.get(key), own) {
-            drop(inner);
+        self.register_vacant_as(key, own, Vacancy::Plain, value, then).map(|(id, r, _)| (id, r))
+    }
+
+    /// [`register_vacant_or_holder`](Self::register_vacant_or_holder) under `vacancy`, in the
+    /// same one hold of the lock: the registration's id, what `then` returned, and whether it registered **over** a live
+    /// yielding registration not in `own` (only ever under [`Vacancy::OverYielding`]: a displacement).
+    pub fn register_vacant_as<R>(&self, key: &Arc<str>, own: &[u64], vacancy: Vacancy, value: V, then: impl FnOnce(&V) -> R) -> Result<(u64, R, bool), u64> {
+        let mut guard = self.lock();
+        let skip = (vacancy == Vacancy::OverYielding).then_some(&guard.yielding);
+        if let Some(holder) = newest_not_in(guard.held.get(key), own, skip) {
+            drop(guard);
             drop(value); // A value's own `Drop` runs outside the lock.
             return Err(holder);
         }
+        let inner = &mut *guard;
+        let displaced = vacancy == Vacancy::OverYielding
+            && inner.held.get(key).is_some_and(|l| l.iter().any(|(i, _)| !own.contains(i) && inner.yielding.contains(i)));
         let id = inner.next;
         inner.next += 1;
+        if vacancy == Vacancy::Yielding {
+            inner.yielding.insert(id);
+        }
         let list = inner.held.entry(Arc::clone(key)).or_default();
         list.push((id, value));
         let r = then(&list[list.len() - 1].1);
-        Ok((id, r))
+        Ok((id, r, displaced))
     }
 
     /// Whether a registration that is not one of `ours` is live for `key` — another source of the name. A snapshot.
@@ -179,10 +216,16 @@ impl<V> Registrations<V> {
         self.holder_other_than(key, ours).is_some()
     }
 
+    /// [`held_by_other`](Self::held_by_other), a yielding registration not counted ([`Vacancy::OverYielding`]'s reading).
+    pub fn held_by_other_than_yielding(&self, key: &str, ours: &[u64]) -> bool {
+        let inner = self.lock();
+        newest_not_in(inner.held.get(key), ours, Some(&inner.yielding)).is_some()
+    }
+
     /// The registration holding `key` against `ours` (the newest live one not in `ours`), when a registration that is not one of `ours` is live for
     /// it. A snapshot.
     pub fn holder_other_than(&self, key: &str, ours: &[u64]) -> Option<u64> {
-        newest_not_in(self.lock().held.get(key), ours)
+        newest_not_in(self.lock().held.get(key), ours, None)
     }
 
     /// Whether registration `id` of `key` is live (newest or standing by). A snapshot.
@@ -217,10 +260,12 @@ impl<V> Registrations<V> {
     /// Withdraw registration `id` of `key` and run `then`, under the lock, on what that leaves (see
     /// [`Withdrawal`]). Withdrawing an id twice, or one never registered, is [`Withdrawal::NotHolder`].
     pub fn withdraw<R>(&self, key: &str, id: u64, then: impl FnOnce(Withdrawal<'_, V>) -> R) -> R {
-        let mut inner = self.lock();
+        let mut guard = self.lock();
+        let inner = &mut *guard;
         let Some(list) = inner.held.get_mut(key) else { return then(Withdrawal::NotHolder) };
         let Some(pos) = list.iter().position(|(i, _)| *i == id) else { return then(Withdrawal::NotHolder) };
         let held = pos + 1 == list.len();
+        inner.yielding.remove(&id);
         // Kept until the lock is released: the withdrawn value's own `Drop` (the last `Arc` of a prompt skill's
         // backend, say) must not run under the table's lock (review round 1).
         let removed = list.remove(pos);
@@ -232,11 +277,14 @@ impl<V> Registrations<V> {
         } else {
             then(Withdrawal::Successor(&list[list.len() - 1].1))
         };
-        drop(inner);
+        drop(guard);
         drop(removed);
         r
     }
 }
+
+/// A vacant-only registration refused: the context and key handed back, and the registration that holds the key.
+type Occupied = (Arc<CoreCtx>, Arc<str>, u64);
 
 /// **One handle's registration of a soft-state key on this node** ([`Registrations`], ER10): the key carries the
 /// newest registration's value, and withdrawing this one writes only what that leaves — nothing while a newer one
@@ -275,20 +323,26 @@ impl HeldKey {
     /// appended or gossiped, `store_full` is logged, and [`holds`](Self::holds) answers `false`.
     pub fn register_written(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes) -> Self {
         // `Err` only when the key is held by another, which an unconditional registration never finds.
-        Self::written(ctx, key, value, None).unwrap_or_else(|(ctx, key, _)| Self { ctx, key, id: 0, withdrawn: true })
+        Self::written(ctx, key, value, None).map(|(h, _)| h).unwrap_or_else(|(ctx, key, _)| Self { ctx, key, id: 0, withdrawn: true })
     }
 
     /// [`register_written`](Self::register_written), **only if the key has no live registration other than `own`**
     /// ([`Registrations::register_vacant`]): `None`, with nothing registered or written, when another registration of
     /// the key is live on this node. Every other outcome is `register_written`'s.
     pub fn register_written_vacant(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes, own: &[u64]) -> Option<Self> {
-        Self::written(ctx, key, value, Some(own)).ok()
+        Self::written(ctx, key, value, Some((own, Vacancy::Plain))).ok().map(|(h, _)| h)
     }
 
     /// [`register_written_vacant`](Self::register_written_vacant), and when the key is held by another registration,
     /// `Err` naming it — the newest live one not in `own`, decided under the lock that refused ([`Registrations::register_vacant_or_holder`]).
     pub fn register_written_vacant_or_holder(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes, own: &[u64]) -> Result<Self, u64> {
-        Self::written(ctx, key, value, Some(own)).map_err(|(_, _, holder)| holder)
+        Self::written(ctx, key, value, Some((own, Vacancy::Plain))).map(|(h, _)| h).map_err(|(_, _, holder)| holder)
+    }
+
+    /// [`register_written_vacant_or_holder`](Self::register_written_vacant_or_holder) under `vacancy`, with whether it
+    /// displaced a yielding registration ([`Registrations::register_vacant_as`]).
+    pub fn register_written_vacant_as(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes, own: &[u64], vacancy: Vacancy) -> Result<(Self, bool), u64> {
+        Self::written(ctx, key, value, Some((own, vacancy))).map_err(|(_, _, holder)| holder)
     }
 
     /// This registration's id in the node's table (0: nothing was registered) — what a later
@@ -297,13 +351,14 @@ impl HeldKey {
         self.id
     }
 
-    fn written(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes, vacant: Option<&[u64]>) -> Result<Self, (Arc<CoreCtx>, Arc<str>, u64)> {
+    fn written(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes, vacant: Option<(&[u64], Vacancy)>) -> Result<(Self, bool), Occupied> {
         if key.len() + value.len() > crate::framing::MAX_KV_WRITE_BYTES {
             tracing::warn!(key = %key, size = key.len() + value.len(), limit = crate::framing::MAX_KV_WRITE_BYTES,
                 "kv write rejected: key + value cannot fit a gossip frame; nothing is registered for this name");
-            return Ok(Self { ctx: Arc::clone(ctx), key, id: 0, withdrawn: true });
+            return Ok((Self { ctx: Arc::clone(ctx), key, id: 0, withdrawn: true }, false));
         }
         let mut id = 0;
+        let mut displaced = false;
         let mut occupied: Option<u64> = None;
         ctx.soft_state_gate.write(|| {
             let stamp = |v: &Option<Bytes>| {
@@ -312,7 +367,11 @@ impl HeldKey {
             };
             let registered = match vacant {
                 None => Ok(ctx.soft_state_holders.register(&key, Some(value), stamp)),
-                Some(own) => ctx.soft_state_holders.register_vacant_or_holder(&key, own, Some(value), stamp),
+                Some((own, vacancy)) => ctx.soft_state_holders.register_vacant_as(&key, own, vacancy, Some(value), stamp)
+                    .map(|(id, update, over)| {
+                        displaced = over;
+                        (id, update)
+                    }),
             };
             let (registered, update) = match registered {
                 Ok(r) => r,
@@ -343,7 +402,7 @@ impl HeldKey {
             return Err((Arc::clone(ctx), key, holder));
         }
         // Id 0: the gate was closed, so nothing was registered (ids start at 1).
-        Ok(Self { ctx: Arc::clone(ctx), key, id, withdrawn: id == 0 })
+        Ok((Self { ctx: Arc::clone(ctx), key, id, withdrawn: id == 0 }, displaced && id != 0))
     }
 
     /// The key this registration is of.
@@ -609,7 +668,7 @@ mod gate_tests {
 
 #[cfg(test)]
 mod registrations_tests {
-    use super::{Registrations, Withdrawal};
+    use super::{Registrations, Vacancy, Withdrawal};
     use std::sync::Arc;
 
     fn outcome(w: Withdrawal<'_, &'static str>) -> String {
@@ -676,6 +735,30 @@ mod registrations_tests {
         assert!(r.register_vacant(&native, &[], "bridge", |_| ()).is_none(), "a native tool's name is refused");
         assert!(r.register_vacant(&native, &[n + 1000], "bridge", |_| ()).is_none(), "an `own` that is not live excepts nothing");
         assert!(r.holds(&native, n));
+    }
+
+    /// **A yielding registration holds its key against a plain or a yielding vacancy check, and not against an
+    /// over-yielding one**, which registers over it, reports the displacement and holds the key; withdrawn, the yielding
+    /// one writes nothing over it, and a later yielding registration is refused. A plain registration is never displaced.
+    #[test]
+    fn an_over_yielding_registration_takes_a_key_only_from_a_yielding_one() {
+        let r = Registrations::<&'static str>::default();
+        let k: Arc<str> = Arc::from("tools/x/n");
+        let (install, (), over) = r.register_vacant_as(&k, &[], Vacancy::Yielding, "install", |_| ()).expect("vacant");
+        assert!(!over);
+        assert!(r.register_vacant_as(&k, &[], Vacancy::Plain, "hosted", |_| ()).is_err(), "a plain check is refused by it");
+        assert!(r.register_vacant_as(&k, &[], Vacancy::Yielding, "other install", |_| ()).is_err(), "and a yielding one");
+        assert!(r.held_by_other(&k, &[]) && !r.held_by_other_than_yielding(&k, &[]));
+        let (bridge, (), over) = r.register_vacant_as(&k, &[], Vacancy::OverYielding, "bridge", |_| ()).expect("over yielding");
+        assert!(over, "the displacement is reported");
+        assert!(r.holds(&k, bridge), "the declared bridge, newest, holds the key");
+        assert!(r.withdraw(&k, install, |w| matches!(w, Withdrawal::NotHolder)), "the install writes nothing");
+        assert!(r.holds(&k, bridge));
+        assert!(r.register_vacant_as(&k, &[], Vacancy::Yielding, "reinstall", |_| ()).is_err(), "a later install is refused");
+        let plain: Arc<str> = Arc::from("tools/p/n");
+        let (n, ()) = r.register(&plain, "native", |_| ());
+        assert!(r.register_vacant_as(&plain, &[], Vacancy::OverYielding, "bridge", |_| ()).is_err(), "a native one is not displaced");
+        assert!(r.holds(&plain, n));
     }
 
     /// Keys are independent: one name's registrations never touch another's.

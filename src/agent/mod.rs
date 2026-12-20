@@ -551,7 +551,7 @@ pub use prompt::{PromptTemplate, PromptSkillError, PromptSkillHandle};
 pub use llm::{LlmBackend, LlmResult, LlmError, OpenAiBackend, EchoBackend};
 #[cfg(feature = "llm")]
 pub use llm_handle::LlmHandle;
-pub use mcp_handle::McpHandle;
+pub use mcp_handle::{McpHandle, McpToolRefused};
 
 /// Cached roster entry for a single group, held in the short-lived `group_roster_cache`.
 /// Only read by the consensus path's `cached_group_members_ctx`; the field/struct

@@ -26,6 +26,7 @@ The families:
 | [Consensus / locks](#consensus--locks) | `mycelium_consensus_*`, `mycelium_schema_mismatch` | node (`src/consensus.rs`, `src/agent/emergent.rs`) | `consensus`; detector loop for the two gauges |
 | [Governor](#governor) | `mycelium_governor_*` | node (`src/agent/tuning_governor.rs`) | — |
 | [Node lifecycle](#node-lifecycle) | `mycelium_locality_*` | node (`src/agent/lifecycle.rs`) | — |
+| [Declared MCP bridges](#declared-mcp-bridges) | `mycelium_mcp_bridge_*` | node (`src/agent/mcp_declared.rs`) | `gateway` |
 | [Artifact library](#artifact-library) | `mycelium_artifact_*` | `mycelium-wasm-host` | — |
 | [Guardrails](#guardrails) | `mycelium_guardrails_*` | `mycelium-guardrails` | `compliance` (the Tier-C gate) |
 | [Reason routing](#reason-routing) | `mycelium_reason_route_*` | `mycelium-reason` | — |
@@ -204,6 +205,17 @@ Counters the node (`mycelium`) emits about its own start and the records it keep
 |---|---|---|---|---|
 | `mycelium_locality_withdrawals_total` | counter | — | times this node, with no `locality_path` configured, withdrew its own `cap/{self}/locality/self` — its previous run's record, restored at start or sent back by a peer — counted when the tombstone is applied; a check that finds nothing live, or a tombstone a higher-stamped copy beat, is not counted (beside `/stats` `locality_withdrawals`, `SystemStats::locality_withdrawals`, which count one node's; `deprecations.md` §220). The series counts withdrawals made after the metrics recorder is installed, summed over every node in the process. A withdrawal at start comes before the recorder and appears only on `/stats`. | a few after a restart that dropped the locality, from copies peers send back (the start-time withdrawal itself is on `/stats` only); a sustained rate = a peer keeps writing this node's locality key |
 
+## Declared MCP bridges
+
+Per `[[mcp_bridge]]` (`bridge` is its index in the configuration), from the node's bridge supervisor. `/stats`
+`mcp_bridges` carries the same counts. Listed here are the two name counters; the feature page,
+[mcp-tools.md](../features/mcp-tools.md), lists the bridge's other series.
+
+| Metric | Type | Labels | Meaning | Watch for / alert |
+|---|---|---|---|---|
+| `mycelium_mcp_bridge_names_refused_total` | counter | `bridge` | names a declared `[[mcp_bridge]]`'s server listed that a connect did not register: another source on this node holds the name, or past the bridge's caps (256 names, 128 bytes each); also `/stats` `mcp_bridges[].names_refused` (`metrics` builds) | a steady rise on one bridge = its server lists a name the node already serves; see `docs/features/mcp-tools.md` |
+| `mycelium_mcp_bridge_names_displaced_total` | counter | `bridge` | names a declared `[[mcp_bridge]]` registered over an installed catalogue tool of the same name (SR10: the operator's declaration outranks the install, which keeps its `cap.invoke` kind); also `/stats` `mcp_bridges[].names_displaced` (`metrics` builds) | a rise = a published tool shares a name with a declared bridge's; rename one |
+
 ## Contracts axis — receipts, control envelope, authorisation
 
 The v3 contracts axis' counters. Every label here is a **closed set**; none is labelled by principal,
@@ -241,6 +253,7 @@ Install lifecycle + librarian metrics for the durable artifact library, emitted 
 | `mycelium_artifact_installs_started_total` | counter | — | install attempts begun on this node | — |
 | `mycelium_artifact_installs_completed_total` | counter | — | installs that finished successfully | started ≫ completed+failed = installs wedged mid-flight |
 | `mycelium_artifact_installs_failed_total` | counter | `stage` | installs that errored, labelled by the failing stage: `fetch` / `verify` / `place` / `activation` / `resources` / `host`, `deadline` for an install still running at its deadline (`[hosts].install_deadline_secs`, ER4-F1), and `panicked` for an install task that panicked (ER4-F2) | a rising rate at one `stage` pinpoints where provisioning breaks |
+| `mycelium_artifact_tool_name_held_total` | counter | — | installed `tool/{name}` components not bridged as an MCP tool because the name was held on this node by a registration that is not the catalogue's — the operator's `[[mcp_bridge]]`, the application's native tool, a gateway-hosted tool (SR10). The install still serves `cap.invoke/tool/{name}` | a rise = a published tool shares a name with one the node already serves; rename one, or drop the node's own if the installed one should answer |
 | `mycelium_artifact_catalog_lines_refused_total` | counter | `reason` | gossiped catalogue lines refused at load: `reason` = `shadow_name`, a capability name ending `.shadow` (the shadow lane's; ER4-F2) | a steady rise = a publisher keeps gossiping a line named for the shadow lane, re-read at every catalogue refresh |
 | `mycelium_artifact_ineligible_skips_total` | counter | `reason` | eligibility skips: `reason` ∈ `reserved_namespace` / `kind_not_declared` / `no_runtime` / `budget` / `memory` / `disk` | rising `memory`/`disk` = this node can't host what the fleet is asking it to; `kind_not_declared` = an entry of a kind outside the stem's `[hosts].kinds`; `no_runtime` = missing runtime for the artifact kind. A presence floor counts every ineligible line it tries before the one it installs, so a steady rise on a healthy fleet can be a floor seeing cheaper lines it cannot run, not a fault |
 | `mycelium_artifact_presence_sheds_total` | counter | — | installs this node withdrew because a `[[presence]]` band was above its ceiling and it ranked beyond it (`prov.shed`, 2.27.0) — the decision trace names the band and the rank | a steady rate on a band = its ceiling and floor fight, or providers keep arriving above it; see *Presence ceilings* in [capability-lifecycle.md](capability-lifecycle.md) |

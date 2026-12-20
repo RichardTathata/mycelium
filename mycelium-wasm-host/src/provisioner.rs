@@ -337,6 +337,10 @@ pub struct Provisioner {
     wasm_host:    Arc<WasmHost>,
     /// The WASM runtime's invocation log, shared with it (D19's execution record).
     invocations:  InvocationLog,
+    /// SR10: the catalogue's own MCP registrations, shared by every WASM runtime this provisioner makes, so one that
+    /// replaces another (`set_fuel_policy`) still knows a predecessor's registration as the catalogue's.
+    #[cfg(feature = "gateway")]
+    bridged_tools: crate::runtime::BridgedTools,
     /// How long one install may run before it fails and its reservation — the name with it — is released (ER4-F1).
     install_deadline: Duration,
     /// Woken each time an install task resolves (`watch_install_task`), for `installs_resolved` (a test seam).
@@ -428,11 +432,13 @@ impl Provisioner {
         }
         let policy_kinds: Option<Vec<ArtifactKind>> = agent.host_policy().map(policy_kinds_of);
         let invocations: InvocationLog = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        #[cfg(feature = "gateway")]
+        let bridged_tools = crate::runtime::BridgedTools::default();
+        let wasm = WasmComponentRuntime::new(Arc::clone(&host)).with_invocation_log(Arc::clone(&invocations));
+        #[cfg(feature = "gateway")]
+        let wasm = wasm.with_bridged_tools(Arc::clone(&bridged_tools));
         let mut runtimes: HashMap<ArtifactKind, Arc<dyn ArtifactRuntime>> = HashMap::new();
-        runtimes.insert(
-            ArtifactKind::WasmComponent,
-            Arc::new(WasmComponentRuntime::new(Arc::clone(&host)).with_invocation_log(Arc::clone(&invocations))),
-        );
+        runtimes.insert(ArtifactKind::WasmComponent, Arc::new(wasm));
         let mut prov = Self {
             agent,
             catalog,
@@ -455,6 +461,8 @@ impl Provisioner {
             install_rights: None,
             wasm_host: host,
             invocations,
+            #[cfg(feature = "gateway")]
+            bridged_tools,
             install_deadline: DEFAULT_INSTALL_DEADLINE,
             install_resolved: Arc::new(tokio::sync::Notify::new()),
         };
@@ -490,14 +498,12 @@ impl Provisioner {
         if !self.kind_declared(ArtifactKind::WasmComponent) {
             return;
         }
-        self.runtimes.insert(
-            ArtifactKind::WasmComponent,
-            Arc::new(
-                WasmComponentRuntime::new(Arc::clone(&self.wasm_host))
-                    .with_fuel_policy(policy)
-                    .with_invocation_log(Arc::clone(&self.invocations)),
-            ),
-        );
+        let wasm = WasmComponentRuntime::new(Arc::clone(&self.wasm_host))
+            .with_fuel_policy(policy)
+            .with_invocation_log(Arc::clone(&self.invocations));
+        #[cfg(feature = "gateway")]
+        let wasm = wasm.with_bridged_tools(Arc::clone(&self.bridged_tools));
+        self.runtimes.insert(ArtifactKind::WasmComponent, Arc::new(wasm));
     }
 
     /// The WASM runtime's invocation records, newest last: how each hosted call ended, with a
@@ -5892,19 +5898,22 @@ mod tests {
         agent.shutdown().await;
     }
 
-    /// SR4 review, M2: **an installed `tool/{name}` takes over a name an operator's tool already serves.** The bridge
-    /// registers with `register_mcp_tool_unstoppable` (`runtime.rs`, `start_serving`), unconditionally, and the newest
-    /// registration of a name serves it (ER10, `src/agent/mcp.rs`). A tool `calculate` registered natively on the node
-    /// answers first; a trusted publisher's `tool/calculate`, installed on demand, then answers the same `tools/call` and
-    /// the native tool no longer does. A gateway-hosted tool and a declared `[[mcp_bridge]]` register only into a vacant
-    /// name; the catalogue's bridge does not. Pins the gap proposed row SR10 holds.
+    /// SR10 (SR4's pin `an_installed_tool_takes_over_a_name_the_node_already_serves`, flipped): **an installed
+    /// `tool/{name}` does not take a name the node already serves.** A tool `calculate` registered natively on the node
+    /// answers first; a trusted publisher's `tool/calculate`, installed on demand, goes live — and the native tool still
+    /// answers `tools/call calculate`, since the bridge registers only into a vacant name (`runtime.rs`,
+    /// `start_serving`; `register_mcp_tool_unstoppable_vacant`), as a gateway-hosted tool and a declared
+    /// `[[mcp_bridge]]` do. The install still serves its own kind, `cap.invoke/tool/calculate`. The refusal's counter is
+    /// checked at the runtime (`an_installed_tools_refused_bridge_is_counted`), where the activation runs on the test's
+    /// thread. Seen failing first: with the bridge registered unconditionally (as SR4 pinned it), the installed
+    /// component answered `calculate` ("337920").
     ///
     /// The one window kept (`for … sleep`): the native tool's registration reaching the KV, which is not an install's
     /// resolution and has no notifier; the install itself is awaited on `installs_resolved`, and the bridge registers
     /// inside the activation that resolution follows.
     #[cfg(feature = "gateway")]
     #[tokio::test]
-    async fn an_installed_tool_takes_over_a_name_the_node_already_serves() {
+    async fn an_installed_tool_does_not_take_a_name_the_node_already_serves() {
         use ed25519_dalek::SigningKey;
         let agent = live_agent().await;
         let _native = agent.mcp().register_mcp_tool("calculate", serde_json::json!({"type": "object"}), |_args| async move {
@@ -5945,8 +5954,10 @@ mod tests {
         assert_eq!(prov.provision_round(), 1, "the install starts on demand, with the name held by the native tool");
         sr4_settled(&prov, 1).await;
         let after = call().await;
-        assert!(after.contains("337920"), "the installed component now answers calculate: {after}");
-        assert!(!after.contains("the operator's own calculate"), "and the native tool does not: {after}");
+        assert!(after.contains("the operator's own calculate"), "the native tool still answers calculate: {after}");
+        assert!(!after.contains("337920"), "and the installed component does not: {after}");
+        let served = sr4_call(&agent, "tool", "calculate", br#"{"expression": "330 * 1024"}"#).await;
+        assert!(String::from_utf8_lossy(&served).contains("337920"), "the install serves cap.invoke/tool/calculate");
         agent.shutdown().await;
     }
 }
