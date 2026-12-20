@@ -556,29 +556,90 @@ impl GossipAgent {
                 return Err(GossipError::Shutdown);
             }
         }
+        // The persistence directory and its ownership (realignment repairs R2: one agent per persistence directory),
+        // first: a second agent on one directory would replay, snapshot and append to the same `wal.bin`, and is refused
+        // for that by name — never for a port it shares with the first (#1062 moved the binds below ahead of the
+        // replay). Nothing is spawned yet, so a refusal here leaves the agent startable again.
+        let persistence_owned = match self.config.persistence {
+            Some(ref pcfg) => {
+                let dir = pcfg.base_path.join(self.node_id.to_string()).join("kv");
+                // Every directory on the way to `kv/` has its entry synced in the one above it, on every
+                // start (external review 2026-10-31 F7, plan row R6; #718's review); `wal.bin`'s own
+                // entry in `kv/` is synced by the start-time snapshot below, which renames into `kv/` and
+                // syncs it before the first append.
+                let created = {
+                    let dir = dir.clone();
+                    tokio::task::spawn_blocking(move || mycelium_core::persistence::create_dir_all_synced(&dir))
+                        .await
+                        .unwrap_or_else(|e| Err(std::io::Error::other(format!("the directory task failed: {e}"))))
+                };
+                if let Err(e) = created {
+                    // A refusal, not a warning (realignment repairs R7). This used to log and start the
+                    // node **in memory**, so every write was lost on the next restart while the
+                    // guarantee report — resolved from the configuration alone — still said
+                    // `persist.configured: enforced`, and `secure-single-domain` let it start.
+                    self.state.store(AgentState::Idle as u8, Ordering::Release);
+                    return Err(GossipError::InvalidField {
+                        field: "persistence",
+                        reason: format!("the persistence directory {} could not be prepared — a directory on its path could not be created, or its entry could not be synced: {e}; a node configured to persist does not start without it", dir.display()),
+                    });
+                }
+                // A second would replay, snapshot and append to the same `wal.bin`; it used to get
+                // as far as the bind and fail for the port, with the shared WAL never named.
+                match crate::persistence::OwnershipLock::acquire(&dir.join("wal.bin")) {
+                    Ok(lock) => Some((dir, lock)),
+                    Err(e) => {
+                        self.state.store(AgentState::Idle as u8, Ordering::Release);
+                        return Err(GossipError::InvalidField {
+                            field: "persistence",
+                            reason: format!("{e}; one agent per persistence directory"),
+                        });
+                    }
+                }
+            }
+            None => None,
+        };
+        // #1062: every port this start binds — the gossip listener's, the SWIM socket's, the gateway's (with its TLS
+        // material) — is bound here, before the store is replayed, the identity loaded or any loop spawned. A refusal
+        // returns with no listener, socket or loop of the node's held, the state `Idle` and the agent startable again
+        // (`start()` has by now marked its boundary, and with `gateway` + `tls` started the run-once call-issuer loops;
+        // neither holds a port). The bind used to come after the WAL writer, the identity watcher, the gossip listener
+        // and four loops: a busy port left them running, the WAL's ownership held (a retry blamed "another" owner),
+        // and a second `start()` could panic ("gossip loop started twice"). The TCP ports listen from here — on Linux a
+        // bound socket that does not listen does not hold its port against another `SO_REUSEADDR` bind — so a
+        // connection made during replay queues in the backlog until the accept loops are spawned below.
+        let gossip_listeners = match self.bind_gossip_listeners(bind_addr).await {
+            Ok(listeners) => listeners,
+            Err(e) => {
+                self.state.store(AgentState::Idle as u8, Ordering::Release);
+                return Err(e);
+            }
+        };
+        #[cfg(feature = "gateway")]
+        let mut gateway = match (self.config.http_port, built_gateway) {
+            (Some(port), Some(built)) => match self.bind_gateway(port) {
+                Ok(prepared) => Some((prepared, built)),
+                Err(e) => {
+                    self.state.store(AgentState::Idle as u8, Ordering::Release);
+                    return Err(e);
+                }
+            },
+            _ => None,
+        };
+        let swim_socket = if self.config.swim_failure_detector {
+            match self.bind_swim_socket(bind_addr).await {
+                Ok(bound) => Some(bound),
+                Err(e) => {
+                    self.state.store(AgentState::Idle as u8, Ordering::Release);
+                    return Err(e);
+                }
+            }
+        } else {
+            None
+        };
         // Replay WAL + snapshot before any boundary/quorum warm-up reads the store.
-        if let Some(ref pcfg) = self.config.persistence {
-            let dir = pcfg.base_path.join(self.node_id.to_string()).join("kv");
-            // Every directory on the way to `kv/` has its entry synced in the one above it, on every
-            // start (external review 2026-10-31 F7, plan row R6; #718's review); `wal.bin`'s own
-            // entry in `kv/` is synced by the start-time snapshot below, which renames into `kv/` and
-            // syncs it before the first append.
-            let created = {
-                let dir = dir.clone();
-                tokio::task::spawn_blocking(move || mycelium_core::persistence::create_dir_all_synced(&dir))
-                    .await
-                    .unwrap_or_else(|e| Err(std::io::Error::other(format!("the directory task failed: {e}"))))
-            };
-            if let Err(e) = created {
-                // A refusal, not a warning (realignment repairs R7). This used to log and start the
-                // node **in memory**, so every write was lost on the next restart while the
-                // guarantee report — resolved from the configuration alone — still said
-                // `persist.configured: enforced`, and `secure-single-domain` let it start.
-                return Err(GossipError::InvalidField {
-                    field: "persistence",
-                    reason: format!("the persistence directory {} could not be prepared — a directory on its path could not be created, or its entry could not be synced: {e}; a node configured to persist does not start without it", dir.display()),
-                });
-            } else {
+        if let (Some(pcfg), Some((dir, ownership))) = (self.config.persistence.as_ref(), persistence_owned) {
+            {
                 let kv_state     = Arc::clone(&self.kv_state);
                 let intern_keys  = self.config.intern_keys;
                 let intern_max   = self.config.intern_max_keys;
@@ -614,19 +675,7 @@ impl GossipAgent {
 
                 let cipher = self.data_at_rest_cipher.get().cloned();
 
-                // Ownership first (realignment repairs R2): one agent per persistence directory.
-                // A second would replay, snapshot and append to the same `wal.bin`; it used to get
-                // as far as the bind and fail for the port, with the shared WAL never named.
-                let ownership = match crate::persistence::OwnershipLock::acquire(&dir.join("wal.bin")) {
-                    Ok(lock) => lock,
-                    Err(e) => {
-                        return Err(GossipError::InvalidField {
-                            field: "persistence",
-                            reason: format!("{e}; one agent per persistence directory"),
-                        });
-                    }
-                };
-
+                // The ownership lock taken above is held from here by the WAL writer.
                 match crate::persistence::replay(&dir, cipher.as_ref(), apply_fn).await {
                     Ok(max_ts) => {
                         if max_ts > 0 { hlc.observe(max_ts); }
@@ -888,40 +937,23 @@ impl GossipAgent {
         // Adopter-surface Y5: this node's exposure summary re-asserted the same way, for the same reason.
         #[cfg(all(feature = "gateway", feature = "tls"))]
         super::exposure::reassert_own(&self.task_ctx);
-        self.start_listener(bind_addr).await.inspect_err(|_| {
+        // A gateway that reuses the node's identity certificate takes it up now that it is loaded (#1062).
+        #[cfg(feature = "gateway")]
+        if let Some((prepared, _)) = gateway.as_mut()
+            && let Err(e) = prepared.ready(&self.task_ctx)
+        {
             self.state.store(AgentState::Idle as u8, Ordering::Release);
-        })?;
+            return Err(GossipError::InvalidField { field: "gateway", reason: format!("the gateway cannot come up: {e}") });
+        }
+        self.start_listener(gossip_listeners, bind_addr);
         self.start_gossip_loop();
         self.start_health_monitor();
         self.start_gc_task();
-        if self.config.swim_failure_detector {
-            self.start_swim_listener(bind_addr).await.inspect_err(|_| {
-                self.state.store(AgentState::Idle as u8, Ordering::Release);
-            })?;
+        if let Some((socket, udp_addr)) = swim_socket {
+            self.start_swim_listener(socket, udp_addr);
         }
         #[cfg(feature = "gateway")]
-        if let (Some(port), Some(built)) = (self.config.http_port, built_gateway) {
-            let http_addr: std::net::IpAddr = self.config.http_addr.parse().map_err(|_| {
-                GossipError::InvalidField {
-                    field:  "http_addr",
-                    reason: format!("'{}' is not a valid IP address", self.config.http_addr),
-                }
-            })?;
-            let http_bind = SocketAddr::new(http_addr, port);
-            let ctx   = Arc::clone(&self.task_ctx);
-            // Bind and resolve the gateway's TLS material here, so a busy port or an unreadable
-            // certificate is `start()`'s error and never a dead task behind a node that reports
-            // ready (`gw.tls_runtime`, plan §8).
-            let prepared = match super::http::prepare_gateway(http_bind, &ctx) {
-                Ok(p) => p,
-                Err(e) => {
-                    self.state.store(AgentState::Idle as u8, Ordering::Release);
-                    return Err(GossipError::InvalidField {
-                        field:  "gateway",
-                        reason: format!("the gateway cannot come up on {http_bind}: {e}"),
-                    });
-                }
-            };
+        if let Some((prepared, built)) = gateway {
             let srx   = self.shutdown_tx.subscribe();
             // The routes were assembled before the boundary; they are the gateway's now.
             let _ = self.extra_routes.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -1105,19 +1137,28 @@ impl GossipAgent {
         ));
     }
 
-    async fn start_listener(&self, addr: SocketAddr) -> Result<(), GossipError> {
+    /// Bind the gossip listeners — one per accept task, sharing the address by `SO_REUSEPORT` on unix — listening,
+    /// before `start()` replays or spawns anything (#1062). A failure names the address and keeps the `Io` kind.
+    async fn bind_gossip_listeners(&self, addr: SocketAddr) -> Result<Vec<tokio::net::TcpListener>, GossipError> {
         #[cfg(unix)]
         let n_listeners = self.task_ctx.gossip_txs.len().clamp(1, 4);
         #[cfg(not(unix))]
         let n_listeners: usize = 1;
+        let mut listeners = Vec::with_capacity(n_listeners);
+        for _ in 0..n_listeners {
+            listeners.push(new_listener(addr, self.config.tcp_accept_backlog).await.map_err(|e| match e {
+                GossipError::Io(e) => GossipError::Io(std::io::Error::new(e.kind(), format!("the gossip listener cannot bind {addr}: {e}"))),
+                other => other,
+            })?);
+        }
+        Ok(listeners)
+    }
 
+    /// Spawn an accept task on each listener [`Self::bind_gossip_listeners`] bound.
+    fn start_listener(&self, listeners: Vec<tokio::net::TcpListener>, addr: SocketAddr) {
+        let n_listeners = listeners.len();
         info!("Listening on {} ({} accept task{})",
             addr, n_listeners, if n_listeners == 1 { "" } else { "s" });
-
-        let mut listeners: Vec<tokio::net::TcpListener> = Vec::with_capacity(n_listeners);
-        for _ in 0..n_listeners {
-            listeners.push(new_listener(addr, self.config.tcp_accept_backlog).await?);
-        }
 
         let conn = ConnContext {
             task_ctx:        Arc::clone(&self.task_ctx.core),
@@ -1147,7 +1188,6 @@ impl GossipAgent {
         for listener in listeners {
             handles.spawn(run_listener_task(listener, lctx.clone()));
         }
-        Ok(())
     }
 
     fn start_gossip_loop(&self) {
@@ -1191,19 +1231,40 @@ impl GossipAgent {
         }
     }
 
-    /// Bind the SWIM UDP socket and spawn its listener + prober (WS-B M5, opt-in). The
-    /// UDP socket uses the same port number as the gossip TCP port unless `swim_udp_port`
-    /// overrides it. The listener reflects/relays probes; the prober periodically probes a
-    /// random peer (direct → indirect) and refreshes its liveness in the `peers` map, so
-    /// the health monitor's staleness eviction works off UDP probing.
-    async fn start_swim_listener(&self, tcp_bind: SocketAddr) -> Result<(), GossipError> {
-        use std::sync::atomic::AtomicBool;
-        use std::time::Duration;
+    /// Bind the gateway's port and resolve its TLS material, so a busy port or an unreadable
+    /// certificate is `start()`'s error and never a dead task behind a node that reports ready
+    /// (`gw.tls_runtime`, plan §8) — before `start()` replays its store or spawns a loop (#1062).
+    #[cfg(feature = "gateway")]
+    fn bind_gateway(&self, port: u16) -> Result<super::http::PreparedGateway, GossipError> {
+        let http_addr: std::net::IpAddr = self.config.http_addr.parse().map_err(|_| {
+            GossipError::InvalidField {
+                field:  "http_addr",
+                reason: format!("'{}' is not a valid IP address", self.config.http_addr),
+            }
+        })?;
+        let http_bind = SocketAddr::new(http_addr, port);
+        super::http::prepare_gateway(http_bind, &self.task_ctx).map_err(|e| GossipError::InvalidField {
+            field:  "gateway",
+            reason: format!("the gateway cannot come up on {http_bind}: {e}"),
+        })
+    }
+
+    /// Bind the SWIM UDP socket (WS-B M5), before `start()` spawns anything (#1062). The UDP
+    /// socket uses the same port number as the gossip TCP port unless `swim_udp_port` overrides it.
+    async fn bind_swim_socket(&self, tcp_bind: SocketAddr) -> Result<(Arc<tokio::net::UdpSocket>, SocketAddr), GossipError> {
         let port = self.config.swim_udp_port.unwrap_or(self.config.bind_port);
         let udp_addr = SocketAddr::new(tcp_bind.ip(), port);
-        let socket = Arc::new(
-            tokio::net::UdpSocket::bind(udp_addr).await.map_err(GossipError::Io)?,
-        );
+        let socket = tokio::net::UdpSocket::bind(udp_addr).await.map_err(GossipError::Io)?;
+        Ok((Arc::new(socket), udp_addr))
+    }
+
+    /// Spawn the SWIM listener + prober on the socket [`Self::bind_swim_socket`] bound. The listener
+    /// reflects/relays probes; the prober periodically probes a random peer (direct → indirect) and
+    /// refreshes its liveness in the `peers` map, so the health monitor's staleness eviction works off
+    /// UDP probing.
+    fn start_swim_listener(&self, socket: Arc<tokio::net::UdpSocket>, udp_addr: SocketAddr) {
+        use std::sync::atomic::AtomicBool;
+        use std::time::Duration;
         let state = mycelium_core::swim::SwimState::with_health(
             socket,
             self.node_id.clone(),
@@ -1240,7 +1301,6 @@ impl GossipAgent {
             Duration::from_millis(self.config.swim_suspicion_timeout_ms),
         ));
         tracing::info!("SWIM failure detector active on udp://{udp_addr}");
-        Ok(())
     }
 
     fn start_health_monitor(&self) {

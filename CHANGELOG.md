@@ -9,6 +9,24 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Fixed: a start refused for a busy port or an unreadable gateway certificate left the node half-started**
+  (2026-12-20, #1062). `start()` bound the gateway's port and read its TLS certificate, and bound the SWIM UDP socket,
+  only after the gossip listener, the gossip loop, the health monitor and the GC task were running, and it bound the
+  gossip port only after the WAL writer (holding the persistence directory's ownership) and the TLS identity watcher
+  were spawned. A refusal there left those running: the gossip port held, a second `start()` panicking ("gossip loop
+  started twice"), or, with `[persistence]`, every retry refused as "one agent per persistence directory" with no
+  other agent there. Every port `start()` binds — gossip, SWIM, gateway — is now bound right after the persistence
+  directory's ownership is taken and before the store is replayed or any loop spawned; such a refusal leaves no
+  listener, socket or loop of the node's, and the same agent starts once the cause is fixed. (`start()` has by then
+  marked its lifecycle boundary and, with `gateway` + `tls`, started the run-once call-issuer loops, as before; neither
+  holds a port.) The gossip and gateway ports are now held and listening from the bind, so a connection made during
+  replay or identity loading queues in the backlog until the node serves, where it used to be refused (neither port
+  was bound yet). A busy gossip port's refusal now names the address (the error is
+  still `Io` with kind `AddrInUse`), and a configuration with several faults may now be refused for a port first. A
+  gateway that reuses the node's identity certificate takes it up once that identity is loaded; one configured without
+  `[tls]` is refused as before. Regression tests `a_start_refused_at_the_gateway_holds_no_port_or_loop`,
+  `a_start_refused_at_the_swim_socket_holds_no_port_or_loop` and `a_start_refused_at_the_gossip_port_holds_no_port_or_loop`,
+  each of which failed before the fix.
 - **Fixed: a guarantee registered while `start()` passed its boundary could be accepted and left out of the startup
   report** (2026-12-20, #1067). `register_guarantee` read the lifecycle boundary before taking the guarantee
   registry's lock, so a registration racing `start()` could be pushed after the report and profile check had read the
