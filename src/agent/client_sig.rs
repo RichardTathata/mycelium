@@ -26,8 +26,8 @@
 //! no counter: without it their `(t, 5)` and `(t, 5)` would be one key and the second refused as a replay.
 //!
 //! The gateway's own signature does not cover `cs`/`cn`: they authenticate themselves. A relay that strips them
-//! makes the call unsigned, which a gateway counts (`gateway_actions_unsigned{kind}`) and, at the refusal release,
-//! refuses.
+//! makes the call unsigned, which, for a principal with a client certificate on record, the gateway's door and the
+//! provider each refuse, `client_signature_required` (identity-and-lifecycle §9 O3; counted only from 2.40.0 until then).
 
 #[cfg(feature = "tls")]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -631,7 +631,9 @@ impl ClientReplayWindows {
 
 #[cfg(feature = "tls")]
 /// Calls made through a gateway door by a principal with a client certificate on record, carrying no `cs`, per door
-/// kind (`tools/call`, `skill.invoke`). Counted now; refused at the refusal release (`deprecations.md` §87).
+/// kind (`tools/call`, `skill.invoke`): **refused** and counted (identity-and-lifecycle §9 O3, `deprecations.md`
+/// §242; counted and served from 2.40.0, §87). `/stats` names these `…_unsigned_refused`; the window's
+/// `gateway_actions_unsigned` and `provider_actions_unsigned` stay at zero, as §40 kept row F's.
 #[derive(Default)]
 pub(crate) struct UnsignedActions {
     /// At the gateway's doors — they exist only with `gateway` (a `tls` build without it, such as `mycelium-wiki`'s
@@ -657,14 +659,15 @@ pub(crate) struct UnsignedActions {
     /// under the digest: the record is read as not issuable, and counted.
     #[cfg(feature = "gateway")]
     pub(crate) issues_arguments_unverified: AtomicU64,
-    /// The same, counted where the call runs: a provider receiving an unsigned `mcp.invoke` or `skill.invoke` for a
-    /// principal whose certificate it holds — what a gateway that strips `cs` leaves behind (#742's review, item 4).
+    /// The same, refused where the call would run: a provider receiving an unsigned `mcp.invoke` or `skill.invoke` for a
+    /// principal whose certificate it holds — what a gateway that strips `cs`, or one that predates the door's refusal,
+    /// sends (#742's review, item 4; refused since §9 O3).
     pub(crate) at_provider: AtomicU64,
 }
 
 #[cfg(feature = "tls")]
 impl UnsignedActions {
-    /// Count one, for `kind`.
+    /// Count one refused at a gateway door, for `kind`.
     #[cfg(feature = "gateway")]
     pub(crate) fn note(&self, kind: &'static str) {
         match kind {
@@ -672,8 +675,8 @@ impl UnsignedActions {
             _ => self.skill_invoke.fetch_add(1, Ordering::Relaxed),
         };
         #[cfg(feature = "metrics")]
-        metrics::counter!("mycelium_gateway_actions_unsigned_total", "kind" => kind).increment(1);
-        tracing::warn!(kind, "a call from a principal with a client certificate on record carried no client signature (cs)");
+        metrics::counter!("mycelium_gateway_actions_unsigned_refused_total", "kind" => kind).increment(1);
+        tracing::warn!(kind, "refused: a call from a principal with a client certificate on record carried no client signature (cs)");
     }
 
     /// Count one grant decision answered under `grant:issue` with no decider's signature (identity-and-lifecycle I3):
@@ -714,11 +717,11 @@ impl UnsignedActions {
         tracing::warn!("a grant issue was refused: the request record's arguments hash to no RFC 8785 digest it names (a pre-I3 request, or arguments rewritten under the digest)");
     }
 
-    /// Count one received at this provider.
+    /// Count one refused at this provider.
     pub(crate) fn note_at_provider(&self, kind: &str) {
         self.at_provider.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "metrics")]
-        metrics::counter!("mycelium_provider_actions_unsigned_total", "kind" => kind.to_string()).increment(1);
+        metrics::counter!("mycelium_provider_actions_unsigned_refused_total", "kind" => kind.to_string()).increment(1);
         let _ = kind;
     }
 }
@@ -732,10 +735,16 @@ pub(crate) enum AtDoor {
     Refuse { reason: &'static str, message: String },
 }
 
+/// Why an unsigned call from a principal with a client certificate on record is refused, at a gateway door and at the
+/// provider (identity-and-lifecycle §9 O3).
+#[cfg(feature = "tls")]
+pub(crate) const CLIENT_SIGNATURE_REQUIRED: &str = "client_signature_required";
+
 /// The door's part (identity-and-lifecycle I1): read `cs`/`cn` from `params._meta` (both or neither); refuse a signed
 /// call at a gateway without `gateway_identity_issuer` — its principals are then qualified by the node id, which no
-/// client certificate can name, so the signature could never be the principal's — and count an unsigned call from a
-/// principal with a client certificate on record, as `kind`.
+/// client certificate can name, so the signature could never be the principal's — and refuse an unsigned call from a
+/// principal with a client certificate on record, counting it as `kind` (§9 O3; counted and served from 2.40.0 until
+/// then, `deprecations.md` §87). A principal with no certificate on record calls unsigned as before.
 #[cfg(feature = "gateway")]
 pub(crate) fn at_door(ctx: &super::TaskCtx, principal: Option<&str>, params: &serde_json::Value, kind: &'static str) -> AtDoor {
     match from_params(params) {
@@ -753,6 +762,13 @@ pub(crate) fn at_door(ctx: &super::TaskCtx, principal: Option<&str>, params: &se
                 && ctx.client_certs.mark(p).is_some()
             {
                 ctx.unsigned_actions.note(kind);
+                return AtDoor::Refuse {
+                    reason: CLIENT_SIGNATURE_REQUIRED,
+                    message: format!(
+                        "the client's signature on this call was refused: {CLIENT_SIGNATURE_REQUIRED} — {p} has a client \
+                         certificate on record, so its calls must carry its signature (params._meta.cs and cn)"
+                    ),
+                };
             }
             #[cfg(not(feature = "tls"))]
             let _ = (principal, kind);

@@ -340,15 +340,20 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["client_signatures_replayed"] = json!(c.replayed.load(std::sync::atomic::Ordering::Relaxed));
         body["client_instances_refused"] = json!(c.instances_refused.load(std::sync::atomic::Ordering::Relaxed));
     }
-    // Identity-and-lifecycle I1: unsigned calls from a principal with a client certificate on record — at this
-    // gateway's doors, by kind, and received at this node as a provider.
+    // Identity-and-lifecycle I1 and §9 O3: unsigned calls from a principal with a client certificate on record, refused
+    // — at this gateway's doors, by kind, and received at this node as a provider. The window's keys
+    // (`gateway_actions_unsigned`, `provider_actions_unsigned`, counted and served until O3) stay, at zero, so a
+    // dashboard reading them does not break — as §40 kept row F's window counters.
     #[cfg(feature = "tls")]
     {
         let u = &ctx.agent_ctx.unsigned_actions;
-        body["gateway_actions_unsigned"] = json!({
+        body["gateway_actions_unsigned_refused"] = json!({
             "tools/call": u.tools_call.load(std::sync::atomic::Ordering::Relaxed),
             "skill.invoke": u.skill_invoke.load(std::sync::atomic::Ordering::Relaxed),
         });
+        body["gateway_actions_unsigned"] = json!({ "tools/call": 0, "skill.invoke": 0 });
+        body["provider_actions_unsigned_refused"] = json!(u.at_provider.load(std::sync::atomic::Ordering::Relaxed));
+        body["provider_actions_unsigned"] = json!(0);
         // Identity-and-lifecycle I3: grant decisions answered under `grant:issue` with no decider's signature.
         body["grant_decisions_unsigned"] = json!(u.decisions.load(std::sync::atomic::Ordering::Relaxed));
         // Identity-and-lifecycle I7-S: decisions answered naming nothing (under the one-release opt-out), and those
@@ -357,7 +362,6 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["grant_decisions_naming_another"] = json!(u.decisions_naming_another.load(std::sync::atomic::Ordering::Relaxed));
         // Identity-and-lifecycle §9 O5: issues refused because the record's arguments hash to no RFC 8785 digest it names.
         body["grant_issues_arguments_unverified"] = json!(u.issues_arguments_unverified.load(std::sync::atomic::Ordering::Relaxed));
-        body["provider_actions_unsigned"] = json!(u.at_provider.load(std::sync::atomic::Ordering::Relaxed));
     }
     // Identity-and-lifecycle I7 (#810's review, finding 4): consent certificates this node did not read because of
     // their grade's OID (the retired documentation-PEN arc, or a closed gate), and decisions it refused because a current consent key's certificate —

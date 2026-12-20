@@ -1956,8 +1956,11 @@ pub(crate) fn verify_received(ctx: &TaskCtx, req: &RpcRequest) -> Result<Option<
         } else if (req.kind().as_ref() == crate::signal::signal_kind::MCP_INVOKE || req.kind().as_ref() == "skill.invoke")
             && ctx.client_certs.mark(&c.principal).is_some()
         {
-            // #742's review, item 4: an unsigned call for a certificate holder, counted where it runs too.
+            // Identity-and-lifecycle §9 O3: an unsigned call for a certificate holder is refused where it would run
+            // too (counted here since #742's review, item 4), so a gateway that strips `cs`, or one that predates the
+            // door's refusal, cannot get it run. Answered: it is not a replay.
             ctx.unsigned_actions.note_at_provider(req.kind());
+            return Err(CallerError::ClientSignature(super::client_sig::CLIENT_SIGNATURE_REQUIRED));
         }
         // Identity-and-lifecycle I5: an exchanged token's id, once at this provider while unexpired.
         #[cfg(feature = "compliance")]

@@ -9,6 +9,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Behaviour change, breaking: an unsigned call from a principal with a client certificate on record is refused**
+  (2026-12-20, identity-and-lifecycle §9 O3; counted and served since 2.40.0, `deprecations.md` §87). At the three
+  doors that read `cs` — `/mcp` `tools/call`, `/a2a` `tasks/send` and `tasks/sendSubscribe` — a `token:` principal whose
+  client certificate is on record and that sends no `cs`/`cn` is refused `client_signature_required` before the
+  preflight (no grant use spent, no evidence record, as the door's other signature refusals); the provider refuses an
+  unsigned `mcp.invoke` or `skill.invoke` for such a principal at its receive boundary too, so a gateway that strips
+  `cs` or predates the refusal cannot get it run. A principal with no certificate on record is unchanged. As §40 retired
+  row F's window counters, `/stats` `gateway_actions_unsigned` and `provider_actions_unsigned` stay, reading 0, and
+  the refusals are counted on `gateway_actions_unsigned_refused{kind}` and `provider_actions_unsigned_refused`
+  (`mycelium_gateway_actions_unsigned_refused_total{kind}`, `mycelium_provider_actions_unsigned_refused_total{kind}`;
+  the two `…_unsigned_total` metrics are no longer emitted). **Before upgrading,** check the window counters are not
+  rising while services call, and give those services their client certificate's signer. Upgrade note:
+  `deprecations.md` §242. *Check:* `cargo test --lib --features compliance,a2a --
+  the_mcp_door_carries_a_client_signature_refuses_an_unsigned_one an_unsigned_call_for_a_certificate_holder_is_refused_at_the_provider
+  both_a2a_doors_carry_a_client_signature`.
 - **Fixed: a start refused for a busy port or an unreadable gateway certificate left the node half-started**
   (2026-12-20, #1062). `start()` bound the gateway's port and read its TLS certificate, and bound the SWIM UDP socket,
   only after the gossip listener, the gossip loop, the health monitor and the GC task were running, and it bound the

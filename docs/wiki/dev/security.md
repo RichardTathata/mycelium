@@ -752,7 +752,9 @@ nothing drives a change of roots — I2's PRs 2 and 3 (`docs/plans/identity-and-
 principal's client key over the principal, operation, resource, arguments' digest and `cn`; the gateway carries it
 outside its own signature and the **provider** checks it in `gateway_caller::verify` — binding, signature, the key's
 standing (current, by the client-cert fold), freshness — and admits each `cn` once per principal → key → instance
-(`client_sig.rs`). A relay that strips `cs` makes the call unsigned, which is counted, not yet refused.
+(`client_sig.rs`). A relay that strips `cs` makes the call unsigned, which for a principal with a certificate on
+record is refused `client_signature_required` at the gateway's doors and at the provider (§9 O3, `deprecations.md`
+§242; counted and served from 2.40.0).
 **A client can hold a grant** (I1, second half): the request is keyed `grant/{hex(principal)}/{request}` (a node
 holder stays literal), and the client proves possession with its certificate key, which the client-certificate fold
 feeds into every attached execution authority's `SharedExternalIssuers` (one per principal, replaced only by a newer
