@@ -127,7 +127,9 @@ impl Nodes {
             cfg_of(i, &mut cfg, &ids);
             agents.push(Arc::new(GossipAgent::new(ids[i].clone(), cfg)));
         }
-        for a in &agents { a.start().await.unwrap(); }
+        for (i, a) in agents.iter().enumerate() {
+            if let Err(e) = a.start().await { panic!("node {i} (port {}) did not start: {e}", ports[i]); }
+        }
         // Listeners on every node before any proposal (testing.md § Multi-node consensus tests).
         let listeners = agents.iter().map(|a| a.consensus().start_consensus_listener(ConsensusConfig::default())).collect();
         let tap = Arc::new(Tap::default());
@@ -248,7 +250,10 @@ impl Nodes {
 
     async fn stop(self) {
         for t in &self.tasks { t.abort(); }
-        for a in self.agents { a.shutdown().await; }
+        for a in self.agents {
+            a.shutdown().await;
+            let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("mycelium-votes2p-{}", a.node_id().to_socket_addr().port())));
+        }
     }
 }
 

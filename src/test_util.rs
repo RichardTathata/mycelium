@@ -4,6 +4,7 @@
 
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::OnceLock;
 
 /// Allocate a loopback port that **no other test in this process will target**.
 ///
@@ -27,21 +28,69 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// `AddrInUse`. Confining candidates to 16000..32000 (all `< 32768`) means the OS never
 /// auto-assigns a colliding port; the only remaining loss is an unrelated process holding a port,
 /// which bind-verify skips.
+///
+/// **Another test process is never handed the same number** (#1061). The pid-derived windows of two
+/// concurrent test processes (two `cargo test` runs side by side, or two worktrees' suites on one host)
+/// can overlap, and a number is free between the bind-verify and the node's own bind — for a
+/// multi-node harness, across every earlier node's whole start. The node's listener sets
+/// `SO_REUSEADDR` + `SO_REUSEPORT`, so both processes' nodes then bind it silently, and every test
+/// directory keyed by the port (`mycelium-votes2p-{port}`, `k2-fleet-{port}`, …) is shared: one
+/// process's `remove_dir_all` or WAL ownership lock refuses the other's `start()` with
+/// `field 'persistence'`. So the band is leased in blocks of [`LEASE_BLOCK`] ports: a process takes an
+/// OS lock on `<temp>/mycelium-port-leases/block-N.lock` before handing out a number from block `N`,
+/// holds it until it exits (the OS drops it then, even on a crash), and skips every block another
+/// process holds. A lock file that cannot be opened or locked for any reason but another holder
+/// falls back to bind-verify alone, as before.
 pub fn alloc_port() -> u16 {
-    const LO: u32 = 16_000;
-    const SPAN: u32 = 16_000; // 16000..32000 — wholly below the OS ephemeral floor (32768)
     static NEXT: AtomicU32 = AtomicU32::new(0);
-    // Seed once per process into a pid-derived window so parallel test binaries don't overlap.
-    let seed = (std::process::id().wrapping_mul(2_654_435_761) % SPAN) + 1; // never 0 (the sentinel)
+    static LEASES: [OnceLock<bool>; LEASE_BLOCKS] = [const { OnceLock::new() }; LEASE_BLOCKS];
+    // Seed once per process into a pid-derived window so parallel test binaries start apart.
+    let seed = (std::process::id().wrapping_mul(2_654_435_761) % BAND_SPAN) + 1; // never 0 (the sentinel)
     let _ = NEXT.compare_exchange(0, seed, Ordering::Relaxed, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join("mycelium-port-leases");
+    alloc_port_leased(&dir, &NEXT, &LEASES)
+        .unwrap_or_else(|| panic!("no free loopback port found in a block this process holds or could lease"))
+}
 
-    for _ in 0..SPAN {
-        let p = (LO + NEXT.fetch_add(1, Ordering::Relaxed) % SPAN) as u16;
+/// `alloc_port`'s band: 16000..32000, wholly below the OS ephemeral floor (32768).
+const BAND_LO: u32 = 16_000;
+const BAND_SPAN: u32 = 16_000;
+/// The ports one lease covers (#1061): one lock file, held open, per block a process uses.
+const LEASE_BLOCK: u32 = 64;
+const LEASE_BLOCKS: usize = (BAND_SPAN / LEASE_BLOCK) as usize;
+
+/// The next number from `next`'s cursor that lies in a block this process holds (or can lease now, under `dir`)
+/// and binds; `None` once the whole band has been walked. `leases[b]` records whether block `b` is this process's.
+fn alloc_port_leased(dir: &std::path::Path, next: &AtomicU32, leases: &[OnceLock<bool>]) -> Option<u16> {
+    for _ in 0..BAND_SPAN {
+        let offset = next.fetch_add(1, Ordering::Relaxed) % BAND_SPAN;
+        let block = (offset / LEASE_BLOCK) as usize;
+        if !*leases[block].get_or_init(|| lease_block(dir, block)) {
+            continue; // another process holds it
+        }
+        let p = (BAND_LO + offset) as u16;
         if TcpListener::bind(("127.0.0.1", p)).is_ok() {
-            return p;
+            return Some(p);
         }
     }
-    panic!("no free loopback port found");
+    None
+}
+
+/// Take block `block`'s lease for the rest of this process: `false` only when another holder has it. The file is
+/// leaked on purpose, so the lock outlives every caller; the OS releases it when the process exits.
+fn lease_block(dir: &std::path::Path, block: usize) -> bool {
+    let opened = std::fs::create_dir_all(dir).and_then(|()| {
+        std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join(format!("block-{block}.lock")))
+    });
+    let Ok(file) = opened else { return true }; // no lease to be had: bind-verify alone, as before #1061
+    match file.try_lock() {
+        Ok(()) => {
+            std::mem::forget(file);
+            true
+        }
+        Err(std::fs::TryLockError::WouldBlock) => false,
+        Err(std::fs::TryLockError::Error(_)) => true, // a filesystem without locks: bind-verify alone
+    }
 }
 
 /// The refusing band, 15700..15800 (testing.md § Ports): nothing listens there. No allocator walks it (`alloc_port`
@@ -187,6 +236,33 @@ pub fn restore_start_snapshot(kv_dir: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::alloc_port;
+
+    /// **A block another process leases is never handed out** (#1061). The other process is stood in for by a lock
+    /// on its own open of block 0's lease file (an OS file lock is per open file, so a second open in this process
+    /// conflicts as another process's would), under a lease directory and cursor of this test's own, the cursor at
+    /// block 0. The number handed out must lie past block 0, and the block it came from must now be held against a
+    /// third taker. Seen failing first with `lease_block` planted to answer `true` without locking: port 16000, in
+    /// the held block.
+    #[test]
+    fn a_port_block_another_process_leases_is_never_handed_out() {
+        use super::{alloc_port_leased, LEASE_BLOCK, LEASE_BLOCKS, BAND_LO};
+        use std::sync::{atomic::AtomicU32, OnceLock};
+        let dir = std::env::temp_dir().join(format!("mycelium-port-lease-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the lease directory");
+        let open = |block: u32| std::fs::OpenOptions::new().create(true).write(true).truncate(false)
+            .open(dir.join(format!("block-{block}.lock"))).expect("a lease file");
+        let other = open(0);
+        other.try_lock().expect("block 0 is free to the stand-in");
+
+        let (next, leases) = (AtomicU32::new(0), (0..LEASE_BLOCKS).map(|_| OnceLock::new()).collect::<Vec<_>>());
+        let p = alloc_port_leased(&dir, &next, &leases).expect("a port outside the held block");
+        let block = (u32::from(p) - BAND_LO) / LEASE_BLOCK;
+        assert!(block > 0, "port {p} is in block 0, which another process holds");
+        assert!(matches!(open(block).try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+            "block {block}, which port {p} came from, is not leased");
+        drop(other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// **A wildcard listener holds a refusing-band port** (#914's review): a listener on `0.0.0.0` or `[::]` takes
     /// the connects to 127.0.0.1, so `refusing_port` must skip its port. A `std` bind of 127.0.0.1 sets

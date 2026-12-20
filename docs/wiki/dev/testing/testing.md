@@ -615,8 +615,8 @@ guard's lifetime (added Run 28 after exactly this race).
 
 ## Ports
 
-Use `crate::test_util::alloc_port` (process-unique, bind-verified, confined below the OS
-ephemeral floor — PR #110 retired the parallel-suite flake family). Never hardcode.
+Use `crate::test_util::alloc_port` (process-unique, leased against other test processes since #1061,
+bind-verified, confined below the OS ephemeral floor — PR #110 retired the parallel-suite flake family). Never hardcode.
 
 **A shell harness that hard-codes ports keeps them below 16000** (below the ephemeral floor and below
 `alloc_port`'s 16000..32000). A port inside the ephemeral range can be taken as the *source* port of any outbound
@@ -691,13 +691,19 @@ Two other ways to get a refusing port do not work:
 
 A UDP node that must not answer is a socket held and never read (`swim.rs::dead_node`).
 
-**`alloc_port` is not exclusive across processes, and a collision there is silent.** Its 16000..32000 windows are
-seeded by pid, and two concurrent `cargo test` binaries (CI's parallel steps, or a local run beside another worktree's)
-can land on the same number. The node's listener sets `SO_REUSEADDR` *and* `SO_REUSEPORT`
-(`src/agent/tasks.rs::new_listener`). So when two nodes in two processes bind one port, **both binds succeed** (seen on macOS;
-Linux allows it for the same user), **and incoming connections reach either node**. That is not `AddrInUse`: a test sees peers it never configured, or
-frames that go missing. The pid-seeded windows make this unlikely, not impossible. Suspect it when an unexplained
-membership or delivery failure only shows under concurrent runs.
+**`alloc_port` is exclusive across processes, by lease (#1061).** Its 16000..32000 windows are seeded by pid, and two
+concurrent test processes (CI's parallel steps, or a local run beside another worktree's) could land on the same
+number: the number is free between the bind-verify and the node's bind, which for a multi-node harness spans every
+earlier node's whole start. The node's listener sets `SO_REUSEADDR` *and* `SO_REUSEPORT`
+(`src/agent/tasks.rs::new_listener`), so **both binds succeeded** and incoming connections reached either node; and
+every test directory keyed by the port alone (`mycelium-votes2p-{port}`, `k2-fleet-{port}`, …) was shared, so one
+process's `remove_dir_all` or WAL ownership lock refused the other's `start()` with `field 'persistence'` (#1061's
+two `consensus_votes_to_proposer_tests` failures). Now a process hands out a number only from a block of 64 it holds
+an OS lock on (`<temp>/mycelium-port-leases/block-N.lock`, held until it exits), and skips blocks another process
+holds (`src/test_util.rs::alloc_port_leased`; `tests/support/ports.rs` mirrors it; pinned by
+`a_port_block_another_process_leases_is_never_handed_out`). A port-keyed test directory is therefore this process's.
+Not covered: an allocator that takes no lease (`src/faults.rs`'s production `free_ports`, an unrelated program), and a
+lease file that cannot be opened or locked, which falls back to bind-verify alone.
 
 ## Replay — its own page
 
