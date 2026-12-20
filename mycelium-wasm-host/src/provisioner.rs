@@ -5959,6 +5959,8 @@ mod tests {
             let host = Arc::new(WasmHost::new().expect("engine"));
             let mut prov = Provisioner::new(unstarted_agent(), host, InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0)
                 .expect("provisioner");
+            // An accepted call, before the first round, never counts (review round 2's nit).
+            prov.require_reviewers(Vec::new()).expect("before the first round");
             assert_eq!(prov.provision_round(), 0);
             let _ = prov.require_provenance(vec![[9u8; 32]]);
             let _ = prov.require_provenance(vec![[9u8; 32]]);
@@ -6099,7 +6101,7 @@ mod tests {
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), incumbent).signed_by(&operator));
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), proposal).as_proposed().signed_by(&author));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![operator.verifying_key().to_bytes(), author.verifying_key().to_bytes()]);
+        prov.require_provenance(vec![operator.verifying_key().to_bytes(), author.verifying_key().to_bytes()]).expect("before the first round");
         let _req = declare_and_await_demand(&agent, "text", "echo").await;
         assert_eq!(prov.provision_round(), 2, "the incumbent installs live and the proposal into the shadow lane");
         sr4_settled(&prov, 2).await;
