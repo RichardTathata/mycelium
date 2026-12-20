@@ -154,6 +154,7 @@ pub const MATRIX_ROWS: &[(&str, &str)] = &[
     ("host.component_bounded", "Hosted component confinement (CC6)"),
     ("host.component_no_ambient", "Hosted component confinement (CC6)"),
     ("host.install_signed", "Hosted component confinement (CC6)"),
+    ("host.install_namespaced", "Hosted component confinement (CC6)"),
     ("host.os_bounded", "Hosted component confinement (CC6)"),
     ("stem.activation_confined", "Stem activation commands (`[[activation]]`) (CC8)"),
     ("stem.activation_egress", "Stem activation commands (`[[activation]]`) (CC8)"),

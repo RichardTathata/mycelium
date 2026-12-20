@@ -825,6 +825,23 @@ impl PublisherBindings {
         Ok(())
     }
 
+    /// The bindings a `[hosts]` table names (`publisher_namespaces`), each key parsed as `ed25519:<64 hex>` and each
+    /// pattern as [`mycelium::capability::NamespacePattern`]. `NodeCapabilityConfig::validate` has already refused a key
+    /// outside `trusted_publishers`, one bound twice or to nothing and a malformed pattern; a table built in code and
+    /// never validated gets the same refusals here, by name.
+    pub fn from_hosts(h: &mycelium::HostsDecl) -> Result<Self, String> {
+        let mut bindings = Self::new();
+        for (k, patterns) in &h.publisher_namespaces {
+            let key = crate::tools::publisher_from_str(k).map_err(|e| format!("hosts.publisher_namespaces: {e}"))?;
+            let parsed = patterns
+                .iter()
+                .map(|p| mycelium::capability::NamespacePattern::parse(p).map_err(|why| format!("hosts.publisher_namespaces: {k:?}: the pattern {p:?} is refused: {why}")))
+                .collect::<Result<Vec<_>, _>>()?;
+            bindings.bind(key, parsed).map_err(|why| format!("hosts.publisher_namespaces: {k:?}: {why}"))?;
+        }
+        Ok(bindings)
+    }
+
     /// Whether no key is bound.
     pub fn is_empty(&self) -> bool {
         self.bound.is_empty()

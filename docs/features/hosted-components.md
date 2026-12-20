@@ -65,7 +65,9 @@ installs a WASM component that arrives over the mesh, and the component is bridg
   [`host.component_no_ambient`](../reference/guarantee-catalogue.md#host.component_no_ambient) — no filesystem,
   environment, network or subprocess, with the clocks and the random source **granted** and said so;
   [`host.install_signed`](../reference/guarantee-catalogue.md#host.install_signed) — a named publisher key, not
-  `accept_unsigned`; and the external prerequisite
+  `accept_unsigned`; [`host.install_namespaced`](../reference/guarantee-catalogue.md#host.install_namespaced) — every
+  trusted key bound to the namespaces it may provide (`[hosts].publisher_namespaces`, SR5; no profile requires it yet,
+  [signed catalogue](signed-catalogue.md)); and the external prerequisite
   [`host.os_bounded`](../reference/guarantee-catalogue.md#host.os_bounded) — the process's CPU share and memory, which
   only the OS bounds. The node reports them from the plain-data policy the agent that owns the host attaches **before
   `start()`** (`GossipAgent::attach_host_policy`; after it, refused by name and counted); a stem attaches it from its

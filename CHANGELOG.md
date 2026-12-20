@@ -9,6 +9,30 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Behaviour change, counted now and refused next release: a publisher is bound to the namespaces it may provide**
+  (2026-12-20, SR5; `docs/plans/external-security-review-2026-12-17.md` row SR5, now closed on evidence — the plan's
+  last row). `[hosts].publisher_namespaces` binds each key in `trusted_publishers` to the namespaces, or `ns/name`
+  patterns, it may provide on this node — the operator's promise about its own node, never a field of the signed line;
+  in code `Provisioner::bind_publishers(PublisherBindings)`, before the first round. `validate()` refuses, by name, a key
+  not in `trusted_publishers`, one bound twice or to nothing, and a malformed pattern. A line whose signer is bound, but
+  not to its namespace or name, is refused `namespace_not_bound` at both provisioning passes (traced, counted
+  `mycelium_artifact_namespace_not_bound_total{pass}`), **403** at `POST /gateway/artifacts/publish`
+  (`artifact_router_with_bindings`, which the stem mounts) and at a stem's staging. Where two bound keys hold lines for
+  one name, the key first in `trusted_publishers` holds it on every node and the other's line is counted `contested`
+  (`mycelium_artifact_publisher_contested_total{pass}`) — the unsigned size hint no longer chooses between publishers,
+  so CR7's per-(publisher, name) sequence will be compared within one key. **A trusted key with no binding may still
+  provide any name in this release**, warned at a stem's start and at each install, and counted
+  (`mycelium_artifact_publisher_unbound_total{at}`); **from the next release it is refused**. New guarantee
+  `host.install_namespaced`, *enforced* only when every trusted key is bound (no profile requires it yet);
+  `host.install_signed` unchanged. A provisioner that does not bind a key its attached host policy binds is refused at
+  eligibility, `policy_binding`. Rules: `prov.provenance` **rev 3**, `prov.demand_response` **rev 6**,
+  `prov.presence_floor` **rev 7**, `prov.eligible` **rev 7**. New, additive: `mycelium::capability::NamespacePattern`,
+  `PublisherBindings`, `PublisherStanding`, `BindingCounts`, `InstallableCatalog::resolve_bound`; `HostsDecl` gains a
+  field (an exhaustive literal breaks). SR4's pin is reworked as
+  `an_unbound_trusted_publisher_still_installs_this_release_and_is_counted`. Upgrade note: `deprecations.md` §240.
+  *Check:* `cargo test -p mycelium-wasm-host --features stem,gateway --lib -- a_publisher_not_bound_to_a_namespace
+  two_bound_publishers_for_one_name an_unbound_trusted_publisher a_stem_binds_its_publishers`; `cargo test --lib --
+  install_namespaced_reads publisher_namespaces_are_validated`.
 - **Behaviour change: a shadow-lane install keeps its own state** (2026-12-20, SR6;
   `docs/plans/external-security-review-2026-12-17.md` row SR6, now closed on evidence). A proposal no listed reviewer
   has accepted runs in the shadow lane as `{ns}/{name}.shadow`, but its instance was confined by the entry's namespace,
@@ -106,7 +130,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   not, each seen failing against a planted change: a restart re-decides against the trust list and an in-process change
   does not; the shadow lane runs under the live lane's fuel but in the incumbent's KV subtree; any trusted key may
   provide any name; an installed `tool/x` takes over an MCP tool `x` the node already serves; a stem with
-  `accept_unsigned` is refused under `secure-single-domain`. Six rows follow from it (SR5–SR10, decided 2026-12-19 and buildable; SR9, SR10, SR6, SR7 and SR8 since closed); the
+  `accept_unsigned` is refused under `secure-single-domain`. Six rows follow from it (SR5–SR10, decided 2026-12-19, and all six since closed on evidence); the
   other gaps sit in CR7, D9 and CR4.
   *Check:* `cargo test -p mycelium-wasm-host --lib -- provisioner::tests host::tests::provision_for secure_profile_tests`.
 - **Behaviour change: both production profiles require the capability host's confinement** (2026-12-19, SR3's last PR;

@@ -198,7 +198,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map(|s| mycelium_wasm_host::publisher_from_str(s))
                 .collect::<Result<Vec<_>, _>>()?;
             if !trusted.is_empty() {
-                agent.with_http_routes(mycelium_wasm_host::artifact_router(Arc::clone(&agent), trusted, librarian_publisher));
+                // SR5: the route refuses a line its signer's binding does not cover (403 namespace_not_bound), as the
+                // provisioner does at both passes.
+                let bindings = mycelium_wasm_host::PublisherBindings::from_hosts(h)?;
+                agent.with_http_routes(mycelium_wasm_host::artifact_router_with_bindings(Arc::clone(&agent), trusted, bindings, librarian_publisher));
             }
         }
         // ER36 (R15-02): settle whether Seatbelt can apply a profile here — off the async runtime — before the

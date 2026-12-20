@@ -100,6 +100,8 @@
 //! operator_publishers = ["ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"]
 //! fuel_per_call = 50000000               # every trusted key not in operator_publishers is an agent: metered (D19)
 //! placement_root = "/var/lib/mycelium/artifacts"
+//!   [hosts.publisher_namespaces]         # what each trusted key may provide here (SR5): a namespace or ns/name
+//!   "ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12" = ["llm", "route", "tool/echo"]
 //!
 //! [[activation]]                         # a placed blob, handed to the local runtime (X2)
 //! ns   = "llm"
@@ -143,7 +145,8 @@
 //! enumerates nothing; a presence floor of zero or a ceiling below it; a `[hosts]` table naming an
 //! unknown kind, a headroom outside `(0, 1]`, a `fuel_per_call`, `operator_fuel_per_call` or
 //! `call_deadline_ms` or `install_deadline_secs` of `0`, a `memory_limit_bytes` of `0` or above 4 GiB,
-//! or `operator_publishers` that are not all in `trusted_publishers`; an `[[activation]]` with an
+//! or `operator_publishers` that are not all in `trusted_publishers`, or a `publisher_namespaces` key that is not in
+//! `trusted_publishers` (compared as keys), bound twice or bound to nothing, or a malformed pattern; an `[[activation]]` with an
 //! empty `command`, `timeout_secs = 0`, a placeholder outside `{path} {dir} {artifact} {ns} {name}
 //! {rendered}`, `{rendered}` without `resolve_artifact_refs = true`, or in a unit whose `[hosts]`
 //! does not name the `blob` kind; an `[activation.confine]` with an unknown key or backend, a path that
@@ -761,6 +764,35 @@ fn invalid(field: &'static str, reason: impl Into<String>) -> GossipError {
     GossipError::InvalidField { field, reason: reason.into() }
 }
 
+/// SR5: `[hosts].publisher_namespaces` — every key a key of `trusted_publishers` (compared as keys, so
+/// `ed25519:AB…` and `ed25519:ab…` are one), none bound twice (two spellings of one key) or to nothing, every pattern
+/// a namespace or `ns/name` ([`crate::capability::NamespacePattern::parse`]). Each refusal names the key.
+fn validate_publisher_namespaces(h: &HostsDecl) -> Result<(), GossipError> {
+    use crate::agent::host_policy::PublisherKey;
+    const FIELD: &str = "hosts.publisher_namespaces";
+    let trusted: Vec<PublisherKey> = h.trusted_publishers.iter().map(|k| PublisherKey::parse(k)).collect();
+    let mut seen: Vec<PublisherKey> = Vec::new();
+    for (k, patterns) in &h.publisher_namespaces {
+        let key = PublisherKey::parse(k);
+        if !trusted.contains(&key) {
+            return Err(invalid(FIELD, format!("{k:?} is not in hosts.trusted_publishers (only a trusted key can be bound to a namespace)")));
+        }
+        if seen.contains(&key) {
+            return Err(invalid(FIELD, format!("{k:?} is bound twice, under two spellings of one key: bind it once")));
+        }
+        if patterns.is_empty() {
+            return Err(invalid(FIELD, format!("{k:?} is bound to no namespace, so it would provide nothing: leave it out of hosts.trusted_publishers instead")));
+        }
+        for p in patterns {
+            if let Err(why) = crate::capability::NamespacePattern::parse(p) {
+                return Err(invalid(FIELD, format!("{k:?}: the pattern {p:?} is refused: {why}")));
+            }
+        }
+        seen.push(key);
+    }
+    Ok(())
+}
+
 /// One attribute constraint as written: a bare value means `Eq`; an operator table
 /// (`{ gte = 8192 }`) names one of `eq · ne · gt · gte · lt · lte`. The two forms are told apart
 /// by shape; an operator the substrate does not have is refused by [`NodeCapabilityConfig::validate`].
@@ -1248,6 +1280,16 @@ pub struct HostsDecl {
     /// to a real load. Absent = a proposal never loads for real on this host.
     #[serde(default)]
     pub trusted_reviewers: Vec<String>,
+    /// SR5: what each key in `trusted_publishers` may provide on this node — a table from the key, as written there,
+    /// to its namespaces (`"text"`, every name in it) or `ns/name` patterns (`"tool/echo"`, since a namespace such as
+    /// `tool` is shared by unrelated tools). The operator's promise about its own node, read at the receiver; never a
+    /// field of the signed line. A line whose signer is bound, but not to its namespace or name, is refused
+    /// `namespace_not_bound`; where two bound keys hold lines for one name, the first in `trusted_publishers` holds it.
+    /// A trusted key it does not name may still provide any name — counted and warned in this release, refused from the
+    /// next (`deprecations.md` §240) — and reads `host.install_namespaced` *not_configured*. `validate()` refuses a key
+    /// that is not in `trusted_publishers`, one bound twice or to nothing, and a malformed pattern, each by name.
+    #[serde(default)]
+    pub publisher_namespaces: BTreeMap<String, Vec<String>>,
     /// Say on purpose that this host installs entries with no provenance. An empty
     /// `trusted_publishers` is otherwise refused by `validate()` — with no key, any entry any peer
     /// gossips installs here — and a stem warns once at start when this is set. Refused beside a
@@ -1497,6 +1539,7 @@ impl NodeCapabilityConfig {
                     ));
                 }
             }
+            validate_publisher_namespaces(h)?;
         }
         for (i, a) in self.activations.iter().enumerate() {
             let at = format!("[{i}] {}/{}", a.ns, a.name);
@@ -2415,6 +2458,34 @@ max_providers = 4
 
         let e = refused("[[requirement]]\nns = \"a\"\nname = \"b\"\n[requirement.attrs]\nx = { gte = 1, lte = 9 }\n");
         assert!(e.contains("exactly one operator"), "{e}");
+    }
+
+    /// SR5: `[hosts].publisher_namespaces` is validated at load — a key outside `trusted_publishers` (compared as keys),
+    /// one bound twice under two spellings, one bound to nothing and a malformed pattern are each refused, naming the
+    /// key; a table of namespaces and `ns/name` patterns over trusted keys validates. Seen failing first with
+    /// `validate_publisher_namespaces` planted out (every case validated).
+    #[test]
+    fn publisher_namespaces_are_validated_against_the_trusted_keys_and_the_pattern_grammar() {
+        let (a, b) = (format!("ed25519:{}", "ab".repeat(32)), format!("ed25519:{}", "cd".repeat(32)));
+        let hosts = |table: &str| format!("[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"{a}\"]\n[hosts.publisher_namespaces]\n{table}\n");
+        let ok = NodeCapabilityConfig::from_toml_str(&hosts(&format!(r#""{a}" = ["text", "tool/echo"]"#))).expect("valid");
+        let h = ok.hosts.unwrap();
+        assert_eq!(h.publisher_namespaces.get(&a), Some(&vec!["text".to_string(), "tool/echo".to_string()]));
+        let upper = a.to_uppercase().replace("ED25519", "ed25519");
+        for (table, needles) in [
+            (format!(r#""{b}" = ["text"]"#), vec!["hosts.publisher_namespaces", "not in hosts.trusted_publishers"]),
+            (format!("\"{a}\" = [\"text\"]\n\"{upper}\" = [\"route\"]"), vec!["bound twice"]),
+            (format!(r#""{a}" = []"#), vec!["bound to no namespace"]),
+            (format!(r#""{a}" = ["tool/*"]"#), vec!["tool/*", "no wildcard"]),
+            (format!(r#""{a}" = ["a/b/c"]"#), vec!["one '/' at most"]),
+            (format!(r#""{a}" = [""]"#), vec!["must not be empty"]),
+            (format!(r#""{a}" = ["schedule"]"#), vec!["substrate"]),
+        ] {
+            let e = refused(&hosts(&table));
+            for n in needles {
+                assert!(e.contains(n), "{table}: {e}");
+            }
+        }
     }
 
     /// A `[hosts]` table with no `trusted_publishers` installs anything any peer publishes

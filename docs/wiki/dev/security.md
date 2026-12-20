@@ -1108,7 +1108,15 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   decided before every install the provisioner starts, and demand alone installs nothing where provenance is required
   (provenance is read before demand). Not decided: **which namespace a trusted key may provide** — any trusted key may
   hold any name, and with it the namespace's KV subtree, the operator's `[[activation]]` for it, the MCP tool and the
-  rules written for it (proposed row SR5); a shadow-lane proposal ran under the live lane's bounds but in the
+  rules written for it — **closed by SR5** (2026-12-20): the operator binds each trusted key to the namespaces, or
+  `ns/name`s, it may provide (`[hosts].publisher_namespaces`; `Provisioner::bind_publishers`, `PublisherBindings`), read
+  at the receiver and never part of the signed line. A line whose verified signer is bound elsewhere is refused
+  `namespace_not_bound` at both passes, the publish route (403) and staging; where two bound keys hold one name, the
+  first in `trusted_publishers` holds it on every node and the other is `contested` (one rule, `first_bound`, read by
+  both passes and `resolve_bound`), so CR7's sequence will compare lines of one key. An **unbound** trusted key keeps the
+  old reading this release, warned and counted (`mycelium_artifact_publisher_unbound_total`), and is refused from the
+  next (`deprecations.md` §240); `host.install_namespaced` reads *not_configured* until every key is bound, and a
+  provisioner that binds less than its attached policy is refused `policy_binding`; a shadow-lane proposal ran under the live lane's bounds but in the
   incumbent's KV subtree and signal family — **closed by SR6** (2026-12-20): a shadow is confined to the namespace
   `{ns}.shadow` (`state_namespace`, `mycelium-wasm-host/src/runtime.rs`), and a catalogue line whose namespace ends
   `.shadow` is refused at `from_kv` and by `provision_round` as a `.shadow` name is; a trust list narrowed in process
