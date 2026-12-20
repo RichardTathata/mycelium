@@ -265,6 +265,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **A symlink planted at a lease file's name is never followed** (#1065's review, round 2). Another user on a
+    /// shared `/tmp` places `block-0.lock` as a dangling symlink to a path of their choosing; taking block 0's lease
+    /// must not create that file. The block is then used unleased (logged), so the number still comes from block 0.
+    /// Seen failing first with the open planted back to `File::open`, then `create(true)` on `NotFound`: the target
+    /// was created.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_planted_at_a_lease_file_is_not_followed() {
+        use super::port_lease::{Leases, BAND_LO, LEASE_BLOCK};
+        let (dir, _none) = stand_in("symlink", std::iter::empty());
+        let target = dir.join("planted-target");
+        std::os::unix::fs::symlink(&target, dir.join("block-0.lock")).expect("the planted symlink");
+        let p = Leases::new(dir.clone(), 0).alloc(|_| true).expect("a port");
+        assert!(!target.exists(), "taking the lease created the file the symlink names");
+        assert_eq!((u32::from(p) - BAND_LO) / LEASE_BLOCK, 0, "port {p}: block 0 is used unleased, not skipped");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// **A wildcard listener holds a refusing-band port** (#914's review): a listener on `0.0.0.0` or `[::]` takes
     /// the connects to 127.0.0.1, so `refusing_port` must skip its port. A `std` bind of 127.0.0.1 sets
     /// `SO_REUSEADDR`, and on macOS that bind succeeds beside a wildcard listener.

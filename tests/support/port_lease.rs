@@ -9,10 +9,13 @@
 //! fails, naming both counts, rather than reissue a number.
 //!
 //! A lease file that cannot be opened or locked for any reason but another holder is used unleased (bind-verify
-//! alone, as before #1061), for that block only, and logged once. The file is opened read-only, so a lease directory
-//! another user created still serves (an OS file lock needs no write access); a directory this process creates is
-//! made `1777`, like `/tmp`. A lock is advisory and local: on a network filesystem two hosts do not exclude each
-//! other, which does not matter for loopback ports.
+//! alone, as before #1061), for that block only, and logged once. On a shared `/tmp` (#1065's review): the lease
+//! directory must be a real directory of mode `1777` (a process that creates it, or owns it, makes it so); one that is
+//! a symlink, or another user's and not `1777`, is not used. A lease file must be a regular file and is opened
+//! read-only (an OS file lock needs no write access), so another user's existing file still serves; a missing one is
+//! created with `O_CREAT | O_EXCL`, which never follows a symlink planted at its name. A lock is advisory: on a
+//! network filesystem two hosts do not exclude each other (and Linux NFS locks are per process), which does not
+//! matter for loopback ports.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
@@ -85,9 +88,16 @@ impl Leases {
                         self.state[b].store(FREE, Ordering::Release);
                         refused += 1;
                     }
-                    // Another thread is claiming it, or claimed it after the pass above with numbers left: look again.
-                    Err(CLAIMING) => again = true,
-                    Err(OURS) => again |= self.used[b].load(Ordering::Relaxed) < LEASE_BLOCK,
+                    // Another thread is claiming it, or claimed it after the pass above with numbers left: look again
+                    // before claiming a block of our own.
+                    Err(CLAIMING) => {
+                        again = true;
+                        break;
+                    }
+                    Err(OURS) if self.used[b].load(Ordering::Relaxed) < LEASE_BLOCK => {
+                        again = true;
+                        break;
+                    }
                     Err(_) => {}
                 }
             }
@@ -111,21 +121,7 @@ impl Leases {
 /// failure the block is used unleased, and the first such failure is logged.
 fn lease_block(dir: &Path, block: usize) -> bool {
     let path = dir.join(format!("block-{block}.lock"));
-    let file = std::fs::File::open(&path).or_else(|e| {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            return Err(e);
-        }
-        if !dir.exists() {
-            std::fs::create_dir_all(dir)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o1777));
-            }
-        }
-        std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)
-    });
-    let failed = match file {
+    let failed = match open_lease(dir, &path) {
         Ok(file) => match file.try_lock() {
             Ok(()) => {
                 std::mem::forget(file); // the lock lives until the process exits
@@ -145,4 +141,57 @@ fn lease_block(dir: &Path, block: usize) -> bool {
         );
     }
     true
+}
+
+/// The lease file at `path`, under the rules in the module doc: the directory a real `1777` one, the file a regular one
+/// opened read-only, or created without following a symlink.
+fn open_lease(dir: &Path, path: &Path) -> std::io::Result<std::fs::File> {
+    use std::io::{Error, ErrorKind};
+    match std::fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            std::fs::create_dir_all(dir)?;
+            shared_dir(dir)?;
+        }
+        Err(e) => return Err(e),
+        Ok(md) if !md.is_dir() => return Err(Error::other(format!("{} is not a directory", dir.display()))),
+        Ok(md) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                if md.permissions().mode() & 0o7777 != 0o1777 {
+                    // Only its owner can change it: another user's directory that is not `1777` stays unused.
+                    shared_dir(dir).map_err(|e| Error::new(e.kind(), format!("{} is not mode 1777 and cannot be made so: {e}", dir.display())))?;
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = md;
+        }
+    }
+    for _ in 0..2 {
+        match std::fs::symlink_metadata(path) {
+            Ok(md) if md.is_file() => return std::fs::File::open(path),
+            Ok(_) => return Err(Error::other(format!("{} is not a regular file", path.display()))),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                // `create_new` is `O_CREAT | O_EXCL`: it fails on anything at the name, a symlink included.
+                match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(path) {
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => continue, // created beside us: look again
+                    other => return other,
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(Error::other(format!("{} keeps changing under the lease", path.display())))
+}
+
+/// Make `dir` mode `1777`, like `/tmp`: every user's test run can add its block files, and none can remove another's.
+fn shared_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o1777))?;
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }

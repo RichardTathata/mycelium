@@ -17,6 +17,10 @@ Two `consensus_votes_to_proposer_tests` tests failed a full local lib run at `st
   a new one is needed, and an exhausted process panics with the counts. A full lib run leases about 36 blocks, so
   about six full suites fit on one host. Also: the fallback is logged once (M1), and the lease file is opened
   read-only with a `1777` directory so a second user's run still leases (M2).
+- **Review round 2:** a symlink planted at a lease file's name was followed by the create-on-`NotFound` open. Now
+  the directory must be a real `1777` one (else unleased and logged), an existing lease file must be a regular file,
+  and a missing one is created `O_CREAT | O_EXCL`. Fail-first: `a_symlink_planted_at_a_lease_file_is_not_followed`
+  failed with the old open planted back (the symlink's target was created).
 - **Fail-first:** with `alloc_port`'s seed planted to one constant, three concurrent runs of the module failed 16, 12
   and 13 of 17 tests with those errors; with the leases and the same plant, six concurrent runs (two rounds of three)
   passed 17/17. The unit tests failed with the lease planted to answer `true` (port 16000, in the held block), with a

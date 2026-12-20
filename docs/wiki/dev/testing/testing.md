@@ -708,12 +708,17 @@ two `consensus_votes_to_proposer_tests` failures). Now the band is leased in 250
   number. **The limit:** a full root-crate lib run leases about 36 blocks (measured 2026-12-20), so about six full
   suites fit on one host at once; a seventh may hit the panic. Run fewer;
 - a lease file that cannot be opened or locked for any reason but another holder leaves that block unleased
-  (bind-verify alone, as before), logged once on stderr. The file is opened read-only, so a lease directory another
-  user created still serves; a directory a process creates is made `1777`, like `/tmp`;
-- on a network filesystem the locks do not exclude other hosts, which does not matter for loopback ports.
+  (bind-verify alone, as before), logged once on stderr;
+- on a shared `/tmp` (#1065's review): the lease directory is used only if it is a real directory of mode `1777`
+  (a process that creates or owns it makes it so). Another user's directory that is not `1777`, a symlink in its
+  place, or a lease file that is not a regular file leaves the block unleased and logged. An existing lease file is
+  opened read-only, so another user's block files still serve; a missing one is created with `O_CREAT | O_EXCL`, so a
+  symlink planted at its name is never followed (`a_symlink_planted_at_a_lease_file_is_not_followed`);
+- on a network filesystem the locks do not exclude other hosts (and on Linux NFS they are per process), which does
+  not matter for loopback ports.
 
 Pinned by `a_port_block_another_process_leases_is_never_handed_out` and
-`a_process_never_reissues_a_port_and_retries_a_released_block`. A port-keyed test directory is therefore this
+`a_process_never_reissues_a_port_and_retries_a_released_block` (`src/test_util.rs`). A port-keyed test directory is therefore this
 process's. Not covered: an allocator that takes no lease (`src/faults.rs`'s production `free_ports`, an unrelated
 program).
 
