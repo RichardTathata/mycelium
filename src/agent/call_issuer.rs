@@ -882,6 +882,24 @@ pub(crate) mod test_hooks {
     pub(crate) fn window_end_ms(ctx: &super::TaskCtx, term: &str) -> Option<u64> {
         ctx.call_issuer.issued.pin().get(term).map(|i| i.until_ms.saturating_add(2 * super::skew_ms(ctx)))
     }
+    /// `term`'s sequence as held, and the highest sequence this process wrote durably (`Issued::durable_seq`) — what
+    /// tells a revoking checkpoint on disk from one the re-assertion put in the KV without an fsync (K1).
+    #[cfg_attr(not(feature = "compliance"), allow(dead_code))] // read by `call_cancel_tests`
+    pub(crate) fn seq_and_durable_seq(ctx: &super::TaskCtx, term: &str) -> Option<(u64, u64)> {
+        ctx.call_issuer.issued.pin().get(term).map(|i| (i.seq, i.durable_seq))
+    }
+    /// A held term's `(seq, durable_seq)`, as [`seq_and_durable_seq`] reads it.
+    pub(crate) type SeqAndDurable = Option<(u64, u64)>;
+    /// What a test reads for "the revoke is held, not yet on disk": [`seq_and_durable_seq`] before and after a
+    /// re-assertion driven here — the late drain of the mint's own wake, which may write the revoking checkpoint to the
+    /// KV before its sync (K1), so the KV cannot say it. A held revoke of a call's first checkpoint reads
+    /// `(Some((2, 1)), Some((2, 1)))`: held as issued, and a re-assertion is no durable write.
+    #[cfg_attr(not(feature = "compliance"), allow(dead_code))] // read by `call_cancel_tests`, `call_not_sent_tests`
+    pub(crate) fn durable_around_a_late_reassertion(ctx: &std::sync::Arc<super::TaskCtx>, term: &str) -> (SeqAndDurable, SeqAndDurable) {
+        let before = seq_and_durable_seq(ctx, term);
+        let _ = super::reassert(ctx, term);
+        (before, seq_and_durable_seq(ctx, term))
+    }
     /// Hold `node`'s revoke writes at a gate until it is released or dropped.
     #[cfg_attr(not(feature = "compliance"), allow(dead_code))] // read by `call_cancel_tests`
     pub(crate) fn hold_revoke_writes(node: &crate::node_id::NodeId) -> HeldRevokeWrites {

@@ -9,6 +9,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Test flake: the cancelled-before-sent test reads the revoke's durable write, not the KV** (2026-12-19). Test
+  builds only; no runtime change. `a_call_cancelled_before_sent_answers_within_the_bound` asserted the term was not
+  yet revoked in the gateway's KV while its revoke write was held, and failed so on PR #1050's strict CI run. The
+  mint's own checkpoint write wakes the gateway's re-assertion; drained after `begin_revoke` (late on a loaded runner),
+  it finds the first checkpoint under the revoking one held as issued and writes that over it without an fsync — as
+  designed: it cannot tell that wake from a member writing the first checkpoint back (#775's H1), and `begin_revoke`
+  documents that the KV may hold the revoking checkpoint before its sync (#794's review, K1). The test now reads what
+  the gate holds — the durable write (`Issued::durable_seq`, through a new test hook) — and drives the late drain
+  itself every run; so do the six other tests that asserted "nothing in the gateway's KV before the sync" and were
+  only made likely to pass by timing, and each post-release check now waits for the durable write before reading the
+  KV, with "the released write reaches the provider" read by HLC stamp (#1053's review). Reproduced first with that drain planted before the old
+  assertions (this test, `mcp_notifications_cancelled_answers_202_while_the_write_is_held` and
+  `a_cancel_whose_record_is_held_past_the_bound_answers_delivery_unknown` each failed); the new test fails with the
+  revoke planted back inline in `cancelled_before_sent`.
+  itself every run. Reproduced first with that drain planted into the old test ("not yet on record"); the new test
+  fails with the revoke planted back inline in `cancelled_before_sent`.
 - **Behaviour change: a catalogue line in a substrate namespace is never installed** (2026-12-19, SR9;
   `docs/plans/external-security-review-2026-12-17.md` row SR9, closed on evidence). The provisioner refuses at
   eligibility, for every publisher, signed or not, a line providing a capability in `llm-meta`, `schedule`, `prov-shed`,

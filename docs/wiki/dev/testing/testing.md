@@ -1239,6 +1239,36 @@ leaves no record (it would pass with apply-then-persist too, #1006's second revi
 `mode` is the WAL's sync mode; their 30 s bound after the release passed under the same 16 s plant, so a stall past
 about 30 s would still fail them.
 
+**A held revoke write is not an empty KV** (PR #1050's CI, run 50539545674, 2026-12-19).
+`a_call_cancelled_before_sent_answers_within_the_bound` asserted "not yet on record" — the term absent from the
+gateway's KV — while its revoke write was held, and found it there. The writer was the re-assertion
+(`call_issuer::reassert`, woken by `start_reassertion`'s prefix watch), not `finish_revoke`: the mint's own checkpoint
+write queues a wake, and in this test the mint and `begin_revoke` are back to back, so a late drain finds the first
+checkpoint in the KV under the revoking one held as issued and writes that over it with `write_owned_kv` — no fsync.
+That is the design, not a leak: the re-assertion cannot tell its own stale wake from a member writing the identical
+first checkpoint back (#775's H1, where writing at once is the point), and `begin_revoke` says the KV may hold the
+revoking checkpoint before its sync (#794's review, K1); only `Issued::durable_seq` says what is on disk. **The rule:**
+an assertion that a held revoke is not yet on disk reads `durable_seq`, not the KV, and drives the late drain itself:
+`call_issuer::test_hooks::durable_around_a_late_reassertion` reads `(seq, durable_seq)`, calls `reassert`, and reads
+it again — `(Some((2, 1)), Some((2, 1)))` for a held revoke — so both orders run every time. Nothing orders the
+watcher's drain before the revoke in any test (a running call, or a 1.5 s dispatch, only makes it likely), so all seven
+assertions of the old shape moved to it: the cancelled-before-sent test, five "nothing in the gateway's KV before the
+sync" assertions in `call_cancel_tests.rs` (the two `…_while_the_revoke_write_is_held` modes, the every-door test,
+`a_cancel_whose_record_is_held_past_the_bound_…`, `after_the_bound_the_released_revoke_…` and
+`mcp_notifications_cancelled_…`) and `a_not_sent_dispatch_answers_within_the_bound`. #1053's review planted `reassert`
+before the old MCP assertion and failed it; `a_cancel_whose_record_is_held_past_the_bound_…` failed the same way.
+
+**After the release, the KV proves nothing about the write either.** The driven re-assertion leaves seq 2 in the KV,
+gossiped, so a post-release "revoked on record" check passes with no released write at all (#1053's round 2: with
+`finish_revoke` planted to return `NotDurable` at the gate, `a_not_sent_dispatch_…` still passed). Each post-release
+check waits for `(2, 2)` first. The re-assertion and the released write carry the same bytes (one checkpoint,
+deterministically signed), so "the released write reaches the provider" (#1028's M4) is read by HLC stamp: the
+provider must hold the stamp the gateway's KV took from the released write, later than the re-assertion's. That pins
+arrival, not route: with the write planted to apply locally and never be forwarded, the MCP test failed but the a2a
+test passed, converged by the substrate. **Residual:** `a_gateway_crash_between_the_forward_and_the_sync_…` reads the
+first checkpoint back from the WAL after the crash; a late re-assertion would put seq 2 in the WAL by `append_try`
+before the crash, so it is still protected by timing only (its call runs before the hold).
+
 **The harness's directories** (#1006's review). `node` and `pair_with` named their directories by port alone
 (`i4-mint-{port}`, `i4-mint-ca-{port}`) and removed them before use; ports are unique within a test process, not across
 the test binaries one machine runs at once, so another process could delete a live node's directory. They are named

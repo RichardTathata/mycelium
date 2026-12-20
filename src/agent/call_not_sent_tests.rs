@@ -134,9 +134,11 @@ async fn a_not_sent_dispatch_answers_within_the_bound() {
     super::call_cancel::test_hooks::CANCEL_BOUND_MS.pin().remove(&me);
     let term = g.ctx().call_issuer.issued_terms().pop().expect("minted");
     let seq = || g.kv(&call_checkpoint_key(&g.gateway(), &term)).and_then(|b| serde_json::from_slice::<SignedRevocationCheckpoint>(&b).ok()).map(|c| c.checkpoint.seq);
-    let before_release = seq();
+    let before_release = super::call_issuer::test_hooks::durable_around_a_late_reassertion(g.ctx(), &term);
     revoke_held.release(1);
-    let revoked = until(|| seq() == Some(2), Duration::from_secs(10)).await;
+    // On disk, not only in the KV: the re-assertion above may have put the revoking checkpoint there already.
+    let on_disk = until(|| super::call_issuer::test_hooks::seq_and_durable_seq(g.ctx(), &term) == Some((2, 2)), Duration::from_secs(10)).await;
+    let on_record = seq();
     drop(revoke_held);
     drop(held);
     g.a.shutdown().await;
@@ -145,6 +147,7 @@ async fn a_not_sent_dispatch_answers_within_the_bound() {
     let reply = reply.expect("answered within the bound, the revoke held");
     assert_eq!((reply["error"]["code"].as_i64(), reply["error"]["data"]["reason"].as_str()), (Some(-32028), Some("not_sent")), "{reply}");
     assert_eq!((reached, past_bound), (1, 1), "the revoke was held at its gate when the client was answered, and counted");
-    assert_eq!(before_release, Some(1), "not yet on record when answered");
-    assert!(revoked, "the write ran on: the term is revoked on record");
+    assert_eq!(before_release, (Some((2, 1)), Some((2, 1))), "not yet on disk when answered: held as issued, not yet on disk, and a re-assertion is no durable write (the KV may hold the revoke before its sync, K1)");
+    assert!(on_disk, "the write ran on: the revoking checkpoint is on disk");
+    assert_eq!(on_record, Some(2), "and the term is revoked on record");
 }
