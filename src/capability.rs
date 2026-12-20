@@ -575,6 +575,70 @@ pub fn capability_name_problem(namespace: &str, name: &str) -> Option<&'static s
     }
 }
 
+/// **What a publisher may provide on this node** (SR5, `docs/plans/external-security-review-2026-12-17.md`): a whole
+/// namespace (`text`), or one capability in it (`tool/echo`) — a namespace such as `tool` is shared by unrelated tools.
+/// The operator's promise about its own node, read at the receiver (`[hosts].publisher_namespaces`, the wasm host's
+/// `PublisherBindings`); never a field of a signed catalogue line.
+///
+/// There is no wildcard: `text` covers every name in `text` and nothing in `text.extra`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NamespacePattern {
+    namespace: Arc<str>,
+    name:      Option<Arc<str>>,
+}
+
+impl NamespacePattern {
+    /// Parse `ns` or `ns/name`. Refused, with the reason: an empty segment, a second `/`, white space around or inside
+    /// a segment, a `*` (there is no wildcard), and a pair no capability can carry ([`capability_name_problem`]).
+    pub fn parse(pattern: &str) -> Result<Self, &'static str> {
+        if pattern.contains('*') {
+            return Err("a pattern has no wildcard: write the namespace (`ns`, every name in it) or one name (`ns/name`)");
+        }
+        if pattern.chars().any(char::is_whitespace) {
+            return Err("a pattern holds no white space");
+        }
+        let (namespace, name) = match pattern.split_once('/') {
+            Some((ns, name)) => (ns, Some(name)),
+            None => (pattern, None),
+        };
+        if let Some(problem) = capability_name_problem(namespace, name.unwrap_or("_")) {
+            return Err(match problem {
+                p if p.starts_with("ns and name must contain no '/'") => "a pattern is `ns` or `ns/name`: one '/' at most",
+                p => p,
+            });
+        }
+        if is_substrate_namespace(namespace) {
+            return Err("no publisher may provide a namespace the substrate gives a meaning (SR9 refuses every line there)");
+        }
+        Ok(NamespacePattern { namespace: Arc::from(namespace), name: name.map(Arc::from) })
+    }
+
+    /// Whether this pattern lets its publisher provide `namespace/name`: the namespace is equal, and so is the name
+    /// where the pattern names one.
+    pub fn covers(&self, namespace: &str, name: &str) -> bool {
+        *self.namespace == *namespace && self.name.as_deref().is_none_or(|n| n == name)
+    }
+
+    /// The namespace this pattern names.
+    pub fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
+    /// The one name it names, or `None` for every name in the namespace.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+}
+
+impl std::fmt::Display for NamespacePattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.name {
+            Some(name) => write!(f, "{}/{name}", self.namespace),
+            None => f.write_str(&self.namespace),
+        }
+    }
+}
+
 /// Why `group` cannot name a capability group, or `None` when it can: it is one segment of
 /// `cap-group/{group}` and `gcap/{group}/{ns}/{name}/{node}`, so it must be non-empty and hold no `/`.
 pub fn capability_group_name_problem(group: &str) -> Option<&'static str> {
@@ -728,6 +792,27 @@ impl_fixint_codec!(ReqEntry);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SR5: a binding pattern is a namespace or one `ns/name`; it covers exactly that, and a malformed one is refused
+    /// with its reason.
+    #[test]
+    fn a_namespace_pattern_covers_its_namespace_or_its_one_name_and_a_malformed_one_is_refused() {
+        let ns = NamespacePattern::parse("text").unwrap();
+        assert!(ns.covers("text", "echo") && ns.covers("text", "upper"));
+        assert!(!ns.covers("text.extra", "echo") && !ns.covers("tool", "text"), "no prefix match");
+        assert_eq!((ns.namespace(), ns.name(), ns.to_string()), ("text", None, "text".to_string()));
+        let one = NamespacePattern::parse("tool/echo").unwrap();
+        assert!(one.covers("tool", "echo") && !one.covers("tool", "grep") && !one.covers("text", "echo"));
+        assert_eq!(one.to_string(), "tool/echo");
+        for (bad, why) in [
+            ("", "must not be empty"), ("tool/", "must not be empty"), ("/echo", "must not be empty"),
+            ("a/b/c", "one '/' at most"), ("tool/*", "no wildcard"), ("*", "no wildcard"), (" text", "white space"),
+            ("schedule", "substrate"), ("locality/self", "reserved"),
+        ] {
+            let e = NamespacePattern::parse(bad).expect_err(bad);
+            assert!(e.contains(why), "{bad:?}: {e}");
+        }
+    }
 
     /// SR9: the substrate namespaces this crate names by constant are in the one list (the wasm host's `prov-shed` and
     /// `artifact` are checked there), and the list is exactly the five decided — a namespace leaves it in the open.

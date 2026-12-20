@@ -726,20 +726,150 @@ impl InstallableCatalog {
     /// **Nor is currency:** a validly signed line its publisher has since withdrawn still verifies, any member can
     /// gossip it again with a smaller `size_bytes` (a hint outside the signature), and this may then choose it — a
     /// `Provisioner` shares that residual, which is CR7 item 3's.
+    ///
+    /// It reads no publisher binding: it is [`resolve_bound`](Self::resolve_bound) with none, where every trusted key
+    /// may provide any name (SR5; `deprecations.md` §240).
     pub fn resolve_trusted(&self, filter: &CapFilter, trusted: &[[u8; 32]], reviewers: &[[u8; 32]]) -> Option<&InstallableEntry> {
-        cheapest(self.resolve(filter).into_iter().filter(|e| {
+        self.resolve_bound(filter, trusted, &PublisherBindings::default(), reviewers)
+    }
+
+    /// [`resolve_trusted`](Self::resolve_trusted), **with the operator's publisher bindings** (SR5): a line whose signer
+    /// is bound by `bindings`, but not to the line's namespace or name, is never chosen; and where a bound key holds a
+    /// line for the filter's `ns/name`, only the lines of the bound key that comes first in `trusted` are candidates —
+    /// another key's line for the name is *contested* and not chosen, whatever its hints say. (A choice among lines: what
+    /// an install already running holds is not re-decided here.) Then the cheapest, as
+    /// [`resolve_best`](Self::resolve_best) ranks, which is then a choice among one publisher's lines — where critique
+    /// plan CR7's per-(publisher, name) sequence will be compared. A trusted key `bindings` does not name may provide
+    /// any name, as before, and competes as before (this release; `deprecations.md` §240). The contest is decided on
+    /// the lines the filter's name has, before any filter attribute: the provisioner decides it per name, so the two
+    /// agree.
+    pub fn resolve_bound(
+        &self,
+        filter: &CapFilter,
+        trusted: &[[u8; 32]],
+        bindings: &PublisherBindings,
+        reviewers: &[[u8; 32]],
+    ) -> Option<&InstallableEntry> {
+        let checked = |e: &&InstallableEntry| {
             !names_the_shadow_lane(&e.provides.name)
                 && !in_a_shadow_namespace(&e.provides.namespace)
                 && !mycelium::capability::is_reserved_for_the_substrate(&e.provides.namespace, &e.provides.name)
                 && e.verify_provenance(trusted)
                 && e.is_loadable(reviewers)
-        }))
+                && bindings.standing(trusted, e) != PublisherStanding::NotBound
+        };
+        let named = CapFilter::new(filter.namespace.clone(), filter.name.clone());
+        let winner = bindings.first_bound(trusted, self.resolve(&named).into_iter().filter(checked));
+        cheapest(
+            self.resolve(filter)
+                .into_iter()
+                .filter(checked)
+                .filter(|e| winner.is_none_or(|rank| bindings.standing(trusted, e) == PublisherStanding::Bound { rank })),
+        )
     }
 }
 
 /// The catalogue's one ranking: lowest `size_bytes`, then lowest `est_install_secs` (cheapest to bring live).
 fn cheapest<'a>(lines: impl IntoIterator<Item = &'a InstallableEntry>) -> Option<&'a InstallableEntry> {
     lines.into_iter().min_by_key(|e| (e.size_bytes, e.est_install_secs))
+}
+
+/// **Whom this node accepts for which namespace** (SR5, `docs/plans/external-security-review-2026-12-17.md`): each
+/// bound publisher key with the namespaces, or `ns/name` patterns, it may provide here. A publisher's signature is its
+/// promise about its own bytes ("these bytes, as `ns/name`"); it cannot grant itself a namespace. Whom the node accepts
+/// for a namespace is the **operator's** promise about its own node — node-local configuration read at the receiver
+/// (a stem's `[hosts].publisher_namespaces`), never a field of the signed line.
+///
+/// Read only for a line whose provenance verified under the node's trusted keys: a key bound here that is not trusted
+/// binds nothing, and with no trust list (`accept_unsigned`) there is no verified signer to bind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublisherBindings {
+    bound: Vec<([u8; 32], Vec<mycelium::capability::NamespacePattern>)>,
+}
+
+/// Where a line's verified signer stands under [`PublisherBindings`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PublisherStanding {
+    /// The signer is not a trusted key (or no key is trusted): bindings say nothing about it.
+    Untrusted,
+    /// A trusted key the operator has not bound: it may provide any name — counted and warned in this release,
+    /// refused from the next (`deprecations.md` §240).
+    Unbound,
+    /// A trusted key bound to this line's namespace or name; `rank` is its place in the trusted list, which decides
+    /// between two bound keys' lines for one name (the first wins).
+    Bound {
+        /// The key's index in the trusted list.
+        rank: usize,
+    },
+    /// A trusted key bound, but not to this line's namespace or name: refused, `namespace_not_bound`.
+    NotBound,
+}
+
+impl PublisherBindings {
+    /// No key bound.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Bind `key` to `patterns`. Refused: an empty list (a key bound to nothing would provide nothing — take it out of
+    /// the trusted list instead), and a key bound twice.
+    pub fn bind(&mut self, key: [u8; 32], patterns: Vec<mycelium::capability::NamespacePattern>) -> Result<(), &'static str> {
+        if patterns.is_empty() {
+            return Err("a key bound to no namespace provides nothing: leave it out of the trusted list instead");
+        }
+        if self.bound.iter().any(|(k, _)| *k == key) {
+            return Err("a key is bound once: list every namespace it may provide in one binding");
+        }
+        self.bound.push((key, patterns));
+        Ok(())
+    }
+
+    /// Whether no key is bound.
+    pub fn is_empty(&self) -> bool {
+        self.bound.is_empty()
+    }
+
+    /// The patterns `key` is bound to, if it is bound.
+    pub fn patterns(&self, key: &[u8; 32]) -> Option<&[mycelium::capability::NamespacePattern]> {
+        self.bound.iter().find(|(k, _)| k == key).map(|(_, p)| p.as_slice())
+    }
+
+    /// Every bound key with its patterns, in the order bound.
+    pub fn bound(&self) -> impl Iterator<Item = (&[u8; 32], &[mycelium::capability::NamespacePattern])> {
+        self.bound.iter().map(|(k, p)| (k, p.as_slice()))
+    }
+
+    /// The trusted keys no binding names, in trusted order — each may provide any name (this release).
+    pub fn unbound<'a>(&'a self, trusted: &'a [[u8; 32]]) -> impl Iterator<Item = &'a [u8; 32]> + 'a {
+        trusted.iter().filter(|k| self.patterns(k).is_none())
+    }
+
+    /// Where `entry`'s signer stands. It reads the signer field only: call it on a line whose provenance verified
+    /// under `trusted` (an unverified line's signer is a claim).
+    pub fn standing(&self, trusted: &[[u8; 32]], entry: &InstallableEntry) -> PublisherStanding {
+        let Some(rank) = trusted.iter().position(|k| k.as_slice() == entry.signer.as_slice()) else {
+            return PublisherStanding::Untrusted;
+        };
+        match self.patterns(&trusted[rank]) {
+            None => PublisherStanding::Unbound,
+            Some(p) if p.iter().any(|p| p.covers(&entry.provides.namespace, &entry.provides.name)) => PublisherStanding::Bound { rank },
+            Some(_) => PublisherStanding::NotBound,
+        }
+    }
+
+    /// Of `lines` (checked lines for one name), the rank of the first bound key holding one — the key whose line a new
+    /// install takes — or `None` when no bound key does (then every unbound key's line competes, as before SR5). It
+    /// decides a choice, not what a node already runs: a provisioner keeps a name it holds from another key's line.
+    pub fn first_bound<'a>(&self, trusted: &[[u8; 32]], lines: impl IntoIterator<Item = &'a InstallableEntry>) -> Option<usize> {
+        lines
+            .into_iter()
+            .filter_map(|e| match self.standing(trusted, e) {
+                PublisherStanding::Bound { rank } => Some(rank),
+                _ => None,
+            })
+            .min()
+    }
 }
 
 #[cfg(test)]
@@ -1199,6 +1329,28 @@ mod d20_tests {
         assert!(entry().signed_by(&publisher).accepted_by(&reviewer).unwrap_err().contains("not a proposal"));
         assert!(entry().as_proposed().accepted_by(&reviewer).unwrap_err().contains("unsigned proposal"));
         assert!(entry().signed_by(&publisher).is_loadable(&[]), "an entry that is not a proposal always loads");
+    }
+
+    /// SR5: where a signer stands under the bindings — bound with its rank, bound elsewhere at the namespace and at the
+    /// `ns/name` grain, unbound, untrusted — and a binding to nothing or a key bound twice refused.
+    #[test]
+    fn publisher_bindings_read_where_a_signer_stands_and_refuse_an_empty_or_repeated_binding() {
+        use mycelium::capability::NamespacePattern;
+        let (a, b, c) = (SigningKey::from_bytes(&[81u8; 32]), SigningKey::from_bytes(&[82u8; 32]), SigningKey::from_bytes(&[83u8; 32]));
+        let trusted = [a.verifying_key().to_bytes(), b.verifying_key().to_bytes()];
+        let mut bindings = PublisherBindings::new();
+        assert!(bindings.is_empty());
+        bindings.bind(trusted[0], vec![NamespacePattern::parse("route").unwrap(), NamespacePattern::parse("tool/echo").unwrap()]).unwrap();
+        assert!(bindings.bind(trusted[0], vec![NamespacePattern::parse("text").unwrap()]).unwrap_err().contains("bound once"));
+        assert!(bindings.bind(trusted[1], Vec::new()).unwrap_err().contains("bound to no namespace"));
+        let line = |ns: &str, name: &str, k: &SigningKey| InstallableEntry::new(Capability::new(ns, name), ArtifactId::of(b"x")).signed_by(k);
+        assert_eq!(bindings.standing(&trusted, &line("route", "optimize", &a)), PublisherStanding::Bound { rank: 0 });
+        assert_eq!(bindings.standing(&trusted, &line("tool", "echo", &a)), PublisherStanding::Bound { rank: 0 });
+        assert_eq!(bindings.standing(&trusted, &line("tool", "grep", &a)), PublisherStanding::NotBound, "the ns/name grain");
+        assert_eq!(bindings.standing(&trusted, &line("text", "echo", &a)), PublisherStanding::NotBound);
+        assert_eq!(bindings.standing(&trusted, &line("text", "echo", &b)), PublisherStanding::Unbound);
+        assert_eq!(bindings.standing(&trusted, &line("text", "echo", &c)), PublisherStanding::Untrusted);
+        assert_eq!(bindings.unbound(&trusted).collect::<Vec<_>>(), vec![&trusted[1]]);
     }
 
     /// SR8: the chooser checks before it chooses. Beside one line a trusted publisher signed, every cheaper line a

@@ -708,7 +708,7 @@ impl WasmHost {
     /// }
     /// ```
     #[deprecated(since = "2.44.0", note = "checks nothing: it instantiates the cheapest line, signed or not, accepted or not (SR8). \
-        Run a `Provisioner`, or choose with `InstallableCatalog::resolve_trusted` and call `WasmHost::provision` \
+        Run a `Provisioner`, or choose with `InstallableCatalog::resolve_trusted` (`resolve_bound` with publisher bindings) and call `WasmHost::provision` \
         (docs/guide/deprecations.md §239); removed at 3.0.0")]
     pub fn provision_for(
         &self,

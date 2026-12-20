@@ -835,10 +835,13 @@ impl StageBackoff {
 
 /// Whether a stem's mesh staging pulls `entry`'s bytes: a kind this stem declares, and a line the provisioner does not
 /// refuse by name — a substrate namespace or a plumbing mark (`mycelium::capability::is_reserved_for_the_substrate`,
-/// SR9), which can never be installed here, so its bytes are neither pulled nor re-served.
+/// SR9), or a line its verified signer's binding does not cover (`namespace_not_bound`, SR5) — which can never be
+/// installed here, so its bytes are neither pulled nor re-served. It reads no other provenance: an unsigned or untrusted
+/// line is still staged until critique plan CR7 item 1, whose provenance filter goes here beside this.
 fn stageable(prov: &Provisioner, entry: &crate::catalog::InstallableEntry) -> bool {
     prov.kind_declared(entry.kind)
         && !mycelium::capability::is_reserved_for_the_substrate(&entry.provides.namespace, &entry.provides.name)
+        && !prov.refused_by_binding(entry)
 }
 
 /// The wasm host a `[hosts]` table asks for. D19: the engine counts fuel whenever any budget is
@@ -2289,6 +2292,19 @@ mod tests {
                            ("blackboard", "x.curator"), ("text", "loading"), ("reason", "blob-cache")] {
             assert!(!stageable(&prov, &InstallableEntry::new(Capability::new(ns, name), id)), "{ns}/{name} is not staged");
         }
+        // SR5: nor a line whose verified signer is bound to other namespaces; an unbound key's line still stages, and
+        // an unsigned line too (provenance before staging is critique plan CR7 item 1).
+        let (bound, unbound) = (ed25519_dalek::SigningKey::from_bytes(&[76u8; 32]), ed25519_dalek::SigningKey::from_bytes(&[77u8; 32]));
+        let mut prov = prov;
+        prov.require_provenance(vec![bound.verifying_key().to_bytes(), unbound.verifying_key().to_bytes()]).unwrap();
+        let mut bindings = crate::catalog::PublisherBindings::new();
+        bindings.bind(bound.verifying_key().to_bytes(), vec![mycelium::capability::NamespacePattern::parse("text").unwrap()]).unwrap();
+        prov.bind_publishers(bindings).unwrap();
+        let line = |ns: &str, key: &ed25519_dalek::SigningKey| InstallableEntry::new(Capability::new(ns, "echo"), id).signed_by(key);
+        assert!(stageable(&prov, &line("text", &bound)), "a bound key's own namespace stages");
+        assert!(!stageable(&prov, &line("route", &bound)), "a bound key's line outside its namespaces is not staged");
+        assert!(stageable(&prov, &line("route", &unbound)), "an unbound key's line stages (this release)");
+        assert!(stageable(&prov, &InstallableEntry::new(Capability::new("route", "echo"), id)), "an unsigned line stages until CR7 item 1");
     }
 
     /// SR3, planned test: **`stem.activation_confined` and `stem.activation_egress` are core guarantees**, and the stem
