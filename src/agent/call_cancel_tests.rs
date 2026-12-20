@@ -2819,10 +2819,17 @@ async fn after_the_bound_the_released_revoke_is_applied_and_gossiped() {
     let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
     let v = tokio::time::timeout(Duration::from_secs(5), cancel_task(&g, "t-g")).await.expect("answered within the bound").unwrap();
     assert_delivery_unknown(&v);
-    assert_eq!(seq(&g), 1);
+    assert_eq!(call_issuer::test_hooks::durable_around_a_late_reassertion(g.ctx(), &term), (Some((2, 1)), Some((2, 1))), "held as issued, not yet on disk, and a re-assertion is no durable write (the KV may hold the revoke before its sync, K1)");
+    // The re-assertion's write carries the same bytes as the released one; the released write is told apart by its HLC
+    // stamp, later than the re-assertion's. The provider's check pins that the released write reaches it, not that its
+    // own gossip carried it: planted to apply locally and never be forwarded, it still reached the provider here.
+    let stamp_at = |n: &N| n.ctx().kv_state.store.pin().get(cp.as_str()).map(|e| e.timestamp);
+    let reasserted = stamp_at(&g);
     held.release(1);
-    assert!(until(|| seq(&g) == 2, Duration::from_secs(10)).await, "the released write is applied to the gateway's KV");
-    assert!(until(|| seq(&p) == 2, Duration::from_secs(10)).await, "and gossiped to the provider");
+    assert!(until(|| call_issuer::test_hooks::seq_and_durable_seq(g.ctx(), &term) == Some((2, 2)), Duration::from_secs(10)).await, "the released write is on disk");
+    let released = stamp_at(&g).expect("the gateway's KV holds the released write");
+    assert!(Some(released) > reasserted && seq(&g) == 2, "the released write is applied to the gateway's KV");
+    assert!(until(|| seq(&p) == 2 && stamp_at(&p) >= Some(released), Duration::from_secs(10)).await, "and reaches the provider");
     let _ = tokio::time::timeout(Duration::from_secs(15), answered).await.expect("the send is answered");
     drop(held);
     g.a.shutdown().await;
@@ -3044,12 +3051,22 @@ async fn mcp_notifications_cancelled_answers_202_while_the_write_is_held() {
     let (_, reply) = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the call stopped").unwrap();
     assert!(reply.contains("cancelled"), "{reply}");
     assert_eq!(call_issuer::test_hooks::durable_around_a_late_reassertion(g.ctx(), &term), (Some((2, 1)), Some((2, 1))), "held as issued, not yet on disk, and a re-assertion is no durable write (the KV may hold the revoke before its sync, K1)");
+    let key = call_checkpoint_key(&g.gateway(), &term);
+    let stamp_at = |n: &super::call_mint_tests::N| n.ctx().kv_state.store.pin().get(key.as_str()).map(|e| e.timestamp);
+    let reasserted = stamp_at(&g);
     held.release(1);
     assert!(until(|| call_issuer::test_hooks::seq_and_durable_seq(g.ctx(), &term) == Some((2, 2)), Duration::from_secs(10)).await, "the released write is on disk");
     assert_eq!(seq(), 2, "and applied");
-    // #1028's review, M4: and gossiped — the provider's KV receives the revoking checkpoint.
-    let at_provider = || p.kv(&call_checkpoint_key(&g.gateway(), &term)).and_then(|b| serde_json::from_slice::<SignedRevocationCheckpoint>(&b).ok()).map_or(0, |c| c.checkpoint.seq);
-    assert!(until(|| at_provider() == 2, Duration::from_secs(10)).await, "the released write is gossiped to the provider");
+    // #1028's review, M4: and the provider's KV receives the released write. Its bytes are the re-assertion's (the same
+    // checkpoint, deterministically signed), which the provider may hold already; the released write is told apart by
+    // its HLC stamp, later than the re-assertion's. This pins that the released write reaches the provider, not by which
+    // route: with the write planted to apply locally and never be forwarded this failed here, but the a2a sibling
+    // (`after_the_bound_the_released_revoke_is_applied_and_gossiped`) passed under the same plant, converged by the
+    // substrate (#1053's review).
+    let released = stamp_at(&g).expect("the gateway holds the released write");
+    assert!(Some(released) > reasserted, "the released write is stamped past the re-assertion's");
+    let at_provider = || p.kv(&key).and_then(|b| serde_json::from_slice::<SignedRevocationCheckpoint>(&b).ok()).map_or(0, |c| c.checkpoint.seq);
+    assert!(until(|| at_provider() == 2 && stamp_at(&p) >= Some(released), Duration::from_secs(10)).await, "the released write reaches the provider");
     drop(held);
     g.a.shutdown().await;
     p.a.shutdown().await;

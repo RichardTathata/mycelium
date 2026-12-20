@@ -1251,12 +1251,23 @@ revoking checkpoint before its sync (#794's review, K1); only `Issued::durable_s
 an assertion that a held revoke is not yet on disk reads `durable_seq`, not the KV, and drives the late drain itself:
 `call_issuer::test_hooks::durable_around_a_late_reassertion` reads `(seq, durable_seq)`, calls `reassert`, and reads
 it again — `(Some((2, 1)), Some((2, 1)))` for a held revoke — so both orders run every time. Nothing orders the
-watcher's drain before the revoke in any test (a running call, or a 1.5 s dispatch, only makes it likely), so all six
-assertions of the old shape moved to it: the cancelled-before-sent test, the four "nothing in the gateway's KV before
-the sync" assertions in `call_cancel_tests.rs` (the two `…_while_the_revoke_write_is_held` modes, the stop-before-sync
-test, `a_cancel_whose_record_is_held_past_the_bound_…` and `mcp_notifications_cancelled_…`) and
-`a_not_sent_dispatch_answers_within_the_bound`. #1053's review planted `reassert` before the old MCP assertion and
-failed it; `a_cancel_whose_record_is_held_past_the_bound_…` failed the same way.
+watcher's drain before the revoke in any test (a running call, or a 1.5 s dispatch, only makes it likely), so all seven
+assertions of the old shape moved to it: the cancelled-before-sent test, five "nothing in the gateway's KV before the
+sync" assertions in `call_cancel_tests.rs` (the two `…_while_the_revoke_write_is_held` modes, the every-door test,
+`a_cancel_whose_record_is_held_past_the_bound_…`, `after_the_bound_the_released_revoke_…` and
+`mcp_notifications_cancelled_…`) and `a_not_sent_dispatch_answers_within_the_bound`. #1053's review planted `reassert`
+before the old MCP assertion and failed it; `a_cancel_whose_record_is_held_past_the_bound_…` failed the same way.
+
+**After the release, the KV proves nothing about the write either.** The driven re-assertion leaves seq 2 in the KV,
+gossiped, so a post-release "revoked on record" check passes with no released write at all (#1053's round 2: with
+`finish_revoke` planted to return `NotDurable` at the gate, `a_not_sent_dispatch_…` still passed). Each post-release
+check waits for `(2, 2)` first. The re-assertion and the released write carry the same bytes (one checkpoint,
+deterministically signed), so "the released write reaches the provider" (#1028's M4) is read by HLC stamp: the
+provider must hold the stamp the gateway's KV took from the released write, later than the re-assertion's. That pins
+arrival, not route: with the write planted to apply locally and never be forwarded, the MCP test failed but the a2a
+test passed, converged by the substrate. **Residual:** `a_gateway_crash_between_the_forward_and_the_sync_…` reads the
+first checkpoint back from the WAL after the crash; a late re-assertion would put seq 2 in the WAL by `append_try`
+before the crash, so it is still protected by timing only (its call runs before the hold).
 
 **The harness's directories** (#1006's review). `node` and `pair_with` named their directories by port alone
 (`i4-mint-{port}`, `i4-mint-ca-{port}`) and removed them before use; ports are unique within a test process, not across
