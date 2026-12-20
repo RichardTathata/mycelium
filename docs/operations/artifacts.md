@@ -95,6 +95,31 @@ the provisioner's first round: after it `require_provenance` (and
 publisher's key means a new `Provisioner` with the new list — in process, with an
 availability gap while it re-installs, or on restart (SR7, deprecations §238).
 
+**Which publisher may provide which namespace (SR5).** A signature says who published a line, not
+whether that publisher may provide its name here — any trusted key could sign any `(ns, name)` and
+take what the name reaches on the node (its KV subtree, the `[[activation]]` for it, the MCP tool of
+that name, the rules written for it). Bind each trusted key to what it publishes for:
+
+```toml
+[hosts]
+trusted_publishers = ["ed25519:<the data team's key>", "ed25519:<the tools team's key>"]
+  [hosts.publisher_namespaces]
+  "ed25519:<the data team's key>"  = ["data", "route"]
+  "ed25519:<the tools team's key>" = ["tool/echo", "tool/grep"]
+```
+
+A line whose signer is bound, but not to its namespace or name, is refused `namespace_not_bound` at
+both provisioning passes, at the publish route (403) and at staging; where two bound keys provide one
+name, a new install takes the line of the key first in `trusted_publishers` (a node already holding
+the name from another key's line keeps it until a probe failure, a withdrawal or a restart) and the other's line is counted
+`contested` (`mycelium_artifact_publisher_contested_total`), whatever the lines' unsigned size hints
+say. In code: `Provisioner::bind_publishers` with a `PublisherBindings`, before the first round, and
+`resolve_bound` for a hand-wired choice. **A key with no binding may still provide any name in this
+release** — the stem names the unbound keys at start, and each install one starts is warned and counted
+(`mycelium_artifact_publisher_unbound_total`) — **and is refused from the next release**
+([deprecations §240](../guide/deprecations.md#240-a-publisher-is-bound-to-the-namespaces-it-may-provide-unreleased-sr5)).
+`host.install_namespaced` reads *enforced* once every trusted key is bound.
+
 ### Publishing through a gateway (A3)
 
 A line the CI step already signed can be announced to a running cluster without touching the
@@ -103,6 +128,7 @@ library's manifest: `POST /gateway/artifacts/publish` with `{"entry_hex": "<the 
 under a bearer holding `artifact:publish` (both SDKs: `agent.artifacts().publish(line)`). The node
 verifies the line against its `[hosts].trusted_publishers` and writes it to `installable/`; the
 bytes stay at the library. It is refused by name when unsigned, untrusted, altered after signing,
+signed by a key `[hosts].publisher_namespaces` binds to other namespaces (`namespace_not_bound`),
 or when the node lists no trusted publishers (403), when the signer is a key a librarian on that
 node manages (409 — the librarian's manifest would tombstone it at the next sync; publish to the
 library instead), or malformed (400). The stem binary mounts the route when built with the

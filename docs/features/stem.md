@@ -61,10 +61,12 @@ signed echo component, invoked by discovery, and recover when one goes. CI runs 
 - No guarantee id of its own, and it registers none: the stem **attaches before `start()`**
   (`mycelium_wasm_host::attach_before_start`, SR3) the capability host's policy from its `[hosts]` — behind the core
   guarantees [`host.component_bounded`](../reference/guarantee-catalogue.md#host.component_bounded), [`host.component_no_ambient`](../reference/guarantee-catalogue.md#host.component_no_ambient) and [`host.install_signed`](../reference/guarantee-catalogue.md#host.install_signed)
-  ([hosted components](hosted-components.md)) — and the assessor behind the core [`stem.activation_confined`](../reference/guarantee-catalogue.md#stem.activation_confined) and
+  ([hosted components](hosted-components.md)), and [`host.install_namespaced`](../reference/guarantee-catalogue.md#host.install_namespaced)
+  (SR5: it binds its provisioner and its publish route to `[hosts].publisher_namespaces`, and warns at start naming the
+  trusted keys no binding names — [signed catalogue](signed-catalogue.md)) — and the assessor behind the core [`stem.activation_confined`](../reference/guarantee-catalogue.md#stem.activation_confined) and
   [`stem.activation_egress`](../reference/guarantee-catalogue.md#stem.activation_egress) (the [activation pages](declared-activation.md)); `mycelium-stem --doctor` runs the same
   attachment. Its provisioning rules are [demand-driven provisioning](demand-provisioning.md)'s.
-- **Under `secure-single-domain` (rev 7) or `secure-multi-domain` (rev 3) a stem must meet those five ids**
+- **Under `secure-single-domain` (rev 7) or `secure-multi-domain` (rev 3) a stem must meet the five ids those revisions require** — `host.install_namespaced` is not one: no profile requires it yet
   ([deprecations §234](../guide/deprecations.md#234-the-capability-hosts-confinement-unreleased-sr3)): `start()` refuses,
   naming the guarantee and the setting, a `[hosts]` that trusts a non-operator publisher without `fuel_per_call`, sets
   `accept_unsigned` or a `call_deadline_ms` above 60 000, and an `[[activation]]` without an `[activation.confine]` this

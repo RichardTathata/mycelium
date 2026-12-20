@@ -914,6 +914,17 @@ impl Provisioner {
             && self.standing(entry) == PublisherStanding::NotBound
     }
 
+    /// SR5: whether this provisioner binds every key the attached policy binds, to the same patterns (as sets). A key
+    /// the provisioner binds and the policy does not is stricter, not looser, and passes.
+    fn binds_as(&self, policy: &mycelium::HostPolicy) -> bool {
+        policy.publisher_namespaces.iter().all(|(k, patterns)| {
+            let Ok(key) = crate::tools::publisher_from_str(k) else { return false };
+            let want: HashSet<mycelium::capability::NamespacePattern> =
+                patterns.iter().filter_map(|p| mycelium::capability::NamespacePattern::parse(p).ok()).collect();
+            self.publisher_bindings.patterns(&key).is_some_and(|have| have.iter().cloned().collect::<HashSet<_>>() == want)
+        })
+    }
+
     /// SR5: per capability name, the trusted-list rank of the first bound key holding a loadable line for it this round.
     /// A name with none is absent: no bound key holds it, and unbound keys' lines compete as before.
     fn name_holders(&self, entries: &[InstallableEntry]) -> HashMap<(Arc<str>, Arc<str>), usize> {
@@ -1086,6 +1097,11 @@ impl Provisioner {
                 Some(("policy_provenance", "the attached host policy requires signed entries and this provisioner requires no provenance (require_provenance)"))
             } else if signed && self.trusted_publishers.iter().any(|k| !policy_keys.contains(k)) {
                 Some(("policy_provenance", "this provisioner trusts a publisher key the attached host policy does not list"))
+            } else if signed && !self.binds_as(policy) {
+                // SR5: the policy binds a key to namespaces and this provisioner does not bind it to the same ones
+                // (`bind_publishers` not called, or called with other bindings) — `host.install_namespaced` would read
+                // a binding this provisioner does not enforce.
+                Some(("policy_binding", "the attached host policy binds a publisher key to namespaces and this provisioner does not bind it to the same ones (bind_publishers)"))
             } else if let Some(budget) = runtime.fuel_budget_for(&entry.signer) {
                 let operator = policy
                     .operator_publishers
@@ -2592,6 +2608,27 @@ mod tests {
         assert_eq!(prov.eligibility(&entry), Err("policy_provenance"), "a trusted key the policy does not list is looser");
         prov.require_provenance(vec![key]).expect("before the first round");
         assert_eq!(prov.eligibility(&entry), Ok(()), "the policy's own keys");
+
+        // SR5: a policy that binds the key to namespaces, and a provisioner that does not bind it to the same ones, is
+        // looser than the report (`host.install_namespaced` would read a binding nothing enforces): `policy_binding`.
+        // Seen failing first with the `binds_as` arm planted out (the entry was eligible).
+        let bound = mycelium::HostsDecl { publisher_namespaces: [(format!("ed25519:{hex}"), vec!["text".into(), "tool/echo".into()])].into(), ..h.clone() };
+        let host = Arc::new(WasmHost::metered().unwrap());
+        let agent = unstarted_agent();
+        agent.attach_host_policy(host.host_policy(&bound)).unwrap();
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, InstallableCatalog::new(), Arc::new(InMemorySource::new()), 1.0).unwrap();
+        prov.require_provenance(vec![key]).expect("before the first round");
+        prov.set_fuel_policy(FuelPolicy { operator_publishers: Vec::new(), agent_budget: Some(1_000), operator_budget: None });
+        assert_eq!(prov.eligibility(&entry), Err("policy_binding"), "the policy binds the key and the provisioner does not");
+        let pattern = |p: &str| mycelium::capability::NamespacePattern::parse(p).unwrap();
+        let mut narrower = PublisherBindings::new();
+        narrower.bind(key, vec![pattern("text")]).unwrap();
+        prov.bind_publishers(narrower).expect("before the first round");
+        assert_eq!(prov.eligibility(&entry), Err("policy_binding"), "other patterns than the policy's");
+        let mut same = PublisherBindings::new();
+        same.bind(key, vec![pattern("tool/echo"), pattern("text")]).unwrap();
+        prov.bind_publishers(same).expect("before the first round");
+        assert_eq!(prov.eligibility(&entry), Ok(()), "the policy's own binding, in any order");
     }
 
     /// Structural poll: installs run as background tasks, so completion is awaited, not assumed.

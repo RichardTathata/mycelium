@@ -46,7 +46,8 @@ pub const HOST_MEMORY_LIMIT_MAX_BYTES: u64 = crate::capability_config::MAX_HOSTE
 pub const WASM_COMPONENT_ARTIFACT: &str = "wasm-component";
 
 /// The `host.*` guarantees the core declares and resolves from an attached [`HostPolicy`].
-pub const HOST_GUARANTEE_IDS: &[&str] = &["host.component_bounded", "host.component_no_ambient", "host.install_signed", "host.os_bounded"];
+pub const HOST_GUARANTEE_IDS: &[&str] =
+    &["host.component_bounded", "host.component_no_ambient", "host.install_signed", "host.install_namespaced", "host.os_bounded"];
 
 /// What a guest component is granted beyond its host functions — the WASI context its instance runs in.
 #[non_exhaustive]
@@ -98,6 +99,8 @@ pub struct HostPolicy {
     pub accept_unsigned: bool,
     /// `[hosts].trusted_reviewers`: the keys whose acceptance promotes a proposed entry.
     pub trusted_reviewers: Vec<String>,
+    /// `[hosts].publisher_namespaces` (SR5): what each trusted key may provide here, as written.
+    pub publisher_namespaces: std::collections::BTreeMap<String, Vec<String>>,
     /// The wall-clock bound on each call and on start-up, in milliseconds (`None`: no deadline).
     pub call_deadline_ms: Option<u64>,
     /// The memory limit of one instance, across its memories, in bytes (`None`: no limit).
@@ -121,6 +124,7 @@ impl Default for HostPolicy {
             operator_publishers: Vec::new(),
             accept_unsigned: false,
             trusted_reviewers: Vec::new(),
+            publisher_namespaces: std::collections::BTreeMap::new(),
             call_deadline_ms: None,
             memory_limit_bytes: None,
             table_elements_limit: None,
@@ -143,6 +147,7 @@ impl HostPolicy {
             operator_publishers: h.operator_publishers.clone(),
             accept_unsigned: h.accept_unsigned,
             trusted_reviewers: h.trusted_reviewers.clone(),
+            publisher_namespaces: h.publisher_namespaces.clone(),
             ..HostPolicy::default()
         }
     }
@@ -187,13 +192,13 @@ impl HostPolicy {
 /// A publisher key as `[hosts]` writes it, compared by value: `ed25519:<64 hex>` decoded (hex in either case), anything
 /// else kept as written (the stem refuses such a key by name; here it only must not compare equal to a real one).
 #[derive(Debug, PartialEq, Eq)]
-enum PublisherKey {
+pub(crate) enum PublisherKey {
     Ed25519([u8; 32]),
     Unparsed(String),
 }
 
 impl PublisherKey {
-    fn parse(s: &str) -> Self {
+    pub(crate) fn parse(s: &str) -> Self {
         let hex = s.trim().strip_prefix("ed25519:").unwrap_or("");
         let mut key = [0u8; 32];
         let ok = hex.len() == 64
@@ -350,6 +355,26 @@ pub(crate) fn install_signed(p: &HostPolicy) -> Resolution {
     } else {
         Resolution::Enforced
     }
+}
+
+/// `host.install_namespaced` (SR5): every key in `trusted_publishers` bound to the namespaces it may provide
+/// (`[hosts].publisher_namespaces`, keys compared as keys). An unsigned policy, an empty list or any unbound key reads
+/// `not_configured`: an unbound key may provide any name (this release; `deprecations.md` §240).
+pub(crate) fn install_namespaced(p: &HostPolicy) -> Resolution {
+    if p.accept_unsigned {
+        return Resolution::NotConfigured { missing: "hosts.accept_unsigned unset — an entry with no provenance has no publisher to bind" };
+    }
+    if p.trusted_publishers.is_empty() {
+        return Resolution::NotConfigured { missing: "hosts.trusted_publishers — no publisher key is named, so none is bound" };
+    }
+    let bound: Vec<PublisherKey> = p.publisher_namespaces.keys().map(|k| PublisherKey::parse(k)).collect();
+    if p.trusted_publishers.iter().any(|k| !bound.contains(&PublisherKey::parse(k))) {
+        return Resolution::NotConfigured {
+            missing: "hosts.publisher_namespaces for every key in hosts.trusted_publishers — an unbound key may provide any \
+                      namespace here (counted this release, refused from the next: deprecations.md §240)",
+        };
+    }
+    Resolution::Enforced
 }
 
 /// The role fact for every `host.*` guarantee: `None` when a host policy is attached.
@@ -726,6 +751,33 @@ mod tests {
         assert!(missing(&attached(bounded(&unsigned)), "host.install_signed").contains("hosts.accept_unsigned"));
         let none = HostsDecl { trusted_publishers: vec![], ..h.clone() };
         assert!(missing(&attached(bounded(&none)), "host.install_signed").contains("hosts.trusted_publishers"));
+    }
+
+    /// SR5 (decision 3): **`host.install_namespaced` reads `not_configured` while any trusted key is unbound, and
+    /// `enforced` once every trusted key is bound** — keys compared as keys; an unsigned policy and an empty list read
+    /// `not_configured`, named; nothing attached reads `not_applicable`. `host.install_signed` is unchanged by a binding.
+    /// Seen failing first with `install_namespaced` planted to read `enforced` whenever a key is trusted.
+    #[test]
+    fn install_namespaced_reads_not_configured_until_every_trusted_key_is_bound() {
+        let (a, b) = (format!("ed25519:{}", "ab".repeat(32)), format!("ed25519:{}", "cd".repeat(32)));
+        let h = HostsDecl { trusted_publishers: vec![a.clone(), b.clone()], ..bounded_hosts() };
+        let bind = |keys: &[&String]| keys.iter().map(|k| (k.to_string(), vec!["text".to_string()])).collect();
+        let none = HostsDecl { publisher_namespaces: bind(&[]), ..h.clone() };
+        assert!(missing(&attached(bounded(&none)), "host.install_namespaced").contains("hosts.publisher_namespaces"), "no key bound");
+        let one = HostsDecl { publisher_namespaces: bind(&[&a]), ..h.clone() };
+        assert!(missing(&attached(bounded(&one)), "host.install_namespaced").contains("hosts.publisher_namespaces"), "one key unbound");
+        let both = HostsDecl { publisher_namespaces: bind(&[&a, &b]), ..h.clone() };
+        assert_eq!(state(&attached(bounded(&both)), "host.install_namespaced"), "enforced", "every trusted key bound");
+        let upper = HostsDecl { publisher_namespaces: bind(&[&a.to_uppercase().replace("ED25519", "ed25519"), &b]), ..h.clone() };
+        assert_eq!(state(&attached(bounded(&upper)), "host.install_namespaced"), "enforced", "keys compared as keys");
+        for (bare, named) in [
+            (HostsDecl { trusted_publishers: vec![], accept_unsigned: true, ..h.clone() }, "hosts.accept_unsigned"),
+            (HostsDecl { trusted_publishers: vec![], ..h.clone() }, "hosts.trusted_publishers"),
+        ] {
+            assert!(missing(&attached(bounded(&bare)), "host.install_namespaced").contains(named), "{named}");
+        }
+        assert_eq!(state(&attached(bounded(&none)), "host.install_signed"), "enforced", "install_signed does not read the binding");
+        assert_eq!(state(&agent(GossipConfig::default()).guarantee_report(), "host.install_namespaced"), "not_applicable");
     }
 
     /// A host whose `[hosts].kinds` names no `wasm-component` runs no component: the two component ids read

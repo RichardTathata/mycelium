@@ -1386,6 +1386,15 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           &["mycelium_wasm_host::Provisioner (provenance check before install)"], "docs/features/hosted-components.md",
           |c| super::host_policy::attached(c).is_none().then_some(super::host_policy::NO_HOST),
           |c| super::host_policy::attached(c).map_or(Resolution::NotApplicable { because: super::host_policy::NO_HOST }, super::host_policy::install_signed)),
+        // SR5: whom the node accepts for which namespace — the operator's promise about its own node, read at the
+        // receiver (`[hosts].publisher_namespaces`). Not required by any profile yet: a profile revision can require it
+        // in the release that refuses an unbound key (`deprecations.md` §240).
+        g("host.install_namespaced", 1, "host", Node,
+          "this node's capability host installs a signed entry only for a namespace, or `ns/name`, its publisher's key is bound to (`[hosts].publisher_namespaces`): a line signed outside the binding is refused `namespace_not_bound` at both provisioning passes, at the gateway's publish route (403) and at a stem's staging, and where two bound keys hold lines for one name a new install takes the line of the key first in `trusted_publishers`. **Not covered:** an install the node already holds from another bound key's line, which stays until a probe failure, a withdrawal or a restart; a publish route mounted with `artifact_router`, which reads no binding (a stem mounts `artifact_router_with_bindings`); the bytes' safety (the publisher's own promise); a line's currency (critique plan CR7); a `WasmHost` an embedder drives without a `Provisioner`, or a hand-wired install that chooses with `resolve_trusted` rather than `resolve_bound`",
+          "a capability host's policy attached before `start()`; `hosts.trusted_publishers` non-empty, `hosts.accept_unsigned` unset, and every trusted key named in `hosts.publisher_namespaces`",
+          &["mycelium_wasm_host::Provisioner::bind_publishers (both passes)", "mycelium_wasm_host::artifact_router_with_bindings", "mycelium_wasm_host::PublisherBindings"], "docs/features/signed-catalogue.md",
+          |c| super::host_policy::attached(c).is_none().then_some(super::host_policy::NO_HOST),
+          |c| super::host_policy::attached(c).map_or(Resolution::NotApplicable { because: super::host_policy::NO_HOST }, super::host_policy::install_namespaced)),
         g("host.os_bounded", 1, "host", Ext,
           "the process that hosts components has a bounded share of the machine: its CPU share and its memory are capped by the OS (a cgroup, a ulimit, a container's limits) — the in-process bounds cap one component's call, not the host's share",
           "the deployment: a cgroup, ulimit or container limit on the node's process",

@@ -525,7 +525,18 @@ impl Stem {
                         .collect::<Result<Vec<_>, _>>()?;
                     // SR7: set before the first round (the ticker below runs it), so never refused here; a refusal
                     // would be a start-order bug, said by name rather than ignored.
+                    // SR5: the keys no binding names may still provide any name; said once here, and each install one
+                    // starts is warned and counted (`mycelium_artifact_publisher_unbound_total`).
+                    let bindings = crate::catalog::PublisherBindings::from_hosts(h).map_err(StemError)?;
+                    let unbound: Vec<String> = bindings.unbound(&keys).map(|k| format!("ed25519:{}", k.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect();
+                    if !unbound.is_empty() {
+                        tracing::warn!(keys = %unbound.join(", "),
+                            "[hosts] trusted publisher keys with no publisher_namespaces binding may provide any namespace here: \
+                             host.install_namespaced reads not_configured, and an unbound key is refused from the next release \
+                             (deprecations.md §240) — bind each key to the namespaces it may provide");
+                    }
                     prov.require_provenance(keys).map_err(|e| StemError(e.to_string()))?;
+                    prov.bind_publishers(bindings).map_err(|e| StemError(e.to_string()))?;
                 } else if h.accept_unsigned {
                     // `validate()` refused the empty list unless this was said on purpose; say it
                     // back once, where the operator reads the start.
@@ -898,6 +909,7 @@ fn first_difference(attached: &mycelium::HostPolicy, mine: &mycelium::HostPolicy
     else if attached.operator_publishers != mine.operator_publishers { "operator_publishers" }
     else if attached.accept_unsigned != mine.accept_unsigned { "accept_unsigned" }
     else if attached.trusted_reviewers != mine.trusted_reviewers { "trusted_reviewers" }
+    else if attached.publisher_namespaces != mine.publisher_namespaces { "publisher_namespaces" }
     else if attached.call_deadline_ms != mine.call_deadline_ms { "call_deadline_ms" }
     else { "the host's limits or grants" }
 }
@@ -1493,6 +1505,57 @@ mod tests {
         assert_eq!(stem.hosted_count(), 1, "only the blob");
         let optimize = CapFilter::new("route", "optimize");
         assert!(!node.capabilities().resolve(&optimize).iter().any(|(n, _)| n == node.node_id()));
+        stem.stop().await;
+        node.shutdown().await;
+        seed.shutdown().await;
+    }
+
+    /// SR5: **a stem reads `[hosts].publisher_namespaces` and its provisioner refuses a line outside the binding.** One
+    /// key, bound to `data`, signs two blob lines, `data/pack` and `other/pack`, each with a presence floor: the stem
+    /// hosts `data/pack` and refuses `other/pack` by name (`prov.presence_floor` → `namespace_not_bound`), and never
+    /// provides it. Seen failing first with the stem's `bind_publishers` call planted out (both were hosted).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stem_binds_its_publishers_from_the_unit_file() {
+        let lib_dir = scratch("sr5-bound-lib");
+        let lib = Arc::new(FsLibrarySource::open(&lib_dir).unwrap());
+        let key = SigningKey::from_bytes(&[15u8; 32]);
+        let (pack, other) = (lib.store(b"a data pack").unwrap(), lib.store(b"another pack").unwrap());
+        let line = |ns: &str, id| InstallableEntry::new(Capability::new(ns, "pack"), id)
+            .with_kind(crate::artifact::ArtifactKind::Blob).with_cost(12, 1).signed_by(&key);
+        Manifest::from_entries(vec![line("data", pack), line("other", other)]).save(&lib_dir.join(MANIFEST_FILE)).unwrap();
+        let seed = agent(alloc_port(), None).await;
+        let _librarian = spawn_librarian(
+            Arc::clone(&seed),
+            Arc::clone(&lib) as Arc<_>,
+            LibrarianConfig {
+                manifest_path: lib_dir.join(MANIFEST_FILE),
+                publisher:     key.verifying_key().to_bytes(),
+                sync_interval: Duration::from_millis(200),
+                manifest_source: None,
+            },
+        );
+        let publisher_hex: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let units = NodeCapabilityConfig::from_toml_str(&format!(
+            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\nplacement_root=\"{}\"\n\
+             [hosts.publisher_namespaces]\n\"ed25519:{publisher_hex}\" = [\"data\"]\n\
+             [[presence]]\nns=\"data\"\nname=\"pack\"\nmin_providers=1\n\
+             [[presence]]\nns=\"other\"\nname=\"pack\"\nmin_providers=1\n",
+            lib_dir.join("placed").display()
+        ))
+        .unwrap();
+        let node = agent(alloc_port(), Some(seed.node_id().to_socket_addr().port())).await;
+        let sink = Arc::new(mycelium::decision::DecisionSink::default());
+        let opts = StemOptions { trace: Some(Arc::clone(&sink)), ..stem_opts(&lib_dir) };
+        let stem = Stem::start(Arc::clone(&node), &units, opts).unwrap();
+        let refused = || {
+            sink.snapshot().iter().any(|r| {
+                r.rule == "prov.presence_floor" && r.reason == "namespace_not_bound" && r.target.as_deref() == Some("other/pack")
+            })
+        };
+        assert!(wait_until(30, || stem.hosted_count() >= 1 && refused()).await,
+            "data/pack hosted and other/pack refused by name (hosted={})", stem.hosted_count());
+        assert_eq!(stem.hosted_count(), 1, "only the bound namespace's line");
+        assert!(!node.capabilities().resolve(&CapFilter::new("other", "pack")).iter().any(|(n, _)| n == node.node_id()));
         stem.stop().await;
         node.shutdown().await;
         seed.shutdown().await;

@@ -34,6 +34,16 @@ Sign entries where the key is, with the `mycelium-artifact` binary, and list the
   call is refused by name (`TrustListError`, `fixed_after_first_round`) and the list is unchanged, so a change of list —
   a publisher's key rotation included — is a new `Provisioner` (in process, with an availability gap while it re-installs, or on restart), which re-decides what is hosted
   ([deprecations § 238](../guide/deprecations.md#238-a-provisioners-trust-lists-are-fixed-after-its-first-round-unreleased-sr7)).
+- **Which publisher may provide which namespace** (SR5): `[hosts].publisher_namespaces`
+  ([unit-file § hosts](../reference/unit-file.md#hosts)) binds each trusted key to the namespaces, or `ns/name`
+  patterns, it may provide on this node; in code, [`Provisioner::bind_publishers`](../../mycelium-wasm-host/src/provisioner.rs)
+  with a [`PublisherBindings`](../../mycelium-wasm-host/src/catalog.rs), set before the first round as the trust lists are.
+  A line whose signer is bound elsewhere is refused `namespace_not_bound` at both provisioning passes, at the publish
+  route (403) and at a stem's staging; where two bound keys hold lines for one name, a new
+  install takes the line of the key that comes first in `trusted_publishers` and counts the other `contested` — a node
+  that already holds the name from another key's line keeps it until a probe failure, a withdrawal or a restart. A key with no binding may still provide any name in this
+  release, its installs counted (`mycelium_artifact_publisher_unbound_total`) and warned, and is refused from the next
+  ([deprecations § 240](../guide/deprecations.md#240-a-publisher-is-bound-to-the-namespaces-it-may-provide-unreleased-sr5)).
 - In code, [`refresh_catalog`](../../mycelium-wasm-host/src/provisioner.rs) each round: a provisioner's catalogue is a
   snapshot taken at construction, so entries gossiped later are unseen until it is refreshed (a stem does this every
   tick).
@@ -41,7 +51,8 @@ Sign entries where the key is, with the `mycelium-artifact` binary, and list the
   [`verify_provenance`](../../mycelium-wasm-host/src/catalog.rs) for code that signs or checks one itself.
 - To choose a line to install by hand, [`InstallableCatalog::resolve_trusted(filter, trusted, reviewers)`](../../mycelium-wasm-host/src/catalog.rs):
   it checks before it chooses — only lines a trusted key signed, and no proposal a listed reviewer has not accepted —
-  then takes the cheapest, so a cheaper unsigned line any member gossips is never the one chosen. `resolve_best` checks
+  then takes the cheapest, so a cheaper unsigned line any member gossips is never the one chosen; `resolve_bound` adds
+  the publisher bindings, as a provisioner reads them. `resolve_best` checks
   nothing; `WasmHost::provision_for`, which installs what `resolve_best` picks, is deprecated
   ([deprecations § 239](../guide/deprecations.md#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-unreleased-sr8)).
 - `POST /gateway/artifacts/publish` announces an already-signed line to a running cluster, on a stem built with
@@ -65,7 +76,10 @@ provenance and pulls it over the mesh. CI runs it.
 
 - **Rule:** [`prov.provenance`](../reference/rule-catalogue.md#provprovenance) — `signed_by_trusted_publisher`, or
   refused `not_signed_by_trusted_publisher` (an invalid signature and an untrusted publisher are one answer), rev 2;
-  `no_trust_list_configured` only where unsigned entries were accepted on purpose. These are the rule's described answers; a trace records a refused line as `provenance_rejected` under the calling rule (`prov.demand_response` or `prov.presence_floor`).
+  `no_trust_list_configured` only where unsigned entries were accepted on purpose, and refused `namespace_not_bound`
+  where the signer is bound to other namespaces (rev 3, SR5). These are the rule's described answers; a trace records a refused line as `provenance_rejected` or `namespace_not_bound`, and a line whose name a bound key earlier in the trusted list holds as `contested`, under the calling rule (`prov.demand_response` or `prov.presence_floor`).
+- **Guarantee:** [`host.install_namespaced`](../reference/guarantee-catalogue.md#host.install_namespaced) reads
+  *enforced* when every trusted key is bound, *not_configured* while any is not.
 - **Not built:** signing proves who published an entry, not that the component is safe — the publisher keys are the
   posture to review; there is no revocation of a published entry beyond removing it from the manifest; a gateway
   publish is refused when the signer is a key a librarian on that node manages (409).

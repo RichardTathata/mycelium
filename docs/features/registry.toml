@@ -421,7 +421,7 @@ example = "first_stem_fleet"
 ids = ["concept:stem", "cargo:mycelium-wasm-host/stem", "cargo:mycelium-wasm-host/compliance"]
 # SR3: the stem attaches the policy and the assessor behind these five, which both production profiles require.
 links = ["guarantee:host.component_bounded", "guarantee:host.component_no_ambient", "guarantee:host.install_signed",
-         "guarantee:stem.activation_confined", "guarantee:stem.activation_egress"]
+         "guarantee:stem.activation_confined", "guarantee:stem.activation_egress", "guarantee:host.install_namespaced"]
 
 [[feature]]
 name = "Demand-driven provisioning"
@@ -435,7 +435,7 @@ ids = ["concept:provisioner", "concept:self-election", "concept:runtime-kind", "
 name = "Signed catalogue"
 page = "signed-catalogue.md"
 example = "catalog"
-ids = ["concept:catalogue", "rule:prov.provenance"]
+ids = ["concept:catalogue", "rule:prov.provenance", "guarantee:host.install_namespaced"]
 
 [[feature]]
 name = "Artifact library and publishing"

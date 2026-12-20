@@ -182,24 +182,25 @@ then relayed once more from the counter's data; forwarding stays unconditional (
 and an entity's ownership lifecycle are an open question for the maintainer, not a row.
 
 [`external-security-review-2026-12-17.md`](external-security-review-2026-12-17.md) — **the external security
-architecture review of 2026-12-17: four rows** (rev 0.5, 2026-12-19; the maintainer asked for the rows on 2026-12-17 and decided SR1's and SR3's questions on 2026-12-18). The
+architecture review of 2026-12-17: four rows, and six from SR4's audit, all closed on evidence** (rev 0.6, 2026-12-20; the maintainer asked for the rows on 2026-12-17 and decided SR1's and SR3's questions on 2026-12-18). The
 review read v2.43.0's documentation only and reports no confirmed vulnerability; its other points are already tracked
 (owner-signed records and §9 O16; `prov.enforcement` in both profiles). **SR1**, every gateway route closed unless
 declared public: a default-closed layer deciding on the matched route, and route policy at registration, which gives
 CR6 its route table (`deprecations.md` §233 reserved). **SR2**, a proptest that a URL the router resolves to one handler
 gets one authorisation decision, however it is spelled, against the real router in process. **SR3**, the wasm host's
 confinement reported by the node and required by the production profiles; its table of what a guest is granted, and
-what is not pinned (§234 reserved). SR1 and SR3 are *buildable* (decided 2026-12-18: `/mgmt` closed, `gw.extra_routes_auth`
+what is not pinned (§234 reserved). SR1 and SR3 were decided 2026-12-18 (`/mgmt` closed, `gw.extra_routes_auth`
 an enforced guarantee in both secure profiles, SR1 before CR6; the ids `host.component_bounded`, `host.component_no_ambient`
-and `host.install_signed` plus the two `stem.activation_*` ids required, a 60 s deadline cap, memory set in `[hosts]`).
+and `host.install_signed` plus the two `stem.activation_*` ids required, a 60 s deadline cap, memory set in `[hosts]`). SR1 is *closed on evidence* (2026-12-18: #1038, #1039 and #1042, §233).
 SR2 is *closed on evidence* (2026-12-19: a test, no behaviour change; it found no disagreement). SR3 is *closed on
 evidence* (2026-12-19: #1044–#1047 and #1048; `secure-single-domain` rev 7 and `secure-multi-domain` rev 3 require the
 five ids, §234). **SR4**, an audit of
 capability installation against integrity, authenticity, namespace authorisation, confinement and lifecycle, is *closed
 on evidence* (2026-12-19: a table over every install entry point and ten characterisation tests, no behaviour change).
-Its gaps are six rows, *buildable* since the decisions of 2026-12-19 (each as its row recommends; built SR9, SR10,
-SR6, SR7, SR8, then SR5; SR9, SR10, SR6, SR7 and SR8 are closed on evidence): **SR5**, a publisher bound by the node's operator to the
-namespaces it may provide (with CR7's rollback sequence); **SR6**, the shadow lane's KV state apart from the
+Its gaps are six rows, decided 2026-12-19 (each as its row recommends) and **all six closed on evidence** (built SR9, SR10,
+SR6, SR7, SR8, then SR5, the last, on 2026-12-20): **SR5**, a publisher bound by the node's operator to the
+namespaces it may provide (`[hosts].publisher_namespaces`, `host.install_namespaced`; an unbound key counted now and
+refused next release, §240; built ahead of CR7, whose sequence it leaves to compare within one key); **SR6**, the shadow lane's KV state apart from the
 incumbent's; **SR7**, a library provisioner's trust list changed after its first round (refused); **SR8**, one chooser that checks before it chooses, for `WasmHost::provision_for`, the operations guide and
 the coop examples; **SR9**, substrate namespaces closed at eligibility; **SR10**, an installed tool registering only
 into a vacant MCP name. The rest are CR7 items 1–4, D9 and CR4.
