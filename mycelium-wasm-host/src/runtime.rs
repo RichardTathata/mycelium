@@ -780,11 +780,27 @@ impl ArtifactRuntime for WasmComponentRuntime {
         ctx: RuntimeCtx,
         progress: ProgressFn,
     ) -> Result<Box<dyn Installed>, InstallError> {
+        Ok(Box::new(self.install_component(entry, source, ctx, progress).await?))
+    }
+}
+
+impl WasmComponentRuntime {
+    /// [`ArtifactRuntime::install`]'s body, returning the concrete install (so a test can reach what it serves with).
+    async fn install_component(
+        &self,
+        entry: InstallableEntry,
+        source: Arc<dyn ArtifactSource + Send + Sync>,
+        ctx: RuntimeCtx,
+        progress: ProgressFn,
+    ) -> Result<WasmInstalled, InstallError> {
         // SR3: the entry's signed `mem_bytes` is a request honoured only downward; `0` (undeclared) gets the
         // operator's cap. An entry above the cap never gets here — the provisioner refuses it at election.
         let memory_limit = self.host.instance_memory_limit(entry.requires.mem_bytes);
+        // SR6: decided once, for the first instance and for every replacement (`Served.ns`), so a shadow that traps
+        // is replaced in its own namespace too.
+        let state_ns = state_namespace(&entry.provides.namespace, ctx.shadow);
         let make_state = {
-            let (agent, ns) = (Arc::clone(&ctx.agent), state_namespace(&entry.provides.namespace, ctx.shadow));
+            let (agent, ns) = (Arc::clone(&ctx.agent), Arc::clone(&state_ns));
             move || install_state(&agent, &ns, memory_limit)
         };
         // Components are small (well under the mesh frame cap): pull + verify + instantiate in
@@ -863,7 +879,7 @@ impl ArtifactRuntime for WasmComponentRuntime {
             artifact: entry.artifact,
             provides,
             signer: entry.signer.clone(),
-            ns: state_namespace(&entry.provides.namespace, ctx.shadow),
+            ns: state_ns,
             again: Reinstantiate { host: Arc::clone(&self.host), component, budget, memory_limit },
             gone: Arc::clone(&gone),
         };
@@ -875,7 +891,7 @@ impl ArtifactRuntime for WasmComponentRuntime {
         } else {
             None
         };
-        Ok(Box::new(WasmInstalled {
+        Ok(WasmInstalled {
             pending: Some(PendingServe {
                 agent: Arc::clone(&ctx.agent),
                 invoke_kind,
@@ -893,7 +909,7 @@ impl ArtifactRuntime for WasmComponentRuntime {
             gone,
             #[cfg(feature = "gateway")]
             _mcp_tool: None,
-        }))
+        })
     }
 }
 
@@ -1523,6 +1539,51 @@ mod tests {
         assert_eq!(agent.kv().get(&format!("comp/{}/text.shadow/k", agent.node_id())).as_deref(), Some(&b"shadow"[..]));
         assert_eq!(agent.kv().get(&format!("comp/{}/text/k", agent.node_id())), None, "a shadow wrote the incumbent's subtree");
         assert_eq!(live.kv_get("k").expect("a relative key"), None, "the incumbent read the shadow's write");
+        agent.shutdown().await;
+    }
+
+    /// SR6 review, F1: **a shadow's replacement instance keeps the shadow's namespace.** A trapped instance (fuel,
+    /// deadline) is replaced by `Served::fresh`, which builds its state from `Served.ns`, not from the first instance's.
+    /// A shadow install of the echo component is made; its first instance and the replacement `fresh()` builds are each
+    /// called, and each writes `last-input` under `comp/{node}/text.shadow/`, never `comp/{node}/text/`. Seen failing
+    /// first with `Served.ns` planted to the entry's namespace: the replacement wrote the incumbent's subtree.
+    #[tokio::test]
+    async fn a_shadows_replacement_instance_keeps_the_shadows_namespace() {
+        const ECHO_COMPONENT: &[u8] = include_bytes!("../tests/fixtures/echo_component.wasm");
+        let mut agent = None;
+        for _ in 0..16 {
+            let port = mycelium::test_util::alloc_port();
+            let id = mycelium::NodeId::new("127.0.0.1", port).unwrap();
+            let a = Arc::new(GossipAgent::new(id, {
+                let mut cfg = mycelium::GossipConfig::default();
+                cfg.bind_port = port;
+                cfg
+            }));
+            if a.start().await.is_ok() {
+                agent = Some(a);
+                break;
+            }
+        }
+        let agent = agent.expect("a gossip port");
+        let runtime = WasmComponentRuntime::new(Arc::new(WasmHost::new().expect("engine")));
+        let mut source = crate::InMemorySource::new();
+        let id = source.insert(ECHO_COMPONENT.to_vec());
+        // As the provisioner's shadow lane hands it over: the shadow name, and `shadow` set.
+        let entry = InstallableEntry::new(Capability::new("text", "echo.shadow"), id);
+        let ctx = RuntimeCtx { agent: Arc::clone(&agent), trace: None, install_token: 0, shadow: true };
+        let mut installed = runtime.install_component(entry, Arc::new(source), ctx, Arc::new(|_, _| {})).await.expect("install");
+        let pending = installed.pending.as_mut().expect("not yet activated");
+        let key = |ns: &str| format!("comp/{}/{ns}/last-input", agent.node_id());
+
+        // The first instance, the one `install` made.
+        drop(pending.instance.invoke("invoke", b"first".to_vec()).expect("no trap"));
+        assert_eq!(agent.kv().get(&key("text.shadow")).as_deref(), Some(&b"first"[..]));
+
+        let mut replacement = pending.served.fresh(&agent).expect("a replacement instance");
+        drop(replacement.invoke("invoke", b"replacement".to_vec()).expect("no trap"));
+        assert_eq!(agent.kv().get(&key("text")), None, "the shadow's replacement instance wrote the incumbent's subtree");
+        assert_eq!(agent.kv().get(&key("text.shadow")).as_deref(), Some(&b"replacement"[..]),
+            "the replacement writes in the shadow's own subtree");
         agent.shutdown().await;
     }
 

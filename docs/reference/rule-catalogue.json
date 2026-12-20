@@ -1324,7 +1324,7 @@
         "a_catalogue_line_in_a_shadow_namespace_is_refused"
       ],
       "trace": "instrumented",
-      "summary": "Fewer live providers than the declared floor, as this node sees it, makes this node a candidate installer of the cheapest loadable entry that passes provenance and eligibility; a name this node already holds answers the floor, and a line whose artifact is hosted here as another capability is passed over; a floor on a name ending `.shadow` is refused `reserved_name` (rev 5; rev 4 could install a line named for the shadow lane), and so is a floor in a namespace ending `.shadow` (rev 6; rev 5 installed a line there, which shared a shadow's KV subtree and signal family); rev 3 started a second build of a held name; earlier revisions chose the cheapest before checking, so a cheaper bad line any member gossiped stalled the floor)."
+      "summary": "Fewer live providers than the declared floor, as this node sees it, makes this node a candidate installer of the cheapest loadable entry that passes provenance and eligibility; a name this node already holds answers the floor, and a line whose artifact is hosted here as another capability is passed over; a floor on a name ending `.shadow` is refused `reserved_name` (rev 5; rev 4 could install a line named for the shadow lane), and so is a floor in a namespace ending `.shadow` (rev 6; rev 5 installed a line there, which shared a shadow's KV subtree and signal family). Rev 3 started a second build of a held name; earlier revisions chose the cheapest before checking, so a cheaper bad line any member gossiped stalled the floor."
     },
     {
       "id": "prov.probe",
