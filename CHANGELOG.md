@@ -64,7 +64,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   not, each seen failing against a planted change: a restart re-decides against the trust list and an in-process change
   does not; the shadow lane runs under the live lane's fuel but in the incumbent's KV subtree; any trusted key may
   provide any name; an installed `tool/x` takes over an MCP tool `x` the node already serves; a stem with
-  `accept_unsigned` is refused under `secure-single-domain`. Six rows are proposed (SR5–SR10, awaiting decisions); the
+  `accept_unsigned` is refused under `secure-single-domain`. Six rows follow from it (SR5–SR10, decided 2026-12-19 and buildable; SR9 and SR10 since closed); the
   other gaps sit in CR7, D9 and CR4.
   *Check:* `cargo test -p mycelium-wasm-host --lib -- provisioner::tests host::tests::provision_for secure_profile_tests`.
 - **Behaviour change: both production profiles require the capability host's confinement** (2026-12-19, SR3's last PR;
