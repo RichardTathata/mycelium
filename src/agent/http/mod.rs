@@ -312,14 +312,51 @@ fn prometheus_builder(cluster_name: Option<&str>) -> metrics_exporter_prometheus
 /// (`gw.tls_runtime`, plan §8). Before this, the bind and the TLS setup ran in the spawned task: a
 /// busy port or an unreadable certificate was logged as "HTTP server exited" while the node started
 /// and reported ready without a gateway.
+///
+/// Prepared before `start()` binds or spawns anything else (#1062), so a failure here leaves nothing
+/// running. A gateway that reuses the node's identity certificate is prepared before that identity is
+/// loaded: [`PreparedGateway::resolve_node_identity`] takes it up once it is, and the configuration
+/// that it would be missing is refused here.
 pub(super) struct PreparedGateway {
     listener: tokio::net::TcpListener,
     #[cfg(feature = "tls")]
     server_config: Option<std::sync::Arc<rustls::ServerConfig>>,
+    /// The gateway serves under the node's identity certificate, not resolved yet.
+    #[cfg(feature = "tls")]
+    node_identity: bool,
 }
 
-/// Bind the gateway and resolve its TLS material; an error here fails `start()`.
+impl PreparedGateway {
+    /// Takes up the node identity certificate a gateway that reuses it serves under; called by `start()` once the
+    /// identity is installed. Without a pending reuse, nothing to do.
+    pub(super) fn resolve_node_identity(&mut self, ctx: &Arc<TaskCtx>) -> Result<(), std::io::Error> {
+        #[cfg(feature = "tls")]
+        if self.node_identity {
+            let tls = ctx.tls.get().ok_or_else(|| std::io::Error::other(
+                "gateway_tls reuses the node identity cert, which is not loaded"))?;
+            self.server_config = Some(tls.gateway_server_config());
+            self.node_identity = false;
+        }
+        #[cfg(not(feature = "tls"))]
+        let _ = ctx;
+        Ok(())
+    }
+}
+
+/// Resolve the gateway's TLS material and bind it; an error here fails `start()`, before it has bound or spawned
+/// anything else (#1062).
 pub(super) fn prepare_gateway(addr: SocketAddr, ctx: &Arc<TaskCtx>) -> Result<PreparedGateway, std::io::Error> {
+    // The TLS material first: a certificate that cannot be read never holds the port, even briefly.
+    #[cfg(feature = "tls")]
+    let (server_config, node_identity) = match ctx.config.gateway_tls.clone() {
+        Some(gw_tls) => match build_gateway_server_config(ctx, &gw_tls)? {
+            GatewayServerConfig::Ready(c)     => (Some(c), false),
+            GatewayServerConfig::NodeIdentity => (None, true),
+        },
+        None => (None, false),
+    };
+    #[cfg(not(feature = "tls"))]
+    let _ = ctx;
     // SO_REUSEADDR, like the gossip listener (`tasks::new_listener`): without it, a fast
     // process restart on a fixed port can hit AddrInUse from lingering TIME_WAIT tuples
     // (server-side-closed HTTP connections linger ~60 s) and panic the whole node — seen as
@@ -333,17 +370,12 @@ pub(super) fn prepare_gateway(addr: SocketAddr, ctx: &Arc<TaskCtx>) -> Result<Pr
     sock.set_reuseaddr(true)?;
     sock.bind(addr).map_err(|e| std::io::Error::new(e.kind(), format!("bind {addr}: {e}")))?;
     let listener = sock.listen(1024)?;
-    #[cfg(feature = "tls")]
-    let server_config = match ctx.config.gateway_tls.clone() {
-        Some(gw_tls) => Some(build_gateway_server_config(ctx, &gw_tls)?),
-        None => None,
-    };
-    #[cfg(not(feature = "tls"))]
-    let _ = ctx;
     Ok(PreparedGateway {
         listener,
         #[cfg(feature = "tls")]
         server_config,
+        #[cfg(feature = "tls")]
+        node_identity,
     })
 }
 
@@ -586,6 +618,11 @@ pub(super) fn serve_gateway(
     };
     #[cfg(feature = "tls")]
     let tls = prepared.server_config;
+    // A reuse of the node identity `start()` did not resolve is refused, never served as plain HTTP.
+    #[cfg(feature = "tls")]
+    let unresolved = prepared.node_identity;
+    #[cfg(not(feature = "tls"))]
+    let unresolved = false;
     #[cfg(feature = "tls")]
     let scheme = if tls.is_some() { "HTTPS gateway listening (native TLS)" } else { "HTTP server listening" };
     #[cfg(not(feature = "tls"))]
@@ -593,14 +630,19 @@ pub(super) fn serve_gateway(
     info!(addr = %listener.local_addr().unwrap(), max_connections = bounds.max_connections,
           handshake_timeout = ?bounds.preface, "{scheme}");
     let transport_bounds = Arc::clone(&state.agent_ctx.transport_bounds);
-    listener::serve(
-        listener,
-        app,
-        #[cfg(feature = "tls")] tls,
-        bounds,
-        transport_bounds,
-        shutdown_rx,
-    )
+    async move {
+        if unresolved {
+            return Err(std::io::Error::other("gateway_tls reuses the node identity cert, which was never resolved"));
+        }
+        listener::serve(
+            listener,
+            app,
+            #[cfg(feature = "tls")] tls,
+            bounds,
+            transport_bounds,
+            shutdown_rx,
+        ).await
+    }
 }
 
 /// The library's routes, the `/gateway` nest and every router handed over, merged, with the route table the
@@ -898,27 +940,38 @@ pub(crate) fn public_paths() -> Vec<String> {
         .collect()
 }
 
+/// What [`build_gateway_server_config`] resolved: an operator's certificate, read now, or the node's identity
+/// certificate, taken up once `start()` has loaded it ([`PreparedGateway::resolve_node_identity`]).
+#[cfg(feature = "tls")]
+enum GatewayServerConfig {
+    Ready(std::sync::Arc<rustls::ServerConfig>),
+    NodeIdentity,
+}
+
 /// Resolve the gateway's rustls `ServerConfig` from `GatewayTlsConfig`: an operator-supplied
 /// cert/key PEM pair, or (both `None`) the node identity cert built with no client-cert demand.
 #[cfg(feature = "tls")]
 fn build_gateway_server_config(
     ctx:    &Arc<TaskCtx>,
     gw_tls: &crate::config::GatewayTlsConfig,
-) -> Result<std::sync::Arc<rustls::ServerConfig>, std::io::Error> {
+) -> Result<GatewayServerConfig, std::io::Error> {
     match (&gw_tls.cert_pem_path, &gw_tls.key_pem_path) {
         (Some(cert_path), Some(key_path)) => {
             let cert_pem = std::fs::read_to_string(cert_path)?;
             let key_pem  = std::fs::read_to_string(key_path)?;
             mycelium_core::tls::gateway_server_config_from_pem(&cert_pem, &key_pem)
-                .map(std::sync::Arc::new)
+                .map(|c| GatewayServerConfig::Ready(std::sync::Arc::new(c)))
                 .map_err(|e| std::io::Error::other(e.to_string()))
         }
         (None, None) => {
-            // Reuse the node identity cert (requires GossipConfig::tls).
-            let tls = ctx.tls.get().ok_or_else(|| std::io::Error::other(
-                "gateway_tls reuses the node identity cert but GossipConfig::tls is not set; \
-                 either set tls, or provide cert_pem_path + key_pem_path"))?;
-            Ok(tls.gateway_server_config())
+            // Reuse the node identity cert (requires GossipConfig::tls); `start()` loads that identity later, so the
+            // configuration is what is checked here.
+            if ctx.config.tls.is_none() {
+                return Err(std::io::Error::other(
+                    "gateway_tls reuses the node identity cert but GossipConfig::tls is not set; \
+                     either set tls, or provide cert_pem_path + key_pem_path"));
+            }
+            Ok(GatewayServerConfig::NodeIdentity)
         }
         _ => Err(std::io::Error::other(
             "gateway_tls: cert_pem_path and key_pem_path must both be set or both unset")),

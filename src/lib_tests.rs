@@ -10838,6 +10838,56 @@ async fn a_gateway_that_cannot_come_up_fails_the_start() {
     b.shutdown().await;
 }
 
+/// #1062: a start refused because its gateway cannot come up leaves nothing running. Before the fix the gateway
+/// was bound after the gossip listener, the gossip loop, the health monitor and the GC task were spawned: the
+/// refused node kept its gossip port and those tasks, and a second `start()` panicked ("gossip loop started twice").
+#[cfg(feature = "gateway")]
+#[tokio::test]
+async fn a_start_refused_at_the_gateway_leaves_nothing_running() {
+    // Held below the ephemeral range, so nothing else takes it between the drop and the retried start.
+    let busy_port = alloc_port();
+    let busy = std::net::TcpListener::bind(("127.0.0.1", busy_port)).unwrap();
+    let port = alloc_port();
+    let mut cfg = GossipConfig::auto();
+    cfg.bind_port = port;
+    cfg.http_port = Some(busy_port);
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    let e = a.start().await.expect_err("a port the gateway cannot bind must fail the start");
+    assert!(e.to_string().contains("gateway"), "{e}");
+    assert!(!a.is_ready(), "a refused start is not ready");
+    // Nothing holds the gossip port: no listener was bound.
+    drop(std::net::TcpListener::bind(("127.0.0.1", port)).expect("the gossip port is free after a refused start"));
+    // A second start is refused the same way — not a panic, not `AlreadyRunning`.
+    let e = a.start().await.expect_err("the gateway's port is still busy");
+    assert!(e.to_string().contains("gateway"), "{e}");
+    // Once the port is free, the same agent starts.
+    drop(busy);
+    a.start().await.expect("a start retried after a refused one comes up");
+    assert!(a.is_ready());
+    a.shutdown().await;
+}
+
+/// #1062's sibling: the SWIM socket is bound before anything is spawned too, so a UDP port the failure detector
+/// cannot bind leaves the gossip port free and the agent startable.
+#[tokio::test]
+async fn a_start_refused_at_the_swim_socket_leaves_nothing_running() {
+    let busy_port = alloc_port();
+    let busy = std::net::UdpSocket::bind(("127.0.0.1", busy_port)).unwrap();
+    let port = alloc_port();
+    let mut cfg = GossipConfig::auto();
+    cfg.bind_port = port;
+    cfg.http_port = None;
+    cfg.swim_failure_detector = true;
+    cfg.swim_udp_port = Some(busy_port);
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    a.start().await.expect_err("a UDP port SWIM cannot bind must fail the start");
+    drop(std::net::TcpListener::bind(("127.0.0.1", port)).expect("the gossip port is free after a refused start"));
+    a.start().await.expect_err("the SWIM port is still busy");
+    drop(busy);
+    a.start().await.expect("a start retried after a refused one comes up");
+    a.shutdown().await;
+}
+
 /// A CA certificate in a temporary PEM file, for a `gateway_tls.bulk_ca_pem_path` (R7).
 #[cfg(all(feature = "gateway", feature = "tls"))]
 fn bulk_ca_for_test() -> std::path::PathBuf {
