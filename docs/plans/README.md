@@ -198,7 +198,7 @@ five ids, §234). **SR4**, an audit of
 capability installation against integrity, authenticity, namespace authorisation, confinement and lifecycle, is *closed
 on evidence* (2026-12-19: a table over every install entry point and ten characterisation tests, no behaviour change).
 Its gaps are six rows, *buildable* since the decisions of 2026-12-19 (each as its row recommends; built SR9, SR10,
-SR6, SR7, SR8, then SR5; SR9 and SR10 are closed on evidence): **SR5**, a publisher bound by the node's operator to the
+SR6, SR7, SR8, then SR5; SR9, SR10 and SR6 are closed on evidence): **SR5**, a publisher bound by the node's operator to the
 namespaces it may provide (with CR7's rollback sequence); **SR6**, the shadow lane's KV state apart from the
 incumbent's; **SR7**, a library provisioner's trust list changed after its first round (refused); **SR8**, one chooser that checks before it chooses, for `WasmHost::provision_for`, the operations guide and
 the coop examples; **SR9**, substrate namespaces closed at eligibility; **SR10**, an installed tool registering only
