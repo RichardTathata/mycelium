@@ -486,6 +486,8 @@ async fn both_a2a_doors_carry_a_client_signature_and_the_skill_sees_it() {
     let unsigned_send: serde_json::Value = post(http_port, "tasks/send", params("t-unsigned", serde_json::json!({}))).await.unwrap().json().await.unwrap();
     let unsigned_stream = post(http_port, "tasks/sendSubscribe", params("t-unsigned-s", serde_json::json!({}))).await.unwrap().text().await.unwrap();
     let refused_unsigned = a.task_ctx.unsigned_actions.skill_invoke.load(std::sync::atomic::Ordering::Relaxed);
+    // The door's own refusal, not the provider's: nothing reached the provider's receive boundary (#1063's review, S3).
+    let refused_at_provider = a.task_ctx.unsigned_actions.at_provider.load(std::sync::atomic::Ordering::Relaxed);
     tokio::time::sleep(Duration::from_millis(200)).await;
     a.shutdown().await;
 
@@ -509,6 +511,7 @@ async fn both_a2a_doors_carry_a_client_signature_and_the_skill_sees_it() {
     assert_eq!(unsigned_send["error"]["data"]["reason"], "client_signature_required", "SERVED: an unsigned send from a certificate holder: {unsigned_send}");
     assert!(unsigned_stream.contains("failed") && unsigned_stream.contains("client_signature_required"), "SERVED: an unsigned stream: {unsigned_stream}");
     assert_eq!(refused_unsigned, 2, "UNCOUNTED: the two refused unsigned calls");
+    assert_eq!(refused_at_provider, 0, "PASSED THE DOOR: an unsigned A2A call reached the provider, which refused it in the door's place");
     assert!(refused.contains("failed") && refused.contains("gateway_identity_issuer"), "the stream's refusal: {refused}");
     assert!(seen_b.lock().is_empty(), "nothing ran at the issuer-less gateway");
 }

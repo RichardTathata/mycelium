@@ -9,15 +9,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- **Behaviour change, breaking: an unsigned call from a principal with a client certificate on record is refused**
-  (2026-12-20, identity-and-lifecycle §9 O3; counted and served since 2.40.0, `deprecations.md` §87). At the three
-  doors that read `cs` — `/mcp` `tools/call`, `/a2a` `tasks/send` and `tasks/sendSubscribe` — a `token:` principal whose
-  client certificate is on record and that sends no `cs`/`cn` is refused `client_signature_required` before the
-  preflight (no grant use spent, no evidence record, as the door's other signature refusals); the provider refuses an
-  unsigned `mcp.invoke` or `skill.invoke` for such a principal at its receive boundary too, so a gateway that strips
-  `cs` or predates the refusal cannot get it run. A principal with no certificate on record is unchanged. As §40 retired
-  row F's window counters, `/stats` `gateway_actions_unsigned` and `provider_actions_unsigned` stay, reading 0, and
-  the refusals are counted on `gateway_actions_unsigned_refused{kind}` and `provider_actions_unsigned_refused`
+- **Behaviour change, breaking: an unsigned `tools/call` or A2A send from a principal with a client certificate on
+  record is refused** (2026-12-20, identity-and-lifecycle §9 O3; counted and served since 2.40.0, `deprecations.md`
+  §87). At the three doors that read `cs` — `/mcp` `tools/call`, `/a2a` `tasks/send` and `tasks/sendSubscribe` — a
+  `token:` principal whose client certificate is on record and that sends no `cs`/`cn` is refused
+  `client_signature_required` before the preflight (no grant use spent, no evidence record, as the door's other
+  signature refusals); the provider refuses an unsigned `mcp.invoke` or `skill.invoke` for such a principal at its
+  receive boundary too, so a gateway that strips `cs` or predates the refusal cannot get it run. **Not every door:** the
+  LLM doors (which refuse a signature), `/gateway/federation/call`, the cancel doors, the grant request door and the
+  KV, signal and raw RPC routes still serve a certificate holder unsigned. "On record" is the node's mark for the
+  principal, which only rises: enrolment is one-way, a node without `[persistence]` restarting while the record is
+  hidden serves unsigned until it reads it again, and a client not re-issued at a CA narrowing is locked out. A
+  principal with no certificate on record is unchanged. As §40 retired row F's window counters, `/stats`
+  `gateway_actions_unsigned` and `provider_actions_unsigned` stay, reading 0, and the refusals are counted on
+  `gateway_actions_unsigned_refused{kind}` and `provider_actions_unsigned_refused`
   (`mycelium_gateway_actions_unsigned_refused_total{kind}`, `mycelium_provider_actions_unsigned_refused_total{kind}`;
   the two `…_unsigned_total` metrics are no longer emitted). **Before upgrading,** check the window counters are not
   rising while services call, and give those services their client certificate's signer. Upgrade note:

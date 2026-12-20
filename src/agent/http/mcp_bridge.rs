@@ -172,7 +172,7 @@ pub(super) async fn mcp_handler(
             };
 
             // Identity-and-lifecycle I1: the client's own signature, read here and carried to the provider, which checks
-            // it; a signed call needs this gateway's issuer set; an unsigned one from a certificate holder is counted.
+            // it; a signed call needs this gateway's issuer set; an unsigned one from a certificate holder is refused (§9 O3).
             let client_signed = match crate::agent::client_sig::at_door(
                 &ctx.agent_ctx, caller.as_ref().map(|c| c.principal()), &req["params"], "tools/call",
             ) {

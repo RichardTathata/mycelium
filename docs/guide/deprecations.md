@@ -10859,13 +10859,38 @@ announced.
 - **At the provider's receive boundary** (`gateway_caller::verify_received`) an unsigned `mcp.invoke` or `skill.invoke`
   whose caller envelope names such a principal is refused `client_signature_required`, answered (it is not a replay),
   before any handler or provider enforcement runs. So a gateway that strips `cs`, or one not yet upgraded, cannot get
-  the call run. This reaches every way such a request arrives: the native tool loop, a bridged MCP server, `rpc_rx`
+  the call run. The provider decides on its own mark for the principal, so it refuses a member's forged unsigned
+  envelope naming such a principal too. This reaches every way such a request arrives: the native tool loop, a bridged MCP server, `rpc_rx`
   (A2A skills and every serve loop built on it), and an embedder's `ServiceHandle::gateway_rpc_call` sending one of the
   two kinds as such a principal. At `/mcp` the provider's refusal arrives as `-32022` naming the reason, which the
   gateway reads as a refusal before running, so a grant's use it claimed is given back.
 - **Unchanged:** a principal with no client certificate on record — an `oidc:` user, `anonymous`, the legacy token, a
   named token whose principal never published a certificate (an `oidc:` user's action at a verifying provider is I5's,
-  §96); a signed call; every other kind; the KV routes and the raw RPC routes, which carry no client signature.
+  §96); a signed call.
+- **Not refused: the doors where a certificate holder still acts unsigned.** The refusal covers the doors that read
+  `cs` and the two kinds a provider binds a signature to. A certificate holder's action through any other door is
+  served unsigned, as before, and is not counted:
+  - `/gateway/llm/call` and `/gateway/llm/stream`: they bind no client signature and refuse one
+    (`client_signature_unbound`, §87), so a holder cannot sign there;
+  - `/gateway/federation/call`: the partner is called with `call_as`, naming the principal and carrying no client
+    signature, and the partner holds no certificate for the principal;
+  - the cancel doors, `notifications/cancelled` at `/mcp` and `tasks/cancel` at `/a2a`: a cancel is checked against
+    the call it names and its caller, not signed;
+  - the grant request door, `POST /gateway/grants/request`: the request is not signed; the grant it leads to is
+    presented with a possession proof by the client's key;
+  - the KV routes, the signal routes, `/gateway/rpc/call`, `/gateway/scatter` and `/gateway/overlay/emit_reliable`
+    (which refuse `mcp.invoke` and `skill.invoke` as protected kinds), and a companion route that calls
+    `gateway_preflight`: none carries a client signature.
+- **Whether a principal has a certificate on record is its mark**, the newest issuance this node has read for it
+  (`ClientCertLedger::mark`), a floor that is only ever raised:
+  - **Enrolment is one-way.** Once a node has read a principal's certificate, that principal must sign there for good;
+    deleting the record does not lower the mark. A newer certificate replaces the key, not the requirement.
+  - **Fails open, transiently and uncounted:** a node without `[persistence]` that restarts while the principal's
+    record is deleted or hidden has no mark until anti-entropy brings the record back; until then it serves the
+    principal's unsigned calls, as for a principal with no certificate.
+  - **Fails closed after a CA narrowing:** a client whose certificate was not re-issued under the successor keeps its
+    mark with no current key, so it can neither sign (`client_key_unknown`) nor call unsigned. Re-issue client
+    certificates before narrowing (I2's `tls succeed`).
 
 **The window's counters, kept at zero for one release** — the precedent of §40, where row F's window counters were
 kept "at zero, so a 2.x dashboard does not break on a missing key":
@@ -10892,8 +10917,8 @@ variant.
   while the services are calling: a counter that is still without traffic proves nothing.
 - Give each service the counters name its client certificate's signer: Python `McpClient(url, signer=…)` and
   `A2aClient(url, signer=…)`, TypeScript `new McpClient(url, { signer })` and `new A2aClient(url, { signer })`, or
-  `ClientSigner::sign_tools_call` in Rust. A service that is not to sign should not have a certificate published for
-  its principal.
+  `ClientSigner::sign_tools_call` in Rust. Do not publish a certificate for a principal that is not to sign: once a
+  node has read it, that principal must sign there for good (the mark above).
 - **Mixed versions:** a 2.43 gateway in front of an upgraded provider serves the door and the provider refuses the call,
   so the caller sees the provider's `client_signature_required`; an upgraded gateway refuses before any provider sees
   the call. Upgrade providers and gateways in either order; the refusal holds once either side of a call is upgraded.

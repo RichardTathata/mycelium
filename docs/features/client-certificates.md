@@ -192,7 +192,19 @@ way. `a_newer_certificate_supersedes_the_older_key_and_an_overwrite_cannot_lower
   certificates). Past that many crafted certificates the cache churns and every chain is checked again. The refresh
   runs in the identity watcher's loop, so a large one delays the revocation fold; moving it off is a follow-up.
 - **Not refused:** an unsigned call from a principal with no certificate on record (an `oidc:` user, the legacy token,
-  a named token that never published one); the KV and raw RPC routes, which carry no client signature.
+  a named token that never published one). And a certificate holder's action through a door that does not read `cs`,
+  served unsigned and uncounted:
+  - the LLM doors, which bind no client signature and refuse one (`client_signature_unbound`);
+  - `/gateway/federation/call`, which calls the partner with `call_as` and no client signature (the partner holds no
+    certificate for the principal);
+  - the cancel doors (`notifications/cancelled`, `tasks/cancel`) and the grant request door, which sign nothing;
+  - the KV, signal and raw RPC routes (`/gateway/rpc/call`, `/gateway/scatter`, `/gateway/overlay/emit_reliable`, which
+    refuse the two invoke kinds) and a companion route calling `gateway_preflight`.
+- **"On record" is the principal's mark, which only rises.** Enrolment is one-way: once a node has read a
+  principal's certificate it must sign there for good, and deleting the record does not change that, so publish a
+  certificate only for a principal that will sign. A node without `[persistence]` that restarts while the record is
+  hidden serves the principal unsigned, uncounted, until anti-entropy brings the record back. After a CA narrowing, a
+  client not re-issued has a mark and no current key: it can neither sign nor call unsigned.
 
 ## Go deeper
 

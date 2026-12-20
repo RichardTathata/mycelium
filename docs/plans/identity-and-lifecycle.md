@@ -3730,7 +3730,9 @@ Items found while building a row that the row does not own. Each names its home,
   operator sees who would be refused before anyone is. **Home:** the release after I1's ships, as its own row; the
   maintainer's to schedule.
   - **Closed on evidence, promise by promise.** **Enumerated** (`grep -rn "client_sig::at_door" src` and, for the
-    provider, `grep -rn "verify_received(\|note_at_provider" src`): three doors read `cs` — `/mcp` `tools/call`
+    provider, `grep -rn "verify_received(\|note_at_provider" src`; then, for every door a `token:` principal acts
+    through, `grep -rn "ae_preflight(\|gateway_preflight(\|decide_raw(\|gateway_rpc_call\(_with_mandate\)\?(\|call_as(" src`
+    and the cancel and request doors, from #1063's review, S1): three doors read `cs` — `/mcp` `tools/call`
     (`http/mcp_bridge.rs`) and the A2A unary send and stream (`a2a.rs`), each through `at_door`; the provider's one
     place an unsigned call for a certificate holder was counted is `verify_received` (`gateway_caller.rs`), the receive
     boundary every request of the two kinds passes — the native tool loop (`mcp.rs`), the bridged MCP loop, `rpc_rx`
@@ -3758,8 +3760,19 @@ Items found while building a row that the row does not own. Each names its home,
     - *Callers:* the SDKs' `McpClient` and `A2aClient` sign every call when given a signer, and the shipped smoke that
       calls as a certificate holder (`examples/eve_weather/run_client_grant.mjs`) signs every call; the lib tests that
       called unsigned as one (`client_grant_tests.rs`) now sign as the SDKs do.
-    - **Not built:** nothing of the row. D6's key-less principals (I1's *"a key-less principal: D6's window"*) are I5's,
-      not this row. Independent review: the PR's.
+    - **Not built: the doors that do not read `cs`** (the maintainer's lead, #1063's review, S1: named, not extended in
+      this row). A certificate holder still acts unsigned, uncounted, through the LLM doors (`/gateway/llm/call`,
+      `/gateway/llm/stream`, which refuse a signature, `client_signature_unbound`, so a holder cannot sign there),
+      `/gateway/federation/call` (`call_as`, no client signature; the partner holds no certificate for the principal),
+      the cancel doors (`notifications/cancelled`, `tasks/cancel`), the grant request door, the KV, signal and raw RPC
+      routes (`/gateway/rpc/call`, `/gateway/scatter`, `/gateway/overlay/emit_reliable` refuse the two invoke kinds)
+      and a companion route calling `gateway_preflight`. Each is listed as *not refused* in §242 and on the feature page.
+    - **Stated, not changed (S2):** "on record" is `ClientCertLedger::mark`, a floor only ever raised — enrolment is
+      one-way; a node without `[persistence]` restarting while the record is hidden serves unsigned until anti-entropy
+      (fails open, uncounted); a client not re-issued at a CA narrowing is locked out (fails closed). §242, the feature
+      page and `docs/wiki/dev/owner-signed-records.md` say so.
+    - D6's key-less principals (I1's *"a key-less principal: D6's window"*) are I5's, not this row. Independent review:
+      #1063's.
 - **O4 · A provider's refusal reached `/a2a` as a completed task** *(fixed in I1's PR 4, #745's review; found
   2026-11-09)*. Both `tasks/send` and the stream answered a provider's refusal `completed`, with the refusal's body as
   the artifact. The evidence journal recorded `Execution::Completed`. Both doors now read the provider's refusal body
