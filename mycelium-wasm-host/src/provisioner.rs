@@ -764,16 +764,20 @@ impl Provisioner {
     /// the fleet's placement algorithm, with no scheduler and no resource gossip — plus a
     /// tripwire tick, see [`ineligible_skips`](Self::ineligible_skips).
     pub(crate) fn eligibility(&self, entry: &InstallableEntry) -> Result<(), &'static str> {
-        // Post-360 row R: an `llm-meta/{model}` ad — its `locality` above all — is what an inference-routing policy
-        // decides on, and it is the serving node's own declaration (`mycelium_reason::serve_model` writes it beside
-        // the `llm/{model}` skill). A manifest's `provides` in that namespace would let a publisher declare where a
-        // model's inference runs for whichever node installs it; refused, so the declaration stays the server's.
-        if entry.provides.namespace.as_ref() == "llm-meta" {
+        // SR9 (after post-360 row R's `llm-meta`): a namespace the substrate gives a meaning — a model's metadata ad,
+        // a schedule's candidacy, a stem's shed marks, the librarian's ad, a node's locality — carries the substrate's
+        // own promise to every member; a plumbing mark (a role the fleet elects, `{x}.primary` and its kin, a
+        // provisioning tier, the reason blob cache — review round 1, M1) is a node's promise about its own role,
+        // written by its own loop. A line's `provides` there would let a publisher say it for whichever node installs
+        // the line; refused for every publisher, signed or not. One predicate (`is_reserved_for_the_substrate`), read
+        // here on the demand pass, the shadow lane and the presence pass alike, and by a stem's staging. The advertise
+        // doors keep their own, narrower check: the substrate advertises these itself.
+        if mycelium::capability::is_reserved_for_the_substrate(&entry.provides.namespace, &entry.provides.name) {
             self.ineligible.fetch_add(1, Ordering::Relaxed);
             metrics::counter!("mycelium_artifact_ineligible_skips_total", "reason" => "reserved_namespace")
                 .increment(1);
-            tracing::warn!(name = %entry.provides.name,
-                "an entry providing llm-meta/… is not installed: a model's metadata ad is its serving node's own");
+            tracing::warn!(ns = %entry.provides.namespace, name = %entry.provides.name,
+                "an entry providing a substrate namespace or a plumbing mark is not installed: the substrate speaks there for itself");
             return Err("reserved_namespace");
         }
         if !self.kind_declared(entry.kind) {
@@ -5595,13 +5599,13 @@ mod tests {
         agent.shutdown().await;
     }
 
-    /// SR4, authorisation by namespace: **a line in the `schedule` namespace — closed to every publisher only where it is
-    /// advertised — passes eligibility, installs and serves, unadvertised.** `llm-meta` is refused at eligibility
-    /// (`an_entry_providing_a_model_metadata_ad_is_never_installed`); `schedule` is refused only by
-    /// `advertise_capability`, so the install goes live, holds the name, and answers a direct call on
-    /// `cap.invoke/schedule/…` while no `cap/` entry resolves. Pins the gap proposed row SR9 closes at eligibility.
+    /// SR4, authorisation by namespace — **flipped by SR9, in the open.** SR4 pinned that a line in the `schedule`
+    /// namespace, closed to every publisher only where it is advertised, passed eligibility, installed and answered a
+    /// direct call on `cap.invoke/schedule/…` while no `cap/` entry resolved. SR9 closes the namespace at eligibility:
+    /// the line is refused `reserved_namespace`, nothing is reserved or live, and `cap.invoke/schedule/nightly` has no
+    /// serve loop here. (Was `a_line_in_a_namespace_closed_only_at_advertise_installs_and_serves_unadvertised`.)
     #[tokio::test]
-    async fn a_line_in_a_namespace_closed_only_at_advertise_installs_and_serves_unadvertised() {
+    async fn a_line_in_a_namespace_closed_at_advertise_is_refused_at_eligibility_and_never_served() {
         let agent = live_agent().await;
         let host = Arc::new(WasmHost::new().expect("engine"));
         let mut source = InMemorySource::new();
@@ -5610,13 +5614,145 @@ mod tests {
         let line = InstallableEntry::new(Capability::new("schedule", "nightly"), id);
         catalog.add(line.clone());
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        assert_eq!(prov.eligibility(&line), Ok(()), "the closed namespace is not read at eligibility");
+        assert_eq!(prov.eligibility(&line), Err("reserved_namespace"), "the closed namespace is read at eligibility");
         prov.supervise(CapFilter::new("schedule", "nightly"), 1);
-        assert_eq!(prov.provision_round(), 1);
+        for round in 0..3 {
+            assert_eq!(prov.provision_round(), 0, "round {round}: a line in `schedule` started an install");
+        }
+        sr4_settled(&prov, 0).await;
+        assert!(!prov.is_hosted(&id), "nothing is hosted for schedule/nightly");
+        let call = agent.service().rpc_call(agent.node_id().clone(), crate::runtime::cap_invoke_kind("schedule", "nightly"),
+            b"served".to_vec(), Duration::from_millis(500)).await;
+        assert!(call.is_err(), "no serve loop answers cap.invoke/schedule/nightly: {call:?}");
+        assert!(agent.capabilities().resolve(&CapFilter::new("schedule", "nightly")).is_empty(), "and nothing is advertised");
+        agent.shutdown().await;
+    }
+
+    /// SR9: **no catalogue line speaks in a namespace the substrate reads as its own** — `llm-meta`, `schedule`,
+    /// `prov-shed`, `artifact`, `locality` (`mycelium::capability::SUBSTRATE_NAMESPACES`) — whoever signed it. Each line
+    /// here is signed by a publisher this node trusts and is both demanded and under a presence floor; each is refused at
+    /// eligibility as `reserved_namespace` on both passes, counted (`ineligible_skips`) and traced (`prov.eligible`), and
+    /// nothing installs. Control: the same publisher's line for the same bytes in `text` installs. Seen failing first:
+    /// before SR9 the `schedule`, `prov-shed`, `artifact` and `locality` lines were eligible and installed.
+    #[tokio::test]
+    async fn a_substrate_namespace_is_refused_at_eligibility() {
+        use ed25519_dalek::SigningKey;
+        const NAMESPACES: [&str; 5] = ["llm-meta", "schedule", "prov-shed", "artifact", "locality"];
+        assert_eq!(mycelium::capability::SUBSTRATE_NAMESPACES, NAMESPACES, "the one list is the one this test covers");
+        assert!(mycelium::capability::is_substrate_namespace(SHED_NS), "the shed marks' namespace is in the list");
+        assert!(mycelium::capability::is_substrate_namespace(crate::librarian::LIBRARIAN_NS), "the librarian's is in the list");
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let publisher = SigningKey::from_bytes(&[77u8; 32]);
+        let mut source = InMemorySource::new();
+        let id = source.insert(ECHO_COMPONENT.to_vec());
+        let mut catalog = InstallableCatalog::new();
+        let mut demands = Vec::new();
+        for ns in NAMESPACES {
+            catalog.add(InstallableEntry::new(Capability::new(ns, "x"), id).signed_by(&publisher));
+            demands.push(declare_and_await_demand(&agent, ns, "x").await);
+        }
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog.clone(), Arc::new(source), 1.0).expect("provisioner");
+        prov.require_provenance(vec![publisher.verifying_key().to_bytes()]);
+        let sink = Arc::new(DecisionSink::default());
+        prov.with_decision_trace(Arc::clone(&sink));
+        for ns in NAMESPACES {
+            prov.supervise(CapFilter::new(ns, "x"), 1);
+        }
+        for entry in catalog.entries() {
+            assert_eq!(prov.eligibility(entry), Err("reserved_namespace"), "{}", entry.provides.namespace);
+        }
+        let before = prov.ineligible_skips();
+        assert_eq!(prov.provision_round(), 0, "a line in a substrate namespace started an install");
+        assert_eq!(prov.ineligible_skips() - before, 2 * NAMESPACES.len() as u64, "counted on the demand and the presence pass");
+        sr4_settled(&prov, 0).await;
+        let records = sink.snapshot();
+        for ns in NAMESPACES {
+            let target = format!("{ns}/x");
+            let refused = records.iter()
+                .filter(|r| r.rule == "prov.eligible" && r.reason == "reserved_namespace" && r.target.as_deref() == Some(target.as_str()))
+                .count();
+            assert_eq!(refused, 2, "{target}: traced on both passes, {records:?}");
+        }
+
+        // Control: the same publisher, the same bytes, a namespace the substrate does not read — installs.
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&publisher));
+        prov.refresh_catalog(catalog);
+        prov.supervise(CapFilter::new("text", "echo"), 1);
+        assert_eq!(prov.provision_round(), 1, "the control line installs");
         sr4_settled(&prov, 1).await;
-        assert_eq!(sr4_call(&agent, "schedule", "nightly", b"served").await.as_ref(), b"served", "the install serves");
-        assert!(agent.capabilities().resolve(&CapFilter::new("schedule", "nightly")).is_empty(), "and is not advertised");
-        assert_eq!(prov.provision_round(), 0, "the held name answers the floor: nothing more starts");
+        drop(demands);
+
+        // Eligibility only: the substrate's own advertisements in these namespaces still go out through the public
+        // door they use — the librarian's `artifact/librarian` (`spawn_librarian`), a stem's `prov-shed` mark (the
+        // presence pass) and a served model's `llm-meta` ad (`mycelium_reason::serve_model`).
+        let ads = [
+            Capability::new(crate::librarian::LIBRARIAN_NS, crate::librarian::LIBRARIAN_NAME),
+            Capability::new(SHED_NS, "text:echo:0"),
+            Capability::new("llm-meta", "m"),
+        ];
+        let _regs: Vec<_> = ads.iter()
+            .map(|c| agent.capabilities().advertise_capability(c.clone(), ADVERTISE_INTERVAL))
+            .collect();
+        for c in &ads {
+            let filter = CapFilter::new(c.namespace.clone(), c.name.clone());
+            let mut resolved = false;
+            for _ in 0..200 {
+                if !agent.capabilities().resolve(&filter).is_empty() {
+                    resolved = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(resolved, "{filter} is still advertised: SR9 closes eligibility, not the advertise door");
+        }
+        agent.shutdown().await;
+    }
+
+    /// SR9 review round 1, M1: **a catalogue line claiming a plumbing mark is refused at eligibility** — a role the fleet
+    /// elects (`tuple/orders.primary`, `blackboard/x.curator`), a provisioning tier (`text/loading`), the reason blob
+    /// cache — `mycelium::capability::is_plumbing_capability`, the list the A2A card reads. Each is a node's promise about
+    /// its own role, written by its own loop; a trusted publisher's line must not make it for the installing node.
+    /// Refused `reserved_namespace` on both passes, counted and traced; nothing installs. Seen failing first: before M1
+    /// all four lines were eligible.
+    #[tokio::test]
+    async fn a_line_claiming_a_plumbing_mark_is_refused_at_eligibility() {
+        use ed25519_dalek::SigningKey;
+        const MARKS: [(&str, &str); 4] = [("tuple", "orders.primary"), ("blackboard", "x.curator"), ("text", "loading"), ("reason", "blob-cache")];
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let publisher = SigningKey::from_bytes(&[78u8; 32]);
+        let mut source = InMemorySource::new();
+        let id = source.insert(ECHO_COMPONENT.to_vec());
+        let mut catalog = InstallableCatalog::new();
+        let mut demands = Vec::new();
+        for (ns, name) in MARKS {
+            catalog.add(InstallableEntry::new(Capability::new(ns, name), id).signed_by(&publisher));
+            demands.push(declare_and_await_demand(&agent, ns, name).await);
+        }
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog.clone(), Arc::new(source), 1.0).expect("provisioner");
+        prov.require_provenance(vec![publisher.verifying_key().to_bytes()]);
+        let sink = Arc::new(DecisionSink::default());
+        prov.with_decision_trace(Arc::clone(&sink));
+        for (ns, name) in MARKS {
+            prov.supervise(CapFilter::new(ns, name), 1);
+        }
+        for entry in catalog.entries() {
+            assert_eq!(prov.eligibility(entry), Err("reserved_namespace"), "{}/{}", entry.provides.namespace, entry.provides.name);
+        }
+        let before = prov.ineligible_skips();
+        assert_eq!(prov.provision_round(), 0, "a line claiming a plumbing mark started an install");
+        assert_eq!(prov.ineligible_skips() - before, 2 * MARKS.len() as u64, "counted on the demand and the presence pass");
+        sr4_settled(&prov, 0).await;
+        let records = sink.snapshot();
+        for (ns, name) in MARKS {
+            let target = format!("{ns}/{name}");
+            let refused = records.iter()
+                .filter(|r| r.rule == "prov.eligible" && r.reason == "reserved_namespace" && r.target.as_deref() == Some(target.as_str()))
+                .count();
+            assert_eq!(refused, 2, "{target}: traced on both passes, {records:?}");
+        }
+        drop(demands);
         agent.shutdown().await;
     }
 

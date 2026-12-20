@@ -886,17 +886,12 @@ fn skill_input_description(kv: &crate::store::KvState, skill_id: &str) -> (Strin
 // ── Handlers ──────────────────────────────────────────────────────────────────
 
 /// Whether an advertised capability is the fleet's plumbing rather than a skill an agent can be asked
-/// for: a provisioning tier (`{ns}/loading`, `{ns}/installable`), a stem's shed mark (`prov-shed/*`),
-/// model metadata (`llm-meta/*`), the artifact librarian (`artifact/librarian`), the reason blob cache
-/// (`reason/blob-cache`), and a companion's election and role marks (`{ns}/{x}.primary`, `.secondary`,
-/// `.candidate`, `.curator` — tuple space, blackboard, wiki) — each serves its own RPC or none, never
-/// `skill.invoke`. A new kind of plumbing capability is added here, so the agent card does not list it.
+/// for — [`crate::capability::is_plumbing_capability`], the one list (a provisioning tier, a shed mark, model
+/// metadata, the librarian, the reason blob cache, a companion's election and role marks): each serves its own
+/// RPC or none, never `skill.invoke`, so the agent card does not list it. A new kind of plumbing capability is
+/// added there, where the provisioner also reads it.
 pub fn is_infrastructure_capability(ns: &str, name: &str) -> bool {
-    matches!(ns, "prov-shed" | "llm-meta")
-        || matches!(name, "loading" | "installable")
-        || (ns, name) == ("artifact", "librarian")
-        || (ns, name) == ("reason", "blob-cache")
-        || [".primary", ".secondary", ".candidate", ".curator"].iter().any(|s| name.ends_with(s))
+    crate::capability::is_plumbing_capability(ns, name)
 }
 
 /// Why `/a2a` cannot call `{ns}/{name}`, or `None` when it can. `/a2a` sends `skill.invoke`; plumbing answers

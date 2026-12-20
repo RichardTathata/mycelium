@@ -1111,7 +1111,10 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   rules written for it (proposed row SR5); a shadow-lane proposal runs under the live lane's bounds but **in the
   incumbent's KV subtree** (SR6); a trust list narrowed in process leaves live installs serving, while a restart
   re-decides (SR7); `WasmHost::provision_for` and the hand-wired install the operations guide shows choose before they
-  check (SR8); substrate namespaces are closed unevenly (SR9); and an installed `tool/x` **takes over an MCP tool `x`
+  check (SR8); substrate namespaces were closed unevenly — **closed by SR9** (2026-12-19): a catalogue line in
+  `llm-meta`, `schedule`, `prov-shed`, `artifact` or `locality` (`SUBSTRATE_NAMESPACES`), or claiming a plumbing mark
+  (`is_plumbing_capability`: `{x}.primary` and its kin, a provisioning tier, `reason/blob-cache`; `src/capability.rs`),
+  is refused at eligibility for every publisher and not staged, while the advertise doors stay as they were; and an installed `tool/x` **takes over an MCP tool `x`
   the node already serves**, since the bridge registers unconditionally and the newest registration serves (SR10). The
   table, per entry point:
   `docs/plans/external-security-review-2026-12-17.md` §SR4; the pins are SR4's characterisation tests in
