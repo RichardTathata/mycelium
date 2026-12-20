@@ -285,6 +285,9 @@ jobs:
       # The static forbidden-call check (item 6 PR 3, D12). Runs in the same job as clippy
       # because it is the same kind of claim: the seams cannot erode while PR 4-7 are built.
       - run: ./scripts/check-sim-seams.sh
+      # A shipped build parses JSON floats exactly: serde_json's float_roundtrip in the normal graph (identity-and-
+      # lifecycle I3's RFC 8785 digest). Every test build has it through a dev-dependency, so only this sees it lost.
+      - run: ./scripts/check-serde-float-roundtrip.sh
       - run: python3 scripts/check-causal-doors.py
       - run: python3 scripts/check-causal-doors.py --self-test
       # No port picked by binding :0 and releasing it (#897): the port is in the OS ephemeral range, and any outbound

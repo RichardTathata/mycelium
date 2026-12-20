@@ -326,6 +326,11 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     round-trip, a tie to the even digit — so `1000000000000000.25` is `1000000000000000.2` in all three languages
     (`rfc_8785_writes_every_sampled_double_as_ecmascript_does`, over `tests/fixtures/cs/es_numbers.json`, in Rust,
     jest and pytest). Until #750's review Rust rounded a tie up.
+  - **Numbers read as every language reads them:** the gateway digests the arguments it parsed, and serde_json parses a
+    number to the nearest double only with its `float_roundtrip` feature. Shipped builds have it since 2026-12-20 (test
+    builds always had it, through a dev-dependency, so CI could not see the gap); before, a release build read some
+    17-digit decimals one ulp low, and a grant bound by an SDK over such a float (`95728.27934372761`, a `digest_cases`
+    entry in all three languages) was refused at use. `scripts/check-serde-float-roundtrip.sh` reads the shipped graph.
   - **The window:** for one release a grant bound to, or a proof made over, the older `serde_json` digest
     (`legacy_arguments_digest`) is still honoured — either pairing of the two, since both are computed from the call's
     own arguments — and a standing request asked before the change is reused by the request door and the agent's

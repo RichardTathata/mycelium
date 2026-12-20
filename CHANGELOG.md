@@ -27,6 +27,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `[tls]` is refused as before. Regression tests `a_start_refused_at_the_gateway_holds_no_port_or_loop`,
   `a_start_refused_at_the_swim_socket_holds_no_port_or_loop` and `a_start_refused_at_the_gossip_port_holds_no_port_or_loop`,
   each of which failed before the fix.
+- **Fixed: a release build parses JSON floats exactly, so an RFC 8785 arguments digest an SDK computed over a float
+  matches at the gateway** (2026-12-20; pre-existing since identity-and-lifecycle I3). serde_json's `float_roundtrip`
+  feature was on only in test builds (through the dev-dependency `jsonschema`), so a shipped build read some
+  17-significant-digit decimals one ulp low — `95728.27934372761` as `95728.2793437276` — where Rust's `str::parse`,
+  Python and JavaScript read the nearest double. A Python or TypeScript caller whose arguments held such a float could
+  have been refused at use for a grant or proof bound to those arguments (an arguments-digest mismatch), and `mycelium
+  dev consent` could have refused a genuine pending request `arguments_unverified`. `mycelium-core` and `mycelium` now
+  enable the feature on their normal serde_json dependency; `scripts/check-serde-float-roundtrip.sh` (in `make check`
+  and CI) reads the shipped dependency graph and fails without it — failed on the previous manifests, passes now —
+  since no test can see it. The possession vector gains a `digest_cases` entry over that decimal, checked in Rust, jest
+  and pytest.
 - **Fixed: a guarantee registered while `start()` passed its boundary could be accepted and left out of the startup
   report** (2026-12-20, #1067). `register_guarantee` read the lifecycle boundary before taking the guarantee
   registry's lock, so a registration racing `start()` could be pushed after the report and profile check had read the

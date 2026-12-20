@@ -162,7 +162,7 @@
       "digest_hex": "f9271fe2999066919bb9f0239dfc9235175c58a9d0f3080ac2f4d148d33c8b89"
     }
   ],
-  "_doc_digest": "digest_cases: the mandate/grant arguments digest since identity-and-lifecycle I3 — RFC 8785 (JCS): canonical is the JCS text, digest_hex its SHA-256 — checked by the gateway's arguments_digest in Rust, mandateArgumentsDigest in jest and arguments_digest in pytest. Floats in exponent form and a key outside the BMP beside one in U+FF01 are where the pre-I3 forms disagreed.",
+  "_doc_digest": "digest_cases: the mandate/grant arguments digest since identity-and-lifecycle I3 — RFC 8785 (JCS): canonical is the JCS text, digest_hex its SHA-256 — checked by the gateway's arguments_digest in Rust, mandateArgumentsDigest in jest and arguments_digest in pytest. Floats in exponent form and a key outside the BMP beside one in U+FF01 are where the pre-I3 forms disagreed. 95728.27934372761 is a 17-digit decimal serde_json reads one ulp low (as 95728.2793437276) without its float_roundtrip feature, which every shipped build now has (scripts/check-serde-float-roundtrip.sh).",
   "digest_cases": [
     {
       "arguments": {
@@ -204,6 +204,13 @@
       },
       "canonical": "{\"near\":1658206780088562.2,\"tie\":1000000000000000.2}",
       "digest_hex": "610ddfe321f7f0ccc4f638f59ae8a15f1d15c52ac9335f0bdb61b1613fe99157"
+    },
+    {
+      "arguments": {
+        "price": 95728.27934372761
+      },
+      "canonical": "{\"price\":95728.27934372761}",
+      "digest_hex": "76ebb7f555b5543f3167df9ebb78a889c67d6015288edc4e29dca91153601b53"
     }
   ],
   "_doc_unsafe": "unsafe_cases: arguments a mandate cannot bind — a number of magnitude 2^53 or more, integral or in exponent form — refused where the digest is taken, in all three languages; raw JSON, so each language parses it itself.",

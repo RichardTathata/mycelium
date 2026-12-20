@@ -236,6 +236,7 @@ check:
 	cargo check --all-targets --no-default-features                          # an example missing required-features
 	./scripts/check-hlc-current.sh                                           # every Hlc::current() read classified
 	./scripts/check-sim-seams.sh                                # no new nondeterminism outside the seams
+	./scripts/check-serde-float-roundtrip.sh                    # a shipped build parses JSON floats exactly (I3's digest; test builds get it from a dev-dep)
 	python3 scripts/check-port-release.py                       # no port picked by binding :0 and releasing it (#897)
 	python3 scripts/check-port-release.py --self-test           # …and it names each planted shape
 	./scripts/check-release-blockers.sh                         # a release blocker the tree states (warns; --release fails, RELEASING.md § 2)
