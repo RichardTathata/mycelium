@@ -1205,9 +1205,9 @@ async fn a_signed_decision_relayed_under_grant_relay_is_the_signers() {
     assert!(grant.mandate.purpose.contains(TREASURER) && grant.mandate.purpose.contains("token:fleet/relay"), "PURPOSE: {}", grant.mandate.purpose);
     assert!(called.get("result").is_some(), "the relayed grant runs: {called}");
     assert_eq!(ran.load(Ordering::SeqCst), 1);
-    let issue_record = journal.iter().find(|r| r.kind == RecordKind::Decided && r.operation == "grant.issue" && r.subject == TREASURER);
+    let issue_record = journal.iter().find(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == "grant.issue" && r.subject == TREASURER);
     assert!(issue_record.is_some(), "JOURNAL: the decision's actor is the signer: {:?}", journal.iter().filter(|r| r.operation == "grant.issue").map(|r| &r.subject).collect::<Vec<_>>());
-    assert!(!journal.iter().any(|r| r.operation == "grant.issue" && r.subject == "token:fleet/relay"), "the relay is never the actor");
+    assert!(!journal.iter().any(|r| evaluated(r) && r.operation == "grant.issue" && r.subject == "token:fleet/relay"), "the relay is never the actor of a decision the evaluator made");
     assert_eq!(revoked.0, 200, "REVOKE: {}", revoked.1);
     assert_eq!((revocation["issuer"].as_str(), revocation["relayed_by"].as_str()), (Some(TREASURER), Some("token:fleet/relay")), "{revocation}");
     assert_eq!(own.0, 200, "{}", own.1);
@@ -1261,6 +1261,12 @@ async fn decision_fleet(tag: &str, n: usize) -> (PathBuf, u16, Arc<GossipAgent>,
     (dir, http_port, a, ran, treasurer, requests)
 }
 
+/// Whether an evidence record is one the evaluator decided — not a refusal on authority grounds before it, which
+/// names itself in `checked` (#911).
+fn evaluated(r: &crate::agent::action_evaluator::AeEvidence) -> bool {
+    !r.checked.iter().any(|c| c.starts_with(crate::agent::http::grants::REFUSED_BEFORE_EVALUATION))
+}
+
 fn journal_of(dir: &Path) -> Vec<crate::agent::action_evaluator::AeEvidence> {
     crate::read_evidence_journal(&dir.join("evidence.log")).unwrap().iter().filter_map(|b| serde_json::from_slice(b).ok()).collect()
 }
@@ -1296,7 +1302,7 @@ async fn concurrent_copies_of_one_decision_are_answered_once() {
         assert_eq!(ok, 1, "{name}: {ok} of {n} answered 200; the rest {others:?}");
         assert!(others.iter().all(|c| c == &(409, Some(done.into())) || c == &(409, Some("decision_in_flight".into()))), "{name}: {others:?}");
     }
-    let decided = |op: &str| journal.iter().filter(|r| r.kind == RecordKind::Decided && r.operation == op && r.subject == DECIDER).count();
+    let decided = |op: &str| journal.iter().filter(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == op && r.subject == DECIDER).count();
     assert_eq!((decided("grant.issue"), decided("grant.revoke")), (2, 1), "EVIDENCE: one Decided record per answer");
     assert_eq!(stats["grant_decisions_unsigned"].as_u64(), Some(1), "COUNTED once: {stats}");
     assert_eq!(checkpoint["checkpoint"]["seq"].as_u64(), Some(2), "CHECKPOINT: the revocation's sequence stands: {checkpoint}");
@@ -1391,7 +1397,7 @@ async fn a_signed_refusal_and_replays_one_at_a_time_are_answered_once_and_the_ev
         assert!(signed.is_ok(), "KEPT: the {name} record keeps the signed body: {rec}");
     }
     for op in ["grant.refuse", "grant.issue", "grant.revoke"] {
-        let r = journal.iter().find(|r| r.kind == RecordKind::Decided && r.operation == op && r.subject == DECIDER).unwrap_or_else(|| panic!("no Decided {op}"));
+        let r = journal.iter().find(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == op && r.subject == DECIDER).unwrap_or_else(|| panic!("no Decided {op}"));
         let kept = r.signed_decision.clone().unwrap_or_default();
         assert_eq!(kept["relayed_by"].as_str(), Some("token:fleet/relay"), "EVIDENCE: {op}: {kept}");
         let signed: crate::SignedDecision = serde_json::from_value(kept["signed"].clone()).unwrap_or_else(|e| panic!("EVIDENCE: {op}: {e}: {kept}"));
@@ -1468,7 +1474,7 @@ async fn an_issue_never_lowers_a_later_checkpoint() {
     // The refused issue's own decision: the `Decided` record whose signed body names the second request.
     let second = journal
         .iter()
-        .find(|r| r.kind == RecordKind::Decided && r.operation == "grant.issue" && r.signed_decision.as_ref().is_some_and(|d| d["signed"]["request"] == requests[1].as_str()))
+        .find(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == "grant.issue" && r.signed_decision.as_ref().is_some_and(|d| d["signed"]["request"] == requests[1].as_str()))
         .map(|r| r.operation_id.clone())
         .expect("the refused issue was decided");
     let executions: Vec<Execution> = journal.iter().filter(|r| r.kind == RecordKind::Execution && r.operation_id == second).map(|r| r.execution).collect();
@@ -1503,7 +1509,7 @@ async fn a_relayed_signed_decision_the_policy_refuses_is_refused_with_the_decide
     assert_eq!(answer.0, 403, "{}", answer.1);
     assert!(!door_codes.contains(&answer.1["error"].as_str().unwrap_or_default()), "POLICY: a door refusal, not the evaluator's: {}", answer.1);
     assert!(issued.is_none(), "no grant was written");
-    let decided: Vec<_> = journal.iter().filter(|r| r.kind == RecordKind::Decided && r.operation == "grant.issue").collect();
+    let decided: Vec<_> = journal.iter().filter(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == "grant.issue").collect();
     assert_eq!(decided.len(), 1, "{decided:?}");
     assert_eq!((decided[0].subject.as_str(), decided[0].decision), (AUDITOR, DecisionKind::Indeterminate), "SUBJECT: the decider is the actor refused");
 }
@@ -1536,7 +1542,7 @@ async fn an_issue_the_node_cannot_sign_records_that_nothing_ran() {
     let journal = journal_of(&dir);
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(code(&answer), (403, Some("no_identity".into())), "{}", answer.1);
-    let decided = journal.iter().find(|r| r.kind == RecordKind::Decided && r.operation == "grant.issue").map(|r| r.operation_id.clone()).expect("the issue was decided");
+    let decided = journal.iter().find(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == "grant.issue").map(|r| r.operation_id.clone()).expect("the issue was decided");
     let executions: Vec<Execution> = journal.iter().filter(|r| r.kind == RecordKind::Execution && r.operation_id == decided).map(|r| r.execution).collect();
     assert_eq!(executions, vec![Execution::None], "RECORDED: nothing ran");
 }
@@ -1562,3 +1568,8 @@ mod grant_shown;
 /// fleet and decision helpers.
 #[path = "grant_spent_tests.rs"]
 mod grant_spent;
+
+/// #911: a grant decision refused on authority grounds before the evaluator ran is recorded, counted and logged. A
+/// child module, for this file's fleet and decision helpers.
+#[path = "grant_refusal_evidence_tests.rs"]
+mod grant_refusal_evidence;

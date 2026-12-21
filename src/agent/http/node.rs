@@ -392,6 +392,9 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             let n = |v: &std::sync::atomic::AtomicU64| v.load(std::sync::atomic::Ordering::Relaxed);
             body["grant_issued_refused"] = json!({ "revoke": n(&r.revoke), "agent_wait": n(&r.agent_wait), "status": n(&r.status) });
         }
+        // #911: grant decisions the decision and revoke routes refused on authority grounds before the evaluator ran,
+        // by refusal code — each also an evidence record where an action evaluator is attached. In memory.
+        body["grant_decisions_refused"] = serde_json::Value::Object(ctx.agent_ctx.grant_decision_refusals.snapshot());
         // Critique plan row CR2: what this node's doors found at a grant's use-marker key that was not a verified
         // marker or *never written* — each read as used — and its own marker or release writes that lost to a newer
         // value (`deprecations.md` §106). In memory, so zero again after a restart.

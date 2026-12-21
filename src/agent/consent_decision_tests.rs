@@ -135,7 +135,7 @@ fn issue_body(signed: crate::SignedDecision) -> serde_json::Value {
 }
 
 fn decided<'a>(journal: &'a [AeEvidence], op: &str, subject: &str) -> Vec<&'a AeEvidence> {
-    journal.iter().filter(|r| r.kind == RecordKind::Decided && r.operation == op && r.subject == subject).collect()
+    journal.iter().filter(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == op && r.subject == subject).collect()
 }
 
 /// **A consent decision is verified by the one P-256 verifier and recorded with the grade its certificate carries**
@@ -485,7 +485,7 @@ async fn a_policy_accepting_one_grade_refuses_the_same_decision_at_any_other() {
     assert_eq!(by(DANA), vec![(DecisionKind::Indeterminate, "tty".to_string())], "EVIDENCE: the evaluator, not the door, refused the tty decision, and its record names the grade");
     assert_eq!(by(RICHARD), vec![(DecisionKind::Permit, OS.to_string())]);
     assert_eq!(by(DECIDER), vec![(DecisionKind::Indeterminate, "service".to_string())]);
-    let permit = journal.iter().find(|r| r.kind == RecordKind::Decided && r.operation == "grant.issue" && r.decision == DecisionKind::Permit).expect("the permit");
+    let permit = journal.iter().find(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == "grant.issue" && r.decision == DecisionKind::Permit).expect("the permit");
     let checked = serde_json::to_string(permit).unwrap();
     assert!(checked.contains(&format!("signed_with grade={OS} key=p256 source=operator")), "CHECKED: the permit names the grade clause: {checked}");
 }

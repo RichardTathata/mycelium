@@ -100,7 +100,7 @@ async fn a_decision_replayed_after_a_member_tombstones_its_answer_is_refused_and
     assert_eq!(restated.0, 200, "RESTATED: a revocation is never blocked by the memory: {}", restated.1);
     assert_eq!(rewritten, [false, false, true, false], "nothing written again but the revocation");
     assert_eq!((memory(&stats, "answered_off_record"), memory(&stats, "revocations_restated")), (Some(3), Some(1)), "COUNTED: {stats}");
-    let decided = |op: &str| journal.iter().filter(|r| r.kind == RecordKind::Decided && r.operation == op).count();
+    let decided = |op: &str| journal.iter().filter(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == op).count();
     assert_eq!((decided("grant.issue"), decided("grant.refuse"), decided("grant.revoke")), (3, 1, 2), "EVALUATOR: asked once per answer, and for the re-stated revocation");
 }
 
@@ -278,7 +278,7 @@ async fn a_journal_deleted_with_the_wal_kept_remembers_nothing_and_the_fence_hol
     assert!(deleted && back_from_wal, "the journal deleted, the answer back from the WAL");
     assert_eq!(code(&replay), (409, Some("decision_predates_start".into())), "REPLAYED: a deleted journal let the same signed body be admitted again: {}", replay.1);
     assert_eq!((memory(&stats, "before_start"), stats["grant_decision_memory"]["remembers"].as_bool()), (Some(1), Some(false)), "{stats}");
-    assert_eq!(journal.iter().filter(|r| r.kind == RecordKind::Decided && r.operation == "grant.issue").count(), 1, "one grant.issue record");
+    assert_eq!(journal.iter().filter(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == "grant.issue").count(), 1, "one grant.issue record");
 }
 
 /// **An answer whose write did not establish durability is not withdrawn from the journal** (#886's review, finding

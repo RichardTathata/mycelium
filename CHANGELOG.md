@@ -37,6 +37,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Fixed: a grant decision refused on authority grounds before the evaluator wrote no evidence record** (2026-12-21,
+  #911; `deprecations.md` §244). The grant decision and revoke routes refused a forged, stale, retargeted, replayed or
+  unnamed decision, a decider without the scope, an answered or revoked request and a record that does not check before
+  their preflight, and recorded none of it; `decision_names_nothing` and the revoke route's `not_the_issuer`,
+  `already_revoked` and `unreadable_grant` were not even counted. Each is now a `Decided` record at
+  `gateway:grants/issue` (verdict `deny`, or `indeterminate` where authority could not be established; execution
+  `none`; `checked` = `refused before the evaluator: {code}`; the presented signed decision kept), attributed to the
+  bearer that presented it (never to the decider a signed body names), and counted by code (`/stats` `grant_decisions_refused`,
+  `mycelium_grant_decision_refusals_total{code}`). Discovery and shape refusals (`bad_request`, `unknown_request`,
+  `not_issued`) stay unrecorded. Answers are unchanged.
+
 - **An audit record's `seq` is never reused, so a sink never holds two records at one `seq`** (#995, `deprecations.md`
   §245). A slot of a node's audit stream that holds anything but its record at that seq — a planted value, bytes that
   do not decode, a record naming another seq or node — or a tombstone is held: no seal takes it, and recovery at

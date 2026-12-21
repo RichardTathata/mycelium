@@ -123,7 +123,7 @@ async fn a_record_another_member_rewrote_after_the_decider_read_it_is_refused_na
     assert_eq!(untouched.0, 200, "the control: {}", untouched.1);
     assert_eq!(issued, [false, false, false, false, true, false], "ISSUED: only the untouched request");
     assert_eq!(stats["grant_decisions_naming_another"].as_u64(), Some(5), "COUNTED: {stats}");
-    let asked = journal.iter().filter(|r| r.kind == RecordKind::Decided && r.operation == "grant.issue").count();
+    let asked = journal.iter().filter(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == "grant.issue").count();
     assert_eq!(asked, 1, "EVALUATOR: asked only about the untouched request");
 }
 
@@ -171,13 +171,14 @@ async fn a_record_that_disagrees_with_itself_is_refused_signed_or_not() {
         }
     }
     assert_eq!(issued, 0, "nothing issued");
-    assert!(!journal.iter().any(|r| r.operation == "grant.issue"), "EVALUATOR: never asked about a record that disagrees with itself");
+    assert!(!journal.iter().any(|r| evaluated(r) && r.operation == "grant.issue"), "EVALUATOR: never asked about a record that disagrees with itself");
 }
 
 /// **A decision naming nothing of what its decider saw is refused by default; the one-release opt-out admits it,
 /// counted** (I7-S, D2 and D4). At a gateway as configured by default:
 /// - a service's signed issue with no block, and a bearer's unsigned issue with no `shown`, are refused `403
-///   decision_names_nothing` — before any key is used, so nothing is recorded;
+///   decision_names_nothing` — before any key is used, so the evaluator decides nothing (each refusal is recorded as
+///   one before it, #911);
 /// - a body naming a block without a grade is refused `400 decision_shown_ungraded`; a signed body with `shown` beside
 ///   `signed` `400 bad_request`; a revocation naming a block `400 decision_shown_on_revoke`;
 /// - a relay that rewrites the signed block is refused `not_the_decider`: the block is inside the signature;
@@ -218,11 +219,11 @@ async fn a_decision_naming_nothing_is_refused_by_default_and_admitted_counted_un
     assert_eq!(admitted.0, 200, "HONEST: {}", admitted.1);
     assert_eq!(code(&on_revoke), (400, Some("decision_shown_on_revoke".into())), "REVOKE: {}", on_revoke.1);
     assert_eq!(stats["grant_decisions_unnamed"].as_u64(), Some(0), "nothing admitted unnamed here: {stats}");
-    let kept = journal.iter().find(|r| r.kind == RecordKind::Decided && r.operation == "grant.issue").and_then(|r| r.signed_decision.clone()).expect("the honest issue's evidence");
+    let kept = journal.iter().find(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == "grant.issue").and_then(|r| r.signed_decision.clone()).expect("the honest issue's evidence");
     let body: crate::SignedDecision = serde_json::from_value(kept["signed"].clone()).unwrap();
     assert_eq!(body.shown.as_ref(), Some(&shown(&requests[1])), "EVIDENCE: the block is kept: {kept}");
     assert!(body.verify_signature("issue", Some(600), None), "RE-VERIFY: with the block, from the record alone");
-    assert_eq!(journal.iter().filter(|r| r.kind == RecordKind::Decided).count(), 1, "the refused bodies were decided by no one");
+    assert_eq!(journal.iter().filter(|r| r.kind == RecordKind::Decided && evaluated(r)).count(), 1, "the refused bodies were decided by no evaluator");
 
     // The opt-out, for one release: the same two unnamed decisions admitted, each counted; a named one not counted.
     let dir = scratch("unnamed-opt-out");

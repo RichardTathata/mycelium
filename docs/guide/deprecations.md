@@ -193,6 +193,7 @@ the notice.
 | 241 | a holder presenting a grant issued, or a possession proof made, by a binder older than 2.40.0, for arguments whose two digests differ; a standing grant request recorded by a pre-2.40.0 node; a dashboard or alert on `/stats` `legacy_digest_matches`, `provider_legacy_digest_matches`, `agent_legacy_digest_matches` or `mycelium_legacy_digest_matches_total`; code naming `DigestForm::Legacy`, the three `ExecutionAuthority::legacy_digest_matches*` methods or `MandateBinding::with_legacy_digest`; a reader of the evidence journal's `checked` | 2.44.0 (identity-and-lifecycle §9 O5): §93's window closes; `#[deprecated(since = "2.44.0")]` | upgrade every binder to 2.40.0 (`mycelium-py` 0.2.15, `mycelium-ts` 0.2.9) or later first; re-issue a grant asked for before 2.40.0; the three `/stats` fields stay, reading 0, for one release, and the metric is gone | **Yes** for code naming a deprecated item; otherwise **no** — a refusal (`BoundToOtherArguments`, or a possession mismatch) at run time ([§241](#241-a-mandate-on-the-pre-i3-arguments-digest-is-refused-93s-window-closes-2440-identity-and-lifecycle-9-o5)) |
 | 242 | a service whose principal has a client certificate on record and that calls `/mcp` `tools/call` or `/a2a` without its signer (`cs`/`cn`); an embedder sending `mcp.invoke` or `skill.invoke` through `gateway_rpc_call` as such a principal; a dashboard or alert on `/stats` `gateway_actions_unsigned`, `provider_actions_unsigned` or their `_total` metrics | 2.44.0 (identity-and-lifecycle §9 O3): §87's window closes | before upgrading, check `gateway_actions_unsigned` and `provider_actions_unsigned` are not rising while services call; give each such service its client certificate's signer (`McpClient` / `A2aClient` `signer`); read the refusals on `gateway_actions_unsigned_refused` and `provider_actions_unsigned_refused` (the window's keys read 0) | **No** — a refusal at run time, `client_signature_required`, at the gateway door and at the provider ([§242](#242-an-unsigned-call-from-a-principal-with-a-client-certificate-on-record-is-refused-client_signature_required-87s-window-closes-2440-identity-and-lifecycle-9-o3)) |
 | 243 | an operator of a stem, or an embedder of a `Provisioner`, that trusts a publisher key it has not bound in `[hosts].publisher_namespaces` (`bind_publishers`); an embedder that mounts `artifact_router` or chooses with `resolve_trusted`; a dashboard or alert on `mycelium_artifact_publisher_unbound_total{at="install"}`, on an unbound key's `contested` count, or on the revisions of `prov.provenance`, `prov.demand_response`, `prov.presence_floor` or `host.install_namespaced`; code that reads `BindingCounts::unbound_installs` | unreleased (#1060, SR5's refusal half): `resolve_trusted` and `artifact_router` `#[deprecated(since = "2.45.0")]` | bind every trusted key to the namespaces it may provide before upgrading; `resolve_bound` and `artifact_router_with_bindings` with the same bindings; read `mycelium_artifact_publisher_unbound_total{at}` (`demand` · `presence` · `publish`) and `BindingCounts::unbound_refused` as refusals | **Yes** for `resolve_trusted` and `artifact_router` (`#[deprecated]`); **no** for the refusal, which happens at run time, though 2.44.0's start warning and counter named every key it refuses ([§243](#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5)) |
+| 244 | an operator or exporter reading the evidence journal or the audit chain, and a tool that counts its `grant.issue`, `grant.refuse` or `grant.revoke` records as the evaluator's decisions; a dashboard on `/stats` | unreleased (#911) | nothing, to take the change; tell a refusal before the evaluator by its `checked` (`refused before the evaluator: {code}`); read the new `grant_decisions_refused` counter | **No** — new evidence records and a new counter at run time ([§244](#244-a-grant-decision-refused-on-authority-grounds-before-the-evaluator-is-recorded-and-counted-unreleased-911)) |
 | 245 | a reader of `GET /stats` or a dashboard keyed on its fields; an operator of a node with `[persistence]` and an audit sink (a new journal file, and a start refused when it does not read); an operator who deletes kept, unverified audit records to free their slots; an `AuditSink` consumer; code reading `AuditSegments`; a tool that pins `audit.sink` rev 2 | unreleased (#995) | read `audit_held_slots`, `audit_skipped_runs_overflow` and `audit_linked_across_gap` (alert above 0) and `audit_head_journal_failed` and the `start()` logs naming held slots or a journal ahead of the stream; back up `{base_path}/{node}/audit/head.journal`; expect a deleted record's slot to stay skipped; read `linked_across_gap`; read `audit.sink` rev 3 | **No** — a behaviour change at a seal and at `start()`, four `/stats` fields and a field on a `#[non_exhaustive]` struct ([§245](#245-a-slot-of-the-audit-stream-that-holds-anything-but-this-nodes-record-is-never-sealed-at-auditsink-rev-3-promises-one-record-per-seq-unreleased-995)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -11025,6 +11026,50 @@ in a warning.
   (`host.install_namespaced` rev 2).
 
 Wire **v12** unchanged.
+
+## 244. A grant decision refused on authority grounds before the evaluator is recorded and counted (unreleased, #911)
+
+The grant decision route (`POST /gateway/grants/{agent}/{request}`) and the revoke route refuse many decisions before
+their preflight — a signature that is not the decider's, a decision for another request or node, a stale one, a decider
+without `grant:issue` or the accepted grade, a decision naming nothing, a block naming another request than the record,
+an answered, expired or revoked request, a record that does not check, a replay the start fence refuses, a revocation at
+a node that did not issue the grant. Until this release those wrote no evidence record, and some, `decision_names_nothing`
+among them, were neither counted nor logged. The node promises to record what it decided at an enforcement point, and
+refusing a decider's decision as not authoritative here is such a decision.
+
+**What changes.**
+- **Each such refusal is recorded** where an action evaluator is attached: a `Decided` record in the evidence journal
+  at `gateway:grants/issue`, operation `grant.issue`, `grant.refuse` or `grant.revoke`, verdict `deny` — or
+  `indeterminate` where authority could not be established — execution `none`, an empty `policy_revision` (no policy
+  decided it), `checked` = `["refused before the evaluator: {code}"]`, `reason` the refusal's detail, `resource` the
+  request's key (`grant/{holder segment}/{request}`), and the presented `signed_decision` (with `signed_with` only where
+  the signature verified). Its subject is the bearer that presented the decision — the relay of a signed one — never
+  the decider it names. Under `compliance` each is also a reference in the audit chain, as every evaluator decision is.
+- **Each is counted by code** — `GET /stats` `grant_decisions_refused` (a map, code → count; in memory) and, under
+  `metrics`, `mycelium_grant_decision_refusals_total{code}` — and logged at `warn`. `decision_names_nothing`, and the
+  revoke route's `not_the_issuer`, `already_revoked` and `unreadable_grant`, are counted for the first time. The
+  counters that counted some of these before still move.
+- **Unchanged:** every answer (status, code, detail); the refusals after the preflight, which the preflight records;
+  the discovery and shape refusals, which stay unrecorded and uncounted — `bad_request`, `unknown_request`,
+  `not_issued` — and `decision_in_flight`; a node with no action evaluator records none (it still counts and logs).
+- **`not_the_decider` for a consent key whose certificate is not on record here** is recorded `indeterminate`; every
+  other `not_the_decider` `deny`. The answer is the same.
+
+**Who is affected.** An operator or exporter reading the evidence journal or the audit chain: new `Decided` records
+with execution `none` appear for refused grant decisions, and a reader counting `grant.*` decisions as the
+evaluator's should tell these apart by `checked`; a dashboard on `/stats`. No wire change.
+
+**Will the compiler tell me?** **No.** New records and a new counter; nothing removed.
+
+**What you do.** Nothing, to take the change. A tool that reads `grant.issue` / `grant.refuse` / `grant.revoke`
+records as the evaluator's decisions skips those whose `checked` begins `refused before the evaluator: `. Nothing
+bounds how many records a caller can cause: each refused decision costs one fsynced record, as each evaluator
+refusal at `/mcp` or `/a2a` does; the route admits only a bearer with `grant:issue` or `grant:relay`, which the record
+names. Alert, if at all, on `grant_decisions_refused` rising.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- grant_refusal_evidence`.
+- **Code:** `src/agent/http/grants.rs` (`record_refusal`, `GrantRefusal::Authority`), `src/agent/grant_decision.rs`
+  (`DecisionRefusal::verdict`, `DecisionRefusals`), `src/agent/http/node.rs` (`/stats`).
 
 ## 245. A slot of the audit stream that holds anything but this node's record is never sealed at; `audit.sink` rev 3 promises one record per `seq` (unreleased, #995)
 

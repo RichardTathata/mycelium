@@ -161,8 +161,11 @@ struct DecisionActor {
 /// What the decision names (identity-and-lifecycle I7-S): a signed body's block is inside `signed`; a bearer's
 /// unsigned one is the body's `shown` (D4). An issue or refusal naming none is refused `decision_names_nothing` unless
 /// this gateway sets `gateway_accept_unnamed_decisions` (D2); a revocation names none.
+///
+/// A refusal on authority grounds is recorded, counted and logged ([`record_refusal`], #911), with the bearer that
+/// presented the decision as its subject ([`record_refusal`] says why never the decider).
 #[allow(clippy::too_many_arguments)]
-fn decision_actor(
+async fn decision_actor(
     ctx: &Arc<TaskCtx>,
     caller: Option<&ResolvedPrincipal>,
     agent: &str,
@@ -173,8 +176,135 @@ fn decision_actor(
     signed: Option<&crate::agent::grant_decision::SignedDecision>,
     body_shown: Option<&crate::agent::grant_decision::Shown>,
 ) -> Result<DecisionActor, Box<axum::response::Response>> {
+    match decision_actor_checked(ctx, caller, agent, request, decision, ttl_secs, reason, signed, body_shown) {
+        Ok(actor) => Ok(actor),
+        Err(refused_with) => {
+            let (refusal, verified) = *refused_with;
+            let bearer = caller.map(|c| c.principal.clone()).unwrap_or_else(|| gateway_caller::PRINCIPAL_ANONYMOUS.to_string());
+            let presented = signed.map(|s| presented_decision(s, verified.as_ref(), decision, ttl_secs, reason, &bearer));
+            record_refusal(ctx, &bearer, decision, agent, request, &refusal, presented).await;
+            Err(Box::new(refusal.into_response()))
+        }
+    }
+}
+
+/// A signed decision as it was presented, for the evidence record of its refusal (#911): the body, the decision's
+/// terms and the relay — [`Relayed::evidence`]'s shape — with `signed_with` only where the signature verified; one
+/// that did not verify is kept as presented, so the record can be re-verified (or shown a forgery) afterwards.
+fn presented_decision(
+    signed: &crate::agent::grant_decision::SignedDecision,
+    verified: Option<&crate::agent::grant_decision::SignedWith>,
+    decision: &str,
+    ttl_secs: Option<u64>,
+    reason: Option<&str>,
+    relay: &str,
+) -> serde_json::Value {
+    let mut v = json!({ "signed": signed, "decision": decision, "ttl_secs": ttl_secs, "reason": reason, "relayed_by": relay });
+    if let Some(w) = verified {
+        v["signed_with"] = json!(w);
+    }
+    v
+}
+
+/// **A refusal on authority grounds before the preflight is recorded, counted and logged** (#911). The node promises
+/// to record what it decided at an enforcement point, and refusing a decider's decision as not authoritative here is
+/// a decision about authority. So each [`GrantRefusal::Authority`] the decision and revoke routes answer is counted
+/// under its code (`/stats` `grant_decisions_refused`), logged, and — where an action evaluator is attached, the
+/// enforcement point being configured — written to the evidence journal through [`ae_record`], as every evaluator
+/// decision is: a `Decided` record at `gateway:grants/issue`, its verdict the refusal's (`Deny`, or `Indeterminate`
+/// where authority could not be established — AE0 §9), `Execution::None`, the code in `checked` and the detail as its
+/// `reason`, no policy revision (no policy decided it), the presented `signed_decision` when there is one —
+/// [`AeEvidence::for_destination_refusal`](super::action_evaluator::AeEvidence::for_destination_refusal)'s shape. Its
+/// `resource` is the request's key, `grant/{holder segment}/{request}`: a refusal before the request record is read,
+/// or of a record that does not check, has no resource of the record's to name.
+///
+/// Every other refusal ([`GrantRefusal::Door`]) is not recorded here: a shape refusal, a request or grant that is not
+/// there (discovery, not authority — `docs/guide/20-authorising-actions.md`, act 5), a decision already in flight, or
+/// one after the preflight, which the preflight recorded.
+///
+/// **The subject is the bearer that presented the decision, never the decider it names** — for an unsigned decision
+/// the two are one. The signed body, with the decider and (where its signature verified) `signed_with`, is in
+/// `signed_decision`. A record's subject is history: the per-actor index observes every record at the point
+/// `gateway`, the same history the decider's own calls at `/mcp` and `/a2a` are counted in, and keeps at most
+/// `PER_ACTOR` entries per actor. Were a refusal written under the decider, a relay replaying one genuine signed
+/// decision — refused `already_answered` each time — or presenting forged ones could fill the decider's history with
+/// denials, evicting its permits and leaving its history-limited rules `Indeterminate`. Under the bearer, a flood is
+/// the flooder's own, and attributed to the credential that sent it.
+///
+/// Nothing here bounds the journal: each refusal costs one appended record, as each evaluator refusal at `/mcp` or
+/// `/a2a` does. The route admits only a bearer holding `grant:issue` or `grant:relay` (under `compliance`)
+/// (`docs/features/grants.md`).
+async fn record_refusal(
+    ctx: &Arc<TaskCtx>,
+    subject: &str,
+    decision: &str,
+    agent: &str,
+    request: &str,
+    refusal: &GrantRefusal,
+    signed_decision: Option<serde_json::Value>,
+) {
+    use super::action_evaluator as ae;
+    let GrantRefusal::Authority { code, detail, verdict, .. } = refusal else { return };
+    ctx.grant_decision_refusals.note(code);
+    tracing::warn!(code, subject, agent, request, decision, "a grant decision was refused on authority grounds before the evaluator ran: {detail}");
+    let Some(evaluator) = ctx.action_evaluator.get() else { return };
+    let operation = format!("grant.{decision}");
+    let resource = match super::gateway_authority::grant_holder_from_path(agent) {
+        Some((segment, _)) => format!("grant/{segment}/{request}"),
+        None => format!("grant/{agent}/{request}"),
+    };
+    let mapping = ae::evaluator_facts(evaluator, &operation, &resource).map_or_else(|| ae::ActionMapping::unmapped("", ""), |(_, m, _)| m);
+    let now_ms = ctx.hlc.decision_now_ms();
+    let operation_id = format!("gw:{}/{:016x}", ctx.node_id, mycelium_core::sim_seam::rng_u64_from("grant/refusal-record", 0));
+    let envelope = ae::ActionEnvelope {
+        attempt_id: format!("{operation_id}/00000000"),
+        operation_id,
+        actor: subject.to_string(),
+        via: ctx.node_id.clone(),
+        scopes: Vec::new(),
+        operation,
+        resource,
+        arguments_digest: super::gateway_authority::arguments_digest(&json!({ "agent": agent, "request": request })),
+        selected_arguments: serde_json::Map::new(),
+        mapping,
+        expected_policy_revision: None,
+        issued_at_ms: now_ms,
+        not_after_ms: now_ms,
+        mandate: None,
+        destination: None,
+        data_class: None,
+        correlation: None,
+        parent: None,
+        signed_with: None,
+    };
+    let decided = ae::Decision::new(*verdict, detail.clone(), "").checking([format!("{REFUSED_BEFORE_EVALUATION}{code}")]);
+    let mut evidence = ae::AeEvidence::for_decision(&envelope, &decided, ae::Execution::None, ENFORCEMENT_POINT_GRANT_ISSUE);
+    evidence.signed_decision = signed_decision;
+    if let Err(e) = ae_record(ctx, &evidence).await {
+        // The refusal stands either way: nothing runs on it.
+        tracing::warn!(code, subject, "a grant decision's refusal could not be recorded in the evidence journal; it is refused all the same: {e}");
+    }
+}
+
+/// The prefix of the one `checked` line a refusal's record carries before its code (#911): what tells it from a record
+/// the evaluator decided.
+pub(crate) const REFUSED_BEFORE_EVALUATION: &str = "refused before the evaluator: ";
+
+/// [`decision_actor`]'s checks. A refusal carries the decision's `signed_with` when its signature verified.
+#[allow(clippy::too_many_arguments)]
+fn decision_actor_checked(
+    ctx: &Arc<TaskCtx>,
+    caller: Option<&ResolvedPrincipal>,
+    agent: &str,
+    request: &str,
+    decision: &'static str,
+    ttl_secs: Option<u64>,
+    reason: Option<&str>,
+    signed: Option<&crate::agent::grant_decision::SignedDecision>,
+    body_shown: Option<&crate::agent::grant_decision::Shown>,
+) -> Result<DecisionActor, Box<(GrantRefusal, Option<crate::agent::grant_decision::SignedWith>)>> {
     use crate::agent::grant_decision::{self as gd, DecisionRefusal};
-    let refuse = |r: DecisionRefusal| Box::new(refused(r.status(), r.code(), r.detail()));
+    let refuse = |r: DecisionRefusal| Box::new((GrantRefusal::of_decision(r), None));
     // Under `compliance` the route granted the scope that admitted the request: `grant:issue` or `grant:relay`.
     #[cfg(feature = "compliance")]
     let relay_only = caller.is_none_or(|c| !c.scopes.iter().any(|s| s == "grant:issue" || s == "*"));
@@ -191,7 +321,7 @@ fn decision_actor(
         return Ok(DecisionActor { caller: caller.cloned(), relayed: None, unsigned: true, unnamed: decision != "revoke" && body_shown.is_none(), named: body_shown.cloned() });
     };
     if body_shown.is_some() {
-        return Err(Box::new(refused(StatusCode::BAD_REQUEST, "bad_request", "a signed decision names what its decider saw inside `signed` (signed.shown), never beside it")));
+        return Err(Box::new((GrantRefusal::door(StatusCode::BAD_REQUEST, "bad_request", "a signed decision names what its decider saw inside `signed` (signed.shown), never beside it"), None)));
     }
     // As I1's doors refuse a signed call (#754's review, finding 5): without an issuer no decider is a principal here.
     if ctx.config.gateway_identity_issuer.is_none() {
@@ -199,11 +329,11 @@ fn decision_actor(
     }
     // The holder the path names, as a principal: what the decider signed.
     let Some((_, holder)) = super::gateway_authority::grant_holder_from_path(agent) else {
-        return Err(Box::new(refused(StatusCode::BAD_REQUEST, "bad_request", format!("{agent} is neither a node principal, a client principal nor a client principal's hex segment"))));
+        return Err(Box::new((GrantRefusal::door(StatusCode::BAD_REQUEST, "bad_request", format!("{agent} is neither a node principal, a client principal nor a client principal's hex segment")), None)));
     };
     let signed_with = gd::verify(ctx, signed, &holder, request, decision, ttl_secs, reason, ctx.hlc.decision_now_ms()).map_err(refuse)?;
     if !decider_holds_grant_issue(ctx, &signed.decider) {
-        return Err(refuse(DecisionRefusal::DeciderLacksScope));
+        return Err(Box::new((GrantRefusal::of_decision(DecisionRefusal::DeciderLacksScope), Some(signed_with))));
     }
     // The grade this gateway's operator accepts for a consent principal (the maintainer, 2026-11-17: bound outside
     // the KV). `verify` established that the signed body and the certificate this node read name one grade; the
@@ -214,10 +344,11 @@ fn decision_actor(
     {
         ctx.client_certs.grade_not_accepted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tracing::warn!(decider = %signed.decider, certificate_grade = %signed_with.grade, accepted = %accepted, "consent decision refused: its certificate's grade is not the one gateway_consent_principals accepts for the principal");
-        return Err(refuse(DecisionRefusal::GradeNotAccepted(format!(
+        let refusal = DecisionRefusal::GradeNotAccepted(format!(
             "the decision is signed at the grade `{}`, the grade of {}'s consent certificate on record here; this gateway's gateway_consent_principals entry accepts `{accepted}` for it. If the key was re-certified, the certificate on record here is not the newest, or the entry's signed_with was not updated",
             signed_with.grade, signed.decider
-        ))));
+        ));
+        return Err(Box::new((GrantRefusal::of_decision(refusal), Some(signed_with))));
     }
     let relay = caller.map(|c| c.principal.clone()).unwrap_or_else(|| gateway_caller::PRINCIPAL_ANONYMOUS.to_string());
     Ok(DecisionActor {
@@ -292,8 +423,7 @@ fn held_until(ctx: &TaskCtx, relayed: Option<&Relayed>, bounds: &[u64]) -> u64 {
 fn fresh_under_claim(ctx: &TaskCtx, relayed: Option<&Relayed>, now_ms: u64) -> Result<(), GrantRefusal> {
     match relayed {
         Some(r) if !gateway_caller::client_issue_time_fresh(ctx, r.signed.t, now_ms) => {
-            let refusal = crate::agent::grant_decision::DecisionRefusal::Stale;
-            Err(GrantRefusal::door(refusal.status(), refusal.code(), refusal.detail()))
+            Err(GrantRefusal::of_decision(crate::agent::grant_decision::DecisionRefusal::Stale))
         }
         _ => Ok(()),
     }
@@ -317,7 +447,8 @@ fn fence(ctx: &TaskCtx, relayed: Option<&Relayed>, key: &str) -> Result<(), Gran
     let Some(from) = ctx.grant_decisions_spent.fenced(r.signed.t, ahead) else { return Ok(()) };
     ctx.grant_decisions_spent.count(crate::agent::grant_spent::Refusal::BeforeStart);
     tracing::warn!(key, t = r.signed.t, from, "a signed grant decision an earlier process could have admitted was refused: this node cannot remember what it answered before it started");
-    Err(GrantRefusal::door(
+    // `Indeterminate` (#911): whether an earlier process answered it is what this node cannot establish.
+    Err(GrantRefusal::authority(
         StatusCode::CONFLICT,
         "decision_predates_start",
         if from == u64::MAX {
@@ -325,6 +456,7 @@ fn fence(ctx: &TaskCtx, relayed: Option<&Relayed>, key: &str) -> Result<(), Gran
         } else {
             format!("the decision was signed at {} and could have been answered before this node started; it cannot vouch for the answers an earlier process gave (no [persistence], a journal created at this start, or an entry it could not read), so it admits only issues signed at or after {from} — sign it again then", r.signed.t)
         },
+        super::action_evaluator::Verdict::Indeterminate,
     ))
 }
 
@@ -335,7 +467,7 @@ fn fence(ctx: &TaskCtx, relayed: Option<&Relayed>, key: &str) -> Result<(), Gran
 fn answered_off_record(ctx: &TaskCtx, key: &str, answer: crate::agent::grant_spent::Answer, code: &'static str) -> GrantRefusal {
     ctx.grant_decisions_spent.count(crate::agent::grant_spent::Refusal::AnsweredOffRecord);
     tracing::warn!(key, answer = answer.label(), "a grant decision for a request this node already answered, whose answer the KV no longer holds: refused from this node's own record");
-    GrantRefusal::door(StatusCode::CONFLICT, code, format!("{key} was already answered at this node ({}): its own record of the answer holds it, though the KV holds no record of it — removed (a member's tombstone, the collector), or never written (the node stopped between its journal and its KV write)", answer.label()))
+    GrantRefusal::authority(StatusCode::CONFLICT, code, format!("{key} was already answered at this node ({}): its own record of the answer holds it, though the KV holds no record of it — removed (a member's tombstone, the collector), or never written (the node stopped between its journal and its KV write)", answer.label()), super::action_evaluator::Verdict::Deny)
 }
 
 /// The consent grade this gateway's `gateway_consent_principals` entry accepts for the consent principal `decider`
@@ -398,6 +530,10 @@ pub(crate) enum GrantRefusal {
     Door { status: StatusCode, code: &'static str, detail: String },
     /// The evaluator's: the issuer is not admitted to this answer on this resource.
     Policy { reason: &'static str, detail: String, data: serde_json::Value },
+    /// The door's, **on authority grounds, before the evaluator** (#911): the decision presented does not carry
+    /// authority here (`Deny`), or this node could not establish whether it does (`Indeterminate`). Answered as a
+    /// door's refusal is; recorded, counted and logged where it is answered ([`record_refusal`]).
+    Authority { status: StatusCode, code: &'static str, detail: String, verdict: super::action_evaluator::Verdict },
 }
 
 impl GrantRefusal {
@@ -405,10 +541,20 @@ impl GrantRefusal {
         GrantRefusal::Door { status, code, detail: detail.into() }
     }
 
+    /// A refusal on authority grounds before the evaluator, with the verdict its record carries (#911).
+    fn authority(status: StatusCode, code: &'static str, detail: impl Into<String>, verdict: super::action_evaluator::Verdict) -> Self {
+        GrantRefusal::Authority { status, code, detail: detail.into(), verdict }
+    }
+
+    /// A [`DecisionRefusal`](crate::agent::grant_decision::DecisionRefusal), as a refusal on authority grounds.
+    fn of_decision(r: crate::agent::grant_decision::DecisionRefusal) -> Self {
+        Self::authority(r.status(), r.code(), r.detail(), r.verdict())
+    }
+
     /// The door's answer.
     fn into_response(self) -> axum::response::Response {
         match self {
-            GrantRefusal::Door { status, code, detail } => refused(status, code, detail),
+            GrantRefusal::Door { status, code, detail } | GrantRefusal::Authority { status, code, detail, .. } => refused(status, code, detail),
             GrantRefusal::Policy { reason, detail, data } => (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "error": reason, "detail": detail, "data": data }))).into_response(),
         }
     }
@@ -417,7 +563,7 @@ impl GrantRefusal {
 impl std::fmt::Display for GrantRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            GrantRefusal::Door { code, detail, .. } => write!(f, "{code}: {detail}"),
+            GrantRefusal::Door { code, detail, .. } | GrantRefusal::Authority { code, detail, .. } => write!(f, "{code}: {detail}"),
             GrantRefusal::Policy { reason, detail, .. } => write!(f, "{reason}: {detail}"),
         }
     }
@@ -441,7 +587,7 @@ pub(super) async fn gw_grant_decide(
         "refuse" => ("refuse", None, body.reason.clone()),
         other => return refused(StatusCode::BAD_REQUEST, "bad_request", format!("decision must be \"issue\" or \"refuse\", not {other:?}")),
     };
-    let actor = match decision_actor(&ctx.agent_ctx, caller.as_ref(), &agent, &request, decision_word, ttl, reason.as_deref(), body.signed.as_ref(), body.shown.as_ref()) {
+    let actor = match decision_actor(&ctx.agent_ctx, caller.as_ref(), &agent, &request, decision_word, ttl, reason.as_deref(), body.signed.as_ref(), body.shown.as_ref()).await {
         Ok(a) => a,
         Err(refusal) => return *refusal,
     };
@@ -485,8 +631,42 @@ fn shown_field(shown: &crate::agent::grant_decision::Shown, field: &str) -> Stri
 /// never recomputed — and a difference is `409 decision_names_another_request`, naming the field, counted; a block
 /// whose `request_expires_at_ms` has passed is `410 expired`, from the signed value. The route refuses a decision
 /// naming nothing before this, unless the gateway accepts one (D2); the `grant` fault class passes `None`.
+///
+/// A refusal on authority grounds before the preflight is recorded, counted and logged ([`record_refusal`], #911),
+/// with the bearer as its subject: the relay of a signed decision (`relayed`), else `caller`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn decide_grant(
+    ctx: &Arc<TaskCtx>,
+    caller: Option<&ResolvedPrincipal>,
+    relayed: Option<&Relayed>,
+    named: Option<&crate::agent::grant_decision::Shown>,
+    agent: &str,
+    request: &str,
+    decision: GrantDecision,
+) -> Result<GrantOutcome, GrantRefusal> {
+    let word = match decision {
+        GrantDecision::Issue { .. } => "issue",
+        GrantDecision::Refuse { .. } => "refuse",
+    };
+    let answered = decide_grant_checked(ctx, caller, relayed, named, agent, request, decision).await;
+    if let Err(refusal) = &answered {
+        let subject = presenter(caller, relayed);
+        record_refusal(ctx, &subject, word, agent, request, refusal, relayed.map(Relayed::evidence)).await;
+    }
+    answered
+}
+
+/// Who presented a decision at this node: the relay of a signed one, else the caller (#911).
+fn presenter(caller: Option<&ResolvedPrincipal>, relayed: Option<&Relayed>) -> String {
+    match relayed {
+        Some(r) => r.relay.clone(),
+        None => caller.map(|c| c.principal.clone()).unwrap_or_else(|| gateway_caller::PRINCIPAL_ANONYMOUS.to_string()),
+    }
+}
+
+/// [`decide_grant`]'s decision, without the record of a refusal before the preflight.
+#[allow(clippy::too_many_arguments)]
+async fn decide_grant_checked(
     ctx: &Arc<TaskCtx>,
     caller: Option<&ResolvedPrincipal>,
     relayed: Option<&Relayed>,
@@ -512,16 +692,16 @@ pub(crate) async fn decide_grant(
     // and is never fed as a possession key, so a grant issued to it could never be presented. Refused by name, before
     // the request is read — reaching here takes a request record a member wrote under a `consent:` holder.
     if crate::agent::grant_decision::is_consent_principal(&holder_principal) {
-        return Err(GrantRefusal::door(StatusCode::CONFLICT, "consent_holder", format!("{holder_principal} is a consent principal: it decides grants and never holds one, since a consent key proves no possession")));
+        return Err(GrantRefusal::authority(StatusCode::CONFLICT, "consent_holder", format!("{holder_principal} is a consent principal: it decides grants and never holds one, since a consent key proves no possession"), super::action_evaluator::Verdict::Deny));
     }
     let is_client = !holder_principal.starts_with("node:");
     if is_client {
         // A client holder must be able to prove possession: its certificate is on record here.
         if crate::agent::client_cert::current_mark(ctx, &holder_principal).is_none() {
-            return Err(GrantRefusal::door(StatusCode::CONFLICT, "not_a_member", format!("{holder_principal} has no client certificate on record here; a grant held by a client is issued only to a principal whose current key this node knows")));
+            return Err(GrantRefusal::authority(StatusCode::CONFLICT, "not_a_member", format!("{holder_principal} has no client certificate on record here; a grant held by a client is issued only to a principal whose current key this node knows"), super::action_evaluator::Verdict::Deny));
         }
     } else if holder_principal != gateway_caller::node_principal(&ctx.node_id) && !is_member_agent(ctx, &holder_principal) {
-        return Err(GrantRefusal::door(StatusCode::CONFLICT, "not_a_member", format!("{agent} is neither this node's agent nor a fleet member whose identity key this node holds; a grant is issued for an agent on a member node")));
+        return Err(GrantRefusal::authority(StatusCode::CONFLICT, "not_a_member", format!("{agent} is neither this node's agent nor a fleet member whose identity key this node holds; a grant is issued for an agent on a member node"), super::action_evaluator::Verdict::Deny));
     }
     let key = format!("grant/{segment}/{request}");
     // Before the answer is read, held until it is written (#754's review, finding 1).
@@ -531,14 +711,14 @@ pub(crate) async fn decide_grant(
     };
     let rec: serde_json::Value = match serde_json::from_slice(&bytes) {
         Ok(v) => v,
-        Err(e) => return Err(GrantRefusal::door(StatusCode::CONFLICT, "unreadable_request", format!("{key}: {e}"))),
+        Err(e) => return Err(GrantRefusal::authority(StatusCode::CONFLICT, "unreadable_request", format!("{key}: {e}"), super::action_evaluator::Verdict::Indeterminate)),
     };
     let now_ms = ctx.hlc.decision_now_ms();
     let (Some(tool), Some(digest), Some(resource)) = (rec["tool"].as_str(), rec["arguments_digest"].as_str(), rec["resource"].as_str()) else {
-        return Err(GrantRefusal::door(StatusCode::CONFLICT, "unreadable_request", format!("{key} lacks tool, arguments_digest or resource")));
+        return Err(GrantRefusal::authority(StatusCode::CONFLICT, "unreadable_request", format!("{key} lacks tool, arguments_digest or resource"), super::action_evaluator::Verdict::Indeterminate));
     };
     // The record against itself (I7-S; the owner-signed rule's check of a body against its path), for every decision.
-    let disagrees = |field: &str, why: String| Err(GrantRefusal::door(StatusCode::CONFLICT, "unreadable_request", format!("{key}: the record's {field} {why}")));
+    let disagrees = |field: &str, why: String| Err(GrantRefusal::authority(StatusCode::CONFLICT, "unreadable_request", format!("{key}: the record's {field} {why}"), super::action_evaluator::Verdict::Indeterminate));
     if rec["request"].as_str() != Some(request) {
         return disagrees("request", format!("is {}, not the path's {request}", rec["request"]));
     }
@@ -558,7 +738,7 @@ pub(crate) async fn decide_grant(
         let held = crate::agent::grant_decision::Shown::new(tool, resource, digest, rec["expires_at_ms"].as_u64().unwrap_or(0));
         if let Some(field) = named.differs_from(&held) {
             ctx.unsigned_actions.note_naming_another(field);
-            return Err(GrantRefusal::door(StatusCode::CONFLICT, "decision_names_another_request", format!("the decision names {field} {}; this node's record {key} names {} — the record was rewritten after the decider read it, or the decision is for another request", shown_field(named, field), shown_field(&held, field))));
+            return Err(GrantRefusal::authority(StatusCode::CONFLICT, "decision_names_another_request", format!("the decision names {field} {}; this node's record {key} names {} — the record was rewritten after the decider read it, or the decision is for another request", shown_field(named, field), shown_field(&held, field)), super::action_evaluator::Verdict::Deny));
         }
     }
     // An answer already written is said as such, before any expiry: an honest re-send after the window is told it
@@ -573,15 +753,15 @@ pub(crate) async fn decide_grant(
         return Err(answered_off_record(ctx, &key, answer, "already_answered"));
     }
     if on_record {
-        return Err(GrantRefusal::door(StatusCode::CONFLICT, "already_answered", format!("{key} was already issued or refused")));
+        return Err(GrantRefusal::authority(StatusCode::CONFLICT, "already_answered", format!("{key} was already issued or refused"), super::action_evaluator::Verdict::Deny));
     }
     if let Some(named) = named
         && named.request_expires_at_ms <= now_ms
     {
-        return Err(GrantRefusal::door(StatusCode::GONE, "expired", format!("{key} expired at {} by the decision's own block; the agent has refused the call", named.request_expires_at_ms)));
+        return Err(GrantRefusal::authority(StatusCode::GONE, "expired", format!("{key} expired at {} by the decision's own block; the agent has refused the call", named.request_expires_at_ms), super::action_evaluator::Verdict::Deny));
     }
     if rec["expires_at_ms"].as_u64().is_none_or(|e| e <= now_ms) {
-        return Err(GrantRefusal::door(StatusCode::GONE, "expired", format!("{key} expired; the agent has refused the call")));
+        return Err(GrantRefusal::authority(StatusCode::GONE, "expired", format!("{key} expired; the agent has refused the call"), super::action_evaluator::Verdict::Deny));
     }
     let request_expires_ms = rec["expires_at_ms"].as_u64().unwrap_or(0);
     if matches!(decision, GrantDecision::Issue { .. }) {
@@ -598,7 +778,7 @@ pub(crate) async fn decide_grant(
             && !super::gateway_authority::recorded_digest_matches(&rec["arguments_digest"], shown)
         {
             ctx.unsigned_actions.note_issue_arguments_unverified();
-            return Err(GrantRefusal::door(StatusCode::CONFLICT, "arguments_unverified", format!("{key}: the arguments it records hash to no RFC 8785 digest it names (a request recorded under the pre-I3 digest is refused since identity-and-lifecycle §9 O5); ask again for a new request")));
+            return Err(GrantRefusal::authority(StatusCode::CONFLICT, "arguments_unverified", format!("{key}: the arguments it records hash to no RFC 8785 digest it names (a request recorded under the pre-I3 digest is refused since identity-and-lifecycle §9 O5); ask again for a new request"), super::action_evaluator::Verdict::Deny));
         }
         fence(ctx, relayed, &key)?;
     }
@@ -1068,7 +1248,7 @@ pub(super) async fn gw_grant_revoke(
 ) -> axum::response::Response {
     let caller = caller.map(|Extension(c)| c);
     let body = body.map(|Json(b)| b).unwrap_or_default();
-    let actor = match decision_actor(&ctx.agent_ctx, caller.as_ref(), &agent, &request, "revoke", None, body.reason.as_deref(), body.signed.as_ref(), None) {
+    let actor = match decision_actor(&ctx.agent_ctx, caller.as_ref(), &agent, &request, "revoke", None, body.reason.as_deref(), body.signed.as_ref(), None).await {
         Ok(a) => a,
         Err(refusal) => return *refusal,
     };
@@ -1087,7 +1267,20 @@ pub(super) async fn gw_grant_revoke(
 /// route (the `grant` fault class). The next checkpoint for the grant's scope names the term, is offered to this
 /// node's authority (whose sweep stops work running under the grant) and written beside the grant; `…/revoked`
 /// names who and why.
+///
+/// A refusal on authority grounds before the preflight is recorded, counted and logged ([`record_refusal`], #911),
+/// as [`decide_grant`]'s are.
 pub(crate) async fn revoke_grant(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrincipal>, relayed: Option<&Relayed>, agent: &str, request: &str, reason: Option<String>) -> Result<GrantOutcome, GrantRefusal> {
+    let answered = revoke_grant_checked(ctx, caller, relayed, agent, request, reason).await;
+    if let Err(refusal) = &answered {
+        let subject = presenter(caller, relayed);
+        record_refusal(ctx, &subject, "revoke", agent, request, refusal, relayed.map(Relayed::evidence)).await;
+    }
+    answered
+}
+
+/// [`revoke_grant`]'s decision, without the record of a refusal before the preflight.
+async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrincipal>, relayed: Option<&Relayed>, agent: &str, request: &str, reason: Option<String>) -> Result<GrantOutcome, GrantRefusal> {
     let issuer = caller.map(|c| c.principal.clone()).unwrap_or_else(|| gateway_caller::PRINCIPAL_ANONYMOUS.to_string());
     if request.contains('/') || agent.is_empty() || request.is_empty() {
         return Err(GrantRefusal::door(StatusCode::BAD_REQUEST, "bad_request", "the agent is named and the request is one key segment"));
@@ -1113,7 +1306,7 @@ pub(crate) async fn revoke_grant(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPri
     // rule's (c)); nothing is revoked on its strength.
     let unreadable = |detail: String| {
         super::gateway_authority::IssuedRefused::note(&ctx.grant_issued_refused.revoke);
-        GrantRefusal::door(StatusCode::CONFLICT, "unreadable_grant", detail)
+        GrantRefusal::authority(StatusCode::CONFLICT, "unreadable_grant", detail, super::action_evaluator::Verdict::Indeterminate)
     };
     let grant: SignedMandateGrant = match serde_json::from_slice(&bytes) {
         Ok(g) => g,
@@ -1121,12 +1314,12 @@ pub(crate) async fn revoke_grant(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPri
     };
     let this_node = gateway_caller::node_principal(&ctx.node_id);
     if grant.mandate.established_by.as_str() != this_node {
-        return Err(GrantRefusal::door(StatusCode::CONFLICT, "not_the_issuer", format!("the grant was issued by {}; revoke it at that node — only the issuer's key signs the checkpoint that revokes it", grant.mandate.established_by.as_str())));
+        return Err(GrantRefusal::authority(StatusCode::CONFLICT, "not_the_issuer", format!("the grant was issued by {}; revoke it at that node — only the issuer's key signs the checkpoint that revokes it", grant.mandate.established_by.as_str()), super::action_evaluator::Verdict::Deny));
     }
     // The record is this node's own signature, or it is not this node's grant: a record any member overwrote under the
     // key is not one this node revokes or reads its resource from (#743's review, item 1).
     let Some(tls) = ctx.tls.get() else {
-        return Err(GrantRefusal::door(StatusCode::FORBIDDEN, "no_identity", "revoking a grant needs this node's identity ([tls]) to sign the checkpoint"));
+        return Err(GrantRefusal::authority(StatusCode::FORBIDDEN, "no_identity", "revoking a grant needs this node's identity ([tls]) to sign the checkpoint", super::action_evaluator::Verdict::Indeterminate));
     };
     // Any key this node has held counts, not only the current one: a grant issued before a `rotate_identity` is still
     // this node's to revoke (#743's review, round 2). Bytes no key of this node signed are refused.
@@ -1144,7 +1337,7 @@ pub(crate) async fn revoke_grant(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPri
         return Err(unreadable(format!("{key}/issued is the grant for term {} (scope {}), not for request {request}: nothing is revoked", grant.mandate.term.as_str(), grant.mandate.scope)));
     }
     if mycelium_core::ops::kv_get(ctx, &format!("{key}/revoked")).is_some() {
-        return Err(GrantRefusal::door(StatusCode::CONFLICT, "already_revoked", format!("{key} was already revoked")));
+        return Err(GrantRefusal::authority(StatusCode::CONFLICT, "already_revoked", format!("{key} was already revoked"), super::action_evaluator::Verdict::Deny));
     }
     if revoked_before {
         spent.restated.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1153,7 +1346,7 @@ pub(crate) async fn revoke_grant(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPri
     // The tool and the resource come from the **signed** grant — its one enumerated operation and its holder — not
     // from the request record, which any member can overwrite and which may be absent here (#678's review, finding 6).
     let Some(tool) = grant.mandate.operations.iter().find_map(|op| op.strip_prefix("tools/call:tool:").map(str::to_string)) else {
-        return Err(GrantRefusal::door(StatusCode::CONFLICT, "unreadable_grant", "the grant enumerates no tool call"));
+        return Err(GrantRefusal::authority(StatusCode::CONFLICT, "unreadable_grant", "the grant enumerates no tool call", super::action_evaluator::Verdict::Indeterminate));
     };
     // The resource the decision evaluates against is the one the issue evaluated, signed into the grant
     // (`bound:resource:`) — never a live re-scan, so a revocation needs no provider (#743's review, item 1). A grant
@@ -1161,7 +1354,7 @@ pub(crate) async fn revoke_grant(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPri
     let resource = match (grant.mandate.grant_resource(), grant.mandate.holder.as_str().strip_prefix("node:")) {
         (Some(r), _) => r.to_string(),
         (None, Some(agent_node)) => format!("tool:{tool}@{agent_node}"),
-        (None, None) => return Err(GrantRefusal::door(StatusCode::CONFLICT, "unreadable_grant", "the grant names no resource and its holder is not a node principal")),
+        (None, None) => return Err(GrantRefusal::authority(StatusCode::CONFLICT, "unreadable_grant", "the grant names no resource and its holder is not a node principal", super::action_evaluator::Verdict::Indeterminate)),
     };
     let now_ms = ctx.hlc.decision_now_ms();
     let arguments = json!({ "tool": tool, "agent": holder_principal, "request": request });
@@ -1381,7 +1574,7 @@ mod freshness_edge_tests {
         let edge = at(now - behind);
         let refused = fresh_under_claim(ctx, Some(&past), now).err().map(|r| r.to_string());
         assert!(refused.as_deref().is_some_and(|r| r.starts_with("stale")), "STALE under the claim: {refused:?}");
-        assert!(matches!(&fresh_under_claim(ctx, Some(&past), now), Err(super::GrantRefusal::Door { status, .. }) if status.as_u16() == 403));
+        assert!(matches!(&fresh_under_claim(ctx, Some(&past), now), Err(super::GrantRefusal::Authority { status, .. }) if status.as_u16() == 403));
         assert!(fresh_under_claim(ctx, Some(&edge), now).is_ok(), "the edge itself is fresh");
         let t = now - behind;
         assert_eq!(held_until(ctx, Some(&edge), &[]), t + behind + 1, "HELD past the last instant freshness admits");
