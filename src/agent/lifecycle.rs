@@ -65,6 +65,9 @@ pub(super) struct Prepared {
     /// #995's head journal, opened for the sink drain `start_commit` spawns.
     #[cfg(feature = "compliance")]
     audit_head_journal: Option<super::audit::HeadJournal>,
+    /// The audit sink as the prepare read it, once: the drain is spawned for this one only.
+    #[cfg(feature = "compliance")]
+    audit_sink: Option<Arc<dyn super::audit::AuditSink>>,
 }
 
 /// The TLS identity [`GossipAgent::prepare_identity`] loaded and checked, and the key history it republishes.
@@ -961,6 +964,11 @@ impl GossipAgent {
         // with the other refusals (#1069): a journal opened and then refused below (the startup snapshot) is dropped with
         // the prepare, and its lock with it; nothing is deleted. The journal is read only for a node with a TLS identity,
         // as before (`restore_chain_head`, in `start_commit`, needs it installed).
+        // The sink, read once (#1082's review): the drain `start_commit` spawns is for this sink, the one the head journal
+        // below is opened for. A sink attached from another task after this read — during the startup snapshot, say —
+        // gets no drain, as a sink attached after `start()` does (`audit.sink`), and never a drain without its journal.
+        #[cfg(feature = "compliance")]
+        let audit_sink = self.task_ctx.audit_sink.get().cloned();
         #[cfg(feature = "compliance")]
         let audit_head_journal: Option<super::audit::HeadJournal> = match identity {
             Some(_) => {
@@ -968,7 +976,7 @@ impl GossipAgent {
                     field: "persistence",
                     reason: format!("the audit head journal cannot be read: {e}"),
                 })?;
-                match (&self.config.persistence, self.task_ctx.audit_sink.get()) {
+                match (&self.config.persistence, &audit_sink) {
                     (Some(p), Some(_)) => {
                         let path = super::audit::head_journal_path(p, &self.node_id);
                         Some(super::audit::HeadJournal::open(&path, journaled.map(|(seq, _)| seq)).map_err(|e| GossipError::InvalidField {
@@ -1050,6 +1058,8 @@ impl GossipAgent {
             bulk_client,
             #[cfg(feature = "compliance")]
             audit_head_journal,
+            #[cfg(feature = "compliance")]
+            audit_sink,
         })
     }
 
@@ -1130,6 +1140,8 @@ impl GossipAgent {
             bulk_client,
             #[cfg(feature = "compliance")]
             mut audit_head_journal,
+            #[cfg(feature = "compliance")]
+            audit_sink,
         } = prepared;
         if let Some(handle) = wal {
             let _ = self.task_ctx.wal.set(handle);
@@ -1267,7 +1279,7 @@ impl GossipAgent {
         // seal_and_write mirrors into, and drain it to the sink on a dedicated task (off the write
         // path). The hash-chain stays authoritative; the sink is a SIEM/WORM mirror.
         #[cfg(feature = "compliance")]
-        if let Some(sink) = self.task_ctx.audit_sink.get().cloned() {
+        if let Some(sink) = audit_sink {
             let (tx, mut rx) =
                 tokio::sync::mpsc::channel::<super::audit::SignedAuditRecord>(4096);
             let _ = self.task_ctx.audit_sink_tx.set(tx);

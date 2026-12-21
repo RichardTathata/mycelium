@@ -523,3 +523,29 @@ async fn a_start_refused_by_an_unreadable_audit_head_journal_leaves_the_agent_as
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// **#1082's review: the sink is read once.** A sink attached from another task after the prepare read it (here from
+/// the hook between prepare and commit, after the startup snapshot) gets no drain — as a sink attached after
+/// `start()` does — rather than a drain with no head journal, which would offer records unjournaled under
+/// `[persistence]` while `audit.sink` reads enforced. Before the fix the commit read the sink again and spawned that
+/// drain.
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn a_sink_attached_during_the_start_gets_no_drain_without_its_head_journal() {
+    let root = fresh("audit-sink-late");
+    let base = root.join("persist");
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    super::lifecycle::TEST_BEFORE_COMMIT.pin().insert(id.to_string(), std::sync::Arc::new(|a: &GossipAgent| {
+        a.with_audit_sink(std::sync::Arc::new(NowhereSink));
+    }));
+    let a = GossipAgent::new(id.clone(), with_tls(config(port, Some(&base)), &root));
+    let r = a.start().await;
+    super::lifecycle::TEST_BEFORE_COMMIT.pin().remove(&id.to_string());
+    r.expect("the start comes up");
+    let head = base.join(id.to_string()).join("audit").join("head.journal");
+    assert!(a.task_ctx.audit_sink_tx.get().is_none(), "a sink the prepare did not see gets no drain");
+    assert!(!head.exists(), "and no head journal was opened for it");
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
