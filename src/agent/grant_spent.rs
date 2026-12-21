@@ -194,7 +194,7 @@ impl SpentDecisions {
     /// **A journal that does not exist remembers nothing** (#886's review, finding 1): it may have been deleted with
     /// the WAL kept, so the KV comes back with answers this node no longer knows it gave. The memory then remembers
     /// only from this start on, and the start fence stands — so a node's **first** start under `[persistence]` pays one
-    /// fence window too. From the next start on the file exists.
+    /// fence window too. A later start remembers once the journal holds an answer (below).
     ///
     /// **Nor does an empty one** (#1069's review, round 2): a file can exist with no entry in it — created by a start
     /// that was then refused, or by a node that answered nothing — and existence alone is not memory of an earlier
