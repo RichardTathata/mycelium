@@ -10956,7 +10956,8 @@ decode), a record naming another seq or node, or a tombstone. A held slot is nev
 - **Linked across a held slot.** A record of this node, signed under its keys, whose previous verified record is
   separated from it only by held slots, is linked even though its `prev_hash` names a record the store does not hold
   (the superseded record, which only the sink has, or a record a member deleted). It is listed apart in
-  `AuditSegments::linked_across_held` (a new public field; the struct is `#[non_exhaustive]`), not in `unverified`,
+  `AuditSegments::linked_across_held` (a new public field; the struct is `#[non_exhaustive]`) and in `GET /gateway/audit`
+  `segments.linked_across_held` / `linked_across_held_seqs` (new), not in `unverified`,
   and `audit_verify` still answers the `SequenceGap` it crosses. Every other link check is as strict as before.
 - **Bounded run lists.** The skipped runs a node keeps for its report are capped (1 024 per list, 256 per seal);
   what does not fit is still counted, and `GET /stats` **`audit_skipped_runs_overflow`** (new) says how often.
@@ -11003,6 +11004,7 @@ journal), two new `/stats` fields, a new public field on a `#[non_exhaustive]` s
   recover_chain_head_anchors_at_a_checkpoint_or_reports_the_gap a_superseded_seal_still_reaches_the_sink`.
 - **Code:** `src/agent/audit.rs` (`Slot`, `first_free`, `HeadJournal`, `walk`, `recover_chain_head`),
   `src/agent/lifecycle.rs` (the journal opened at `start()`, the drain), `src/agent/http/node.rs` (`/stats`),
+  `src/agent/http/compliance.rs` (`GET /gateway/audit`),
   `src/agent/guarantee.rs` (`audit.sink` rev 3).
 
 Wire **v12** unchanged.

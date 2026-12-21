@@ -324,8 +324,7 @@ on `38da0472`):
 - **N-C, revised (the N-A–N-D check's high):** a cap that refused to seal let 4 097 cheap writes stop a node's audit
   trail. A seal never refuses because of planted records: it finds the first free slot outside the audit lock in one
   ordered pass (the lock held only for an O(1) check of the head's slot per attempt — measured: under 50 ms of lock
-  wait while one seal steps over a 50 000-record run), seals there, and reports the run; garbage occupies nothing (until #995: since then garbage, a record naming another
-  seq or node and a tombstone hold their slot, never sealed at, `deprecations.md` §245).
+  wait while one seal steps over a 50 000-record run), seals there, and reports the run; garbage occupies nothing.
   The look-ahead is slot by slot from the head (O(run), not O(stream): one planted record on a 20 000-record stream,
   0.7 ms against 170 ms), and scan-then-recheck retries are capped at 8 before the slot is found under the lock.
 - **N-D:** kept, unverified records stay until an operator removes them; `docs/operations/audit.md` says how.

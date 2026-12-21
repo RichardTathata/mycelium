@@ -56,7 +56,8 @@ highest `seq` the journal holds and links to that record — so a record the nod
 whose checkpoint was removed. A journal that does not read refuses the start, naming it. The record after a
 superseded seal links to the superseded record, which the store does not hold; the node's own stream reads it as
 **linked across a held slot** — signed by the node, every slot between it and the previous record held — not as
-unverified (`AuditSegments::linked_across_held`), and `audit_verify` names the gap it crosses. A stream reads
+unverified (`AuditSegments::linked_across_held`; `GET /gateway/audit` `segments.linked_across_held` and
+`linked_across_held_seqs`), and `audit_verify` names the gap it crosses. A stream reads
 **segment by segment** (`GossipAgent::audit_segments`, `GET /gateway/audit` `segments`): the verified
 prefix and the tail linked to it verify; the planted records do not. `audit_prune_to_checkpoint`
 prunes only records that verify. Without persistence there

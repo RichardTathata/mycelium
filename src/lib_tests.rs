@@ -24429,12 +24429,13 @@ async fn a_seq_is_not_reused_after_its_record_tombstone_and_checkpoint_are_gone(
 /// superseded seal links to the superseded record, which only the sink holds; the node's own stream reported it, and
 /// every record after it, unverified for good. It is now linked across the held slot — signed by the node, and every
 /// slot between it and the previous record held — and reported apart; the sink's export verifies as one chain. Seen
-/// failing first: the local stream read seq 2 unverified.
+/// failing first: the local stream read seq 2 unverified; and `GET /gateway/audit`'s `segments` had no
+/// `linked_across_held` (seen failing with the field removed).
 #[cfg(all(feature = "compliance", unix))]
 #[tokio::test]
 async fn a_superseded_slot_leaves_one_linear_chain_without_a_restart() {
     use crate::{AuditAction, AuditOutcome};
-    let (id, cfg, base, _http) = audit_test_node("q1073-linear");
+    let (id, cfg, base, http_port) = audit_test_node("q1073-linear");
     let got = Arc::new(std::sync::Mutex::new(Vec::new()));
     let a = sink_node(&cfg, &id, &got).await;
     a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap();
@@ -24446,8 +24447,15 @@ async fn a_superseded_slot_leaves_one_linear_chain_without_a_restart() {
     let keys = crate::agent::helpers::history_verifying_keys(&a.task_ctx, &id);
     let local = a.audit_segments(&id);
     let verified = a.audit_verify(&id);
+    // The HTTP door reads the same segments: a record linked across a held slot is counted, not lost between the
+    // verified count and `unverified`.
+    let audit: serde_json::Value = reqwest::Client::new().get(format!("http://127.0.0.1:{http_port}/gateway/audit?node={id}"))
+        .header(axum::http::header::AUTHORIZATION, "Bearer auditor").send().await.unwrap().json().await.unwrap();
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&base);
+    let seg = &audit["streams"][0]["segments"];
+    assert_eq!((seg["verified"].clone(), seg["unverified"].clone(), seg["linked_across_held"].clone(), seg["linked_across_held_seqs"].clone()),
+        (serde_json::json!(3), serde_json::json!(0), serde_json::json!(1), serde_json::json!([2])), "GET /gateway/audit shows the link across the held slot: {seg}");
     let mut exported = got.lock().unwrap().clone();
     exported.sort_by_key(|r| r.record.seq);
     let sink = crate::verify_linked(&exported, &id, &keys, 0, [0u8; 32]);
