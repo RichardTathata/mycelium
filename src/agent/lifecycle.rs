@@ -925,8 +925,33 @@ impl GossipAgent {
         // can seal — after the identity is loaded (the records are verified under its keys) and the
         // persisted state replayed. Without this a restarted node sealed seq 0 again and LWW
         // overwrote its own genesis record (see `audit::restore_chain_head`).
+        // #995 (#1073's review, findings 1–3): the node-local head journal — what this node offered to the sink — is read
+        // first and resumed past, so no seq it offered is signed again whatever the store kept. An unreadable journal
+        // refuses the start: the head would be a guess. The drain writes it only with a sink and `[persistence]`.
+        #[cfg(feature = "compliance")]
+        let mut audit_head_journal: Option<super::audit::HeadJournal> = None;
         #[cfg(feature = "compliance")]
         if self.task_ctx.tls.get().is_some() {
+            let journaled = match super::audit::journaled_head(&self.task_ctx) {
+                Ok(j) => j,
+                Err(e) => {
+                    self.state.store(AgentState::Idle as u8, Ordering::Release);
+                    return Err(GossipError::InvalidField { field: "persistence", reason: format!("the audit head journal cannot be read: {e}") });
+                }
+            };
+            if let (Some(p), Some(_)) = (&self.config.persistence, self.task_ctx.audit_sink.get()) {
+                let path = super::audit::head_journal_path(p, &self.node_id);
+                match super::audit::HeadJournal::open(&path, journaled.map(|(seq, _)| seq)) {
+                    Ok(j) => audit_head_journal = Some(j),
+                    Err(e) => {
+                        self.state.store(AgentState::Idle as u8, Ordering::Release);
+                        return Err(GossipError::InvalidField {
+                            field: "persistence",
+                            reason: format!("the audit head journal {} cannot be opened: {e}", path.display()),
+                        });
+                    }
+                }
+            }
             super::audit::restore_chain_head(&self.task_ctx);
         }
 
@@ -975,14 +1000,26 @@ impl GossipAgent {
             let _ = self.task_ctx.audit_sink_tx.set(tx);
             let mut srx = self.shutdown_tx.subscribe();
             let ctx = Arc::clone(&self.task_ctx);
+            let mut head_journal = audit_head_journal.take();
             self.spawn_task(async move {
                 loop {
-                    tokio::select! {
-                        _ = srx.wait_for(|v| *v) => break,
-                        rec = rx.recv() => match rec {
-                            Some(r) => sink.export(&r),
-                            None    => break,
-                        }
+                    let rec = tokio::select! {
+                        _ = srx.wait_for(|v| *v) => None,
+                        rec = rx.recv() => rec,
+                    };
+                    let Some(r) = rec else { break };
+                    // #995: the record's seq is journalled, fsynced, before it is offered; a record that cannot be
+                    // journalled is not offered (counted unmirrored), so a restart never signs its seq again.
+                    match head_journal.as_mut() {
+                        Some(j) => match j.record(&r).await {
+                            Ok(()) => sink.export(&r),
+                            Err(e) => {
+                                ctx.audit_sink_unmirrored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                tracing::warn!(seq = r.record.seq, error = %e,
+                                    "audit export: the head journal did not take the record, so it was not offered (counted in audit_sink_unmirrored)");
+                            }
+                        },
+                        None => sink.export(&r),
                     }
                 }
                 // #989: what is still queued when the drain stops is not mirrored — counted, as a seal that finds

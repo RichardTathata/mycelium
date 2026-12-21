@@ -13,10 +13,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **An audit record's `seq` is never reused, so a sink never holds two records at one `seq`** (#995, `deprecations.md`
   §245). A slot of a node's audit stream that holds anything but its record at that seq — a planted value, bytes that
-  do not decode, a record naming another seq or node — or a tombstone is held: recovery at `start()` moves the chain
-  head past it and a seal steps over it, as over a kept, unverified record. Before, both read such a slot as free, so
-  after a restart a seal reused the `seq` of a record a planted value had superseded, which the sink already held.
-  Counted on `GET /stats` as `audit_held_slots` (new); `audit.sink` moves to rev 3 (at most one record per `seq`).
+  do not decode, a record naming another seq or node — or a tombstone is held: no seal takes it, and recovery at
+  `start()` moves the head past it. With `[persistence]` and a sink, each record's seq and hash is appended to a
+  node-local head journal, fsynced, before the sink sees it, and recovery resumes past it — so a lost store write, a
+  swept tombstone or a removed checkpoint no longer lets the node sign a second record at a seq it offered; a journal
+  that does not read refuses the start. The record after a superseded seal links to it, so the export is one chain,
+  and the node's own stream reads it as linked across the held slot (`AuditSegments::linked_across_held`). New on
+  `GET /stats`: `audit_held_slots`, `audit_skipped_runs_overflow`; `audit.sink` moves to rev 3.
 
 ## [2.44.0] — 2026-12-21
 

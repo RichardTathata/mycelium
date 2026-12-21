@@ -10675,18 +10675,20 @@ async fn recover_chain_head_anchors_at_a_checkpoint_or_reports_the_gap() {
     let _h5 = seal(5);
     let held5 = a.kv().get(&audit_key(&id, 5));
     let head = recover_chain_head(&a.task_ctx).expect("records to fold");
-    assert_eq!(head.next_seq, 6, "(c) anchored at the newest checkpoint below seq 5, not at genesis, and moved past the deleted 4 and the kept 5");
-    assert_eq!(head.last_hash, h3, "(c) the anchor is the checkpoint's");
+    // Since #1073's review (finding 4) the record at 5 — the node's, linking to the deleted 4 — links across the held
+    // slot: it is linked, reported apart, and `audit_verify` still names the gap.
+    assert_eq!(head.next_seq, 6, "(c) anchored at the newest checkpoint below seq 5, not at genesis, and moved past the deleted 4 and the record at 5");
+    let h5 = held5.as_deref().and_then(crate::SignedAuditRecord::decode).map(|r| r.record.content_hash());
+    assert_eq!(Some(head.last_hash), h5, "(c) the head is the record at 5, linked across the held 4");
+    assert_eq!((head.verified, head.linked_across_held, head.unverified.clone()), (1, 1, None), "(c) seq 5 links across the held 4");
     assert_eq!((head.held_count, head.held_runs.clone()), (1, vec![(4, 4)]), "(c) the tombstone at 4 is held and reported");
-    assert_eq!(head.verified, 0);
-    assert_eq!(head.unverified, Some(AuditVerifyError::SequenceGap { expected: 4, found: 5 }), "the gap is reported, not guessed over");
-    assert_eq!(head.unverified_range, Some((5, 5)), "and the unverified record is named");
+    assert_eq!(a.audit_verify(&id), Err(AuditVerifyError::SequenceGap { expected: 4, found: 5 }), "the gap is reported, not guessed over");
     crate::agent::audit::restore_chain_head(&a.task_ctx);
     for n in 0..3u64 { let _ = seal(100 + n); }
     assert_eq!(a.kv().get(&audit_key(&id, 5)), held5, "sealing on never overwrote the record at seq 5");
     let seqs: Vec<u64> = a.audit_stream(&id).iter().map(|r| r.record.seq).collect();
     assert_eq!(seqs, vec![5, 6, 7, 8], "the seals took 6..=8, skipping the held 4 and the occupied 5 (0..=3 stay pruned)");
-    let _ = h4;
+    let _ = (h4, held5);
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
@@ -10743,12 +10745,23 @@ async fn a_superseded_slot_is_not_reused_after_a_restart() {
         let total = n as usize + 2;
         poll_until(|| got.lock().unwrap().len() >= total, 5_000).await;
         let seqs = mirrored_seqs(&got);
+        // #1073's review, finding 4: the sink's export is one linear chain (the record after the restart links to the
+        // superseded one, through the head journal), and the node's own stream links across the held slot.
+        let keys = crate::agent::helpers::history_verifying_keys(&b.task_ctx, &id);
+        let mut exported = got.lock().unwrap().clone();
+        exported.sort_by_key(|r| r.record.seq);
+        let sink_seg = crate::verify_linked(&exported, &id, &keys, 0, [0u8; 32]);
+        let local = b.audit_segments(&id);
         b.shutdown().await;
         let _ = std::fs::remove_dir_all(&base);
         let mut dedup = seqs.clone();
         dedup.dedup();
         if dedup != seqs || after.is_err() || seqs.last() != Some(&(n + 1)) || held != (n + 1, 1) || stats["audit_held_slots"] != 1 {
             failures.push(format!("N={n}: the sink holds {seqs:?} (two records at one seq: {}); the seal after the restart: {after:?}; (head, held) at start {held:?}; /stats audit_held_slots {}", dedup != seqs, stats["audit_held_slots"]));
+        }
+        if !sink_seg.unverified.is_empty() || sink_seg.linked.len() != total || !local.unverified.is_empty() || local.linked_across_held != vec![n + 1] {
+            failures.push(format!("N={n}: not one linear chain — sink linked {:?} unverified {:?}; local linked {:?} across held {:?} unverified {:?}",
+                sink_seg.linked, sink_seg.unverified, local.linked, local.linked_across_held, local.unverified));
         }
     }
     assert!(failures.is_empty(), "the seal after a restart reused a superseded slot: {failures:#?}");
@@ -24319,4 +24332,226 @@ async fn swim_off_a_signed_write_dropped_for_an_unknown_signer_is_repaired() {
     let _ = std::fs::remove_dir_all(&cert_dir);
     assert!(unknown_when_it_arrived, "A's signed write reached B before B knew A's key");
     assert!(repaired, "the write dropped for an unknown signer was never repaired (#927)");
+}
+
+/// A node with `[persistence]` and a [`KeepingSink`], started; the sink's records are shared across restarts.
+#[cfg(all(feature = "compliance", unix))]
+async fn sink_node(cfg: &GossipConfig, id: &NodeId, got: &Arc<std::sync::Mutex<Vec<crate::SignedAuditRecord>>>) -> GossipAgent {
+    let a = GossipAgent::new(id.clone(), cfg.clone());
+    a.with_audit_sink(Arc::new(KeepingSink(Arc::clone(got))));
+    a.start().await.unwrap();
+    a
+}
+
+/// **#1073's review, finding 1: a record offered to the sink is never signed again when the store loses it.** The seal
+/// writes the store without waiting for its WAL append and the record is mirrored at once; a crash before the append
+/// lands — or a store lost with the node — left the slot free at the restart, and the node signed seq 0 again. The drain
+/// now appends `(seq, hash)` to a node-local journal, fsynced, before it offers a record; recovery resumes past it and
+/// links to it. Simulated by removing the node's store (its `kv` directory) and keeping the journal. Seen failing first:
+/// the seal after the restart took seq 0, and the sink held two records there.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_record_offered_to_the_sink_is_not_resealed_when_the_store_loses_it() {
+    use crate::{AuditAction, AuditOutcome};
+    let (id, cfg, base, _http) = audit_test_node("q1073-lost");
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let a = sink_node(&cfg, &id, &got).await;
+    let mut h2 = [0u8; 32];
+    for t in 0..3 {
+        h2 = a.audit(AuditAction::Invoke, "p", format!("t{t}"), AuditOutcome::Success, None).unwrap();
+    }
+    poll_until(|| got.lock().unwrap().len() >= 3, 5_000).await;
+    a.shutdown().await;
+    drop(a);
+    let kv = base.join("data").join(id.to_string()).join("kv");
+    assert!(kv.is_dir(), "the store's directory is {}", kv.display());
+    std::fs::remove_dir_all(&kv).unwrap();
+    let b = sink_node(&cfg, &id, &got).await;
+    let sealed = b.audit(AuditAction::Admin, "p", "after-loss", AuditOutcome::Success, None);
+    poll_until(|| got.lock().unwrap().len() >= 4, 5_000).await;
+    let last = b.audit_stream(&id).last().map(|r| (r.record.seq, r.record.prev_hash));
+    let keys = crate::agent::helpers::history_verifying_keys(&b.task_ctx, &id);
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&base);
+    let mut exported = got.lock().unwrap().clone();
+    exported.sort_by_key(|r| r.record.seq);
+    let seqs: Vec<u64> = exported.iter().map(|r| r.record.seq).collect();
+    assert!(sealed.is_ok(), "{sealed:?}");
+    assert_eq!(seqs, vec![0, 1, 2, 3], "the sink holds one record per seq");
+    assert_eq!(last, Some((3, h2)), "the seal after the restart took seq 3 and linked to the journaled record 2");
+    assert!(crate::verify_linked(&exported, &id, &keys, 0, [0u8; 32]).unverified.is_empty(), "the export is one chain");
+}
+
+/// **#1073's review, findings 2 and 3: a seq survives its record, its tombstone and its checkpoint being gone.** (A) A
+/// member deletes the newest record with a tombstone stamped just after it — its age, and when it is swept, are the
+/// deleter's choice — and the tombstone is swept: the slot read empty and recovery put the head back on it. (B) Records
+/// pruned to a checkpoint, the checkpoint tombstoned by a member, and the tombstones swept: no record, no checkpoint,
+/// and recovery returned no head — every pruned seq would be signed again. The head journal answers both. Seen failing
+/// first: (A) next seq 3, (B) no head.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_seq_is_not_reused_after_its_record_tombstone_and_checkpoint_are_gone() {
+    use crate::agent::audit::{checkpoint_key, recover_chain_head};
+    use crate::{audit_key, AuditAction, AuditOutcome};
+    let (id, cfg, base, _http) = audit_test_node("q1073-gone");
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let a = sink_node(&cfg, &id, &got).await;
+    let mut h3 = [0u8; 32];
+    for t in 0..4 {
+        h3 = a.audit(AuditAction::Invoke, "p", format!("t{t}"), AuditOutcome::Success, None).unwrap();
+    }
+    poll_until(|| got.lock().unwrap().len() >= 4, 5_000).await;
+    let sweep = |a: &GossipAgent| crate::store::sweep_stale_tombstones(&a.task_ctx.kv_state.store, u64::MAX);
+    let mut failures = Vec::new();
+    // (A)
+    assert!(a.kv().delete(audit_key(&id, 3)));
+    sweep(&a);
+    match recover_chain_head(&a.task_ctx) {
+        Some(h) if (h.next_seq, h.last_hash) == (4, h3) => {}
+        other => failures.push(format!("(A) a swept tombstone: {:?}", other.map(|h| (h.next_seq, h.last_hash == h3)))),
+    }
+    // (B)
+    let (cp, _) = a.audit_checkpoint().unwrap();
+    assert!(a.audit_prune_to_checkpoint() > 0, "records pruned");
+    assert!(a.kv().delete(checkpoint_key(&id, cp)));
+    sweep(&a);
+    assert!(a.audit_stream(&id).is_empty(), "no record left");
+    match recover_chain_head(&a.task_ctx) {
+        Some(h) if (h.next_seq, h.last_hash) == (4, h3) => {}
+        other => failures.push(format!("(B) pruned, checkpoint gone: {:?}", other.map(|h| (h.next_seq, h.last_hash == h3)))),
+    }
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(failures.is_empty(), "a seq the node offered would be signed again: {failures:#?}");
+}
+
+/// **#1073's review, finding 4, without a restart: a superseded slot leaves one linear chain.** The record after a
+/// superseded seal links to the superseded record, which only the sink holds; the node's own stream reported it, and
+/// every record after it, unverified for good. It is now linked across the held slot — signed by the node, and every
+/// slot between it and the previous record held — and reported apart; the sink's export verifies as one chain. Seen
+/// failing first: the local stream read seq 2 unverified.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_superseded_slot_leaves_one_linear_chain_without_a_restart() {
+    use crate::{AuditAction, AuditOutcome};
+    let (id, cfg, base, _http) = audit_test_node("q1073-linear");
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let a = sink_node(&cfg, &id, &got).await;
+    a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap();
+    crate::agent::audit::test_hooks::PLANT_BEFORE_WRITE.pin().insert(id.to_string(), ());
+    assert!(a.audit(AuditAction::Invoke, "p", "superseded", AuditOutcome::Success, None).is_err());
+    a.audit(AuditAction::Invoke, "p", "t2", AuditOutcome::Success, None).unwrap();
+    a.audit(AuditAction::Invoke, "p", "t3", AuditOutcome::Success, None).unwrap();
+    poll_until(|| got.lock().unwrap().len() >= 4, 5_000).await;
+    let keys = crate::agent::helpers::history_verifying_keys(&a.task_ctx, &id);
+    let local = a.audit_segments(&id);
+    let verified = a.audit_verify(&id);
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&base);
+    let mut exported = got.lock().unwrap().clone();
+    exported.sort_by_key(|r| r.record.seq);
+    let sink = crate::verify_linked(&exported, &id, &keys, 0, [0u8; 32]);
+    assert_eq!((sink.linked.clone(), sink.unverified.clone()), (vec![0, 1, 2, 3], vec![]), "the sink's export is one chain");
+    assert_eq!((local.linked.clone(), local.linked_across_held.clone(), local.unverified.clone()), (vec![0, 2, 3], vec![2], vec![]),
+        "the local stream links across the held slot");
+    assert_eq!(verified, Err(crate::AuditVerifyError::SequenceGap { expected: 1, found: 2 }), "and still names the gap");
+}
+
+/// **#1073's review, finding 5: held slots below the head are counted, so the gauge does not reset at a restart.**
+/// Recovery counted only the run after the head. A planted value at seq 1 and a member's tombstone at seq 2, below a
+/// head at 3: `audit_held_slots` read 0 after the restart. Seen failing first: 0.
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn held_slots_below_the_head_are_counted_at_recovery() {
+    use crate::agent::audit::recover_chain_head;
+    use crate::config::TlsConfig;
+    use crate::{audit_key, AuditAction, AuditOutcome};
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let cert_dir = std::env::temp_dir().join(format!("myc-q1073-below-{port}"));
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.tls = Some({
+        let mut tls = TlsConfig::default();
+        tls.auto_cert_dir = cert_dir.clone();
+        tls
+    });
+    let a = GossipAgent::new(id.clone(), cfg);
+    a.start().await.unwrap();
+    for t in 0..4 {
+        a.audit(AuditAction::Invoke, "p", format!("t{t}"), AuditOutcome::Success, None).unwrap();
+    }
+    assert!(a.kv().set(audit_key(&id, 1), b"planted".to_vec()));
+    assert!(a.kv().delete(audit_key(&id, 2)));
+    let head = recover_chain_head(&a.task_ctx).expect("a stream");
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert_eq!((head.held_count, head.held_runs.clone()), (2, vec![(1, 2)]), "both held slots below the head are counted");
+    assert_eq!((head.next_seq, head.linked_across_held), (4, 1), "seq 3 links across them");
+}
+
+/// **#1073's review, finding 6: an interleaved plant keeps the run lists, and the lock, bounded.** Records of the node
+/// it cannot verify and garbage, alternating over 20 000 slots after the head: each slot was its own run, so both lists
+/// grew by one entry per slot. They are capped now, the rest counted (`audit_skipped_runs_overflow`), the counts exact,
+/// and the lock is never held 50 ms. Seen failing first: the lists held 10 000 runs each.
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn an_interleaved_plant_keeps_the_run_lists_bounded() {
+    use crate::{audit_key, AuditAction, AuditOutcome, AuditRecord, SignedAuditRecord};
+    const RUN: u64 = 20_000;
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let dir = std::env::temp_dir().join(format!("myc-q1073-interleave-{port}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.tls = Some({
+        let mut tls = crate::config::TlsConfig::default();
+        tls.auto_cert_dir = dir.clone();
+        tls
+    });
+    let a = GossipAgent::new(id.clone(), cfg);
+    a.start().await.unwrap();
+    let h0 = a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap();
+    let other = ed25519_dalek::SigningKey::from_bytes(&[0x35; 32]);
+    for seq in 1..=RUN {
+        if seq % 2 == 1 {
+            let r = AuditRecord { node_id: id.clone(), seq, hlc: 1, principal: "x".into(), action: AuditAction::Admin, target: "x".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: h0 };
+            let _ = a.kv().set(audit_key(&id, seq), SignedAuditRecord::sign(r, &other).encode());
+        } else {
+            let _ = a.kv().set(audit_key(&id, seq), b"garbage".to_vec());
+        }
+    }
+    let chain = Arc::clone(&a.task_ctx.audit_chain);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let prober = {
+        let (chain, stop) = (Arc::clone(&chain), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            let mut worst = Duration::ZERO;
+            while !stop.load(Ordering::Relaxed) {
+                let t = std::time::Instant::now();
+                drop(chain.lock().unwrap());
+                worst = worst.max(t.elapsed());
+                std::thread::yield_now();
+            }
+            worst
+        })
+    };
+    let sealed = a.audit(AuditAction::Admin, "p", "after", AuditOutcome::Success, None);
+    stop.store(true, Ordering::Relaxed);
+    let worst = prober.join().unwrap();
+    let (counts, lens, overflow) = {
+        let g = chain.lock().unwrap();
+        ((g.unverified_count, g.held_count), (g.unverified_runs.len(), g.held_runs.len()), g.runs_overflow)
+    };
+    let last = a.audit_stream(&id).last().map(|r| r.record.seq);
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(sealed.is_ok(), "{sealed:?}");
+    assert_eq!(last, Some(RUN + 1), "sealed past the run");
+    assert_eq!(counts, (RUN / 2, RUN / 2), "every skipped slot counted, by kind");
+    assert!(lens.0 <= 1024 && lens.1 <= 1024, "the run lists are bounded: {lens:?}");
+    assert!(overflow > 0, "what they did not keep is counted");
+    assert!(worst < Duration::from_millis(50), "the lock was held for {worst:?}");
 }
