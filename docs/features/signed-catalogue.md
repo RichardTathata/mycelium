@@ -33,7 +33,7 @@ Sign entries where the key is, with the `mycelium-artifact` binary, and list the
   bytes match their content address, not who signed them. Call it before the provisioner's first round: after it the
   call is refused by name (`TrustListError`, `fixed_after_first_round`) and the list is unchanged, so a change of list —
   a publisher's key rotation included — is a new `Provisioner` (in process, with an availability gap while it re-installs, or on restart), which re-decides what is hosted
-  ([deprecations § 238](../guide/deprecations.md#238-a-provisioners-trust-lists-are-fixed-after-its-first-round-unreleased-sr7)).
+  ([deprecations § 238](../guide/deprecations.md#238-a-provisioners-trust-lists-are-fixed-after-its-first-round-2440-sr7)).
 - **Which publisher may provide which namespace** (SR5): `[hosts].publisher_namespaces`
   ([unit-file § hosts](../reference/unit-file.md#hosts)) binds each trusted key to the namespaces, or `ns/name`
   patterns, it may provide on this node; in code, [`Provisioner::bind_publishers`](../../mycelium-wasm-host/src/provisioner.rs)
@@ -43,7 +43,7 @@ Sign entries where the key is, with the `mycelium-artifact` binary, and list the
   install takes the line of the key that comes first in `trusted_publishers` and counts the other `contested` — a node
   that already holds the name from another key's line keeps it until a probe failure, a withdrawal or a restart. A key with no binding may still provide any name in this
   release, its installs counted (`mycelium_artifact_publisher_unbound_total`) and warned, and is refused from the next
-  ([deprecations § 240](../guide/deprecations.md#240-a-publisher-is-bound-to-the-namespaces-it-may-provide-unreleased-sr5)).
+  ([deprecations § 240](../guide/deprecations.md#240-a-publisher-is-bound-to-the-namespaces-it-may-provide-2440-sr5)).
 - In code, [`refresh_catalog`](../../mycelium-wasm-host/src/provisioner.rs) each round: a provisioner's catalogue is a
   snapshot taken at construction, so entries gossiped later are unseen until it is refreshed (a stem does this every
   tick).
@@ -54,7 +54,7 @@ Sign entries where the key is, with the `mycelium-artifact` binary, and list the
   then takes the cheapest, so a cheaper unsigned line any member gossips is never the one chosen; `resolve_bound` adds
   the publisher bindings, as a provisioner reads them. `resolve_best` checks
   nothing; `WasmHost::provision_for`, which installs what `resolve_best` picks, is deprecated
-  ([deprecations § 239](../guide/deprecations.md#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-unreleased-sr8)).
+  ([deprecations § 239](../guide/deprecations.md#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-2440-sr8)).
 - `POST /gateway/artifacts/publish` announces an already-signed line to a running cluster, on a stem built with
   `gateway`, with an `http_port`, whose `[hosts]` names trusted publishers, under `artifact:publish`
   ([artifacts § Publishing through a gateway](../operations/artifacts.md#publishing-through-a-gateway-a3)).

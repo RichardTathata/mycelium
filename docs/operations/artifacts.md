@@ -117,7 +117,7 @@ say. In code: `Provisioner::bind_publishers` with a `PublisherBindings`, before 
 `resolve_bound` for a hand-wired choice. **A key with no binding may still provide any name in this
 release** — the stem names the unbound keys at start, and each install one starts is warned and counted
 (`mycelium_artifact_publisher_unbound_total`) — **and is refused from the next release**
-([deprecations §240](../guide/deprecations.md#240-a-publisher-is-bound-to-the-namespaces-it-may-provide-unreleased-sr5)).
+([deprecations §240](../guide/deprecations.md#240-a-publisher-is-bound-to-the-namespaces-it-may-provide-2440-sr5)).
 `host.install_namespaced` reads *enforced* once every trusted key is bound.
 
 ### Publishing through a gateway (A3)
@@ -430,7 +430,7 @@ it returned — lets any member gossip an unsigned line with a smaller `size_byt
 check refuses it every time, and the trusted line is never reached. `resolve_best` checks nothing; it is for asking
 whether the catalogue names a capability at all. `resolve_trusted` does not read what depends on the node (a runtime
 for the line's kind, budget, headroom), which a `Provisioner` does; `WasmHost::provision_for` is deprecated
-([deprecations § 239](../guide/deprecations.md#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-unreleased-sr8)).
+([deprecations § 239](../guide/deprecations.md#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-2440-sr8)).
 
 The fully wired version (publisher + installer + caller, with the serve loop) is
 [`examples/coop/src/bin/catalog.rs`](../../examples/coop/src/bin/catalog.rs).

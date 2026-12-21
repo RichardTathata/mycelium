@@ -6,7 +6,7 @@ row — *not yet buildable* until its design note is reviewed and adopted; **RG2
 *buildable* for its hosted half (footprint, startup, idle, a bench job) and *not yet buildable* for its machine half
 (sustained load), which needs a machine; **RG3**,
 one complete application under failure, is *buildable*. The scope was read on `main` at `867130c0` (v2.42.0 plus #945);
-nothing was built or run for this plan. The ids RG1–RG3 were unused in `docs/` when it was written. **Rev 0.3 (2026-12-17)** adds **RG5**, a later copy with more hops left than the first counted and then relayed once more, *buildable* by the maintainer's decision of 2026-12-17 (the counter now, the relay from its data). **Rev 0.2 (2026-12-15)** adds **RG4**, LLM usage an operator can account for (FinOps), *buildable*, at the maintainer's request. Rows close on
+nothing was built or run for this plan. The ids RG1–RG3 were unused in `docs/` when it was written. **Rev 0.3 (2026-12-17)** adds **RG5**, a later copy with more hops left than the first counted and then relayed once more, *buildable* by the maintainer's decision of 2026-12-17 (the counter now, the relay from its data); step 1 closed on evidence 2026-12-17 (#1027). **Rev 0.2 (2026-12-15)** adds **RG4**, LLM usage an operator can account for (FinOps), *buildable*, at the maintainer's request. Rows close on
 evidence (verification policy rule 2).
 
 ## 0 · Where this plan comes from

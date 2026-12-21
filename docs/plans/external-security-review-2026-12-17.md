@@ -295,7 +295,7 @@ Each promise next to what delivers it (`src/agent/http/route_normalisation_tests
   module is `#[cfg(test)]` under `src/agent/http/mod.rs`, so it runs in every lib run with `gateway`; 512 cases at a
   fixed seed (`RngSeed::Fixed`), about a quarter of a second.
 - *"A failing case is kept in a checked-in regressions file"*: `proptest-regressions/agent/http/route_normalisation_tests.txt`,
-  holding the two cases the plant produced (one per build it was run in); they replay first on every run.
+  holding the two cases the first plant produced (one per build it was run in) and, since round 3, plant A's and plant B's three; they replay first on every run.
 - *"The router assembly moves out of `run_http_server` into a function that returns the `Router`"*: SR1's
   `build_gateway` / `BuiltGateway`, used as they are; no seam was added.
 - *"It drives the real axum router with the real auth layers, in process"*: `Fixture::build` hands `build_gateway` the
@@ -810,7 +810,7 @@ notifier; the `host.rs` and `secure_profile_tests.rs` tests wait on no install):
 `a_live_install_is_not_re_decided_when_the_trust_list_changes` (renamed and reworked by SR7 to `a_trust_list_cannot_be_narrowed_under_a_live_install`),
 `a_provisioner_started_again_re_decides_against_its_own_trust_list`,
 `a_shadow_lane_install_runs_under_the_live_lanes_fuel_and_in_its_namespaces_kv_subtree` (renamed by SR6 to `a_shadow_lane_install_runs_under_the_live_lanes_fuel_and_in_its_own_kv_subtree`) and (`gateway` builds)
-`an_installed_tool_takes_over_a_name_the_node_already_serves`; in `mycelium-wasm-host/src/host.rs`,
+`an_installed_tool_takes_over_a_name_the_node_already_serves` (rewritten by SR10 to `an_installed_tool_does_not_take_a_name_the_node_already_serves`); in `mycelium-wasm-host/src/host.rs`,
 `provision_for_instantiates_an_unsigned_unaccepted_proposal_with_no_check`; in
 `mycelium-wasm-host/src/secure_profile_tests.rs`, `a_stem_accepting_unsigned_entries_is_refused_under_secure_single_domain`.
 
@@ -914,7 +914,7 @@ this release intends). No hit in an SDK.
 
 #### SR6 · The shadow lane's state apart from the incumbent's *(closed on evidence)*
 
-**State (2026-12-20):** *closed on evidence* (built 2026-12-20, decided 2026-12-19 as recommended; evidence below);
+**State (2026-12-20):** *closed on evidence* (built 2026-12-20 in #1055, decided 2026-12-19 as recommended; evidence below; line numbers at #1055's head);
 proposed by SR4.
 
 **The gap.** A proposal no reviewer accepted runs in the shadow lane under the live lane's fuel, deadline and memory,
@@ -964,7 +964,7 @@ proposal no reviewer accepted has promised them nothing and must not be able to 
 
 #### SR7 · A narrowed trust list re-decides what is hosted *(closed on evidence)*
 
-**State (2026-12-20):** *closed on evidence* (this PR; decided 2026-12-19: option (b), for `require_provenance` and
+**State (2026-12-20):** *closed on evidence* (#1056; decided 2026-12-19: option (b), for `require_provenance` and
 `require_reviewers` alike). Proposed by SR4.
 
 **The gap.** In a library `Provisioner`, `require_provenance` called again with a publisher removed leaves that
@@ -1035,7 +1035,7 @@ Upgrade note: `docs/guide/deprecations.md` §238.
 
 #### SR8 · One chooser that checks before it chooses, for every hand-wired install *(closed on evidence)*
 
-**State (2026-12-20):** *closed on evidence* (this PR; decided 2026-12-19, both as recommended); proposed by SR4, widened
+**State (2026-12-20):** *closed on evidence* (#1057; decided 2026-12-19, both as recommended); proposed by SR4, widened
 in review round 1 (M1).
 
 **The gap.** Two doors outside the `Provisioner` choose a catalogue line and install it without its checks:
@@ -1113,7 +1113,7 @@ verifies, and the viz's display frame), not a choice. Upgrade note: `docs/guide/
 
 #### SR9 · Substrate namespaces closed at eligibility, for every publisher *(closed on evidence)*
 
-**State (2026-12-19):** *closed on evidence* (this PR; decided 2026-12-19: the five namespaces in one constant, at
+**State (2026-12-19):** *closed on evidence* (#1051; decided 2026-12-19: the five namespaces in one constant, at
 eligibility only — the advertise doors unchanged, since the substrate advertises in these namespaces itself). Proposed
 by SR4 (split out of SR5 in review round 1, L5).
 
@@ -1178,7 +1178,7 @@ change stays live until a restart (SR7's row).
 
 #### SR10 · An installed tool registers only into a vacant name *(closed on evidence)*
 
-**State (2026-12-19):** *closed on evidence* (built 2026-12-19, decided 2026-12-19 as recommended; evidence below);
+**State (2026-12-19):** *closed on evidence* (built 2026-12-19 in #1052, decided 2026-12-19 as recommended; evidence below);
 proposed by SR4 in review round 1 (M2).
 
 **The gap.** A `tool/{name}` install's bridge registers with `register_mcp_tool_unstoppable`
@@ -1259,7 +1259,7 @@ gateway-hosted door uses, `register_tool_as(…, Some(own), …)`, `src/agent/mc
 withdrawal removes only a name the install took; the wasm host is another crate, so it needs a public vacant-only
 `McpHandle` method, which changes the MCP feature's page and registry entry (rule 5).
 
-**Exit (met):** the table complete over the scope, each cell cited; each gap a proposed row (SR5–SR10) or a sentence
+**SR4's exit (met):** the table complete over the scope, each cell cited; each gap a proposed row (SR5–SR10) or a sentence
 naming the row that holds it (CR7 items 1–4, D9, CR4); the audit's PR reviewed independently.
 
 **Does not:** fix anything; re-plan CR7.

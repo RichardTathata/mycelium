@@ -167,7 +167,7 @@ grows a tool on demand ([hosted components](hosted-components.md)).
   still `-32000` timeout, unknown ([service calls](service-calls.md#a-request-the-node-could-not-send), #864,
   [§178](../guide/deprecations.md)). **`notifications/cancelled`** at `/mcp` cancels the caller's own in-flight `tools/call` of that
   `requestId` on a gateway that mints `call:` mandates, and is answered `202` with no body **at once** — the revocation
-  is forwarded, and its durable write runs on a task of its own, a refusal logged (§9 O17, [§231](../guide/deprecations.md#231-a-cancels-answer-is-bounded-past-the-bound-it-is-delivery_unknown-and-notificationscancelled-answers-at-once-unreleased-identity-and-lifecycle-9-o17)); a call not sent
+  is forwarded, and its durable write runs on a task of its own, a refusal logged (§9 O17, [§231](../guide/deprecations.md#231-a-cancels-answer-is-bounded-past-the-bound-it-is-delivery_unknown-and-notificationscancelled-answers-at-once-2440-identity-and-lifecycle-9-o17)); a call not sent
   is answered `not_sent` within [`cancel_answer_timeout_ms`](../reference/configuration.md#cancel_answer_timeout_ms)
   while its term's revocation is written ([§114](../guide/deprecations.md); another principal's finds nothing and is counted, `mcp_cancels.unmatched`). **The gateway issues no
   `Mcp-Session-Id`**, so the cancel is keyed by principal and request id: clients that share one token can cancel

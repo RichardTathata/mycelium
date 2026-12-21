@@ -192,7 +192,7 @@ source unbuilt, and S5 with half its promise, and both were found only by an aud
 live in `CHANGELOG.md` and `dev/history.md`, and the file loads into every session — **and** update the *Active work*
 list for the plan being released — v2.21.0 moved the line and left the paragraph saying its four items were open; wiki-lint
 2026-10-03) · `docs/plans/README.md` (the released plan's entry: its *Next:* sentence) · **`docs/guide/building-on-mycelium.md`
-(the install snippet's `tag = "…"` pins) and `docs/guide/installation.md` (`MYCELIUM_RELEASE_TAG`)** — an integrator copies that block, and it was one release
+(the install snippet's `tag = "…"` pins), `docs/guide/installation.md` (`MYCELIUM_RELEASE_TAG`) and `docs/guide/tutorials/07-the-first-hour.md` (`TAG=`)** — an integrator copies that block, and it was one release
 behind within hours of v2.15.1 because nothing in this step named it; wiki-lint 2026-09-26). Keep
 the *wire version* claim honest (state whether it changed — a wrong wire-compat note misleads
 upgraders). **Also:** `docs/operations/what-is-proven.md` (re-date the header and each table's *State on* column; replace every

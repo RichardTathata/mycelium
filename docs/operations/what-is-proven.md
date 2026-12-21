@@ -2,7 +2,7 @@
 
 ↑ [Operations](README.md) · beside the [shared-responsibility matrix](shared-responsibility-matrix.md)
 
-**As of 2026-12-14 (v2.43.0).** One dated page for the line between what CI proves on every merge,
+**As of 2026-12-21 (v2.44.0).** One dated page for the line between what CI proves on every merge,
 what has been demonstrated with its bound stated, and what has not yet been shown. Every line names
 its evidence. The places that used to restate this list — `CLAUDE.md` § Active work, the contracts-axis
 plan §10, the self-audit series, the publications ledger, both decks — now link here instead, and
@@ -120,7 +120,7 @@ shows the new configs admit the peer; a fresh node trusting only the successor r
 
 ## Not yet shown — and what would show it
 
-| Gap | State on 2026-12-14 | What would show it |
+| Gap | State on 2026-12-21 | What would show it |
 |---|---|---|
 | <a id="undialable-proposer-loses-votes-at-any-scope"></a>**A vote reaches a proposer its own voters cannot dial** (2026-12-16; #874 PR 3b, design note §8.10) | **not shown — votes were lost, *inferred* cause.** In a 30-node mesh, with every voter of a five-member electorate unable to dial its proposer and no check that other nodes forward to it, 18 remote vote frames never reached it at `Group` scope (101 frames dropped, 10 as a writer was evicted; 2 926 relays out of hop budget) and 16 at `Individual` scope with electorate routes (5 286 dropped); every ballot still committed on its quorum. Inferred: its inbound forwarding was mostly its own voters, whose writers back off, and the flood did not reach the other nodes that forward to it within the hop budget. The measurement now asserts that at least five non-voters hold a connected writer to the proposer (`UNDIALABLE_RELAYS_MIN`), and then loses nothing. **Cost, with `consensus_votes_to_proposer` on (the default since 2.44.0, #1003, `deprecations.md` §229):** such a proposer's votes flood. In the run of record (all four voters undialable) that cost about 1.7× group scope: about 21 700 sends over its 12 ballots, with or without routes, against 12 527. In an earlier run with one voter still dialable the routes ballots cost 14 824 against 12 938, about 1.15× (no-route ballots 20 648, about 1.6×), so "with or without routes" holds only for the run of record. Each scope arm is on a mesh of its own, unpaired. This is the default's degraded case for a verified electorate (where the default sends votes `Individual`; a plain group's stay at its scope, design note §9); an operator opts out with `consensus_votes_to_proposer = false` | a run that counts, per ballot, the proposer's inbound forwarding paths from non-voters against the votes lost, and a bound on in-degree from non-members (or a flood that is not cut by the hop budget) under which no vote is lost |
 | <a id="unrouted-vote-above-group-scope-past-k"></a>**An unrouted `Individual` vote costs no more than a `Group` one in a group larger than `k`** (2026-12-16; #874 PR 3b, design note §8.10, §8.2 point 7) | **not shown.** At N = 30, k = 10, g = 15, a first-placed electorate paid a third of its scope sends unrouted (2 618 against 8 003 a ballot), but a last-placed (low in-degree) one paid 4 % more (5 194 against 5 001): one unpaired pair. Groups larger than `k` get no electorate route by design | the g > k cell paired or interleaved on one mesh, several runs, at N = 30 and 64 |

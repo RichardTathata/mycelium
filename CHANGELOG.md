@@ -9,6 +9,214 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.44.0] — 2026-12-21
+
+Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, with **source breaks** for an
+embedder, each named by the compiler: a `WriterEntry` built by struct expression or a direct `run_peer_writer` call
+(§226); a `SystemStats` built by struct expression (§227); `agent_facts_router`, gone for `mount_agent_facts` /
+`agent_facts_routes`, and `http::PUBLIC_PATHS` / `COMPANION_PUBLIC_PATHS`, gone for declared routes (§233); an
+exhaustive `HostsDecl` literal (§234, §240), `Provisioner::new`, which returns a `Result`, and `confinement_guarantee` /
+`egress_guarantee`, renamed `confinement_assessment` / `egress_assessment` (§234). Under `-D warnings` a build also
+fails on a bare-statement `require_provenance` / `require_reviewers` call (§238) and on the newly deprecated
+`WasmHost::provision_for` (§239), `DigestForm::Legacy`, `with_legacy_digest` and the three
+`ExecutionAuthority::legacy_digest_matches*` counter methods (§241). It carries:
+
+- **The external security review's ten rows, SR1–SR10, all closed** (`docs/plans/external-security-review-2026-12-17.md`):
+  every gateway route is closed unless declared public (SR1, §233); a property test that URL normalisation and
+  authorisation agree (SR2); both production profiles require the capability host's confinement, which is reported as
+  core guarantees (SR3, §234); an audit of capability installation (SR4); a publisher bound to the namespaces it may
+  provide — **counted and warned now, refused next release** (SR5, §240); a shadow keeps its own state (SR6, §237); a
+  provisioner's trust lists fixed after its first round (SR7, §238); `provision_for` deprecated for `resolve_trusted`
+  (SR8, §239); a catalogue line in a substrate namespace never installed (SR9, §235); an installed tool registers only
+  into a vacant MCP name (SR10, §236).
+- **Two of identity-and-lifecycle's counted windows become refusals:** an unsigned `tools/call` or A2A send from a
+  principal with a client certificate on record is refused `client_signature_required`, at the gateway and at the
+  provider (§9 O3, #1063, §242), and a mandate on the pre-I3 arguments digest is refused everywhere (§9 O5, #1066,
+  §241). O6 is not in this release (#1068). Also a cancel's answer is bounded, `delivery_unknown` past it (§9 O17,
+  §231).
+- **`consensus_votes_to_proposer` is on by default** (#874 PR 4, §229): a vote goes to the proposer for a `Cluster` or
+  `Groups` proposal or a verified electorate; a plain group's votes stay at the group's scope. With it, electorate
+  routes (§227), an `Individual` frame that floods past a backing-off route (§226), and a carry conflict counted (§228).
+- **Security: wasmtime 51.0.2** for RUSTSEC-2026-0691, -0692 and -0693.
+- **Fixed:** a release build parses JSON floats exactly, so a float's arguments digest matches every other language's
+  (#1070); a start refused at a port or a certificate leaves nothing half-started (#1062); a guarantee registered while
+  `start()` passed its boundary is in its report or refused (#1067); a change of roots and its own certificate record;
+  a dialer's bootstrap peer with SWIM off (#1010); a standing watch's expiry at the window's edge.
+- **rustdoc is gated with warnings denied** on every crate, the companions included; a later copy of a signal with more
+  hops left is counted (RG5 step 1); CI and the release workflow pull docker.io images through a mirror, and every
+  release job has a time limit; test flakes and test-port isolation across processes (#1061, #1054).
+
+### Upgrade notes
+
+`deprecations.md` §226–§242 (§230 and §232 are reserved for identity-and-lifecycle O16 and O18, not
+used). Upgrade orders where a section states one: **§240** — bind every key in `trusted_publishers` to its namespaces
+before upgrading to the release that refuses (this one counts); **§241** — read §93's watch on every node first, then
+upgrade every binder before the gateways and providers; **§242** — check `gateway_actions_unsigned` and
+`provider_actions_unsigned` are not rising before upgrading, and give those services their certificate's signer;
+gateways and providers in either order; **§229** — re-baseline `individual_flood_fallbacks` before taking the
+default, or opt out. Companions are not cut here.
+
+### Security
+
+- **Security: wasmtime 51.0.1 → 51.0.2 for RUSTSEC-2026-0691, -0692 and -0693** (2026-12-18; rust-ecosystem-watch W4). The three
+  advisories were published on 2026-12-17 against 51.0.1, and CI's `audit` job failed on every PR. `wasmtime` and
+  `wasmtime-wasi` now require `51.0.2` in `mycelium-wasm-host/Cargo.toml`, so a downstream build cannot resolve
+  51.0.1. The rest of the family moves with them in `Cargo.lock`: `wasmtime-environ`, `wasmtime-wasi-io`, the
+  `wasmtime-internal-*` crates, `wiggle*` and `pulley-*` to 51.0.2, and `cranelift-*` 0.138.1 → 0.138.2. No other
+  lockfile in the repo contains wasmtime. Cargo also re-pointed `hyper-util` 0.1.20, `quinn` and `quinn-udp` 0.5.16 from
+  `socket2` 0.5.9 to 0.6.4; both versions were already in the graph, and nothing was added or removed. 51.0.2 declares the same `rust-version` (1.97.0) and the same `default`
+  features as 51.0.1. No Mycelium code changes. As configured, the host is not exposed to any of the three:
+  - **RUSTSEC-2026-0691** (a nested entry on an async fiber gets a fresh stack limit): the host never runs a guest on
+    an async fiber. The bindings are sync (`bindgen!` without `async`, `mycelium-wasm-host/src/host.rs:30`), WASI is
+    linked with `p2::add_to_linker_sync` (`host.rs:526`), the guest is instantiated and called synchronously
+    (`host.rs:546`, `call_handle` at `host.rs:640`), and no `call_async` or `instantiate_async` appears in the crate.
+    The engine also keeps wasmtime's default `max_wasm_stack` (512 KiB) and `async_stack_size` (2 MiB)
+    (`host.rs:412-425`), which the advisory names as not affected.
+  - **RUSTSEC-2026-0692** (Winch's `table.copy`, `table.fill` and `table.init`): Winch is not compiled in. The
+    feature list (`mycelium-wasm-host/Cargo.toml`, the `wasmtime` dependency) names `cranelift` and not `winch`, no
+    `winch-*` crate is in `Cargo.lock`, and the engine sets no `Strategy`, so it compiles with Cranelift.
+  - **RUSTSEC-2026-0693** (GC on another thread misses Wasm stack roots): the GC proposal is on. The `gc`,
+    `gc-copying`, `gc-drc` and `gc-null` features are compiled in, and wasmtime 51 enables the proposal by default
+    (Wasm 3.0) unless `wasm_gc(false)` is called, which `host.rs:412-425` does not do. The defect needs a host function
+    that moves its `Caller` or `Store` to another thread while a guest call is on the stack. The host's imports,
+    including WASI p2's sync imports (which receive a `WasiCtxView`, not a `Caller` or `Store`), receive no `Caller`
+    or `Store` (the `bindgen!` trait methods get `&mut HostState`), so none can do that.
+
+### Added
+
+- **A stem attaches its capability host's policy and its activation assessor before start; `Provisioner::new` is
+  fallible** (2026-12-19, SR3's B3; `docs/plans/external-security-review-2026-12-17.md` row SR3). New
+  `mycelium_wasm_host::attach_before_start(&agent, &units)`, which `mycelium-stem` runs before `agent.start()`: the
+  `host.*` guarantees resolve from `WasmHost::host_policy(&[hosts])` — `[hosts]`' kinds, fuel and provenance, and the
+  host's own deadline, memory and table limits, threads and WASI grants, read from the host `Stem::start` configures its
+  provisioner from, so the report and the behaviour read one source. **`stem.activation_confined` and
+  `stem.activation_egress` are core guarantees**, resolved from a `mycelium::ActivationAssessor` the stem attaches
+  (`GossipAgent::attach_activation_assessor`, refused after `start()` and counted), read live as before (ER36); a node
+  with no stem reads both `not_applicable`, and a registration of either is refused as a core id. New
+  `mycelium-stem --doctor` and `mycelium_wasm_host::stem_doctor`: `doctor::run_attached` with the same attachment, so the
+  doctor's verdict is the start's. **Source breaks, named by the compiler:** `Provisioner::new` returns
+  `Result<Provisioner, GossipError>` — refused by name when the node's profile requires a `host.*` id and no host policy is
+  attached, otherwise warned and, on a started node, counted in `late_attachments` — and runs only the kinds an attached
+  policy names (`restrict_kinds` cannot widen past them); `confinement_guarantee` and `egress_guarantee` are replaced by
+  `confinement_assessment` and `egress_assessment`, which return a `mycelium::StemAssessment`. `HostPolicy`'s
+  non-operator test compares publisher keys as keys. **What runs must be what is reported:** `Stem::start` refuses a
+  unit whose `[hosts]` differs from the attached host policy, naming the field, and, when it runs `[[activation]]`s with
+  no assessor attached, is refused under a profile requiring a `stem.activation_*` id and warned and counted otherwise
+  (`GossipAgent::require_activation_assessor`); `Provisioner::new` refuses a host whose deadline, limits, grants or
+  metering differ from the attached policy (`WasmHost::check_policy`), and reads the policy's kinds live; an unmetered
+  host reports no fuel, and a deadline is reported rounded up to the millisecond. With a host policy attached, a provisioner looser
+  than it installs nothing: `prov.eligible` (rev 5) refuses `policy_provenance` when the policy requires signed entries
+  and no provenance is required or a key the policy does not list is trusted, and `policy_fuel` when the policy names a
+  budget for the entry's publisher and the runtime would run it unmetered or under a larger one (new
+  `ArtifactRuntime::fuel_budget_for`, defaulted). `GossipAgent::attach_stem` attaches the
+  host policy and the assessor together or neither. The shared-responsibility matrix maps the two activation ids to
+  *Stem activation commands* (CC8). SR3's last PR, in this release, makes both profiles require these ids. The host reports its
+  memory limit as its `[hosts].memory_limit_bytes` cap, and `HOST_MEMORY_LIMIT_MAX_BYTES` is `MAX_HOSTED_MEMORY_LIMIT_BYTES`.
+  Upgrade note: `deprecations.md` §234, "The stem's attachment and the activation guarantees". *Check:* `cargo test -p mycelium-wasm-host --lib --features
+  stem,gateway -- a_stem_attaches_its_host_policy_from_hosts_before_start the_guarantee_and_the_hosts_behaviour_read_one_policy
+  the_activation_ids_are_core_declared_and_the_stem_no_longer_registers_them the_stem_doctor_reads_what_the_stems_start_would
+  a_late_provisioner_without_a_requiring_profile_is_warned_and_counted`.
+- **The operator caps a hosted wasm component's memory in `[hosts]`, and an entry's signed `mem_bytes` only lowers it**
+  (2026-12-19, SR3's B1; `docs/plans/external-security-review-2026-12-17.md` row SR3, decided 2026-12-18). New
+  `[hosts].memory_limit_bytes` (default 256 MiB, the wasm host's `DEFAULT_MEMORY_LIMIT_BYTES`; `0` and anything above
+  4 GiB refused by `validate()`, `MAX_HOSTED_MEMORY_LIMIT_BYTES`), read by the stem into `WasmHost::with_memory_cap`.
+  **Behaviour change** for a wasm entry that declares `mem_bytes`: the instance's limit was fixed at 256 MiB whatever it
+  declared; it is now the lesser of `mem_bytes` and the cap (`0`, undeclared, gets the cap, as before), so an entry
+  that under-declares has its start-up or growth refused. An entry whose `mem_bytes` is above the cap is now **refused at
+  election**, counted `mycelium_artifact_ineligible_skips_total{reason="memory_cap"}` (rule `prov.eligible` rev 4),
+  where it was installed to run under 256 MiB. A replacement instance after a trap runs under the same limit. Blob
+  entries are unaffected. New `ArtifactRuntime::memory_cap` (default `None`), `WasmHost::memory_cap` and
+  `instance_memory_limit`. Upgrade note: `deprecations.md` §234 (opened here; SR3's later PRs extend it). *Check:* `cargo test -p mycelium-wasm-host --lib --
+  the_operator_memory_cap_bounds_an_instance_and_a_signed_request_only_lowers_it hosts_memory_limit_bytes_reaches_the_stems_wasm_host`.
+- **The capability host's confinement is reported as core guarantees** (2026-12-19, SR3's first PR;
+  `docs/plans/external-security-review-2026-12-17.md` row SR3). New `GossipAgent::attach_host_policy(HostPolicy)`:
+  the agent that owns a capability host attaches a plain-data summary of its policy (`HostPolicy::from_hosts(&[hosts])`
+  plus the host's own facts: deadline, memory and table limits, threads, `WasiGrants`) **before `start()`**; after it
+  the attachment is refused by name and counted in `late_attachments`, and a second one is refused. Four core
+  guarantees resolve from it: `host.component_bounded` (memory and table caps, a deadline of at most 60 s, no threads,
+  `fuel_per_call` for every non-operator publisher), `host.component_no_ambient` (no filesystem, environment, network
+  or subprocess; the clocks and the random source granted, and said so), `host.install_signed` (a named publisher key,
+  not `accept_unsigned`), and the external prerequisite `host.os_bounded`. With nothing attached each reads
+  `not_applicable`, and the two component ids do on a host without `wasm-component`. `GossipAgent::require_host_policy`
+  is the check a host built on an unattached node makes: refused by name under a profile that requires a `host.*` id,
+  otherwise warned and, after `start()`, counted. **This PR alone changes nothing for a running node:** no profile requires
+  the ids and nothing attaches a policy until SR3's following PRs, in this release (the stem's attachment, the `[hosts]` memory cap, the
+  profiles' revision, `deprecations.md` §234). The shared-responsibility matrix gains the row *Hosted component
+  confinement (CC6)*. *Check:* `cargo test --lib host_policy`.
+- **`mycelium-agentfacts` declares its routes public** (2026-12-18, SR1's agentfacts PR; `deprecations.md` §233).
+  `GET /.well-known/agent-facts.json` and `GET /.well-known/agent-facts/domain.json` are handed to the gateway through
+  `DeclaredRoutes::public`, each with its reason, so on a gateway with a credential model they answer without a bearer
+  again (under SR1's first PR they answered `401`). **Source break, named by the compiler:** `agent_facts_router` is
+  gone; `mount_agent_facts(&agent, opts)` mounts the routes with `with_declared_routes`, and `agent_facts_routes(agent,
+  opts)` returns them as `DeclaredRoutes`; `AGENT_FACTS_PATH` and `DOMAIN_FACTS_PATH` name the two paths. The release
+  blocker `SR1_AGENTFACTS_UNDECLARED` and its self-test cases are removed from `scripts/check-release-blockers.sh`,
+  whose self-test reads the repository itself again; `--release` reports no blocker. *Check:* `cargo test -p
+  mycelium-agentfacts -- on_a_credentialed_gateway_each_public_route_answers_without_a_bearer
+  every_route_is_declared_public_with_a_reason`; `scripts/check-release-blockers.sh --release`.
+- **`gw.extra_routes_auth` is a guarantee, and both secure profiles require it** (2026-12-18, SR1's second PR;
+  `deprecations.md` §233). The class was DOC-ONLY. The guarantee (rev 1) resolves `enforced` on a gateway with a
+  credential model, the predicate `gw.not_open` reads, and `not_configured` on an open one. **`secure-single-domain`
+  moves to rev 6 and `secure-multi-domain` to rev 2**, each requiring it; both already require `gw.not_open`, so the new
+  revisions admit every node the old ones admitted. A tool that pins either revision, or the profiles' sizes (21 and 28
+  ids), moves with it. The guarantee catalogue, the shared-responsibility matrix's doctor table and the pilot kit's
+  `doctor` fixtures are updated. *Check:* `cargo test --lib -- the_extra_routes_guarantee_reads_enforced_with_the_default_closed_layer`.
+- **A later copy of a signal with more hops left than the first is counted** (2026-12-17, RG5 step 1;
+  `docs/plans/runtime-gaps-2026-12-09.md`). Detection only: forwarding, admission and the seen-set's dedup are
+  unchanged. Only a signal's first copy decides how far this node relays it; every later copy is dropped at the
+  seen-set. `GET /stats` `signal_later_copies_more_hops` now counts, once per message, those a later copy of which
+  carried more hops left (clamped budgets compared) than the copy this node first passed on, and
+  `signal_later_copies_more_hops_spent_first` the share whose first copy had none left (delivered, relayed to no one:
+  #1008's case); metric `gossip_signal_later_copies_more_hops_total{first="spent"|"relayed"}`. Distinct from
+  `signal_relays_hops_spent`. The first copy's budget is kept in the nonce's seen-set entry (`ShardedSeen::mark_signal`,
+  `SignalMark`), so the GC tick and the emergency trim evict it with the nonce; each entry grows from 8 to 16 bytes,
+  about 8 B × `max_seen_entries` more (that setting is auto-scaled to max(100 000, N × 1000) or set by the operator: ≥ 0.8 MB, about 8 MB at N = 1000), a soft bound enforced at the GC tick, not on insert, as the set's own is. A local emit's echo and a frame addressed to this node are not counted. No source
+  break: `ShardedSeen`'s existing methods keep their signatures.
+- **A cancel's answer is bounded; past the bound it is `delivery_unknown`** (identity-and-lifecycle §9 O17, the
+  maintainer's decision of 2026-12-17; [deprecations §231](docs/guide/deprecations.md)). **Behaviour change.** `/a2a`
+  `tasks/cancel` (and `CancelTask`) waits for the revocation's durable write — and, where a send is parked, for the
+  forward's answer — at most the new gateway setting `cancel_answer_timeout_ms` (default 5 000 ms, env
+  `GOSSIP_CANCEL_ANSWER_TIMEOUT_MS`, `validate()` refuses 0 and above 300 000), counted from the request's arrival.
+  Past it the answer is a JSON-RPC **result**: the task as it stands (never `canceled`; 1.0 spells it
+  `TASK_STATE_*`) with `metadata.mycelium.cancel = "delivery_unknown"`, in every generation — told from a refused
+  write's `-32603` error by structure. An outcome not known inside the bound (a lost or forgotten forward answer, a
+  write whose task ended without an answer) is answered the same way; `-32603` is only a write the disk refused (the
+  lead's decision M1 on #1028's review). The write and the decision run on a task of their own that holds the call's `DecidingGuard` and drops it
+  only after the task's record is written, so a send completing meanwhile still reads one record (ER26). A repeat
+  cancel joins the write in flight; a repeat after `-32603` writes afresh. `/mcp` `notifications/cancelled` answers
+  `202` at once, its write in the background. The dispatch-side revokes (`cancelled_before_sent`, `not_sent`) answer
+  within the same bound. The write is never dropped by the bound. `GossipAgent::cancel_call` is unchanged. New
+  counters: `GET /stats` `call_cancel_forwards.door_answers_delivery_unknown`, `door_writes_joined`,
+  `revokes_past_bound`; metrics `mycelium_gateway_cancel_answers_delivery_unknown_total`,
+  `mycelium_gateway_call_revokes_past_bound_total{site}`.
+  *Check:* `cargo test --lib --features compliance,a2a -- answers_delivery_unknown within_the_bound
+  starts_no_second_write not_durable_on_repeat fresh_write applied_and_gossiped decided_once
+  after_the_write_lands_returns_canceled answers_202_while_the_write_is_held
+  answers_delivery_unknown spelling counted_unknown`.
+- **A carry superseded at the live record counts a conflict when the carrier's own acceptor holds another value above
+  it** (§228, #1009). In the vote-first order with the carrier holding the predecessor's record, the completion
+  reported `conflicts: 0` while a majority of the successor held the outvoted value. It now counts and reports the
+  slot, so the gap §8.5 calls detected is detected in every order.
+- **Electorate routes: with `consensus_votes_to_proposer` on, a voter holds a direct route to a proposer it heard**
+  (§227, #874 PR 3a; design note §8, revised for §226). A vote with no direct route to its proposer flooded, and in a
+  partial mesh an electorate few nodes forward to paid more sends than at the group's scope. Now the consensus listener
+  opens an electorate route when it admits a `Group` proposal of a verified electorate (a plain group opens none: its
+  scope is unsigned and a proposal carries no freshness, so it could be re-scoped or replayed under a forged group;
+  maintainer, 2026-12-16), whose group is no larger than the node's fan-out `k`,
+  from a member in its `peers` that is not already a forwarding target or pinned, and warms the writer (a `Ping`) only
+  when none is live. The shard sends an `Individual` frame to a peer that is only routed alone only while the route's
+  writer is connected; otherwise it floods and, at the frame's originator only (a routed relay adds no copy), hands
+  the writer its copy, so the writer connects or redials after its
+  backoff, as a pin's does (§226). A promise raced by the warm, or votes lost to a failing first dial, flood as before.
+  At most `k` routes; a full set refuses a new one unless an entry is replaceable (writer ended or backing off, or the
+  peer now a forwarding target or pinned); a connected or dialling route is never replaced. The health tick releases
+  an entry whose writer ended or whose peer gained another direct route. No route for `Cluster`/`Groups` proposals or
+  groups larger than `k`. New readings: `SystemStats::electorate_routes` and `electorate_route_floods`, the same in
+  `/stats`, and the metrics `gossip_electorate_routes` and `gossip_electorate_route_floods_total`. With the switch off
+  nothing changes. **Source break:** a `SystemStats` struct literal gains the two fields. No wire or configuration
+  change. *Check:* `cargo test --lib -- electorate_routes:: consensus_votes_to_proposer_tests::`.
+
+### Changed
+
 - **Behaviour change, breaking: an unsigned `tools/call` or A2A send from a principal with a client certificate on
   record is refused** (2026-12-20, identity-and-lifecycle §9 O3, #1063; counted and served since 2.40.0, `deprecations.md`
   §87). At the three doors that read `cs` — `/mcp` `tools/call`, `/a2a` `tasks/send` and `tasks/sendSubscribe` — a
@@ -29,39 +237,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `deprecations.md` §242. *Check:* `cargo test --lib --features compliance,a2a --
   the_mcp_door_carries_a_client_signature_refuses_an_unsigned_one an_unsigned_call_for_a_certificate_holder_is_refused_at_the_provider
   both_a2a_doors_carry_a_client_signature`.
-- **Fixed: a start refused for a busy port or an unreadable gateway certificate left the node half-started**
-  (2026-12-20, #1062). `start()` bound the gateway's port and read its TLS certificate, and bound the SWIM UDP socket,
-  only after the gossip listener, the gossip loop, the health monitor and the GC task were running, and it bound the
-  gossip port only after the WAL writer (holding the persistence directory's ownership) and the TLS identity watcher
-  were spawned. A refusal there left those running: the gossip port held, a second `start()` panicking ("gossip loop
-  started twice"), or, with `[persistence]`, every retry refused as "one agent per persistence directory" with no
-  other agent there. Every port `start()` binds — gossip, SWIM, gateway — is now bound right after the persistence
-  directory's ownership is taken and before the store is replayed or any loop spawned; such a refusal leaves no
-  listener, socket or loop of the node's, and the same agent starts once the cause is fixed. (`start()` has by then
-  marked its lifecycle boundary and, with `gateway` + `tls`, started the run-once call-issuer loops, as before; neither
-  holds a port.) The gossip and gateway ports are now held and listening from the bind, so a connection made during
-  replay or identity loading queues in the backlog until the node serves, where it used to be refused (neither port
-  was bound yet). A busy gossip port's refusal now names the address (the error is
-  still `Io` with kind `AddrInUse`), and a configuration with several faults may now be refused for a port first. A
-  gateway that reuses the node's identity certificate takes it up once that identity is loaded; one configured without
-  `[tls]` is refused as before. Regression tests `a_start_refused_at_the_gateway_holds_no_port_or_loop`,
-  `a_start_refused_at_the_swim_socket_holds_no_port_or_loop` and `a_start_refused_at_the_gossip_port_holds_no_port_or_loop`,
-  each of which failed before the fix.
-- **Fixed: a release build parses JSON floats exactly, so an RFC 8785 arguments digest computed over a float matches
-  where it is checked** (2026-12-20; pre-existing since identity-and-lifecycle I3). serde_json's `float_roundtrip`
-  feature was on only in test builds (through the dev-dependency `jsonschema`), so a shipped build read some
-  17-significant-digit decimals one ulp low — `95728.27934372761` as `95728.2793437276` — where Rust's `str::parse`,
-  Python and JavaScript read the nearest double (about 4% of 17-significant-digit decimals, about 10% of random
-  doubles, moved one ulp on a store and read-back). Any caller whose arguments held such a float could have been
-  refused, an SDK's most visibly: a Python or TypeScript caller at use, for a grant or proof bound to those arguments
-  (an arguments-digest mismatch); a Rust-only flow wherever a node re-parses arguments it stored or was forwarded —
-  the agent's own wait record read back at issue, and `mycelium dev consent`'s lookup, which could refuse a genuine
-  pending request `arguments_unverified`. Until every node is upgraded an older node still parses inexactly: upgrade
-  every node that assesses or re-reads arguments, a provider under `with_provider_enforcement` included.
-  `mycelium-core` and `mycelium` now enable the feature on their normal serde_json dependency; `scripts/check-serde-float-roundtrip.sh` (in `make check`
-  and CI) reads the shipped dependency graph and fails without it — failed on the previous manifests, passes now —
-  since no test can see it. The possession vector gains a `digest_cases` entry over that decimal, checked in Rust, jest
-  and pytest.
 - **Behaviour change, announced in 2.40.0: a mandate on the pre-I3 arguments digest is refused** (2026-12-20, #1066,
   identity-and-lifecycle §9 O5; I3's one-release window, `deprecations.md` §93, closes). A grant bound to the older
   `serde_json` digest is refused `BoundToOtherArguments` at every gateway door, at a provider and at the agent's grant
@@ -82,14 +257,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   --features compliance,a2a,provisional-consent-grade -- a_grant_binds_the_jcs_digest_and_a_pre_i3_grant_is_refused
   a_request_asked_before_i3_is_not_reused
   the_agents_wait_does_not_reuse_a_request_asked_before_i3 dev_refuses_a_request_recorded_under_the_legacy_digest`.
-- **Fixed: a guarantee registered while `start()` passed its boundary could be accepted and left out of the startup
-  report** (2026-12-20, #1067). `register_guarantee` read the lifecycle boundary before taking the guarantee
-  registry's lock, so a registration racing `start()` could be pushed after the report and profile check had read the
-  registry and still return `Ok`. The boundary is now read under the lock: such a registration is in the report or
-  refused as after `start()`. `resolve_ignoring_role` (the confined-fleet view) also called a guarantee's resolver with
-  the registry locked; it now resolves outside the lock, as the report does. Regression tests
-  `a_registration_racing_the_boundary_is_in_its_report_or_refused` (failed 30 runs of 30 before the fix, 0 of 30 after)
-  and `resolve_ignoring_role_runs_the_resolver_outside_the_registry_lock` (failed before the fix).
 - **Behaviour change, counted now and refused next release: a publisher is bound to the namespaces it may provide**
   (2026-12-20, SR5; `docs/plans/external-security-review-2026-12-17.md` row SR5, now closed on evidence — the plan's
   last row). `[hosts].publisher_namespaces` binds each key in `trusted_publishers` to the namespaces, or `ns/name`
@@ -159,35 +326,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is reworked in the open as `a_trust_list_cannot_be_narrowed_under_a_live_install`. Upgrade note: `deprecations.md`
   §238. *Check:* `cargo test -p mycelium-wasm-host --lib -- require_provenance_after_the_first_round_is_refused_by_name
   require_reviewers_after_the_first_round_is_refused_by_name trust_lists_set_before_the_first_round_are_accepted_and_replaced`.
-- **Test flake: the cancelled-before-sent test reads the revoke's durable write, not the KV** (2026-12-19). Test
-  builds only; no runtime change. `a_call_cancelled_before_sent_answers_within_the_bound` asserted the term was not
-  yet revoked in the gateway's KV while its revoke write was held, and failed so on PR #1050's strict CI run. The
-  mint's own checkpoint write wakes the gateway's re-assertion; drained after `begin_revoke` (late on a loaded runner),
-  it finds the first checkpoint under the revoking one held as issued and writes that over it without an fsync — as
-  designed: it cannot tell that wake from a member writing the first checkpoint back (#775's H1), and `begin_revoke`
-  documents that the KV may hold the revoking checkpoint before its sync (#794's review, K1). The test now reads what
-  the gate holds — the durable write (`Issued::durable_seq`, through a new test hook) — and drives the late drain
-  itself every run; so do the six other tests that asserted "nothing in the gateway's KV before the sync" and were
-  only made likely to pass by timing, and each post-release check now waits for the durable write before reading the
-  KV, with "the released write reaches the provider" read by HLC stamp (#1053's review). Reproduced first with that drain planted before the old
-  assertions (this test, `mcp_notifications_cancelled_answers_202_while_the_write_is_held` and
-  `a_cancel_whose_record_is_held_past_the_bound_answers_delivery_unknown` each failed); the new test fails with the
-  revoke planted back inline in `cancelled_before_sent`.
-- **Test: the gateway-crash test waits for the mint's re-assertion wake, not on timing** (2026-12-20, #1054). Test
-  builds only; no runtime change. `a_gateway_crash_between_the_forward_and_the_sync_leaves_no_record_and_a_restarted_provider_admits_the_call_again`
-  asserted the restarted gateway held no record of the revocation, and only timing kept the mint's wake from being
-  drained after `begin_revoke`, writing the revoking checkpoint to the KV and, by `append_try`, to the WAL. It now
-  waits before the cancel until the re-assertion has handled every wake queued (a new test seam counting them,
-  `call_issuer::test_hooks::reassertion_drained`; the queue's refusals are counted too). Its restarts, and
-  `a_cancelled_call_presented_again_after_a_wal_only_restart_is_refused_and_another_runs`'s, no longer sleep 300 ms:
-  each waits until nothing holds the previous instance's `TaskCtx` (a `Weak`'s strong count reaches 0), so its ports,
-  WAL and every journal lock, the evidence journal's among them, are free (#1064's review: a detached serve loop
-  holding the context 200 ms past shutdown failed the restart at the evidence journal's lock).
-  `a_cancel_the_disk_refuses_still_stops_the_call_and_cancel_call_says_not_durable` and
-  `a_cancel_that_overtakes_its_call_refuses_the_call` share the race and wait too. Reproduced first: with the drain
-  planted to wait until the term was revoked, the old crash and disk-refusal tests failed; with a 1.5 s planted delay,
-  the old crash test failed and the new forms pass; with `call_cancel::serve`'s loop planted to hold the context
-  200 ms (500 ms) after it ends, the old crash test (and the old WAL-only restart test) failed and the new forms pass.
 - **Behaviour change: a catalogue line in a substrate namespace is never installed** (2026-12-19, SR9;
   `docs/plans/external-security-review-2026-12-17.md` row SR9, closed on evidence). The provisioner refuses at
   eligibility, for every publisher, signed or not, a line providing a capability in `llm-meta`, `schedule`, `prov-shed`,
@@ -217,18 +355,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `deprecations.md` §239. *Check:* `cargo test -p mycelium-wasm-host --lib --
   resolve_trusted_never_returns_an_unsigned_or_unaccepted_line_even_when_cheaper`; `cargo test -p mycelium-wasm-host
   --doc -- provision_for`; `cargo test -p mycelium-coop-examples --features wasm --lib`.
-- **An audit of capability installation against five decisions** (2026-12-19, SR4;
-  `docs/plans/external-security-review-2026-12-17.md` §SR4). Tests and a plan table, no behaviour change. Integrity,
-  authenticity, namespace authorisation, confinement and lifecycle, and two invariants (demand confers no installation
-  authority; install is separate from execute), read at every entry point: both provisioning passes, the shadow lane,
-  the stem's staging and its store mirror, the gateway publish route, activations, the MCP bridge, `WasmHost::provision_for`
-  and the hand-wired install the operations guide documents. Ten characterisation tests pin what holds and what does
-  not, each seen failing against a planted change: a restart re-decides against the trust list and an in-process change
-  does not; the shadow lane runs under the live lane's fuel but in the incumbent's KV subtree; any trusted key may
-  provide any name; an installed `tool/x` takes over an MCP tool `x` the node already serves; a stem with
-  `accept_unsigned` is refused under `secure-single-domain`. Six rows follow from it (SR5–SR10, decided 2026-12-19, and all six since closed on evidence); the
-  other gaps sit in CR7, D9 and CR4.
-  *Check:* `cargo test -p mycelium-wasm-host --lib -- provisioner::tests host::tests::provision_for secure_profile_tests`.
 - **Behaviour change: both production profiles require the capability host's confinement** (2026-12-19, SR3's last PR;
   `docs/plans/external-security-review-2026-12-17.md` row SR3, now closed on evidence). `secure-single-domain` moves to
   **rev 7** (26 ids) and `secure-multi-domain` to **rev 3** (33): each requires `host.component_bounded`,
@@ -245,98 +371,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   *Check:* `cargo test -p mycelium-wasm-host --lib -- a_stem_without_agent_fuel_is_refused_under_secure_single_domain
   a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids`; `cargo test --lib --features compliance,a2a --
   a_node_without_a_stem_reads_the_activation_ids_not_applicable the_secure_profiles_required_set_is_pinned`.
-- **A stem attaches its capability host's policy and its activation assessor before start; `Provisioner::new` is
-  fallible** (2026-12-19, SR3's B3; `docs/plans/external-security-review-2026-12-17.md` row SR3). New
-  `mycelium_wasm_host::attach_before_start(&agent, &units)`, which `mycelium-stem` runs before `agent.start()`: the
-  `host.*` guarantees resolve from `WasmHost::host_policy(&[hosts])` — `[hosts]`' kinds, fuel and provenance, and the
-  host's own deadline, memory and table limits, threads and WASI grants, read from the host `Stem::start` configures its
-  provisioner from, so the report and the behaviour read one source. **`stem.activation_confined` and
-  `stem.activation_egress` are core guarantees**, resolved from a `mycelium::ActivationAssessor` the stem attaches
-  (`GossipAgent::attach_activation_assessor`, refused after `start()` and counted), read live as before (ER36); a node
-  with no stem reads both `not_applicable`, and a registration of either is refused as a core id. New
-  `mycelium-stem --doctor` and `mycelium_wasm_host::stem_doctor`: `doctor::run_attached` with the same attachment, so the
-  doctor's verdict is the start's. **Source breaks, named by the compiler:** `Provisioner::new` returns
-  `Result<Provisioner, GossipError>` — refused by name when the node's profile requires a `host.*` id and no host policy is
-  attached, otherwise warned and, on a started node, counted in `late_attachments` — and runs only the kinds an attached
-  policy names (`restrict_kinds` cannot widen past them); `confinement_guarantee` and `egress_guarantee` are replaced by
-  `confinement_assessment` and `egress_assessment`, which return a `mycelium::StemAssessment`. `HostPolicy`'s
-  non-operator test compares publisher keys as keys. **What runs must be what is reported:** `Stem::start` refuses a
-  unit whose `[hosts]` differs from the attached host policy, naming the field, and, when it runs `[[activation]]`s with
-  no assessor attached, is refused under a profile requiring a `stem.activation_*` id and warned and counted otherwise
-  (`GossipAgent::require_activation_assessor`); `Provisioner::new` refuses a host whose deadline, limits, grants or
-  metering differ from the attached policy (`WasmHost::check_policy`), and reads the policy's kinds live; an unmetered
-  host reports no fuel, and a deadline is reported rounded up to the millisecond. With a host policy attached, a provisioner looser
-  than it installs nothing: `prov.eligible` (rev 5) refuses `policy_provenance` when the policy requires signed entries
-  and no provenance is required or a key the policy does not list is trusted, and `policy_fuel` when the policy names a
-  budget for the entry's publisher and the runtime would run it unmetered or under a larger one (new
-  `ArtifactRuntime::fuel_budget_for`, defaulted). `GossipAgent::attach_stem` attaches the
-  host policy and the assessor together or neither. The shared-responsibility matrix maps the two activation ids to
-  *Stem activation commands* (CC8). The profiles do not yet require these ids (SR3's last PR). The host reports its
-  memory limit as its `[hosts].memory_limit_bytes` cap, and `HOST_MEMORY_LIMIT_MAX_BYTES` is `MAX_HOSTED_MEMORY_LIMIT_BYTES`.
-  Upgrade note: `deprecations.md` §234, "The stem's attachment and the activation guarantees". *Check:* `cargo test -p mycelium-wasm-host --lib --features
-  stem,gateway -- a_stem_attaches_its_host_policy_from_hosts_before_start the_guarantee_and_the_hosts_behaviour_read_one_policy
-  the_activation_ids_are_core_declared_and_the_stem_no_longer_registers_them the_stem_doctor_reads_what_the_stems_start_would
-  a_late_provisioner_without_a_requiring_profile_is_warned_and_counted`.
-- **The operator caps a hosted wasm component's memory in `[hosts]`, and an entry's signed `mem_bytes` only lowers it**
-  (2026-12-19, SR3's B1; `docs/plans/external-security-review-2026-12-17.md` row SR3, decided 2026-12-18). New
-  `[hosts].memory_limit_bytes` (default 256 MiB, the wasm host's `DEFAULT_MEMORY_LIMIT_BYTES`; `0` and anything above
-  4 GiB refused by `validate()`, `MAX_HOSTED_MEMORY_LIMIT_BYTES`), read by the stem into `WasmHost::with_memory_cap`.
-  **Behaviour change** for a wasm entry that declares `mem_bytes`: the instance's limit was fixed at 256 MiB whatever it
-  declared; it is now the lesser of `mem_bytes` and the cap (`0`, undeclared, gets the cap, as before), so an entry
-  that under-declares has its start-up or growth refused. An entry whose `mem_bytes` is above the cap is now **refused at
-  election**, counted `mycelium_artifact_ineligible_skips_total{reason="memory_cap"}` (rule `prov.eligible` rev 4),
-  where it was installed to run under 256 MiB. A replacement instance after a trap runs under the same limit. Blob
-  entries are unaffected. New `ArtifactRuntime::memory_cap` (default `None`), `WasmHost::memory_cap` and
-  `instance_memory_limit`. Upgrade note: `deprecations.md` §234 (opened here; SR3's later PRs extend it). *Check:* `cargo test -p mycelium-wasm-host --lib --
-  the_operator_memory_cap_bounds_an_instance_and_a_signed_request_only_lowers_it hosts_memory_limit_bytes_reaches_the_stems_wasm_host`.
-- **A hosted component's ambient grants are pinned by test** (2026-12-19, SR3's B2, test-only;
-  `docs/plans/external-security-review-2026-12-17.md` row SR3). A new fixture, `ambient-probe-component`, tries to
-  count its preopened directories (`wasi:filesystem/preopens.get-directories`, at any guest path), list `/`, read a
-  file, read its environment and arguments, connect TCP to a listening loopback port, listen on TCP, send a UDP
-  datagram to a socket the test holds, and resolve a name, and it reads the clocks and the secure random source.
-  `a_guest_opening_a_file_or_socket_or_reading_env_gets_nothing` pins that each of the first is refused **by the host**
-  (no preopens; `PermissionDenied`; a lookup refused at once) and that nothing reaches the test's sockets, which held
-  only by wasmtime-wasi's defaults until now; `the_clocks_and_randomness_grant_is_as_stated` pins that the clocks (the
-  monotonic one advancing) and the random source are granted, as SR3's `host.component_no_ambient` states them.
-  **Stdio is not pinned**: stdin empty and stdout/stderr discarded remain wasmtime-wasi's default, unasserted. Found
-  while planting: the network has two locks in wasmtime-wasi 51 — the address check and each protocol's use
-  (`allow_tcp`, `allow_udp`, off by default) — and opening either alone still refuses. No behaviour change. *Check:* `cargo test -p mycelium-wasm-host --test ambient`.
-- **The capability host's confinement is reported as core guarantees** (2026-12-19, SR3's first PR;
-  `docs/plans/external-security-review-2026-12-17.md` row SR3). New `GossipAgent::attach_host_policy(HostPolicy)`:
-  the agent that owns a capability host attaches a plain-data summary of its policy (`HostPolicy::from_hosts(&[hosts])`
-  plus the host's own facts: deadline, memory and table limits, threads, `WasiGrants`) **before `start()`**; after it
-  the attachment is refused by name and counted in `late_attachments`, and a second one is refused. Four core
-  guarantees resolve from it: `host.component_bounded` (memory and table caps, a deadline of at most 60 s, no threads,
-  `fuel_per_call` for every non-operator publisher), `host.component_no_ambient` (no filesystem, environment, network
-  or subprocess; the clocks and the random source granted, and said so), `host.install_signed` (a named publisher key,
-  not `accept_unsigned`), and the external prerequisite `host.os_bounded`. With nothing attached each reads
-  `not_applicable`, and the two component ids do on a host without `wasm-component`. `GossipAgent::require_host_policy`
-  is the check a host built on an unattached node makes: refused by name under a profile that requires a `host.*` id,
-  otherwise warned and, after `start()`, counted. **Nothing changes for a running node yet:** no profile requires the
-  ids and nothing attaches a policy until SR3's following PRs (the stem's attachment, the `[hosts]` memory cap, the
-  profiles' revision, `deprecations.md` §234). The shared-responsibility matrix gains the row *Hosted component
-  confinement (CC6)*. *Check:* `cargo test --lib host_policy`.
-- **A property test: URL normalisation and authorisation agree on the gateway** (2026-12-19, SR2;
-  `docs/plans/external-security-review-2026-12-17.md`). A test, no behaviour change. It drives the router
-  `build_gateway` assembles, with its real credential layers, in process: the library's route table, the `/gateway`
-  nest, A2A, and a companion-shaped router (one undeclared route under `/gateway/`, one declared public, one declared
-  gated). Each route's canonical URL and a mutated spelling of it (a percent-encoded unreserved character, `%2F`, `//`,
-  `/./`, `seg/../`, a trailing slash, letter case, `;param`, a backslash or `%5C`, `%00`) are sent with no bearer, a
-  bearer lacking the route's scope (`compliance` builds) and one holding it. The mutated request must be unresolved (404
-  or 405) or reach the canonical's handler under the same decision. Seen failing first against a planted normalising
-  layer and a raw-path prefix guard (`/%67ateway/…` and `//gateway/…` reached a `/gateway/` handler with no bearer);
-  the plant's failing cases are kept in `proptest-regressions/agent/http/route_normalisation_tests.txt`.
-  *Check:* `cargo test --lib -- route_normalisation` (and with `--features compliance`).
-- **`mycelium-agentfacts` declares its routes public** (2026-12-18, SR1's agentfacts PR; `deprecations.md` §233).
-  `GET /.well-known/agent-facts.json` and `GET /.well-known/agent-facts/domain.json` are handed to the gateway through
-  `DeclaredRoutes::public`, each with its reason, so on a gateway with a credential model they answer without a bearer
-  again (under SR1's first PR they answered `401`). **Source break, named by the compiler:** `agent_facts_router` is
-  gone; `mount_agent_facts(&agent, opts)` mounts the routes with `with_declared_routes`, and `agent_facts_routes(agent,
-  opts)` returns them as `DeclaredRoutes`; `AGENT_FACTS_PATH` and `DOMAIN_FACTS_PATH` name the two paths. The release
-  blocker `SR1_AGENTFACTS_UNDECLARED` and its self-test cases are removed from `scripts/check-release-blockers.sh`,
-  whose self-test reads the repository itself again; `--release` reports no blocker. *Check:* `cargo test -p
-  mycelium-agentfacts -- on_a_credentialed_gateway_each_public_route_answers_without_a_bearer
-  every_route_is_declared_public_with_a_reason`; `scripts/check-release-blockers.sh --release`.
 - **Every gateway route is closed unless declared public** (2026-12-18, SR1's first PR;
   `docs/plans/external-security-review-2026-12-17.md`; `deprecations.md` §233). **Behaviour change** on a gateway with
   a credential model. A router merged with `with_http_routes` is now gated, every route of it and its fallback:
@@ -354,37 +388,189 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   no credential model, the CORS preflight, the library's 404 and 405 and the wire are unchanged.
   `mycelium-agentfacts` declares its two `/.well-known/agent-facts*` routes public in SR1's third PR (above).
   *Check:* `cargo test --lib -- every_registered_route_is_in_the_public_set_or_closed`.
-- **`gw.extra_routes_auth` is a guarantee, and both secure profiles require it** (2026-12-18, SR1's second PR;
-  `deprecations.md` §233). The class was DOC-ONLY. The guarantee (rev 1) resolves `enforced` on a gateway with a
-  credential model, the predicate `gw.not_open` reads, and `not_configured` on an open one. **`secure-single-domain`
-  moves to rev 6 and `secure-multi-domain` to rev 2**, each requiring it; both already require `gw.not_open`, so the new
-  revisions admit every node the old ones admitted. A tool that pins either revision, or the profiles' sizes (21 and 28
-  ids), moves with it. The guarantee catalogue, the shared-responsibility matrix's doctor table and the pilot kit's
-  `doctor` fixtures are updated. *Check:* `cargo test --lib -- the_extra_routes_guarantee_reads_enforced_with_the_default_closed_layer`.
-- **Security: wasmtime 51.0.1 → 51.0.2 for RUSTSEC-2026-0691, -0692 and -0693** (2026-12-18; rust-ecosystem-watch W4). The three
-  advisories were published on 2026-12-17 against 51.0.1, and CI's `audit` job failed on every PR. `wasmtime` and
-  `wasmtime-wasi` now require `51.0.2` in `mycelium-wasm-host/Cargo.toml`, so a downstream build cannot resolve
-  51.0.1. The rest of the family moves with them in `Cargo.lock`: `wasmtime-environ`, `wasmtime-wasi-io`, the
-  `wasmtime-internal-*` crates, `wiggle*` and `pulley-*` to 51.0.2, and `cranelift-*` 0.138.1 → 0.138.2. No other
-  lockfile in the repo contains wasmtime. Cargo also re-pointed `hyper-util` 0.1.20, `quinn` and `quinn-udp` 0.5.16 from
-  `socket2` 0.5.9 to 0.6.4; both versions were already in the graph, and nothing was added or removed. 51.0.2 declares the same `rust-version` (1.97.0) and the same `default`
-  features as 51.0.1. No Mycelium code changes. As configured, the host is not exposed to any of the three:
-  - **RUSTSEC-2026-0691** (a nested entry on an async fiber gets a fresh stack limit): the host never runs a guest on
-    an async fiber. The bindings are sync (`bindgen!` without `async`, `mycelium-wasm-host/src/host.rs:30`), WASI is
-    linked with `p2::add_to_linker_sync` (`host.rs:526`), the guest is instantiated and called synchronously
-    (`host.rs:546`, `call_handle` at `host.rs:640`), and no `call_async` or `instantiate_async` appears in the crate.
-    The engine also keeps wasmtime's default `max_wasm_stack` (512 KiB) and `async_stack_size` (2 MiB)
-    (`host.rs:412-425`), which the advisory names as not affected.
-  - **RUSTSEC-2026-0692** (Winch's `table.copy`, `table.fill` and `table.init`): Winch is not compiled in. The
-    feature list (`mycelium-wasm-host/Cargo.toml`, the `wasmtime` dependency) names `cranelift` and not `winch`, no
-    `winch-*` crate is in `Cargo.lock`, and the engine sets no `Strategy`, so it compiles with Cranelift.
-  - **RUSTSEC-2026-0693** (GC on another thread misses Wasm stack roots): the GC proposal is on. The `gc`,
-    `gc-copying`, `gc-drc` and `gc-null` features are compiled in, and wasmtime 51 enables the proposal by default
-    (Wasm 3.0) unless `wasm_gc(false)` is called, which `host.rs:412-425` does not do. The defect needs a host function
-    that moves its `Caller` or `Store` to another thread while a guest call is on the stack. The host's imports,
-    including WASI p2's sync imports (which receive a `WasiCtxView`, not a `Caller` or `Store`), receive no `Caller`
-    or `Store` (the `bindgen!` trait methods get `&mut HostState`), so none can do that.
+- **Behaviour change: `consensus_votes_to_proposer` is on by default; a vote goes to the proposer only where that is
+  measured cheaper** (#874 PR 4; `deprecations.md` §229; design note §9; the maintainer's decision of 2026-12-16). With
+  the switch on, a consensus acceptor sends both phase-2 vote forms `Individual` to the proposer **only for a `Cluster`
+  or `Groups` proposal, or a `Group` proposal of a verified electorate it holds whose votes a route can carry** (at most
+  `k` members, or a proposer already a forwarding target or pinned), and opens electorate routes (§227) only under the
+  size condition, to a proposer with no direct route yet;
+  **a plain group's votes stay at the group's scope**, and so do a verified electorate's larger than `k` at a voter with
+  no direct route (§8.10's g > k cells: 2 618 against 8 003 first placed, 5 194 against 5 001 last placed; not shown
+  cheaper, `what-is-proven.md`), where an unrouted `Individual` vote measured dearer
+  (§8.10's no-route arms; §6.2). The scope is chosen in one place, `ConsensusEngine::phase2_vote_scope`. **For operators
+  who turned the switch on in 2.42.0 or 2.43.0:** it sent every vote `Individual`; a plain group's votes now go at the
+  group's scope again (declare the group an electorate to keep one-send votes). A configuration file that does not name
+  the key takes the new default: the field-level `#[serde(default)]` is removed from `consensus_votes_to_proposer` and
+  from `consensus_record_acceptance_group` (whose default stays `false`; `configuration.md`'s stale "`true` one MINOR
+  later" is corrected). **The degraded cases**, for a verified electorate: a proposer its voters cannot dial floods every
+  vote, about 1.7× the group's scope (about 21 700 sends against 12 527 over 12 ballots, N = 30, g = 5; the scope arm
+  unpaired); a full route set cost 1 646 sends a ballot against 1 585 (the Cap cell). **Opt out** with
+  `consensus_votes_to_proposer = false` or `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER=false`: every vote at its proposal's
+  scope and no route, as 2.43.0's default. Nodes on and off mix in any order. The design note's §8.10 and
+  `what-is-proven.md` now give each Undialable run's ratio separately (about 1.7× in the run of record, about 1.15× in
+  the earlier run with one voter dialable). **What operators see** where votes go `Individual`: a node opens up to `k`
+  more outbound connections (its electorate routes), `individual_flood_fallbacks` falls where routes hold and rises for
+  `Cluster`/`Groups` votes to a proposer that is not a direct route (they were not counted at `Cluster` scope), and `gossip_signals_delivered_total{kind="consensus.vote"}` falls on non-proposers. *Check:* `cargo test
+  --lib --features tls,test-frame-filter -- consensus_votes_to_proposer_tests:: electorate_routes::`
+  (`a_default_node_votes_to_the_proposer_beside_one_that_opts_out`) and `cargo test -p mycelium-core --lib --
+  votes_to_proposer an_empty_configuration_file` (`the_votes_to_proposer_switch_comes_from_the_environment`,
+  `a_file_without_the_votes_to_proposer_key_keeps_the_default_and_a_file_can_opt_out`); the random-partial-mesh gate
+  `test_individual_consumers_over_random_partial_meshes` pins the switch off, so both vote addresses stay covered.
+- **An `Individual` frame skips a direct route whose writer is backing off, and floods** (§226). A frame to a
+  forwarding target or a pinned peer (`connect_peer`) went to that peer's writer alone, so while the writer was in its
+  reconnect backoff the frame was lost and not flooded. This lasted for as long as this node could not dial the peer
+  though relays reached it, and #864's request path to such a peer timed out the same way. Now, once a dial or write
+  has failed (the new `WriterEntry::backing_off`), the frame floods to every forwarding target, counted in
+  `individual_flood_fallbacks`. A pin is handed its copy too, so its writer redials and the route becomes direct
+  again. A connected or still-dialling writer takes the frame direct, as before, so a first contact does not flood.
+  With no forwarding targets at all (early startup), a pinned target is no longer dropped. The shard also sends into
+  the queue of the writer whose state it read. A data writer backing off no longer closes on idle, so sparse traffic
+  to an unreachable peer keeps flooding; `disconnect_peer` now ends a pinned writer that is backing off. A failing dial
+  still loses the frames it took while dialling, counted. Exposed before: `mycelium-tuple-space`'s primary/secondary pins and
+  electorates pinned for `consensus_votes_to_proposer` (§197). **Source break:** a `WriterEntry` struct literal and a
+  direct `run_peer_writer` call gain `backing_off`. No wire or configuration change. *Check:* `cargo test --lib --
+  shard_drop_tests:: request_room_tests:: consensus_vote_cost_tests::`.
 
+### Fixed
+
+- **Fixed: a start refused for a busy port or an unreadable gateway certificate left the node half-started**
+  (2026-12-20, #1062). `start()` bound the gateway's port and read its TLS certificate, and bound the SWIM UDP socket,
+  only after the gossip listener, the gossip loop, the health monitor and the GC task were running, and it bound the
+  gossip port only after the WAL writer (holding the persistence directory's ownership) and the TLS identity watcher
+  were spawned. A refusal there left those running: the gossip port held, a second `start()` panicking ("gossip loop
+  started twice"), or, with `[persistence]`, every retry refused as "one agent per persistence directory" with no
+  other agent there. Every port `start()` binds — gossip, SWIM, gateway — is now bound right after the persistence
+  directory's ownership is taken and before the store is replayed or any loop spawned; such a refusal leaves no
+  listener, socket or loop of the node's, and the same agent starts once the cause is fixed. (`start()` has by then
+  marked its lifecycle boundary and, with `gateway` + `tls`, started the run-once call-issuer loops, as before; neither
+  holds a port.) The gossip and gateway ports are now held and listening from the bind, so a connection made during
+  replay or identity loading queues in the backlog until the node serves, where it used to be refused (neither port
+  was bound yet). A busy gossip port's refusal now names the address (the error is
+  still `Io` with kind `AddrInUse`), and a configuration with several faults may now be refused for a port first. A
+  gateway that reuses the node's identity certificate takes it up once that identity is loaded; one configured without
+  `[tls]` is refused as before. Regression tests `a_start_refused_at_the_gateway_holds_no_port_or_loop`,
+  `a_start_refused_at_the_swim_socket_holds_no_port_or_loop` and `a_start_refused_at_the_gossip_port_holds_no_port_or_loop`,
+  each of which failed before the fix.
+- **Fixed: a release build parses JSON floats exactly, so an RFC 8785 arguments digest computed over a float matches
+  where it is checked** (2026-12-20; pre-existing since identity-and-lifecycle I3). serde_json's `float_roundtrip`
+  feature was on only in test builds (through the dev-dependency `jsonschema`), so a shipped build read some
+  17-significant-digit decimals one ulp low — `95728.27934372761` as `95728.2793437276` — where Rust's `str::parse`,
+  Python and JavaScript read the nearest double (about 4% of 17-significant-digit decimals, about 10% of random
+  doubles, moved one ulp on a store and read-back). Any caller whose arguments held such a float could have been
+  refused, an SDK's most visibly: a Python or TypeScript caller at use, for a grant or proof bound to those arguments
+  (an arguments-digest mismatch); a Rust-only flow wherever a node re-parses arguments it stored or was forwarded —
+  the agent's own wait record read back at issue, and `mycelium dev consent`'s lookup, which could refuse a genuine
+  pending request `arguments_unverified`. Until every node is upgraded an older node still parses inexactly: upgrade
+  every node that assesses or re-reads arguments, a provider under `with_provider_enforcement` included.
+  `mycelium-core` and `mycelium` now enable the feature on their normal serde_json dependency; `scripts/check-serde-float-roundtrip.sh` (in `make check`
+  and CI) reads the shipped dependency graph and fails without it — failed on the previous manifests, passes now —
+  since no test can see it. The possession vector gains a `digest_cases` entry over that decimal, checked in Rust, jest
+  and pytest.
+- **Fixed: a guarantee registered while `start()` passed its boundary could be accepted and left out of the startup
+  report** (2026-12-20, #1067). `register_guarantee` read the lifecycle boundary before taking the guarantee
+  registry's lock, so a registration racing `start()` could be pushed after the report and profile check had read the
+  registry and still return `Ok`. The boundary is now read under the lock: such a registration is in the report or
+  refused as after `start()`. `resolve_ignoring_role` (the confined-fleet view) also called a guarantee's resolver with
+  the registry locked; it now resolves outside the lock, as the report does. Regression tests
+  `a_registration_racing_the_boundary_is_in_its_report_or_refused` (failed 30 runs of 30 before the fix, 0 of 30 after)
+  and `resolve_ignoring_role_runs_the_resolver_outside_the_registry_lock` (failed before the fix).
+- **Fixed: a change of roots could have its own certificate record written back to the old one** (2026-12-16; found as
+  the intermittent `after_narrowing_a_node_without_a_judged_successor_record_has_no_trusted_key`). A change of roots
+  that changes the certificate a node presents for the same key wrote the new record to the KV and then registered it
+  as the node's own; the identity watcher, woken by the write, could republish the old registration between the two —
+  over the fleet, with a newer stamp — so the re-fold `change_roots` waits for judged the old-CA certificate and, after
+  narrowing, the node did not trust its own key until the next republish. Every own-record write (the change of roots,
+  `rotate_identity`, the start-time certificate and commitment publishes, `revoke_key` and the adopted revocations) and
+  `republish_own`'s compare-and-write now run under one lock, `IdentityLedger::own_lock` (lock-order row 88). Only
+  tests call the change of roots until I2's PR 2b; no wire, API or configuration change.
+- **Fixed: a dialer could miss its bootstrap peer for a health interval, SWIM off only** (2026-12-15, #1010). The TCP
+  Ping arm pinged back only a sender new to its peers table, which also fills from other nodes' piggybacked
+  `known_peers`; a bootstrap that had heard of its dialer second-hand sent no ping-back, so the dialer did not list the
+  bootstrap until the bootstrap's next health tick (10 s by default). With SWIM off, a connection's first Ping is now
+  pinged back either way, at most once per connection; fan-out activation and the state pull still happen for a new
+  sender only, and SWIM-on behaviour is unchanged. Found by `test_individual_consumers_over_random_partial_meshes`,
+  whose dial-graph poll #1002 made strict; that poll now names the missing edge and each node's table on a timeout.
+- **A standing watch no longer misses an expiry it judged in the window's last millisecond, nor a write just after
+  its first snapshot** (2026-12-15; the expiry wake of [§148](docs/guide/deprecations.md#148-a-standing-watch-learns-of-an-expiry-2410-engineering-review-er15)).
+  `watch_capabilities`, `watch_requirement`, `watch_wiring`, `watch_demand`, a requirement's opacity
+  (`declare_requirement`) and an emergent group's `requires` opacity each judged their view at one clock read and
+  computed their next expiry wake from a later one. An entry judged fresh whose window ended between the two reads was
+  then read as already stale, so as never changing again: the watch kept it — a provider still listed, a demanding
+  node still counted, a requirement still satisfied — until some other write or boundary woke it. Under load the gap
+  is a few milliseconds and the miss happened (`a_refresh_moves_the_expiry_boundary_and_a_quiet_one_expires`, under 30
+  CPU burners: a requirement stamped 1 ms after the advertisement stayed in demand). The wake, the first one included,
+  is now computed from the read made before the view is judged, which costs at most one extra wake per boundary.
+  Separately, `watch_requirement`, `watch_wiring`, `watch_demand`, the group `requires` loop and `watch_mesh_states`
+  took their initial snapshot before subscribing, so a write in between was missed until the entry's next write; each
+  now subscribes first. No API, wire or configuration change. *Check:* `cargo test --lib --features test-frame-filter
+  watch_expiry_tests`.
+
+### Documentation, tests and CI
+
+- **Test flake: the cancelled-before-sent test reads the revoke's durable write, not the KV** (2026-12-19). Test
+  builds only; no runtime change. `a_call_cancelled_before_sent_answers_within_the_bound` asserted the term was not
+  yet revoked in the gateway's KV while its revoke write was held, and failed so on PR #1050's strict CI run. The
+  mint's own checkpoint write wakes the gateway's re-assertion; drained after `begin_revoke` (late on a loaded runner),
+  it finds the first checkpoint under the revoking one held as issued and writes that over it without an fsync — as
+  designed: it cannot tell that wake from a member writing the first checkpoint back (#775's H1), and `begin_revoke`
+  documents that the KV may hold the revoking checkpoint before its sync (#794's review, K1). The test now reads what
+  the gate holds — the durable write (`Issued::durable_seq`, through a new test hook) — and drives the late drain
+  itself every run; so do the six other tests that asserted "nothing in the gateway's KV before the sync" and were
+  only made likely to pass by timing, and each post-release check now waits for the durable write before reading the
+  KV, with "the released write reaches the provider" read by HLC stamp (#1053's review). Reproduced first with that drain planted before the old
+  assertions (this test, `mcp_notifications_cancelled_answers_202_while_the_write_is_held` and
+  `a_cancel_whose_record_is_held_past_the_bound_answers_delivery_unknown` each failed); the new test fails with the
+  revoke planted back inline in `cancelled_before_sent`.
+- **Test: the gateway-crash test waits for the mint's re-assertion wake, not on timing** (2026-12-20, #1054). Test
+  builds only; no runtime change. `a_gateway_crash_between_the_forward_and_the_sync_leaves_no_record_and_a_restarted_provider_admits_the_call_again`
+  asserted the restarted gateway held no record of the revocation, and only timing kept the mint's wake from being
+  drained after `begin_revoke`, writing the revoking checkpoint to the KV and, by `append_try`, to the WAL. It now
+  waits before the cancel until the re-assertion has handled every wake queued (a new test seam counting them,
+  `call_issuer::test_hooks::reassertion_drained`; the queue's refusals are counted too). Its restarts, and
+  `a_cancelled_call_presented_again_after_a_wal_only_restart_is_refused_and_another_runs`'s, no longer sleep 300 ms:
+  each waits until nothing holds the previous instance's `TaskCtx` (a `Weak`'s strong count reaches 0), so its ports,
+  WAL and every journal lock, the evidence journal's among them, are free (#1064's review: a detached serve loop
+  holding the context 200 ms past shutdown failed the restart at the evidence journal's lock).
+  `a_cancel_the_disk_refuses_still_stops_the_call_and_cancel_call_says_not_durable` and
+  `a_cancel_that_overtakes_its_call_refuses_the_call` share the race and wait too. Reproduced first: with the drain
+  planted to wait until the term was revoked, the old crash and disk-refusal tests failed; with a 1.5 s planted delay,
+  the old crash test failed and the new forms pass; with `call_cancel::serve`'s loop planted to hold the context
+  200 ms (500 ms) after it ends, the old crash test (and the old WAL-only restart test) failed and the new forms pass.
+- **An audit of capability installation against five decisions** (2026-12-19, SR4;
+  `docs/plans/external-security-review-2026-12-17.md` §SR4). Tests and a plan table, no behaviour change. Integrity,
+  authenticity, namespace authorisation, confinement and lifecycle, and two invariants (demand confers no installation
+  authority; install is separate from execute), read at every entry point: both provisioning passes, the shadow lane,
+  the stem's staging and its store mirror, the gateway publish route, activations, the MCP bridge, `WasmHost::provision_for`
+  and the hand-wired install the operations guide documents. Ten characterisation tests pin what holds and what does
+  not, each seen failing against a planted change: a restart re-decides against the trust list and an in-process change
+  does not; the shadow lane runs under the live lane's fuel but in the incumbent's KV subtree; any trusted key may
+  provide any name; an installed `tool/x` takes over an MCP tool `x` the node already serves; a stem with
+  `accept_unsigned` is refused under `secure-single-domain`. Six rows follow from it (SR5–SR10, decided 2026-12-19, and all six since closed on evidence); the
+  other gaps sit in CR7, D9 and CR4.
+  *Check:* `cargo test -p mycelium-wasm-host --lib -- provisioner::tests host::tests::provision_for secure_profile_tests`.
+- **A hosted component's ambient grants are pinned by test** (2026-12-19, SR3's B2, test-only;
+  `docs/plans/external-security-review-2026-12-17.md` row SR3). A new fixture, `ambient-probe-component`, tries to
+  count its preopened directories (`wasi:filesystem/preopens.get-directories`, at any guest path), list `/`, read a
+  file, read its environment and arguments, connect TCP to a listening loopback port, listen on TCP, send a UDP
+  datagram to a socket the test holds, and resolve a name, and it reads the clocks and the secure random source.
+  `a_guest_opening_a_file_or_socket_or_reading_env_gets_nothing` pins that each of the first is refused **by the host**
+  (no preopens; `PermissionDenied`; a lookup refused at once) and that nothing reaches the test's sockets, which held
+  only by wasmtime-wasi's defaults until now; `the_clocks_and_randomness_grant_is_as_stated` pins that the clocks (the
+  monotonic one advancing) and the random source are granted, as SR3's `host.component_no_ambient` states them.
+  **Stdio is not pinned**: stdin empty and stdout/stderr discarded remain wasmtime-wasi's default, unasserted. Found
+  while planting: the network has two locks in wasmtime-wasi 51 — the address check and each protocol's use
+  (`allow_tcp`, `allow_udp`, off by default) — and opening either alone still refuses. No behaviour change. *Check:* `cargo test -p mycelium-wasm-host --test ambient`.
+- **A property test: URL normalisation and authorisation agree on the gateway** (2026-12-19, SR2;
+  `docs/plans/external-security-review-2026-12-17.md`). A test, no behaviour change. It drives the router
+  `build_gateway` assembles, with its real credential layers, in process: the library's route table, the `/gateway`
+  nest, A2A, and a companion-shaped router (one undeclared route under `/gateway/`, one declared public, one declared
+  gated). Each route's canonical URL and a mutated spelling of it (a percent-encoded unreserved character, `%2F`, `//`,
+  `/./`, `seg/../`, a trailing slash, letter case, `;param`, a backslash or `%5C`, `%00`) are sent with no bearer, a
+  bearer lacking the route's scope (`compliance` builds) and one holding it. The mutated request must be unresolved (404
+  or 405) or reach the canonical's handler under the same decision. Seen failing first against a planted normalising
+  layer and a raw-path prefix guard (`/%67ateway/…` and `//gateway/…` reached a `/gateway/` handler with no bearer);
+  the plant's failing cases are kept in `proptest-regressions/agent/http/route_normalisation_tests.txt`.
+  *Check:* `cargo test --lib -- route_normalisation` (and with `--features compliance`).
 - **rustdoc gates the companions' default builds, and three companions gain docs.rs tables** (2026-12-18). Doc comments, build config and docs only; no behaviour change. Their
   default-feature builds failed `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p <crate>` (reason 9 errors,
   guardrails 3, effects 1), each a link to an item that exists only under a feature (`serve_model`, `ModelReg`,
@@ -407,18 +593,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `GossipAgent::route_to` was never compiled. `src/agent/consensus_ops.rs` declared no items and nothing used it (its doc
   said it served `signal_ops`); its `mod` line goes with it. The wiki's layers page cites
   `src/agent/consensus_handle.rs` for Layer III instead.
-
-- **A later copy of a signal with more hops left than the first is counted** (2026-12-17, RG5 step 1;
-  `docs/plans/runtime-gaps-2026-12-09.md`). Detection only: forwarding, admission and the seen-set's dedup are
-  unchanged. Only a signal's first copy decides how far this node relays it; every later copy is dropped at the
-  seen-set. `GET /stats` `signal_later_copies_more_hops` now counts, once per message, those a later copy of which
-  carried more hops left (clamped budgets compared) than the copy this node first passed on, and
-  `signal_later_copies_more_hops_spent_first` the share whose first copy had none left (delivered, relayed to no one:
-  #1008's case); metric `gossip_signal_later_copies_more_hops_total{first="spent"|"relayed"}`. Distinct from
-  `signal_relays_hops_spent`. The first copy's budget is kept in the nonce's seen-set entry (`ShardedSeen::mark_signal`,
-  `SignalMark`), so the GC tick and the emergency trim evict it with the nonce; each entry grows from 8 to 16 bytes,
-  about 8 B × `max_seen_entries` more (that setting is auto-scaled to max(100 000, N × 1000) or set by the operator: ≥ 0.8 MB, about 8 MB at N = 1000), a soft bound enforced at the GC tick, not on insert, as the set's own is. A local emit's echo and a frame addressed to this node are not counted. No source
-  break: `ShardedSeen`'s existing methods keep their signatures.
 - **rustdoc gates the companion crates** (2026-12-17). Doc comments, the Makefile, CI and the wiki only; no behaviour
   change. `make doc-check` adds `mycelium-sim`, `mycelium-tuple-space` and `mycelium-reason`; a new `make
   doc-check-companions` (run by `make check-full`) adds wiki, guardrails, blackboard, agentfacts, effects, commitment
@@ -453,27 +627,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`agent::gateway_caller`, `seal_and_write`) and skillrunner's `invocations_json`, which exists only without
   `compliance`, are named in backticks. `check-release-blockers.sh`'s root docs.rs self-test case plants into the new
   table instead of appending a second one.
-- **A cancel's answer is bounded; past the bound it is `delivery_unknown`** (identity-and-lifecycle §9 O17, the
-  maintainer's decision of 2026-12-17; [deprecations §231](docs/guide/deprecations.md)). **Behaviour change.** `/a2a`
-  `tasks/cancel` (and `CancelTask`) waits for the revocation's durable write — and, where a send is parked, for the
-  forward's answer — at most the new gateway setting `cancel_answer_timeout_ms` (default 5 000 ms, env
-  `GOSSIP_CANCEL_ANSWER_TIMEOUT_MS`, `validate()` refuses 0 and above 300 000), counted from the request's arrival.
-  Past it the answer is a JSON-RPC **result**: the task as it stands (never `canceled`; 1.0 spells it
-  `TASK_STATE_*`) with `metadata.mycelium.cancel = "delivery_unknown"`, in every generation — told from a refused
-  write's `-32603` error by structure. An outcome not known inside the bound (a lost or forgotten forward answer, a
-  write whose task ended without an answer) is answered the same way; `-32603` is only a write the disk refused (the
-  lead's decision M1 on #1028's review). The write and the decision run on a task of their own that holds the call's `DecidingGuard` and drops it
-  only after the task's record is written, so a send completing meanwhile still reads one record (ER26). A repeat
-  cancel joins the write in flight; a repeat after `-32603` writes afresh. `/mcp` `notifications/cancelled` answers
-  `202` at once, its write in the background. The dispatch-side revokes (`cancelled_before_sent`, `not_sent`) answer
-  within the same bound. The write is never dropped by the bound. `GossipAgent::cancel_call` is unchanged. New
-  counters: `GET /stats` `call_cancel_forwards.door_answers_delivery_unknown`, `door_writes_joined`,
-  `revokes_past_bound`; metrics `mycelium_gateway_cancel_answers_delivery_unknown_total`,
-  `mycelium_gateway_call_revokes_past_bound_total{site}`.
-  *Check:* `cargo test --lib --features compliance,a2a -- answers_delivery_unknown within_the_bound
-  starts_no_second_write not_durable_on_repeat fresh_write applied_and_gossiped decided_once
-  after_the_write_lands_returns_canceled answers_202_while_the_write_is_held
-  answers_delivery_unknown spelling counted_unknown`.
 - **Test flake: the `flush` storm-of-cancels test's convergence check no longer stops at the test's own evidence hold**
   (2026-12-17). Test builds only; no runtime change. `WalHandle::hold_appends_under` (the M4 tests' held acknowledgement
   of quorum evidence) also held a record the connection reader *received* under the prefix. When the gateway's
@@ -558,43 +711,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the group's scope without a direct route. The doc comments on `warm_electorate_route` and `route_wanted`, and the
   wiki's runtime-invariants page, say routes need a verified electorate (no `grp/` roster fallback).
   `IdentityLedger::own`'s doc comment says it is for the start-up scans only (`publish_own` otherwise).
-- **Behaviour change: `consensus_votes_to_proposer` is on by default; a vote goes to the proposer only where that is
-  measured cheaper** (#874 PR 4; `deprecations.md` §229; design note §9; the maintainer's decision of 2026-12-16). With
-  the switch on, a consensus acceptor sends both phase-2 vote forms `Individual` to the proposer **only for a `Cluster`
-  or `Groups` proposal, or a `Group` proposal of a verified electorate it holds whose votes a route can carry** (at most
-  `k` members, or a proposer already a forwarding target or pinned), and opens electorate routes (§227) only under the
-  size condition, to a proposer with no direct route yet;
-  **a plain group's votes stay at the group's scope**, and so do a verified electorate's larger than `k` at a voter with
-  no direct route (§8.10's g > k cells: 2 618 against 8 003 first placed, 5 194 against 5 001 last placed; not shown
-  cheaper, `what-is-proven.md`), where an unrouted `Individual` vote measured dearer
-  (§8.10's no-route arms; §6.2). The scope is chosen in one place, `ConsensusEngine::phase2_vote_scope`. **For operators
-  who turned the switch on in 2.42.0 or 2.43.0:** it sent every vote `Individual`; a plain group's votes now go at the
-  group's scope again (declare the group an electorate to keep one-send votes). A configuration file that does not name
-  the key takes the new default: the field-level `#[serde(default)]` is removed from `consensus_votes_to_proposer` and
-  from `consensus_record_acceptance_group` (whose default stays `false`; `configuration.md`'s stale "`true` one MINOR
-  later" is corrected). **The degraded cases**, for a verified electorate: a proposer its voters cannot dial floods every
-  vote, about 1.7× the group's scope (about 21 700 sends against 12 527 over 12 ballots, N = 30, g = 5; the scope arm
-  unpaired); a full route set cost 1 646 sends a ballot against 1 585 (the Cap cell). **Opt out** with
-  `consensus_votes_to_proposer = false` or `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER=false`: every vote at its proposal's
-  scope and no route, as 2.43.0's default. Nodes on and off mix in any order. The design note's §8.10 and
-  `what-is-proven.md` now give each Undialable run's ratio separately (about 1.7× in the run of record, about 1.15× in
-  the earlier run with one voter dialable). **What operators see** where votes go `Individual`: a node opens up to `k`
-  more outbound connections (its electorate routes), `individual_flood_fallbacks` falls where routes hold and rises for
-  `Cluster`/`Groups` votes to a proposer that is not a direct route (they were not counted at `Cluster` scope), and `gossip_signals_delivered_total{kind="consensus.vote"}` falls on non-proposers. *Check:* `cargo test
-  --lib --features tls,test-frame-filter -- consensus_votes_to_proposer_tests:: electorate_routes::`
-  (`a_default_node_votes_to_the_proposer_beside_one_that_opts_out`) and `cargo test -p mycelium-core --lib --
-  votes_to_proposer an_empty_configuration_file` (`the_votes_to_proposer_switch_comes_from_the_environment`,
-  `a_file_without_the_votes_to_proposer_key_keeps_the_default_and_a_file_can_opt_out`); the random-partial-mesh gate
-  `test_individual_consumers_over_random_partial_meshes` pins the switch off, so both vote addresses stay covered.
-- **Fixed: a change of roots could have its own certificate record written back to the old one** (2026-12-16; found as
-  the intermittent `after_narrowing_a_node_without_a_judged_successor_record_has_no_trusted_key`). A change of roots
-  that changes the certificate a node presents for the same key wrote the new record to the KV and then registered it
-  as the node's own; the identity watcher, woken by the write, could republish the old registration between the two —
-  over the fleet, with a newer stamp — so the re-fold `change_roots` waits for judged the old-CA certificate and, after
-  narrowing, the node did not trust its own key until the next republish. Every own-record write (the change of roots,
-  `rotate_identity`, the start-time certificate and commitment publishes, `revoke_key` and the adopted revocations) and
-  `republish_own`'s compare-and-write now run under one lock, `IdentityLedger::own_lock` (lock-order row 88). Only
-  tests call the change of roots until I2's PR 2b; no wire, API or configuration change.
 - **CI pulls docker.io images through a mirror, Docker Hub the fallback** (2026-12-16). CI only. PR #1003's Docker
   jobs failed pulling `alpine:3.19` and `kindest/node` when Docker Hub refused the shared runners' anonymous pulls
   (429, "too many failed login attempts"). A composite step, `.github/actions/docker-hub-mirror`, points the runner's
@@ -654,13 +770,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   main and with #1010's first-Ping answer reverted, so it is not a regression of #1010 or #1005. P's peer table is now
   capped at one (`max_peers = 1`), so P never learns A, and the test asserts that. *Check:* `cargo test --lib
   request_room_tests::`.
-- **Fixed: a dialer could miss its bootstrap peer for a health interval, SWIM off only** (2026-12-15, #1010). The TCP
-  Ping arm pinged back only a sender new to its peers table, which also fills from other nodes' piggybacked
-  `known_peers`; a bootstrap that had heard of its dialer second-hand sent no ping-back, so the dialer did not list the
-  bootstrap until the bootstrap's next health tick (10 s by default). With SWIM off, a connection's first Ping is now
-  pinged back either way, at most once per connection; fan-out activation and the state pull still happen for a new
-  sender only, and SWIM-on behaviour is unchanged. Found by `test_individual_consumers_over_random_partial_meshes`,
-  whose dial-graph poll #1002 made strict; that poll now names the missing edge and each node's table on a timeout.
 - **Tests: two load flakes** (2026-12-15). Test-only. `writer::tests::a_lane_whose_write_failed_is_not_counted_as_a_yield`
   failed 16 of 200 runs under load: its listener reset each connection at accept, and the reset could reach the lane's
   socket before its connect was polled to completion, so the connect failed (`ECONNRESET`) instead of a write; the
@@ -680,24 +789,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   including that no node holds another record, and they accept the two allowed results. Four new tests force each
   order: `consensus::hold_proposals` for vote first, and a frame filter on the vote for refusal first. The guide
   (§107's "three more things"), the design note and `what-is-proven.md` are corrected.
-- **A carry superseded at the live record counts a conflict when the carrier's own acceptor holds another value above
-  it** (§228, #1009). In the vote-first order with the carrier holding the predecessor's record, the completion
-  reported `conflicts: 0` while a majority of the successor held the outvoted value. It now counts and reports the
-  slot, so the gap §8.5 calls detected is detected in every order.
-- **A standing watch no longer misses an expiry it judged in the window's last millisecond, nor a write just after
-  its first snapshot** (2026-12-15; the expiry wake of [§148](docs/guide/deprecations.md#148-a-standing-watch-learns-of-an-expiry-2410-engineering-review-er15)).
-  `watch_capabilities`, `watch_requirement`, `watch_wiring`, `watch_demand`, a requirement's opacity
-  (`declare_requirement`) and an emergent group's `requires` opacity each judged their view at one clock read and
-  computed their next expiry wake from a later one. An entry judged fresh whose window ended between the two reads was
-  then read as already stale, so as never changing again: the watch kept it — a provider still listed, a demanding
-  node still counted, a requirement still satisfied — until some other write or boundary woke it. Under load the gap
-  is a few milliseconds and the miss happened (`a_refresh_moves_the_expiry_boundary_and_a_quiet_one_expires`, under 30
-  CPU burners: a requirement stamped 1 ms after the advertisement stayed in demand). The wake, the first one included,
-  is now computed from the read made before the view is judged, which costs at most one extra wake per boundary.
-  Separately, `watch_requirement`, `watch_wiring`, `watch_demand`, the group `requires` loop and `watch_mesh_states`
-  took their initial snapshot before subscribing, so a write in between was missed until the entry's next write; each
-  now subscribes first. No API, wire or configuration change. *Check:* `cargo test --lib --features test-frame-filter
-  watch_expiry_tests`.
 - **Tests: two concurrent test processes are never handed one port** (2026-12-20, #1061). `test_util::alloc_port`'s
   pid-seeded windows could overlap between two `cargo test` processes on one host, and a number is free between its
   bind-verify and the node's bind; both processes' nodes then bound it (`SO_REUSEPORT`), and every test directory keyed
@@ -714,38 +805,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **CI cancels a pull request's superseded run.** `ci.yml` and `cluster-suites.yml` cancel a PR's older run when a
   new commit is pushed; pushes to `main`, schedules and dispatches are never cancelled or queued; the coverage jobs
   no longer start in a cancelled run (`testing.md`).
-- **Electorate routes: with `consensus_votes_to_proposer` on, a voter holds a direct route to a proposer it heard**
-  (§227, #874 PR 3a; design note §8, revised for §226). A vote with no direct route to its proposer flooded, and in a
-  partial mesh an electorate few nodes forward to paid more sends than at the group's scope. Now the consensus listener
-  opens an electorate route when it admits a `Group` proposal of a verified electorate (a plain group opens none: its
-  scope is unsigned and a proposal carries no freshness, so it could be re-scoped or replayed under a forged group;
-  maintainer, 2026-12-16), whose group is no larger than the node's fan-out `k`,
-  from a member in its `peers` that is not already a forwarding target or pinned, and warms the writer (a `Ping`) only
-  when none is live. The shard sends an `Individual` frame to a peer that is only routed alone only while the route's
-  writer is connected; otherwise it floods and, at the frame's originator only (a routed relay adds no copy), hands
-  the writer its copy, so the writer connects or redials after its
-  backoff, as a pin's does (§226). A promise raced by the warm, or votes lost to a failing first dial, flood as before.
-  At most `k` routes; a full set refuses a new one unless an entry is replaceable (writer ended or backing off, or the
-  peer now a forwarding target or pinned); a connected or dialling route is never replaced. The health tick releases
-  an entry whose writer ended or whose peer gained another direct route. No route for `Cluster`/`Groups` proposals or
-  groups larger than `k`. New readings: `SystemStats::electorate_routes` and `electorate_route_floods`, the same in
-  `/stats`, and the metrics `gossip_electorate_routes` and `gossip_electorate_route_floods_total`. With the switch off
-  nothing changes. **Source break:** a `SystemStats` struct literal gains the two fields. No wire or configuration
-  change. *Check:* `cargo test --lib -- electorate_routes:: consensus_votes_to_proposer_tests::`.
-- **An `Individual` frame skips a direct route whose writer is backing off, and floods** (§226). A frame to a
-  forwarding target or a pinned peer (`connect_peer`) went to that peer's writer alone, so while the writer was in its
-  reconnect backoff the frame was lost and not flooded. This lasted for as long as this node could not dial the peer
-  though relays reached it, and #864's request path to such a peer timed out the same way. Now, once a dial or write
-  has failed (the new `WriterEntry::backing_off`), the frame floods to every forwarding target, counted in
-  `individual_flood_fallbacks`. A pin is handed its copy too, so its writer redials and the route becomes direct
-  again. A connected or still-dialling writer takes the frame direct, as before, so a first contact does not flood.
-  With no forwarding targets at all (early startup), a pinned target is no longer dropped. The shard also sends into
-  the queue of the writer whose state it read. A data writer backing off no longer closes on idle, so sparse traffic
-  to an unreachable peer keeps flooding; `disconnect_peer` now ends a pinned writer that is backing off. A failing dial
-  still loses the frames it took while dialling, counted. Exposed before: `mycelium-tuple-space`'s primary/secondary pins and
-  electorates pinned for `consensus_votes_to_proposer` (§197). **Source break:** a `WriterEntry` struct literal and a
-  direct `run_peer_writer` call gain `backing_off`. No wire or configuration change. *Check:* `cargo test --lib --
-  shard_drop_tests:: request_room_tests:: consensus_vote_cost_tests::`.
 - **Tests: the `call_cancel` tests that hold a revoke write no longer bound a real disk** (2026-12-15): the flake on
   PR #1000's CI (`a_call_that_completes_while_its_cancel_is_recorded_…`, *"the cancel is answered: Elapsed"*) was a
   stall under the gateway's WAL sync (consistent with the runner's disk), not a hang. Ten tests that hold the revoke
@@ -762,7 +821,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `TaskStatusUpdate.detail`, `sseStream`'s `method`/`body` and `SseOptions.onOpen`, and ER35's doc corrections; `mycelium-reason` 0.12.2 (ER38's fixes, §214); `mycelium-guardrails` 1.2.0, which names each required
   filter whole in `strength_report()` and says what `max_turns` does, and needs v2.43.0 (§217). The SDKs installed from the `v2.43.0` archive carry the
   same code under their old versions (0.2.17, 0.2.10). `docs/guide/building-on-mycelium.md` pins the new Rust tags.
-
 - **Tests: the full-mesh vote-cost test runs with a hop budget of `n`** (2026-12-15).
   `vote_sends_in_a_full_mesh_are_the_models` failed in CI at `N = g = 7` (`grpse`, "the votes never settled", two
   relays not made with the hop budget spent). The direct copy of a vote frame reached one member after a five-link relay

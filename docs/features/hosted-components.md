@@ -75,7 +75,7 @@ installs a WASM component that arrives over the mesh, and the component is bridg
   attached — an embedded node, the `mycelium` binary, a stem with no `[hosts]` — each reads `not_applicable`, and
   without `wasm-component` in `[hosts].kinds` the two component ids do.
 - **The production profiles require the three node-enforced ids** — `secure-single-domain` rev 7 and
-  `secure-multi-domain` rev 3 ([deprecations §234](../guide/deprecations.md#234-the-capability-hosts-confinement-unreleased-sr3)),
+  `secure-multi-domain` rev 3 ([deprecations §234](../guide/deprecations.md#234-the-capability-hosts-confinement-2440-sr3)),
   [guarantee report](guarantee-report.md). A stem under either is refused at `start()` without `[hosts].fuel_per_call`
   where a non-operator publisher is trusted, with `accept_unsigned`, or with `call_deadline_ms` above 60 000, naming the
   guarantee and the setting; a node that hosts nothing reads them `not_applicable` and starts. `host.os_bounded` is not
