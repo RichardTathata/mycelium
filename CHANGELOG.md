@@ -21,7 +21,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   no binding and are `#[deprecated]` for `resolve_bound` and `artifact_router_with_bindings`. Rules `prov.provenance`
   rev 4, `prov.demand_response` rev 7, `prov.presence_floor` rev 8. **Upgrade:** bind every key in
   `trusted_publishers` in `[hosts.publisher_namespaces]` (or `Provisioner::bind_publishers`) first. On 2.44.0 the
-  stem's start warning and the unbound counter name every key this refuses. *Check:* `cargo test -p mycelium-wasm-host
+  stem's start warning and the unbound counter name every key this refuses. The examples bind every trusted key
+  (`examples/units/*`, the coop `provisioning` demo and hand-wired installs, `first_stem_fleet`; #1072), so none
+  of them is refused. *Check:* `cargo test -p mycelium-wasm-host
   --features stem,gateway --lib -- an_unbound_trusted_publisher_is_refused_at_every_door`.
 
 ### Fixed

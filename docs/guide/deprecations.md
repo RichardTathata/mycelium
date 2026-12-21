@@ -10975,8 +10975,8 @@ is the refusal no binding could lift, so that is the name reported. A key bound 
   list, and *not_applicable* with no host attached. Requiring it in a production profile therefore cannot refuse a node
   that profile admits today. Both production profiles already require `host.install_signed`, and a node that attaches
   no host policy (one that installs nothing) reads *not_applicable*. **No profile requires it yet.** Adding
-  `host.install_namespaced` to `secure-single-domain` and `secure-multi-domain` is a profile revision of its own and
-  ships separately.
+  `host.install_namespaced` to `secure-single-domain` and `secure-multi-domain` is a profile revision of its own,
+  planned for after this change (#1076).
 - **Deprecated, with `#[deprecated(since = "2.45.0")]`:** `InstallableCatalog::resolve_trusted` and `artifact_router`.
   Each reads no binding, so with no binding every trusted key is unbound: `resolve_trusted` now chooses nothing, and
   `artifact_router` refuses every signed line 403. Replace them with `resolve_bound(filter, trusted, &bindings,
