@@ -10,7 +10,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - **Behaviour change, breaking: an unsigned `tools/call` or A2A send from a principal with a client certificate on
-  record is refused** (2026-12-20, identity-and-lifecycle §9 O3; counted and served since 2.40.0, `deprecations.md`
+  record is refused** (2026-12-20, identity-and-lifecycle §9 O3, #1063; counted and served since 2.40.0, `deprecations.md`
   §87). At the three doors that read `cs` — `/mcp` `tools/call`, `/a2a` `tasks/send` and `tasks/sendSubscribe` — a
   `token:` principal whose client certificate is on record and that sends no `cs`/`cn` is refused
   `client_signature_required` before the preflight (no grant use spent, no evidence record, as the door's other
