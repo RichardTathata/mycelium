@@ -29,9 +29,10 @@ pub mod install {
     /// in — a cheaper unsigned line any member gossiped, or a cheaper trusted line of another kind, is never the one
     /// returned, so neither can hold the install off.
     ///
-    /// SR5: the installer accepts each key in `trusted` for the one capability it asks for — `filter`'s `ns/name`, its
-    /// promise about its own install — so each is bound to that name ([`PublisherBindings`]); an unbound trusted key is
-    /// refused from the release after 2.44.0 (#1060).
+    /// SR5: each key in `trusted` is bound to [`EXAMPLE_BINDING`], the namespaces this example's operator declares the
+    /// demo publisher may provide ([`example_bindings`]). The binding is the operator's standing promise. It is never
+    /// derived from `filter`: a binding made from the request would accept a trusted key for whatever is asked, which is
+    /// the pre-#1060 reading. A trusted key no binding names is refused from the release after 2.44.0 (#1060).
     pub fn trusted_line(
         kv: &KvHandle, filter: &CapFilter, kind: ArtifactKind, trusted: &[[u8; 32]], reviewers: &[[u8; 32]],
     ) -> Option<InstallableEntry> {
@@ -39,17 +40,22 @@ pub mod install {
         for line in InstallableCatalog::from_kv(kv).entries().iter().filter(|e| e.kind == kind) {
             of_kind.add(line.clone());
         }
-        of_kind.resolve_bound(filter, trusted, &bound_to(filter, trusted), reviewers).cloned()
+        of_kind.resolve_bound(filter, trusted, &example_bindings(trusted), reviewers).cloned()
     }
 
-    /// Each of `trusted` bound to `filter`'s `ns/name`: what a hand-wired installer of that one capability accepts.
-    fn bound_to(filter: &CapFilter, trusted: &[[u8; 32]]) -> PublisherBindings {
+    /// The `ns/name`s this example's operator binds the demo publisher to: the capabilities the `catalog`,
+    /// `catalog_viz` and `mcp_toolgrowth` demos install. It is fixed configuration, like a stem's
+    /// `[hosts].publisher_namespaces`, and is not read from a request.
+    pub const EXAMPLE_BINDING: &[&str] = &["route/optimize", "tool/unit-convert"];
+
+    /// Each of `trusted` bound to [`EXAMPLE_BINDING`].
+    pub fn example_bindings(trusted: &[[u8; 32]]) -> PublisherBindings {
+        let patterns: Vec<NamespacePattern> =
+            EXAMPLE_BINDING.iter().map(|p| NamespacePattern::parse(p).expect("the example's binding parses")).collect();
         let mut bindings = PublisherBindings::new();
-        if let Ok(name) = NamespacePattern::parse(&format!("{}/{}", filter.namespace, filter.name)) {
-            for key in trusted {
-                // A key listed twice is bound once; `bind` refuses the second.
-                let _ = bindings.bind(*key, vec![name.clone()]);
-            }
+        for key in trusted {
+            // A key listed twice is bound once; `bind` refuses the second.
+            let _ = bindings.bind(*key, patterns.clone());
         }
         bindings
     }
@@ -91,11 +97,21 @@ pub mod install {
             // instantiate every time. The helper chooses among the lines of the kind asked for.
             let blob = line(b"the publisher's weights", 2).with_kind(ArtifactKind::Blob).signed_by(&publisher);
             assert!(publish_installable(&kv, &blob));
-            assert_eq!(InstallableCatalog::from_kv(&kv).resolve_bound(&filter, &trusted, &bound_to(&filter, &trusted), &[]), Some(&blob),
+            assert_eq!(InstallableCatalog::from_kv(&kv).resolve_bound(&filter, &trusted, &example_bindings(&trusted), &[]), Some(&blob),
                 "the blob line is trusted and cheaper");
             assert_eq!(trusted_line(&kv, &filter, wasm, &trusted, &[]).as_ref(), Some(&signed),
                 "a trusted line of another kind does not stall the install either");
             assert_eq!(trusted_line(&kv, &filter, ArtifactKind::Blob, &trusted, &[]).as_ref(), Some(&blob));
+
+            // #1060 review round 1, L1: the binding is the operator's, not the request's. A trusted line for a name
+            // outside `EXAMPLE_BINDING` is never chosen, however it is asked for. (Seen failing first with the helper
+            // deriving its binding from `filter`: the line was chosen.)
+            let other = InstallableEntry::new(Capability::new("text", "echo"), ArtifactId::of(b"outside the binding"))
+                .with_cost(1, 1)
+                .signed_by(&publisher);
+            assert!(publish_installable(&kv, &other));
+            assert_eq!(trusted_line(&kv, &CapFilter::new("text", "echo"), wasm, &trusted, &[]), None,
+                "a request does not widen the operator's binding");
         }
     }
 }
