@@ -62,12 +62,13 @@ fn check(cases: &[Case], journal: &[AeEvidence], stats: &serde_json::Value) {
                 if r.reason != c.answer.1["detail"].as_str().unwrap_or_default() {
                     failed.push(format!("{}: the record's reason is not the refusal's detail: {:?}", c.name, r.reason));
                 }
-                // Verified: the body and `signed_with`, which re-verify. Not verified: a digest and bounded fields only (M1).
+                // Verified: the body and `signed_with`, which re-verify. Not verified: the body, flagged, while it is small
+                // (N1) — every forgery here is; a large one is a digest (`refusal_bound_tests`).
                 match (c.signed, &r.signed_decision) {
                     (None, None) => {}
                     (Some(true), Some(d)) if d["signed"].is_object() && d["signed_with"].is_object() && d["relayed_by"].is_string() => {}
                     (Some(false), Some(d))
-                        if d["verified"] == false && d.get("signed").is_none() && d.get("signed_with").is_none() && d["sha256"].as_str().is_some_and(|h| h.len() == 64) && d["presented"]["decider"].is_string() && d["relayed_by"].is_string() => {}
+                        if d["verified"] == false && d["signed"]["k"].is_string() && d["signed"]["sig"].is_string() && d.get("signed_with").is_none() && d["relayed_by"].is_string() => {}
                     (want, got) => failed.push(format!("{}: signed_decision {got:?}, wanted {want:?}", c.name)),
                 }
                 let second = r.checked.get(1).cloned();
@@ -226,7 +227,8 @@ async fn refusals_after_the_request_is_read_are_recorded_and_the_old_counters_st
     assert_eq!(refused(&stats, "not_a_member"), 1, "COUNTED: {}", stats["grant_decisions_refused"]);
     let case = |name, answer, status, code, verdict, r: &str, count, on: &Option<String>| Case { name, answer, status, code, verdict, operation: "grant.issue", subject: DECIDER.into(), resource: key(FORECASTER, r), signed: None, count, evaluated: on.clone() };
     let mut cases = vec![
-        case("ANOTHER", another, 409, "decision_names_another_request", DecisionKind::Deny, &requests[0], 1, &on_tool),
+        // N2: established only by comparing against the unsigned request record.
+        case("ANOTHER", another, 409, "decision_names_another_request", DecisionKind::Indeterminate, &requests[0], 1, &on_tool),
         case("UNREADABLE", unreadable, 409, "unreadable_request", DecisionKind::Indeterminate, &requests[1], 1, &None),
         // L2: the record's arguments and digest are unsigned bytes; the block's own expiry is the decision's statement.
         case("UNVERIFIED", unverified, 409, "arguments_unverified", DecisionKind::Indeterminate, &requests[2], 1, &on_tool),
@@ -280,6 +282,25 @@ async fn the_revoke_routes_refusals_before_the_preflight_are_recorded() {
     let elsewhere = revoke(http_port, &requests[2]).await;
     let unsigned = post_revoke(http_port, "relay-secret", &requests[2], serde_json::json!({"reason": "r"})).await;
     let never = revoke(http_port, &requests[3]).await;
+    // A grant issued before `bound:resource:` (a node holder's): its evaluated resource is derived, as the revoke does.
+    let me = crate::agent::gateway_caller::node_principal(a.node_id());
+    let p = |s: &str| crate::mandate::PrincipalId::new(s).unwrap();
+    let mandate = crate::mandate::Mandate {
+        holder: p(&me),
+        established_by: p(&me),
+        purpose: "an older grant".into(),
+        scope: format!("{}old1", crate::mandate::grant::GRANT_SCOPE_PREFIX),
+        operations: vec![format!("tools/call:tool:{TOOL}")],
+        epoch: 1,
+        term: crate::mandate::TermId::new("old1").unwrap(),
+        valid_from_ms: 0,
+        valid_until_ms: u64::MAX,
+    };
+    let signature = mycelium_core::tls::sign_bytes(&a.task_ctx.tls.get().unwrap().signing_key(), &mandate.canonical_bytes()).to_vec();
+    let older = crate::mandate::grant::SignedMandateGrant { mandate, signature };
+    assert!(a.kv().set(format!("grant/{me}/old1/issued"), bytes::Bytes::from(serde_json::to_vec(&older).unwrap())));
+    assert!(a.kv().set(format!("grant/{me}/old1/revoked"), bytes::Bytes::from_static(b"{}")));
+    let older_twice = http(http_port, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/old1/revoke", segment(&me)), Some(serde_json::json!({"reason": "r"}))).await;
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
     a.shutdown().await;
     let journal = journal_of(&dir);
@@ -288,17 +309,22 @@ async fn the_revoke_routes_refusals_before_the_preflight_are_recorded() {
     let case = |name, answer, status, code, verdict, subject: &str, r: &str| Case { name, answer, status, code, verdict, operation: "grant.revoke", subject: subject.into(), resource: key(FORECASTER, r), signed: None, count: 1, evaluated: None };
     // L2: what refuses it is unsigned `…/revoked` in the KV; the grant verified, so its resource is named (L4).
     let mut twice = case("TWICE", twice, 409, "already_revoked", DecisionKind::Indeterminate, DECIDER, &requests[0]);
+    twice.count = 2; // and the older grant's, below
     twice.evaluated = Some(format!("tool:{TOOL}@{node}"));
     check(
         &[
             twice,
             case("UNREADABLE", unreadable, 409, "unreadable_grant", DecisionKind::Indeterminate, DECIDER, &requests[1]),
-            case("NOT THE ISSUER", elsewhere, 409, "not_the_issuer", DecisionKind::Deny, DECIDER, &requests[2]),
+            // N2: `established_by` is read from unsigned `…/issued` bytes.
+            case("NOT THE ISSUER", elsewhere, 409, "not_the_issuer", DecisionKind::Indeterminate, DECIDER, &requests[2]),
             case("UNSIGNED", unsigned, 403, "decision_unsigned", DecisionKind::Deny, RELAY, &requests[2]),
         ],
         &journal,
         &stats,
     );
+    assert_eq!(code(&older_twice), (409, Some("already_revoked".into())), "{}", older_twice.1);
+    let older_record = refusals(&journal, "already_revoked").into_iter().find(|r| r.resource == format!("grant/{me}/old1")).expect("the older grant's refusal is recorded");
+    assert_eq!(older_record.checked.get(1), Some(&format!("{EVALUATED_RESOURCE}tool:{TOOL}@{node}")), "DERIVED: {:?}", older_record.checked);
     assert_eq!(stats["grant_issued_refused"]["revoke"].as_u64(), Some(1), "the owner-signed rule's counter still moves: {}", stats["grant_issued_refused"]);
     assert_eq!(code(&never), (404, Some("not_issued".into())), "{}", never.1);
     assert!(refusals(&journal, "not_issued").is_empty(), "DISCOVERY: a grant never issued was recorded");
@@ -427,11 +453,16 @@ async fn a_body_over_the_decision_routes_limit_is_refused_before_anything_is_rec
     let issue = http_raw(http_port, "relay-secret", reqwest::Method::POST, &path, Some(serde_json::json!({"decision": "refuse", "reason": big}))).await;
     let revoke = http_raw(http_port, "relay-secret", reqwest::Method::POST, &format!("{path}/revoke"), Some(serde_json::json!({"reason": big}))).await;
     let (_, before) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
+    // The tool name is bounded where a request is asked, so no legitimate decision nears the limit (round 2).
+    let long_tool = http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": "t".repeat(1025), "arguments": {}}))).await;
+    let at_bound = http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": "t".repeat(1024), "arguments": {}}))).await;
     let control = http_raw(http_port, "relay-secret", reqwest::Method::POST, &path, Some(serde_json::json!({"decision": "refuse", "reason": "short"}))).await;
     a.shutdown().await;
     let journal = journal_of(&dir);
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!((issue.0, revoke.0), (413, 413), "OVER THE LIMIT: {} / {}", issue.1, revoke.1);
+    assert_eq!(code(&long_tool), (400, Some("tool_name_too_long".into())), "TOOL NAME: {}", long_tool.1);
+    assert_ne!(at_bound.1["error"], "tool_name_too_long", "a name at the bound is not refused for its length: {}", at_bound.1);
     assert_eq!(before["grant_decisions_refused"], serde_json::json!({}), "nothing counted over the limit");
     assert_eq!(code(&control), (403, Some("decision_unsigned".into())), "the control: {}", control.1);
     assert_eq!(refusals(&journal, "decision_unsigned").len(), 1, "only the control is recorded: {journal:?}");

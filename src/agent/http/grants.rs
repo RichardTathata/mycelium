@@ -190,9 +190,12 @@ async fn decision_actor(
 
 /// A signed decision as it was presented, for the evidence record of its refusal (#911). **Where its signature
 /// verified**, the body, the decision's terms, the relay and `signed_with` — [`Relayed::evidence`]'s shape, so the
-/// record re-verifies. **Where it did not**, nothing in it is the decider's, and its strings are as long as the body
-/// limit lets a caller make them (#1078's review, M1): the record keeps the SHA-256 of the body as presented (its
-/// serde JSON) and its identifying fields cut to [`PRESENTED_FIELD_BOUND`] bytes, marked `"verified": false`.
+/// record re-verifies. **Where it did not** (a forgery, or a decision this node cannot judge yet: a certificate not on
+/// record, no identity, no issuer), it is marked `"verified": false` and kept whole while the body and its reason
+/// serialise to at most [`PRESENTED_WHOLE_BOUND`] bytes — a genuine decision is under 1 KiB, and an `Indeterminate`
+/// record must stay re-verifiable once the node can judge it (#1078's review, N1). Above that its strings are the
+/// caller's choosing (M1): the record keeps the SHA-256 of the body as re-serialised (serde JSON; unknown fields
+/// dropped) and its identifying fields cut to [`PRESENTED_FIELD_BOUND`] bytes.
 fn presented_decision(
     signed: &crate::agent::grant_decision::SignedDecision,
     verified: Option<&crate::agent::grant_decision::SignedWith>,
@@ -204,13 +207,13 @@ fn presented_decision(
     if let Some(w) = verified {
         return json!({ "signed": signed, "signed_with": w, "decision": decision, "ttl_secs": ttl_secs, "reason": reason, "relayed_by": relay });
     }
+    let bytes = serde_json::to_vec(signed).unwrap_or_default();
+    if bytes.len() + reason.map_or(0, str::len) <= PRESENTED_WHOLE_BOUND {
+        return json!({ "verified": false, "signed": signed, "decision": decision, "ttl_secs": ttl_secs, "reason": reason, "relayed_by": relay });
+    }
     let cut = |s: &str| bounded(s, PRESENTED_FIELD_BOUND);
-    let digest = serde_json::to_vec(signed)
-        .map(|b| {
-            let d: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&b).into();
-            super::action_evaluator::hex32(&d)
-        })
-        .unwrap_or_default();
+    let d: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&bytes).into();
+    let digest = super::action_evaluator::hex32(&d);
     json!({
         "verified": false,
         "sha256": digest,
@@ -224,6 +227,13 @@ fn presented_decision(
 
 /// How long each identifying field of a signed decision that did not verify is kept on its refusal's record.
 const PRESENTED_FIELD_BOUND: usize = 256;
+
+/// The largest signed decision that did not verify kept whole on its refusal's record, with its reason (N1).
+const PRESENTED_WHOLE_BOUND: usize = 4 * 1024;
+
+/// The longest tool name a grant may be asked for (#1078's review, round 2): a decision names the tool twice (its block
+/// and the resource), so a name this long keeps every legitimate decision far under [`GRANT_DECISION_BODY_LIMIT`].
+pub(super) const MAX_GRANT_TOOL_NAME_BYTES: usize = 1024;
 
 /// How long a refusal's detail is kept as its record's `reason` and in its log line (#1078's review, M1).
 const REFUSAL_DETAIL_BOUND: usize = 512;
@@ -809,7 +819,7 @@ async fn decide_grant_checked(
         let held = crate::agent::grant_decision::Shown::new(tool, resource, digest, rec["expires_at_ms"].as_u64().unwrap_or(0));
         if let Some(field) = named.differs_from(&held) {
             ctx.unsigned_actions.note_naming_another(field);
-            return Err(GrantRefusal::authority(StatusCode::CONFLICT, "decision_names_another_request", format!("the decision names {field} {}; this node's record {key} names {} — the record was rewritten after the decider read it, or the decision is for another request", shown_field(named, field), shown_field(&held, field)), super::action_evaluator::Verdict::Deny).on_resource(resource));
+            return Err(GrantRefusal::authority(StatusCode::CONFLICT, "decision_names_another_request", format!("the decision names {field} {}; this node's record {key} names {} — the record was rewritten after the decider read it, or the decision is for another request", shown_field(named, field), shown_field(&held, field)), super::action_evaluator::Verdict::Indeterminate).on_resource(resource));
         }
     }
     // An answer already written is said as such, before any expiry: an honest re-send after the window is told it
@@ -1170,6 +1180,10 @@ pub(super) async fn gw_grant_request(
     if body.tool.is_empty() || body.tool.contains('/') {
         return refused(StatusCode::BAD_REQUEST, "bad_request", "tool is one key segment");
     }
+    // A decision on the request names the tool twice; bounded, so the decision routes' body limit never refuses one.
+    if body.tool.len() > MAX_GRANT_TOOL_NAME_BYTES {
+        return refused(StatusCode::BAD_REQUEST, "tool_name_too_long", format!("a tool name is at most {MAX_GRANT_TOOL_NAME_BYTES} bytes; this one is {}", body.tool.len()));
+    }
     // Identity-and-lifecycle I3 (§9 O1): the digest a grant binds is RFC 8785, which cannot bind an integer past
     // ±(2^53 − 1) exactly; such arguments are refused here, before a grant is asked for.
     if crate::agent::client_sig::holds_unsafe_integer(&body.arguments) {
@@ -1389,7 +1403,9 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
     };
     let this_node = gateway_caller::node_principal(&ctx.node_id);
     if grant.mandate.established_by.as_str() != this_node {
-        return Err(GrantRefusal::authority(StatusCode::CONFLICT, "not_the_issuer", format!("the grant was issued by {}; revoke it at that node — only the issuer's key signs the checkpoint that revokes it", grant.mandate.established_by.as_str()), super::action_evaluator::Verdict::Deny));
+        // `Indeterminate` (#1078's review, N2): `established_by` is read from unsigned `…/issued` bytes, not yet checked
+        // against any signature.
+        return Err(GrantRefusal::authority(StatusCode::CONFLICT, "not_the_issuer", format!("the grant was issued by {}; revoke it at that node — only the issuer's key signs the checkpoint that revokes it", grant.mandate.established_by.as_str()), super::action_evaluator::Verdict::Indeterminate));
     }
     // The record is this node's own signature, or it is not this node's grant: a record any member overwrote under the
     // key is not one this node revokes or reads its resource from (#743's review, item 1).
@@ -1415,9 +1431,13 @@ async fn revoke_grant_checked(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPrinci
         // `Indeterminate` (#1078's review, L2): what refuses it is the existence of `…/revoked`, unsigned bytes any
         // member can write. The grant itself verified as this node's, so its resource is named.
         let refusal = GrantRefusal::authority(StatusCode::CONFLICT, "already_revoked", format!("{key} was already revoked"), super::action_evaluator::Verdict::Indeterminate);
-        return Err(match grant.mandate.grant_resource() {
-            Some(r) => refusal.on_resource(r),
-            None => refusal,
+        // A grant issued before the binding names a node holder, whose own node ran the tool — as the resource is
+        // derived below (#1078's review, round 2).
+        let tool = grant.mandate.operations.iter().find_map(|op| op.strip_prefix("tools/call:tool:"));
+        return Err(match (grant.mandate.grant_resource(), grant.mandate.holder.as_str().strip_prefix("node:"), tool) {
+            (Some(r), _, _) => refusal.on_resource(r),
+            (None, Some(node), Some(tool)) => refusal.on_resource(&format!("tool:{tool}@{node}")),
+            _ => refusal,
         });
     }
     if revoked_before {

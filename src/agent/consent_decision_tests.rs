@@ -627,6 +627,12 @@ async fn a_consent_decision_whose_grade_cannot_be_read_is_recorded_indeterminate
     let records: Vec<_> = journal.iter().filter(|r| r.kind == RecordKind::Decided && r.checked.first() == Some(&line)).collect();
     assert_eq!(records.len(), 1, "RECORDED: {journal:?}");
     assert_eq!((records[0].decision, records[0].subject.as_str()), (DecisionKind::Indeterminate, "token:fleet/relay"), "NOT ESTABLISHED, by the relay: {:?}", records[0]);
+    // Kept whole, flagged unverified, so it re-verifies once the node holds the certificate (#1078's review, N1).
+    let d = records[0].signed_decision.clone().unwrap_or_default();
+    assert_eq!(d["verified"], false, "{d}");
+    assert!(d["signed"]["k"].is_string() && d["signed"]["sig"].is_string() && d["signed"]["shown"].is_object(), "RE-VERIFIABLE: k, sig and shown kept: {d}");
+    let body: crate::SignedDecision = serde_json::from_value(d["signed"].clone()).unwrap();
+    assert!(body.verify_signature("issue", Some(600), None), "the kept body re-verifies");
 }
 
 /// **A build whose gate is closed judges no consent decision** (I7; #800's review, finding 1, at the decision). With
