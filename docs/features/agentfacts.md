@@ -28,7 +28,7 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
   public** with their reasons ([`agent_facts_routes`](../../mycelium-agentfacts/src/http.rs), SR1's `DeclaredRoutes`,
   handed over with `with_declared_routes`), so they answer without a bearer even on a gateway with a credential model,
   and sit outside the `/gateway` scope wall: no token is needed. A router merged with `with_http_routes` would be gated
-  instead ([deprecations §233](../guide/deprecations.md#233-every-gateway-route-is-closed-unless-declared-public-unreleased-sr1)).
+  instead ([deprecations §233](../guide/deprecations.md#233-every-gateway-route-is-closed-unless-declared-public-2440-sr1)).
   **What an anonymous caller learns:** `domain.json` discloses every publishing node's gossip address (its node id)
   and Ed25519 identity key, as it did before SR1. That is opt-in — nothing is served until the routes are mounted — and
   is now declared.

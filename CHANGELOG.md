@@ -9,6 +9,50 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.44.0] — 2026-12-21
+
+Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, with **source breaks** for an
+embedder, each named by the compiler: a `WriterEntry` built by struct expression or a direct `run_peer_writer` call
+(§226); a `SystemStats` built by struct expression (§227); `agent_facts_router`, gone for `mount_agent_facts` /
+`agent_facts_routes`, and `http::PUBLIC_PATHS` / `COMPANION_PUBLIC_PATHS`, gone for declared routes (§233); an
+exhaustive `HostsDecl` literal (§234, §240), `Provisioner::new`, which returns a `Result`, and `confinement_guarantee` /
+`egress_guarantee`, renamed `confinement_assessment` / `egress_assessment` (§234). Under `-D warnings` a build also
+fails on a bare-statement `require_provenance` / `require_reviewers` call (§238) and on the newly deprecated
+`WasmHost::provision_for` (§239), `DigestForm::Legacy` and `with_legacy_digest` (§241). It carries:
+
+- **The external security review's ten rows, SR1–SR10, all closed** (`docs/plans/external-security-review-2026-12-17.md`):
+  every gateway route is closed unless declared public (SR1, §233); a property test that URL normalisation and
+  authorisation agree (SR2); both production profiles require the capability host's confinement, which is reported as
+  core guarantees (SR3, §234); an audit of capability installation (SR4); a publisher bound to the namespaces it may
+  provide — **counted and warned now, refused next release** (SR5, §240); a shadow keeps its own state (SR6, §237); a
+  provisioner's trust lists fixed after its first round (SR7, §238); `provision_for` deprecated for `resolve_trusted`
+  (SR8, §239); a catalogue line in a substrate namespace never installed (SR9, §235); an installed tool registers only
+  into a vacant MCP name (SR10, §236).
+- **Two of identity-and-lifecycle's counted windows become refusals:** an unsigned `tools/call` or A2A send from a
+  principal with a client certificate on record is refused `client_signature_required`, at the gateway and at the
+  provider (§9 O3, #1063, §242), and a mandate on the pre-I3 arguments digest is refused everywhere (§9 O5, #1066,
+  §241). O6 is not in this release (#1068). Also a cancel's answer is bounded, `delivery_unknown` past it (§9 O17,
+  §231).
+- **`consensus_votes_to_proposer` is on by default** (#874 PR 4, §229): a vote goes to the proposer for a `Cluster` or
+  `Groups` proposal or a verified electorate; a plain group's votes stay at the group's scope. With it, electorate
+  routes (§227), an `Individual` frame that floods past a backing-off route (§226), and a carry conflict counted (§228).
+- **Security: wasmtime 51.0.2** for RUSTSEC-2026-0691, -0692 and -0693.
+- **Fixed:** a release build parses JSON floats exactly, so a float's arguments digest matches every other language's
+  (#1070); a start refused at a port or a certificate leaves nothing half-started (#1062); a guarantee registered while
+  `start()` passed its boundary is in its report or refused (#1067); a change of roots and its own certificate record;
+  a dialer's bootstrap peer with SWIM off (#1010); a standing watch's expiry at the window's edge.
+- **rustdoc is gated with warnings denied** on every crate, the companions included; a later copy of a signal with more
+  hops left is counted (RG5 step 1); CI and the release workflow pull docker.io images through a mirror, and every
+  release job has a time limit; test flakes and test-port isolation across processes (#1061, #1054).
+
+**Upgrade notes:** `deprecations.md` §226–§242 (§230 and §232 are reserved for identity-and-lifecycle O16 and O18, not
+used). Upgrade orders where a section states one: **§240** — bind every key in `trusted_publishers` to its namespaces
+before upgrading to the release that refuses (this one counts); **§241** — read §93's watch on every node first, then
+upgrade every binder before the gateways and providers; **§242** — check `gateway_actions_unsigned` and
+`provider_actions_unsigned` are not rising before upgrading, and give those services their certificate's signer;
+gateways and providers in either order; **§229** — re-baseline `individual_flood_fallbacks` before taking the
+default, or opt out. Companions are not cut here.
+
 - **Behaviour change, breaking: an unsigned `tools/call` or A2A send from a principal with a client certificate on
   record is refused** (2026-12-20, identity-and-lifecycle §9 O3, #1063; counted and served since 2.40.0, `deprecations.md`
   §87). At the three doors that read `cs` — `/mcp` `tools/call`, `/a2a` `tasks/send` and `tasks/sendSubscribe` — a
@@ -271,7 +315,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   budget for the entry's publisher and the runtime would run it unmetered or under a larger one (new
   `ArtifactRuntime::fuel_budget_for`, defaulted). `GossipAgent::attach_stem` attaches the
   host policy and the assessor together or neither. The shared-responsibility matrix maps the two activation ids to
-  *Stem activation commands* (CC8). The profiles do not yet require these ids (SR3's last PR). The host reports its
+  *Stem activation commands* (CC8). SR3's last PR, in this release, makes both profiles require these ids. The host reports its
   memory limit as its `[hosts].memory_limit_bytes` cap, and `HOST_MEMORY_LIMIT_MAX_BYTES` is `MAX_HOSTED_MEMORY_LIMIT_BYTES`.
   Upgrade note: `deprecations.md` §234, "The stem's attachment and the activation guarantees". *Check:* `cargo test -p mycelium-wasm-host --lib --features
   stem,gateway -- a_stem_attaches_its_host_policy_from_hosts_before_start the_guarantee_and_the_hosts_behaviour_read_one_policy
@@ -312,8 +356,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   not `accept_unsigned`), and the external prerequisite `host.os_bounded`. With nothing attached each reads
   `not_applicable`, and the two component ids do on a host without `wasm-component`. `GossipAgent::require_host_policy`
   is the check a host built on an unattached node makes: refused by name under a profile that requires a `host.*` id,
-  otherwise warned and, after `start()`, counted. **Nothing changes for a running node yet:** no profile requires the
-  ids and nothing attaches a policy until SR3's following PRs (the stem's attachment, the `[hosts]` memory cap, the
+  otherwise warned and, after `start()`, counted. **This PR alone changes nothing for a running node:** no profile requires
+  the ids and nothing attaches a policy until SR3's following PRs, in this release (the stem's attachment, the `[hosts]` memory cap, the
   profiles' revision, `deprecations.md` §234). The shared-responsibility matrix gains the row *Hosted component
   confinement (CC6)*. *Check:* `cargo test --lib host_policy`.
 - **A property test: URL normalisation and authorisation agree on the gateway** (2026-12-19, SR2;

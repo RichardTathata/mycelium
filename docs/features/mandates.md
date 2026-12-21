@@ -75,7 +75,7 @@ work.
   accepted only from the issuing gateway — `cancel_not_from_issuer` otherwise) and record it on disk beside the
   forward; the caller's acknowledgement waits for the disk, the provider's stop does not
   ([§124](../guide/deprecations.md); identity-and-lifecycle §9 O10). **At the doors the acknowledgement is bounded**
-  (§9 O17, [§231](../guide/deprecations.md#231-a-cancels-answer-is-bounded-past-the-bound-it-is-delivery_unknown-and-notificationscancelled-answers-at-once-unreleased-identity-and-lifecycle-9-o17)): the durable write runs on a task of its own, never dropped, and `/a2a` `tasks/cancel` answers within
+  (§9 O17, [§231](../guide/deprecations.md#231-a-cancels-answer-is-bounded-past-the-bound-it-is-delivery_unknown-and-notificationscancelled-answers-at-once-2440-identity-and-lifecycle-9-o17)): the durable write runs on a task of its own, never dropped, and `/a2a` `tasks/cancel` answers within
   [`cancel_answer_timeout_ms`](../reference/configuration.md#cancel_answer_timeout_ms) (default 5 s) — past it the task
   as it stands, marked `metadata.mycelium.cancel = "delivery_unknown"` ([A2A](a2a.md)); `/mcp` `notifications/cancelled`
   answers `202` at once; the dispatch-side revokes of a call cancelled before it was sent and of a call `not_sent` answer

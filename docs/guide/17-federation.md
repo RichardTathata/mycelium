@@ -77,7 +77,7 @@ This mounts **two routes declared public** (SR1's `DeclaredRoutes`, each with it
 `with_declared_routes`), deliberately *outside* the `/gateway` scope wall: AgentFacts are meant to be publicly
 fetchable and cryptographically verified, never token-gated. On a gateway with a credential model they still answer
 without a bearer; every other route keeps its own policy. A router merged with `with_http_routes` would be gated
-instead ([deprecations §233](deprecations.md#233-every-gateway-route-is-closed-unless-declared-public-unreleased-sr1)).
+instead ([deprecations §233](deprecations.md#233-every-gateway-route-is-closed-unless-declared-public-2440-sr1)).
 `agent_facts_routes` returns the declared routes without mounting them:
 
 | Route | What it returns |

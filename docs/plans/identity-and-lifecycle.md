@@ -3840,7 +3840,7 @@ Items found while building a row that the row does not own. Each names its home,
       legacy digest and re-signed by the node's key — a grant as this node issued it in the window.
     - **Not built:** nothing of the row. The `/stats` fields and the deprecated items leave at a later release or 3.0.
       Independent review: the PR's.
-- **O6 · Refusing an unsigned grant decision** *(open; I3's "an unsigned decision body counted then refused",
+- **O6 · Refusing an unsigned grant decision** *(open — deferred to #1068, not in v2.44.0; I3's "an unsigned decision body counted then refused",
   `deprecations.md` §95)*. Under `grant:issue`, a decision without `signed` is still decided as the bearer's own,
   and counted once answered on `GET /stats` as `grant_decisions_unsigned` and as
   `mycelium_gateway_decisions_unsigned_total{decision}`. The refusal waits a release in which the counter is
@@ -4818,7 +4818,7 @@ Items found while building a row that the row does not own. Each names its home,
 - **O17 · A cancel's answer is bounded; past the bound it is `DeliveryUnknown`** *(**buildable** — the maintainer's
   decision of 2026-12-17; the wire shape, the bound's span, the doors and the apply test by **the lead's decision of
   2026-12-17, delegated, checked against Promise Theory** (#1025's review, H1, M3, M4, L1, L2); from O10's and O12's
-  open tail, where only the caller's answer waits for the disk; not built)*.
+  open tail, where only the caller's answer waits for the disk; **built 2026-12-17 (#1028, §231), not yet closed on evidence**)*.
   - **Today.** At `/a2a` `tasks/cancel` (and `CancelTask`; `handle_tasks_cancel`, `src/agent/a2a.rs:1345`) the door
     takes the task's `DecidingGuard` (`begin_deciding`, `src/agent/call_cancel.rs:767`), calls `cancel_at_door`
     (`call_cancel.rs:914`), which forwards the signed revocation on a task of its own at once (§9 O10) and then awaits

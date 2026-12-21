@@ -22,6 +22,31 @@ As of 2026-06-21 all v1.x/v2.0 engineering plans were shipped. Since then, **Leg
 The three-verb operator spine — **localize** (`/fleet`) · **explain** (`/explain`) · **diagnose**
 (`/diagnose`) — is shipped, tested, and documented for both audiences.
 
+## v2.44.0 release — 2026-12-21 (tag `v2.44.0`) — the security review closed, two counted windows refused, votes to the proposer by default
+
+A **MINOR** cut from `main` at `b9403de3` (#1063) on `release-v2.44.0`. 69 merges since v2.43.0 (#997–#1070). **The
+external security review of 2026-12-17, all ten rows closed on evidence:** every gateway route closed unless declared
+public (SR1, #1038–#1040, #1042, §233); URL normalisation and authorisation agree, by property test (SR2); the
+capability host's confinement reported as core guarantees and required by both production profiles (SR3, §234); an
+audit of capability installation (SR4); a publisher bound to the namespaces it may provide, counted and warned now and
+refused next release (SR5, #1058, §240; the refusal is #1060); a shadow keeps its own state (SR6, #1055, §237); a provisioner's trust lists
+fixed after its first round (SR7, #1056, §238); `provision_for` deprecated for `resolve_trusted` (SR8, #1057, §239); a
+catalogue line in a substrate namespace never installed (SR9, #1051, §235); an installed tool registers only into a
+vacant MCP name (SR10, #1052, §236). **Identity-and-lifecycle:** §9 O3 refuses an unsigned call from a principal with a
+client certificate on record, at the gateway and at the provider (#1063, §242); §9 O5 refuses the pre-I3 arguments
+digest everywhere, and the issue door refuses `409 arguments_unverified` (#1066, §241); O6 deferred (#1068: a
+request-bound start fence first); a cancel's answer bounded, `delivery_unknown` past it (§9 O17, #1028, §231; built, not
+yet closed on evidence). **Consensus:** `consensus_votes_to_proposer` on by default for a `Cluster` or `Groups`
+proposal or a verified electorate (#874 PR 4, §229), electorate routes (§227), an `Individual` frame that floods
+past a backing-off route (§226), a carry conflict counted (#1009, §228). **Security:** wasmtime 51.0.2 for
+RUSTSEC-2026-0691 to -0693. **Fixes:** JSON floats parsed exactly in release builds (#1070); a start refused at a port
+or a certificate leaves nothing half-started (#1062); a guarantee registered while `start()` passed its boundary (#1067);
+a change of roots and its own certificate record; a dialer's bootstrap peer with SWIM off (#1010). **Gates:** rustdoc
+with warnings denied on every crate; RG5 step 1, a later copy with more hops counted (#1027); test ports leased across
+processes (#1061, #1065). Release-cut gates: `make check-full` minus the integration tests that spawn freshly built node
+binaries (CI runs those on `main`), `check-release-blockers.sh --release` (no blocker), the wire gate 3 + 2; the
+`debian:bookworm-slim` digest refreshed. Upgrade notes `deprecations.md` §226–§242 (§230, §232 reserved).
+
 ## v2.43.0 release — 2026-12-14 (tag `v2.43.0`) — an SDK-provided MCP tool, row I4 closed, guarantees that resolve on their promise
 
 A **MINOR** cut from `main` at `719d08f5` (#993) on `release-v2.43.0`. 41 merges since v2.42.0 (#943–#994). **An SDK
