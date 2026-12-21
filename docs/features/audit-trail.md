@@ -50,7 +50,7 @@ identity, which the records are sealed with.
   `a_record_offered_to_the_sink_is_not_resealed_when_the_store_loses_it` and
   `a_seq_is_not_reused_after_its_record_tombstone_and_checkpoint_are_gone` beside them: under `[persistence]` the
   head journal keeps every seq the node offered; `a_superseded_slot_leaves_one_linear_chain_without_a_restart`: the
-  export is one chain and the node's stream links across the held slot.
+  export is one chain and the node's stream links across the gap.
 
 ## See it work
 

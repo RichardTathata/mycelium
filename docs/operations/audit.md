@@ -55,9 +55,13 @@ highest `seq` the journal holds and links to that record — so a record the nod
 `seq` whatever the store kept: a write lost at a crash, a record deleted and its tombstone swept, a pruned stream
 whose checkpoint was removed. A journal that does not read refuses the start, naming it. The record after a
 superseded seal links to the superseded record, which the store does not hold; the node's own stream reads it as
-**linked across a held slot** — signed by the node, every slot between it and the previous record held — not as
-unverified (`AuditSegments::linked_across_held`; `GET /gateway/audit` `segments.linked_across_held` and
-`linked_across_held_seqs`), and `audit_verify` names the gap it crosses. A stream reads
+**linked across a gap** — signed by the node, every slot between it and the previous record held, or empty at or below
+the head journal's highest seq (a record the store lost at a crash) — not as unverified
+(`AuditSegments::linked_across_gap`; `GET /gateway/audit` `segments.linked_across_gap` and `linked_across_gap_seqs`),
+and `audit_verify` names the gap it crosses. **Such a record skips the hash-link check by design**, so a non-zero
+`linked_across_gap` means genuine records whose predecessor was lost or overwritten: alert on it, not only on
+`unverified`. A record from an earlier branch of the node's own chain can read as linked this way only outside the
+promise — a node without `[persistence]`, or one restored from an older backup. A stream reads
 **segment by segment** (`GossipAgent::audit_segments`, `GET /gateway/audit` `segments`): the verified
 prefix and the tail linked to it verify; the planted records do not. `audit_prune_to_checkpoint`
 prunes only records that verify. Without persistence there
@@ -234,12 +238,16 @@ every record mirrored. Since rev 3 ([§245](../guide/deprecations.md), #995) it 
 per `seq`**: a held slot is never sealed at, and with `[persistence]` each record is in the node's head journal,
 fsynced, before the sink sees it, so a restart never signs another record at its `seq`. A record a planted value
 superseded at its key reaches the sink and is in no store; the next record links to it, so the export is one chain
-and `verify_linked` reads it whole. **Without `[persistence]` the promise says nothing across a restart:** the node
+and `verify_linked` reads it whole. The drain fsyncs the journal once per record, one record at a time: a burst of
+seals faster than the disk's fsync rate fills the drain's channel (4 096) and raises `audit_sink_unmirrored`.
+**Without `[persistence]` the promise says nothing across a restart:** the node
 then resumes from what its store holds, and a slot that reads empty — a write lost with the process, or a tombstone
 swept — can have its `seq` signed again. How long a tombstone protects a slot is not the delete's to measure: the
 sweep removes a tombstone once its own stamp is older than `default_ttl` × `propagation_window_secs` × 10 seconds,
-and the stamp is the deleter's choice — just past the record's, so an old record's tombstone can be swept at once. A
-consumer that receives a second record at a `seq` it holds should keep both and treat it as an incident.
+and the stamp is the deleter's choice — just past the record's, so an old record's tombstone can be swept at once.
+**Restoring the persistence directory from an older backup** rolls the head journal back with it, so the seqs offered
+since that backup can be signed again. A consumer that receives a second record at a `seq` it holds should keep both
+and treat it as an incident.
 
 ## 5. Retention — checkpoint, export, prune (SOC 2 WS-D)
 
@@ -286,7 +294,8 @@ by design (the chain is meant to notice).
 | `audit_held_slots` above 0 on `/stats`; at `start()`: `audit: slots of this node's stream are held …` | a slot of the node's stream holds something that is not its record — a planted value, bytes that do not decode, a record naming another seq or node — or a tombstone (a member deleted a record). None is sealed at, since the node may have signed and offered a record there (#995) | treat as an incident; read the slot's value (`agent.kv().get(&mycelium::audit_key(&node, seq))`) and compare the sink's archive at that `seq` |
 | at `start()`: `audit: this node's head journal is ahead of its stream …` | the node offered records to the sink that its store does not hold — a write lost at a crash, records deleted and their tombstones swept, or a pruned stream whose checkpoint was removed; sealing resumes past the journal | compare the sink's archive with `sys/audit/`; the sink holds the missing records |
 | `start()` refused: "the audit head journal cannot be read" | `{base_path}/{node}/audit/head.journal` holds an entry that does not decode | keep a copy; restore the file from a backup, or remove it knowing the node then resumes from its store alone |
-| `audit_skipped_runs_overflow` above 0 on `/stats` | the slots a seal stepped over interleave so finely (records and held values alternating) that the bounded run lists did not keep them all; every slot is still counted | treat as an incident (an interleaved plant); the counts stay exact |
+| `audit_skipped_runs_overflow` above 0 on `/stats` | skipped slots were counted without being kept as runs: one count for each run left out of a full list (1 024 runs each for unverified and held slots), and one for each seal whose look-ahead went past 256 runs — slots interleaved so finely (records and held values alternating) that the bounded lists cannot keep them | treat as an incident (an interleaved plant); `audit_unverified_records` and `audit_held_slots` stay exact, but a slot not kept as a run may be counted again if a later seal steps over it |
+| `linked_across_gap` above 0 (`GET /gateway/audit` `segments`, `GossipAgent::audit_segments`) | records of the node whose predecessor the store does not hold — superseded by a planted value, deleted by a member, or lost at a crash — linked by signature, not by hash | treat as an incident; compare the sink's archive at the gap's `seq`s |
 | `audit_sink_unmirrored` rising on `/stats` | the sink is slower than sealing (4096 queued), or records were queued at shutdown | re-export the missing `seq`s from `sys/audit/`; make `export` non-blocking |
 | at `start()`: `audit: the persisted stream stops verifying at …` | a record in this node's own persisted stream did not verify (planted, edited, or signed by a key since revoked — see §1 on rotate-and-revoke) — the head resumed after the verified prefix and the next seal overwrote it | treat as an incident; the log names the `seq`; the overwritten bytes survive in `snapshot.bin`/`wal.bin` only until the next periodic snapshot compacts them — copy the persistence directory first |
 

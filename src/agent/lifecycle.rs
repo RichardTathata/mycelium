@@ -1011,7 +1011,7 @@ impl GossipAgent {
                     // #995: the record's seq is journalled, fsynced, before it is offered; a record that cannot be
                     // journalled is not offered (counted unmirrored), so a restart never signs its seq again.
                     match head_journal.as_mut() {
-                        Some(j) => match j.record(&r).await {
+                        Some(j) => match j.record(&ctx, &r).await {
                             Ok(()) => sink.export(&r),
                             Err(e) => {
                                 ctx.audit_sink_unmirrored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

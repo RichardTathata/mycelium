@@ -69,10 +69,15 @@ pub(crate) struct AuditChainState {
     pub(crate) held_count: u64,
     /// The held slots as sorted, disjoint, inclusive seq runs, reported beside `unverified_runs`.
     pub(crate) held_runs: Vec<(u64, u64)>,
-    /// Skipped runs not kept in `unverified_runs` / `held_runs` because a list was full ([`MAX_KEPT_RUNS`]) or a
-    /// seal's scan found more runs than it records ([`MAX_SCAN_RUNS`]): still counted, but a later step over the same
-    /// slots may count them again. An interleaved plant is what fills them (#1073's review, finding 6).
+    /// How many times skipped slots were counted without being kept as runs: one for each run left out of a full list
+    /// ([`MAX_KEPT_RUNS`]), and one for each look-ahead that went past [`MAX_SCAN_RUNS`] runs. The counts stay exact, but
+    /// a later step over slots that were not kept may count them again. An interleaved plant is what fills the lists
+    /// (#1073's review, finding 6; `GET /stats` `audit_skipped_runs_overflow`).
     pub(crate) runs_overflow: u64,
+    /// The highest seq this node's head journal holds (`[persistence]` with a sink): read at recovery, raised by the
+    /// drain after each append. Every seq at or below it was signed by this node, so in its own stream an empty slot
+    /// at or below it is a record the store lost, not a gap anyone made (#1073's review round 2, N1).
+    pub(crate) journaled_high: Option<u64>,
 }
 
 /// How many runs each of `unverified_runs` and `held_runs` keeps. Past it a new, unmergeable run is counted but not
@@ -108,7 +113,7 @@ impl AuditChainState {
     pub(crate) fn new() -> Self {
         Self {
             next_seq: 0, last_hash: [0u8; 32], unverified: None, unverified_count: 0, malformed: 0,
-            unverified_runs: Vec::new(), held_count: 0, held_runs: Vec::new(), runs_overflow: 0,
+            unverified_runs: Vec::new(), held_count: 0, held_runs: Vec::new(), runs_overflow: 0, journaled_high: None,
         }
     }
 
@@ -578,6 +583,11 @@ pub(crate) mod test_hooks {
     /// chooses a held slot. Taken once.
     pub(crate) static PLANT_BEFORE_WRITE: std::sync::LazyLock<papaya::HashMap<String, ()>> = std::sync::LazyLock::new(papaya::HashMap::new);
 
+    /// Per head-journal path (#1073's review round 2, N2): the journal is opened with this fault, so the next append
+    /// fails when the test sets it (`Journal::open_with_fault`).
+    pub(crate) static HEAD_JOURNAL_FAULT: std::sync::LazyLock<papaya::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+        std::sync::LazyLock::new(papaya::HashMap::new);
+
     pub(super) fn plant_before_write(ctx: &super::TaskCtx, key: &str) {
         if PLANT_BEFORE_WRITE.pin().remove(&ctx.node_id.to_string()).is_none() {
             return;
@@ -672,14 +682,24 @@ pub(crate) struct HeadJournal {
 impl HeadJournal {
     /// Open (or create) the journal at `path`; the caller has already read it (`read_head_journal`).
     pub(crate) fn open(path: &std::path::Path, highest: Option<u64>) -> std::io::Result<Self> {
+        #[cfg(test)]
+        if let Some(fault) = test_hooks::HEAD_JOURNAL_FAULT.pin().get(&path.display().to_string()) {
+            let journal = super::journal::Journal::open_with_fault(path, HEAD_STREAM, std::sync::Arc::clone(fault))?;
+            return Ok(Self { journal, highest: highest.unwrap_or(0), since_compact: 0 });
+        }
         Ok(Self { journal: super::journal::Journal::open(path, HEAD_STREAM)?, highest: highest.unwrap_or(0), since_compact: 0 })
     }
 
-    /// Record `signed`'s seq and hash, fsynced. `Err`: the record must not be offered.
-    pub(crate) async fn record(&mut self, signed: &SignedAuditRecord) -> Result<(), super::journal::JournalError> {
+    /// Record `signed`'s seq and hash, fsynced, and raise `ctx`'s journaled high-water. `Err`: the record must not be
+    /// offered. A failed append poisons the journal, so every later record is refused too until a restart reopens it.
+    pub(crate) async fn record(&mut self, ctx: &TaskCtx, signed: &SignedAuditRecord) -> Result<(), super::journal::JournalError> {
         let entry = HeadEntry { v: HEAD_ENTRY_VERSION, seq: signed.record.seq, hash: signed.record.content_hash() };
         let bytes = serde_json::to_vec(&entry).map_err(|e| super::journal::JournalError::Failed(e.to_string()))?;
         self.journal.append(bytes).await?;
+        {
+            let mut guard = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
+            guard.journaled_high = Some(guard.journaled_high.map_or(entry.seq, |h| h.max(entry.seq)));
+        }
         self.highest = self.highest.max(entry.seq);
         self.since_compact += 1;
         if self.since_compact >= HEAD_COMPACT_EVERY {
@@ -860,14 +880,16 @@ pub struct AuditSegments {
     pub first_error: Option<AuditVerifyError>,
     /// The last verified record, `(seq, content hash)` — where the chain's head is.
     pub head: Option<(u64, [u8; 32])>,
-    /// Seqs of the records, among `linked`, that link **across held slots** (#995; #1073's review, finding 4): the
-    /// slots between the previous verified record and this one are all held — a value that is not the node's record,
-    /// or a tombstone — and this record, signed by the node, links to a record the store does not hold (one a planted
-    /// value superseded, which only the sink has, or one a member deleted). Only the node can sign it, so it is linked,
-    /// and it is reported apart from `unverified`. Always empty from [`verify_linked`], which sees no store.
-    pub linked_across_held: Vec<u64>,
+    /// Seqs of the records, among `linked`, that link **across a gap** (#995; #1073's review): every slot between the
+    /// previous verified record and this one is held — a value that is not the node's record, or a tombstone — or, in
+    /// the node's own stream, empty at or below the highest seq its head journal holds (a record the store lost at a
+    /// crash). This record, signed by the node, links to a record the store does not hold (one a planted value
+    /// superseded, which only the sink has, one a member deleted, or one lost). Only the node can sign it, so it is
+    /// linked, and it is reported apart from `unverified`: a genuine record whose predecessor was lost or overwritten.
+    /// Always empty from [`verify_linked`], which sees no store.
+    pub linked_across_gap: Vec<u64>,
     /// The gap the first such link crosses, as [`verify_stream`] reports it.
-    pub(crate) first_held_gap: Option<AuditVerifyError>,
+    pub(crate) first_gap_crossed: Option<AuditVerifyError>,
 }
 
 /// **Verify a stream by its hash links** (post-360 plan row Q) — the rule a node itself verifies its
@@ -885,9 +907,9 @@ pub fn verify_linked(records: &[SignedAuditRecord], owner: &NodeId, keys: &[[u8;
     walk(records, owner, keys, anchor_seq, anchor_prev, &|_| false)
 }
 
-/// [`verify_linked`]'s implementation, shared with the node's own recovery and verification. `held` says whether a
-/// slot of the stream is held in the reader's store (see [`AuditSegments::linked_across_held`]).
-fn walk(records: &[SignedAuditRecord], node: &NodeId, keys: &[[u8; 32]], anchor_seq: u64, anchor_prev: [u8; 32], held: &dyn Fn(u64) -> bool) -> AuditSegments {
+/// [`verify_linked`]'s implementation, shared with the node's own recovery and verification. `crossable` says whether
+/// a slot of the stream is a gap a link may cross (see [`AuditSegments::linked_across_gap`] and [`crossable`]).
+fn walk(records: &[SignedAuditRecord], node: &NodeId, keys: &[[u8; 32]], anchor_seq: u64, anchor_prev: [u8; 32], crossable: &dyn Fn(u64) -> bool) -> AuditSegments {
     let mut seg = AuditSegments::default();
     let mut head_hash = anchor_prev;
     let mut min_seq = anchor_seq;
@@ -905,16 +927,16 @@ fn walk(records: &[SignedAuditRecord], node: &NodeId, keys: &[[u8; 32]], anchor_
                 seg.linked.push(seq);
                 min_seq = seq.saturating_add(1);
             }
-            // Across held slots only: every slot since the head is held, and the record is the owner's, signed under
+            // Across a gap only: every slot since the head is crossable, and the record is the owner's, signed under
             // its keys. Every other link check stays strict.
-            Err(_) if seq > min_seq && &sr.record.node_id == node && sr.verify_any(keys) && (min_seq..seq).all(held) => {
-                if seg.first_held_gap.is_none() {
-                    seg.first_held_gap = Some(AuditVerifyError::SequenceGap { expected: min_seq, found: seq });
+            Err(_) if seq > min_seq && &sr.record.node_id == node && sr.verify_any(keys) && (min_seq..seq).all(crossable) => {
+                if seg.first_gap_crossed.is_none() {
+                    seg.first_gap_crossed = Some(AuditVerifyError::SequenceGap { expected: min_seq, found: seq });
                 }
                 head_hash = sr.record.content_hash();
                 seg.head = Some((seq, head_hash));
                 seg.linked.push(seq);
-                seg.linked_across_held.push(seq);
+                seg.linked_across_gap.push(seq);
                 min_seq = seq.saturating_add(1);
             }
             Err(e) => {
@@ -930,6 +952,16 @@ fn walk(records: &[SignedAuditRecord], node: &NodeId, keys: &[[u8; 32]], anchor_
         }
     }
     seg
+}
+
+/// Whether slot `q` of `node`'s stream is a gap a link may cross: held, or — in this node's own stream — empty at or
+/// below `journaled`, the highest seq its head journal holds (this node signed every seq up to it).
+fn crossable(ctx: &TaskCtx, node: &NodeId, journaled: Option<u64>, q: u64) -> bool {
+    match slot(ctx, node, q) {
+        Slot::Held => true,
+        Slot::Free => node == &ctx.node_id && journaled.is_some_and(|j| q <= j),
+        Slot::Record => false,
+    }
 }
 
 /// The anchor a node's stream verifies from: genesis, or the checkpoint at its first record.
@@ -956,15 +988,16 @@ pub(crate) fn segments(ctx: &TaskCtx, node: &NodeId) -> AuditSegments {
     let Some((seq, prev)) = anchor(ctx, node, &keys, &records) else {
         return AuditSegments { malformed, ..Default::default() };
     };
-    let mut seg = walk(&records, node, &keys, seq, prev, &|q| slot(ctx, node, q) == Slot::Held);
+    let journaled = if node == &ctx.node_id { ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).journaled_high } else { None };
+    let mut seg = walk(&records, node, &keys, seq, prev, &|q| crossable(ctx, node, journaled, q));
     seg.malformed = malformed;
     seg
 }
 
 /// Verify `node`'s full stream against the **retained set** of verifying keys
 /// known for it (WS5) — so a stream that spans a key rotation still verifies.
-/// `UnknownSigner` if no key is known for `node`. `Ok` only when every record verifies and none links across held
-/// slots; the first reason otherwise (a link across held slots reads as the `SequenceGap` it crosses). [`segments`]
+/// `UnknownSigner` if no key is known for `node`. `Ok` only when every record verifies and none links across a gap;
+/// the first reason otherwise (a link across a gap reads as the `SequenceGap` it crosses). [`segments`]
 /// says which records verify and which do not.
 pub(crate) fn verify_stream(ctx: &TaskCtx, node: &NodeId) -> Result<(), AuditVerifyError> {
     let keys = super::helpers::history_verifying_keys(ctx, node);
@@ -972,7 +1005,7 @@ pub(crate) fn verify_stream(ctx: &TaskCtx, node: &NodeId) -> Result<(), AuditVer
         return Err(AuditVerifyError::UnknownSigner);
     }
     let seg = segments(ctx, node);
-    match seg.first_error.or(seg.first_held_gap) {
+    match seg.first_error.or(seg.first_gap_crossed) {
         None => Ok(()),
         Some(e) => Err(e),
     }
@@ -1007,10 +1040,12 @@ pub(crate) struct RecoveredHead {
     pub(crate) held_count: u64,
     /// Runs left out of the two lists because a list was full.
     pub(crate) runs_overflow: u64,
-    /// Records linked across held slots (see [`AuditSegments::linked_across_held`]).
-    pub(crate) linked_across_held: usize,
+    /// Records linked across a gap (see [`AuditSegments::linked_across_gap`]).
+    pub(crate) linked_across_gap: usize,
     /// The head journal's highest seq, when it was ahead of the store's verified head (#1073's review, findings 1–3).
     pub(crate) journal_ahead: Option<u64>,
+    /// The head journal's highest seq, if it holds one.
+    pub(crate) journaled_high: Option<u64>,
 }
 
 /// Sorted seqs as inclusive runs, merged into `runs` (bounded by [`MAX_KEPT_RUNS`]); returns how many were left out.
@@ -1031,9 +1066,10 @@ fn runs_from_sorted(seqs: &[u64], runs: &mut Vec<(u64, u64)>) -> u64 {
 }
 
 /// The held slots of `node`'s stream in this node's store, tombstones included (a full pass over the store, once at
-/// start): every held slot at or after `anchor_seq`, and a live held value below it. A tombstone below the anchor is
-/// the node's own pruning (`prune_to_checkpoint`), not held.
-fn held_slots(ctx: &TaskCtx, node: &NodeId, anchor_seq: u64) -> Vec<u64> {
+/// start): every held slot at or after `tomb_floor`, and a live held value below it. A tombstone below `tomb_floor` —
+/// the anchor or the newest checkpoint's boundary, whichever is higher — is the node's own pruning
+/// (`prune_to_checkpoint` removes records below the newest boundary), not held (#1073's review round 2, N6).
+fn held_slots(ctx: &TaskCtx, node: &NodeId, tomb_floor: u64) -> Vec<u64> {
     let prefix = audit_stream_prefix(node);
     let guard = ctx.kv_state.store.pin();
     let mut out: Vec<u64> = guard
@@ -1045,7 +1081,7 @@ fn held_slots(ctx: &TaskCtx, node: &NodeId, anchor_seq: u64) -> Vec<u64> {
             }
             let seq = u64::from_str_radix(hex, 16).ok()?;
             let held = slot_of(e.data.as_deref(), node, seq) == Slot::Held;
-            (held && (e.data.is_some() || seq >= anchor_seq)).then_some(seq)
+            (held && (e.data.is_some() || seq >= tomb_floor)).then_some(seq)
         })
         .collect();
     out.sort_unstable();
@@ -1090,7 +1126,8 @@ pub(crate) fn recover_chain_head(ctx: &TaskCtx) -> Option<RecoveredHead> {
         None if journaled.is_some() || slot(ctx, node, 0) != Slot::Free => (0, [0u8; 32]),
         None => return None,
     };
-    let seg = walk(&records, node, &keys, anchor_seq, anchor_prev, &|q| slot(ctx, node, q) == Slot::Held);
+    let journaled_seq = journaled.map(|(j, _)| j);
+    let seg = walk(&records, node, &keys, anchor_seq, anchor_prev, &|q| crossable(ctx, node, journaled_seq, q));
     // The head is the last verified record (or the anchor) — or the journal's, when it is at or past it: a record the
     // node offered to the sink is never signed again at its seq, and the next links to it by hash.
     let (mut head_next, mut last_hash) = match seg.head {
@@ -1111,7 +1148,8 @@ pub(crate) fn recover_chain_head(ctx: &TaskCtx) -> Option<RecoveredHead> {
     // never a far-away value. At the end of the sequence there is no free slot: the head stays, and the first seal
     // refuses (exhausted).
     let next_seq = first_free(ctx, head_next).map_or(head_next, |(free, _)| free);
-    let held = held_slots(ctx, node, anchor_seq);
+    let newest_boundary = read_checkpoints(ctx, node, &keys).last().map_or(0, |cp| cp.checkpoint_seq);
+    let held = held_slots(ctx, node, anchor_seq.max(newest_boundary));
     let mut held_runs = Vec::new();
     let mut runs_overflow = runs_from_sorted(&held, &mut held_runs);
     let unverified_range = seg.unverified.first().zip(seg.unverified.last()).map(|(a, b)| (*a, *b));
@@ -1129,8 +1167,9 @@ pub(crate) fn recover_chain_head(ctx: &TaskCtx) -> Option<RecoveredHead> {
         held_runs,
         held_count: held.len() as u64,
         runs_overflow,
-        linked_across_held: seg.linked_across_held.len(),
+        linked_across_gap: seg.linked_across_gap.len(),
         journal_ahead,
+        journaled_high: journaled_seq,
     })
 }
 
@@ -1150,6 +1189,7 @@ pub(crate) fn restore_chain_head(ctx: &TaskCtx) {
         guard.held_runs = head.held_runs.clone();
         guard.held_count = head.held_count;
         guard.runs_overflow = head.runs_overflow;
+        guard.journaled_high = head.journaled_high;
     }
     if let Some(j) = head.journal_ahead {
         tracing::warn!(node = %ctx.node_id, journaled = j, next_seq = head.next_seq,
@@ -1159,7 +1199,7 @@ pub(crate) fn restore_chain_head(ctx: &TaskCtx) {
     }
     if head.held_count > 0 {
         tracing::error!(node = %ctx.node_id, slots = head.held_count, runs = head.held_runs.len(), first = ?head.held_runs.first(),
-            next_seq = head.next_seq, linked_across_held = head.linked_across_held,
+            next_seq = head.next_seq, linked_across_gap = head.linked_across_gap,
             "audit: slots of this node's stream are held by values that are not its records, or by tombstones; it may have \
              signed and offered a record at each (a seal superseded by a planted value is still mirrored), so no seal takes \
              one and sealing resumes past those after the head (counted in audit_held_slots; docs/operations/audit.md §6)");
