@@ -23,14 +23,17 @@ future is dropped. Pages touched: `architecture/runtime-invariants.md` (Persiste
 - **A journal's lock is not released by `close_journal` alone**: an append task holds its own `Arc<Journal>` until it
   settles (the revocation fold journals this node's own anchor during `own_key_revoked`), so the lock goes only with the
   last handle. `close_journal` now returns the handle so a caller can wait for it; the start guard does.
-  `shutdown()` waits for it too (`released_within`, shared with the refused start's `undo`, bounded at 5 s on the
-  timer seam).
-- **A journal file's existence can be memory.** The grant-decision journal reads `existed = path.exists()` to decide
+  `shutdown()` waits for it too (`released_within`, shared with the refused start's `undo`, bounded on the timer seam:
+  5 s for a refused start, `min(timeout, 5 s)` for a shutdown).
+- **A journal file's existence is not memory.** The grant-decision journal read `existed = path.exists()` to decide
   whether this node remembers its earlier answers (#886 F1, the start fence). A refused first start that created the
-  file empty made the retry — and the next process — skip the fence. The guard records each journal path that did not
-  exist before it opened it and removes the file on a refusal. `[authority]`'s evidence journal and durable epochs have
-  no such reading (checked: neither tests the file's existence), and their attachment outlives a refusal (`OnceLock`s;
-  a retry skips it).
+  file empty made the retry — and the next process — skip the fence. Deleting the file was tried and dropped (review
+  round 2): the identity journals live under `base_path/identity/`, shared by every node id on one `base_path`, so a
+  start refused for another agent's lock would unlink that agent's live journal; and a file removed after its lock is
+  released can be opened by another process in the gap. **Nothing is deleted.** `grant_spent::open_journal` now
+  remembers only when the journal existed, held at least one entry and every entry decoded; an empty one pays one
+  fence window (fails closed). The other three journals (grant uses, revocations, client certificates) fold their
+  entries and never read existence; `[authority]`'s evidence journal and durable epochs neither.
 - **Guard flags: `released` and `disarmed`, not one `done`.** A start's future dropped while `undo` awaited (a caller's
   `timeout`, a `select!` against ctrl-c) used to find the guard "done" and skip the state's give-back: `Running` for
   good. `Drop` now gives the state back unless the start passed.

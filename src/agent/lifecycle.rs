@@ -37,6 +37,12 @@ pub(crate) type BeforeSweepHook = std::sync::Arc<dyn Fn(&GossipAgent) + Send + S
 pub(crate) static TEST_BEFORE_SWEEP: std::sync::LazyLock<papaya::HashMap<String, BeforeSweepHook>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 
+/// **Test-only** hook, per node, run by `start()` right after it takes the state and before it marks the boundary —
+/// where a second, concurrent `start()` lands (#1069's review, finding 3).
+#[cfg(test)]
+pub(crate) static TEST_AFTER_STATE_TAKEN: std::sync::LazyLock<papaya::HashMap<String, BeforeSweepHook>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
 /// **Test-only** hook, per node, run by `start()` once its prepare has passed and before it checks the state and
 /// commits — where a `shutdown()` racing the start lands (#1069's review, finding 6).
 #[cfg(test)]
@@ -75,9 +81,9 @@ pub(super) struct PreparedIdentity {
 ///   ownership lock — before the state reads `Idle`, so a retry that sees `Idle` finds the directory free;
 /// - the journals the prepare opens (grant uses, grant decisions, revocations, client certificates), closed: each
 ///   holds its file's ownership lock. None is open before a start that took the state, so closing all is exact. A
-///   journal file this start created is removed once closed (it is empty, and opened under this start's lock), so a
-///   retry — or the next process — does not read a file that exists as memory of an earlier run: the grant-decision
-///   journal's existence lifts the start fence (#886 F1).
+///   journal file the refused start created stays, empty — nothing is deleted, since the identity journals are shared
+///   by every node id on one `base_path` and another agent may own them — and no journal reads an empty file as memory
+///   (the grant-decision journal remembers only with an entry, #1069's review round 2).
 ///
 /// Two flags, not one: `released` (what the prepare opened has been closed) and `disarmed` (the start passed). A
 /// start's future dropped while [`Self::undo`] awaits still gives the state back on `Drop`.
@@ -88,24 +94,13 @@ pub(super) struct StartGuard<'a> {
     agent:      &'a GossipAgent,
     owns_state: bool,
     pub(super) wal: Option<Arc<crate::persistence::WalHandle>>,
-    /// Journal files that did not exist when this start opened them.
-    created:    Vec<std::path::PathBuf>,
     released:   bool,
     disarmed:   bool,
 }
 
 impl<'a> StartGuard<'a> {
     fn new(agent: &'a GossipAgent) -> Self {
-        Self { agent, owns_state: false, wal: None, created: Vec::new(), released: false, disarmed: false }
-    }
-
-    /// The prepare is about to open the journal at `path`: if no file is there, the one the open creates is this
-    /// start's, removed on a refusal.
-    #[cfg_attr(not(feature = "tls"), allow(dead_code))]
-    fn opening(&mut self, path: &std::path::Path) {
-        if !path.exists() {
-            self.created.push(path.to_path_buf());
-        }
+        Self { agent, owns_state: false, wal: None, released: false, disarmed: false }
     }
 
     /// This call moved the state from `Idle` to `Running`: a refusal from here gives it back.
@@ -138,26 +133,13 @@ impl<'a> StartGuard<'a> {
         released
     }
 
-    /// Remove the journal files this start created — once their handles are gone (`undo`), or at once (`Drop`: on
-    /// unix the open handle keeps the unlinked file until it closes).
-    fn remove_created(&mut self) {
-        for path in self.created.drain(..) {
-            if let Err(e) = std::fs::remove_file(&path)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                warn!(journal = %path.display(), "start: a journal file a refused start created could not be removed: {e}");
-            }
-        }
-    }
-
     /// Give back everything, awaiting (bounded) the WAL writer's exit and the last handle of each journal closed, so
     /// every ownership lock the start took is free before the state reads `Idle`.
     async fn undo(mut self) {
         let Released { wal, journals } = self.release_sync();
-        if !released_within(wal, journals, "start/refused").await {
+        if !released_within(wal, journals, "start/refused", Duration::from_secs(5)).await {
             warn!("start: what a refused start opened (its WAL writer, a journal's last append) did not finish within 5 s; its file stays owned until it does");
         }
-        self.remove_created();
         self.give_back_state();
     }
 
@@ -179,13 +161,14 @@ struct Released {
     journals: Vec<Arc<super::journal::Journal>>,
 }
 
-/// Wait — bounded at 5 s on the timer seam, so a recorded run replays it — until `wal`'s writer has exited and each of
+/// Wait — bounded by `bound` on the timer seam, so a recorded run replays it — until `wal`'s writer has exited and each of
 /// `journals` has lost its last other handle (an append task holds its own until it settles; a journal's lock goes
 /// with the last one). `false` when the bound ran out first. Shared by a refused start and `shutdown()`.
 pub(super) async fn released_within(
     wal:      Option<Arc<crate::persistence::WalHandle>>,
     journals: Vec<Arc<super::journal::Journal>>,
     stream:   &'static str,
+    bound:    Duration,
 ) -> bool {
     let released = async {
         if let Some(wal) = wal {
@@ -199,7 +182,7 @@ pub(super) async fn released_within(
     };
     tokio::select! {
         () = released => true,
-        () = mycelium_core::sim_seam::sleep_ms(stream, 5_000) => false,
+        () = mycelium_core::sim_seam::sleep_ms(stream, u64::try_from(bound.as_millis()).unwrap_or(u64::MAX)) => false,
     }
 }
 
@@ -212,7 +195,6 @@ impl Drop for StartGuard<'_> {
             return;
         }
         drop(self.release_sync());
-        self.remove_created();
         self.give_back_state();
     }
 }
@@ -665,7 +647,9 @@ impl GossipAgent {
                     }
                 }
                 // A `shutdown()` that ran while the prepare awaited has moved the state to `Stopped`: nothing is
-                // committed — no loop spawned behind a stopped agent — and what the prepare took is given back.
+                // committed — no loop spawned behind a stopped agent — and what the prepare took is given back. On a
+                // multi-thread runtime a shutdown can still land between this check and the (synchronous) commit: at
+                // worst the identity records are published after its sweep, and the loops spawned exit at once.
                 if self.state.load(Ordering::Acquire) != AgentState::Running as u8 {
                     drop(prepared);
                     guard.undo().await;
@@ -770,6 +754,13 @@ impl GossipAgent {
             }
             Err(_) => {
                 return Err(GossipError::Shutdown);
+            }
+        }
+        #[cfg(test)]
+        {
+            let hook = TEST_AFTER_STATE_TAKEN.pin().get(&self.node_id.to_string()).cloned();
+            if let Some(hook) = hook {
+                hook(self);
             }
         }
         // The lifecycle boundary (plan G13): every attachment is in and the configuration is what it
@@ -919,7 +910,6 @@ impl GossipAgent {
             #[cfg(all(feature = "gateway", feature = "tls"))]
             {
                 let path = pcfg.base_path.join(self.node_id.to_string()).join("grants").join("uses.journal");
-                guard.opening(&path);
                 if let Err(e) = self.task_ctx.grant_uses.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
                     return Err(GossipError::InvalidField {
                         field: "persistence",
@@ -930,7 +920,6 @@ impl GossipAgent {
                 // any decision route serves — a request it answered before the restart stays answered whatever the
                 // gossip KV now holds at its answer's key.
                 let path = pcfg.base_path.join(self.node_id.to_string()).join("grants").join("decisions.journal");
-                guard.opening(&path);
                 if let Err(e) = self.task_ctx.grant_decisions_spent.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
                     return Err(GossipError::InvalidField {
                         field: "persistence",
@@ -946,7 +935,7 @@ impl GossipAgent {
         // is installed — published, set, watched — by `start_commit`.
         #[cfg(feature = "tls")]
         let identity = match self.config.tls {
-            Some(ref tls_cfg) => Some(self.prepare_identity(tls_cfg, guard)?),
+            Some(ref tls_cfg) => Some(self.prepare_identity(tls_cfg)?),
             None => None,
         };
         // The bulk https client (R7), built over the identity just loaded: on the node-cert path it verifies a peer's
@@ -1036,7 +1025,7 @@ impl GossipAgent {
     /// republishes, open its journals, refuse a key its own records show revoked and pin the CA commitment. Nothing
     /// is published or installed here; a journal opened is closed by the start guard on a refusal.
     #[cfg(feature = "tls")]
-    fn prepare_identity(&self, tls_cfg: &mycelium_core::config::TlsConfig, guard: &mut StartGuard<'_>) -> Result<PreparedIdentity, GossipError> {
+    fn prepare_identity(&self, tls_cfg: &mycelium_core::config::TlsConfig) -> Result<PreparedIdentity, GossipError> {
         let arc_tls = Arc::new(crate::tls::load_or_generate(tls_cfg, &self.node_id, std::sync::Arc::clone(&self.task_ctx.removed), std::sync::Arc::clone(&self.task_ctx.key_standing))?);
         // Publish Ed25519 verifying key so peers can verify signed consensus
         // messages. Preserve the FULL key history from any persisted
@@ -1057,7 +1046,6 @@ impl GossipAgent {
         // judged, so a revocation hidden while this node was down still counts.
         if let Some(p) = &self.config.persistence {
             let path = p.base_path.join("identity").join("revocations.journal");
-            guard.opening(&path);
             if let Err(e) = self.task_ctx.identity_ledger.open_journal(&path) {
                 return Err(crate::error::GossipError::InvalidField {
                     field: "persistence",
@@ -1067,7 +1055,6 @@ impl GossipAgent {
             // Identity-and-lifecycle I1: the client principals' supersession marks, read before any
             // client key is judged, so a key superseded while this node was down stays refused.
             let path = p.base_path.join("identity").join("client-certs.journal");
-            guard.opening(&path);
             if let Err(e) = self.task_ctx.client_certs.open_journal(&path) {
                 return Err(crate::error::GossipError::InvalidField {
                     field: "persistence",
@@ -2090,8 +2077,8 @@ impl GossipAgent {
         // #1069: an append still in flight (the revocation fold's anchor appends, a client certificate's publish) holds
         // its own handle, and the journal's lock goes only with the last one — waited for, bounded, so a new agent
         // over the same directory in this process is not refused the journal.
-        if !journals.is_empty() && !released_within(None, journals, "shutdown/journal-release").await {
-            warn!("shutdown: a journal append still in flight did not settle within 5 s; its file stays owned until it does");
+        if !journals.is_empty() && !released_within(None, journals, "shutdown/journal-release", timeout.min(Duration::from_secs(5))).await {
+            warn!("shutdown: a journal append still in flight did not settle within {:?}; its file stays owned until it does", timeout.min(Duration::from_secs(5)));
         }
     }
 

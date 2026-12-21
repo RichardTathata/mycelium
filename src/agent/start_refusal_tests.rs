@@ -304,12 +304,13 @@ async fn a_start_dropped_while_it_gives_back_still_leaves_the_agent_idle() {
 }
 
 /// **#1069's review, finding 2: a refused start does not lift the grant-decision start fence.** The decision journal's
-/// existence is what tells a start the node remembers its earlier answers (#886 F1). A first start refused at the bulk
-/// trust created it, empty; the retry — or the next process — read it as memory and skipped the fence. The guard now
-/// removes every journal file the refused start created.
+/// existence was what told a start the node remembers its earlier answers (#886 F1). A first start refused at the bulk
+/// trust created it, empty; the retry — or the next process — read it as memory and skipped the fence. Nothing is
+/// deleted (the identity journals are shared across node ids, and another agent may own a file): the empty file stays,
+/// and the journal remembers only with an entry in it.
 #[cfg(all(feature = "gateway", feature = "tls"))]
 #[tokio::test]
-async fn a_refused_first_start_leaves_no_journal_file_to_read_as_memory() {
+async fn a_retry_after_a_refused_first_start_pays_the_start_fence_though_the_empty_journal_stays() {
     let root = fresh("fence");
     let bulk_ca = root.join("bulk-ca.pem");
     std::fs::write(&bulk_ca, b"no certificate here").unwrap();
@@ -324,10 +325,8 @@ async fn a_refused_first_start_leaves_no_journal_file_to_read_as_memory() {
     });
     let a = GossipAgent::new(id.clone(), cfg);
     a.start().await.expect_err("a bulk CA file with no certificate refuses the start");
-    let grants = base.join(id.to_string()).join("grants");
-    for j in [grants.join("decisions.journal"), grants.join("uses.journal"), base.join("identity").join("revocations.journal"), base.join("identity").join("client-certs.journal")] {
-        assert!(!j.exists(), "the refused start removed the journal file it created: {}", j.display());
-    }
+    let decisions = base.join(id.to_string()).join("grants").join("decisions.journal");
+    assert!(decisions.exists(), "the refused start's empty grant-decision journal stays: nothing is deleted");
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
     let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
     p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -411,4 +410,41 @@ async fn a_start_refused_for_its_bind_address_leaves_the_boundary_unmarked() {
     let e = b.start().await.expect_err("a node id naming another address refuses the start");
     assert!(matches!(e, crate::error::GossipError::NodeIdMismatch { .. }), "{e:?}");
     assert_as_before(&b, tasks(&b), "node id");
+}
+
+/// **#1069's review, finding 3: a start that loses the race never touches the boundary.** The hook stands right after
+/// the first start takes the state and before it marks the boundary, and polls a second `start()` once. It is refused
+/// `AlreadyRunning` with `started` still unmarked — before the fix the second start marked the boundary before its own
+/// CAS, so a refusal of either could leave the other's boundary wrong.
+#[tokio::test]
+async fn a_start_that_loses_the_race_never_touches_the_boundary() {
+    use std::future::Future as _;
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let seen: std::sync::Arc<std::sync::Mutex<Option<(String, bool)>>> = std::sync::Arc::default();
+    {
+        let seen = std::sync::Arc::clone(&seen);
+        super::lifecycle::TEST_AFTER_STATE_TAKEN.pin().insert(id.to_string(), std::sync::Arc::new(move |a: &GossipAgent| {
+            let mut slot = seen.lock().unwrap();
+            if slot.is_some() {
+                return;
+            }
+            let fut = a.start();
+            let mut fut = std::pin::pin!(fut);
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            let polled = match fut.as_mut().poll(&mut cx) {
+                std::task::Poll::Ready(r) => format!("{r:?}"),
+                std::task::Poll::Pending => "pending".into(),
+            };
+            *slot = Some((polled, a.task_ctx.started.load(Ordering::Acquire)));
+        }));
+    }
+    let a = GossipAgent::new(id.clone(), config(port, None));
+    a.start().await.expect("the first start comes up");
+    super::lifecycle::TEST_AFTER_STATE_TAKEN.pin().remove(&id.to_string());
+    let (polled, started) = seen.lock().unwrap().clone().expect("the hook ran");
+    assert!(polled.contains("AlreadyRunning"), "the second start is refused at once: {polled}");
+    assert!(!started, "the refused second start did not mark the boundary");
+    assert!(a.task_ctx.started.load(Ordering::Acquire), "the first start's boundary stands");
+    a.shutdown().await;
 }

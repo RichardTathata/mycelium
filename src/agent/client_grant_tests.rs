@@ -76,14 +76,14 @@ fn config(dir: &Path, http_port: u16, n: &Node) -> (NodeId, GossipConfig) {
     cfg.persistence = Some(PersistenceConfig { base_path: dir.join("persist"), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
     // Identity-and-lifecycle I7-S, PR 2: a node whose grant-decision journal did not exist before it started cannot
     // vouch for an earlier process's answers, and fences signed issues for the drift bound (#886's review, finding 1).
-    // These tests decide at once, so a node's first start is as one that ran before and answered nothing: its journal
-    // exists, empty. Only a node directory that does not exist yet is seeded, so a later start finds what the earlier
-    // one left (`grant_spent_tests.rs` deletes it).
+    // These tests decide at once, so a node's first start is as one that ran before: its journal exists and holds an
+    // entry past its bound (an empty one no longer remembers, #1069's review round 2). Only a node directory that does
+    // not exist yet is seeded, so a later start finds what the earlier one left (`grant_spent_tests.rs` deletes it).
     let node_dir = dir.join("persist").join(format!("127.0.0.1:{port}"));
     let journal = node_dir.join("grants").join("decisions.journal");
     if !node_dir.exists() {
         std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
-        std::fs::write(&journal, b"").unwrap();
+        super::grant_spent::SpentDecisions::seed_ran_before_for_test(&journal);
     }
     cfg.gateway_identity_issuer = Some(ISSUER.into());
     cfg.gateway_named_tokens = vec![

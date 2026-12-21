@@ -367,8 +367,8 @@ async fn a_revocation_the_journal_will_not_take_is_written_all_the_same() {
 }
 
 /// **A gateway's first start under `[persistence]` fences signed issues** (#886's review, finding 1; confirm round,
-/// item 3). The test fleet seeds an empty journal for a fresh node directory (`config()`, standing for a node that ran
-/// before and answered nothing); this node starts without one, as a newly created gateway does. A signed issue right
+/// item 3). The test fleet seeds a journal for a fresh node directory (`config()`, one past-bound entry, standing for a
+/// node that ran before); this node starts without one, as a newly created gateway does. A signed issue right
 /// after its start is refused `409 decision_predates_start`. Seen failing first with `remembers` set for a journal
 /// created at this start (the issue was answered `200`).
 #[tokio::test]

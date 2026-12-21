@@ -51,7 +51,7 @@
 8 src/agent/http/overlay.rs
 12 src/agent/journal.rs
 1 src/agent/kv_quorum_ext.rs
-7 src/agent/lifecycle.rs
+6 src/agent/lifecycle.rs
 3 src/agent/lock_service.rs
 2 src/agent/mod.rs
 4 src/agent/opacity.rs
