@@ -503,7 +503,10 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     in `…/issued`), `already_answered` from `…/issued` / `…/refused`, `already_revoked` from `…/revoked`, `expired` by
     the request record's expiry — and, where the node could not establish authority at all, a body that does not
     decode or names an empty grade, a block without a grade, a build or configuration that judges no such decision, a
-    consent certificate not on record, a key no certificate here names (`not_the_decider`, its record absent), a node
+    consent certificate not on record, a key no certificate here names (`not_the_decider`, its record absent — which covers the ordinary forgery, a
+    stranger signing with a fresh key of its own: this node cannot tell that key from a genuine one whose certificate
+    has not gossiped in yet; the refusal, `403 not_the_decider`, and its count are unchanged, so an exporter should not
+    read `deny` as the only sign of a forgery), a node
     without an identity, the start fence. `deny`: `already_answered` from this node's own journal, `expired` by the
     decision's own block, a superseded key (this node's own mark), and every refusal of a decision's own signature,
     terms, scope or grade.
