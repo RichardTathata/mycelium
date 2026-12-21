@@ -495,15 +495,17 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   attached, leaves a `Decided` record at `gateway:grants/issue`: operation `grant.issue`, `grant.refuse` or
   `grant.revoke`; execution `none`; no policy revision; the refusal's detail, cut to 512 bytes, as `reason`; the
   request's key `grant/{holder segment}/{request}` as `resource`.
-  - **Verdict** (AE0 §9), one rule: a refusal established only by comparing against unsigned KV bytes — records any
-    member can write — is `indeterminate`; `deny` only where the node relies on its own journal, its own signature
-    check, or the decision's own signed statement. So `indeterminate`: a record that does not check,
+  - **Verdict** (AE0 §9), one rule: a refusal established only by unsigned KV bytes, or by the absence of a KV record
+    — records any member can write or tombstone, or that have not arrived yet — is `indeterminate`; `deny` only where
+    the node relies on its own journal, its own signature check, or the decision's own signed statement. The refusal
+    stands either way: absence fails closed. So `indeterminate`: a record that does not check,
     `arguments_unverified`, `decision_names_another_request` (the request record), `not_the_issuer` (`established_by`
     in `…/issued`), `already_answered` from `…/issued` / `…/refused`, `already_revoked` from `…/revoked`, `expired` by
     the request record's expiry — and, where the node could not establish authority at all, a body that does not
     decode or names an empty grade, a block without a grade, a build or configuration that judges no such decision, a
-    consent certificate not on record, a node without an identity, the start fence. `deny`: `already_answered` from
-    this node's own journal, `expired` by the decision's own block, and every refusal of a decision's own signature,
+    consent certificate not on record, a key no certificate here names (`not_the_decider`, its record absent), a node
+    without an identity, the start fence. `deny`: `already_answered` from this node's own journal, `expired` by the
+    decision's own block, a superseded key (this node's own mark), and every refusal of a decision's own signature,
     terms, scope or grade.
   - **`checked`** = `["refused before the evaluator: {code}"]`, then — where the refusal came after the request's
     evaluator-facing resource was established — `"evaluated resource: tool:{tool}@{node}"` (or the revoked grant's
@@ -525,9 +527,10 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   - **Not recorded** — facts about discovery or shape, not authority (`docs/guide/20-authorising-actions.md`, act 5):
     `bad_request` (checked first on both routes, so no record names a key of no request's shape), `unknown_request`,
     `not_issued`, `not_a_member` (a holder this node does not know; counted and logged), and `decision_in_flight` (no
-    decision was made; a retry is answered); a body over the routes' 64 KiB limit (`413`, before any handler runs —
-    and since a tool name is at most 1 KiB where a grant is asked, `400 tool_name_too_long`, no legitimate decision
-    nears it);
+    decision was made; a retry is answered); a body over the routes' 64 KiB limit (`413`, before any handler runs).
+    A tool name is at most 1 KiB at `POST /gateway/grants/request` (`400 tool_name_too_long`), so a decision on a
+    request made through that door never nears the limit; an agent-side request carries a registered tool's name,
+    which today has no length bound (`register_mcp_tool`; #1089);
     nor anything at a node with no action evaluator, where no enforcement point is configured.
   - **Not bounded:** nothing limits how many such records a caller can cause — each costs one appended evidence record
     (and, under `compliance`, a chained reference), as any evaluator refusal at `/mcp` or `/a2a` does (the general gap:
