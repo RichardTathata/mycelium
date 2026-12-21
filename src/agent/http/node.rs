@@ -355,6 +355,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         // refused because what they name is not this node's record.
         body["grant_decisions_unnamed"] = json!(u.decisions_unnamed.load(std::sync::atomic::Ordering::Relaxed));
         body["grant_decisions_naming_another"] = json!(u.decisions_naming_another.load(std::sync::atomic::Ordering::Relaxed));
+        // Identity-and-lifecycle §9 O5: issues refused because the record's arguments hash to no RFC 8785 digest it names.
+        body["grant_issues_arguments_unverified"] = json!(u.issues_arguments_unverified.load(std::sync::atomic::Ordering::Relaxed));
         body["provider_actions_unsigned"] = json!(u.at_provider.load(std::sync::atomic::Ordering::Relaxed));
     }
     // Identity-and-lifecycle I7 (#810's review, finding 4): consent certificates this node did not read because of
@@ -370,15 +372,14 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["consent_grades_unread"] = json!(c.grade_unread.load(std::sync::atomic::Ordering::Relaxed));
         body["consent_grades_not_accepted"] = json!(c.grade_not_accepted.load(std::sync::atomic::Ordering::Relaxed));
     }
-    // Identity-and-lifecycle I3 (§9 O1): mandates established on the pre-I3 arguments digest, at this gateway's doors
-    // and at this node as a provider — the one-release window (`deprecations.md` §93). Zero without an execution
-    // authority; in memory, so zero again after a restart (the evidence record's `checked` is the durable record).
     #[cfg(feature = "tls")]
     {
         let a = ctx.agent_ctx.execution_authority.get();
-        body["legacy_digest_matches"] = json!(a.map_or(0, |a| a.legacy_digest_matches()));
-        body["provider_legacy_digest_matches"] = json!(a.map_or(0, |a| a.legacy_digest_matches_at_provider()));
-        body["agent_legacy_digest_matches"] = json!(a.map_or(0, |a| a.legacy_digest_matches_at_agent()));
+        // I3's window counters (`deprecations.md` §93), kept for one release reading 0 since §9 O5 refused the pre-I3
+        // digest (§241; §40's precedent: a dashboard does not break on a missing key).
+        body["legacy_digest_matches"] = json!(0);
+        body["provider_legacy_digest_matches"] = json!(0);
+        body["agent_legacy_digest_matches"] = json!(0);
         // Reads of a grant's `…/issued` that each reader treated as absent — reads, not records (the SDKs poll every
         // 0.5 s): another request's grant copied under the key, or at the revoke route one that is not this node's
         // signature or names another holder (the owner-signed rule).

@@ -979,23 +979,27 @@ async fn the_request_door_refuses_an_unsafe_integer_and_accepts_an_exponent_form
     assert_eq!(float["arguments_digest"], crate::agent::action_evaluator::hex32(&crate::arguments_digest(&serde_json::json!({"tolerance": 0.00001}))));
 }
 
-/// **A request asked before identity-and-lifecycle I3 is the same request for the window, and its grant runs**
-/// (#750's review, items 2 and 4). A standing request recorded with the legacy digest — as a pre-I3 gateway wrote it,
-/// for arguments whose two forms differ — is reused when the client asks again; the grant issued on it binds the
-/// legacy digest, and a client proving possession over the RFC 8785 digest runs the call under it (either digest of
-/// the call's own arguments binds exactly them). The match is counted on `/stats`, once at the door and once at
-/// the provider (this node is both). Seen failing first, one build per plant: the reuse matching the RFC 8785 digest only (a second request
-/// written), and the binding and the proof required to share one form (the call refused, bound to other arguments).
+/// **A request asked before identity-and-lifecycle I3 is not reused, is not issued, and a grant bound to the older digest
+/// is refused at the door** (identity-and-lifecycle §9 O5, closing I3's window, `deprecations.md` §241). A standing
+/// request recorded with the legacy digest — as a pre-I3 gateway wrote it, for arguments whose two forms differ — is not
+/// the same request when the client asks again: a second request is written, naming the RFC 8785 digest. An issue on the
+/// pre-I3 request is refused `409 arguments_unverified`, as `dev` refuses it: its arguments hash to no RFC 8785 digest it
+/// names, so its grant could only be refused at use. A grant this node issued in the window (the new request's grant,
+/// re-bound to the legacy digest and re-signed by this node's key) presented at `/mcp`, proved over RFC 8785, is refused
+/// there, bound to other arguments, and nothing runs; the genuine grant then runs once. `/stats` keeps the window's three
+/// counters for one release, reading zero, and counts the issue refusal (`grant_issues_arguments_unverified`). Seen
+/// failing first on the window's code (the pre-I3 request reused, its grant run), the issue refusal on the first fix
+/// (the pre-I3 request issued, `200`), and its count on the second (the field absent); then passing.
 #[tokio::test]
-async fn a_request_asked_before_i3_is_reused_and_its_grant_runs_counted_on_stats() {
+async fn a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the_door() {
     use crate::agent::action_evaluator::hex32;
     let dir = scratch("legacy");
     let http_port = alloc_port();
     let (a, ran) = started(&dir, http_port).await;
     let key = forecaster_key(&a, &dir);
     let args = serde_json::json!({"\u{ff01}": 1, "\u{1F600}": 2});
-    let legacy = hex32(&crate::legacy_arguments_digest(&args));
-    assert_ne!(legacy, hex32(&crate::arguments_digest(&args)), "the case is one where the two forms differ");
+    let (jcs, legacy) = (hex32(&crate::arguments_digest(&args)), hex32(&crate::legacy_arguments_digest(&args)));
+    assert_ne!(legacy, jcs, "the case is one where the two forms differ");
     let ask = || http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": args})));
     let (status, first) = ask().await;
     assert_eq!(status, 200, "{first}");
@@ -1005,23 +1009,48 @@ async fn a_request_asked_before_i3_is_reused_and_its_grant_runs_counted_on_stats
     record["arguments_digest"] = serde_json::json!(legacy);
     assert!(a.kv().set(request_key.clone(), bytes::Bytes::from(serde_json::to_vec(&record).unwrap())));
     let (_, again) = ask().await;
-    let request = again["request"].as_str().unwrap_or_default().to_string();
-    let (issue_status, issued) = http(http_port, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/{}", segment(FORECASTER), segment(&request)), Some(serde_json::json!({"decision": "issue"}))).await;
-    let (_, read) = http(http_port, "fc-secret", reqwest::Method::GET, &format!("/gateway/grants/request/{}", segment(&request)), None).await;
-    let called = match serde_json::from_value::<crate::mandate::grant::SignedMandateGrant>(read["grant"].clone()) {
-        Ok(grant) => mcp_call(http_port, &args, Some(presented(&grant, first["resource"].as_str().unwrap(), &args, &key))).await,
-        Err(e) => serde_json::json!({"error": format!("no grant: {e}: {read}")}),
+    // An issue on the pre-I3 request, the decision naming the record as it stands (the legacy digest, byte for byte).
+    let old = first["request"].as_str().unwrap_or_default().to_string();
+    let shown = serde_json::to_value(crate::Shown::from_record(&record).expect("the record names what a decision shows")).unwrap();
+    let (old_status, old_issued) = http(http_port, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/{}", segment(FORECASTER), segment(&old)), Some(serde_json::json!({"decision": "issue", "shown": shown}))).await;
+    let old_written = mycelium_core::ops::kv_get(&a.task_ctx, &format!("{request_key}/issued")).is_some();
+    // The new request's grant, and the same grant as this node issued it in the window: bound to the legacy digest.
+    let new = again["request"].as_str().unwrap_or_default().to_string();
+    let (issue_status, issued) = http(http_port, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/{}", segment(FORECASTER), segment(&new)), Some(serde_json::json!({"decision": "issue"}))).await;
+    let (_, read) = http(http_port, "fc-secret", reqwest::Method::GET, &format!("/gateway/grants/request/{}", segment(&new)), None).await;
+    let (called_legacy, ran_after_legacy, called) = match serde_json::from_value::<crate::mandate::grant::SignedMandateGrant>(read["grant"].clone()) {
+        Ok(grant) => {
+            let mut m = grant.mandate.clone();
+            m.operations = m.operations.iter().map(|o| o.replace(&jcs, &legacy)).collect();
+            assert_ne!(m.operations, grant.mandate.operations, "the copy is bound to the legacy digest");
+            let signature = mycelium_core::tls::sign_bytes(&a.task_ctx.tls.get().unwrap().signing_key(), &m.canonical_bytes()).to_vec();
+            let windowed = crate::mandate::grant::SignedMandateGrant { mandate: m, signature };
+            let resource = again["resource"].as_str().unwrap();
+            let called_legacy = mcp_call(http_port, &args, Some(presented(&windowed, resource, &args, &key))).await;
+            let ran_after_legacy = ran.load(Ordering::SeqCst);
+            (called_legacy, ran_after_legacy, mcp_call(http_port, &args, Some(presented(&grant, resource, &args, &key))).await)
+        }
+        Err(e) => (serde_json::json!({"error": format!("no grant: {e}: {read}")}), 0, serde_json::Value::Null),
     };
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!((again["reused"].as_bool(), &again["request"]), (Some(true), &first["request"]), "REUSE: the pre-I3 request was not reused: {again}");
-    assert_eq!(again["arguments_digest"], legacy.as_str(), "the answer names the digest the grant will bind: {again}");
+    assert_eq!(again["reused"].as_bool(), Some(false), "REUSE: the pre-I3 request was reused: {again}");
+    assert_ne!(again["request"], first["request"], "a second request: {again}");
+    assert_eq!(again["arguments_digest"], jcs.as_str(), "the new request names the RFC 8785 digest: {again}");
+    assert_eq!((old_status, old_issued["error"].as_str()), (409, Some("arguments_unverified")), "ISSUE: the pre-I3 request was issued: {old_issued}");
+    assert!(!old_written, "no grant written for the pre-I3 request");
+    assert_eq!(stats["grant_issues_arguments_unverified"].as_u64(), Some(1), "COUNTED: the issue refusal is on /stats: {stats}");
     assert_eq!(issue_status, 200, "{issued}");
-    assert!(called.get("result").is_some(), "PAIRING: the grant bound to the legacy digest, proved over RFC 8785, did not run: {called}");
-    assert_eq!(ran.load(Ordering::SeqCst), 1);
-    // This node is the gateway and, with provider enforcement, the provider: one call, counted once at each point.
-    assert_eq!((stats["legacy_digest_matches"].as_u64(), stats["provider_legacy_digest_matches"].as_u64()), (Some(1), Some(1)), "STATS: {stats}");
+    assert!(called_legacy.get("result").is_none(), "DOOR: the grant bound to the legacy digest ran: {called_legacy}");
+    assert!(called_legacy.to_string().contains("bound"), "refused as bound to other arguments: {called_legacy}");
+    assert_eq!(ran_after_legacy, 0, "nothing ran under the legacy-bound grant");
+    assert!(called.get("result").is_some(), "the genuine grant runs: {called}");
+    assert_eq!(ran.load(Ordering::SeqCst), 1, "once");
+    // Kept for one release, reading zero: a dashboard reading them does not break on a missing key.
+    for field in ["legacy_digest_matches", "provider_legacy_digest_matches", "agent_legacy_digest_matches"] {
+        assert_eq!(stats[field].as_u64(), Some(0), "STATS: {field}: {stats}");
+    }
 }
 
 /// **A provider that does not yet trust the gateway's key gives the grant back** (#752's review, item 1). A provider

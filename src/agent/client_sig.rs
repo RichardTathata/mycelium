@@ -652,6 +652,11 @@ pub(crate) struct UnsignedActions {
     /// rewritten after the decider read it, or a decision sent for another request (I7-S, `decision_names_another_request`).
     #[cfg(feature = "gateway")]
     pub(crate) decisions_naming_another: AtomicU64,
+    /// Issues refused because the request record's shown arguments hash to no RFC 8785 digest it names — a request
+    /// recorded under the pre-I3 digest (identity-and-lifecycle §9 O5, `deprecations.md` §241), or arguments rewritten
+    /// under the digest: the record is read as not issuable, and counted.
+    #[cfg(feature = "gateway")]
+    pub(crate) issues_arguments_unverified: AtomicU64,
     /// The same, counted where the call runs: a provider receiving an unsigned `mcp.invoke` or `skill.invoke` for a
     /// principal whose certificate it holds — what a gateway that strips `cs` leaves behind (#742's review, item 4).
     pub(crate) at_provider: AtomicU64,
@@ -697,6 +702,16 @@ impl UnsignedActions {
         #[cfg(feature = "metrics")]
         metrics::counter!("mycelium_gateway_decisions_mismatched_total", "field" => field).increment(1);
         tracing::warn!(field, "a grant decision names another request than the record this node holds: refused");
+    }
+
+    /// Count one issue refused `arguments_unverified`: the request record's shown arguments hash to no RFC 8785 digest
+    /// it names (identity-and-lifecycle §9 O5, `deprecations.md` §241).
+    #[cfg(feature = "gateway")]
+    pub(crate) fn note_issue_arguments_unverified(&self) {
+        self.issues_arguments_unverified.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("mycelium_gateway_issues_arguments_unverified_total").increment(1);
+        tracing::warn!("a grant issue was refused: the request record's arguments hash to no RFC 8785 digest it names (a pre-I3 request, or arguments rewritten under the digest)");
     }
 
     /// Count one received at this provider.

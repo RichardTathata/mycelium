@@ -448,8 +448,8 @@ fn runtime() -> tokio::runtime::Runtime {
 ///   changes and no timing is involved;
 /// - arguments the record **withholds** (a data class) or **cuts** (over the rendering cap), and a record with
 ///   none — refused, not shown with a caveat: a person cannot approve what this device cannot relate to the digest;
-/// - the RFC 8785 digest, and the pre-I3 form the nodes still honour for the window (`deprecations.md` §93), are
-///   each accepted;
+/// - the RFC 8785 digest is accepted; the pre-I3 form is refused, as the nodes refuse it since identity-and-lifecycle
+///   §9 O5 closed I3's window (`deprecations.md` §241; it was accepted for that window, §93);
 /// - a record whose **resource is not its tool at its node** is refused (`record_unreadable`): the evaluator is
 ///   asked about the resource and the grant permits the tool, so `dev` shows neither when they disagree.
 ///
@@ -481,6 +481,8 @@ fn a_record_whose_arguments_do_not_hash_to_its_digest_prompts_nothing() {
         // #813's confirm round, C2: 2^53 + 1 and 2^53 share a digest, so the digest does not say which is meant.
         ("an integer beyond 2^53, under its neighbour's digest", with(&|r| { r["arguments"] = json!({"account": 9007199254740993u64}); r["arguments_digest"] = hex(&mycelium::arguments_digest(&json!({"account": 9007199254740992u64}))).into(); })),
         ("an integer beyond 2^53, under its own digest", with(&|r| { r["arguments"] = json!({"account": 9007199254740993u64}); r["arguments_digest"] = hex(&mycelium::arguments_digest(&json!({"account": 9007199254740993u64}))).into(); })),
+        // Identity-and-lifecycle §9 O5 closed I3's window (`deprecations.md` §241): the pre-I3 form no longer verifies.
+        ("the legacy digest of a float, refused since the window closed", with(&|r| { r["arguments"] = float.clone(); r["arguments_digest"] = legacy.clone().into(); })),
     ] {
         if !unverified(&result) {
             wrong.push(format!("{what}: SHOWN or misnamed ({result:?}), not arguments_unverified"));
@@ -489,7 +491,6 @@ fn a_record_whose_arguments_do_not_hash_to_its_digest_prompts_nothing() {
     for (what, result) in [
         ("the RFC 8785 digest", with(&|_| {})),
         ("the RFC 8785 digest of a float", with(&|r| { r["arguments"] = float.clone(); r["arguments_digest"] = jcs.clone().into(); })),
-        ("the legacy digest of a float, honoured for the window", with(&|r| { r["arguments"] = float.clone(); r["arguments_digest"] = legacy.clone().into(); })),
     ] {
         if result.is_err() {
             wrong.push(format!("{what}: refused ({result:?})"));

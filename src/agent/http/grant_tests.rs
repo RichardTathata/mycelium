@@ -1258,14 +1258,18 @@ async fn an_answer_the_disk_will_not_take_is_refused_and_the_request_stays_pendi
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// **The agent's wait takes a request asked before identity-and-lifecycle I3 as its own** (#750's review, item 4). A
-/// standing request recorded with the legacy digest — as a pre-I3 node wrote it, for arguments whose two forms differ
-/// — is the request the agent waits on when it asks again, not a second one; the grant issued on it (bound to the
-/// legacy digest) verifies at the agent's node and runs once at the provider, where the match is counted as the
-/// provider's. Seen failing first with the wait's lookup matching the RFC 8785 digest only: a second request written,
-/// and the agent's wait ran out.
+/// **The agent's wait does not take a request asked before identity-and-lifecycle I3 as its own, the pre-I3 request is
+/// not issued, and the provider refuses a grant bound to the older digest** (identity-and-lifecycle §9 O5, closing I3's
+/// window, `deprecations.md` §241). A standing request recorded with the legacy digest — as a pre-I3 node wrote it, for
+/// arguments whose two forms differ — is not the request the agent waits on when it asks again: a second request is
+/// written, naming the RFC 8785 digest. An issue on the pre-I3 request is refused `arguments_unverified`. The wait's
+/// grant, as this node issued such a grant in the window (re-bound to the legacy digest, re-signed by this node's key),
+/// presented at the provider with this node's possession proof, is refused there by name and nothing runs; the genuine
+/// grant then runs once. Nothing is counted at any point. Seen failing first on the window's code (the wait reused the
+/// pre-I3 request, no second one written), and the issue refusal on the first fix (`200`); then passing.
 #[tokio::test]
-async fn the_agents_wait_reuses_a_request_asked_before_i3() {
+#[allow(deprecated)]
+async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
     let http_port = alloc_port();
     let (a, _journal, ran) = node(http_port).await;
     let agent_principal = crate::agent::gateway_caller::node_principal(a.node_id());
@@ -1274,7 +1278,8 @@ async fn the_agents_wait_reuses_a_request_asked_before_i3() {
     let args = serde_json::json!({"\u{ff01}": "prod", "\u{1F600}": 3});
     let legacy = crate::agent::action_evaluator::hex32(&crate::legacy_arguments_digest(&args));
     assert_ne!(legacy, crate::agent::action_evaluator::hex32(&crate::arguments_digest(&args)), "the two forms differ");
-    let sm = a.agent_state_machine(policy(2_000));
+    // A window long enough that the pre-I3 request is still standing, and decidable, when it is answered below.
+    let sm = a.agent_state_machine(policy(30_000));
     sm.transition(ExecutionState::Planning).await.unwrap();
     let (sm2, args2) = (Arc::clone(&sm), args.clone());
     let waiting = tokio::spawn(async move { sm2.transition_invoking("deploy", &args2).await });
@@ -1283,32 +1288,65 @@ async fn the_agents_wait_reuses_a_request_asked_before_i3() {
     let _ = waiting.await;
     // The record as a pre-I3 node wrote it: the legacy digest.
     let (key, bytes) = requests(&a).remove(0);
+    let old = key.rsplit('/').next().unwrap().to_string();
     let mut record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     record["arguments_digest"] = serde_json::json!(legacy);
     assert!(a.kv().set(key.to_string(), bytes::Bytes::from(serde_json::to_vec(&record).unwrap())));
     drop(sm);
-    let sm = a.agent_state_machine(policy(2_000));
+    let sm = a.agent_state_machine(policy(30_000));
     sm.transition(ExecutionState::Planning).await.unwrap();
-    let issuing = tokio::spawn(issue_pending(Arc::clone(&a), http_port, agent_principal.clone()));
-    let waited = sm.transition_invoking("deploy", &args).await;
-    let _ = issuing.await;
-    let written = requests(&a).len();
+    let (sm2, args2) = (Arc::clone(&sm), args.clone());
+    let waiting = tokio::spawn(async move { sm2.transition_invoking("deploy", &args2).await });
+    let second = until(|| requests(&a).len() == 2, Duration::from_secs(5)).await;
+    // An issue on the pre-I3 request: refused, as `dev` refuses it.
+    let (old_status, old_body) = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_principal}/{old}"), Some(serde_json::json!({"decision": "issue"}))).await;
+    // The new request answered: the wait's own.
+    let new = requests(&a).into_iter().map(|(k, _)| k.rsplit('/').next().unwrap().to_string()).find(|r| *r != old);
+    if let Some(new) = &new {
+        let (status, body) = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_principal}/{new}"), Some(serde_json::json!({"decision": "issue"}))).await;
+        assert_eq!(status, 200, "{body}");
+    }
+    let waited = waiting.await.unwrap();
+    // The wait's grant as this node issued it in the window: bound to the legacy digest, presented at the provider with
+    // this node's possession proof over the RFC 8785 digest, as its agent would present it.
+    let resource = format!("tool:deploy@{}", a.node_id());
+    let jcs = crate::agent::action_evaluator::hex32(&crate::arguments_digest(&args));
+    let windowed = match &waited {
+        Ok(Some(mandate)) => {
+            let grant: crate::mandate::grant::SignedMandateGrant = serde_json::from_value(mandate["grant"].clone()).unwrap();
+            let key = a.task_ctx.tls.get().unwrap().signing_key();
+            let mut m = grant.mandate.clone();
+            m.operations = m.operations.iter().map(|o| o.replace(&jcs, &legacy)).collect();
+            let signature = mycelium_core::tls::sign_bytes(&key, &m.canonical_bytes()).to_vec();
+            let request_bytes = crate::possession_request("tools/call", &resource, &crate::arguments_digest(&args));
+            let proof = mycelium_core::tls::sign_bytes(&key, &crate::mandate::grant::possession_message(&m, &request_bytes));
+            Some(serde_json::to_value(crate::PresentedMandate { grant: crate::mandate::grant::SignedMandateGrant { mandate: m, signature }, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap())
+        }
+        _ => None,
+    };
+    let windowed_called = match &windowed {
+        Some(mandate) => call_deploy(&a, None, mandate, &args).await,
+        None => Err("no grant to re-bind".into()),
+    };
+    let ran_after_windowed = ran.load(Ordering::SeqCst);
     let called = match &waited {
         Ok(Some(mandate)) => call_deploy(&a, None, mandate, &args).await,
         other => Err(format!("{other:?}")),
     };
     let authority = a.task_ctx.execution_authority.get().cloned();
     a.shutdown().await;
-    assert_eq!(written, 1, "REUSE: the wait wrote a second request rather than waiting on the pre-I3 one");
-    assert!(called.is_ok(), "the grant bound to the legacy digest: {called:?}");
+    assert!(second, "REUSE: the wait reused the pre-I3 request rather than asking again");
+    assert_eq!((old_status, old_body["error"].as_str()), (409, Some("arguments_unverified")), "ISSUE: the pre-I3 request was issued: {old_body}");
+    let refusal = windowed_called.as_ref().expect_err("PROVIDER: the grant bound to the legacy digest ran");
+    assert!(refusal.contains("bound"), "PROVIDER: refused as bound to other arguments: {refusal}");
+    assert_eq!(ran_after_windowed, 0, "nothing ran under the legacy-bound grant");
+    assert!(called.is_ok(), "the new request's grant: {called:?}");
     assert_eq!(ran.load(Ordering::SeqCst), 1);
     let authority = authority.unwrap();
-    // Counted where it was assessed: the agent's wait (its own point, so a fleet whose providers run without
-    // provider enforcement still sees the match — #750's round 2, item 2) and the provider; no gateway door was used.
     assert_eq!(
         (authority.legacy_digest_matches(), authority.legacy_digest_matches_at_provider(), authority.legacy_digest_matches_at_agent()),
-        (0, 1, 1),
-        "AGENT: counted at the agent's wait and the provider"
+        (0, 0, 0),
+        "COUNT: nothing counted at any point"
     );
 }
 

@@ -447,8 +447,8 @@ impl Enrolment {
     /// Sign `decision` (`issue` or `refuse`) on `record`, addressed to `node`, at `now_ms`, naming the grade and
     /// **what the prompt showed** inside the signature (identity-and-lifecycle I7-S): the record's tool, resource,
     /// arguments digest and expiry ([`PromptRecord::shown`]). The digest is the record's own string, which
-    /// [`PromptRecord::find`] checked hashes from the arguments shown — so a request recorded in the pre-I3 form is
-    /// named in that form, which is what the node compares with.
+    /// [`PromptRecord::find`] checked hashes, under RFC 8785, from the arguments shown — what the node compares with. A
+    /// request recorded in the pre-I3 form is refused there since identity-and-lifecycle §9 O5 (`deprecations.md` §241).
     pub fn sign(&self, node: &str, record: &PromptRecord, decision: &str, ttl_secs: Option<u64>, reason: Option<&str>, now_ms: u64) -> Result<crate::SignedDecision, Refusal> {
         use base64::Engine as _;
         let b64 = base64::engine::general_purpose::STANDARD;
@@ -531,9 +531,9 @@ impl PromptRecord {
     /// Every field the prompt shows must be present, and the record must agree with itself:
     /// - its key is `grant/{segment}/{request}`;
     /// - its resource is `tool:{tool}@{node}`;
-    /// - **its arguments hash to its digest** — the RFC 8785 digest a grant binds, or the pre-I3 form for as long as
-    ///   the nodes still honour that one (`gateway_authority::recorded_digest_matches`, `deprecations.md` §93; when
-    ///   the nodes drop it, so does this). Arguments the record withholds (a data class the policy does not render)
+    /// - **its arguments hash to its digest** — the RFC 8785 digest a grant binds (`gateway_authority::recorded_digest_matches`).
+    ///   The pre-I3 form was accepted while the nodes honoured it (`deprecations.md` §93); since identity-and-lifecycle
+    ///   §9 O5 they refuse it, and so does this (§241). Arguments the record withholds (a data class the policy does not render)
     ///   or cuts (over the 16 KiB rendering cap) are an object that says so, which hashes to no call's digest: such
     ///   a request is **refused, not shown with a caveat** — a person cannot approve what this device cannot relate
     ///   to the digest. So are arguments holding a number of magnitude 2^53 or more, which the digest does not pin

@@ -42,6 +42,26 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and CI) reads the shipped dependency graph and fails without it — failed on the previous manifests, passes now —
   since no test can see it. The possession vector gains a `digest_cases` entry over that decimal, checked in Rust, jest
   and pytest.
+- **Behaviour change, announced in 2.40.0: a mandate on the pre-I3 arguments digest is refused** (2026-12-20, #1066,
+  identity-and-lifecycle §9 O5; I3's one-release window, `deprecations.md` §93, closes). A grant bound to the older
+  `serde_json` digest is refused `BoundToOtherArguments` at every gateway door, at a provider and at the agent's grant
+  wait; a possession proof over it is a possession mismatch; a standing request recorded with it is no longer reused by
+  `POST /gateway/grants/request` or the agent's wait (a new request names the RFC 8785 digest); `mycelium dev` refuses
+  such a record `arguments_unverified`, and the issue door refuses an issue on it `409 arguments_unverified` (its grant
+  could only be refused at use), counted (`/stats` `grant_issues_arguments_unverified`,
+  `mycelium_gateway_issues_arguments_unverified_total`). Every 2.44.0 node parses JSON numbers exactly (#1070), and an
+  exact parse of a stored number returns the value it was written from, so this check does not refuse a genuine request
+  whichever node wrote the record; a `mycelium dev` built before 2.44.0 could. No evidence record's `checked` names a
+  match. Only a binder older than 2.40.0,
+  for arguments whose two digests differ, is affected. `GET /stats` keeps `legacy_digest_matches`,
+  `provider_legacy_digest_matches` and `agent_legacy_digest_matches` for one release, reading 0 (§40's precedent);
+  `mycelium_legacy_digest_matches_total` is no longer emitted. `#[deprecated(since = "2.44.0")]`, never produced:
+  `DigestForm::Legacy`, `ExecutionAuthority::legacy_digest_matches` / `_at_provider` / `_at_agent` (return 0),
+  `MandateBinding::with_legacy_digest`; `legacy_arguments_digest` stays.
+  Upgrade note: `deprecations.md` §241. *Check:* `RUSTFLAGS="--cfg mycelium_unstable_provisional_oids" cargo test --lib
+  --features compliance,a2a,provisional-consent-grade -- a_grant_binds_the_jcs_digest_and_a_pre_i3_grant_is_refused
+  a_request_asked_before_i3_is_not_reused
+  the_agents_wait_does_not_reuse_a_request_asked_before_i3 dev_refuses_a_request_recorded_under_the_legacy_digest`.
 - **Fixed: a guarantee registered while `start()` passed its boundary could be accepted and left out of the startup
   report** (2026-12-20, #1067). `register_guarantee` read the lifecycle boundary before taking the guarantee
   registry's lock, so a registration racing `start()` could be pushed after the report and profile check had read the

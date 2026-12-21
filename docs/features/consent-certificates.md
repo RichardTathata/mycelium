@@ -242,7 +242,8 @@ gateway.
     against itself and not against the requester.
   - *What the grant binds.* Since identity-and-lifecycle I7-S (PR 1) the signed decision names what the prompt
     showed: the request's **tool**, **resource**, **arguments digest** (the record's own string, which `dev` checked
-    hashes from the arguments it showed, in either form a node honours) and **expiry**, after the grade
+    hashes from the arguments it showed, under RFC 8785 — the pre-I3 form a node honoured for one release is refused
+    since identity-and-lifecycle §9 O5, `deprecations.md` §241) and **expiry**, after the grade
     (`PromptRecord::shown`). The addressed node compares them with its own copy of the request record and refuses a
     difference by name (`decision_names_another_request`), so a member who rewrites the record after the person typed
     `approve` — after `dev`'s second read included — no longer moves the approval onto another tool, digest, resource
