@@ -23,8 +23,24 @@ future is dropped. Pages touched: `architecture/runtime-invariants.md` (Persiste
 - **A journal's lock is not released by `close_journal` alone**: an append task holds its own `Arc<Journal>` until it
   settles (the revocation fold journals this node's own anchor during `own_key_revoked`), so the lock goes only with the
   last handle. `close_journal` now returns the handle so a caller can wait for it; the start guard does.
-  **Not done here:** `shutdown()` closes the journals without that wait, so a restart in the same process straight
-  after a shutdown can still meet a journal an in-flight append holds.
+  `shutdown()` waits for it too (`released_within`, shared with the refused start's `undo`, bounded at 5 s on the
+  timer seam).
+- **A journal file's existence can be memory.** The grant-decision journal reads `existed = path.exists()` to decide
+  whether this node remembers its earlier answers (#886 F1, the start fence). A refused first start that created the
+  file empty made the retry — and the next process — skip the fence. The guard records each journal path that did not
+  exist before it opened it and removes the file on a refusal. `[authority]`'s evidence journal and durable epochs have
+  no such reading (checked: neither tests the file's existence), and their attachment outlives a refusal (`OnceLock`s;
+  a retry skips it).
+- **Guard flags: `released` and `disarmed`, not one `done`.** A start's future dropped while `undo` awaited (a caller's
+  `timeout`, a `select!` against ctrl-c) used to find the guard "done" and skip the state's give-back: `Running` for
+  good. `Drop` now gives the state back unless the start passed.
+- **The state is taken before the boundary is marked**, and the bind address and node id are checked with the
+  configuration, before either: a start that loses the CAS never touches `started`, so it cannot un-mark the boundary
+  of the start that won (the hand-rolled reset after `profile_check` is gone; that refusal is the guard's now).
+- **A `shutdown()` overtaking the prepare** is seen after it (the state no longer `Running`): `start()` undoes and
+  answers `Shutdown` instead of committing loops behind a stopped agent (`TEST_BEFORE_COMMIT` is the test's seam).
+- What outlives a refusal is listed in `GossipAgent::start`'s rustdoc (the replayed store in memory, a generated key
+  or CA, the CA commitment's per-attempt counters, `wal.bin` while a dropped start's writer exits).
 - Tests: `src/agent/start_refusal_tests.rs`, one per refusal class (replay, a grant journal, the startup snapshot, an
   identity journal, the CA commitment, the bulk trust); the gateway's `ready` refusal is not reachable by
   configuration. All six failed on the unfixed code (state left `Running`); with only an `Idle` reset planted, five

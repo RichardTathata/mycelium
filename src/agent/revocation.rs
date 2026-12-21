@@ -981,6 +981,18 @@ impl IdentityLedger {
         self.anchor_tally.gate.notify_waiters();
     }
 
+    /// Whether the journal is open (the shutdown release test, #1069).
+    #[cfg(test)]
+    pub(super) fn journal_open_for_test(&self) -> bool {
+        self.journal.load().is_some()
+    }
+
+    /// How many anchor appends have been started (the shutdown release test, #1069).
+    #[cfg(test)]
+    pub(super) fn appends_started_for_test(&self) -> u64 {
+        self.anchor_tally.next.load(Ordering::Acquire)
+    }
+
     /// Whether `node`'s certificate `der` is journaled durably (I2's tests).
     #[cfg(test)]
     pub(super) fn anchor_journaled_for_test(&self, node: &NodeId, der: &[u8]) -> bool {

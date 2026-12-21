@@ -257,3 +257,158 @@ async fn a_start_refused_at_the_bulk_trust_spawns_no_identity_task() {
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// **#1069's review, finding 1: a start dropped while it gives back.** The start's future is dropped while `undo`
+/// awaits the WAL writer's exit — `started` already un-marked, the state still `Running` — as a caller's
+/// `timeout(.., start())` or a `select!` against ctrl-c does. Before the fix `Drop` saw the guard released and returned,
+/// and the agent read `Running` for good: every later start refused as `AlreadyRunning`.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_start_dropped_while_it_gives_back_still_leaves_the_agent_idle() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let base = fresh("dropped");
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let dir = kv_dir(&base, &id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("wal.bin"), [50u8, 0, 0, 0, 1, 2, 3]).unwrap();
+    std::fs::write(dir.join("wal.bin.lock"), b"").unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let a = GossipAgent::new(id, config(port, Some(&base)));
+    let giving_back = || a.state.load(Ordering::Acquire) == AgentState::Running as u8 && !a.task_ctx.started.load(Ordering::Acquire);
+    let mut caught = false;
+    {
+        let fut = a.start();
+        tokio::pin!(fut);
+        loop {
+            tokio::select! { biased;
+                r = &mut fut => { r.expect_err("the startup snapshot refuses"); break; }
+                () = tokio::task::yield_now() => {
+                    if giving_back() { caught = true; break; }
+                }
+            }
+        }
+    } // the start's future dropped here, mid-undo
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(caught, "the probe reached the give-back (started un-marked, state still Running) before start() returned");
+    assert_eq!(a.state.load(Ordering::Acquire), AgentState::Idle as u8, "a start dropped mid-undo still leaves the agent Idle");
+    assert!(!a.task_ctx.started.load(Ordering::Acquire));
+    // The writer the dropped start spawned exits on its own now that its handle is gone; a retry may meet its lock
+    // until then (stated in the rustdoc), so the retry waits for the directory to be free.
+    while !ownable(&dir.join("wal.bin")) {
+        tokio::task::yield_now().await;
+    }
+    a.start().await.expect("a start retried after a dropped one comes up");
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// **#1069's review, finding 2: a refused start does not lift the grant-decision start fence.** The decision journal's
+/// existence is what tells a start the node remembers its earlier answers (#886 F1). A first start refused at the bulk
+/// trust created it, empty; the retry — or the next process — read it as memory and skipped the fence. The guard now
+/// removes every journal file the refused start created.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[tokio::test]
+async fn a_refused_first_start_leaves_no_journal_file_to_read_as_memory() {
+    let root = fresh("fence");
+    let bulk_ca = root.join("bulk-ca.pem");
+    std::fs::write(&bulk_ca, b"no certificate here").unwrap();
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let base = root.join("persist");
+    let mut cfg = with_tls(config(port, Some(&base)), &root);
+    cfg.gateway_tls = Some({
+        let mut g = crate::config::GatewayTlsConfig::default();
+        g.bulk_ca_pem_path = Some(bulk_ca.clone());
+        g
+    });
+    let a = GossipAgent::new(id.clone(), cfg);
+    a.start().await.expect_err("a bulk CA file with no certificate refuses the start");
+    let grants = base.join(id.to_string()).join("grants");
+    for j in [grants.join("decisions.journal"), grants.join("uses.journal"), base.join("identity").join("revocations.journal"), base.join("identity").join("client-certs.journal")] {
+        assert!(!j.exists(), "the refused start removed the journal file it created: {}", j.display());
+    }
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
+    p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    std::fs::write(&bulk_ca, p.self_signed(&key).unwrap().pem()).unwrap();
+    a.start().await.expect("the retry comes up");
+    assert!(!a.task_ctx.grant_decisions_spent.remembers(), "the retry is a first start: it pays the start fence");
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// **#1069's review, finding 6: a start that a `shutdown()` overtakes commits nothing.** The hook stands where a
+/// concurrent shutdown lands — after the prepare, before the commit — and moves the state as `shutdown()` does first.
+/// Before the fix the start committed anyway: every loop spawned behind a stopped agent, the WAL installed and owned.
+#[tokio::test]
+async fn a_start_overtaken_by_shutdown_commits_nothing() {
+    let base = fresh("overtaken");
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    super::lifecycle::TEST_BEFORE_COMMIT.pin().insert(id.to_string(), std::sync::Arc::new(|a: &GossipAgent| {
+        let _ = a.state.compare_exchange(AgentState::Running as u8, AgentState::Stopped as u8, Ordering::AcqRel, Ordering::Acquire);
+    }));
+    let a = GossipAgent::new(id.clone(), config(port, Some(&base)));
+    let before = tasks(&a);
+    let r = a.start().await;
+    super::lifecycle::TEST_BEFORE_COMMIT.pin().remove(&id.to_string());
+    assert!(matches!(r, Err(crate::error::GossipError::Shutdown)), "an overtaken start says so: {r:?}");
+    assert_eq!(a.state.load(Ordering::Acquire), AgentState::Stopped as u8, "the shutdown's Stopped stands");
+    assert_eq!(tasks(&a), before, "nothing is spawned behind a stopped agent");
+    assert!(a.task_ctx.wal.get().is_none(), "no WAL installed");
+    assert!(ownable(&kv_dir(&base, &id).join("wal.bin")), "the persistence directory is not owned");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// **The sibling in `shutdown()`**: an anchor append still in flight when the agent shuts down holds the revocation
+/// journal's handle, and with it the file's lock. Before the fix `shutdown()` returned with it held, and a new agent
+/// over the same directory in this process was refused the journal. The append is held by the ledger's test hook and
+/// released only once the journal is closed — so on the unfixed code `shutdown()` returns first, deterministically.
+#[cfg(feature = "tls")]
+#[tokio::test]
+async fn shutdown_waits_for_an_in_flight_journal_append_to_release_the_journal() {
+    let root = fresh("shutdown-append");
+    let base = root.join("persist");
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let a = std::sync::Arc::new(GossipAgent::new(id, with_tls(config(port, Some(&base)), &root)));
+    a.task_ctx.identity_ledger.hook_appends_for_test(Some(0), None);
+    a.start().await.unwrap();
+    assert!(a.task_ctx.identity_ledger.appends_started_for_test() > 0, "start journals this node's own anchor");
+    let releaser = {
+        let a = std::sync::Arc::clone(&a);
+        tokio::spawn(async move {
+            while a.task_ctx.identity_ledger.journal_open_for_test() {
+                tokio::task::yield_now().await;
+            }
+            a.task_ctx.identity_ledger.release_held_for_test();
+        })
+    };
+    a.shutdown().await;
+    let free = ownable(&base.join("identity").join("revocations.journal"));
+    releaser.abort();
+    a.task_ctx.identity_ledger.release_held_for_test();
+    assert!(free, "the revocation journal is free when shutdown() returns");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// **#1069's review, finding 5**: a bind address that does not parse, or a node id naming another address, is refused
+/// with the rest of the configuration — before the boundary is marked. Before the fix both came after `started` was
+/// set, outside the guard, and left the boundary marked on an agent that never ran.
+#[tokio::test]
+async fn a_start_refused_for_its_bind_address_leaves_the_boundary_unmarked() {
+    let port = alloc_port();
+    let mut cfg = config(port, None);
+    cfg.bind_address = "not-an-address".into();
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    let before = tasks(&a);
+    let e = a.start().await.expect_err("an unparsable bind address refuses the start");
+    assert!(e.to_string().contains("bind_address"), "{e}");
+    assert_as_before(&a, before, "bind address");
+    let other = alloc_port();
+    let b = GossipAgent::new(NodeId::new("127.0.0.1", other).unwrap(), config(port, None));
+    let e = b.start().await.expect_err("a node id naming another address refuses the start");
+    assert!(matches!(e, crate::error::GossipError::NodeIdMismatch { .. }), "{e:?}");
+    assert_as_before(&b, tasks(&b), "node id");
+}

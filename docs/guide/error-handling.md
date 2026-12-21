@@ -80,8 +80,11 @@ setting — the full list, by `field`:
   value larger than the budget to a write.
 - `UnsupportedWireVersion` — the peer is on a different wire version (see the wire-version policy
   atop `framing.rs`); upgrade the lagging node.
-- `AlreadyRunning` — call `start()` at most once per agent instance.
-- `Shutdown` — create a new `GossipAgent` instead of restarting a shut-down one.
+- `AlreadyRunning` — the agent is already running: a started agent is started once. A `start()` that was **refused**
+  (any other error) leaves the agent as it was before the call, so the same instance can be started again once the
+  cause is fixed (#1069).
+- `Shutdown` — the agent was shut down (or a `shutdown()` overtook this `start()`): create a new `GossipAgent` instead
+  of restarting a shut-down one.
 
 ---
 

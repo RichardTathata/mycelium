@@ -37,6 +37,12 @@ pub(crate) type BeforeSweepHook = std::sync::Arc<dyn Fn(&GossipAgent) + Send + S
 pub(crate) static TEST_BEFORE_SWEEP: std::sync::LazyLock<papaya::HashMap<String, BeforeSweepHook>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 
+/// **Test-only** hook, per node, run by `start()` once its prepare has passed and before it checks the state and
+/// commits — where a `shutdown()` racing the start lands (#1069's review, finding 6).
+#[cfg(test)]
+pub(crate) static TEST_BEFORE_COMMIT: std::sync::LazyLock<papaya::HashMap<String, BeforeSweepHook>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
 /// What [`GossipAgent::start_prepare`] hands [`GossipAgent::start_commit`]: the bound ports, the WAL writer that passed
 /// its startup snapshot, the loaded identity and the bulk client — everything that could refuse, resolved.
 pub(super) struct Prepared {
@@ -68,7 +74,13 @@ pub(super) struct PreparedIdentity {
 /// - the WAL writer spawned before the startup snapshot, shut down — which releases the persistence directory's
 ///   ownership lock — before the state reads `Idle`, so a retry that sees `Idle` finds the directory free;
 /// - the journals the prepare opens (grant uses, grant decisions, revocations, client certificates), closed: each
-///   holds its file's ownership lock. None is open before a start that took the state, so closing all is exact.
+///   holds its file's ownership lock. None is open before a start that took the state, so closing all is exact. A
+///   journal file this start created is removed once closed (it is empty, and opened under this start's lock), so a
+///   retry — or the next process — does not read a file that exists as memory of an earlier run: the grant-decision
+///   journal's existence lifts the start fence (#886 F1).
+///
+/// Two flags, not one: `released` (what the prepare opened has been closed) and `disarmed` (the start passed). A
+/// start's future dropped while [`Self::undo`] awaits still gives the state back on `Drop`.
 ///
 /// The ports, the persistence directory's lock before the writer holds it, and the gateway's listener are locals of
 /// the prepare and drop with it. One lock-free struct: `undo` takes no lock (the journals are `ArcSwap`s).
@@ -76,12 +88,24 @@ pub(super) struct StartGuard<'a> {
     agent:      &'a GossipAgent,
     owns_state: bool,
     pub(super) wal: Option<Arc<crate::persistence::WalHandle>>,
-    done:       bool,
+    /// Journal files that did not exist when this start opened them.
+    created:    Vec<std::path::PathBuf>,
+    released:   bool,
+    disarmed:   bool,
 }
 
 impl<'a> StartGuard<'a> {
     fn new(agent: &'a GossipAgent) -> Self {
-        Self { agent, owns_state: false, wal: None, done: false }
+        Self { agent, owns_state: false, wal: None, created: Vec::new(), released: false, disarmed: false }
+    }
+
+    /// The prepare is about to open the journal at `path`: if no file is there, the one the open creates is this
+    /// start's, removed on a refusal.
+    #[cfg_attr(not(feature = "tls"), allow(dead_code))]
+    fn opening(&mut self, path: &std::path::Path) {
+        if !path.exists() {
+            self.created.push(path.to_path_buf());
+        }
     }
 
     /// This call moved the state from `Idle` to `Running`: a refusal from here gives it back.
@@ -91,16 +115,16 @@ impl<'a> StartGuard<'a> {
 
     /// The start passed every refusal: nothing is given back.
     fn disarm(mut self) {
-        self.done = true;
+        self.disarmed = true;
     }
 
     /// Close what the prepare opened and un-mark the boundary; returns the WAL writer to stop and the journals closed
     /// (an append the prepare started — the revocation fold journals this node's own anchor — may still hold one). The
     /// state is set by the caller, last.
     fn release_sync(&mut self) -> Released {
-        self.done = true;
         let mut released = Released { wal: None, journals: Vec::new() };
-        if !self.owns_state {
+        if self.released || !self.owns_state {
+            self.released = true;
             return released;
         }
         let ctx = &self.agent.task_ctx;
@@ -110,38 +134,37 @@ impl<'a> StartGuard<'a> {
         released.journals.extend([ctx.grant_uses.close_journal(), ctx.grant_decisions_spent.close_journal()].into_iter().flatten());
         ctx.started.store(false, Ordering::Release);
         released.wal = self.wal.take();
+        self.released = true;
         released
+    }
+
+    /// Remove the journal files this start created — once their handles are gone (`undo`), or at once (`Drop`: on
+    /// unix the open handle keeps the unlinked file until it closes).
+    fn remove_created(&mut self) {
+        for path in self.created.drain(..) {
+            if let Err(e) = std::fs::remove_file(&path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                warn!(journal = %path.display(), "start: a journal file a refused start created could not be removed: {e}");
+            }
+        }
     }
 
     /// Give back everything, awaiting (bounded) the WAL writer's exit and the last handle of each journal closed, so
     /// every ownership lock the start took is free before the state reads `Idle`.
     async fn undo(mut self) {
         let Released { wal, journals } = self.release_sync();
-        let released = async {
-            if let Some(wal) = wal {
-                wal.shutdown().await;
-            }
-            for j in journals {
-                // An append task holds its own handle until it settles; the journal's lock goes with the last one.
-                while Arc::strong_count(&j) > 1 {
-                    mycelium_core::sim_seam::sleep_ms("start/refused/journal-release", 1).await;
-                }
-            }
-        };
-        // Bounded on the timer seam, so a recorded run replays the wait.
-        tokio::select! {
-            () = released => {}
-            () = mycelium_core::sim_seam::sleep_ms("start/refused/release-bound", 5_000) => {
-                warn!("start: what a refused start opened (its WAL writer, a journal's last append) did not finish within 5 s; its file stays owned until it does");
-            }
+        if !released_within(wal, journals, "start/refused").await {
+            warn!("start: what a refused start opened (its WAL writer, a journal's last append) did not finish within 5 s; its file stays owned until it does");
         }
+        self.remove_created();
         self.give_back_state();
     }
 
-    /// `Running` back to `Idle` — only if this call took it, and only from `Running`: a `shutdown()` that ran meanwhile
-    /// has moved it to `Stopped`, which stays.
-    fn give_back_state(&self) {
-        if self.owns_state {
+    /// `Running` back to `Idle` — once, only if this call took it, and only from `Running`: a `shutdown()` that ran
+    /// meanwhile has moved it to `Stopped`, which stays.
+    fn give_back_state(&mut self) {
+        if std::mem::take(&mut self.owns_state) {
             let _ = self.agent.state.compare_exchange(
                 AgentState::Running as u8, AgentState::Idle as u8, Ordering::AcqRel, Ordering::Acquire,
             );
@@ -156,14 +179,40 @@ struct Released {
     journals: Vec<Arc<super::journal::Journal>>,
 }
 
+/// Wait — bounded at 5 s on the timer seam, so a recorded run replays it — until `wal`'s writer has exited and each of
+/// `journals` has lost its last other handle (an append task holds its own until it settles; a journal's lock goes
+/// with the last one). `false` when the bound ran out first. Shared by a refused start and `shutdown()`.
+pub(super) async fn released_within(
+    wal:      Option<Arc<crate::persistence::WalHandle>>,
+    journals: Vec<Arc<super::journal::Journal>>,
+    stream:   &'static str,
+) -> bool {
+    let released = async {
+        if let Some(wal) = wal {
+            wal.shutdown().await;
+        }
+        for j in journals {
+            while Arc::strong_count(&j) > 1 {
+                mycelium_core::sim_seam::sleep_ms(stream, 1).await;
+            }
+        }
+    };
+    tokio::select! {
+        () = released => true,
+        () = mycelium_core::sim_seam::sleep_ms(stream, 5_000) => false,
+    }
+}
+
 impl Drop for StartGuard<'_> {
-    /// A start whose future was dropped mid-prepare: the same release, without the wait — the WAL writer exits once
-    /// its handle is dropped here, and releases the directory when it does.
+    /// A start whose future was dropped mid-prepare — or mid-`undo`: the same release, without the wait (the WAL
+    /// writer exits once its handle is dropped here, and releases the directory when it does), and the state given
+    /// back whatever was already released.
     fn drop(&mut self) {
-        if self.done {
+        if self.disarmed {
             return;
         }
         drop(self.release_sync());
+        self.remove_created();
         self.give_back_state();
     }
 }
@@ -587,13 +636,41 @@ impl GossipAgent {
     /// node's — so a retry in the same process behaves like a first start. Every step that can refuse runs in
     /// `start_prepare`, which spawns nothing a refusal would leave behind except what its start guard owns
     /// (the WAL writer, before the startup snapshot); what cannot be undone — the `OnceLock`s that hold the WAL and the
-    /// TLS identity, the KV writes, every loop — happens in `start_commit`, which cannot fail. Two effects of
-    /// an earlier step outlive a refusal, both by design: the host-policy seal (SR3) and, with `gateway` + `tls`, the
-    /// run-once call-issuer loops (each starts once per agent, so a retry starts no second one).
+    /// TLS identity, the KV writes, every loop — happens in `start_commit`, which cannot fail. A `shutdown()` that
+    /// overtakes the prepare is answered `Shutdown`, and nothing is committed.
+    ///
+    /// **What outlives a refusal, stated:**
+    /// - the host-policy seal (SR3) and, with `gateway` + `tls`, the run-once call-issuer loops (each starts once per
+    ///   agent, so a retry starts no second one);
+    /// - with `compliance`, `[authority]`'s attachment (its evidence journal, durable epochs, evaluator and execution
+    ///   authority, set once in `OnceLock`s): a retry finds it attached and skips it, and neither of its files is read
+    ///   as memory of an earlier run the way the grant-decision journal is;
+    /// - the replayed store, in memory (its subscribers notified, the clock advanced past it): a retry replays the same
+    ///   files over it, and its startup snapshot persists the result;
+    /// - a key and certificate (and, in the development posture, a CA) that `load_or_generate` generated: it runs before
+    ///   the startup snapshot, so a refusal there leaves them on disk, and a retry loads them;
+    /// - the CA commitment's counters (an untrusted or conflicting operator's file), counted per attempt;
+    /// - if the start's future is dropped mid-refusal, or the WAL writer has not exited within 5 s, the state reads
+    ///   `Idle` while the writer may still own `wal.bin`: an immediate retry can then be refused for the directory's
+    ///   ownership until the writer exits.
     pub async fn start(&self) -> Result<(), GossipError> {
         let mut guard = StartGuard::new(self);
         match self.start_prepare(&mut guard).await {
             Ok(prepared) => {
+                #[cfg(test)]
+                {
+                    let hook = TEST_BEFORE_COMMIT.pin().get(&self.node_id.to_string()).cloned();
+                    if let Some(hook) = hook {
+                        hook(self);
+                    }
+                }
+                // A `shutdown()` that ran while the prepare awaited has moved the state to `Stopped`: nothing is
+                // committed — no loop spawned behind a stopped agent — and what the prepare took is given back.
+                if self.state.load(Ordering::Acquire) != AgentState::Running as u8 {
+                    drop(prepared);
+                    guard.undo().await;
+                    return Err(GossipError::Shutdown);
+                }
                 guard.disarm();
                 self.start_commit(prepared);
                 Ok(())
@@ -609,6 +686,21 @@ impl GossipAgent {
     /// `guard` does not own and undo. Returns what [`Self::start_commit`] needs.
     async fn start_prepare(&self, guard: &mut StartGuard<'_>) -> Result<Prepared, GossipError> {
         self.preflight()?;
+        // The bind address and the node id, checked with the rest of the configuration — before the state or the
+        // boundary is touched (#1069's review, finding 5).
+        let bind_ip: IpAddr = self.config.bind_address.parse().map_err(|e| {
+            GossipError::InvalidField {
+                field:  "bind_address",
+                reason: format!("'{}': {}", self.config.bind_address, e),
+            }
+        })?;
+        let bind_addr = SocketAddr::new(bind_ip, self.config.bind_port);
+        if self.node_id.to_socket_addr() != bind_addr {
+            return Err(GossipError::NodeIdMismatch {
+                node_id:   self.node_id.to_string(),
+                bind_addr: bind_addr.to_string(),
+            });
+        }
         // I5: a verifying node fetches its IdP's keys now, so they are held before the first exchanged token arrives —
         // here, not in `preflight()`, which `mycelium doctor` runs without starting the node (#759's confirm round, N2).
         #[cfg(feature = "compliance")]
@@ -665,6 +757,21 @@ impl GossipAgent {
         {
             super::declared_authority::attach(self, &planned)?;
         }
+        // The state, taken before the boundary is marked (#1069's review, finding 3): a start that loses this race is
+        // refused here and never touches `started`, so it cannot un-mark the boundary of the start that won.
+        match self.state.compare_exchange(
+            AgentState::Idle as u8, AgentState::Running as u8,
+            Ordering::AcqRel, Ordering::Acquire,
+        ) {
+            // From here this call owns the transition, and its guard undoes it on any refusal (#1069).
+            Ok(_) => guard.took_state(),
+            Err(v) if v == AgentState::Running as u8 => {
+                return Err(GossipError::AlreadyRunning);
+            }
+            Err(_) => {
+                return Err(GossipError::Shutdown);
+            }
+        }
         // The lifecycle boundary (plan G13): every attachment is in and the configuration is what it
         // is. Resolve every registered guarantee against this node and say so, once, before traffic.
         self.task_ctx.started.store(true, std::sync::atomic::Ordering::Release);
@@ -682,39 +789,9 @@ impl GossipAgent {
         }
         let report = super::guarantee::report(&self.task_ctx);
         super::guarantee::log_report(&report);
-        // Plan G5 (`profile_check`, shared with `mycelium doctor`): a refusal here un-marks the boundary. (Before the
-        // state is taken below, so this is not the guard's to undo: a concurrent start may be running.)
-        if let Err(e) = self.profile_check(&report) {
-            self.task_ctx.started.store(false, std::sync::atomic::Ordering::Release);
-            return Err(e);
-        }
-        let bind_ip: IpAddr = self.config.bind_address.parse().map_err(|e| {
-            GossipError::InvalidField {
-                field:  "bind_address",
-                reason: format!("'{}': {}", self.config.bind_address, e),
-            }
-        })?;
-        let bind_addr = SocketAddr::new(bind_ip, self.config.bind_port);
-        if self.node_id.to_socket_addr() != bind_addr {
-            return Err(GossipError::NodeIdMismatch {
-                node_id:   self.node_id.to_string(),
-                bind_addr: bind_addr.to_string(),
-            });
-        }
-
-        match self.state.compare_exchange(
-            AgentState::Idle as u8, AgentState::Running as u8,
-            Ordering::AcqRel, Ordering::Acquire,
-        ) {
-            // From here this call owns the transition, and its guard undoes it on any refusal (#1069).
-            Ok(_) => guard.took_state(),
-            Err(v) if v == AgentState::Running as u8 => {
-                return Err(GossipError::AlreadyRunning);
-            }
-            Err(_) => {
-                return Err(GossipError::Shutdown);
-            }
-        }
+        // Plan G5 (`profile_check`, shared with `mycelium doctor`): a refusal here un-marks the boundary — the guard's,
+        // since this call holds the state.
+        self.profile_check(&report)?;
         // The persistence directory and its ownership (realignment repairs R2: one agent per persistence directory),
         // first: a second agent on one directory would replay, snapshot and append to the same `wal.bin`, and is refused
         // for that by name — never for a port it shares with the first (#1062 moved the binds below ahead of the
@@ -842,6 +919,7 @@ impl GossipAgent {
             #[cfg(all(feature = "gateway", feature = "tls"))]
             {
                 let path = pcfg.base_path.join(self.node_id.to_string()).join("grants").join("uses.journal");
+                guard.opening(&path);
                 if let Err(e) = self.task_ctx.grant_uses.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
                     return Err(GossipError::InvalidField {
                         field: "persistence",
@@ -852,6 +930,7 @@ impl GossipAgent {
                 // any decision route serves — a request it answered before the restart stays answered whatever the
                 // gossip KV now holds at its answer's key.
                 let path = pcfg.base_path.join(self.node_id.to_string()).join("grants").join("decisions.journal");
+                guard.opening(&path);
                 if let Err(e) = self.task_ctx.grant_decisions_spent.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
                     return Err(GossipError::InvalidField {
                         field: "persistence",
@@ -867,7 +946,7 @@ impl GossipAgent {
         // is installed — published, set, watched — by `start_commit`.
         #[cfg(feature = "tls")]
         let identity = match self.config.tls {
-            Some(ref tls_cfg) => Some(self.prepare_identity(tls_cfg)?),
+            Some(ref tls_cfg) => Some(self.prepare_identity(tls_cfg, guard)?),
             None => None,
         };
         // The bulk https client (R7), built over the identity just loaded: on the node-cert path it verifies a peer's
@@ -957,7 +1036,7 @@ impl GossipAgent {
     /// republishes, open its journals, refuse a key its own records show revoked and pin the CA commitment. Nothing
     /// is published or installed here; a journal opened is closed by the start guard on a refusal.
     #[cfg(feature = "tls")]
-    fn prepare_identity(&self, tls_cfg: &mycelium_core::config::TlsConfig) -> Result<PreparedIdentity, GossipError> {
+    fn prepare_identity(&self, tls_cfg: &mycelium_core::config::TlsConfig, guard: &mut StartGuard<'_>) -> Result<PreparedIdentity, GossipError> {
         let arc_tls = Arc::new(crate::tls::load_or_generate(tls_cfg, &self.node_id, std::sync::Arc::clone(&self.task_ctx.removed), std::sync::Arc::clone(&self.task_ctx.key_standing))?);
         // Publish Ed25519 verifying key so peers can verify signed consensus
         // messages. Preserve the FULL key history from any persisted
@@ -978,6 +1057,7 @@ impl GossipAgent {
         // judged, so a revocation hidden while this node was down still counts.
         if let Some(p) = &self.config.persistence {
             let path = p.base_path.join("identity").join("revocations.journal");
+            guard.opening(&path);
             if let Err(e) = self.task_ctx.identity_ledger.open_journal(&path) {
                 return Err(crate::error::GossipError::InvalidField {
                     field: "persistence",
@@ -987,6 +1067,7 @@ impl GossipAgent {
             // Identity-and-lifecycle I1: the client principals' supersession marks, read before any
             // client key is judged, so a key superseded while this node was down stays refused.
             let path = p.base_path.join("identity").join("client-certs.journal");
+            guard.opening(&path);
             if let Err(e) = self.task_ctx.client_certs.open_journal(&path) {
                 return Err(crate::error::GossipError::InvalidField {
                     field: "persistence",
@@ -1998,16 +2079,20 @@ impl GossipAgent {
         }
         // Post-360 plan row Q: release the revocation journal, so an agent restarted over the same
         // directory in this process can own it.
+        #[cfg_attr(not(feature = "tls"), allow(unused_mut))]
+        let mut journals: Vec<Arc<super::journal::Journal>> = Vec::new();
         #[cfg(feature = "tls")]
-        self.task_ctx.identity_ledger.close_journal();
-        #[cfg(feature = "tls")]
-        self.task_ctx.client_certs.close_journal();
-        // Critique plan row CR2: and the grant-use journal.
+        journals.extend([self.task_ctx.identity_ledger.close_journal(), self.task_ctx.client_certs.close_journal()].into_iter().flatten());
+        // Critique plan row CR2: and the grant-use journal; identity-and-lifecycle I7-S, PR 2: and the grant-decision
+        // journal.
         #[cfg(all(feature = "gateway", feature = "tls"))]
-        self.task_ctx.grant_uses.close_journal();
-        // Identity-and-lifecycle I7-S, PR 2: and the grant-decision journal.
-        #[cfg(all(feature = "gateway", feature = "tls"))]
-        self.task_ctx.grant_decisions_spent.close_journal();
+        journals.extend([self.task_ctx.grant_uses.close_journal(), self.task_ctx.grant_decisions_spent.close_journal()].into_iter().flatten());
+        // #1069: an append still in flight (the revocation fold's anchor appends, a client certificate's publish) holds
+        // its own handle, and the journal's lock goes only with the last one — waited for, bounded, so a new agent
+        // over the same directory in this process is not refused the journal.
+        if !journals.is_empty() && !released_within(None, journals, "shutdown/journal-release").await {
+            warn!("shutdown: a journal append still in flight did not settle within 5 s; its file stays owned until it does");
+        }
     }
 
     /// Signals all background tasks to stop and waits for them to exit.
