@@ -399,7 +399,8 @@ default does.
 > workflow, from the unit files through the offline check to what the fleet reports back, is
 > [capability-lifecycle.md](capability-lifecycle.md); this section is its step 4 and step 5.
 
-The installing node needs no configuration beyond being in the cluster:
+The installing node needs no configuration beyond being in the cluster and its operator's binding of the
+publisher's key (`bindings` below, what a stem reads from `[hosts].publisher_namespaces`):
 
 ```rust
 use mycelium_wasm_host::{librarian_filter, ArtifactKind, InstallableCatalog, MeshArtifactSource,

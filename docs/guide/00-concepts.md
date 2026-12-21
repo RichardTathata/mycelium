@@ -367,7 +367,8 @@ from biology: like a stem cell, a stem starts generic and undifferentiated, and 
 fleet needs a capability. The analogy stops early. Only two kinds of thing load dynamically: WASM
 components, and blobs for a runtime already on the node. New native code, a companion crate, a gateway
 route or a TLS change needs a new image, and the stem image is itself deployed directly. And the
-catalogue is the supply chain: a stem installs what the keys in `[hosts].trusted_publishers` signed,
+catalogue is the supply chain: a stem installs what the keys in `[hosts].trusted_publishers` signed, each
+only in the namespaces `[hosts].publisher_namespaces` binds it to (a key bound nowhere provides nothing),
 unless its unit file sets `[hosts].accept_unsigned = true`, which installs entries with no provenance;
 those keys, and that setting, are the posture to review. Two other kinds of node install nothing: an **SDK agent** (Python
 or TypeScript, through the gateway) can declare a unit file with `POST /gateway/units/declare` but is

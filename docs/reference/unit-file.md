@@ -641,6 +641,7 @@ the proxy; a proxy for an unconfined activation.
 [hosts]
 kinds              = ["blob"]
 trusted_publishers = ["ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"]
+publisher_namespaces = { "ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12" = ["llm/tuned"] }
 placement_root     = "/var/lib/mycelium/artifacts"
 
 [[activation]]

@@ -163,7 +163,9 @@ the right envelope for a function an agent wrote an hour ago, and these are the 
 
 1. **A publisher key is an identity.** The entry is signed (`mycelium-artifact publish --key`), and
    a host installs only what a key in `[hosts].trusted_publishers` vouched for — provenance, not just
-   integrity (`Provisioner::require_provenance`).
+   integrity (`Provisioner::require_provenance`) — and only in a namespace that key is bound to in
+   `[hosts].publisher_namespaces` (`Provisioner::bind_publishers`). A trusted key no binding names provides
+   nothing ([deprecations §243](deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5)).
 2. **Install rights bound how much of the fleet one key can fill**
    (`Provisioner::with_install_rights`), and a `[[presence]]` policy bounds how many copies run.
 3. **Fuel is on by default for an agent's entries** (D19). `[hosts].fuel_per_call` is the budget an

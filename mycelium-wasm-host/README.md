@@ -198,7 +198,9 @@ signer, 400 malformed. The stem binary mounts it from `[hosts].trusted_publisher
 **Provenance (landed):** content-addressing gives *integrity* (the bytes are what the catalog
 named); `InstallableEntry::signed_by(key)` adds *provenance* — an Ed25519 signature over the
 content address by a publisher. `Provisioner::require_provenance(trusted_keys)` then installs only
-artifacts a trusted publisher vouched for (unsigned / untrusted-signer / swapped-artifact refused).
+artifacts a trusted publisher vouched for (unsigned / untrusted-signer / swapped-artifact refused), and
+only inside the namespaces `Provisioner::bind_publishers` binds each key to: without `bind_publishers` it
+installs no signed line at all (`docs/guide/deprecations.md` §243).
 It and `require_reviewers` return a `#[must_use]` `Result`: set before the first `provision_round`,
 refused by name after it (`TrustListError`) — a change of list is a new `Provisioner`
 (in process, with an availability gap while it re-installs, or on restart; SR7).
