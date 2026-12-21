@@ -185,7 +185,7 @@ jobs:
             echo "::error::the Docker daemon did not take the docker.io mirror https://mirror.gcr.io"
             exit 1
           fi
-          canary=mirror.gcr.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+          canary=mirror.gcr.io/library/debian@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
           if timeout 120 docker pull -q "$canary"; then
             echo "canary pulled from the mirror: $canary"
           else
@@ -225,7 +225,7 @@ jobs:
           docker run --rm \
             -v "$PWD/dist:/dist:ro" -v "$PWD/tests/fixtures/units:/units:ro" \
             -e EXPECTED="mycelium $VERSION" -e VERSION="$VERSION" \
-            debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sh -euc '
+            debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c sh -euc '
               apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends libssl3 ca-certificates >/dev/null
               got=$(/dist/mycelium --version)
               [ "$got" = "$EXPECTED" ] || { echo "mycelium --version printed [$got], expected [$EXPECTED]"; exit 1; }
