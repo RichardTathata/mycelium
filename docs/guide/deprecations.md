@@ -11064,17 +11064,20 @@ refusing a decider's decision as not authoritative here is such a decision.
   records; the discovery and shape refusals, which stay unrecorded and uncounted — `bad_request`, `unknown_request`,
   `not_issued` — `decision_in_flight`, and `not_a_member` (a holder this node does not know), which is counted and
   logged but not recorded; a node with no action evaluator records none (it still counts and logs).
-- **The verdict rule** (AE0 §9): a refusal established only by comparing against unsigned KV bytes — records any
-  member can write — is `indeterminate`; `deny` only where the node relies on its own journal, its own signature check,
-  or the decision's own signed statement. So `already_answered` from `…/issued` / `…/refused`, `already_revoked` from
+- **The verdict rule** (AE0 §9): a refusal established only by unsigned KV bytes, or by the absence of a KV record —
+  records any member can write or tombstone, or that have not arrived yet — is `indeterminate`; `deny` only where the
+  node relies on its own journal, its own signature check, or the decision's own signed statement. The refusal stands
+  either way: absence fails closed. So `already_answered` from `…/issued` / `…/refused`, `already_revoked` from
   `…/revoked`, `expired` by the request record's expiry, `arguments_unverified`, `decision_names_another_request` (the
   request record), `not_the_issuer` (`established_by` in `…/issued`, before its signature is checked) and every
   `unreadable_*` are `indeterminate`; `already_answered` from this node's own journal, and `expired` by the decision's
   own block, are `deny`.
-- **A tool name is at most 1 KiB at `POST /gateway/grants/request`** (`400 tool_name_too_long` by name), so a decision,
-  which names the tool twice, never nears the decision routes' 64 KiB limit.
-- **`not_the_decider` for a consent key whose certificate is not on record here** is recorded `indeterminate`; every
-  other `not_the_decider` `deny`. The answer is the same.
+- **A tool name is at most 1 KiB at `POST /gateway/grants/request`** (`400 tool_name_too_long` by name), so a decision
+  on a request made through that door, which names the tool twice, never nears the decision routes' 64 KiB limit. An
+  agent-side request carries a registered tool's name, which today has no length bound (`register_mcp_tool`; #1089).
+- **`not_the_decider` resting on an absent record** — a key no certificate here names, or a consent key whose
+  certificate at the mark is not on record — is recorded `indeterminate`; a signature that does not verify, a key of the
+  wrong kind and a superseded key (this node's own mark) are `deny`. The answer is the same.
 
 **Who is affected.** An operator or exporter reading the evidence journal or the audit chain: new `Decided` records
 with execution `none` appear for refused grant decisions, and a reader counting `grant.*` decisions as the

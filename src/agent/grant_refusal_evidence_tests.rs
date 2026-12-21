@@ -157,7 +157,9 @@ async fn refusals_before_the_request_is_read_are_recorded_counted_and_attributed
         case("GRADE", mismatched, 403, "decision_grade_mismatch", DecisionKind::Deny, RELAY, Some(false)),
         case("UNGRADED", ungraded, 400, "decision_shown_ungraded", DecisionKind::Indeterminate, RELAY, Some(false)),
     ];
-    cases.push(case("FORGED", forged, 403, "not_the_decider", DecisionKind::Deny, RELAY, Some(false)));
+    // A key no certificate here names (round 3): refused, as absence fails closed, but `Indeterminate` — the record
+    // could be not yet arrived, or tombstoned by any member.
+    cases.push(case("FORGED", forged, 403, "not_the_decider", DecisionKind::Indeterminate, RELAY, Some(false)));
     check(&cases, &journal, &stats);
     assert!(!journal.iter().any(|r| r.subject == "token:fleet/nobody"), "ATTRIBUTED: a refused signed decision was recorded as its decider's");
     assert_eq!(code(&absent), (404, Some("unknown_request".into())), "{}", absent.1);
@@ -416,6 +418,7 @@ fn each_decision_refusal_carries_its_verdict() {
         (R::Malformed, Indeterminate),
         (R::NotTheDecider(s()), Deny),
         (R::CertificateUnread(s()), Indeterminate),
+        (R::KeyNotOnRecord(s()), Indeterminate),
         (R::Retargeted, Deny),
         (R::NotAddressedHere(s()), Deny),
         (R::Stale, Deny),
@@ -436,7 +439,7 @@ fn each_decision_refusal_carries_its_verdict() {
     ] {
         assert_eq!(r.verdict(), v, "{}", r.code());
     }
-    assert_eq!(R::CertificateUnread(s()).code(), "not_the_decider", "answered as before");
+    assert_eq!((R::CertificateUnread(s()).code(), R::KeyNotOnRecord(s()).code()), ("not_the_decider", "not_the_decider"), "answered as before");
 }
 
 /// **A body over the decision routes' limit is refused before any handler work, and writes nothing** (#1078's review,

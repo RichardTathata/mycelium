@@ -531,6 +531,10 @@ pub(crate) enum DecisionRefusal {
     /// only in its evidence record's verdict: this node could not establish the decision's grade, rather than
     /// establishing that the key is not the decider's.
     CertificateUnread(String),
+    /// A key this node holds no certificate for under the decider — unknown here, or its record not yet arrived or
+    /// tombstoned. Answered `not_the_decider`, as before; recorded `Indeterminate`, because it rests on a KV record's
+    /// absence, which any member can cause (#1078's review, round 3). The refusal stands: absence fails closed.
+    KeyNotOnRecord(String),
     /// The signed holder or request is not the route's: the decision was presented for another request.
     Retargeted,
     /// The signed node is not this one (the node it names, in the detail).
@@ -577,7 +581,7 @@ impl DecisionRefusal {
     pub(crate) fn code(&self) -> &'static str {
         match self {
             Self::Malformed => "decision_signature_malformed",
-            Self::NotTheDecider(_) | Self::CertificateUnread(_) => "not_the_decider",
+            Self::NotTheDecider(_) | Self::CertificateUnread(_) | Self::KeyNotOnRecord(_) => "not_the_decider",
             Self::Retargeted => "decision_retargeted",
             Self::NotAddressedHere(_) => "not_addressed_here",
             Self::Stale => "stale",
@@ -611,7 +615,7 @@ impl DecisionRefusal {
     pub(crate) fn detail(&self) -> String {
         match self {
             Self::Malformed => "signed.k is not a base64 32-byte Ed25519 key with a base64 64-byte signature, nor a base64 65-byte P-256 point with a base64 DER signature".into(),
-            Self::NotTheDecider(why) | Self::CertificateUnread(why) => why.clone(),
+            Self::NotTheDecider(why) | Self::CertificateUnread(why) | Self::KeyNotOnRecord(why) => why.clone(),
             Self::Retargeted => "the signed agent or request is not this route's: a decision is signed for one request".into(),
             Self::NotAddressedHere(node) => format!("the decision is addressed to {node}, not this node; deliver it there"),
             Self::Stale => "the decider's clock is outside the caller envelope's window".into(),
@@ -647,7 +651,8 @@ impl DecisionRefusal {
             | Self::Unverifiable
             | Self::IssuerUnset
             | Self::ConsentUnread
-            | Self::CertificateUnread(_) => Verdict::Indeterminate,
+            | Self::CertificateUnread(_)
+            | Self::KeyNotOnRecord(_) => Verdict::Indeterminate,
             Self::NotTheDecider(_)
             | Self::Retargeted
             | Self::NotAddressedHere(_)
@@ -774,7 +779,7 @@ pub(crate) fn verify_key(
                 SignedWith::service().from_certificate(ctx.client_certs.mark(&signed.decider).filter(|m| m.key == *key).map(|m| m.issued), None)
             }
             ClientKeyStanding::Superseded => return Err(superseded()),
-            _ => return Err(DecisionRefusal::NotTheDecider(format!("the key is not {}'s client key on record here", signed.decider))),
+            _ => return Err(DecisionRefusal::KeyNotOnRecord(format!("the key is not {}'s client key on record here", signed.decider))),
         },
         DeciderKey::P256(point, _) => match super::client_cert::consent_key_grade(ctx, &signed.decider, point) {
             (ClientKeyStanding::Current, Some(read)) => {
@@ -799,7 +804,7 @@ pub(crate) fn verify_key(
                 )))
             }
             (ClientKeyStanding::Superseded, _) => return Err(superseded()),
-            _ => return Err(DecisionRefusal::NotTheDecider(format!("the key is not {}'s consent key on record here", signed.decider))),
+            _ => return Err(DecisionRefusal::KeyNotOnRecord(format!("the key is not {}'s consent key on record here", signed.decider))),
         },
     };
     Ok(signed_with)
@@ -840,4 +845,3 @@ pub(crate) fn verify_targets(ctx: &super::TaskCtx, signed: &SignedDecision, hold
     }
     Ok(())
 }
-
