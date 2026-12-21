@@ -47,11 +47,12 @@ use std::time::Duration;
 use bytes::Bytes;
 use coop::common::{alloc_ports, announce_loads, spawn_depot, Donation, DepotOpts, Loads};
 use ed25519_dalek::SigningKey;
+use mycelium::capability::NamespacePattern;
 use mycelium::{CapFilter, Capability, NodeId};
 use mycelium_tuple_space::{TupleConfig, TupleRole, TupleSpace};
 use mycelium_wasm_host::{
     cap_invoke_kind, publish_installable, shadow_name, InMemorySource, InstallableCatalog, InstallableEntry,
-    Provisioner, WasmHost,
+    Provisioner, PublisherBindings, WasmHost,
 };
 
 /// The committed WASM fixture — a route optimizer stand-in (echoes its input).
@@ -103,6 +104,15 @@ fn spawn_provisioner(agent: Arc<mycelium::GossipAgent>) -> tokio::task::JoinHand
     prov.require_provenance(vec![operator.verifying_key().to_bytes(), author.verifying_key().to_bytes()])
         .expect("the trust list, set before the first round");
     prov.require_reviewers(vec![reviewer.verifying_key().to_bytes()]).expect("the reviewer list, set before the first round");
+    // SR5: each trusted key bound to the one name it provides here — the operator's v1 and the agent's proposed v2 are
+    // both `route/optimize`. Two bound keys for one name contest a *new* install (the operator's, first in the list,
+    // wins while its v1 is in the catalogue); the operator retires v1 after the reviewer accepts v2, so the late
+    // provider then installs the agent's line. An unbound trusted key is refused from the release after 2.44.0 (#1060).
+    let mut bindings = PublisherBindings::new();
+    for key in [operator.verifying_key().to_bytes(), author.verifying_key().to_bytes()] {
+        bindings.bind(key, vec![NamespacePattern::parse("route/optimize").expect("a pattern")]).expect("bound once");
+    }
+    prov.bind_publishers(bindings).expect("the bindings, set before the first round");
     tokio::spawn(async move {
         loop {
             prov.refresh_catalog(InstallableCatalog::from_kv(&agent.kv()));
