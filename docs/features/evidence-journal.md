@@ -54,11 +54,6 @@ gateway call. Reading one record back by its hash is
   chain's reference proves a record matches its hash, not that every decision was exported — a gap is visible to
   the consumer, as [audit § 10](../operations/audit.md#10-evidence-export--what-a-gap-looks-like-to-the-consumer)
   describes.
-- **Not bounded:** nothing limits the journal's size or the rate at which callers cause records. Every decision an
-  enforcement point makes appends one — an evaluator's refusal at `/mcp` or `/a2a` (where an anonymous caller reaches
-  the evaluator), and since #911 a grant decision the decision or revoke route refuses on authority grounds before the
-  evaluator ([grants](grants.md)) — each fsynced, and under `compliance` each chained by a gossiped reference. A record
-  names its subject, so a flood is attributable; it is not throttled.
 - **Evidence:** the [what-is-proven](../operations/what-is-proven.md) ledger has no row for the journal on its own;
   its authority rows rest on it.
 

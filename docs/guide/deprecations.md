@@ -11065,7 +11065,8 @@ evaluator's should tell these apart by `checked`; a dashboard on `/stats`. No wi
 records as the evaluator's decisions skips those whose `checked` begins `refused before the evaluator: `. Nothing
 bounds how many records a caller can cause: each refused decision costs one fsynced record, as each evaluator
 refusal at `/mcp` or `/a2a` does; the route admits only a bearer with `grant:issue` or `grant:relay`, which the record
-names. Alert, if at all, on `grant_decisions_refused` rising.
+names. The general gap — no size bound or per-principal record rate at any door — is #1079. Alert, if at all, on
+`grant_decisions_refused` rising.
 
 - ***Check:*** `cargo test --lib --features compliance,a2a -- grant_refusal_evidence`.
 - **Code:** `src/agent/http/grants.rs` (`record_refusal`, `GrantRefusal::Authority`), `src/agent/grant_decision.rs`

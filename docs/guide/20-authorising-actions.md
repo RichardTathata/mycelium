@@ -264,15 +264,6 @@ unadvertised skill is refused as *not found* and **no evidence record claims a p
 a refusal that is a fact about discovery, not about authority. A gallery in which every refusal
 looks alike teaches the wrong thing.
 
-The line runs the other way too. The [grant](../features/grants.md) decision and revoke routes refuse many
-decisions **before** their preflight — a signature that is not the decider's, a decision for another request, a
-decider without the scope, a replay the start fence cannot vouch for — and each of those *is* a decision about
-authority: the node decided that a decider's decision carries none here. So each is recorded (#911): a `Decided`
-record with verdict `deny`, or `indeterminate` where authority could not be established, execution `none`, and
-`checked` = `["refused before the evaluator: {code}"]`, so it is never mistaken for a policy's decision. Only the
-routes' discovery and shape refusals — `unknown_request`, `not_issued`, `bad_request` — and a decision still in
-flight stay unrecorded.
-
 Act 6 is the failure mode a streaming edge invites. A refusal that simply dropped the subscription
 would leave the client waiting on silence, which is indistinguishable from a slow skill; instead it
 learns exactly what a unary caller learns.
