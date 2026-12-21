@@ -448,3 +448,78 @@ async fn a_start_that_loses_the_race_never_touches_the_boundary() {
     assert!(a.task_ctx.started.load(Ordering::Acquire), "the first start's boundary stands");
     a.shutdown().await;
 }
+
+/// An audit sink that keeps nothing — enough for `start()` to open #995's head journal.
+#[cfg(feature = "compliance")]
+struct NowhereSink;
+#[cfg(feature = "compliance")]
+impl crate::AuditSink for NowhereSink {
+    fn export(&self, _: &crate::SignedAuditRecord) {}
+}
+
+/// **#1073 × #1069: a start refused after #995's head journal is opened** (the startup snapshot, the prepare's last
+/// refusal, comes after it) releases the journal with everything else, and the retry opens it again: it is not held by
+/// the refused attempt. While the retried node runs, its sink drain owns the journal; once it shuts down, nothing does.
+#[cfg(all(unix, feature = "compliance"))]
+#[tokio::test]
+async fn a_start_refused_after_the_audit_head_journal_opens_releases_it_for_the_retry() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = fresh("audit-head-after");
+    let base = root.join("persist");
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let dir = kv_dir(&base, &id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("wal.bin"), [50u8, 0, 0, 0, 1, 2, 3]).unwrap();
+    std::fs::write(dir.join("wal.bin.lock"), b"").unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let head = base.join(id.to_string()).join("audit").join("head.journal");
+    let a = GossipAgent::new(id, with_tls(config(port, Some(&base)), &root));
+    a.with_audit_sink(std::sync::Arc::new(NowhereSink));
+    let before = tasks(&a);
+    let r = a.start().await;
+    let head_free = ownable(&head);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let e = r.expect_err("a failing startup snapshot refuses the start");
+    assert!(e.to_string().contains("startup snapshot"), "{e}");
+    assert_as_before(&a, before, "after the audit head journal");
+    assert!(head.exists(), "the head journal was opened before the refusal (and is not deleted)");
+    assert!(head_free, "the refused start released the audit head journal");
+    a.start().await.expect("the retry opens the head journal again and comes up");
+    assert!(!ownable(&head), "the retried node's sink drain owns the head journal");
+    a.shutdown().await;
+    assert!(ownable(&head), "after shutdown nothing owns it");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// **#1073's own refusal, through the guard**: a head journal holding an entry that does not read refuses the start
+/// (the head would be a guess). #1073 set `Idle` by hand there, after the WAL writer, the identity's journals and its
+/// watcher were already running; now the refusal is the prepare's, and nothing of the start is left.
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn a_start_refused_by_an_unreadable_audit_head_journal_leaves_the_agent_as_it_was() {
+    let root = fresh("audit-head-bad");
+    let base = root.join("persist");
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let head = base.join(id.to_string()).join("audit").join("head.journal");
+    std::fs::create_dir_all(head.parent().unwrap()).unwrap();
+    let body = b"not a head entry";
+    let mut frame = (body.len() as u32).to_le_bytes().to_vec();
+    frame.extend_from_slice(body);
+    std::fs::write(&head, &frame).unwrap();
+    let a = GossipAgent::new(id.clone(), with_tls(config(port, Some(&base)), &root));
+    a.with_audit_sink(std::sync::Arc::new(NowhereSink));
+    let before = tasks(&a);
+    let e = a.start().await.expect_err("an unreadable head journal refuses the start");
+    assert!(e.to_string().contains("audit head journal"), "{e}");
+    assert_as_before(&a, before, "unreadable audit head journal");
+    assert!(ownable(&kv_dir(&base, &id).join("wal.bin")), "no WAL writer owns the persistence directory");
+    assert!(ownable(&base.join("identity").join("revocations.journal")), "the identity's journals are closed");
+    assert!(a.task_ctx.wal.get().is_none() && a.task_ctx.tls.get().is_none(), "nothing installed");
+    assert_eq!(std::fs::read(&head).unwrap(), frame, "the journal is left as it was");
+    std::fs::remove_file(&head).unwrap();
+    a.start().await.expect("the retry comes up once the journal is readable");
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -42,6 +42,11 @@ future is dropped. Pages touched: `architecture/runtime-invariants.md` (Persiste
   of the start that won (the hand-rolled reset after `profile_check` is gone; that refusal is the guard's now).
 - **A `shutdown()` overtaking the prepare** is seen after it (the state no longer `Running`): `start()` undoes and
   answers `Shutdown` instead of committing loops behind a stopped agent (`TEST_BEFORE_COMMIT` is the test's seam).
+- **#995's audit head journal (#1073) is a prepare step.** #1073 added its read and open — each a refusal, which set
+  `Idle` by hand — after the identity was installed; in the split they are `start_prepare`'s, just before the WAL writer,
+  and the opened `HeadJournal` reaches the sink drain through `Prepared`, the same handle as before. A refusal after it
+  (the startup snapshot) drops it with the prepare; nothing is deleted. `shutdown()`'s journal wait does not need it:
+  the drain task owns it and awaits every append, so it goes when the task set is drained.
 - What outlives a refusal is listed in `GossipAgent::start`'s rustdoc (the replayed store in memory, a generated key
   or CA, the CA commitment's per-attempt counters, `wal.bin` while a dropped start's writer exits).
 - Tests: `src/agent/start_refusal_tests.rs`, one per refusal class (replay, a grant journal, the startup snapshot, an

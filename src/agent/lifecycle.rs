@@ -62,6 +62,9 @@ pub(super) struct Prepared {
     identity:         Option<PreparedIdentity>,
     #[cfg(all(feature = "gateway", feature = "tls"))]
     bulk_client:      Option<reqwest::Client>,
+    /// #995's head journal, opened for the sink drain `start_commit` spawns.
+    #[cfg(feature = "compliance")]
+    audit_head_journal: Option<super::audit::HeadJournal>,
 }
 
 /// The TLS identity [`GossipAgent::prepare_identity`] loaded and checked, and the key history it republishes.
@@ -952,6 +955,33 @@ impl GossipAgent {
             ready.map_err(|e| GossipError::InvalidField { field: "gateway", reason: format!("the gateway cannot come up: {e}") })?;
         }
 
+        // #995 (#1073's review, findings 1–3): the node-local head journal — what this node offered to the sink — is read
+        // first and resumed past, so no seq it offered is signed again whatever the store kept. An unreadable journal
+        // refuses the start: the head would be a guess. The drain writes it only with a sink and `[persistence]`. Here,
+        // with the other refusals (#1069): a journal opened and then refused below (the startup snapshot) is dropped with
+        // the prepare, and its lock with it; nothing is deleted. The journal is read only for a node with a TLS identity,
+        // as before (`restore_chain_head`, in `start_commit`, needs it installed).
+        #[cfg(feature = "compliance")]
+        let audit_head_journal: Option<super::audit::HeadJournal> = match identity {
+            Some(_) => {
+                let journaled = super::audit::journaled_head(&self.task_ctx).map_err(|e| GossipError::InvalidField {
+                    field: "persistence",
+                    reason: format!("the audit head journal cannot be read: {e}"),
+                })?;
+                match (&self.config.persistence, self.task_ctx.audit_sink.get()) {
+                    (Some(p), Some(_)) => {
+                        let path = super::audit::head_journal_path(p, &self.node_id);
+                        Some(super::audit::HeadJournal::open(&path, journaled.map(|(seq, _)| seq)).map_err(|e| GossipError::InvalidField {
+                            field: "persistence",
+                            reason: format!("the audit head journal {} cannot be opened: {e}", path.display()),
+                        })?)
+                    }
+                    _ => None,
+                }
+            }
+            None => None,
+        };
+
         // The WAL writer, last: its startup snapshot is the one refusal that needs it running. The guard owns it until
         // `start_commit` installs it, and shuts it down — releasing the directory's ownership — if the snapshot refuses.
         let wal = match (self.config.persistence.as_ref(), wal_dir) {
@@ -1018,6 +1048,8 @@ impl GossipAgent {
             identity,
             #[cfg(all(feature = "gateway", feature = "tls"))]
             bulk_client,
+            #[cfg(feature = "compliance")]
+            audit_head_journal,
         })
     }
 
@@ -1096,6 +1128,8 @@ impl GossipAgent {
             identity,
             #[cfg(all(feature = "gateway", feature = "tls"))]
             bulk_client,
+            #[cfg(feature = "compliance")]
+            mut audit_head_journal,
         } = prepared;
         if let Some(handle) = wal {
             let _ = self.task_ctx.wal.set(handle);
@@ -1196,33 +1230,9 @@ impl GossipAgent {
         // can seal — after the identity is loaded (the records are verified under its keys) and the
         // persisted state replayed. Without this a restarted node sealed seq 0 again and LWW
         // overwrote its own genesis record (see `audit::restore_chain_head`).
-        // #995 (#1073's review, findings 1–3): the node-local head journal — what this node offered to the sink — is read
-        // first and resumed past, so no seq it offered is signed again whatever the store kept. An unreadable journal
-        // refuses the start: the head would be a guess. The drain writes it only with a sink and `[persistence]`.
-        #[cfg(feature = "compliance")]
-        let mut audit_head_journal: Option<super::audit::HeadJournal> = None;
+        // (#995's head journal was read, and opened for a sink, by `start_prepare`, #1069.)
         #[cfg(feature = "compliance")]
         if self.task_ctx.tls.get().is_some() {
-            let journaled = match super::audit::journaled_head(&self.task_ctx) {
-                Ok(j) => j,
-                Err(e) => {
-                    self.state.store(AgentState::Idle as u8, Ordering::Release);
-                    return Err(GossipError::InvalidField { field: "persistence", reason: format!("the audit head journal cannot be read: {e}") });
-                }
-            };
-            if let (Some(p), Some(_)) = (&self.config.persistence, self.task_ctx.audit_sink.get()) {
-                let path = super::audit::head_journal_path(p, &self.node_id);
-                match super::audit::HeadJournal::open(&path, journaled.map(|(seq, _)| seq)) {
-                    Ok(j) => audit_head_journal = Some(j),
-                    Err(e) => {
-                        self.state.store(AgentState::Idle as u8, Ordering::Release);
-                        return Err(GossipError::InvalidField {
-                            field: "persistence",
-                            reason: format!("the audit head journal {} cannot be opened: {e}", path.display()),
-                        });
-                    }
-                }
-            }
             super::audit::restore_chain_head(&self.task_ctx);
         }
 
