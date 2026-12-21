@@ -10783,7 +10783,9 @@ counted. This release ends that window, as §93 announced.
   there, as before; the grant binds the digest either way. Each such refusal is counted: `GET /stats`
   `grant_issues_arguments_unverified` (in memory, from zero after a restart) and, with `metrics`,
   `mycelium_gateway_issues_arguments_unverified_total`, with a warning in the log — a rising count is a supervisor
-  approving requests asked before 2.40.0 (or a record rewritten under its digest).
+  approving requests asked before 2.40.0 (or a record rewritten under its digest). The check is exact only from #1070
+  on: a build before it parsed JSON floats inexactly in release builds, so an older node can refuse a genuine request
+  whose arguments carry a float.
 - **`mycelium dev` refuses a request recorded with the older digest** `arguments_unverified`, and shows no prompt: it
   checks the record's digest against the arguments under RFC 8785 only, as the nodes do (`PromptRecord::find`).
 - **No evidence record names a match.** `checked` no longer carries the window's note (*"the mandate's arguments
