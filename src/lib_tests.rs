@@ -24655,10 +24655,12 @@ async fn the_head_journal_is_written_before_the_sink_and_a_refused_record_is_not
     let unmirrored = || a.task_ctx.audit_sink_unmirrored.load(Ordering::Relaxed);
     poll_until(|| unmirrored() >= 2, 5_000).await;
     let (count, seqs) = (unmirrored(), got.lock().unwrap().iter().map(|r| r.record.seq).collect::<Vec<_>>());
+    let failed = a.task_ctx.audit_chain.lock().unwrap().head_journal_failed;
     a.shutdown().await;
     crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&path.display().to_string());
     let _ = std::fs::remove_dir_all(&base);
     assert_eq!((seqs, count), (vec![0], 2), "(b) the refused record and the one after it were not offered, and both are counted");
+    assert!(failed, "(b) the failed journal is flagged (`/stats` `audit_head_journal_failed`)");
 }
 
 /// **#1073's review round 2, N2 (c): a head journal that does not read refuses `start()`, as field `persistence`.** Seen
@@ -24746,4 +24748,36 @@ async fn pruned_tombstones_below_the_newest_checkpoint_are_not_held() {
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
     assert_eq!((head.held_count, head.held_runs.clone()), (0, vec![]), "the prune tombstone at 0 is not held");
+}
+
+/// **#1073's review round 3: a deleted record shows on `/stats` after its tombstone is swept.** Seal 0–5 with a sink,
+/// tombstone 3 and sweep it: the slot is empty, below the head journal's high-water, so 4 links across the gap — and
+/// nothing on `/stats` said so. `audit_linked_across_gap` is the count as last computed: at start, and at each
+/// segment-by-segment read of the stream. Seen failing first: the field was absent.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_swept_deletion_shows_on_stats_as_a_link_across_a_gap() {
+    use crate::agent::audit::restore_chain_head;
+    use crate::{audit_key, AuditAction, AuditOutcome};
+    let (id, cfg, base, http_port) = audit_test_node("q1073-gauge");
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let a = sink_node(&cfg, &id, &got).await;
+    for t in 0..6 {
+        a.audit(AuditAction::Invoke, "p", format!("t{t}"), AuditOutcome::Success, None).unwrap();
+    }
+    poll_until(|| got.lock().unwrap().len() >= 6, 5_000).await;
+    assert!(a.kv().delete(audit_key(&id, 3)));
+    crate::store::sweep_stale_tombstones(&a.task_ctx.kv_state.store, u64::MAX);
+    let stats = || async { reqwest::get(format!("http://127.0.0.1:{http_port}/stats")).await.unwrap().json::<serde_json::Value>().await.unwrap() };
+    let _ = a.audit_segments(&id);
+    let after_read = stats().await["audit_linked_across_gap"].clone();
+    {
+        a.task_ctx.audit_chain.lock().unwrap().linked_across_gap = 0;
+    }
+    restore_chain_head(&a.task_ctx);
+    let after_restart = stats().await["audit_linked_across_gap"].clone();
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!((after_read, after_restart), (serde_json::json!(1), serde_json::json!(1)),
+        "the link across the swept 3 is counted after a read of the stream and at recovery");
 }

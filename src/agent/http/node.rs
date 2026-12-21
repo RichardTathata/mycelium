@@ -555,9 +555,9 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         // sealed over).
         #[cfg(feature = "compliance")]
         {
-            let (unverified, count, malformed, held, overflow) = {
+            let (unverified, count, malformed, held, overflow, across, journal_failed) = {
                 let g = ctx.agent_ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
-                (g.unverified, g.unverified_count, g.malformed, g.held_count, g.runs_overflow)
+                (g.unverified, g.unverified_count, g.malformed, g.held_count, g.runs_overflow, g.linked_across_gap, g.head_journal_failed)
             };
             body["audit_unverified_records"] = json!(count);
             body["audit_unverified_from_seq"] = json!(unverified.map(|(a, _)| a));
@@ -567,6 +567,10 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             body["audit_held_slots"] = json!(held);
             // Skipped runs counted but not kept in the bounded run lists (an interleaved plant fills them).
             body["audit_skipped_runs_overflow"] = json!(overflow);
+            // Records linked across a gap, as last computed (at start, and at each segment-by-segment read of the
+            // stream); the head journal refused an append and mirroring is stopped until a restart.
+            body["audit_linked_across_gap"] = json!(across);
+            body["audit_head_journal_failed"] = json!(journal_failed);
             // #989: sealed records the attached sink never received (channel full or closed, or queued at shutdown).
             body["audit_sink_unmirrored"] = json!(ctx.agent_ctx.audit_sink_unmirrored.load(std::sync::atomic::Ordering::Relaxed));
         }

@@ -75,9 +75,19 @@ pub(crate) struct AuditChainState {
     /// (#1073's review, finding 6; `GET /stats` `audit_skipped_runs_overflow`).
     pub(crate) runs_overflow: u64,
     /// The highest seq this node's head journal holds (`[persistence]` with a sink): read at recovery, raised by the
-    /// drain after each append. Every seq at or below it was signed by this node, so in its own stream an empty slot
-    /// at or below it is a record the store lost, not a gap anyone made (#1073's review round 2, N1).
+    /// drain after each append. No slot at or below it is free to seal. That is the whole rule: a slot below it may
+    /// have been skipped and never signed (held, or passed over by a seal), so an empty one is not proof of a record —
+    /// it is only crossable by a link in the node's own stream, as a record the store may have lost (#1073's review
+    /// round 2, N1).
     pub(crate) journaled_high: Option<u64>,
+    /// Records of this node's stream linked across a gap (`AuditSegments::linked_across_gap`), as last computed — at
+    /// start, and whenever the node reads its own stream segment by segment (`audit_verify`, `audit_segments`,
+    /// `audit_prune_to_checkpoint`, `GET /gateway/audit`); not at each seal, which would cost the stream. `GET /stats`
+    /// `audit_linked_across_gap`.
+    pub(crate) linked_across_gap: u64,
+    /// The head journal refused an append: its writer is poisoned, nothing more is mirrored until a restart reopens
+    /// it. `GET /stats` `audit_head_journal_failed`.
+    pub(crate) head_journal_failed: bool,
 }
 
 /// How many runs each of `unverified_runs` and `held_runs` keeps. Past it a new, unmergeable run is counted but not
@@ -114,6 +124,7 @@ impl AuditChainState {
         Self {
             next_seq: 0, last_hash: [0u8; 32], unverified: None, unverified_count: 0, malformed: 0,
             unverified_runs: Vec::new(), held_count: 0, held_runs: Vec::new(), runs_overflow: 0, journaled_high: None,
+            linked_across_gap: 0, head_journal_failed: false,
         }
     }
 
@@ -991,6 +1002,9 @@ pub(crate) fn segments(ctx: &TaskCtx, node: &NodeId) -> AuditSegments {
     let journaled = if node == &ctx.node_id { ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).journaled_high } else { None };
     let mut seg = walk(&records, node, &keys, seq, prev, &|q| crossable(ctx, node, journaled, q));
     seg.malformed = malformed;
+    if node == &ctx.node_id {
+        ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner()).linked_across_gap = seg.linked_across_gap.len() as u64;
+    }
     seg
 }
 
@@ -1190,6 +1204,7 @@ pub(crate) fn restore_chain_head(ctx: &TaskCtx) {
         guard.held_count = head.held_count;
         guard.runs_overflow = head.runs_overflow;
         guard.journaled_high = head.journaled_high;
+        guard.linked_across_gap = head.linked_across_gap as u64;
     }
     if let Some(j) = head.journal_ahead {
         tracing::warn!(node = %ctx.node_id, journaled = j, next_seq = head.next_seq,

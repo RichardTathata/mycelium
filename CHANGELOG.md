@@ -20,7 +20,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that does not read refuses the start. The record after a superseded seal links to it, so the export is one chain,
   and the node's own stream reads it — and a record after a tail the store lost — as linked across a gap
   (`AuditSegments::linked_across_gap`, `GET /gateway/audit` `segments.linked_across_gap`). New on
-  `GET /stats`: `audit_held_slots`, `audit_skipped_runs_overflow`; `audit.sink` moves to rev 3.
+  `GET /stats`: `audit_held_slots`, `audit_skipped_runs_overflow`, `audit_linked_across_gap`, `audit_head_journal_failed`; `audit.sink` moves to rev 3.
 
 ## [2.44.0] — 2026-12-21
 
