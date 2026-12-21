@@ -12,14 +12,14 @@
 
 use super::*;
 use crate::agent::action_evaluator::{AeEvidence, DecisionKind, Execution, RecordKind};
-use crate::agent::http::grants::REFUSED_BEFORE_EVALUATION;
+use crate::agent::http::grants::{EVALUATED_RESOURCE, REFUSED_BEFORE_EVALUATION};
 
 const RELAY: &str = "token:fleet/relay";
 
 /// The refusal records for `code`.
 fn refusals<'a>(journal: &'a [AeEvidence], code: &str) -> Vec<&'a AeEvidence> {
     let line = format!("{REFUSED_BEFORE_EVALUATION}{code}");
-    journal.iter().filter(|r| r.kind == RecordKind::Decided && r.checked == [line.clone()]).collect()
+    journal.iter().filter(|r| r.kind == RecordKind::Decided && r.checked.first() == Some(&line)).collect()
 }
 
 fn refused(stats: &serde_json::Value, code: &str) -> u64 {
@@ -40,6 +40,8 @@ struct Case {
     signed: Option<bool>,
     /// How many refusals under `code` this test makes in all.
     count: u64,
+    /// The resource the evaluator decides the request on, where the refusal came after it was established (L4).
+    evaluated: Option<String>,
 }
 
 /// Each case's answer, its one record and its count — every failure named, so a plant shows each case it breaks.
@@ -60,10 +62,17 @@ fn check(cases: &[Case], journal: &[AeEvidence], stats: &serde_json::Value) {
                 if r.reason != c.answer.1["detail"].as_str().unwrap_or_default() {
                     failed.push(format!("{}: the record's reason is not the refusal's detail: {:?}", c.name, r.reason));
                 }
+                // Verified: the body and `signed_with`, which re-verify. Not verified: a digest and bounded fields only (M1).
                 match (c.signed, &r.signed_decision) {
                     (None, None) => {}
-                    (Some(verified), Some(d)) if d["signed"].is_object() && d["signed_with"].is_object() == verified && d["relayed_by"].is_string() => {}
+                    (Some(true), Some(d)) if d["signed"].is_object() && d["signed_with"].is_object() && d["relayed_by"].is_string() => {}
+                    (Some(false), Some(d))
+                        if d["verified"] == false && d.get("signed").is_none() && d.get("signed_with").is_none() && d["sha256"].as_str().is_some_and(|h| h.len() == 64) && d["presented"]["decider"].is_string() && d["relayed_by"].is_string() => {}
                     (want, got) => failed.push(format!("{}: signed_decision {got:?}, wanted {want:?}", c.name)),
+                }
+                let second = r.checked.get(1).cloned();
+                if second != c.evaluated.as_ref().map(|e| format!("{EVALUATED_RESOURCE}{e}")) || r.checked.len() > 2 {
+                    failed.push(format!("{}: checked {:?}, wanted the evaluated resource {:?}", c.name, r.checked, c.evaluated));
                 }
             }
             other => failed.push(format!("{}: {} records for {} by {} on {} (all {}: {:?})", c.name, other.len(), c.code, c.subject, c.resource, records.len(), records.iter().map(|r| (&r.subject, &r.resource)).collect::<Vec<_>>())),
@@ -87,7 +96,10 @@ fn key(holder: &str, request: &str) -> String {
 /// `Decided` record whose subject is the bearer that presented it — the relay, for every signed decision, whether its
 /// signature verified (the decider without the scope: `signed_with` on the record) or not (a forgery) — never the
 /// decider it names, whose history a relay could otherwise fill. The evaluator is never asked; nothing is issued. Two
-/// discovery and shape refusals — a request that is not there, a decision word that is no decision — leave none.
+/// discovery and shape refusals — a request that is not there, a decision word that is no decision — leave none, and a
+/// request segment decoding to `r1/issued` is refused for its shape first (#1078's review, L3). A decision refused
+/// after its signature verified — stale, retargeted, addressed elsewhere, a decider without the scope — keeps its
+/// `signed_with` (L1); a forgery keeps a digest and bounded fields only (M1).
 #[tokio::test]
 async fn refusals_before_the_request_is_read_are_recorded_counted_and_attributed() {
     let (dir, http_port, a, _ran, treasurer, requests) = decision_fleet("refusal-actor", 3).await;
@@ -120,21 +132,26 @@ async fn refusals_before_the_request_is_read_are_recorded_counted_and_attributed
     // Discovery and shape: no record.
     let absent = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &on("no-such-request"), Some(serde_json::json!({"decision": "issue", "shown": block}))).await;
     let no_word = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &on(&r0), Some(serde_json::json!({"decision": "maybe", "shown": block}))).await;
+    // A request segment that decodes to `r1/issued` (L3): refused for its shape before any refusal on authority, which
+    // would otherwise have recorded `decision_names_nothing` on a key of no request's shape.
+    let slashed = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &on("r1/issued"), Some(serde_json::json!({"decision": "issue"}))).await;
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
     let issued = mycelium_core::ops::kv_get(&a.task_ctx, &format!("{}/issued", key(FORECASTER, &r0))).is_some();
     a.shutdown().await;
     let journal = journal_of(&dir);
     let _ = std::fs::remove_dir_all(&dir);
 
+    assert_eq!(code(&slashed), (400, Some("bad_request".into())), "SHAPE: a request segment holding `/`: {}", slashed.1);
+    assert!(!journal.iter().any(|r| r.resource.contains("r1/issued")), "SHAPE: a refusal was recorded on a key of no request's shape");
     let resource = key(FORECASTER, &r0);
-    let case = |name, answer, status, code, verdict, subject: &str, signed| Case { name, answer, status, code, verdict, operation: "grant.issue", subject: subject.into(), resource: resource.clone(), signed, count: 1 };
+    let case = |name, answer, status, code, verdict, subject: &str, signed| Case { name, answer, status, code, verdict, operation: "grant.issue", subject: subject.into(), resource: resource.clone(), signed, count: 1, evaluated: None };
     let mut cases = vec![
         case("NAMES NOTHING", unnamed, 403, "decision_names_nothing", DecisionKind::Deny, DECIDER, None),
         case("UNSIGNED", unsigned, 403, "decision_unsigned", DecisionKind::Deny, RELAY, None),
         case("LACKS SCOPE", lacks, 403, "decider_lacks_scope", DecisionKind::Deny, RELAY, Some(true)),
-        case("STALE", stale, 403, "stale", DecisionKind::Deny, RELAY, Some(false)),
-        case("RETARGETED", retargeted, 403, "decision_retargeted", DecisionKind::Deny, RELAY, Some(false)),
-        case("ELSEWHERE", elsewhere, 409, "not_addressed_here", DecisionKind::Deny, RELAY, Some(false)),
+        case("STALE", stale, 403, "stale", DecisionKind::Deny, RELAY, Some(true)),
+        case("RETARGETED", retargeted, 403, "decision_retargeted", DecisionKind::Deny, RELAY, Some(true)),
+        case("ELSEWHERE", elsewhere, 409, "not_addressed_here", DecisionKind::Deny, RELAY, Some(true)),
         case("MALFORMED", malformed, 400, "decision_signature_malformed", DecisionKind::Indeterminate, RELAY, Some(false)),
         case("GRADE", mismatched, 403, "decision_grade_mismatch", DecisionKind::Deny, RELAY, Some(false)),
         case("UNGRADED", ungraded, 400, "decision_shown_ungraded", DecisionKind::Indeterminate, RELAY, Some(false)),
@@ -160,6 +177,7 @@ async fn refusals_before_the_request_is_read_are_recorded_counted_and_attributed
 #[tokio::test]
 async fn refusals_after_the_request_is_read_are_recorded_and_the_old_counters_still_move() {
     let (dir, http_port, a, _ran, _treasurer, requests) = decision_fleet("refusal-decide", 6).await;
+    let on_tool = Some(format!("tool:{TOOL}@{}", a.node_id()));
     let on = |holder: &str, r: &str| format!("/gateway/grants/{}/{}", segment(holder), segment(r));
     let record = |r: &str| -> serde_json::Value { mycelium_core::ops::kv_get(&a.task_ctx, &key(FORECASTER, r)).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() };
     let rewrite = |r: &str, f: &dyn Fn(&mut serde_json::Value)| {
@@ -202,30 +220,36 @@ async fn refusals_after_the_request_is_read_are_recorded_and_the_old_counters_st
     let _ = std::fs::remove_dir_all(&dir);
 
     assert_eq!(first.0, 200, "the control: {}", first.1);
-    let case = |name, answer, status, code, verdict, r: &str, count| Case { name, answer, status, code, verdict, operation: "grant.issue", subject: DECIDER.into(), resource: key(FORECASTER, r), signed: None, count };
+    // `not_a_member` is discovery (L5): answered and counted, never recorded.
+    assert_eq!(code(&stranger), (409, Some("not_a_member".into())), "{}", stranger.1);
+    assert!(refusals(&journal, "not_a_member").is_empty(), "DISCOVERY: a holder this node does not know was recorded");
+    assert_eq!(refused(&stats, "not_a_member"), 1, "COUNTED: {}", stats["grant_decisions_refused"]);
+    let case = |name, answer, status, code, verdict, r: &str, count, on: &Option<String>| Case { name, answer, status, code, verdict, operation: "grant.issue", subject: DECIDER.into(), resource: key(FORECASTER, r), signed: None, count, evaluated: on.clone() };
     let mut cases = vec![
-        case("ANOTHER", another, 409, "decision_names_another_request", DecisionKind::Deny, &requests[0], 1),
-        case("UNREADABLE", unreadable, 409, "unreadable_request", DecisionKind::Indeterminate, &requests[1], 1),
-        case("UNVERIFIED", unverified, 409, "arguments_unverified", DecisionKind::Deny, &requests[2], 1),
-        case("EXPIRED", expired, 410, "expired", DecisionKind::Deny, &requests[4], 2),
-        case("NOT A MEMBER", stranger, 409, "not_a_member", DecisionKind::Deny, "x1", 1),
+        case("ANOTHER", another, 409, "decision_names_another_request", DecisionKind::Deny, &requests[0], 1, &on_tool),
+        case("UNREADABLE", unreadable, 409, "unreadable_request", DecisionKind::Indeterminate, &requests[1], 1, &None),
+        // L2: the record's arguments and digest are unsigned bytes; the block's own expiry is the decision's statement.
+        case("UNVERIFIED", unverified, 409, "arguments_unverified", DecisionKind::Indeterminate, &requests[2], 1, &on_tool),
+        case("EXPIRED", expired, 410, "expired", DecisionKind::Deny, &requests[4], 2, &on_tool),
+        // L2: answered by unsigned `…/issued` in the KV, then by this node's own journal.
+        case("AGAIN", again, 409, "already_answered", DecisionKind::Indeterminate, &requests[3], 2, &on_tool),
     ];
-    cases[4].resource = key("token:fleet/nobody", "x1");
-    let mut consent_case = case("CONSENT", consent, 409, "consent_holder", DecisionKind::Deny, "x2", 1);
+    let mut consent_case = case("CONSENT", consent, 409, "consent_holder", DecisionKind::Deny, "x2", 1, &None);
     consent_case.resource = key("consent:fleet/richard", "x2");
     cases.push(consent_case);
-    let mut fault = case("FAULT DOOR", fault_door, 410, "expired", DecisionKind::Deny, &requests[4], 2);
+    // The record's own expiry, which is unsigned: `Indeterminate` (L2).
+    let mut fault = case("FAULT DOOR", fault_door, 410, "expired", DecisionKind::Indeterminate, &requests[4], 2, &on_tool);
     fault.subject = "token:fleet/auditor".into();
     cases.push(fault);
-    check(&cases, &journal, &stats);
-    // The two answers to an answered request: one record each, from the KV and from the memory.
-    for (name, answer) in [("AGAIN", &again), ("OFF RECORD", &off_record)] {
-        assert_eq!(code(answer), (409, Some("already_answered".into())), "{name}: {}", answer.1);
-    }
+    // Two records under `already_answered` and one subject: tell them apart by verdict.
     let answered = refusals(&journal, "already_answered");
     assert_eq!(answered.len(), 2, "ANSWERED: one record per refusal: {answered:?}");
-    assert!(answered.iter().all(|r| r.decision == DecisionKind::Deny && r.resource == key(FORECASTER, &requests[3])), "{answered:?}");
-    assert_eq!(refused(&stats, "already_answered"), 2, "{}", stats["grant_decisions_refused"]);
+    assert_eq!(code(&off_record), (409, Some("already_answered".into())), "OFF RECORD: {}", off_record.1);
+    let off: Vec<_> = answered.iter().filter(|r| r.decision == DecisionKind::Deny).collect();
+    assert_eq!(off.len(), 1, "OFF RECORD: this node's own journal refuses it `Deny`: {answered:?}");
+    assert_eq!(off[0].checked.get(1), on_tool.as_ref().map(|e| format!("{EVALUATED_RESOURCE}{e}")).as_ref(), "OFF RECORD: the evaluated resource");
+    let journal_less: Vec<AeEvidence> = journal.iter().filter(|r| !(r.checked.first().is_some_and(|c| c.ends_with("already_answered")) && r.decision == DecisionKind::Deny)).cloned().collect();
+    check(&cases, &journal_less, &stats);
     // The counters that moved before still move.
     assert_eq!(stats["grant_decisions_naming_another"].as_u64(), Some(1), "{stats}");
     assert_eq!(stats["grant_issues_arguments_unverified"].as_u64(), Some(1), "{stats}");
@@ -241,6 +265,7 @@ async fn refusals_after_the_request_is_read_are_recorded_and_the_old_counters_st
 #[tokio::test]
 async fn the_revoke_routes_refusals_before_the_preflight_are_recorded() {
     let (dir, http_port, a, _ran, _treasurer, requests) = decision_fleet("refusal-revoke", 4).await;
+    let node = a.node_id().to_string();
     let issue = serde_json::json!({"decision": "issue", "ttl_secs": 600});
     assert_eq!(post_decision(http_port, "treasurer-secret", &requests[0], issue.clone()).await.0, 200);
     assert_eq!(revoke(http_port, &requests[0]).await.0, 200);
@@ -260,10 +285,13 @@ async fn the_revoke_routes_refusals_before_the_preflight_are_recorded() {
     let journal = journal_of(&dir);
     let _ = std::fs::remove_dir_all(&dir);
 
-    let case = |name, answer, status, code, verdict, subject: &str, r: &str| Case { name, answer, status, code, verdict, operation: "grant.revoke", subject: subject.into(), resource: key(FORECASTER, r), signed: None, count: 1 };
+    let case = |name, answer, status, code, verdict, subject: &str, r: &str| Case { name, answer, status, code, verdict, operation: "grant.revoke", subject: subject.into(), resource: key(FORECASTER, r), signed: None, count: 1, evaluated: None };
+    // L2: what refuses it is unsigned `…/revoked` in the KV; the grant verified, so its resource is named (L4).
+    let mut twice = case("TWICE", twice, 409, "already_revoked", DecisionKind::Indeterminate, DECIDER, &requests[0]);
+    twice.evaluated = Some(format!("tool:{TOOL}@{node}"));
     check(
         &[
-            case("TWICE", twice, 409, "already_revoked", DecisionKind::Deny, DECIDER, &requests[0]),
+            twice,
             case("UNREADABLE", unreadable, 409, "unreadable_grant", DecisionKind::Indeterminate, DECIDER, &requests[1]),
             case("NOT THE ISSUER", elsewhere, 409, "not_the_issuer", DecisionKind::Deny, DECIDER, &requests[2]),
             case("UNSIGNED", unsigned, 403, "decision_unsigned", DecisionKind::Deny, RELAY, &requests[2]),
@@ -300,7 +328,7 @@ async fn a_decision_the_start_fence_refuses_is_recorded_indeterminate() {
     let _ = std::fs::remove_dir_all(&dir);
     // A verified decider's decision, relayed: the relay is the subject, and the decider's `signed_with` is on the record.
     check(
-        &[Case { name: "FENCED", answer, status: 409, code: "decision_predates_start", verdict: DecisionKind::Indeterminate, operation: "grant.issue", subject: RELAY.into(), resource: key(FORECASTER, &request), signed: Some(true), count: 1 }],
+        &[Case { name: "FENCED", answer, status: 409, code: "decision_predates_start", verdict: DecisionKind::Indeterminate, operation: "grant.issue", subject: RELAY.into(), resource: key(FORECASTER, &request), signed: Some(true), count: 1, evaluated: Some(format!("tool:{TOOL}@{node}")) }],
         &journal,
         &stats,
     );
@@ -383,4 +411,28 @@ fn each_decision_refusal_carries_its_verdict() {
         assert_eq!(r.verdict(), v, "{}", r.code());
     }
     assert_eq!(R::CertificateUnread(s()).code(), "not_the_decider", "answered as before");
+}
+
+/// **A body over the decision routes' limit is refused before any handler work, and writes nothing** (#1078's review,
+/// M1). A decision is a few hundred bytes; axum's `Json` default let a 2 MiB body through, every string of a forged
+/// signed decision on its refusal's record. At the 64 KiB limit, a relay's unsigned issue and its unsigned revocation
+/// with a 70 000-byte `reason` are refused `413`: no refusal record and no count. Under the limit, the same issue is
+/// refused `decision_unsigned`, recorded (the control). Seen failing first with the limit removed: both over-limit
+/// bodies were refused `decision_unsigned` and recorded.
+#[tokio::test]
+async fn a_body_over_the_decision_routes_limit_is_refused_before_anything_is_recorded() {
+    let (dir, http_port, a, _ran, _treasurer, requests) = decision_fleet("refusal-limit", 1).await;
+    let big = "x".repeat(70_000);
+    let path = format!("/gateway/grants/{}/{}", segment(FORECASTER), segment(&requests[0]));
+    let issue = http_raw(http_port, "relay-secret", reqwest::Method::POST, &path, Some(serde_json::json!({"decision": "refuse", "reason": big}))).await;
+    let revoke = http_raw(http_port, "relay-secret", reqwest::Method::POST, &format!("{path}/revoke"), Some(serde_json::json!({"reason": big}))).await;
+    let (_, before) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
+    let control = http_raw(http_port, "relay-secret", reqwest::Method::POST, &path, Some(serde_json::json!({"decision": "refuse", "reason": "short"}))).await;
+    a.shutdown().await;
+    let journal = journal_of(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((issue.0, revoke.0), (413, 413), "OVER THE LIMIT: {} / {}", issue.1, revoke.1);
+    assert_eq!(before["grant_decisions_refused"], serde_json::json!({}), "nothing counted over the limit");
+    assert_eq!(code(&control), (403, Some("decision_unsigned".into())), "the control: {}", control.1);
+    assert_eq!(refusals(&journal, "decision_unsigned").len(), 1, "only the control is recorded: {journal:?}");
 }

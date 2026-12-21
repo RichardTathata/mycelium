@@ -592,6 +592,43 @@ async fn an_older_certificate_written_back_does_not_change_a_consent_keys_grade(
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// **A consent decision whose grade cannot be read is recorded `indeterminate`** (#911; #1078's review, L7). The
+/// route-level half of the test above: Richard's key is current, but the certificate at its mark is off the record (an
+/// older one written back), so his relayed issue is refused `not_the_decider` — the answer it always had — and its
+/// refusal record says *not established*, not *denied*: this node could not read the grade, it did not find the key to
+/// be another's. The subject is the relay. Seen failing first with `CertificateUnread`'s verdict planted as `Deny`.
+#[tokio::test]
+async fn a_consent_decision_whose_grade_cannot_be_read_is_recorded_indeterminate() {
+    let dir = scratch("consent-unread-recorded");
+    let http_port = alloc_port();
+    let a = started_with(&dir, http_port, None, &unit_with(&decides(RICHARD, "")), |cfg| cfg.gateway_consent_principals = consent_table(&["richard"])).await;
+    let node = a.node_id().to_string();
+    let _ = forecaster_key(&a, &dir);
+    let requests = ask(http_port, 1).await;
+    let key = ConsentKey::new();
+    let path: Arc<str> = Arc::from(crate::consent_cert_key(RICHARD, &key.point).as_str());
+    let write = |der: &[u8]| {
+        let _ = crate::agent::helpers::kv_set(&a.task_ctx, Arc::clone(&path), bytes::Bytes::copy_from_slice(der));
+    };
+    let older = key.certificate(&dir, "richard", "consent-older", ConsentGrade::OsPresenceMacosUnbound);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let newer = key.certificate(&dir, "richard", "consent-newer", ConsentGrade::Tty);
+    write(&older);
+    write(&newer);
+    assert_eq!(verified(&a, &key.sign(RICHARD, &node, &requests[0], "issue", Some(600), None, Some("tty")), &requests[0]), Ok(SignedWith::consent("tty")), "the newer certificate is the mark's");
+    write(&older);
+    let answer = post_decision(http_port, "relay-secret", &requests[0], issue_body(key.sign(RICHARD, &node, &requests[0], "issue", Some(600), None, Some("tty")))).await;
+    a.shutdown().await;
+    let journal = journal_of(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code(&answer), (403, Some("not_the_decider".into())), "{}", answer.1);
+    assert!(answer.1["detail"].as_str().unwrap_or_default().contains("grade cannot be read"), "{}", answer.1);
+    let line = format!("{}not_the_decider", crate::agent::http::grants::REFUSED_BEFORE_EVALUATION);
+    let records: Vec<_> = journal.iter().filter(|r| r.kind == RecordKind::Decided && r.checked.first() == Some(&line)).collect();
+    assert_eq!(records.len(), 1, "RECORDED: {journal:?}");
+    assert_eq!((records[0].decision, records[0].subject.as_str()), (DecisionKind::Indeterminate, "token:fleet/relay"), "NOT ESTABLISHED, by the relay: {:?}", records[0]);
+}
+
 /// **A build whose gate is closed judges no consent decision** (I7; #800's review, finding 1, at the decision). With
 /// the gate closed — as a shipped build had it while the OID was provisional; since the registered PEN 67762 only this
 /// test's switch closes it — a consent decider's

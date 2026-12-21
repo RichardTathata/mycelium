@@ -708,9 +708,10 @@ pub(crate) fn shown_refusal(ctx: &super::TaskCtx, shown: bool, graded: bool, con
     }
 }
 
-/// Verify `signed` for the decision a route holds: `holder` and `request` the route's path, `decision`, `ttl_secs`
-/// and `reason` its body. Checked in the module's order; `Ok` means the decider signed exactly this, here, now, and
-/// names which key signed and the grade recorded with it ([`SignedWith`]).
+/// Verify `signed`'s key and grade for the decision a route holds — `decision`, `ttl_secs` and `reason` its body —
+/// in the module's order; `Ok` means the decider signed exactly these terms, and names which key signed and the grade
+/// recorded with it ([`SignedWith`]). Whether it is this route's holder and request, this node, and now is
+/// [`verify_targets`]'s, checked after.
 ///
 /// The grade's order (identity-and-lifecycle I7): a consent decider at a build that reads no consent certificate is
 /// refused first, by name; then the body's grade as written (empty; absent from a consent decider; a service naming
@@ -718,16 +719,12 @@ pub(crate) fn shown_refusal(ctx: &super::TaskCtx, shown: bool, graded: bool, con
 /// key's standing; and, for a consent key, the grade of **the certificate at the principal's mark** against the
 /// body's.
 #[cfg(all(feature = "gateway", feature = "tls"))]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn verify(
+pub(crate) fn verify_key(
     ctx: &super::TaskCtx,
     signed: &SignedDecision,
-    holder: &str,
-    request: &str,
     decision: &str,
     ttl_secs: Option<u64>,
     reason: Option<&str>,
-    now_ms: u64,
 ) -> Result<SignedWith, DecisionRefusal> {
     use super::client_cert::ClientKeyStanding;
     let consent = is_consent_principal(&signed.decider);
@@ -805,6 +802,33 @@ pub(crate) fn verify(
             _ => return Err(DecisionRefusal::NotTheDecider(format!("the key is not {}'s consent key on record here", signed.decider))),
         },
     };
+    Ok(signed_with)
+}
+
+/// The whole check: the key and grade ([`verify_key`]), then the targets ([`verify_targets`]). The route calls the two
+/// apart, so a refusal of the targets — after the signature verified — keeps the `signed_with` it established (#1078's
+/// review, L1); the tests drive both at once here.
+#[cfg(all(test, feature = "gateway", feature = "tls", feature = "compliance"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn verify(
+    ctx: &super::TaskCtx,
+    signed: &SignedDecision,
+    holder: &str,
+    request: &str,
+    decision: &str,
+    ttl_secs: Option<u64>,
+    reason: Option<&str>,
+    now_ms: u64,
+) -> Result<SignedWith, DecisionRefusal> {
+    let signed_with = verify_key(ctx, signed, decision, ttl_secs, reason)?;
+    verify_targets(ctx, signed, holder, request, now_ms)?;
+    Ok(signed_with)
+}
+
+/// What [`verify`] checks once the signature and the key's standing are established: the route's holder and request,
+/// this node, the decider's clock.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) fn verify_targets(ctx: &super::TaskCtx, signed: &SignedDecision, holder: &str, request: &str, now_ms: u64) -> Result<(), DecisionRefusal> {
     if signed.agent != holder || signed.request != request {
         return Err(DecisionRefusal::Retargeted);
     }
@@ -814,5 +838,6 @@ pub(crate) fn verify(
     if !super::gateway_caller::client_issue_time_fresh(ctx, signed.t, now_ms) {
         return Err(DecisionRefusal::Stale);
     }
-    Ok(signed_with)
+    Ok(())
 }
+
