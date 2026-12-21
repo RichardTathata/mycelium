@@ -80,6 +80,10 @@ pub(super) async fn gw_audit(
                 "verified": seg.linked.len(),
                 "unverified": seg.unverified.len(),
                 "unverified_seqs": seg.unverified.iter().take(64).collect::<Vec<_>>(),
+                // #995: records among `verified` that link across a gap (signed by the node; the slots between them
+                // and the previous record are held, or lost from the store below the head journal's high-water).
+                "linked_across_gap": seg.linked_across_gap.len(),
+                "linked_across_gap_seqs": seg.linked_across_gap.iter().take(64).collect::<Vec<_>>(),
                 "malformed_keys": seg.malformed,
                 "head_seq": seg.head.map(|(s, _)| s),
             },
