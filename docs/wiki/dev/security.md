@@ -767,7 +767,11 @@ its preflight claims a grant's use, at `/mcp` and both `/a2a` doors (I1, PR 4), 
 with a one-release window for the pre-I3 `serde_json` form (counted, named on the record) and a number of magnitude 2^53
 or more refused wherever a mandate binds it. Rust's canonical numbers are ECMAScript's, ties to even, from `ryu`. Before
 #750's review, `{:e}` rounded a tie up, so 1 220 of 299 896 sampled doubles were written differently in Rust than in
-Python and TypeScript, in `cs` too. `tests/fixtures/cs/es_numbers.json` pins 606 of them in all three suites. In the
+Python and TypeScript, in `cs` too. `tests/fixtures/cs/es_numbers.json` pins 606 of them in all three suites. The digest is of the
+value the gateway parsed, so it needs the double every language reads: until 2026-12-20 a shipped build's serde_json lacked
+`float_roundtrip` (only test builds had it, through a dev-dependency) and read some 17-digit decimals one ulp low
+(`95728.27934372761`), so an SDK's digest over one was not reproduced; `scripts/check-serde-float-roundtrip.sh` now
+reads the shipped graph, and the possession vector pins that decimal in all three languages. In the
 window, a grant's binding and its proof may each be in either digest form: both are computed from the call's own
 arguments, so either pairing binds exactly them. Since I3's PR 2 a grant decision may be **signed** by a supervisor holding a client
 certificate (`src/agent/grant_decision.rs`): the node it is addressed to verifies the signature, the decider's key

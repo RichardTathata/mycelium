@@ -103,7 +103,9 @@ pub fn client_signature_message(
 
 /// SHA-256 of the arguments' canonical form: `canonical_json` (this module's, not re-exported), RFC 8785 (JCS), which
 /// the three languages reproduce byte for byte — `serde_json`'s own encoding writes `0.00001` and (since 1.0.157)
-/// `1e+16`, Python's `json.dumps` as `1e-05` and `1e+16`, JavaScript's as `1e+21` (#742's review, finding 1).
+/// `1e+16`, Python's `json.dumps` as `1e-05` and `1e+16`, JavaScript's as `1e+21` (#742's review, finding 1). The
+/// digest is of the value parsed from the body, so it needs the same double every language reads: serde_json's
+/// `float_roundtrip` (both crates' Cargo.toml; `scripts/check-serde-float-roundtrip.sh`).
 pub fn client_arguments_digest(arguments: &serde_json::Value) -> [u8; 32] {
     use sha2::Digest as _;
     sha2::Sha256::digest(canonical_json(arguments).as_bytes()).into()
@@ -749,4 +751,22 @@ pub(crate) fn at_door(ctx: &super::TaskCtx, principal: Option<&str>, params: &se
 #[cfg(feature = "llm")]
 pub(crate) fn carries_client_signature(params: &serde_json::Value) -> bool {
     params.get("_meta").is_some_and(|m| m.get("cs").is_some_and(|v| !v.is_null()) || m.get("cn").is_some_and(|v| !v.is_null()))
+}
+
+#[cfg(test)]
+mod float_parse_tests {
+    /// A JSON number is parsed to the nearest double, as Rust's `str::parse`, Python and ECMAScript read it, so an RFC
+    /// 8785 digest an SDK computed over it is reproduced here. Without serde_json's `float_roundtrip` this decimal
+    /// reads as 0x40f75f04783120e6 (one ulp low; JCS then writes `95728.2793437276`). This test guards only together
+    /// with `scripts/check-serde-float-roundtrip.sh`: the dev-dependency `jsonschema` turns the feature on in every
+    /// test build, so it passes whether or not a shipped build has it; the script reads the shipped graph.
+    #[test]
+    fn serde_json_parses_floats_to_the_nearest_double() {
+        let text = "95728.27934372761";
+        let parsed: f64 = serde_json::from_str(text).unwrap();
+        assert_eq!(parsed.to_bits(), 0x40f7_5f04_7831_20e7);
+        assert_eq!(parsed.to_bits(), text.parse::<f64>().unwrap().to_bits());
+        let args: serde_json::Value = serde_json::from_str(r#"{"price":95728.27934372761}"#).unwrap();
+        assert_eq!(super::canonical_json(&args), r#"{"price":95728.27934372761}"#, "the vector's digest case");
+    }
 }
