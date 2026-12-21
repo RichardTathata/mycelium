@@ -82,6 +82,7 @@ async fn main() {
 [hosts]
 kinds = ["wasm-component"]
 trusted_publishers = ["ed25519:{publisher_hex}"]
+publisher_namespaces = {{ "ed25519:{publisher_hex}" = ["demo/echo"] }}
 
 [[presence]]
 ns = "demo"
