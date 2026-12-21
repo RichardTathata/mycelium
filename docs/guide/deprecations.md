@@ -192,6 +192,7 @@ the notice.
 | 240 | an operator of a stem whose `[hosts]` trusts publisher keys, and an embedder that runs a `Provisioner` with `require_provenance`; a publisher whose key signs lines for namespaces the node's operator did not bind it to; a dashboard or alert on the revisions of `prov.provenance`, `prov.demand_response`, `prov.presence_floor` or `prov.eligible`; a `HostsDecl` struct literal without `..Default::default()` | 2.44.0 (SR5): **counted in this release, refused in the next** | bind every key in `trusted_publishers` in `[hosts].publisher_namespaces` (or `Provisioner::bind_publishers`) to the namespaces, or `ns/name`s, it may provide, before upgrading to the release that refuses; watch `mycelium_artifact_publisher_unbound_total`, `_namespace_not_bound_total` and `_publisher_contested_total`; read `prov.provenance` rev 3, `prov.demand_response` rev 6, `prov.presence_floor` rev 7 and `prov.eligible` rev 7 (`namespace_not_bound`, `contested`, `policy_binding`); `..Default::default()` | **No** — nothing changes for a key the operator has not bound (it is counted and warned); a refusal at install, at the publish route (403) and at staging for a key that is bound elsewhere; `host.install_namespaced` is a new guarantee no profile requires yet; **yes** for an exhaustive `HostsDecl` literal (a new field) ([§240](#240-a-publisher-is-bound-to-the-namespaces-it-may-provide-2440-sr5)) |
 | 241 | a holder presenting a grant issued, or a possession proof made, by a binder older than 2.40.0, for arguments whose two digests differ; a standing grant request recorded by a pre-2.40.0 node; a dashboard or alert on `/stats` `legacy_digest_matches`, `provider_legacy_digest_matches`, `agent_legacy_digest_matches` or `mycelium_legacy_digest_matches_total`; code naming `DigestForm::Legacy`, the three `ExecutionAuthority::legacy_digest_matches*` methods or `MandateBinding::with_legacy_digest`; a reader of the evidence journal's `checked` | 2.44.0 (identity-and-lifecycle §9 O5): §93's window closes; `#[deprecated(since = "2.44.0")]` | upgrade every binder to 2.40.0 (`mycelium-py` 0.2.15, `mycelium-ts` 0.2.9) or later first; re-issue a grant asked for before 2.40.0; the three `/stats` fields stay, reading 0, for one release, and the metric is gone | **Yes** for code naming a deprecated item; otherwise **no** — a refusal (`BoundToOtherArguments`, or a possession mismatch) at run time ([§241](#241-a-mandate-on-the-pre-i3-arguments-digest-is-refused-93s-window-closes-2440-identity-and-lifecycle-9-o5)) |
 | 242 | a service whose principal has a client certificate on record and that calls `/mcp` `tools/call` or `/a2a` without its signer (`cs`/`cn`); an embedder sending `mcp.invoke` or `skill.invoke` through `gateway_rpc_call` as such a principal; a dashboard or alert on `/stats` `gateway_actions_unsigned`, `provider_actions_unsigned` or their `_total` metrics | 2.44.0 (identity-and-lifecycle §9 O3): §87's window closes | before upgrading, check `gateway_actions_unsigned` and `provider_actions_unsigned` are not rising while services call; give each such service its client certificate's signer (`McpClient` / `A2aClient` `signer`); read the refusals on `gateway_actions_unsigned_refused` and `provider_actions_unsigned_refused` (the window's keys read 0) | **No** — a refusal at run time, `client_signature_required`, at the gateway door and at the provider ([§242](#242-an-unsigned-call-from-a-principal-with-a-client-certificate-on-record-is-refused-client_signature_required-87s-window-closes-2440-identity-and-lifecycle-9-o3)) |
+| 245 | a reader of `GET /stats` or a dashboard keyed on its fields; an operator who deletes kept, unverified audit records to free their slots; an `AuditSink` consumer that verifies an export, or that saw two records at one `seq`; a tool that pins `audit.sink` rev 2 | unreleased (#995) | read the new `/stats` field `audit_held_slots` (alert above 0) and the `start()` error naming held slots; expect a deleted record's slot to stay skipped while its tombstone lives; expect a seq jump (`verify_linked` follows it) where a seal stepped over a held slot; read `audit.sink` rev 3 | **No** — a behaviour change at a seal and at `start()` and a new `/stats` field; the guarantee's resolution is unchanged ([§245](#245-a-slot-of-the-audit-stream-that-holds-anything-but-this-nodes-record-is-never-sealed-at-auditsink-rev-3-promises-one-record-per-seq-unreleased-995)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -9771,9 +9772,10 @@ missing domains, or relax the group with `POST /gateway/govern/topology-override
   seal moved the head in between** (two seals refused at once): then that slot stays empty and verification reports
   the gap (`SequenceGap`). Such a record is not mirrored, since its slot may be reused. A record **superseded** by a
   newer value at its key — one a member planted with a future stamp — keeps the head past the slot (verification
-  reports the gap) and is still offered to the sink, the only place it then exists — until a restart: recovery reads the
-  planted slot as free and the next seal reuses its `seq`, so the sink can then hold two validly signed records at that
-  `seq` ([#995](https://github.com/RichardTathata/mycelium/issues/995), not fixed here). A governance change whose seal
+  reports the gap) and is still offered to the sink, the only place it then exists. In this release, after a restart
+  recovery read the planted slot as free and the next seal reused its `seq`, so the sink could hold two validly signed
+  records at that `seq` ([#995](https://github.com/RichardTathata/mycelium/issues/995)); [§245](#245-a-slot-of-the-audit-stream-that-holds-anything-but-this-nodes-record-is-never-sealed-at-auditsink-rev-3-promises-one-record-per-seq-unreleased-995) fixes it: such a
+  slot is held, never sealed at again. A governance change whose seal
   fails is now counted `governance_unaudited` (it was not, under a cap). An oversized record (a large `detail` on
   `GossipAgent::audit`) is refused in every configuration.
 - **`audit.sink`** keeps its resolution (`with_audit_sink` and `[tls]`) and changes its promise to what the drain
@@ -10930,5 +10932,53 @@ variant.
   an_unsigned_call_for_a_certificate_holder_is_refused_at_the_provider both_a2a_doors_carry_a_client_signature_and_the_skill_sees_it`.
 - **Code:** `src/agent/client_sig.rs` (`at_door`, `CLIENT_SIGNATURE_REQUIRED`, `UnsignedActions`),
   `src/agent/gateway_caller.rs` (`verify_received`), `src/agent/http/node.rs` (`/stats`).
+
+Wire **v12** unchanged.
+
+## 245. A slot of the audit stream that holds anything but this node's record is never sealed at; `audit.sink` rev 3 promises one record per `seq` (unreleased, #995)
+
+**What changes.** A slot of a node's audit stream, `sys/audit/{node}/{seq:016x}`, is now **held** when it holds
+anything other than a record of that node at that seq: a value that is not a record (planted, or bytes that do not
+decode), a record naming another seq or node, or a tombstone. A held slot is never sealed at.
+
+- **At `start()`**, recovery moves the chain head past the held slots directly after the last verified record, as it
+  already moved past kept, unverified records. They are counted on `GET /stats` as **`audit_held_slots`** (new) and
+  named in an `error` log (`audit: slots after this node's chain head are held …`).
+- **At a seal**, a held slot at the head is stepped over and counted, as an unverified record already was; the chain
+  links across it by hash. Before, a seal took such a slot: garbage, a record naming another seq or node, and a
+  tombstone were read as free. Only a slot with nothing at its key is taken now.
+- **`audit.sink`** moves to **revision 3**: its promise adds that the sink receives at most one record per `seq`,
+  before or after a restart. Its resolution is unchanged.
+
+**Why.** Since 2.43.0 (§225) a seal whose record is superseded at its key — a member planted a value stamped ahead of
+the node's clock — still offers the signed record to the sink, the only place it exists. After a restart, recovery read
+the planted slot as free, put the head back on it, and the next seal reused the `seq` and was mirrored too: the sink
+held two different records at one `seq`, both validly signed by the node, which a consumer reads as a fork (#995). The
+node's promise to a sink consumer is one record per `seq`, so once it may have signed and offered a record at a `seq`
+it never signs another there. Whether it did cannot be read back from a slot holding something else, so every such slot
+is held. A tombstone is held for the same reason: a member can delete a record the node sealed and mirrored.
+
+**Who is affected.**
+- A dashboard or alert on `/stats`: one new field, `audit_held_slots`.
+- An operator who deletes kept, unverified records (`docs/operations/audit.md` §10): the delete still clears the
+  unverified report at the next restart, but the tombstone holds each slot until it ages out of the store, so no seal
+  takes it, and one directly after the head is reported held.
+- An `AuditSink` consumer: where a seal stepped over a held slot, the export's `seq` jumps; `verify_linked` follows the
+  hash link, as it does across a kept record. A consumer that holds two records at one `seq` from an earlier release
+  holds the superseded record and its reuse; the first received is the superseded one.
+- A tool that pins `audit.sink` at rev 2.
+
+**Not covered.** A held slot whose value is deleted, and whose tombstone ages out of the store (after `default_ttl` ×
+`propagation_window_secs` × 10 seconds) before a restart, reads empty, and its `seq` can be reused.
+
+**Will the compiler tell me?** **No.** A behaviour change at a seal and at `start()`, a new `/stats` field and a
+guarantee revision; no public type or signature changes.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- a_superseded_slot_is_not_reused_after_a_restart
+  recovery_treats_every_slot_not_holding_a_record_of_this_node_as_held a_planted_run_of_any_length_leaves_the_node_sealing_and_is_reported
+  recover_chain_head_anchors_at_a_checkpoint_or_reports_the_gap a_superseded_seal_still_reaches_the_sink
+  audit_chain_reads_not_configured_under_a_store_cap`.
+- **Code:** `src/agent/audit.rs` (`Slot`, `first_free`, `seal_and_write`, `recover_chain_head`, `restore_chain_head`),
+  `src/agent/http/node.rs` (`/stats`), `src/agent/guarantee.rs` (`audit.sink` rev 3).
 
 Wire **v12** unchanged.

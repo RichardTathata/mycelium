@@ -948,15 +948,16 @@ impl crate::AuditSink for SeqSink {
 /// victim seals there is `Superseded` and exists in no store. The seal answers `Err` (it is not in the chain, and the
 /// head stays past the slot — not this node's to take again), but the record is still offered to the sink, the only
 /// place it can then exist. Seen failing first: the superseded record was not mirrored (the sink received seq 1 only).
+/// Since #995 a value already at the slot is held and the seal never chooses it, so the value is planted in the race
+/// between the seal's choice and its write (`audit::test_hooks::PLANT_BEFORE_WRITE`).
 #[cfg(feature = "compliance")]
 #[tokio::test]
 async fn a_superseded_seal_still_reaches_the_sink() {
     let got = Arc::new(std::sync::Mutex::new(Vec::new()));
     let (agent, id, cert_dir) = audit_node("audit-superseded", Some(Arc::new(SeqSink(Arc::clone(&got))))).await;
-    let ahead = mycelium_core::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + 3_600_000, 0);
-    let planted = mycelium_core::framing::make_gossip_update_stamped(
-        &id, 3, Arc::from(crate::agent::audit::audit_key(&id, 0).as_str()), bytes::Bytes::from_static(b"planted"), false, ahead);
-    crate::store::apply_and_notify(&agent.task_ctx.kv_state, &planted);
+    // The planted value lands between the seal's choice of slot 0 and its write: a value already at a slot when a seal
+    // looks is held, and never chosen (#995).
+    crate::agent::audit::test_hooks::PLANT_BEFORE_WRITE.pin().insert(id.to_string(), ());
 
     let superseded = agent.audit(crate::AuditAction::Admin, "op", "superseded", crate::AuditOutcome::Success, None);
     assert!(superseded.is_err(), "the record is not in the chain: {superseded:?}");

@@ -62,33 +62,67 @@ pub(crate) struct AuditChainState {
     /// The unverified records as sorted, disjoint, inclusive seq runs — so a run a seal later steps
     /// over is not counted twice.
     pub(crate) unverified_runs: Vec<(u64, u64)>,
+    /// How many slots of this node's stream were skipped because they are **held** — by a value that is not a record
+    /// of this node at that seq (a planted value, bytes that do not decode, a record naming another seq or node) or by
+    /// a tombstone (#995; `GET /stats` `audit_held_slots`). This node may have signed and offered a record at such a
+    /// slot before (a seal `Superseded` there is still mirrored), so it never seals there.
+    pub(crate) held_count: u64,
+    /// The held slots as sorted, disjoint, inclusive seq runs, reported beside `unverified_runs`.
+    pub(crate) held_runs: Vec<(u64, u64)>,
+}
+
+/// Merge `lo..=hi` into sorted, disjoint, inclusive `runs`; returns how many of its seqs were not already in them.
+/// Cost: a binary search plus the runs it merges.
+fn merge_run(runs: &mut Vec<(u64, u64)>, lo: u64, hi: u64) -> u64 {
+    let i = runs.partition_point(|&(_, h)| h.saturating_add(1) < lo);
+    let (mut new_lo, mut new_hi) = (lo, hi);
+    let mut already = 0u64;
+    let mut j = i;
+    while j < runs.len() && runs[j].0 <= hi.saturating_add(1) {
+        let (a, b) = runs[j];
+        let (ol, oh) = (a.max(lo), b.min(hi));
+        if ol <= oh { already += oh - ol + 1; }
+        new_lo = new_lo.min(a);
+        new_hi = new_hi.max(b);
+        j += 1;
+    }
+    runs.splice(i..j, [(new_lo, new_hi)]);
+    (hi - lo + 1).saturating_sub(already)
 }
 
 impl AuditChainState {
     pub(crate) fn new() -> Self {
-        Self { next_seq: 0, last_hash: [0u8; 32], unverified: None, unverified_count: 0, malformed: 0, unverified_runs: Vec::new() }
+        Self {
+            next_seq: 0, last_hash: [0u8; 32], unverified: None, unverified_count: 0, malformed: 0,
+            unverified_runs: Vec::new(), held_count: 0, held_runs: Vec::new(),
+        }
     }
 
     /// Record the unverified seqs `lo..=hi`: merged into the runs, the count raised by what was not
-    /// already counted, the range widened. Cost: a binary search plus the runs it merges.
+    /// already counted, the range widened.
     pub(crate) fn add_unverified(&mut self, lo: u64, hi: u64) {
-        let i = self.unverified_runs.partition_point(|&(_, h)| h.saturating_add(1) < lo);
-        let (mut new_lo, mut new_hi) = (lo, hi);
-        let mut already = 0u64;
-        let mut j = i;
-        while j < self.unverified_runs.len() && self.unverified_runs[j].0 <= hi.saturating_add(1) {
-            let (a, b) = self.unverified_runs[j];
-            let (ol, oh) = (a.max(lo), b.min(hi));
-            if ol <= oh { already += oh - ol + 1; }
-            new_lo = new_lo.min(a);
-            new_hi = new_hi.max(b);
-            j += 1;
-        }
-        self.unverified_runs.splice(i..j, [(new_lo, new_hi)]);
-        self.unverified_count = self.unverified_count.saturating_add((hi - lo + 1).saturating_sub(already));
+        let added = merge_run(&mut self.unverified_runs, lo, hi);
+        self.unverified_count = self.unverified_count.saturating_add(added);
         let first = self.unverified_runs.first().map(|r| r.0).unwrap_or(lo);
         let last = self.unverified_runs.last().map(|r| r.1).unwrap_or(hi);
         self.unverified = Some((first, last));
+    }
+
+    /// Record the held slots `lo..=hi` (#995): merged into the runs, the count raised by what was not already counted.
+    pub(crate) fn add_held(&mut self, lo: u64, hi: u64) {
+        let added = merge_run(&mut self.held_runs, lo, hi);
+        self.held_count = self.held_count.saturating_add(added);
+    }
+
+    /// Report the occupied runs a seal or a recovery stepped over, each by what occupies it.
+    fn add_occupied(&mut self, runs: &[(u64, u64, Slot)]) {
+        for &(lo, hi, slot) in runs {
+            match slot {
+                Slot::Record => self.add_unverified(lo, hi),
+                Slot::Held => self.add_held(lo, hi),
+                Slot::Free => {}
+            }
+        }
     }
 }
 
@@ -316,16 +350,57 @@ pub trait AuditSink: Send + Sync + 'static {
 /// How many times a seal looks for a free slot outside the audit lock before it finds one under it.
 const MAX_SEAL_ATTEMPTS: u32 = 8;
 
-/// Whether `seq`'s slot in this node's stream holds a record of this node at that seq — what a seal
-/// must not overwrite. Garbage at the key, or a record naming another seq or node, is not a record of
-/// the stream (`read_stream_checked`) and occupies nothing.
-fn slot_holds_record(ctx: &TaskCtx, seq: u64) -> bool {
-    // (The same rule `read_stream_checked` reads a stream by.)
+/// What a slot of this node's own stream holds, as a seal or a recovery decides whether it may take it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    /// Nothing is at the key — the only slot a seal takes.
+    Free,
+    /// A record of this node at that seq (the rule `read_stream_checked` reads a stream by). Past the verified head it
+    /// is one that does not verify: kept, reported unverified, never sealed over (post-360 plan row Q).
+    Record,
+    /// Anything else (#995): a value that is not a record of this node at that seq — planted, undecodable, or naming
+    /// another seq or node — or a tombstone. **Held, never sealed at:** this node may have signed and offered a record
+    /// at that seq before (a seal `Superseded` by a planted value is still mirrored to the sink; a member can delete a
+    /// record it sealed), and its promise to a sink consumer is one record per seq.
+    Held,
+}
+
+/// What `seq`'s slot in this node's stream holds (see [`Slot`]).
+fn slot(ctx: &TaskCtx, seq: u64) -> Slot {
     let key = audit_key(&ctx.node_id, seq);
-    ctx.kv_state.store.pin().get(key.as_str())
-        .and_then(|e| e.data.clone())
-        .and_then(|b| SignedAuditRecord::decode(&b))
-        .is_some_and(|sr| sr.record.seq == seq && sr.record.node_id == ctx.node_id)
+    let guard = ctx.kv_state.store.pin();
+    let Some(entry) = guard.get(key.as_str()) else { return Slot::Free };
+    match entry.data.as_deref().and_then(SignedAuditRecord::decode) {
+        Some(sr) if sr.record.seq == seq && sr.record.node_id == ctx.node_id => Slot::Record,
+        _ => Slot::Held,
+    }
+}
+
+/// The sequence is exhausted: a record would wrap onto genesis.
+fn exhausted(ctx: &TaskCtx) -> crate::error::GossipError {
+    tracing::error!(node = %ctx.node_id, "audit: the sequence is exhausted; refusing to seal (a record would wrap onto genesis)");
+    crate::error::GossipError::InvalidField { field: "audit", reason: "the audit sequence is exhausted".into() }
+}
+
+/// Occupied seq runs, `(lo, hi, what occupies them)`, inclusive and in order.
+type OccupiedRuns = Vec<(u64, u64, Slot)>;
+
+/// The first free slot at or after `from`, slot by slot (one O(1) lookup per occupied slot), with the occupied runs
+/// stepped over, each by what occupies it. `None` when the sequence runs out first.
+fn first_free(ctx: &TaskCtx, from: u64) -> Option<(u64, OccupiedRuns)> {
+    let mut runs: OccupiedRuns = Vec::new();
+    let mut seq = from;
+    loop {
+        let s = slot(ctx, seq);
+        if s == Slot::Free {
+            return Some((seq, runs));
+        }
+        match runs.last_mut() {
+            Some((_, hi, kind)) if *kind == s && hi.checked_add(1) == Some(seq) => *hi = seq,
+            _ => runs.push((seq, seq, s)),
+        }
+        seq = seq.checked_add(1)?;
+    }
 }
 
 /// Seal one event into `ctx`'s tamper-evident audit chain and write it to
@@ -358,41 +433,32 @@ pub(crate) fn seal_and_write(
     // that must be serialised (each record's prev_hash is the prior record's
     // content hash). Signing and the KV write happen *outside* the lock.
     // Post-360 plan row Q: never seal over an existing record, and never refuse because of planted
-    // ones. The lock is held only for an O(1) check of the head's slot. If a record of this node
-    // already occupies it (one recovery could not verify — kept, reported), the first free slot after
-    // it is found **outside the lock**, slot by slot from the head (one O(1) lookup per occupied
-    // slot — O(run), not O(stream)); the head moves there, the skipped run is reported with the other
-    // unverified records, and the chain links across it by hash. Garbage at a key is not a record and
-    // occupies nothing. The sequence never wraps. Scan-then-recheck is retried at most
-    // `MAX_SEAL_ATTEMPTS` times; past that (seals racing to move the head), the race is reported and
-    // the free slot is found under the lock — never a refusal, never an unbounded loop.
+    // ones. The lock is held only for an O(1) check of the head's slot. If it is occupied — by a record
+    // of this node (one recovery could not verify — kept, reported) or held by anything else (#995: a
+    // value that is not a record of this node, or a tombstone; see `Slot::Held`) — the first free slot
+    // after it is found **outside the lock**, slot by slot from the head (one O(1) lookup per occupied
+    // slot — O(run), not O(stream)); the head moves there, the skipped run is reported (records with
+    // the unverified ones, held slots beside them), and the chain links across it by hash. Only a
+    // slot with nothing at its key is taken. The sequence never wraps. Scan-then-recheck is retried at
+    // most `MAX_SEAL_ATTEMPTS` times; past that (seals racing to move the head), the race is reported
+    // and the free slot is found under the lock — never a refusal, never an unbounded loop.
     let mut fields = Some((principal.into(), target.into(), detail));
     let mut attempts = 0u32;
     let (record, key, content) = loop {
         let start = {
             let mut guard = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
             let mut seq = guard.next_seq;
-            if attempts >= MAX_SEAL_ATTEMPTS && slot_holds_record(ctx, seq) {
+            if attempts >= MAX_SEAL_ATTEMPTS && slot(ctx, seq) != Slot::Free {
                 let from = seq;
-                while slot_holds_record(ctx, seq) {
-                    seq = match seq.checked_add(1) {
-                        Some(n) => n,
-                        None => {
-                            tracing::error!(node = %ctx.node_id, "audit: the sequence is exhausted; refusing to seal (a record would wrap onto genesis)");
-                            return Err(crate::error::GossipError::InvalidField { field: "audit", reason: "the audit sequence is exhausted".into() });
-                        }
-                    };
-                }
+                let (free, runs) = first_free(ctx, from).ok_or_else(|| exhausted(ctx))?;
+                seq = free;
                 guard.next_seq = seq;
-                guard.add_unverified(from, seq - 1);
+                guard.add_occupied(&runs);
                 tracing::warn!(node = %ctx.node_id, attempts, from, to = seq - 1,
-                    "audit: the head kept moving while this seal looked for a free slot; found it under the lock, past {} slots held by records that do not verify", seq - from);
+                    "audit: the head kept moving while this seal looked for a free slot; found it under the lock, past {} occupied slots", seq - from);
             }
-            if !slot_holds_record(ctx, seq) {
-                let Some(after) = seq.checked_add(1) else {
-                    tracing::error!(node = %ctx.node_id, "audit: the sequence is exhausted; refusing to seal (a record would wrap onto genesis)");
-                    return Err(crate::error::GossipError::InvalidField { field: "audit", reason: "the audit sequence is exhausted".into() });
-                };
+            if slot(ctx, seq) == Slot::Free {
+                let Some(after) = seq.checked_add(1) else { return Err(exhausted(ctx)) };
                 let (principal, target, detail) = fields.take().expect("taken once, on the iteration that breaks");
                 let record = AuditRecord {
                     node_id:   ctx.node_id.clone(),
@@ -414,23 +480,15 @@ pub(crate) fn seal_and_write(
         };
         attempts += 1;
         // Outside the lock: the first free slot at or after `start`, slot by slot.
-        let mut free = start;
-        while slot_holds_record(ctx, free) {
-            free = match free.checked_add(1) {
-                Some(n) => n,
-                None => {
-                    tracing::error!(node = %ctx.node_id, "audit: the sequence is exhausted; refusing to seal (a record would wrap onto genesis)");
-                    return Err(crate::error::GossipError::InvalidField { field: "audit", reason: "the audit sequence is exhausted".into() });
-                }
-            };
-        }
+        let (free, runs) = first_free(ctx, start).ok_or_else(|| exhausted(ctx))?;
         let mut guard = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
         if guard.next_seq == start && free > start {
             guard.next_seq = free;
             let run = free - start;
-            guard.add_unverified(start, free - 1);
-            tracing::error!(node = %ctx.node_id, skipped = run, from = start, to = free - 1,
-                "audit: sealing past {run} slots (seqs {start}..={}) held by records of this node that do not verify; they are kept and reported, never sealed over", free - 1);
+            guard.add_occupied(&runs);
+            tracing::error!(node = %ctx.node_id, skipped = run, from = start, to = free - 1, runs = runs.len(),
+                "audit: sealing past {run} slots (seqs {start}..={}) occupied by records of this node that do not verify or held by \
+                 values that are not its records (or tombstones); they are kept and reported, never sealed over", free - 1);
         }
         // Loop: the head's slot is checked again under the lock (another seal may have moved it).
     };
@@ -447,6 +505,8 @@ pub(crate) fn seal_and_write(
     // - A newer value already at the key (`Superseded`, e.g. one a member planted with a future stamp) keeps the head
     //   where it is: the slot is not this node's to take again, and verification reports the gap. The signed record
     //   is still offered to the sink, the only place it can then exist.
+    #[cfg(test)]
+    test_hooks::plant_before_write(ctx, &key);
     let (_, applied) = mycelium_core::ops::kv_set_reporting(&ctx.core, key.into(), signed.encode());
     let kept = applied.is_some_and(|a| a.is_current());
     let superseded = applied == Some(mycelium_core::receipt::LocalApplication::Superseded);
@@ -468,6 +528,25 @@ pub(crate) fn seal_and_write(
         });
     }
     Ok(content)
+}
+
+/// Test hooks.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    /// Per node (#995): a value stamped an hour ahead of the clock is planted at the sealed record's key after the seal
+    /// chose its slot and before it writes — the race in which a seal is still `Superseded`, now that a seal never
+    /// chooses a held slot. Taken once.
+    pub(crate) static PLANT_BEFORE_WRITE: std::sync::LazyLock<papaya::HashMap<String, ()>> = std::sync::LazyLock::new(papaya::HashMap::new);
+
+    pub(super) fn plant_before_write(ctx: &super::TaskCtx, key: &str) {
+        if PLANT_BEFORE_WRITE.pin().remove(&ctx.node_id.to_string()).is_none() {
+            return;
+        }
+        let ahead = mycelium_core::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + 3_600_000, 0);
+        let planted = mycelium_core::framing::make_gossip_update_stamped(
+            &ctx.node_id, 3, std::sync::Arc::from(key), bytes::Bytes::from_static(b"planted"), false, ahead);
+        crate::store::apply_and_notify(&ctx.kv_state, &planted);
+    }
 }
 
 /// SOC 2 WS-C: offer a sealed record to the external sink (SIEM/WORM), off the write path via a bounded drain
@@ -768,6 +847,10 @@ pub(crate) struct RecoveredHead {
     pub(crate) malformed: u64,
     /// The unverified seqs as sorted, disjoint, inclusive runs.
     pub(crate) unverified_runs: Vec<(u64, u64)>,
+    /// The held slots the head was moved past (#995; see `Slot::Held`), as sorted, disjoint, inclusive runs.
+    pub(crate) held_runs: Vec<(u64, u64)>,
+    /// How many slots `held_runs` covers.
+    pub(crate) held_count: u64,
 }
 
 /// Fold this node's **own** persisted stream to the chain head a restart must resume from.
@@ -782,10 +865,15 @@ pub(crate) struct RecoveredHead {
 /// (`prune_to_checkpoint`), at the checkpoint whose boundary is the first present record; with no
 /// record at all, at the newest checkpoint — and walks forward through [`verify_chain_keys`] one
 /// record at a time under the retained key set. The head is the end of the **longest verified
-/// prefix**; the first record that does not verify is returned in `unverified` and the head stops
-/// before it, so a forged record seeds nothing — the next seal takes its `seq` and overwrites it,
-/// which the caller logs by name. `None` when there is nothing to recover: no key to verify under
-/// (no `tls` — nothing could have been sealed), or no record and no checkpoint.
+/// prefix**; the first record that does not verify is returned in `unverified`, so a forged record
+/// seeds nothing. **Then the head moves past every occupied slot directly after it** — a record of
+/// this node that does not verify (kept, reported unverified; post-360 plan row Q) or a slot held by
+/// anything else, a value that is not a record of this node or a tombstone (#995, `Slot::Held`:
+/// this node may have signed and offered a record there before the restart, and it promises a sink
+/// consumer one record per seq) — so the next seal never takes a slot something occupies. Only the
+/// contiguous run after the head is passed, never a far-away value. `None` when there is nothing to
+/// recover: no key to verify under (no `tls` — nothing could have been sealed), or no record, no
+/// checkpoint and nothing at genesis's slot.
 pub(crate) fn recover_chain_head(ctx: &TaskCtx) -> Option<RecoveredHead> {
     let node = &ctx.node_id;
     let keys = super::helpers::history_verifying_keys(ctx, node);
@@ -793,15 +881,25 @@ pub(crate) fn recover_chain_head(ctx: &TaskCtx) -> Option<RecoveredHead> {
         return None;
     }
     let (records, malformed) = read_stream_checked(ctx, node);
-    let (anchor_seq, anchor_prev) = anchor(ctx, node, &keys, &records)?;
+    let (anchor_seq, anchor_prev) = match anchor(ctx, node, &keys, &records) {
+        Some(a) => a,
+        // No record and no checkpoint — but genesis's slot is held (#995: a seal superseded at seq 0 was still
+        // offered to the sink), so there is a head to move past it.
+        None if slot(ctx, 0) != Slot::Free => (0, [0u8; 32]),
+        None => return None,
+    };
     let seg = walk(&records, node, &keys, anchor_seq, anchor_prev);
-    // The head is the last verified record (or the anchor). The next seal takes the slot after it,
-    // and `seal_and_write` skips past any slot a kept, unverified record occupies — so only a
-    // contiguous run directly after the head is ever passed, never a far-away record.
-    let (next_seq, last_hash) = match seg.head {
+    // The head is the last verified record (or the anchor); the next seal takes the first free slot after
+    // it. Only the contiguous run directly after the head is passed, never a far-away value. The records in
+    // that run are among `seg.unverified`; the held slots are reported beside them.
+    let (head_next, last_hash) = match seg.head {
         Some((seq, hash)) => (seq.saturating_add(1), hash),
         None => (anchor_seq, anchor_prev),
     };
+    // At the end of the sequence there is no free slot: the head stays, and the first seal refuses (exhausted).
+    let (next_seq, occupied) = first_free(ctx, head_next).unwrap_or((head_next, Vec::new()));
+    let held_runs: Vec<(u64, u64)> = occupied.iter().filter(|r| r.2 == Slot::Held).map(|&(lo, hi, _)| (lo, hi)).collect();
+    let held_count = held_runs.iter().map(|&(lo, hi)| hi - lo + 1).sum();
     let unverified_range = seg.unverified.first().zip(seg.unverified.last()).map(|(a, b)| (*a, *b));
     let mut unverified_runs: Vec<(u64, u64)> = Vec::new();
     for &q in &seg.unverified {
@@ -819,6 +917,8 @@ pub(crate) fn recover_chain_head(ctx: &TaskCtx) -> Option<RecoveredHead> {
         unverified_count: seg.unverified.len() as u64,
         malformed,
         unverified_runs,
+        held_runs,
+        held_count,
     })
 }
 
@@ -835,6 +935,15 @@ pub(crate) fn restore_chain_head(ctx: &TaskCtx) {
         guard.unverified_count = head.unverified_count;
         guard.malformed = head.malformed;
         guard.unverified_runs = head.unverified_runs.clone();
+        guard.held_runs = head.held_runs.clone();
+        guard.held_count = head.held_count;
+    }
+    if head.held_count > 0 {
+        tracing::error!(node = %ctx.node_id, slots = head.held_count, runs = head.held_runs.len(), first = ?head.held_runs.first(), next_seq = head.next_seq,
+            "audit: slots after this node's chain head are held by values that are not its records, or by tombstones; it may \
+             have signed and offered a record at each before the restart (a seal superseded by a planted value is still \
+             mirrored), so sealing resumes past them and never reuses their seqs (counted in audit_held_slots; \
+             docs/operations/audit.md §6)");
     }
     if head.malformed > 0 {
         tracing::error!(node = %ctx.node_id, keys = head.malformed,

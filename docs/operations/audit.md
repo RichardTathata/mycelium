@@ -42,7 +42,13 @@ untouched and reported — an `error` log naming the node and the seq range, `GE
 `audit_unverified` — and a seal skips any slot such a record occupies, linking across it by hash (only
 the contiguous run of occupied slots after the head is passed; a far-away record is never followed;
 the sequence never wraps). Only `{seq:016x}` keys whose record names that seq are read as records;
-anything else under the stream is counted (`audit_malformed_keys`) and ignored. A stream reads
+anything else under the stream is counted (`audit_malformed_keys`) and ignored. **A slot is never sealed
+at twice** (#995, [deprecations §245](../guide/deprecations.md)): a slot that holds anything other than a
+record of this node — a planted value, bytes that do not decode, a record naming another seq or node — or a
+tombstone is **held**. The node may have signed a record there and offered it to the sink before the restart (a
+seal a planted value superseded is still mirrored), so recovery moves the head past the held slots directly after
+it, and a seal steps over one exactly as over an unverified record; each is counted on `GET /stats`
+`audit_held_slots` and named in an `error` log at `start()`. A stream reads
 **segment by segment** (`GossipAgent::audit_segments`, `GET /gateway/audit` `segments`): the verified
 prefix and the tail linked to it verify; the planted records do not. `audit_prune_to_checkpoint`
 prunes only records that verify. Without persistence there
@@ -215,7 +221,12 @@ at a restart if its WAL append was dropped (the WAL's `dropped_appends`). Alert 
 re-export from the chain from the first missing `seq`. That is what the guarantee
 [`audit.sink`](../reference/guarantee-catalogue.md#audit.sink) promises since rev 2
 ([deprecations §225](../guide/deprecations.md)): a best-effort mirror whose losses are counted, not
-every record mirrored.
+every record mirrored. Since rev 3 ([§245](../guide/deprecations.md), #995) it also promises **at most one record
+per `seq`**: a record a planted value superseded at its key reaches the sink and is in no store, and its slot is
+held, never sealed at again, across restarts. The one way a `seq` can still be reused: the held value is deleted
+and its tombstone ages out of the store (after `default_ttl` × `propagation_window_secs` × 10 seconds) before a
+restart, so the slot reads empty. A consumer that receives a second record at a `seq` it holds should keep both
+and treat it as an incident.
 
 ## 5. Retention — checkpoint, export, prune (SOC 2 WS-D)
 
@@ -258,7 +269,8 @@ by design (the chain is meant to notice).
 | `verified: false`, `BrokenLink`/`BadSignature` | records tampered or store hand-edited | treat as an incident; cite the offending `seq` + `content_hash` |
 | trail not shrinking | by design — no time-eviction of live keys | export + size the store; see §4 |
 | `audit()` errors "the store did not keep the sealed record"; `governance_unaudited` rising | the live-entry cap (`max_store_entries`) refused the record's new key — nothing was sealed, and the head is put back so no gap is left, unless another seal moved it in between (then `audit_verify` reports a `SequenceGap` at that slot) (#989); also an oversized `detail`, refused in any configuration; `audit.chain` reads `not_configured` on a capped node | raise or remove the cap (`0` = none); keep `detail` small |
-| `audit_verify` reports a gap at a slot holding a non-record value | a member planted a newer value at `sys/audit/{node}/{seq}`; the seal answered an error and the record went to the sink only. After a restart, recovery reads that slot as free and the next seal reuses its `seq`, so the sink can hold two validly signed records at one `seq` ([#995](https://github.com/RichardTathata/mycelium/issues/995)) | treat as an incident; the first record at that `seq` in the sink's archive is the superseded one |
+| `audit_verify` reports a gap at a slot holding a non-record value; `audit()` errored with "a newer value at its key" | a member planted a newer value at `sys/audit/{node}/{seq}` while the node sealed there; the seal answered an error and the record went to the sink only. The slot is held: no seal takes its `seq` again, after a restart either ([#995](https://github.com/RichardTathata/mycelium/issues/995), §245) | treat as an incident; the sink's record at that `seq` is the superseded one, and the chain links across the slot by hash |
+| `audit_held_slots` above 0 on `/stats`; at `start()`: `audit: slots after this node's chain head are held …` | a slot of the node's stream holds something that is not its record — a planted value, bytes that do not decode, a record naming another seq or node — or a tombstone (a member deleted a record). Each is skipped and counted; none is sealed at, since the node may have signed and offered a record there (#995) | treat as an incident; read the slot's value (`agent.kv().get(&mycelium::audit_key(&node, seq))`) and compare the sink's archive at that `seq` |
 | `audit_sink_unmirrored` rising on `/stats` | the sink is slower than sealing (4096 queued), or records were queued at shutdown | re-export the missing `seq`s from `sys/audit/`; make `export` non-blocking |
 | at `start()`: `audit: the persisted stream stops verifying at …` | a record in this node's own persisted stream did not verify (planted, edited, or signed by a key since revoked — see §1 on rotate-and-revoke) — the head resumed after the verified prefix and the next seal overwrote it | treat as an incident; the log names the `seq`; the overwritten bytes survive in `snapshot.bin`/`wal.bin` only until the next periodic snapshot compacts them — copy the persistence directory first |
 
@@ -405,16 +417,18 @@ enforcement point does not see. **Never read silence as an all-clear.**
 - **A planted run never stops sealing.** When records of the node it cannot verify occupy the slots after the chain
   head, the seal finds the first free slot outside the audit lock — one ordered pass over the stream; the lock is held
   only for an O(1) check of the head's slot per attempt — seals there, links by hash, and reports the run with the
-  other unverified records. Garbage at a key is not a record and occupies nothing. (That rule could overwrite a
-  genuine record only on a node downgraded across a change of the audit record's format, which would read its own
-  newer records as garbage — an unsupported downgrade.) The look-ahead costs one O(1) lookup per occupied slot, not a
+  other unverified records. Since #995 garbage, a record naming another seq or node, and a tombstone are not free
+  either: such a slot is held, stepped over the same way and counted (`audit_held_slots`); only a slot with nothing
+  at its key is sealed at. The look-ahead costs one O(1) lookup per occupied slot, not a
   read of the stream, and scan-then-recheck is retried at most 8 times before the free slot is found under the lock
   (the race reported); a seal never refuses and never loops unbounded.
 - **Kept, unverified records stay until an operator removes them.** Neither recovery, sealing nor
   `audit_prune_to_checkpoint` deletes them. To remove them: read the seqs from `GossipAgent::audit_segments(node)`
   (`unverified`), or `GET /gateway/audit` (`segments.unverified_seqs`); keep a copy as evidence; then delete each with
   the embedded API, `agent.kv().delete(mycelium::audit_key(&node, seq))` (the gateway's KV routes refuse the owned
-  `sys/` namespaces). Removing them clears the report at the next restart, and frees the slots the next seals skip.
+  `sys/` namespaces). Removing them clears the unverified report at the next restart. It does not free the slots:
+  the tombstone a delete leaves still holds each one (#995 — the node may have signed a record there), so no seal
+  takes it, and one directly after the head is reported held instead, until the tombstone ages out of the store.
 - **A pruned stream whose boundary record was removed** anchors at the newest checkpoint below its first record, so
   numbering resumes at that boundary — not at genesis, among exported and pruned slots.
 - **The anchor.** `verify_linked` takes the anchor `(seq, prev_hash)` from the caller: take it from a checkpoint whose

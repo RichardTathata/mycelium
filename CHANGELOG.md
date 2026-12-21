@@ -9,6 +9,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **An audit record's `seq` is never reused, so a sink never holds two records at one `seq`** (#995, `deprecations.md`
+  §245). A slot of a node's audit stream that holds anything but its record at that seq — a planted value, bytes that
+  do not decode, a record naming another seq or node — or a tombstone is held: recovery at `start()` moves the chain
+  head past it and a seal steps over it, as over a kept, unverified record. Before, both read such a slot as free, so
+  after a restart a seal reused the `seq` of a record a planted value had superseded, which the sink already held.
+  Counted on `GET /stats` as `audit_held_slots` (new); `audit.sink` moves to rev 3 (at most one record per `seq`).
+
 ## [2.44.0] — 2026-12-21
 
 Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, with **source breaks** for an

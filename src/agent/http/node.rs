@@ -555,13 +555,16 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         // sealed over).
         #[cfg(feature = "compliance")]
         {
-            let (unverified, count, malformed) = {
+            let (unverified, count, malformed, held) = {
                 let g = ctx.agent_ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
-                (g.unverified, g.unverified_count, g.malformed)
+                (g.unverified, g.unverified_count, g.malformed, g.held_count)
             };
             body["audit_unverified_records"] = json!(count);
             body["audit_unverified_from_seq"] = json!(unverified.map(|(a, _)| a));
             body["audit_malformed_keys"] = json!(malformed);
+            // #995: slots of this node's stream held by a value that is not its record, or by a tombstone — skipped,
+            // never sealed at (this node may have signed and offered a record there before).
+            body["audit_held_slots"] = json!(held);
             // #989: sealed records the attached sink never received (channel full or closed, or queued at shutdown).
             body["audit_sink_unmirrored"] = json!(ctx.agent_ctx.audit_sink_unmirrored.load(std::sync::atomic::Ordering::Relaxed));
         }

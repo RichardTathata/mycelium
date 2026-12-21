@@ -1183,8 +1183,11 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
         // Rev 2 (#989, §225): the promise states what the drain keeps. The mirror is best-effort — a bounded channel, a
         // drain that stops at shutdown — and no setting makes it more, so rev 2 promises that a record the sink did not
         // receive is counted and stays in the chain; rev 1 promised every record mirrored. The resolution is unchanged.
-        g("audit.sink", 2, "audit", Node,
-          "sealed records are offered to an external sink (SIEM / WORM), original bytes kept, through a bounded drain off the write path — a record the sink did not receive (the drain full or closed, still queued at shutdown, or a sink attached after `start()`, which has no drain) is counted on `/stats` as `audit_sink_unmirrored` and stays in the chain, which is authoritative and re-exportable from `sys/audit/`. **Not covered:** copies still queued when `export` panics (the drain ends) or when `shutdown_with_timeout` aborts the drain are lost uncounted; a record superseded by a newer value at its key is mirrored but is not in the chain, and after a restart its `seq` can be reused, so the sink can hold two records at one `seq` (#995)",
+        // Rev 3 (#995, §245): one record per `seq`. A record superseded at its slot is still mirrored, and a slot held
+        // by a value that is not this node's record, or by a tombstone, is never sealed at again — after a restart
+        // too; rev 2 said the `seq` could be reused after a restart.
+        g("audit.sink", 3, "audit", Node,
+          "sealed records are offered to an external sink (SIEM / WORM), original bytes kept, through a bounded drain off the write path — a record the sink did not receive (the drain full or closed, still queued at shutdown, or a sink attached after `start()`, which has no drain) is counted on `/stats` as `audit_sink_unmirrored` and stays in the chain, which is authoritative and re-exportable from `sys/audit/`; the sink receives at most one record per `seq`: a slot held by a value that is not this node's record, or by a tombstone, is skipped and never sealed at, before or after a restart, and counted on `/stats` as `audit_held_slots` (a record superseded by a newer value at its key is mirrored but is not in the chain). **Not covered:** copies still queued when `export` panics (the drain ends) or when `shutdown_with_timeout` aborts the drain are lost uncounted; a held slot whose value is deleted and whose tombstone ages out of the store before a restart reads free, and its `seq` can then be reused",
           "`compliance`; `[tls]`; `with_audit_sink`",
           &["lifecycle (sink drain)"], "docs/operations/audit.md",
           gateway_role,
@@ -1684,7 +1687,7 @@ mod tests {
         let failure = check(&r, &SECURE_SINGLE_DOMAIN).unwrap_err();
         assert!(failure.unmet.iter().any(|(i, ..)| *i == "audit.chain"), "a profile requiring it refuses: {failure}");
         let sink = r.entry("audit.sink").unwrap();
-        assert_eq!(sink.revision, 2);
+        assert_eq!(sink.revision, 3);
         assert!(sink.promise.contains("audit_sink_unmirrored"), "the sink's promise states the count: {}", sink.promise);
     }
 
