@@ -270,8 +270,8 @@ decider without the scope, a replay the start fence cannot vouch for — and eac
 authority: the node decided that a decider's decision carries none here. So each is recorded (#911): a `Decided`
 record with verdict `deny`, or `indeterminate` where authority could not be established, execution `none`, and
 `checked` = `["refused before the evaluator: {code}"]`, so it is never mistaken for a policy's decision. Only the
-routes' discovery and shape refusals — `unknown_request`, `not_issued`, `bad_request` — and a decision still in
-flight stay unrecorded.
+routes' discovery and shape refusals — `unknown_request`, `not_issued`, `not_a_member`, `bad_request` — and a decision
+still in flight stay unrecorded.
 
 Act 6 is the failure mode a streaming edge invites. A refusal that simply dropped the subscription
 would leave the client waiting on silence, which is indistinguishable from a slow skill; instead it

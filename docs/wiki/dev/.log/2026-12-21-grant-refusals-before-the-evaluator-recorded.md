@@ -24,6 +24,11 @@ evaluator attached — writes a `Decided` record through `ae_record`: execution 
   relay replaying one genuine signed decision (`already_answered` each time) would otherwise fill the decider's history
   with denials, evicting its permits and leaving its history-limited rules `Indeterminate`. The decider stays in
   `signed_decision`.
+- **A record of a refusal must not itself be a door** (#1078's review, M1, M2): a signed body that did not verify is
+  the caller's text, so its record keeps a digest and bounded fields, never the body; the detail is cut to 512 bytes
+  and logged as a `Debug` field (a newline in a decider forged log lines when it was the format string); the routes
+  take a 64 KiB body. And a verdict resting on unsigned KV bytes — `already_answered` from `…/issued`,
+  `already_revoked`, a record's own expiry — is `Indeterminate`: any member can write them.
 - **Not bounded:** nothing limits how many evidence records a caller can cause, at these routes or at `/mcp` and `/a2a`
   (`what-is-proven.md`, `evidence-journal-not-bounded`).
 
