@@ -29,7 +29,7 @@ external security review of 2026-12-17, all ten rows closed on evidence:** every
 public (SR1, #1038–#1040, #1042, §233); URL normalisation and authorisation agree, by property test (SR2); the
 capability host's confinement reported as core guarantees and required by both production profiles (SR3, §234); an
 audit of capability installation (SR4); a publisher bound to the namespaces it may provide, counted and warned now and
-refused next release (SR5, #1058, §240; the refusal is #1060); a shadow keeps its own state (SR6, #1055, §237); a provisioner's trust lists
+refused next release (SR5, #1058, #1059, §240; the refusal is #1060); a shadow keeps its own state (SR6, #1055, §237); a provisioner's trust lists
 fixed after its first round (SR7, #1056, §238); `provision_for` deprecated for `resolve_trusted` (SR8, #1057, §239); a
 catalogue line in a substrate namespace never installed (SR9, #1051, §235); an installed tool registers only into a
 vacant MCP name (SR10, #1052, §236). **Identity-and-lifecycle:** §9 O3 refuses an unsigned call from a principal with a
