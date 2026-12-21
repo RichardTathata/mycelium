@@ -490,7 +490,7 @@ mod tests {
             let publisher_hex: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
             let place = dir.join("placed");
             let units = NodeCapabilityConfig::from_toml_str(&format!(
-                "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\nplacement_root=\"{}\"\n[[presence]]\nns=\"data\"\nname=\"pack\"\nmin_providers=1\n",
+                "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\npublisher_namespaces={{\"ed25519:{publisher_hex}\"=[\"data\"]}}\nplacement_root=\"{}\"\n[[presence]]\nns=\"data\"\nname=\"pack\"\nmin_providers=1\n",
                 place.display()
             )).unwrap();
             let node = agent(alloc_port(), Some(seed.node_id().to_socket_addr().port())).await;

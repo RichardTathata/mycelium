@@ -525,15 +525,15 @@ impl Stem {
                         .collect::<Result<Vec<_>, _>>()?;
                     // SR7: set before the first round (the ticker below runs it), so never refused here; a refusal
                     // would be a start-order bug, said by name rather than ignored.
-                    // SR5: the keys no binding names may still provide any name; said once here, and each install one
-                    // starts is warned and counted (`mycelium_artifact_publisher_unbound_total`).
+                    // SR5, #1060: a key no binding names provides nothing here — each line it signs is refused
+                    // `namespace_not_bound` (counted, `mycelium_artifact_publisher_unbound_total`); said once here, by key.
                     let bindings = crate::catalog::PublisherBindings::from_hosts(h).map_err(StemError)?;
                     let unbound: Vec<String> = bindings.unbound(&keys).map(|k| format!("ed25519:{}", k.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect();
                     if !unbound.is_empty() {
                         tracing::warn!(keys = %unbound.join(", "),
-                            "[hosts] trusted publisher keys with no publisher_namespaces binding may provide any namespace here: \
-                             host.install_namespaced reads not_configured, and an unbound key is refused from the next release \
-                             (deprecations.md §240) — bind each key to the namespaces it may provide");
+                            "[hosts] trusted publisher keys with no publisher_namespaces binding provide nothing here: every line \
+                             one signs is refused namespace_not_bound at both provisioning passes, the publish route and staging \
+                             (deprecations.md §243) — bind each key to the namespaces it may provide");
                     }
                     prov.require_provenance(keys).map_err(|e| StemError(e.to_string()))?;
                     prov.bind_publishers(bindings).map_err(|e| StemError(e.to_string()))?;
@@ -846,7 +846,8 @@ impl StageBackoff {
 
 /// Whether a stem's mesh staging pulls `entry`'s bytes: a kind this stem declares, and a line the provisioner does not
 /// refuse by name — a substrate namespace or a plumbing mark (`mycelium::capability::is_reserved_for_the_substrate`,
-/// SR9), or a line its verified signer's binding does not cover (`namespace_not_bound`, SR5) — which can never be
+/// SR9), or a line its verified signer's binding does not cover, or whose signer no binding names
+/// (`namespace_not_bound`, SR5, #1060) — which can never be
 /// installed here, so its bytes are neither pulled nor re-served. It reads no other provenance: an unsigned or untrusted
 /// line is still staged until critique plan CR7 item 1, whose provenance filter goes here beside this.
 fn stageable(prov: &Provisioner, entry: &crate::catalog::InstallableEntry) -> bool {
@@ -1366,7 +1367,7 @@ mod tests {
         let publisher_hex: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
         let place = lib_dir.join("placed");
         let head = format!(
-            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\nplacement_root=\"{}\"\n",
+            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\npublisher_namespaces={{\"ed25519:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\nplacement_root=\"{}\"\n",
             place.display()
         );
         (seed, lib_dir, head, ids)
@@ -1421,7 +1422,7 @@ mod tests {
         let publisher_hex: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
         let stage_dir = scratch("kinds-stage");
         let units = NodeCapabilityConfig::from_toml_str(&format!(
-            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\nplacement_root=\"{}\"\n\
+            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\npublisher_namespaces={{\"ed25519:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\nplacement_root=\"{}\"\n\
              [[presence]]\nns=\"data\"\nname=\"pack\"\nmin_providers=1\n",
             scratch("kinds-stage-placed").display()
         ))
@@ -1482,7 +1483,7 @@ mod tests {
         let publisher_hex: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
         // `fuel_per_call` too: the fuel policy used to re-register the WASM runtime it meters.
         let units = NodeCapabilityConfig::from_toml_str(&format!(
-            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\n\
+            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\npublisher_namespaces={{\"ed25519:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\n\
              fuel_per_call=100000000\nplacement_root=\"{}\"\n\
              [[presence]]\nns=\"data\"\nname=\"pack\"\nmin_providers=1\n\
              [[presence]]\nns=\"route\"\nname=\"optimize\"\nmin_providers=1\n",
@@ -1573,7 +1574,7 @@ mod tests {
         let publisher_hex: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
         let place = lib_dir.join("placed");
         let units = NodeCapabilityConfig::from_toml_str(&format!(
-            "principal=\"stem\"\n[hosts]\nkinds=[\"{kind}\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\nplacement_root=\"{}\"\n\
+            "principal=\"stem\"\n[hosts]\nkinds=[\"{kind}\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\npublisher_namespaces={{\"ed25519:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\nplacement_root=\"{}\"\n\
              [[presence]]\nns=\"units\"\nname=\"convert\"\nmin_providers=1\n",
             place.display()
         ))
@@ -1705,7 +1706,7 @@ mod tests {
             ""
         };
         let units = NodeCapabilityConfig::from_toml_str(&format!(
-            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\nplacement_root=\"{}\"\n\
+            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\npublisher_namespaces={{\"ed25519:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\nplacement_root=\"{}\"\n\
              [[activation]]\nns=\"data\"\nname=\"pack\"\ncommand=[\"true\"]\nprobe=[\"true\"]\n{serve}",
             place.display()
         ))
@@ -2099,7 +2100,7 @@ mod tests {
         );
         let publisher_hex: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
         let unit = |floor: u32| NodeCapabilityConfig::from_toml_str(&format!(
-            "principal=\"stem\"\n[hosts]\nkinds=[\"wasm-component\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\n\
+            "principal=\"stem\"\n[hosts]\nkinds=[\"wasm-component\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\npublisher_namespaces={{\"ed25519:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\n\
              [[presence]]\nns=\"route\"\nname=\"optimize\"\nmin_providers={floor}\n"
         )).unwrap();
         let opts = StemOptions {
@@ -2168,7 +2169,7 @@ mod tests {
 
         // ── one unit file, three stems ──────────────────────────────────────────
         let units_toml = format!(
-            "principal=\"stem\"\n[hosts]\nkinds=[\"wasm-component\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\n\
+            "principal=\"stem\"\n[hosts]\nkinds=[\"wasm-component\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\npublisher_namespaces={{\"ed25519:{publisher_hex}\"=[\"data\", \"route\", \"units\", \"llm\"]}}\n\
              [[presence]]\nns=\"route\"\nname=\"optimize\"\nmin_providers=2\nmax_providers=2\n"
         );
         let units = NodeCapabilityConfig::from_toml_str(&units_toml).unwrap();
@@ -2355,8 +2356,9 @@ mod tests {
                            ("blackboard", "x.curator"), ("text", "loading"), ("reason", "blob-cache")] {
             assert!(!stageable(&prov, &InstallableEntry::new(Capability::new(ns, name), id)), "{ns}/{name} is not staged");
         }
-        // SR5: nor a line whose verified signer is bound to other namespaces; an unbound key's line still stages, and
-        // an unsigned line too (provenance before staging is critique plan CR7 item 1).
+        // SR5: nor a line whose verified signer is bound to other namespaces, nor (#1060, §243) one whose trusted signer
+        // no binding names; an unsigned line still stages (provenance before staging is critique plan CR7 item 1). The
+        // unbound key's assertion seen failing first with `PublisherStanding::refuses` planted to read only `NotBound`.
         let (bound, unbound) = (ed25519_dalek::SigningKey::from_bytes(&[76u8; 32]), ed25519_dalek::SigningKey::from_bytes(&[77u8; 32]));
         let mut prov = prov;
         prov.require_provenance(vec![bound.verifying_key().to_bytes(), unbound.verifying_key().to_bytes()]).unwrap();
@@ -2366,7 +2368,8 @@ mod tests {
         let line = |ns: &str, key: &ed25519_dalek::SigningKey| InstallableEntry::new(Capability::new(ns, "echo"), id).signed_by(key);
         assert!(stageable(&prov, &line("text", &bound)), "a bound key's own namespace stages");
         assert!(!stageable(&prov, &line("route", &bound)), "a bound key's line outside its namespaces is not staged");
-        assert!(stageable(&prov, &line("route", &unbound)), "an unbound key's line stages (this release)");
+        assert!(!stageable(&prov, &line("route", &unbound)), "an unbound key's line is not staged");
+        assert!(!stageable(&prov, &line("text", &unbound)), "in no namespace: an unbound key provides nothing here");
         assert!(stageable(&prov, &InstallableEntry::new(Capability::new("route", "echo"), id)), "an unsigned line stages until CR7 item 1");
     }
 

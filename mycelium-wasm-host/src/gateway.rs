@@ -15,8 +15,8 @@
 //! so an entry published here under a librarian-managed key would be deleted at the next sync,
 //! and the route refuses that by name (**409**) rather than letting it vanish.
 //!
-//! Mounted with `agent.with_http_routes(artifact_router(..))` **before** `start()`; the stem
-//! binary does this from `[hosts].trusted_publishers` when built with `gateway`. The scope family
+//! Mounted with `agent.with_http_routes(artifact_router_with_bindings(..))` **before** `start()`; the stem
+//! binary does this from `[hosts].trusted_publishers` and `[hosts].publisher_namespaces` when built with `gateway`. The scope family
 //! (`artifact:publish`) is enforced by the node's auth layer, which is the `compliance` feature of
 //! `mycelium`: a node built without it checks the bearer and nothing narrower, for this route as
 //! for every other — the provenance checks below hold either way.
@@ -49,17 +49,22 @@ pub struct ArtifactGateway {
 /// refuses every entry, so nothing passes by default. `librarian_publisher` is the key a
 /// librarian on this node manages, if any — entries under it are refused (409).
 ///
-/// It reads no publisher binding — every trusted key may publish any name: a node that binds its publishers (SR5)
-/// mounts [`artifact_router_with_bindings`], as the stem binary does.
+/// It reads no publisher binding. **From 2.45.0 a trusted key no binding names is refused** (#1060,
+/// `deprecations.md` §243), so with no binding every signed line is refused 403 `namespace_not_bound`: it is
+/// deprecated for [`artifact_router_with_bindings`], which the stem binary mounts.
+#[deprecated(
+    since = "2.45.0",
+    note = "it reads no publisher binding, and a trusted key no binding names is refused from 2.45.0 (deprecations.md §243), so it refuses every line: mount `artifact_router_with_bindings(agent, trusted, bindings, librarian_publisher)` with the operator's `PublisherBindings`"
+)]
 pub fn artifact_router(agent: Arc<GossipAgent>, trusted: Vec<[u8; 32]>, librarian_publisher: Option<[u8; 32]>) -> Router {
     artifact_router_with_bindings(agent, trusted, PublisherBindings::default(), librarian_publisher)
 }
 
 /// [`artifact_router`], reading the node's publisher bindings (SR5, `[hosts].publisher_namespaces`): a line whose
-/// verified signer is bound, but not to the line's namespace or name, is refused **403**, `namespace_not_bound` — the
-/// line the node's provisioner would refuse at both passes is not written to the catalogue through this door. A line
-/// whose signer no binding names is written, as before, and counted
-/// (`mycelium_artifact_publisher_unbound_total{at="publish"}`; refused from the next release, `deprecations.md` §240).
+/// verified signer is bound, but not to the line's namespace or name — or (#1060, `deprecations.md` §243) bound
+/// nowhere — is refused **403**, `namespace_not_bound`: the line the node's provisioner would refuse at both passes is
+/// not written to the catalogue through this door. Counted `mycelium_artifact_namespace_not_bound_total{pass="publish"}`,
+/// and an unbound key's also `mycelium_artifact_publisher_unbound_total{at="publish"}`.
 pub fn artifact_router_with_bindings(
     agent: Arc<GossipAgent>,
     trusted: Vec<[u8; 32]>,
@@ -104,8 +109,8 @@ async fn gw_publish(State(gw): State<Arc<ArtifactGateway>>, Json(body): Json<Pub
     if !entry.verify_provenance(&gw.trusted) {
         return refuse(StatusCode::FORBIDDEN, "provenance does not verify", "the signature does not cover this entry as presented — altered after signing, or forged");
     }
-    // SR5: the signer is the key now. Bound to other namespaces: the node's provisioner refuses the line at both passes,
-    // so it is refused here by the same name.
+    // SR5: the signer is the key now. Bound to other namespaces, or (#1060) bound nowhere: the node's provisioner
+    // refuses the line at both passes, so it is refused here by the same name.
     match gw.bindings.standing(&gw.trusted, &entry) {
         PublisherStanding::NotBound => {
             metrics::counter!("mycelium_artifact_namespace_not_bound_total", "pass" => "publish").increment(1);
@@ -123,7 +128,19 @@ async fn gw_publish(State(gw): State<Arc<ArtifactGateway>>, Json(body): Json<Pub
             );
         }
         PublisherStanding::Unbound => {
+            metrics::counter!("mycelium_artifact_namespace_not_bound_total", "pass" => "publish").increment(1);
             metrics::counter!("mycelium_artifact_publisher_unbound_total", "at" => "publish").increment(1);
+            return refuse(
+                StatusCode::FORBIDDEN,
+                "namespace_not_bound",
+                format!(
+                    "ed25519:{} has no binding on this node ([hosts].publisher_namespaces), so it may provide no namespace here, \
+                     not {}/{} (deprecations.md §243)",
+                    hex(&signer),
+                    entry.provides.namespace,
+                    entry.provides.name
+                ),
+            );
         }
         _ => {}
     }
@@ -196,6 +213,14 @@ mod tests {
     use ed25519_dalek::SigningKey;
     use mycelium::{Capability, GossipConfig, NodeId};
 
+    /// #1060: a key the route admits is bound (a trusted key bound nowhere is refused, §243); these tests publish under
+    /// `route`.
+    fn bound_to_route(key: [u8; 32]) -> PublisherBindings {
+        let mut b = PublisherBindings::new();
+        b.bind(key, vec![mycelium::capability::NamespacePattern::parse("route").expect("a pattern")]).expect("bound once");
+        b
+    }
+
     /// ER12 (R15-01): **the publish answer names the rung the write reached.** A node whose gossip
     /// shards have stopped (started, then shut down): every write is applied to the store and its
     /// gossip hand-off refused, on every feature set and shard count. Seen failing first: the old route
@@ -214,7 +239,7 @@ mod tests {
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg));
         agent.start().await.unwrap();
         agent.shutdown().await;
-        let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted: vec![trusted], bindings: PublisherBindings::default(), librarian_publisher: None });
+        let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted: vec![trusted], bindings: bound_to_route(trusted), librarian_publisher: None });
         let publish = |name: &str| {
             let e = InstallableEntry::new(Capability::new("route", name), ArtifactId::of(name.as_bytes())).signed_by(&key);
             let body = PublishBody { entry_hex: hex(&e.encode()) };
@@ -246,7 +271,7 @@ mod tests {
         let mut cfg = GossipConfig::default();
         cfg.bind_port = mycelium::test_util::alloc_port();
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg));
-        let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted: vec![key.verifying_key().to_bytes()], bindings: PublisherBindings::default(), librarian_publisher: None });
+        let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted: vec![key.verifying_key().to_bytes()], bindings: bound_to_route(key.verifying_key().to_bytes()), librarian_publisher: None });
         let entry = InstallableEntry::new(Capability::new("route", "held"), ArtifactId::of(b"held")).signed_by(&key);
         // The plant: a value at the line's key stamped a minute ahead of this node's clock.
         let kv = agent.kv();
@@ -274,7 +299,7 @@ mod tests {
         // peer). The precondition is that the local store holds the entry, and the next line asserts exactly that.
         let _ = agent.kv().set("app/fill", b"x".to_vec());
         assert!(agent.kv().get("app/fill").is_some(), "the one live entry is taken");
-        let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted: vec![key.verifying_key().to_bytes()], bindings: PublisherBindings::default(), librarian_publisher: None });
+        let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted: vec![key.verifying_key().to_bytes()], bindings: bound_to_route(key.verifying_key().to_bytes()), librarian_publisher: None });
         let entry = InstallableEntry::new(Capability::new("route", "full"), ArtifactId::of(b"full")).signed_by(&key);
         let (status, Json(body)) = gw_publish(State(Arc::clone(&gw)), Json(PublishBody { entry_hex: hex(&entry.encode()) })).await;
         assert_eq!((status, body["error"].as_str()), (StatusCode::INSUFFICIENT_STORAGE, Some("store_full")), "{body}");

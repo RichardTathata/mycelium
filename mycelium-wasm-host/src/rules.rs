@@ -42,7 +42,7 @@ pub static RULES: &[RuleDescriptor] = &[
         summary: "A shadow install whose entry a listed reviewer has since accepted, or whose entry has left the catalogue, is withdrawn from the shadow lane (D20); it does not replace a live provider.",
     },
     RuleDescriptor {
-        id: "prov.demand_response", revision: 6, subsystem: "mycelium-wasm-host::provisioner", responsibilities: &[Response],
+        id: "prov.demand_response", revision: 7, subsystem: "mycelium-wasm-host::provisioner", responsibilities: &[Response],
         trigger: "every provisioning round, per catalogue entry this node could host",
         inputs: &[DEMAND, HOSTED, CATALOG, UNIT],
         outcomes: &[
@@ -60,12 +60,13 @@ pub static RULES: &[RuleDescriptor] = &[
             "the_demand_pass_names_an_artifact_hosted_as_another_capability", "the_demand_pass_installs_the_edition_that_was_asked_for",
             "a_catalogue_line_named_for_the_shadow_lane_is_refused_by_name", "a_catalogue_line_in_a_shadow_namespace_is_refused",
             "a_publisher_not_bound_to_a_namespace_is_refused_at_both_passes_and_the_route",
-            "two_bound_publishers_for_one_name_install_the_first_in_trusted_order_and_count_the_other"],
+            "two_bound_publishers_for_one_name_install_the_first_in_trusted_order_and_count_the_other",
+            "an_unbound_trusted_publisher_is_refused_at_every_door"],
         trace: Instrumented,
-        summary: "A requirement this line satisfies, attributes included, with no provider that satisfies it, as this node sees it, makes this node a candidate installer; an observed unmet requirement is not an instruction to install. A line no requirement of its name asks for is `no_matching_demand` (rev 3; rev 2 read every requirement of the name as wanting any line of it, so the first line was installed whatever edition was asked for). A line whose name ends `.shadow`, the shadow lane's, is refused `reserved_name` (rev 4; rev 3 installed it, and it blocked the proposal of the name it shadows), and so is a line whose namespace ends `.shadow`, where the shadow lane keeps its state (rev 5; rev 4 installed it, and it shared a shadow's KV subtree and signal family). One build per capability name: a line whose name another build here holds, reserved or live, waits (rev 2; rev 1 held the name for one round only). A line this node would act on whose verified signer is bound to other namespaces is refused `namespace_not_bound`, and a loadable line whose name a bound key earlier in the trusted list holds is refused `contested` (rev 6, SR5; rev 5 installed either).",
+        summary: "A requirement this line satisfies, attributes included, with no provider that satisfies it, as this node sees it, makes this node a candidate installer; an observed unmet requirement is not an instruction to install. A line no requirement of its name asks for is `no_matching_demand` (rev 3; rev 2 read every requirement of the name as wanting any line of it, so the first line was installed whatever edition was asked for). A line whose name ends `.shadow`, the shadow lane's, is refused `reserved_name` (rev 4; rev 3 installed it, and it blocked the proposal of the name it shadows), and so is a line whose namespace ends `.shadow`, where the shadow lane keeps its state (rev 5; rev 4 installed it, and it shared a shadow's KV subtree and signal family). One build per capability name: a line whose name another build here holds, reserved or live, waits (rev 2; rev 1 held the name for one round only). A line this node would act on whose verified signer is bound to other namespaces is refused `namespace_not_bound`, and a loadable line whose name a bound key earlier in the trusted list holds is refused `contested` (rev 6, SR5; rev 5 installed either). A line whose trusted signer no binding names is refused `namespace_not_bound` too (rev 7, #1060; rev 6 installed it, counted); a line in a substrate namespace or naming a plumbing mark is left to `prov.eligible`, which refuses it `reserved_namespace` for every publisher.",
     },
     RuleDescriptor {
-        id: "prov.presence_floor", revision: 7, subsystem: "mycelium-wasm-host::provisioner", responsibilities: &[Response],
+        id: "prov.presence_floor", revision: 8, subsystem: "mycelium-wasm-host::provisioner", responsibilities: &[Response],
         trigger: "every provisioning round, per `[[presence]]` declaration",
         inputs: &[DEMAND, HOSTED, CATALOG, UNIT],
         outcomes: &[
@@ -82,9 +83,9 @@ pub static RULES: &[RuleDescriptor] = &[
             "a_presence_started_install_blocks_a_demand_sibling_next_round", "a_demand_started_install_blocks_a_presence_sibling",
             "a_floor_tries_another_digest_when_its_cheapest_is_hosted_as_another_capability", "a_floor_reads_its_candidates_own_shadow_as_already_hosted", "a_catalogue_line_in_a_shadow_namespace_is_refused",
             "a_publisher_not_bound_to_a_namespace_is_refused_at_both_passes_and_the_route", "two_bound_publishers_for_one_name_install_the_first_in_trusted_order_and_count_the_other",
-            "an_unbound_trusted_publisher_still_installs_this_release_and_is_counted",
+            "an_unbound_trusted_publisher_is_refused_at_every_door",
             "a_name_held_from_a_later_bound_key_is_kept_when_the_first_keys_line_arrives", "a_node_holding_a_name_counts_no_contest_while_its_floor_is_unmet"], trace: Instrumented,
-        summary: "Fewer live providers than the declared floor, as this node sees it, makes this node a candidate installer of the cheapest loadable entry that passes provenance and eligibility; a name this node already holds answers the floor, and a line whose artifact is hosted here as another capability is passed over; a floor on a name ending `.shadow` is refused `reserved_name` (rev 5; rev 4 could install a line named for the shadow lane), and so is a floor in a namespace ending `.shadow` (rev 6; rev 5 installed a line there, which shared a shadow's KV subtree and signal family). Rev 3 started a second build of a held name; earlier revisions chose the cheapest before checking, so a cheaper bad line any member gossiped stalled the floor. Rev 7 (SR5): a candidate whose verified signer is bound to other namespaces is dropped (`namespace_not_bound` when none is left), and where a bound key holds the name only that key's lines are candidates (`contested` when none is left) — so the cheapest is chosen among one bound publisher's lines; rev 6 chose among every trusted key's on an unsigned hint.",
+        summary: "Fewer live providers than the declared floor, as this node sees it, makes this node a candidate installer of the cheapest loadable entry that passes provenance and eligibility; a name this node already holds answers the floor, and a line whose artifact is hosted here as another capability is passed over; a floor on a name ending `.shadow` is refused `reserved_name` (rev 5; rev 4 could install a line named for the shadow lane), and so is a floor in a namespace ending `.shadow` (rev 6; rev 5 installed a line there, which shared a shadow's KV subtree and signal family). Rev 3 started a second build of a held name; earlier revisions chose the cheapest before checking, so a cheaper bad line any member gossiped stalled the floor. Rev 7 (SR5): a candidate whose verified signer is bound to other namespaces is dropped (`namespace_not_bound` when none is left), and where a bound key holds the name only that key's lines are candidates (`contested` when none is left) — so the cheapest is chosen among one bound publisher's lines; rev 6 chose among every trusted key's on an unsigned hint. Rev 8 (#1060): a candidate whose trusted signer no binding names is dropped too (`namespace_not_bound`; rev 7 installed it, counted).",
     },
     RuleDescriptor {
         id: "prov.shed", revision: 2, subsystem: "mycelium-wasm-host::provisioner", responsibilities: &[Response],
@@ -97,15 +98,16 @@ pub static RULES: &[RuleDescriptor] = &[
         summary: "More live providers than the declared ceiling withdraws the hosts ranked beyond it by the band's rendezvous order, among the providers that advertise they will act on it (`prov-shed`; rev 2; rev 1 drew per host, and every host could withdraw at once).",
     },
     RuleDescriptor {
-        id: "prov.provenance", revision: 3, subsystem: "mycelium-wasm-host::provisioner", responsibilities: &[Authority],
+        id: "prov.provenance", revision: 4, subsystem: "mycelium-wasm-host::provisioner", responsibilities: &[Authority],
         trigger: "a candidate entry, before any other check",
         inputs: &[CATALOG, Input { source: "`[hosts].trusted_publishers`", scope: "this node", freshness: "read at start" },
             Input { source: "the publisher bindings (`Provisioner::bind_publishers`)", scope: "this node", freshness: "read at start" }],
         outcomes: &[Outcome { kind: Action, reasons: &["signed_by_trusted_publisher", "no_trust_list_configured"] }, Outcome { kind: Refusal, reasons: &["not_signed_by_trusted_publisher", "namespace_not_bound"] }],
         effects: &[], guards: &[Guard::Provenance], may_trigger: &[], may_inhibit: &["prov.demand_response", "prov.presence_floor"], depends_on: &[],
         symbol: "provisioner::Provisioner::provenance_ok", docs: "docs/operations/artifacts.md",
-        tests: &["a_proposal_round_trips_as_v2_and_its_signature_is_its_own", "the_stem_fleet_fills_a_presence_floor_and_reheals", "a_publisher_not_bound_to_a_namespace_is_refused_at_both_passes_and_the_route"], trace: CatalogueOnly,
-        summary: "An entry is a candidate only if a trusted publisher signed it; an empty trust list trusts everything, which the report says. Rev 3 (SR5): and, where its signer is bound, only for a namespace or name it is bound to — a described answer of this rule, not one `provenance_ok` returns: the refusal is read after it and traced `namespace_not_bound` under `prov.demand_response` and `prov.presence_floor`; a trusted key with no binding may still provide any name in this release, its installs counted (`mycelium_artifact_publisher_unbound_total`; refused from the next release, `deprecations.md` §240).",
+        tests: &["a_proposal_round_trips_as_v2_and_its_signature_is_its_own", "the_stem_fleet_fills_a_presence_floor_and_reheals", "a_publisher_not_bound_to_a_namespace_is_refused_at_both_passes_and_the_route",
+            "an_unbound_trusted_publisher_is_refused_at_every_door"], trace: CatalogueOnly,
+        summary: "An entry is a candidate only if a trusted publisher signed it; an empty trust list trusts everything, which the report says. Rev 3 (SR5): and, where its signer is bound, only for a namespace or name it is bound to — a described answer of this rule, not one `provenance_ok` returns: the refusal is read after it and traced `namespace_not_bound` under `prov.demand_response` and `prov.presence_floor`. Rev 4 (#1060, `deprecations.md` §243): a trusted key no binding names provides no name — its line is refused `namespace_not_bound` (counted `mycelium_artifact_publisher_unbound_total{at}`); rev 3 let it provide any name, its installs counted.",
     },
     RuleDescriptor {
         id: "prov.loadable", revision: 1, subsystem: "mycelium-wasm-host::catalog", responsibilities: &[Authority],

@@ -1121,9 +1121,10 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   `namespace_not_bound` at both passes, the publish route (403) and staging; where two bound keys hold one name, the
   first in `trusted_publishers` is the one a new install takes and the other is `contested` (a held install stays until a
   probe failure, a withdrawal or a restart; one rule, `first_bound`, read by
-  both passes and `resolve_bound`), so CR7's sequence will compare lines of one key. An **unbound** trusted key keeps the
-  old reading this release, warned and counted (`mycelium_artifact_publisher_unbound_total`), and is refused from the
-  next (`deprecations.md` §240, #1060); `host.install_namespaced` reads *not_configured* until every key is bound, and a
+  both passes and `resolve_bound`), so CR7's sequence will compare lines of one key. An **unbound** trusted key was
+  counted for one release (2.44.0, §240) and is **refused** since #1060 (`deprecations.md` §243): it has promised no
+  namespace, so `PublisherStanding::refuses` reads it as a key bound elsewhere at every door, and
+  `host.install_namespaced` (rev 2) reads *enforced* on every signed host; a
   provisioner that binds less than its attached policy is refused `policy_binding`; a shadow-lane proposal ran under the live lane's bounds but in the
   incumbent's KV subtree and signal family — **closed by SR6** (2026-12-20): a shadow is confined to the namespace
   `{ns}.shadow` (`state_namespace`, `mycelium-wasm-host/src/runtime.rs`), and a catalogue line whose namespace ends

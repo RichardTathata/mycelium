@@ -9,6 +9,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- **A trusted publisher key that no binding names is now refused** (#1060, the refusal half of SR5;
+  `docs/guide/deprecations.md` §243). In 2.44.0 such a key was counted and warned (§240). Now its line is refused with
+  the same `namespace_not_bound` a bound key's out-of-binding line gets. The refusal holds at both provisioning passes,
+  at `POST /gateway/artifacts/publish` (403), at a stem's staging, and in `InstallableCatalog::resolve_bound`.
+  `mycelium_artifact_publisher_unbound_total{at}` keeps counting, now as refusals (`at` ∈ `demand` · `presence` ·
+  `publish`). `BindingCounts` gains `unbound_refused`, and `unbound_installs` is retired (it always reads 0).
+  `host.install_namespaced` rev 2 reads *enforced* on every signed host. `resolve_trusted` and `artifact_router` read
+  no binding and are `#[deprecated]` for `resolve_bound` and `artifact_router_with_bindings`. Rules `prov.provenance`
+  rev 4, `prov.demand_response` rev 7, `prov.presence_floor` rev 8. **Upgrade:** bind every key in
+  `trusted_publishers` in `[hosts.publisher_namespaces]` (or `Provisioner::bind_publishers`) first. On 2.44.0 the
+  stem's start warning and the unbound counter name every key this refuses. *Check:* `cargo test -p mycelium-wasm-host
+  --features stem,gateway --lib -- an_unbound_trusted_publisher_is_refused_at_every_door`.
+
 ### Fixed
 
 - **An audit record's `seq` is never reused, so a sink never holds two records at one `seq`** (#995, `deprecations.md`

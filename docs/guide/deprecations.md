@@ -17,7 +17,7 @@ one and the old one goes on this page. Read the entry, adopt the replacement, ke
 
 ## Will the compiler tell me?
 
-Honest answer: **usually not**. Only seven entries carry `#[deprecated]` (1, 3, 37, 40, 59, 239 and 241), so for the rest this page is
+Honest answer: **usually not**. Only eight entries carry `#[deprecated]` (1, 3, 37, 40, 59, 239, 241 and 243), so for the rest this page is
 the notice.
 
 | # | What | Since | Replacement | Compiler warns? |
@@ -189,9 +189,10 @@ the notice.
 | 237 | a component published as a proposal (`proposed = true`) that, in the shadow lane, read or wrote the accepted incumbent's KV subtree or emitted in its signal family; a publisher whose catalogue line provides a capability in a namespace ending `.shadow`; a dashboard or alert on `mycelium_artifact_catalog_lines_refused_total{reason}` or on the revisions of `prov.demand_response`, `prov.presence_floor` or `host.emit_admission` | 2.44.0 (SR6) | compare a shadow on its own state, or accept it to give it the incumbent's; re-publish such a line under a namespace that does not end `.shadow`; read `prov.demand_response` rev 5, `prov.presence_floor` rev 6, `host.emit_admission` rev 3 and the new reason `shadow_namespace` | **No** — a behaviour change at install and at load; `mycelium_wasm_host::shadow_namespace` is new and additive ([§237](#237-a-shadow-keeps-its-own-state-a-line-in-a-shadow-namespace-is-refused-2440-sr6)) |
 | 238 | an embedder that calls `Provisioner::require_provenance` or `require_reviewers`, as a bare statement or after the provisioner's first `provision_round` (to rotate a publisher's key, add a reviewer, narrow a list) | 2.44.0 (SR7) | handle the `Result` (`?` or `.expect`) and set both lists before the first round; to change a list, build a new `Provisioner` with it (in process, with an availability gap while it re-installs, or on restart) | Partly — a bare-statement call warns `unused_must_use`, so **a build with `-D warnings` fails** and any other build warns; the refusal itself is at run time, warned and counted (`mycelium_artifact_trust_list_refused_total{setter}`) ([§238](#238-a-provisioners-trust-lists-are-fixed-after-its-first-round-2440-sr7)) |
 | 239 | an embedder that calls `WasmHost::provision_for`, or that installs by hand by choosing with `InstallableCatalog::resolve_best` and then checking `verify_provenance` on the line it returned | 2.44.0 (SR8): `#[deprecated(since = "2.44.0")]` | `InstallableCatalog::resolve_trusted(filter, trusted, reviewers)` then `WasmHost::provision`, or a `Provisioner` | **Yes** for `provision_for` — `#[deprecated]`, a warning, an error under `-D warnings`; no for `resolve_best`, which is kept and documented as checking nothing ([§239](#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-2440-sr8)) |
-| 240 | an operator of a stem whose `[hosts]` trusts publisher keys, and an embedder that runs a `Provisioner` with `require_provenance`; a publisher whose key signs lines for namespaces the node's operator did not bind it to; a dashboard or alert on the revisions of `prov.provenance`, `prov.demand_response`, `prov.presence_floor` or `prov.eligible`; a `HostsDecl` struct literal without `..Default::default()` | 2.44.0 (SR5): **counted in this release, refused in the next** | bind every key in `trusted_publishers` in `[hosts].publisher_namespaces` (or `Provisioner::bind_publishers`) to the namespaces, or `ns/name`s, it may provide, before upgrading to the release that refuses; watch `mycelium_artifact_publisher_unbound_total`, `_namespace_not_bound_total` and `_publisher_contested_total`; read `prov.provenance` rev 3, `prov.demand_response` rev 6, `prov.presence_floor` rev 7 and `prov.eligible` rev 7 (`namespace_not_bound`, `contested`, `policy_binding`); `..Default::default()` | **No** — nothing changes for a key the operator has not bound (it is counted and warned); a refusal at install, at the publish route (403) and at staging for a key that is bound elsewhere; `host.install_namespaced` is a new guarantee no profile requires yet; **yes** for an exhaustive `HostsDecl` literal (a new field) ([§240](#240-a-publisher-is-bound-to-the-namespaces-it-may-provide-2440-sr5)) |
+| 240 | an operator of a stem whose `[hosts]` trusts publisher keys, and an embedder that runs a `Provisioner` with `require_provenance`; a publisher whose key signs lines for namespaces the node's operator did not bind it to; a dashboard or alert on the revisions of `prov.provenance`, `prov.demand_response`, `prov.presence_floor` or `prov.eligible`; a `HostsDecl` struct literal without `..Default::default()` | 2.44.0 (SR5): **counted in this release, refused in the next** (refused: [§243](#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5)) | bind every key in `trusted_publishers` in `[hosts].publisher_namespaces` (or `Provisioner::bind_publishers`) to the namespaces, or `ns/name`s, it may provide, before upgrading to the release that refuses; watch `mycelium_artifact_publisher_unbound_total`, `_namespace_not_bound_total` and `_publisher_contested_total`; read `prov.provenance` rev 3, `prov.demand_response` rev 6, `prov.presence_floor` rev 7 and `prov.eligible` rev 7 (`namespace_not_bound`, `contested`, `policy_binding`); `..Default::default()` | **No** — nothing changes for a key the operator has not bound (it is counted and warned); a refusal at install, at the publish route (403) and at staging for a key that is bound elsewhere; `host.install_namespaced` is a new guarantee no profile requires yet; **yes** for an exhaustive `HostsDecl` literal (a new field) ([§240](#240-a-publisher-is-bound-to-the-namespaces-it-may-provide-2440-sr5)) |
 | 241 | a holder presenting a grant issued, or a possession proof made, by a binder older than 2.40.0, for arguments whose two digests differ; a standing grant request recorded by a pre-2.40.0 node; a dashboard or alert on `/stats` `legacy_digest_matches`, `provider_legacy_digest_matches`, `agent_legacy_digest_matches` or `mycelium_legacy_digest_matches_total`; code naming `DigestForm::Legacy`, the three `ExecutionAuthority::legacy_digest_matches*` methods or `MandateBinding::with_legacy_digest`; a reader of the evidence journal's `checked` | 2.44.0 (identity-and-lifecycle §9 O5): §93's window closes; `#[deprecated(since = "2.44.0")]` | upgrade every binder to 2.40.0 (`mycelium-py` 0.2.15, `mycelium-ts` 0.2.9) or later first; re-issue a grant asked for before 2.40.0; the three `/stats` fields stay, reading 0, for one release, and the metric is gone | **Yes** for code naming a deprecated item; otherwise **no** — a refusal (`BoundToOtherArguments`, or a possession mismatch) at run time ([§241](#241-a-mandate-on-the-pre-i3-arguments-digest-is-refused-93s-window-closes-2440-identity-and-lifecycle-9-o5)) |
 | 242 | a service whose principal has a client certificate on record and that calls `/mcp` `tools/call` or `/a2a` without its signer (`cs`/`cn`); an embedder sending `mcp.invoke` or `skill.invoke` through `gateway_rpc_call` as such a principal; a dashboard or alert on `/stats` `gateway_actions_unsigned`, `provider_actions_unsigned` or their `_total` metrics | 2.44.0 (identity-and-lifecycle §9 O3): §87's window closes | before upgrading, check `gateway_actions_unsigned` and `provider_actions_unsigned` are not rising while services call; give each such service its client certificate's signer (`McpClient` / `A2aClient` `signer`); read the refusals on `gateway_actions_unsigned_refused` and `provider_actions_unsigned_refused` (the window's keys read 0) | **No** — a refusal at run time, `client_signature_required`, at the gateway door and at the provider ([§242](#242-an-unsigned-call-from-a-principal-with-a-client-certificate-on-record-is-refused-client_signature_required-87s-window-closes-2440-identity-and-lifecycle-9-o3)) |
+| 243 | an operator of a stem, or an embedder of a `Provisioner`, that trusts a publisher key it has not bound in `[hosts].publisher_namespaces` (`bind_publishers`); an embedder that mounts `artifact_router` or chooses with `resolve_trusted`; a dashboard or alert on `mycelium_artifact_publisher_unbound_total{at="install"}`, on an unbound key's `contested` count, or on the revisions of `prov.provenance`, `prov.demand_response`, `prov.presence_floor` or `host.install_namespaced`; code that reads `BindingCounts::unbound_installs` | unreleased (#1060, SR5's refusal half): `resolve_trusted` and `artifact_router` `#[deprecated(since = "2.45.0")]` | bind every trusted key to the namespaces it may provide before upgrading; `resolve_bound` and `artifact_router_with_bindings` with the same bindings; read `mycelium_artifact_publisher_unbound_total{at}` (`demand` · `presence` · `publish`) and `BindingCounts::unbound_refused` as refusals | **Yes** for `resolve_trusted` and `artifact_router` (`#[deprecated]`); **no** for the refusal, which happens at run time, though 2.44.0's start warning and counter named every key it refuses ([§243](#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5)) |
 | 245 | a reader of `GET /stats` or a dashboard keyed on its fields; an operator of a node with `[persistence]` and an audit sink (a new journal file, and a start refused when it does not read); an operator who deletes kept, unverified audit records to free their slots; an `AuditSink` consumer; code reading `AuditSegments`; a tool that pins `audit.sink` rev 2 | unreleased (#995) | read `audit_held_slots`, `audit_skipped_runs_overflow` and `audit_linked_across_gap` (alert above 0) and `audit_head_journal_failed` and the `start()` logs naming held slots or a journal ahead of the stream; back up `{base_path}/{node}/audit/head.journal`; expect a deleted record's slot to stay skipped; read `linked_across_gap`; read `audit.sink` rev 3 | **No** — a behaviour change at a seal and at `start()`, four `/stats` fields and a field on a `#[non_exhaustive]` struct ([§245](#245-a-slot-of-the-audit-stream-that-holds-anything-but-this-nodes-record-is-never-sealed-at-auditsink-rev-3-promises-one-record-per-seq-unreleased-995)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -10720,10 +10721,12 @@ trusted_publishers = ["ed25519:<key A>", "ed25519:<key B>"]
 - **A trusted key with no binding** may still provide any name **in this release**: each install it starts is warned and
   counted (`mycelium_artifact_publisher_unbound_total{at="install"}`, and `{at="publish"}` at the route), and a stem
   says at start which keys are unbound. **From the next release, an unbound trusted key is refused** (#1060) — counting first
-  is how a new refusal ships, so an operator sees what it would refuse a release before it does.
+  is how a new refusal ships, so an operator sees what it would refuse a release before it does. *(Done:
+  [§243](#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5).)*
 - **A new guarantee, `host.install_namespaced`**, reads *enforced* when every trusted key is bound and *not_configured*
   while any is not (and for `accept_unsigned` or an empty list). No profile requires it yet; a profile revision can
-  require it in the release that refuses an unbound key. `host.install_signed` is unchanged.
+  require it in the release that refuses an unbound key. *(Rev 2 reads enforced on every signed host, bound or not:
+  [§243](#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5).)* `host.install_signed` is unchanged.
 - **Validation:** `NodeCapabilityConfig::validate` refuses, naming the key, a key that is not in `trusted_publishers`
   (compared as keys, hex in either case), a key with white space in it, one key bound twice under two spellings, a key bound to nothing, and a
   malformed pattern (an empty segment, a second `/`, white space, a `*` — there is no wildcard — or a substrate
@@ -10932,6 +10935,87 @@ variant.
   an_unsigned_call_for_a_certificate_holder_is_refused_at_the_provider both_a2a_doors_carry_a_client_signature_and_the_skill_sees_it`.
 - **Code:** `src/agent/client_sig.rs` (`at_door`, `CLIENT_SIGNATURE_REQUIRED`, `UnsignedActions`),
   `src/agent/gateway_caller.rs` (`verify_received`), `src/agent/http/node.rs` (`/stats`).
+
+Wire **v12** unchanged.
+
+## 243. A trusted publisher key no binding names is refused (unreleased, #1060, SR5)
+
+**What changes.** §240 (2.44.0) bound a publisher key to the namespaces it may provide and counted a trusted key with
+no binding without refusing it. This release refuses it. A line whose verified signer is in `trusted_publishers`
+but has no entry in `[hosts].publisher_namespaces` (in code, `Provisioner::bind_publishers`) is refused with the same
+`namespace_not_bound` that refuses a bound key's line outside its binding. No new refusal code is added, and the
+refusal holds at every door that admits a publisher-signed line:
+
+- **both provisioning passes:** traced under `prov.demand_response` (rev 7) and `prov.presence_floor` (rev 8), and
+  counted `mycelium_artifact_namespace_not_bound_total{pass}`;
+- **`POST /gateway/artifacts/publish`:** **403 `namespace_not_bound`**. The detail says the key has no binding on
+  this node, and nothing is written;
+- **a stem's staging:** the line's bytes are not pulled;
+- **the hand-wired chooser `InstallableCatalog::resolve_bound`:** it does not choose the line.
+
+An unbound key provides nothing here, so it no longer holds a name against a bound key either: in 2.44.0 its line was
+`contested`, and now it is `namespace_not_bound`. A line in a substrate namespace, or one that names a plumbing mark,
+is not refused by the binding. `prov.eligible` still refuses it `reserved_namespace` for every publisher (§235), which
+is the refusal no binding could lift, so that is the name reported. A key bound elsewhere now gets that name too; in
+2.44.0 it was `namespace_not_bound`.
+
+- **The counter keeps counting, now as refusals.** `mycelium_artifact_publisher_unbound_total` counts each line refused
+  because its trusted signer has no binding, labelled by the door: `at` ∈ `demand` · `presence` · `publish`. In 2.44.0
+  the labels were `install` and `publish`, and each count was an admission. Every such refusal is also counted in
+  `mycelium_artifact_namespace_not_bound_total{pass}`, which counts every `namespace_not_bound` refusal. The unbound
+  counter is the part of that total an operator fixes by binding a key. `BindingCounts` gains `unbound_refused`.
+  `BindingCounts::unbound_installs` is retired: it always reads 0, and stays only so code built against 2.44.0 still
+  compiles.
+- **Warnings.** A stem names its unbound keys once, at start, and says their lines are refused. A `Provisioner` does
+  the same at its first round.
+- **`host.install_namespaced` rev 2** reads *enforced* on every signed host (a non-empty `trusted_publishers`, without
+  `accept_unsigned`), whether or not each key is bound. An unbound key now provides nothing, so no key provides a name
+  outside a binding. Rev 1 read *not_configured* while any key was unbound, because 2.44.0 admitted one. The
+  guarantee now resolves exactly as `host.install_signed` does: *not_configured* for `accept_unsigned` or an empty
+  list, and *not_applicable* with no host attached. Requiring it in a production profile therefore cannot refuse a node
+  that profile admits today. Both production profiles already require `host.install_signed`, and a node that attaches
+  no host policy (one that installs nothing) reads *not_applicable*. **No profile requires it yet.** Adding
+  `host.install_namespaced` to `secure-single-domain` and `secure-multi-domain` is a profile revision of its own and
+  ships separately.
+- **Deprecated, with `#[deprecated(since = "2.45.0")]`:** `InstallableCatalog::resolve_trusted` and `artifact_router`.
+  Each reads no binding, so with no binding every trusted key is unbound: `resolve_trusted` now chooses nothing, and
+  `artifact_router` refuses every signed line 403. Replace them with `resolve_bound(filter, trusted, &bindings,
+  reviewers)` and `artifact_router_with_bindings(agent, trusted, bindings, librarian_publisher)`.
+
+**Why.** A trusted key is trusted only for the namespaces its operator bound it to. Whom the node accepts for which
+namespace is the operator's promise about its own node. A key the operator never bound is in no such promise, so the
+node cannot accept its lines in any namespace. Accepting them would mean the operator had promised every namespace on
+that key's behalf. §240 counted first, so an operator could see what this release refuses before it did (security
+review row SR5).
+
+**Who is affected.** This affects every stem and every `Provisioner` that trusts a publisher key it has not bound. A
+`Provisioner` that calls `require_provenance` and never `bind_publishers` now installs no signed line. Also affected:
+an embedder that mounts `artifact_router` or chooses with `resolve_trusted`, and a dashboard or alert on
+`mycelium_artifact_publisher_unbound_total{at="install"}`, the `contested` count of an unbound key's line, or the
+revisions of `prov.provenance` (rev 4), `prov.demand_response` (rev 7), `prov.presence_floor` (rev 8) or
+`host.install_namespaced` (rev 2). There is no wire change.
+
+**Will the compiler tell me?** **Yes** for `resolve_trusted` and `artifact_router` (`#[deprecated]`). **No** for the
+refusal itself, which happens at run time. In 2.44.0, the stem's start warning and
+`mycelium_artifact_publisher_unbound_total` named every key it now refuses.
+
+**What you do.** Before upgrading, bind every key in `trusted_publishers` to the namespaces or `ns/name`s it
+publishes for, in `[hosts.publisher_namespaces]` or with `Provisioner::bind_publishers`. On 2.44.0,
+`mycelium_artifact_publisher_unbound_total` should then stay flat and the stem's start warning should be gone. Where
+two keys provide one name, order `trusted_publishers` so the key you want comes first (§240). Move a hand-wired install
+to `resolve_bound`, and a mounted publish route to `artifact_router_with_bindings`, each with the same bindings. To
+take a key out of service, remove it from `trusted_publishers`. Leaving it unbound has the same effect but says so only
+in a warning.
+
+- ***Check:*** `cargo test -p mycelium-wasm-host --features stem,gateway --lib -- an_unbound_trusted_publisher_is_refused_at_every_door
+  a_stem_stages_no_line_the_provisioner_refuses_by_name two_bound_publishers_for_one_name_install_the_first_in_trusted_order_and_count_the_other
+  resolve_bound_never_returns_an_unsigned_or_unaccepted_line_even_when_cheaper publisher_bindings_read_where_a_signer_stands`;
+  `cargo test --lib -- install_namespaced_reads_enforced_on_a_signed_host_bound_or_not_as_install_signed_does`.
+- **Code:** `mycelium-wasm-host/src/catalog.rs` (`PublisherStanding::refuses`, `resolve_bound`, `resolve_trusted`),
+  `mycelium-wasm-host/src/provisioner.rs` (`refused_by_standing`, `count_not_bound`, both passes, `refused_by_binding`,
+  `BindingCounts`), `mycelium-wasm-host/src/gateway.rs` (`gw_publish`, `artifact_router`), `mycelium-wasm-host/src/stem.rs`
+  (the start warning, `stageable`), `src/agent/host_policy.rs` (`install_namespaced`), `src/agent/guarantee.rs`
+  (`host.install_namespaced` rev 2).
 
 Wire **v12** unchanged.
 

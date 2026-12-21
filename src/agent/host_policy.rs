@@ -357,22 +357,18 @@ pub(crate) fn install_signed(p: &HostPolicy) -> Resolution {
     }
 }
 
-/// `host.install_namespaced` (SR5): every key in `trusted_publishers` bound to the namespaces it may provide
-/// (`[hosts].publisher_namespaces`, keys compared as keys). An unsigned policy, an empty list or any unbound key reads
-/// `not_configured`: an unbound key may provide any name (this release; `deprecations.md` §240).
+/// `host.install_namespaced` (SR5; rev 2, #1060): a signed install policy — a non-empty `trusted_publishers` and not
+/// `accept_unsigned`, as `install_signed` reads it. From 2.45.0 a trusted key no binding names is **refused**, not
+/// admitted (`deprecations.md` §243), so on a signed host every line installs only inside its signer's binding,
+/// whether or not each key is bound: an unbound key provides nothing. (Rev 1 read `not_configured` while any trusted
+/// key was unbound, because 2.44.0 let such a key provide any name, §240.) An unsigned policy or an empty list reads
+/// `not_configured`: an entry with no verified signer has no publisher to bind.
 pub(crate) fn install_namespaced(p: &HostPolicy) -> Resolution {
     if p.accept_unsigned {
         return Resolution::NotConfigured { missing: "hosts.accept_unsigned unset — an entry with no provenance has no publisher to bind" };
     }
     if p.trusted_publishers.is_empty() {
         return Resolution::NotConfigured { missing: "hosts.trusted_publishers — no publisher key is named, so none is bound" };
-    }
-    let bound: Vec<PublisherKey> = p.publisher_namespaces.keys().map(|k| PublisherKey::parse(k)).collect();
-    if p.trusted_publishers.iter().any(|k| !bound.contains(&PublisherKey::parse(k))) {
-        return Resolution::NotConfigured {
-            missing: "hosts.publisher_namespaces for every key in hosts.trusted_publishers — an unbound key may provide any \
-                      namespace here (counted this release, refused from the next: deprecations.md §240)",
-        };
     }
     Resolution::Enforced
 }
@@ -753,30 +749,30 @@ mod tests {
         assert!(missing(&attached(bounded(&none)), "host.install_signed").contains("hosts.trusted_publishers"));
     }
 
-    /// SR5 (decision 3): **`host.install_namespaced` reads `not_configured` while any trusted key is unbound, and
-    /// `enforced` once every trusted key is bound** — keys compared as keys; an unsigned policy and an empty list read
-    /// `not_configured`, named; nothing attached reads `not_applicable`. `host.install_signed` is unchanged by a binding.
-    /// Seen failing first with `install_namespaced` planted to read `enforced` whenever a key is trusted.
+    /// SR5, flipped by #1060 (`host.install_namespaced` rev 2): **on a signed host `host.install_namespaced` reads
+    /// `enforced` whether or not each trusted key is bound** — an unbound key is refused from 2.45.0 (§243), so no key
+    /// provides a name outside a binding — and it resolves exactly as `host.install_signed` does, which is what lets a
+    /// production profile require it without refusing a node the profile already admits. An unsigned policy and an
+    /// empty list read `not_configured`, named; nothing attached reads `not_applicable`. (Was
+    /// `install_namespaced_reads_not_configured_until_every_trusted_key_is_bound`: rev 1 read `not_configured` while any
+    /// key was unbound, which 2.44.0 admitted.) Seen failing first against rev 1: `none` read `not_configured`.
     #[test]
-    fn install_namespaced_reads_not_configured_until_every_trusted_key_is_bound() {
+    fn install_namespaced_reads_enforced_on_a_signed_host_bound_or_not_as_install_signed_does() {
         let (a, b) = (format!("ed25519:{}", "ab".repeat(32)), format!("ed25519:{}", "cd".repeat(32)));
         let h = HostsDecl { trusted_publishers: vec![a.clone(), b.clone()], ..bounded_hosts() };
         let bind = |keys: &[&String]| keys.iter().map(|k| (k.to_string(), vec!["text".to_string()])).collect();
-        let none = HostsDecl { publisher_namespaces: bind(&[]), ..h.clone() };
-        assert!(missing(&attached(bounded(&none)), "host.install_namespaced").contains("hosts.publisher_namespaces"), "no key bound");
-        let one = HostsDecl { publisher_namespaces: bind(&[&a]), ..h.clone() };
-        assert!(missing(&attached(bounded(&one)), "host.install_namespaced").contains("hosts.publisher_namespaces"), "one key unbound");
-        let both = HostsDecl { publisher_namespaces: bind(&[&a, &b]), ..h.clone() };
-        assert_eq!(state(&attached(bounded(&both)), "host.install_namespaced"), "enforced", "every trusted key bound");
-        let upper = HostsDecl { publisher_namespaces: bind(&[&a.to_uppercase().replace("ED25519", "ed25519"), &b]), ..h.clone() };
-        assert_eq!(state(&attached(bounded(&upper)), "host.install_namespaced"), "enforced", "keys compared as keys");
+        for (bindings, what) in [(bind(&[]), "no key bound"), (bind(&[&a]), "one key unbound"), (bind(&[&a, &b]), "every key bound")] {
+            let decl = HostsDecl { publisher_namespaces: bindings, ..h.clone() };
+            assert_eq!(state(&attached(bounded(&decl)), "host.install_namespaced"), "enforced", "{what}");
+            assert_eq!(state(&attached(bounded(&decl)), "host.install_signed"), "enforced", "{what}: install_signed agrees");
+        }
         for (bare, named) in [
             (HostsDecl { trusted_publishers: vec![], accept_unsigned: true, ..h.clone() }, "hosts.accept_unsigned"),
             (HostsDecl { trusted_publishers: vec![], ..h.clone() }, "hosts.trusted_publishers"),
         ] {
             assert!(missing(&attached(bounded(&bare)), "host.install_namespaced").contains(named), "{named}");
+            assert_eq!(state(&attached(bounded(&bare)), "host.install_signed"), "not_configured", "{named}: install_signed agrees");
         }
-        assert_eq!(state(&attached(bounded(&none)), "host.install_signed"), "enforced", "install_signed does not read the binding");
         assert_eq!(state(&agent(GossipConfig::default()).guarantee_report(), "host.install_namespaced"), "not_applicable");
     }
 
