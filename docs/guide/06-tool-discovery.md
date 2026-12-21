@@ -233,7 +233,7 @@ registration. The stream receives `{call_id, tool, principal, carried_mandate, a
   | Check | Runs |
   |---|---|
   | `/mcp`'s `mcp:invoke` scope | in a `compliance` build whose gateway authenticates (scoped or named tokens, or OIDC). A build without `compliance` checks no scope at all — not `mcp:invoke`, not `mcp:provide`: any holder of the legacy token may provide and call tools. An open loopback gateway admits any local process as `anonymous` |
-  | the client's signature | `tls` builds, when the client signed the call (`cs`/`cn`); an unsigned call is not checked |
+  | the client's signature | `tls` builds, when the client signed the call (`cs`/`cn`); an unsigned call is refused `client_signature_required` when its principal has a client certificate on record (`deprecations.md` §242), and not checked otherwise |
   | evaluator preflight and grants (`tool:{name}@{node}`) | `tls` builds with an evaluator attached |
   | caller-context check | always; signed by the gateway only when the node has a TLS identity (`[tls]` set in a `tls` build) |
   | provider enforcement (`Door::McpTool`) | `tls` builds with provider enforcement on |

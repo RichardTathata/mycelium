@@ -117,15 +117,26 @@ fn forecaster_key_in(a: &GossipAgent, certs: &Path, out: &Path) -> ed25519_dalek
     client_key_in(a, certs, out, "forecaster")
 }
 
-/// Issue `name`'s client certificate from the node's CA (into `out`), publish it, return its key.
+/// Issue `name`'s client certificate from the node's CA (into `out`), publish it, return its key. The forecaster's
+/// newest key is remembered for the node's gateway ([`SIGNING`]), so [`mcp_call`] signs its calls with it.
 fn client_key_in(a: &GossipAgent, certs: &Path, out: &Path, name: &str) -> ed25519_dalek::SigningKey {
     use ed25519_dalek::pkcs8::DecodePrivateKey;
     let (cert, key) = crate::issue_client_cert(certs, ISSUER, name, out).unwrap();
     let der = rustls::pki_types::CertificateDer::from_pem_file(&cert).unwrap();
     a.publish_client_cert(der.as_ref()).expect("published");
     let der = rustls::pki_types::PrivatePkcs8KeyDer::from_pem_file(&key).unwrap();
-    ed25519_dalek::SigningKey::from_pkcs8_der(der.secret_pkcs8_der()).unwrap()
+    let key = ed25519_dalek::SigningKey::from_pkcs8_der(der.secret_pkcs8_der()).unwrap();
+    if name == "forecaster"
+        && let Some(port) = a.task_ctx.config.http_port
+    {
+        SIGNING.lock().unwrap().insert(port, key.clone());
+    }
+    key
 }
+
+/// The forecaster's current client key, by the HTTP port of the gateway that published it: a principal with a
+/// certificate on record must sign its calls (identity-and-lifecycle §9 O3), so [`mcp_call`] signs with it.
+static SIGNING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u16, ed25519_dalek::SigningKey>>> = std::sync::LazyLock::new(Default::default);
 
 /// What the request door answered for each request these tests asked (identity-and-lifecycle I7-S): the block a
 /// decider that read the record names — as a supervisor reading `GET /gateway/grants/pending` would.
@@ -182,10 +193,22 @@ async fn http_raw(http_port: u16, bearer: &str, method: reqwest::Method, path: &
     (resp.status().as_u16(), resp.json::<serde_json::Value>().await.unwrap_or_default())
 }
 
+/// A `tools/call` as the forecaster. Without a `cs` in `meta` it is signed with the forecaster's current key at this
+/// gateway ([`SIGNING`]), as the SDKs' `McpClient` signs every call: a principal with a certificate on record must
+/// (identity-and-lifecycle §9 O3). A test that wants the call unsigned or signed otherwise passes its own `cs`/`cn`.
 async fn mcp_call(http_port: u16, args: &serde_json::Value, meta: Option<serde_json::Value>) -> serde_json::Value {
     let mut params = serde_json::json!({"name": TOOL, "arguments": args});
-    if let Some(m) = meta {
-        params["_meta"] = m;
+    let mut meta = meta.unwrap_or_else(|| serde_json::json!({}));
+    let signing = SIGNING.lock().unwrap().get(&http_port).cloned();
+    if meta.get("cs").is_none()
+        && let Some(key) = signing
+    {
+        let s = crate::ClientSigner::meta(&crate::ClientSigner::new(key, FORECASTER).sign_tools_call(TOOL, args).unwrap());
+        meta["cs"] = s["cs"].clone();
+        meta["cn"] = s["cn"].clone();
+    }
+    if meta.as_object().is_some_and(|m| !m.is_empty()) {
+        params["_meta"] = meta;
     }
     http(http_port, "fc-secret", reqwest::Method::POST, "/mcp", Some(serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}))).await.1
 }

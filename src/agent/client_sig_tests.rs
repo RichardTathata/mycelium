@@ -210,19 +210,26 @@ async fn a_replayed_cn_is_dropped_and_reordered_and_concurrent_honest_calls_are_
 }
 
 /// **The `/mcp` door:** a client-signed `tools/call` runs, and the tool sees the verified signature; an unsigned call
-/// from the same principal, whose certificate is on record, runs and is counted (`gateway_actions_unsigned`); and a
-/// signed call at a gateway with no `gateway_identity_issuer` is refused by name before dispatch. Seen failing first:
-/// with the door's issuer check planted out, the signed call at the issuer-less gateway was dispatched; with the count
-/// planted out, the unsigned call was not counted. Needs `compliance`: a named token table refuses the start without it.
+/// from the same principal, whose certificate is on record, is refused `client_signature_required` before dispatch and
+/// counted as refused (`gateway_actions_unsigned_refused`; identity-and-lifecycle §9 O3), while the window's counters
+/// (`gateway_actions_unsigned`, `provider_actions_unsigned`) stay at zero; an unsigned call from a principal with no
+/// certificate on record still runs; and a signed call at a gateway with no `gateway_identity_issuer` is refused by name
+/// before dispatch. Seen failing first: with the door's issuer check planted out, the signed call at the issuer-less
+/// gateway was dispatched; before O3, the unsigned call ran and was counted only. Needs `compliance`: a named token
+/// table refuses the start without it.
 #[cfg(feature = "compliance")]
 #[tokio::test]
-async fn the_mcp_door_carries_a_client_signature_counts_an_unsigned_one_and_needs_an_issuer() {
+async fn the_mcp_door_carries_a_client_signature_refuses_an_unsigned_one_and_needs_an_issuer() {
     use axum::http::header::AUTHORIZATION;
     let dir = fresh("door");
     let (port, http_port) = (alloc_port(), alloc_port());
     let mut cfg = config(&dir, port, Some("fleet"));
     cfg.http_port = Some(http_port);
-    cfg.gateway_named_tokens = vec![GatewayNamedToken { name: "forecaster".into(), token: "fc-secret".into(), scopes: vec!["mcp:invoke".into()] }];
+    cfg.gateway_named_tokens = vec![
+        GatewayNamedToken { name: "forecaster".into(), token: "fc-secret".into(), scopes: vec!["mcp:invoke".into()] },
+        // No certificate on record: unchanged by O3.
+        GatewayNamedToken { name: "auditor".into(), token: "au-secret".into(), scopes: vec!["mcp:invoke".into()] },
+    ];
     let a = started(cfg).await;
     let k1 = issue_and_publish(&a, &dir, "forecaster", "k1");
     let ran = Arc::new(AtomicUsize::new(0));
@@ -242,16 +249,18 @@ async fn the_mcp_door_carries_a_client_signature_counts_an_unsigned_one_and_need
     let signer = ClientSigner::new(k1, PRINCIPAL);
     let client = reqwest::Client::new();
     let url = format!("http://127.0.0.1:{http_port}/mcp");
-    let call = |meta: Option<serde_json::Value>| {
+    let call_as = |bearer: &'static str, meta: Option<serde_json::Value>| {
         let mut params = serde_json::json!({"name": TOOL, "arguments": args});
         if let Some(m) = meta {
             params["_meta"] = m;
         }
-        client.post(&url).header(AUTHORIZATION, "Bearer fc-secret")
+        client.post(&url).header(AUTHORIZATION, format!("Bearer {bearer}"))
             .json(&serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})).send()
     };
+    let call = |meta: Option<serde_json::Value>| call_as("fc-secret", meta);
     let signed: serde_json::Value = call(Some(ClientSigner::meta(&sign(&signer, &args)))).await.unwrap().json().await.unwrap();
     let unsigned: serde_json::Value = call(None).await.unwrap().json().await.unwrap();
+    let keyless: serde_json::Value = call_as("au-secret", None).await.unwrap().json().await.unwrap();
     let counted = a.task_ctx.unsigned_actions.tools_call.load(Ordering::Relaxed);
     let stats: serde_json::Value = client.get(format!("http://127.0.0.1:{http_port}/stats")).header(AUTHORIZATION, "Bearer fc-secret")
         .send().await.unwrap().json().await.unwrap_or_default();
@@ -283,14 +292,17 @@ async fn the_mcp_door_carries_a_client_signature_counts_an_unsigned_one_and_need
     let _ = std::fs::remove_dir_all(&dir2);
 
     assert!(signed.get("result").is_some(), "the signed call ran: {signed}");
-    assert!(unsigned.get("result").is_some(), "the unsigned call ran (counted, not yet refused): {unsigned}");
-    assert_eq!(*saw_signed.lock(), vec![true, false], "the tool saw the signed call's verified signature, and none on the other");
-    assert_eq!(counted, 1, "UNCOUNTED: the unsigned call from a certificate holder was not counted");
-    assert_eq!(stats["gateway_actions_unsigned"]["tools/call"], 1, "the count is on /stats: {stats}");
-    assert_eq!(stats["provider_actions_unsigned"], 1, "and counted where it ran: {stats}");
+    assert_eq!(unsigned["error"]["data"]["reason"], "client_signature_required", "SERVED: the unsigned call from a certificate holder: {unsigned}");
+    assert!(keyless.get("result").is_some(), "an unsigned call from a principal with no certificate on record runs: {keyless}");
+    assert_eq!(*saw_signed.lock(), vec![true, false], "the tool saw the signed call's verified signature, and the key-less call's none; the refused call never reached it");
+    assert_eq!(counted, 1, "UNCOUNTED: the refused unsigned call from a certificate holder was not counted");
+    assert_eq!(stats["gateway_actions_unsigned_refused"]["tools/call"], 1, "the refusal is on /stats: {stats}");
+    assert_eq!(stats["gateway_actions_unsigned"]["tools/call"], 0, "the window's counter stays at zero: {stats}");
+    assert_eq!(stats["provider_actions_unsigned"], 0, "and nothing reached the provider: {stats}");
+    assert_eq!(stats["provider_actions_unsigned_refused"], 0, "{stats}");
     assert_eq!(refused["error"]["data"]["reason"], "gateway_identity_issuer_unset", "DISPATCHED: a signed call at an issuer-less gateway: {refused}");
     assert_eq!(ran_b.load(Ordering::SeqCst), 0, "nothing ran at the issuer-less gateway");
-    assert_eq!(ran.load(Ordering::SeqCst), 2);
+    assert_eq!(ran.load(Ordering::SeqCst), 2, "the signed call and the key-less one ran");
 }
 
 /// **The 1,025th instance of a key is refused with an answer, not dropped as a replay, and an instance's floor refuses
@@ -345,21 +357,38 @@ fn a_principals_superseded_key_windows_are_dropped_when_its_successor_signs() {
     assert_eq!(w.keys_held("p"), 1, "GROWN: the superseded key's windows were kept");
 }
 
-/// **An unsigned call for a certificate holder is counted where it runs** (#742's review, item 4): a gateway that strips
-/// `cs` leaves a trace at the provider. Seen failing first: the provider counted nothing.
+/// **An unsigned call for a certificate holder is refused where it runs** (identity-and-lifecycle §9 O3; counted since
+/// #742's review, item 4): a gateway that strips `cs`, or one that predates the door's refusal, cannot get the call run.
+/// Both kinds that carry a client signature (`mcp.invoke`, `skill.invoke`) are refused `client_signature_required`, with
+/// an answer, and counted as refused; an unsigned call for a principal with no certificate on record, a signed call, and
+/// an unsigned request of another kind are admitted. Seen failing first: before O3 both unsigned calls were admitted.
 #[tokio::test]
-async fn an_unsigned_call_for_a_certificate_holder_is_counted_at_the_provider() {
+async fn an_unsigned_call_for_a_certificate_holder_is_refused_at_the_provider() {
     let dir = fresh("unsigned-provider");
     let a = started(config(&dir, alloc_port(), Some("fleet"))).await;
-    let _k1 = issue_and_publish(&a, &dir, "forecaster", "k1");
+    let k1 = issue_and_publish(&a, &dir, "forecaster", "k1");
     let args = serde_json::json!({"city": "Lyon"});
-    let framed = gateway_caller::frame_with_context_at(&a.task_ctx, a.node_id(), PRINCIPAL, &[], tool_payload(&args), None, None, a.task_ctx.hlc.decision_now_ms()).unwrap();
-    let ok = gateway_caller::verify_received(&a.task_ctx, &request_from(a.node_id(), crate::signal::signal_kind::MCP_INVOKE, framed));
+    let unsigned = |principal: &str, kind: &str| {
+        let framed = gateway_caller::frame_with_context_at(&a.task_ctx, a.node_id(), principal, &[], tool_payload(&args), None, None, a.task_ctx.hlc.decision_now_ms()).unwrap();
+        gateway_caller::verify_received(&a.task_ctx, &request_from(a.node_id(), kind, framed))
+    };
+    let tool = unsigned(PRINCIPAL, crate::signal::signal_kind::MCP_INVOKE);
+    let skill = unsigned(PRINCIPAL, "skill.invoke");
+    let keyless = unsigned("token:fleet/auditor", crate::signal::signal_kind::MCP_INVOKE);
+    let other_kind = unsigned(PRINCIPAL, "some.other.kind");
+    let signed = gateway_caller::verify_received(&a.task_ctx, &signed_request(&a, crate::signal::signal_kind::MCP_INVOKE, &args, &sign(&ClientSigner::new(k1, PRINCIPAL), &args)));
     let counted = a.task_ctx.unsigned_actions.at_provider.load(std::sync::atomic::Ordering::Relaxed);
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(ok.is_ok(), "served: counted, not refused: {ok:?}");
-    assert_eq!(counted, 1, "UNCOUNTED at the provider");
+    for (what, got) in [("mcp.invoke", &tool), ("skill.invoke", &skill)] {
+        let err = got.as_ref().err();
+        assert_eq!(err, Some(&CallerError::ClientSignature("client_signature_required")), "SERVED at the provider: an unsigned {what}: {got:?}");
+        assert!(!err.unwrap().unanswered(), "the refusal is answered, not dropped");
+    }
+    assert!(keyless.is_ok(), "a principal with no certificate on record is unchanged: {keyless:?}");
+    assert!(other_kind.is_ok(), "a kind that carries no client signature is unchanged: {other_kind:?}");
+    assert!(signed.is_ok(), "the signed call is admitted: {signed:?}");
+    assert_eq!(counted, 2, "UNCOUNTED: the provider's refusals");
 }
 
 /// **The LLM doors refuse a client signature rather than drop it** (#742's review, item 4): `/gateway/llm/call` answers
@@ -393,7 +422,9 @@ async fn the_llm_doors_refuse_a_client_signature_rather_than_drop_it() {
 /// issuer the stream answers a failed task naming it. Seen failing first with `None` planted at each door's dispatch: the
 /// skill saw no signature on either path. **A signature over other text is refused at both doors by the gateway's own
 /// check** (I1's PR 4), before the preflight — so it never reaches the skill; seen failing first with the doors' check
-/// removed (the skill received both tampered calls).
+/// removed (the skill received both tampered calls). **An unsigned send and an unsigned stream from the certificate
+/// holder are refused `client_signature_required` at both doors** (identity-and-lifecycle §9 O3), never reaching the
+/// skill, and counted as refused; seen failing first before O3: both ran.
 #[cfg(all(feature = "compliance", feature = "a2a"))]
 #[tokio::test]
 async fn both_a2a_doors_carry_a_client_signature_and_the_skill_sees_it() {
@@ -451,6 +482,12 @@ async fn both_a2a_doors_carry_a_client_signature_and_the_skill_sees_it() {
     };
     let tampered_send: serde_json::Value = post(http_port, "tasks/send", params("t-tampered", tampered_meta())).await.unwrap().json().await.unwrap();
     let tampered_stream = post(http_port, "tasks/sendSubscribe", params("t-tampered-s", tampered_meta())).await.unwrap().text().await.unwrap();
+    // Identity-and-lifecycle §9 O3: the certificate holder's unsigned send and stream, refused at both doors.
+    let unsigned_send: serde_json::Value = post(http_port, "tasks/send", params("t-unsigned", serde_json::json!({}))).await.unwrap().json().await.unwrap();
+    let unsigned_stream = post(http_port, "tasks/sendSubscribe", params("t-unsigned-s", serde_json::json!({}))).await.unwrap().text().await.unwrap();
+    let refused_unsigned = a.task_ctx.unsigned_actions.skill_invoke.load(std::sync::atomic::Ordering::Relaxed);
+    // The door's own refusal, not the provider's: nothing reached the provider's receive boundary (#1063's review, S3).
+    let refused_at_provider = a.task_ctx.unsigned_actions.at_provider.load(std::sync::atomic::Ordering::Relaxed);
     tokio::time::sleep(Duration::from_millis(200)).await;
     a.shutdown().await;
 
@@ -471,6 +508,10 @@ async fn both_a2a_doors_carry_a_client_signature_and_the_skill_sees_it() {
     assert_eq!(*seen.lock(), vec![true, true], "UNSIGNED or REACHED: the skill did not see the signature on both doors, or a tampered call reached it");
     assert_eq!(tampered_send["error"]["data"]["reason"], "client_signature_invalid", "{tampered_send}");
     assert!(tampered_stream.contains("failed") && tampered_stream.contains("client_signature_invalid"), "{tampered_stream}");
+    assert_eq!(unsigned_send["error"]["data"]["reason"], "client_signature_required", "SERVED: an unsigned send from a certificate holder: {unsigned_send}");
+    assert!(unsigned_stream.contains("failed") && unsigned_stream.contains("client_signature_required"), "SERVED: an unsigned stream: {unsigned_stream}");
+    assert_eq!(refused_unsigned, 2, "UNCOUNTED: the two refused unsigned calls");
+    assert_eq!(refused_at_provider, 0, "PASSED THE DOOR: an unsigned A2A call reached the provider, which refused it in the door's place");
     assert!(refused.contains("failed") && refused.contains("gateway_identity_issuer"), "the stream's refusal: {refused}");
     assert!(seen_b.lock().is_empty(), "nothing ran at the issuer-less gateway");
 }

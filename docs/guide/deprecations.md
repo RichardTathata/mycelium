@@ -190,6 +190,7 @@ the notice.
 | 239 | an embedder that calls `WasmHost::provision_for`, or that installs by hand by choosing with `InstallableCatalog::resolve_best` and then checking `verify_provenance` on the line it returned | unreleased (SR8): `#[deprecated(since = "2.44.0")]` | `InstallableCatalog::resolve_trusted(filter, trusted, reviewers)` then `WasmHost::provision`, or a `Provisioner` | **Yes** for `provision_for` — `#[deprecated]`, a warning, an error under `-D warnings`; no for `resolve_best`, which is kept and documented as checking nothing ([§239](#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-unreleased-sr8)) |
 | 240 | an operator of a stem whose `[hosts]` trusts publisher keys, and an embedder that runs a `Provisioner` with `require_provenance`; a publisher whose key signs lines for namespaces the node's operator did not bind it to; a dashboard or alert on the revisions of `prov.provenance`, `prov.demand_response`, `prov.presence_floor` or `prov.eligible`; a `HostsDecl` struct literal without `..Default::default()` | unreleased (SR5): **counted in this release, refused in the next** | bind every key in `trusted_publishers` in `[hosts].publisher_namespaces` (or `Provisioner::bind_publishers`) to the namespaces, or `ns/name`s, it may provide, before upgrading to the release that refuses; watch `mycelium_artifact_publisher_unbound_total`, `_namespace_not_bound_total` and `_publisher_contested_total`; read `prov.provenance` rev 3, `prov.demand_response` rev 6, `prov.presence_floor` rev 7 and `prov.eligible` rev 7 (`namespace_not_bound`, `contested`, `policy_binding`); `..Default::default()` | **No** — nothing changes for a key the operator has not bound (it is counted and warned); a refusal at install, at the publish route (403) and at staging for a key that is bound elsewhere; `host.install_namespaced` is a new guarantee no profile requires yet; **yes** for an exhaustive `HostsDecl` literal (a new field) ([§240](#240-a-publisher-is-bound-to-the-namespaces-it-may-provide-unreleased-sr5)) |
 | 241 | a holder presenting a grant issued, or a possession proof made, by a binder older than 2.40.0, for arguments whose two digests differ; a standing grant request recorded by a pre-2.40.0 node; a dashboard or alert on `/stats` `legacy_digest_matches`, `provider_legacy_digest_matches`, `agent_legacy_digest_matches` or `mycelium_legacy_digest_matches_total`; code naming `DigestForm::Legacy`, the three `ExecutionAuthority::legacy_digest_matches*` methods or `MandateBinding::with_legacy_digest`; a reader of the evidence journal's `checked` | unreleased (identity-and-lifecycle §9 O5): §93's window closes; `#[deprecated(since = "2.44.0")]` | upgrade every binder to 2.40.0 (`mycelium-py` 0.2.15, `mycelium-ts` 0.2.9) or later first; re-issue a grant asked for before 2.40.0; the three `/stats` fields stay, reading 0, for one release, and the metric is gone | **Yes** for code naming a deprecated item; otherwise **no** — a refusal (`BoundToOtherArguments`, or a possession mismatch) at run time ([§241](#241-a-mandate-on-the-pre-i3-arguments-digest-is-refused-93s-window-closes-unreleased-identity-and-lifecycle-9-o5)) |
+| 242 | a service whose principal has a client certificate on record and that calls `/mcp` `tools/call` or `/a2a` without its signer (`cs`/`cn`); an embedder sending `mcp.invoke` or `skill.invoke` through `gateway_rpc_call` as such a principal; a dashboard or alert on `/stats` `gateway_actions_unsigned`, `provider_actions_unsigned` or their `_total` metrics | unreleased (identity-and-lifecycle §9 O3): §87's window closes | before upgrading, check `gateway_actions_unsigned` and `provider_actions_unsigned` are not rising while services call; give each such service its client certificate's signer (`McpClient` / `A2aClient` `signer`); read the refusals on `gateway_actions_unsigned_refused` and `provider_actions_unsigned_refused` (the window's keys read 0) | **No** — a refusal at run time, `client_signature_required`, at the gateway door and at the provider ([§242](#242-an-unsigned-call-from-a-principal-with-a-client-certificate-on-record-is-refused-client_signature_required-87s-window-closes-unreleased-identity-and-lifecycle-9-o3)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -2762,7 +2763,7 @@ node.
 Wire **v12** unchanged. What I1 leaves for later (`cs`/`cn`, the SDK clients, client-held grants) is listed on the
 [feature page](../features/client-certificates.md).
 
-## 87. A client's own signature on a call: `cs`/`cn` in `params._meta`; an unsigned call from a certificate holder is counted (2.40.0, identity-and-lifecycle I1, second half)
+## 87. A client's own signature on a call: `cs`/`cn` in `params._meta`; an unsigned call from a certificate holder is counted (2.40.0, identity-and-lifecycle I1, second half) — window closed by §242
 
 A service holding a client certificate can sign a `tools/call` or an A2A send with its key and send
 `params._meta.cs` and `params._meta.cn`. The gateway carries both in the caller envelope, and the provider checks
@@ -2774,6 +2775,8 @@ them at its receive boundary.
   `metrics`), and again at the provider that runs an `mcp.invoke` or `skill.invoke` (`provider_actions_unsigned`,
   `mycelium_provider_actions_unsigned_total`). The KV routes, the raw RPC routes and `ServiceHandle::gateway_rpc_call`
   count nothing. A later release will refuse an unsigned call; sign calls before then.
+  *Closed by [§242](#242-an-unsigned-call-from-a-principal-with-a-client-certificate-on-record-is-refused-client_signature_required-87s-window-closes-unreleased-identity-and-lifecycle-9-o3):* such a call is refused `client_signature_required` at the three doors and at the
+  provider, and the counters read zero for one release.
 - **`_meta.cs` and `_meta.cn` are reserved.** An MCP or A2A client that already sends either key for its own purpose
   is now refused with `-32602` `request_malformed`, because both must parse as a client signature and travel
   together. The LLM doors bind no signature: `/gateway/llm/call` answers `400 client_signature_unbound` and
@@ -10840,5 +10843,91 @@ with provider enforcement; until the last gateway is upgraded the older form is 
 - **Code:** `src/agent/gateway_authority.rs` (`digest_forms`, `recorded_digest_matches`, `assess_arguments_at`, the
   three counters), `src/agent/action_evaluator.rs` (`checked`), `src/agent/http/node.rs` (`/stats`), `src/agent/http/grants.rs` (the issue door) and `src/agent/client_sig.rs` (its counter), `src/dev_consent.rs`
   (`PromptRecord::find`).
+
+## 242. An unsigned call from a principal with a client certificate on record is refused, `client_signature_required`; §87's window closes (unreleased, identity-and-lifecycle §9 O3)
+
+§87 (2.40.0) let a service sign its calls with its client certificate's key, and counted, but served, a call from a
+`token:` principal whose certificate is on record that carried no signature. This release refuses that call, as §87
+announced.
+
+**What changes.**
+- **At the three gateway doors that read `cs`** — `/mcp` `tools/call`, and `/a2a` `tasks/send` and
+  `tasks/sendSubscribe` (`client_sig::at_door`) — such a call is refused `client_signature_required` before the
+  preflight: a JSON-RPC `-32602` naming it at `/mcp` and on the unary send, a failed task naming it on the stream.
+  Nothing is dispatched, so a grant the call presents is not spent. As with the door's other client-signature
+  refusals, no evidence record is written: the refusal comes before the preflight, which writes the decision's record.
+- **At the provider's receive boundary** (`gateway_caller::verify_received`) an unsigned `mcp.invoke` or `skill.invoke`
+  whose caller envelope names such a principal is refused `client_signature_required`, answered (it is not a replay),
+  before any handler or provider enforcement runs. So a gateway that strips `cs`, or one not yet upgraded, cannot get
+  the call run. The provider decides on its own mark for the principal, so it refuses a member's forged unsigned
+  envelope naming such a principal too. This reaches every way such a request arrives: the native tool loop, a bridged MCP server, `rpc_rx`
+  (A2A skills and every serve loop built on it), and an embedder's `ServiceHandle::gateway_rpc_call` sending one of the
+  two kinds as such a principal. At `/mcp` the provider's refusal arrives as `-32022` naming the reason, which the
+  gateway reads as a refusal before running, so a grant's use it claimed is given back.
+- **Unchanged:** a principal with no client certificate on record — an `oidc:` user, `anonymous`, the legacy token, a
+  named token whose principal never published a certificate (an `oidc:` user's action at a verifying provider is I5's,
+  §96); a signed call.
+- **Not refused: the doors where a certificate holder still acts unsigned.** The refusal covers the doors that read
+  `cs` and the two kinds a provider binds a signature to. A certificate holder's action through any other door is
+  served unsigned, as before, and is not counted:
+  - `/gateway/llm/call` and `/gateway/llm/stream`: they bind no client signature and refuse one
+    (`client_signature_unbound`, §87), so a holder cannot sign there;
+  - `/gateway/federation/call`: the partner is called with `call_as`, naming the principal and carrying no client
+    signature, and the partner holds no certificate for the principal;
+  - the cancel doors, `notifications/cancelled` at `/mcp` and `tasks/cancel` at `/a2a`: a cancel is checked against
+    the call it names and its caller, not signed;
+  - the grant request door, `POST /gateway/grants/request`: the request is not signed; the grant it leads to is
+    presented with a possession proof by the client's key;
+  - the KV routes, the signal routes, and the raw routes `/gateway/rpc/call`, `/gateway/scatter`,
+    `/gateway/overlay/emit_reliable`, `/gateway/mailbox/deliver` and `/gateway/shard/emit` (which refuse `mcp.invoke`
+    and `skill.invoke` as protected kinds), and a companion route that calls
+    `gateway_preflight`: none carries a client signature.
+- **Whether a principal has a certificate on record is its mark**, the newest issuance this node has read for it
+  (`ClientCertLedger::mark`), a floor that is only ever raised:
+  - **Enrolment is one-way.** Once a node has read a principal's certificate, that principal must sign there for good;
+    deleting the record does not lower the mark. A newer certificate replaces the key, not the requirement.
+  - **Fails open, transiently and uncounted:** a node without `[persistence]` that restarts while the principal's
+    record is deleted or hidden has no mark until anti-entropy brings the record back; until then it serves the
+    principal's unsigned calls, as for a principal with no certificate.
+  - **Fails closed after a CA narrowing:** a client whose certificate was not re-issued under the successor keeps its
+    mark with no current key, so it can neither sign (`client_key_unknown`) nor call unsigned. Re-issue client
+    certificates before narrowing (I2's `tls succeed`).
+
+**The window's counters, kept at zero for one release** — the precedent of §40, where row F's window counters were
+kept "at zero, so a 2.x dashboard does not break on a missing key":
+- `GET /stats` `gateway_actions_unsigned` (by kind) and `provider_actions_unsigned` are still present and read `0`;
+  nothing raises them.
+- The refusals are counted instead: `gateway_actions_unsigned_refused` (by kind, `tools/call` and `skill.invoke`) and
+  `provider_actions_unsigned_refused`; under `metrics`, `mycelium_gateway_actions_unsigned_refused_total{kind}` and
+  `mycelium_provider_actions_unsigned_refused_total{kind}`. A call refused at the gateway never reaches the provider,
+  so one refusal is counted once.
+- `mycelium_gateway_actions_unsigned_total` and `mycelium_provider_actions_unsigned_total` are no longer emitted.
+
+**Who is affected.** A service whose principal has a client certificate published (`POST
+/gateway/identity/client-cert`, or `publish_client_cert`) and that calls `/mcp` or `/a2a` without its signer; an
+embedder that sends `mcp.invoke` or `skill.invoke` through `gateway_rpc_call` as such a principal; a dashboard or alert
+on the two window counters or their metrics. No wire change.
+
+**Will the compiler tell me?** **No.** The refusal is at run time; `CallerError::ClientSignature` gains a code, not a
+variant.
+
+**What you do.**
+- **Before upgrading,** read `gateway_actions_unsigned` on every gateway and `provider_actions_unsigned` on every
+  provider (`GET /stats`, or `mycelium_gateway_actions_unsigned_total` / `mycelium_provider_actions_unsigned_total`).
+  Each call they count is one this release refuses. They are in memory, so read them over a period with no restart,
+  while the services are calling: a counter that is still without traffic proves nothing.
+- Give each service the counters name its client certificate's signer: Python `McpClient(url, signer=…)` and
+  `A2aClient(url, signer=…)`, TypeScript `new McpClient(url, { signer })` and `new A2aClient(url, { signer })`, or
+  `ClientSigner::sign_tools_call` in Rust. Do not publish a certificate for a principal that is not to sign: once a
+  node has read it, that principal must sign there for good (the mark above).
+- **Mixed versions:** a 2.43 gateway in front of an upgraded provider serves the door and the provider refuses the call,
+  so the caller sees the provider's `client_signature_required`; an upgraded gateway refuses before any provider sees
+  the call. Upgrade providers and gateways in either order; the refusal holds once either side of a call is upgraded.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a --
+  the_mcp_door_carries_a_client_signature_refuses_an_unsigned_one_and_needs_an_issuer
+  an_unsigned_call_for_a_certificate_holder_is_refused_at_the_provider both_a2a_doors_carry_a_client_signature_and_the_skill_sees_it`.
+- **Code:** `src/agent/client_sig.rs` (`at_door`, `CLIENT_SIGNATURE_REQUIRED`, `UnsignedActions`),
+  `src/agent/gateway_caller.rs` (`verify_received`), `src/agent/http/node.rs` (`/stats`).
 
 Wire **v12** unchanged.

@@ -50,7 +50,7 @@ every node that reads it.
   `tests/fixtures/possession/vector.json`, checked in Rust, jest and pytest; the proof binds the gateway's mandate
   digest — members by UTF-8 bytes, TypeScript `mandateArgumentsDigest` — not the signature's JCS digest)
   ([`mcp.py`](../../mycelium-py/src/mycelium/mcp.py), [`mcp.ts`](../../mycelium-ts/src/mcp.ts)).
-- `the_mcp_door_carries_a_client_signature_counts_an_unsigned_one_and_needs_an_issuer`, in
+- `the_mcp_door_carries_a_client_signature_refuses_an_unsigned_one_and_needs_an_issuer`, in
   [`src/agent/client_sig_tests.rs`](../../src/agent/client_sig_tests.rs), runs a signed call through `/mcp`.
 - `the_client_cert_door_is_identity_write_and_publishes_what_it_judged`, in
   [`src/agent/client_cert_tests.rs`](../../src/agent/client_cert_tests.rs), runs the door.
@@ -122,10 +122,14 @@ way. `a_newer_certificate_supersedes_the_older_key_and_an_overwrite_cannot_lower
   it from its neighbour. The rule covers floats because JavaScript cannot tell `1e16` from `10000000000000000`: every
   double of that magnitude is an integer. Every signer refuses such arguments, and the provider refuses the call
   (`client_signature_unsafe_integer`).
-- **An unsigned call** from a principal with a certificate on record is counted at the `/mcp` and `/a2a` doors and at
-  the provider that runs it (`gateway_actions_unsigned`, `provider_actions_unsigned` on `/stats`), not refused yet
-  ([`deprecations.md` §87](../guide/deprecations.md)). The gateway's signature does not cover `cs`/`cn`, so a relay
-  that strips them makes the call unsigned. The LLM doors refuse a signature (`client_signature_unbound`).
+- **An unsigned call** from a principal with a certificate on record is refused `client_signature_required`, at the
+  `/mcp` and both `/a2a` doors before the preflight (so a grant it presents is not spent), and again at the provider's
+  receive boundary for an `mcp.invoke` or `skill.invoke`, so a gateway that strips `cs`/`cn` — the gateway's signature
+  does not cover them — or one that predates the refusal cannot get it run. Each refusal is counted
+  (`gateway_actions_unsigned_refused` by kind, `provider_actions_unsigned_refused` on `/stats`; the window's
+  `gateway_actions_unsigned` and `provider_actions_unsigned` read 0). Counted and served from 2.40.0 until
+  identity-and-lifecycle §9 O3 ([`deprecations.md` §242](../guide/deprecations.md)). A principal with no certificate on
+  record calls unsigned as before. The LLM doors refuse a signature (`client_signature_unbound`).
 - **The gateway checks the signature before it claims a grant's use.** At `/mcp` and both `/a2a` doors the gateway
   checks, before its preflight runs:
   - `cs` over the call's binding;
@@ -187,8 +191,25 @@ way. `a_newer_certificate_supersedes_the_older_key_and_an_overwrite_cannot_lower
 - **Cost:** a refresh scans the records once and checks each certificate's chain once while it is cached (4,096
   certificates). Past that many crafted certificates the cache churns and every chain is checked again. The refresh
   runs in the identity watcher's loop, so a large one delays the revocation fold; moving it off is a follow-up.
-- **Not built:** refusing an unsigned action from a principal with a certificate on record (counted now), listed under
-  [identity and lifecycle § I1](../plans/identity-and-lifecycle.md#i1--client-certificates-for-services-d1-d1).
+- **Not refused:** an unsigned call from a principal with no certificate on record (an `oidc:` user, the legacy token,
+  a named token that never published one). And a certificate holder's action through a door that does not read `cs`,
+  served unsigned and uncounted:
+  - the LLM doors, which bind no client signature and refuse one (`client_signature_unbound`);
+  - `/gateway/federation/call`, which calls the partner with `call_as` and no client signature (the partner holds no
+    certificate for the principal);
+  - the cancel doors (`notifications/cancelled`, `tasks/cancel`) and the grant request door, which sign nothing;
+  - the KV, signal and raw RPC routes (`/gateway/rpc/call`, `/gateway/scatter`, `/gateway/overlay/emit_reliable`,
+    `/gateway/mailbox/deliver`, `/gateway/shard/emit`, which refuse the two invoke kinds) and a companion route calling
+    `gateway_preflight`;
+  - and every other gateway route, none of which reads `cs`: among them the overlay, govern and consensus routes
+    (lock, elect, `cross_group_propose`), `/gateway/schedules/*`, `/gateway/mcp/provide`, `/gateway/rpc/serve` and
+    `/gateway/rpc/respond`, `/gateway/prompts`, `/gateway/capability/*`, and the companions' routers (tuple-space,
+    blackboard).
+- **"On record" is the principal's mark, which only rises.** Enrolment is one-way: once a node has read a
+  principal's certificate it must sign there for good, and deleting the record does not change that, so publish a
+  certificate only for a principal that will sign. A node without `[persistence]` that restarts while the record is
+  hidden serves the principal unsigned, uncounted, until anti-entropy brings the record back. After a CA narrowing, a
+  client not re-issued has a mark and no current key: it can neither sign nor call unsigned.
 
 ## Go deeper
 
