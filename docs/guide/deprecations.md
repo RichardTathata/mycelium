@@ -10957,7 +10957,9 @@ An unbound key provides nothing here, so it no longer holds a name against a bou
 `contested`, and now it is `namespace_not_bound`. A line in a substrate namespace, or one that names a plumbing mark,
 is not refused by the binding. `prov.eligible` still refuses it `reserved_namespace` for every publisher (§235), which
 is the refusal no binding could lift, so that is the name reported. The publish route orders its checks the same way
-and answers 403 `reserved_namespace` for such a line. A key bound elsewhere now gets that name too; in
+and answers 403 `reserved_namespace` for such a line. One case changes at the route for a key that is bound: a line naming a
+plumbing mark inside the key's own namespace (for example `text/x.primary`, with `text` bound) was written, 200, by
+the 2.44.0 route, though the provisioner refused it anyway. It is now refused 403 `reserved_namespace`. A key bound elsewhere now gets that name too; in
 2.44.0 it was `namespace_not_bound`.
 
 - **The counter keeps counting, now as refusals.** `mycelium_artifact_publisher_unbound_total` counts each line refused
