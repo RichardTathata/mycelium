@@ -9,14 +9,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Changed
-
-- **The examples bind every trusted publisher key to the names it provides** (SR5, ahead of #1060's refusal of an
-  unbound key): each `examples/units/*` unit file that trusts a key names it in `[hosts].publisher_namespaces`, the coop
-  `provisioning` demo calls `Provisioner::bind_publishers`, the coop hand-wired installs choose with `resolve_bound`
-  (each trusted key bound to the one capability asked for), and `first_stem_fleet` binds its demo key. Nothing an
-  example installs changes; the `mycelium_artifact_publisher_unbound_total` warnings stop.
-
 ## [2.44.0] — 2026-12-21
 
 Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, with **source breaks** for an
