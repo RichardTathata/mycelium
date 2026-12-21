@@ -62,6 +62,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and the node's own stream reads it — and a record after a tail the store lost — as linked across a gap
   (`AuditSegments::linked_across_gap`, `GET /gateway/audit` `segments.linked_across_gap`). New on
   `GET /stats`: `audit_held_slots`, `audit_skipped_runs_overflow`, `audit_linked_across_gap`, `audit_head_journal_failed`; `audit.sink` moves to rev 3.
+- **Fixed: a start refused after its binds left the agent half-started** (2026-12-21, #1069; follow-up to #1062). A
+  refusal at replay, the grant journals, the startup snapshot, the TLS identity's steps (its journals, a revoked own key,
+  the CA commitment) or the bulk trust returned with the agent still `Running`, so a retry was refused as
+  `AlreadyRunning`; and, depending on where it came, with the WAL writer and the persistence directory's ownership
+  held, a journal's file lock held, the identity's records published and its watcher and maintenance task running.
+  `start()` now runs every step that can refuse before it spawns, installs or publishes anything, and a start guard gives
+  back what those steps took (the state, the WAL writer spawned for the startup snapshot, the journals) on every
+  refusal: a refused start leaves the agent `Idle`, its boundary unmarked and nothing of its own running or owned, and
+  the same agent starts once the cause is fixed. Visible beyond the retry: a refused start no longer publishes the
+  node's identity and certificate records; the TLS identity's refusals now come before the startup snapshot's; and an
+  attachment made after a refused start is no longer counted late (the host policy's slot stays sealed, as
+  before). No upgrade note: no configuration or API changes.
+  Regression tests in `src/agent/start_refusal_tests.rs`, one per refusal class, each seen failing on the unfixed code;
+  with only the state reset planted, five of the six still failed.
 
 ## [2.44.0] — 2026-12-21
 

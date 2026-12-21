@@ -1,0 +1,259 @@
+//! #1069: a `start()` refused after its binds leaves the agent as it was before the call — `Idle`, its boundary
+//! unmarked, no WAL writer and no journal holding its file's lock, no loop spawned — so a retry in the same process
+//! behaves like a first start. One test per refusal class between the binds and the accept loops: replay, the
+//! grant journals, the startup snapshot, the TLS identity's journals, the CA commitment's pin, the bulk trust.
+//!
+//! Each asserts the same four things after the refusal: the state is `Idle` and the boundary unmarked; no task was
+//! left in the agent's task set (so no identity watcher or maintenance task runs twice after a retry); the
+//! persistence directory's `wal.bin` and every journal the start opened can be owned again; and, once the cause is
+//! removed, the same agent starts — with a live WAL, and with exactly the tasks a fresh agent of the same
+//! configuration has. (The gateway's `PreparedGateway::ready` refusal is not reachable by configuration: a gateway
+//! that reuses the node identity without `[tls]` is refused at the bind, and with `[tls]` the identity is loaded
+//! before `ready` runs.)
+
+use super::{AgentState, GossipAgent};
+use crate::config::{GossipConfig, OnUnreadable, PersistenceConfig, SyncMode};
+use crate::node_id::NodeId;
+use crate::test_util::alloc_port;
+use mycelium_core::persistence::OwnershipLock;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+
+fn fresh(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("myc-start-refusal-{tag}-{}-{}", std::process::id(), alloc_port()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn persistence(base: &Path) -> PersistenceConfig {
+    PersistenceConfig { base_path: base.to_path_buf(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse }
+}
+
+fn config(port: u16, persist: Option<&Path>) -> GossipConfig {
+    let mut cfg = GossipConfig::auto();
+    cfg.bind_port = port;
+    cfg.http_port = None;
+    cfg.persistence = persist.map(persistence);
+    cfg
+}
+
+#[cfg(feature = "tls")]
+fn with_tls(mut cfg: GossipConfig, dir: &Path) -> GossipConfig {
+    cfg.tls = Some({
+        let mut tls = crate::config::TlsConfig::default();
+        tls.auto_cert_dir = dir.join("certs");
+        tls
+    });
+    cfg
+}
+
+/// The node's `kv/` directory under `base`.
+fn kv_dir(base: &Path, id: &NodeId) -> PathBuf {
+    base.join(id.to_string()).join("kv")
+}
+
+fn tasks(a: &GossipAgent) -> usize {
+    a.task_handles_lock().len()
+}
+
+/// Whether this process can own `file` now — taken and released at once.
+fn ownable(file: &Path) -> bool {
+    OwnershipLock::acquire(file).is_ok()
+}
+
+/// What a refused start must leave: `Idle`, unmarked, and no task added to the set `before` counted.
+fn assert_as_before(a: &GossipAgent, before: usize, what: &str) {
+    assert_eq!(a.state.load(Ordering::Acquire), AgentState::Idle as u8, "{what}: a refused start leaves the agent Idle");
+    assert!(!a.task_ctx.started.load(Ordering::Acquire), "{what}: a refused start leaves the boundary unmarked");
+    assert_eq!(tasks(a), before, "{what}: a refused start leaves no task of its own running");
+}
+
+/// A retried start comes up with a live WAL (not a writer the refused start left dead in the slot).
+async fn assert_wal_live(a: &GossipAgent) {
+    let wal = a.task_ctx.wal.get().expect("a persisting node holds its WAL");
+    wal.sync().await.expect("the retried start's WAL writer is live");
+    assert!(a.kv().set("after/retry", b"v".to_vec()), "the retried node takes a write");
+}
+
+/// **Replay.** An unreadable snapshot refuses the start; before #1069 the refusal returned with the state still
+/// `Running`, so a retry once the file was fixed was refused as `AlreadyRunning`.
+#[tokio::test]
+async fn a_start_refused_at_replay_leaves_the_agent_as_it_was() {
+    let base = fresh("replay");
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let dir = kv_dir(&base, &id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("snapshot.bin"), b"this is not a snapshot").unwrap();
+    let a = GossipAgent::new(id, config(port, Some(&base)));
+    let before = tasks(&a);
+    let e = a.start().await.expect_err("an unreadable snapshot refuses the start");
+    assert!(e.to_string().contains("snapshot.bin"), "{e}");
+    assert_as_before(&a, before, "replay");
+    assert!(ownable(&dir.join("wal.bin")), "the persistence directory is not owned after the refusal");
+    std::fs::remove_file(dir.join("snapshot.bin")).unwrap();
+    a.start().await.expect("a start retried once the snapshot is gone comes up");
+    assert_wal_live(&a).await;
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// **The startup snapshot**, the one refusal after the WAL writer is spawned. Before #1069 the state stayed
+/// `Running`, and the writer — dropped, not stopped — released `wal.bin` only whenever its task got round to exiting.
+/// The guard stops it, and only then reads `Idle`: the directory is free the moment the refusal returns.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_start_refused_at_the_startup_snapshot_stops_its_wal_writer() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let base = fresh("snapshot");
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let dir = kv_dir(&base, &id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("wal.bin"), [50u8, 0, 0, 0, 1, 2, 3]).unwrap();
+    // The ownership lock file exists already, so the read-only directory stops only the snapshot.
+    std::fs::write(dir.join("wal.bin.lock"), b"").unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let a = GossipAgent::new(id, config(port, Some(&base)));
+    let before = tasks(&a);
+    let r = a.start().await;
+    let free = ownable(&dir.join("wal.bin"));
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let e = r.expect_err("a failing startup snapshot refuses the start");
+    assert!(e.to_string().contains("startup snapshot"), "{e}");
+    assert_as_before(&a, before, "startup snapshot");
+    assert!(free, "the refused start's WAL writer has released the persistence directory by the time start() returns");
+    a.start().await.expect("a start retried once the directory is writable comes up");
+    assert_wal_live(&a).await;
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// **The grant journals** (`gateway` + `tls`). The decision journal cannot be opened (its path is a directory) after
+/// the use journal was: before #1069 the use journal kept its file's lock and the state stayed `Running`.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[tokio::test]
+async fn a_start_refused_at_a_grant_journal_closes_the_journals_it_opened() {
+    let root = fresh("grants");
+    let base = root.join("persist");
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let grants = base.join(id.to_string()).join("grants");
+    std::fs::create_dir_all(grants.join("decisions.journal")).unwrap();
+    let a = GossipAgent::new(id.clone(), with_tls(config(port, Some(&base)), &root));
+    let before = tasks(&a);
+    let e = a.start().await.expect_err("a grant-decision journal that cannot be opened refuses the start");
+    assert!(e.to_string().contains("grant-decision journal"), "{e}");
+    assert_as_before(&a, before, "grant journals");
+    assert!(ownable(&grants.join("uses.journal")), "the grant-use journal opened before the refusal is closed");
+    assert!(ownable(&kv_dir(&base, &id).join("wal.bin")), "the persistence directory is not owned after the refusal");
+    std::fs::remove_dir(grants.join("decisions.journal")).unwrap();
+    a.start().await.expect("a start retried once the journal can be opened comes up");
+    assert_wal_live(&a).await;
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// **The TLS identity's journals** (`tls`, with `[persistence]`). The client-certificate journal cannot be opened
+/// after the revocation journal was. Before #1069 this came after the WAL writer was installed in its `OnceLock`: the
+/// refused agent kept `wal.bin` and the revocation journal, stayed `Running`, and a retry — had it got past
+/// `AlreadyRunning` — would have kept the dead writer in the slot.
+#[cfg(feature = "tls")]
+#[tokio::test]
+async fn a_start_refused_at_an_identity_journal_releases_the_wal_and_the_journals() {
+    let root = fresh("identity");
+    let base = root.join("persist");
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let identity = base.join("identity");
+    std::fs::create_dir_all(identity.join("client-certs.journal")).unwrap();
+    let a = GossipAgent::new(id.clone(), with_tls(config(port, Some(&base)), &root));
+    let before = tasks(&a);
+    let e = a.start().await.expect_err("a client-certificate journal that cannot be opened refuses the start");
+    assert!(e.to_string().contains("client-certificate journal"), "{e}");
+    assert_as_before(&a, before, "identity journals");
+    assert!(ownable(&identity.join("revocations.journal")), "the revocation journal opened before the refusal is closed");
+    assert!(ownable(&kv_dir(&base, &id).join("wal.bin")), "the persistence directory is not owned after the refusal");
+    assert!(a.task_ctx.wal.get().is_none(), "a refused start installs no WAL");
+    assert!(a.task_ctx.tls.get().is_none(), "a refused start installs no identity");
+    std::fs::remove_dir(identity.join("client-certs.journal")).unwrap();
+    a.start().await.expect("a start retried once the journal can be opened comes up");
+    assert_wal_live(&a).await;
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// **The CA commitment's pin** (`tls`, no `[persistence]`): a node holding a commitment without persistence is
+/// refused. Before #1069 the state stayed `Running` and the identity's sealed and certificate records were already
+/// in the store; now nothing is published before the last refusal.
+#[cfg(feature = "tls")]
+#[tokio::test]
+async fn a_start_refused_at_the_ca_commitment_leaves_the_agent_as_it_was() {
+    let root = fresh("ca-commit");
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let certs = root.join("certs");
+    std::fs::create_dir_all(&certs).unwrap();
+    let commit = certs.join(mycelium_core::tls::CA_COMMIT_FILE);
+    std::fs::write(&commit, b"a commitment this node holds").unwrap();
+    let a = GossipAgent::new(id.clone(), with_tls(config(port, None), &root));
+    let before = tasks(&a);
+    let e = a.start().await.expect_err("a CA commitment without [persistence] refuses the start");
+    assert!(e.to_string().contains("CA commitment"), "{e}");
+    assert_as_before(&a, before, "CA commitment");
+    let sealed = format!("{}{}", crate::signal::kv_ns::IDENTITY_SIGNED, id);
+    assert!(a.kv().get(&sealed).is_none(), "nothing of the identity is published before the last refusal");
+    std::fs::remove_file(&commit).unwrap();
+    a.start().await.expect("a start retried once the commitment is removed comes up");
+    assert!(a.kv().get(&sealed).is_some(), "the retried start publishes the identity");
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// **The bulk trust** (`gateway` + `tls`): a `bulk_ca_pem_path` holding no certificate. Before #1069 this came after
+/// the identity watcher and maintenance task were spawned and the WAL installed: the refused agent ran both tasks,
+/// owned `wal.bin`, and stayed `Running`. The retried agent runs exactly the tasks a fresh agent of the same
+/// configuration runs — no identity task twice.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[tokio::test]
+async fn a_start_refused_at_the_bulk_trust_spawns_no_identity_task() {
+    let root = fresh("bulk");
+    let bulk_ca = root.join("bulk-ca.pem");
+    std::fs::write(&bulk_ca, b"no certificate here").unwrap();
+    let cfg_for = |port: u16, base: &Path| {
+        let mut cfg = with_tls(config(port, Some(base)), &root);
+        cfg.gateway_tls = Some({
+            let mut g = crate::config::GatewayTlsConfig::default();
+            g.bulk_ca_pem_path = Some(bulk_ca.clone());
+            g
+        });
+        cfg
+    };
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let base = root.join("persist");
+    let a = GossipAgent::new(id.clone(), cfg_for(port, &base));
+    let before = tasks(&a);
+    let e = a.start().await.expect_err("a bulk CA file with no certificate refuses the start");
+    assert!(e.to_string().contains("bulk_ca_pem_path"), "{e}");
+    assert_as_before(&a, before, "bulk trust");
+    assert!(ownable(&kv_dir(&base, &id).join("wal.bin")), "the persistence directory is not owned after the refusal");
+    assert!(ownable(&base.join("identity").join("revocations.journal")), "the revocation journal is closed");
+    // A real CA in the file, and the same agent starts.
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
+    p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    std::fs::write(&bulk_ca, p.self_signed(&key).unwrap().pem()).unwrap();
+    a.start().await.expect("a start retried once the bulk CA file holds a certificate comes up");
+    assert_wal_live(&a).await;
+    // The control: a fresh agent of the same configuration, started once.
+    let port_b = alloc_port();
+    let b = GossipAgent::new(NodeId::new("127.0.0.1", port_b).unwrap(), cfg_for(port_b, &root.join("persist-b")));
+    b.start().await.expect("the control starts");
+    assert!(a.kv().set("after/retry/2", b"v".to_vec()) && b.kv().set("after/retry/2", b"v".to_vec()));
+    assert_eq!(tasks(&a), tasks(&b), "the retried agent runs the tasks a first start runs, none twice");
+    a.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}

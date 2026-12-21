@@ -329,17 +329,21 @@ pub(super) struct PreparedGateway {
 
 impl PreparedGateway {
     /// Takes up the node identity certificate a gateway that reuses it serves under; called by `start()` once the
-    /// identity is installed, before it spawns its listeners. Without a pending reuse, nothing to do.
-    pub(super) fn ready(&mut self, ctx: &Arc<TaskCtx>) -> Result<(), std::io::Error> {
-        #[cfg(feature = "tls")]
+    /// identity is loaded, before anything is installed or spawned (#1069). Without a pending reuse, nothing to do.
+    #[cfg(feature = "tls")]
+    pub(super) fn ready(&mut self, tls: Option<&mycelium_core::tls::NodeTls>) -> Result<(), std::io::Error> {
         if self.node_identity {
-            let tls = ctx.tls.get().ok_or_else(|| std::io::Error::other(
+            let tls = tls.ok_or_else(|| std::io::Error::other(
                 "gateway_tls reuses the node identity cert, which is not loaded"))?;
             self.server_config = Some(tls.gateway_server_config());
             self.node_identity = false;
         }
-        #[cfg(not(feature = "tls"))]
-        let _ = ctx;
+        Ok(())
+    }
+
+    /// Without `tls` a gateway serves plaintext: nothing to take up.
+    #[cfg(not(feature = "tls"))]
+    pub(super) fn ready(&mut self) -> Result<(), std::io::Error> {
         Ok(())
     }
 }

@@ -273,24 +273,29 @@ impl BulkTransport {
         self.https.store(https, Ordering::Relaxed);
     }
 
-    /// Install the `https` fetch client, verifying a peer's gateway certificate with `tls` (R7).
-    /// Called once by `start()`; a second call is ignored.
+    /// Install the `https` fetch client [`Self::build_tls_client`] built, verifying a peer's gateway certificate (R7).
+    /// Called once by `start()`; a later one is ignored.
     #[cfg(all(feature = "gateway", feature = "tls"))]
-    pub(crate) fn install_tls_trust(&self, tls: rustls::ClientConfig) -> Result<(), reqwest::Error> {
+    pub(crate) fn set_tls_client(&self, client: reqwest::Client) {
+        let _ = self.tls_client.set(client);
+    }
+
+    /// The https fetch client over `tls`, built and not installed — so `start()` can refuse a client it cannot build
+    /// before it installs anything (#1069).
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) fn build_tls_client(&self, tls: rustls::ClientConfig) -> Result<reqwest::Client, reqwest::Error> {
         // No idle connections (R7's review, finding 10): a pooled keep-alive connection would carry
         // the next fetch from the same caller without a handshake, so a certificate revoked or a
         // member removed since would still be accepted. With session resumption off as well
         // (`install_bulk_trust`; a resumed session runs no verifier either — the reason the mesh
         // turned it off), every https fetch is a full handshake against the live removal and
         // standing sets.
-        let client = crate::agent::egress_client::without_redirects()
+        crate::agent::egress_client::without_redirects()
             .no_proxy()
             .timeout(self.fetch_timeout)
             .pool_max_idle_per_host(0)
             .use_preconfigured_tls(tls)
-            .build()?;
-        let _ = self.tls_client.set(client);
-        Ok(())
+            .build()
     }
 
     /// Count a ticket this node did not hand to its handler, and why.
@@ -700,8 +705,24 @@ fn chains(r: Result<rustls::client::danger::ServerCertVerified, rustls::Error>) 
 /// (the CA chain, then the removal and revocation checks — for a peer on the node-cert path) and
 /// `bulk_ca_pem_path` (for a peer on an operator certificate), so a fleet mixing the two verifies
 /// both (R7's review, finding 2). A node with neither refuses an `https` ticket, named and counted.
+///
+/// Built by [`prepare_bulk_trust`] over the identity `start()` has loaded, before anything is installed — a refusal
+/// there leaves nothing behind (#1069) — and installed here once every refusal has passed.
 #[cfg(all(feature = "gateway", feature = "tls"))]
-pub(crate) fn install_bulk_trust(ctx: &TaskCtx, cfg: &crate::config::GossipConfig) -> Result<(), crate::error::GossipError> {
+pub(crate) fn install_bulk_trust(ctx: &TaskCtx, client: Option<reqwest::Client>) {
+    if let Some(client) = client {
+        ctx.bulk_transport.set_tls_client(client);
+    }
+}
+
+/// The client [`install_bulk_trust`] installs, built over `fleet` (the identity `start()` loaded, not yet installed)
+/// and `bulk_ca_pem_path`: `None` when the node has neither. A refusal names the setting.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) fn prepare_bulk_trust(
+    cfg:       &crate::config::GossipConfig,
+    transport: &BulkTransport,
+    fleet:     Option<&mycelium_core::tls::NodeTls>,
+) -> Result<Option<reqwest::Client>, crate::error::GossipError> {
     use crate::error::GossipError;
     let refuse = |e: String| GossipError::InvalidField { field: "gateway_tls.bulk_ca_pem_path", reason: e };
     let provider = mycelium_core::tls::crypto_provider();
@@ -713,12 +734,12 @@ pub(crate) fn install_bulk_trust(ctx: &TaskCtx, cfg: &crate::config::GossipConfi
         ),
         None => None,
     };
-    let fleet = ctx.tls.get().map(|t| t.fleet_server_verifier());
+    let fleet = fleet.map(|t| t.fleet_server_verifier());
     if fleet.is_none() && operator.is_none() {
-        return Ok(());
+        return Ok(None);
     }
     let client = bulk_tls_client_config(fleet, operator).map_err(|e| refuse(e.to_string()))?;
-    ctx.bulk_transport.install_tls_trust(client).map_err(|e| GossipError::InvalidField {
+    transport.build_tls_client(client).map(Some).map_err(|e| GossipError::InvalidField {
         field: "gateway_tls",
         reason: format!("the bulk https client could not be built: {e}"),
     })
@@ -739,7 +760,7 @@ pub(crate) fn bulk_tls_client_config(
         .with_no_client_auth();
     // No session resumption, as on the mesh: a resumed TLS 1.3 session runs no certificate verifier,
     // so a fetch after the caller's key was revoked would be admitted on the session its old
-    // certificate opened. With the pool off too (`install_tls_trust`), every fetch verifies afresh —
+    // certificate opened. With the pool off too (`build_tls_client`), every fetch verifies afresh —
     // at the cost of a full TCP and TLS handshake per fetch.
     client.resumption = rustls::client::Resumption::disabled();
     Ok(client)
@@ -1509,7 +1530,7 @@ mod tests {
         c.start().await.unwrap();
         let tls = Arc::clone(c.task_ctx.tls.get().unwrap());
         let responder = BulkTransport::with_limits(0, Duration::from_secs(5), 1, false, 1 << 20);
-        responder.install_tls_trust(bulk_tls_client_config(Some(tls.fleet_server_verifier()), None).unwrap()).unwrap();
+        responder.set_tls_client(responder.build_tls_client(bulk_tls_client_config(Some(tls.fleet_server_verifier()), None).unwrap()).unwrap());
         let payload = Bytes::from_static(b"staged payload");
         let _staged = c.task_ctx.bulk_transport.stage(7, payload.clone());
         let url = format!("https://127.0.0.1:{port}/bulk/{:016x}", 7u64);

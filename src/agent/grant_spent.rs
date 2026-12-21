@@ -227,10 +227,12 @@ impl SpentDecisions {
         self.journal.store(Some(Journal::stalled(STREAM)));
     }
 
-    /// Release the journal (shutdown): its ownership lock goes with the last handle.
-    pub(crate) fn close_journal(&self) {
-        self.journal.store(None);
+    /// Release the journal (shutdown, or a refused start): its ownership lock goes with the last handle — returned, so
+    /// a caller can wait for an append still holding one to finish (#1069).
+    pub(crate) fn close_journal(&self) -> Option<std::sync::Arc<Journal>> {
+        let j = self.journal.swap(None);
         self.remembers.store(false, Ordering::Release);
+        j
     }
 
     /// Whether this node remembers every answer an earlier process gave (a journal that existed is open, every entry
