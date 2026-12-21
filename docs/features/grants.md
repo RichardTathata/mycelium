@@ -203,11 +203,14 @@ This feature is turned on in code.
       makes that longer (the request's expiry is the record's, which a member can rewrite).
       The memory is pruned past that, and the journal compacted, when it has doubled since its last prune.
     - **Where it cannot remember — the start fence.** A node with no `[persistence]`, a journal **that did not exist
-      before this start** (a node's first start, or one deleted with the WAL kept), or a journal holding an entry that
-      did not decode, cannot vouch for an earlier process's answers. It refuses a signed **issue** an earlier process
+      before this start** (a node's first start, or one deleted with the WAL kept), a journal **that is empty** (nothing
+      answered since its last compaction, or the file a refused start created — #1069), or a journal holding an entry
+      that did not decode, cannot vouch for an earlier process's answers. It refuses a signed **issue** an earlier process
       could have admitted (signed before this start plus the drift bound ahead) `409 decision_predates_start`, counted
       (`before_start`). A decider signs again once the fence has passed: **at most `max_clock_drift_ms` after the
-      start, 300 s at the default** — so a gateway's first start under `[persistence]` pays one fence window too. A
+      start, 300 s at the default** — so a gateway's first start under `[persistence]` pays one fence window too, and
+      so may a later one: since an empty journal remembers nothing, `before_start` refusals can rise for a gateway that
+      answers rarely (each restart after its answers have been compacted away pays the window). A
       refusal and a revocation are not fenced (replaying either is idempotent or on the denial side), nor is a bearer's
       unsigned decision (no signature to replay). A memory whose start was never marked fences every signed issue.
       `/stats` `grant_decision_memory.remembers` says which a node is.
