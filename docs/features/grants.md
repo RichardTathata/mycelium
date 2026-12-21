@@ -486,6 +486,35 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   the decision's missing facts only; the record alone does not say *why* not established.
 - Refusing is an action the evaluator decides too (`grant.refuse`), recorded like issuing; the record of either says
   what the write did.
+- **A decision refused on authority grounds before the evaluator runs is recorded too** (#911, `deprecations.md` §244).
+  The decision and revoke routes refuse many decisions before the preflight: a signature that is not the decider's, a
+  decision for another request or node, a stale one, a decider without `grant:issue` or the accepted grade, a decision
+  naming nothing or naming another request than the record, an answered or revoked request, an expired block, a record
+  that does not check against itself (`unreadable_request`, `unreadable_grant`), a replay the start fence refuses, a
+  revocation at a node that did not issue the grant. Each is answered as before and, where an action evaluator is
+  attached, leaves a `Decided` record at `gateway:grants/issue`: operation `grant.issue`, `grant.refuse` or
+  `grant.revoke`, verdict `deny` — or `indeterminate` where authority could not be established (a body that does not
+  decode or names an empty grade, a block without a grade, a build or configuration that judges no such decision, a
+  consent certificate not on record, a record that does not check, a node without an identity, the start fence) —
+  execution `none`, no policy revision, `checked` = `["refused before the evaluator: {code}"]`, the refusal's detail
+  as `reason`, the request's key `grant/{holder segment}/{request}` as `resource`, and the presented signed decision
+  as `signed_decision` (with `signed_with` only where the signature verified). **The subject is the bearer that
+  presented the decision, never the decider it names** (for an unsigned decision they are one): a record's subject is
+  the actor's history at the gateway, so a relay replaying a genuine signed decision, or presenting forged ones, would
+  otherwise fill the decider's history with denials. Every one is counted by code (`/stats` `grant_decisions_refused`,
+  `mycelium_grant_decision_refusals_total{code}`) and logged; the counters that counted some of them before
+  (`grant_decisions_naming_another`, `consent_grades_not_accepted`, `grant_decision_memory`, `grant_issued_refused`,
+  `grant_issues_arguments_unverified`) still move. **Not recorded** — facts about discovery or shape, not authority
+  (`docs/guide/20-authorising-actions.md`, act 5): `bad_request`, `unknown_request`, `not_issued`, and
+  `decision_in_flight` (no decision was made; a retry is answered); nor anything at a node with no action evaluator,
+  where no enforcement point is configured. **Not bounded:** nothing limits how many such records a caller can cause —
+  each costs one appended evidence record (and, under `compliance`, a chained reference), as any evaluator refusal at
+  `/mcp` or `/a2a` does (the general gap: #1079); the route admits only a bearer holding `grant:issue` or `grant:relay`, and the record names it
+  (`refusals_before_the_request_is_read_are_recorded_counted_and_attributed`,
+  `refusals_after_the_request_is_read_are_recorded_and_the_old_counters_still_move`,
+  `the_revoke_routes_refusals_before_the_preflight_are_recorded`,
+  `a_decision_the_start_fence_refuses_is_recorded_indeterminate`,
+  `a_revocation_at_a_node_with_no_identity_is_recorded_indeterminate`, `each_decision_refusal_carries_its_verdict`).
 - The agent's own guards (budget, turn, allow and deny lists) run before it asks a supervisor; a tool in both modes
   passes the grant, then the veto window.
 - The record of the decision carries the grant's hash (`mandate_digest` on the evidence record).
