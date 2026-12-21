@@ -190,8 +190,9 @@ rewritten in place (same KV key). An entry with neither field still encodes as v
 **The gateway door (A3, feature `gateway`):** `artifact_router_with_bindings(agent, trusted, bindings, librarian_publisher)`
 mounts `POST /gateway/artifacts/publish` (scope `artifact:publish`) through `with_http_routes` before
 `start()`; the body is one already-signed manifest line (`{"entry_hex": …}`), verified against
-`trusted` and written to `installable/`. Refusals by name: 403 unsigned / untrusted / does-not-verify /
-no-trusted-configured / `namespace_not_bound` (a signer bound elsewhere, or bound nowhere), 409 for a librarian-managed
+`trusted` and `bindings` and written to `installable/`. Refusals by name: 403 unsigned / untrusted / does-not-verify /
+no-trusted-configured / `reserved_namespace` (a substrate namespace or a plumbing mark, ahead of the binding) /
+`namespace_not_bound` (a signer bound elsewhere, or bound nowhere), 409 for a librarian-managed
 signer, 400 malformed. The stem binary mounts it from `[hosts].trusted_publishers` and `publisher_namespaces`;
 `artifact_router`, which reads no binding and so refuses every line from 2.45.0, is deprecated (§243). Gate: `tests/gateway.rs`.
 

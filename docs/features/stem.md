@@ -131,7 +131,7 @@ signed echo component, invoked by discovery, and recover when one goes. CI runs 
   `tools/{name}/{node}` entry ([§137](../guide/deprecations.md)).
 - **One set of `[[serve]]` settings per name:** two sections of one name with different settings are refused at start,
   by name — see [model serving](model-serving.md).
-- **Not built:** the catalogue is the supply chain, so `[hosts].trusted_publishers` is the posture to review; a stem's
+- **Not built:** the catalogue is the supply chain, so `[hosts].trusted_publishers` and their bindings (`[hosts].publisher_namespaces`) are the posture to review; a stem's
   placement is decided at runtime, never by the file; a stem built without `llm` refuses a unit file with a `[[serve]]`.
 - **Evidence:** the ledger row
   [every artifact-shaped co-op demo reaches the same outcome as stem nodes](../operations/what-is-proven.md#coop-demos-same-outcome-as-stems).
