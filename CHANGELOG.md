@@ -26,6 +26,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of them is refused. *Check:* `cargo test -p mycelium-wasm-host
   --features stem,gateway --lib -- an_unbound_trusted_publisher_is_refused_at_every_door`.
 
+### Changed
+
+- **wire-check counts a host for an artifact only where the host would admit its publisher there** (#1060 review
+  round 1, M2). A host must bind a trusted key to the artifact's namespace or `ns/name` in
+  `[hosts].publisher_namespaces`, or accept unsigned entries. A host whose trusted keys bind nothing now makes the
+  edge `unhostable entry`, and a `[[presence]]` floor it would fill `presence unhostable`. Since #1060 such a host
+  installs nothing (`docs/guide/deprecations.md` §243). The co-op fixture's depots bind their key. *Check:*
+  `cargo test --lib -- a_host_whose_trusted_keys_bind_nothing_hosts_nothing`.
+
 ### Fixed
 
 - **An audit record's `seq` is never reused, so a sink never holds two records at one `seq`** (#995, `deprecations.md`
