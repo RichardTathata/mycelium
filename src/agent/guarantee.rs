@@ -1393,7 +1393,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           |c| super::host_policy::attached(c).map_or(Resolution::NotApplicable { because: super::host_policy::NO_HOST }, super::host_policy::component_no_ambient)),
         g("host.install_signed", 1, "host", Node,
           "this node's capability host installs only an entry whose provenance verifies under a publisher key it names — a wasm component or a blob alike — never an unsigned one",
-          "a capability host's policy attached before `start()`; `hosts.trusted_publishers` non-empty and `hosts.accept_unsigned` unset",
+          "a capability host's policy attached before `start()`; `hosts.trusted_publishers` non-empty and `hosts.accept_unsigned` unset. Each trusted key must also be bound in `hosts.publisher_namespaces` to install anything: a host whose every trusted key is unbound installs nothing (`host.install_namespaced`)",
           &["mycelium_wasm_host::Provisioner (provenance check before install)"], "docs/features/hosted-components.md",
           |c| super::host_policy::attached(c).is_none().then_some(super::host_policy::NO_HOST),
           |c| super::host_policy::attached(c).map_or(Resolution::NotApplicable { because: super::host_policy::NO_HOST }, super::host_policy::install_signed)),
@@ -1404,7 +1404,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
         // Rev 1 read `not_configured` while any key was unbound (2.44.0 admitted one).
         g("host.install_namespaced", 2, "host", Node,
           "this node's capability host installs a signed entry only for a namespace, or `ns/name`, its publisher's key is bound to (`[hosts].publisher_namespaces`): a line signed outside the binding, or by a trusted key no binding names (which provides nothing here), is refused `namespace_not_bound` at both provisioning passes, at the gateway's publish route (403) and at a stem's staging, and the hand-wired chooser `resolve_bound` does not choose it; where two bound keys hold lines for one name a new install takes the line of the key first in `trusted_publishers`. **Not covered:** an install the node already holds from another bound key's line, which stays until a probe failure, a withdrawal or a restart; the bytes' safety (the publisher's own promise); a line's currency (critique plan CR7); a `WasmHost` an embedder drives without a `Provisioner`, installing a line it chose itself",
-          "a capability host's policy attached before `start()`; `hosts.trusted_publishers` non-empty and `hosts.accept_unsigned` unset (a key not named in `hosts.publisher_namespaces` is refused, so it provides nothing)",
+          "a capability host's policy attached before `start()`; `hosts.trusted_publishers` non-empty and `hosts.accept_unsigned` unset. A key not named in `hosts.publisher_namespaces` is refused, so it provides nothing: a host whose every trusted key is unbound reads enforced and installs nothing",
           &["mycelium_wasm_host::Provisioner::bind_publishers (both passes)", "mycelium_wasm_host::artifact_router_with_bindings", "mycelium_wasm_host::PublisherBindings"], "docs/features/signed-catalogue.md",
           |c| super::host_policy::attached(c).is_none().then_some(super::host_policy::NO_HOST),
           |c| super::host_policy::attached(c).map_or(Resolution::NotApplicable { because: super::host_policy::NO_HOST }, super::host_policy::install_namespaced)),

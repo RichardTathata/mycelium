@@ -264,6 +264,7 @@ pub struct BindingCounts {
     /// **Retired: always 0 from 2.45.0.** In 2.44.0, the installs started from a line whose trusted signer no binding
     /// named (§240); from 2.45.0 such a line is refused, counted in [`unbound_refused`](Self::unbound_refused)
     /// (`deprecations.md` §243). Kept so a reader built against 2.44.0 still compiles; removed at 3.0.
+    #[deprecated(since = "2.45.0", note = "always 0: a trusted key no binding names is refused from 2.45.0, not installed; read `unbound_refused` (deprecations.md §243)")]
     pub unbound_installs: u64,
     /// Lines refused `namespace_not_bound` because their trusted signer is bound nowhere (#1060, §243) — a subset of
     /// [`namespace_not_bound`](Self::namespace_not_bound), which counts every such refusal.
@@ -830,6 +831,10 @@ impl Provisioner {
     /// but not origin; with it, an unsigned or untrusted-signer artifact is refused even if its
     /// bytes hash correctly.
     ///
+    /// **A trusted key installs nothing until [`bind_publishers`](Self::bind_publishers) binds it** (#1060,
+    /// `deprecations.md` §243): a line is installed only inside its signer's binding, so a provisioner that calls this
+    /// and not `bind_publishers` installs no signed line at all.
+    ///
     /// **SR7: call it before the first [`provision_round`](Self::provision_round).** After it, the call is refused
     /// ([`TrustListError::FixedAfterFirstRound`]) and the list is unchanged: a round reads provenance only for a new
     /// install, so a narrowed list in process would leave what the old list admitted serving. A change of list —
@@ -911,6 +916,7 @@ impl Provisioner {
     /// `namespace_not_bound`, and of those how many because their key is bound nowhere (`unbound_refused`) — events,
     /// once per line per round.
     pub fn binding_counts(&self) -> BindingCounts {
+        #[allow(deprecated)] // the retired field, kept at 0 for 2.44.0's readers
         BindingCounts {
             unbound_installs: 0,
             unbound_refused: self.unbound_refused.load(Ordering::Relaxed),
@@ -934,15 +940,29 @@ impl Provisioner {
             && self.standing(entry).refuses()
     }
 
-    /// SR5: whether this provisioner binds every key the attached policy binds, to the same patterns (as sets). A key
-    /// the provisioner binds and the policy does not is stricter, not looser, and passes.
+    /// SR5: whether this provisioner's bindings are the attached policy's — the receiving operator's standing promise,
+    /// which the embedder's provisioner may not widen. Two directions:
+    /// - every key the policy binds is bound here, to the same patterns (as sets);
+    /// - **every trusted key bound here is bound by the policy** (#1060 review round 1, M1). Since #1060 an unbound key
+    ///   provides nothing, so binding a key the policy leaves unbound *widens* what installs, while
+    ///   `host.install_namespaced` reads the policy. (Before #1060 such a key could provide any name, so binding it was
+    ///   stricter; this comment said so.) A key bound here that this provisioner does not trust binds nothing and is
+    ///   not read.
     fn binds_as(&self, policy: &mycelium::HostPolicy) -> bool {
-        policy.publisher_namespaces.iter().all(|(k, patterns)| {
+        let policy_keys: Vec<[u8; 32]> =
+            policy.publisher_namespaces.keys().filter_map(|k| crate::tools::publisher_from_str(k).ok()).collect();
+        let same = policy.publisher_namespaces.iter().all(|(k, patterns)| {
             let Ok(key) = crate::tools::publisher_from_str(k) else { return false };
             let want: HashSet<mycelium::capability::NamespacePattern> =
                 patterns.iter().filter_map(|p| mycelium::capability::NamespacePattern::parse(p).ok()).collect();
             self.publisher_bindings.patterns(&key).is_some_and(|have| have.iter().cloned().collect::<HashSet<_>>() == want)
-        })
+        });
+        let no_wider = self
+            .publisher_bindings
+            .bound()
+            .filter(|(k, _)| self.trusted_publishers.contains(k))
+            .all(|(k, _)| policy_keys.contains(k));
+        same && no_wider
     }
 
     /// SR5: per capability name, the trusted-list rank of the first bound key holding a loadable line for it this round.
@@ -2624,6 +2644,15 @@ mod tests {
         assert_eq!(prov.eligibility(&entry), Err("policy_provenance"), "a trusted key the policy does not list is looser");
         prov.require_provenance(vec![key]).expect("before the first round");
         assert_eq!(prov.eligibility(&entry), Ok(()), "the policy's own keys");
+        // #1060 review round 1, M1: the policy binds nothing, so its trusted key provides nothing. A provisioner that
+        // binds the key widens what installs beyond the report: `policy_binding`. Seen failing first with `binds_as`
+        // checking only the policy's keys, as it did (`Ok(())`).
+        let mut wider = PublisherBindings::new();
+        wider.bind(key, vec![mycelium::capability::NamespacePattern::parse("text").unwrap()]).unwrap();
+        prov.bind_publishers(wider).expect("before the first round");
+        assert_eq!(prov.eligibility(&entry), Err("policy_binding"), "a binding the policy does not make is looser");
+        prov.bind_publishers(PublisherBindings::new()).expect("before the first round");
+        assert_eq!(prov.eligibility(&entry), Ok(()), "unbound, as the policy is");
 
         // SR5: a policy that binds the key to namespaces, and a provisioner that does not bind it to the same ones, is
         // looser than the report (`host.install_namespaced` would read a binding nothing enforces): `policy_binding`.
@@ -5967,7 +5996,7 @@ mod tests {
         prov.supervise(filter.clone(), 1);
         assert_eq!(prov.provision_round(), 0, "the presence pass installed an unbound key's line");
         assert!(refused(&sink, "prov.presence_floor"), "traced namespace_not_bound at the presence pass");
-        assert_eq!(prov.binding_counts(), BindingCounts { unbound_installs: 0, unbound_refused: 2, contested: 0, namespace_not_bound: 2 },
+        assert_eq!(prov.binding_counts(), counts(2, 0, 2),
             "both lines refused, each counted as an unbound key's");
         // The stem's staging reads the same refusal: neither line's bytes are pulled.
         for line in catalog.entries() {
@@ -6054,6 +6083,11 @@ mod tests {
         prov.bind_publishers(bindings).expect("before the first round");
     }
 
+    /// SR5's counts as `binding_counts` reads them, the retired `unbound_installs` at 0.
+    fn counts(unbound_refused: u64, contested: u64, namespace_not_bound: u64) -> BindingCounts {
+        BindingCounts { unbound_refused, contested, namespace_not_bound, ..BindingCounts::default() }
+    }
+
     fn sr5_bind(pairs: &[([u8; 32], &[&str])]) -> PublisherBindings {
         let mut b = PublisherBindings::new();
         for (key, patterns) in pairs {
@@ -6090,7 +6124,7 @@ mod tests {
         sr4_settled(&prov, 1).await;
         assert!(prov.is_hosted(&first_bytes), "the first key in the trusted list holds text/echo");
         assert!(!prov.is_hosted(&second_bytes), "the second's cheaper hint chooses nothing");
-        assert_eq!(prov.binding_counts(), BindingCounts { unbound_installs: 0, unbound_refused: 0, contested: 1, namespace_not_bound: 0 });
+        assert_eq!(prov.binding_counts(), counts(0, 1, 0));
         agent.shutdown().await;
 
         // The demand pass, the same lists: the same answer.
@@ -6131,7 +6165,7 @@ mod tests {
         assert_eq!(prov.provision_round(), 1);
         sr4_settled(&prov, 1).await;
         assert!(prov.is_hosted(&second_bytes), "the bound key holds the name");
-        assert_eq!(prov.binding_counts(), BindingCounts { unbound_installs: 0, unbound_refused: 1, contested: 0, namespace_not_bound: 1 }, "the unbound key's line is refused");
+        assert_eq!(prov.binding_counts(), counts(1, 0, 1), "the unbound key's line is refused");
         agent.shutdown().await;
 
         // The hand-wired chooser reads the same rule.
@@ -6189,7 +6223,7 @@ mod tests {
     async fn a_node_holding_a_name_counts_no_contest_while_its_floor_is_unmet() {
         let agent = live_agent().await;
         let (prov, _, _) = sr5_held_by_the_second_key(&agent).await;
-        assert_eq!(prov.binding_counts(), BindingCounts { unbound_installs: 0, unbound_refused: 0, contested: 0, namespace_not_bound: 0 },
+        assert_eq!(prov.binding_counts(), counts(0, 0, 0),
             "nothing counted on a node that would not act");
         agent.shutdown().await;
     }

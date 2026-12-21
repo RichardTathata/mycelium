@@ -10956,7 +10956,8 @@ refusal holds at every door that admits a publisher-signed line:
 An unbound key provides nothing here, so it no longer holds a name against a bound key either: in 2.44.0 its line was
 `contested`, and now it is `namespace_not_bound`. A line in a substrate namespace, or one that names a plumbing mark,
 is not refused by the binding. `prov.eligible` still refuses it `reserved_namespace` for every publisher (§235), which
-is the refusal no binding could lift, so that is the name reported. A key bound elsewhere now gets that name too; in
+is the refusal no binding could lift, so that is the name reported. The publish route orders its checks the same way
+and answers 403 `reserved_namespace` for such a line. A key bound elsewhere now gets that name too; in
 2.44.0 it was `namespace_not_bound`.
 
 - **The counter keeps counting, now as refusals.** `mycelium_artifact_publisher_unbound_total` counts each line refused
@@ -10964,8 +10965,12 @@ is the refusal no binding could lift, so that is the name reported. A key bound 
   the labels were `install` and `publish`, and each count was an admission. Every such refusal is also counted in
   `mycelium_artifact_namespace_not_bound_total{pass}`, which counts every `namespace_not_bound` refusal. The unbound
   counter is the part of that total an operator fixes by binding a key. `BindingCounts` gains `unbound_refused`.
-  `BindingCounts::unbound_installs` is retired: it always reads 0, and stays only so code built against 2.44.0 still
-  compiles.
+  `BindingCounts::unbound_installs` is retired and `#[deprecated(since = "2.45.0")]`: it always reads 0, and stays
+  only so code built against 2.44.0 still compiles.
+- **An embedder's provisioner may not widen the operator's binding.** On a node with a host policy attached, a
+  `Provisioner` that binds a trusted key the policy leaves unbound is refused at eligibility, `policy_binding`, as one
+  that binds a key differently already was (§240). The binding is the receiving operator's standing promise. In 2.44.0
+  such a provisioner passed, because binding an unbound key only narrowed it.
 - **Warnings.** A stem names its unbound keys once, at start, and says their lines are refused. A `Provisioner` does
   the same at its first round.
 - **`host.install_namespaced` rev 2** reads *enforced* on every signed host (a non-empty `trusted_publishers`, without
@@ -10977,8 +10982,8 @@ is the refusal no binding could lift, so that is the name reported. A key bound 
   no host policy (one that installs nothing) reads *not_applicable*. **No profile requires it yet.** Adding
   `host.install_namespaced` to `secure-single-domain` and `secure-multi-domain` is a profile revision of its own,
   planned for after this change (#1076).
-- **Deprecated, with `#[deprecated(since = "2.45.0")]`:** `InstallableCatalog::resolve_trusted` and `artifact_router`.
-  Each reads no binding, so with no binding every trusted key is unbound: `resolve_trusted` now chooses nothing, and
+- **Deprecated, with `#[deprecated(since = "2.45.0")]`:** `InstallableCatalog::resolve_trusted`, `artifact_router` and the
+  field `BindingCounts::unbound_installs` (read `unbound_refused`). The two functions read no binding, so with no binding every trusted key is unbound: `resolve_trusted` now chooses nothing, and
   `artifact_router` refuses every signed line 403. Replace them with `resolve_bound(filter, trusted, &bindings,
   reviewers)` and `artifact_router_with_bindings(agent, trusted, bindings, librarian_publisher)`.
 
@@ -10995,7 +11000,7 @@ an embedder that mounts `artifact_router` or chooses with `resolve_trusted`, and
 revisions of `prov.provenance` (rev 4), `prov.demand_response` (rev 7), `prov.presence_floor` (rev 8) or
 `host.install_namespaced` (rev 2). There is no wire change.
 
-**Will the compiler tell me?** **Yes** for `resolve_trusted` and `artifact_router` (`#[deprecated]`). **No** for the
+**Will the compiler tell me?** **Yes** for `resolve_trusted`, `artifact_router` and `BindingCounts::unbound_installs` (`#[deprecated]`). **No** for the
 refusal itself, which happens at run time. In 2.44.0, the stem's start warning and
 `mycelium_artifact_publisher_unbound_total` named every key it now refuses.
 

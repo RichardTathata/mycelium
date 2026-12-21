@@ -109,6 +109,18 @@ async fn gw_publish(State(gw): State<Arc<ArtifactGateway>>, Json(body): Json<Pub
     if !entry.verify_provenance(&gw.trusted) {
         return refuse(StatusCode::FORBIDDEN, "provenance does not verify", "the signature does not cover this entry as presented — altered after signing, or forged");
     }
+    // SR9, ordered as the provisioner orders it (#1060 review round 1, L4): a line in a substrate namespace, or naming a
+    // plumbing mark, is refused for every publisher, so that refusal is the one named, ahead of the binding.
+    if mycelium::capability::is_reserved_for_the_substrate(&entry.provides.namespace, &entry.provides.name) {
+        return refuse(
+            StatusCode::FORBIDDEN,
+            "reserved_namespace",
+            format!(
+                "{}/{} is a substrate namespace or a plumbing mark, which no publisher may provide (deprecations.md §235)",
+                entry.provides.namespace, entry.provides.name
+            ),
+        );
+    }
     // SR5: the signer is the key now. Bound to other namespaces, or (#1060) bound nowhere: the node's provisioner
     // refuses the line at both passes, so it is refused here by the same name.
     match gw.bindings.standing(&gw.trusted, &entry) {
@@ -282,6 +294,28 @@ mod tests {
         let (status, Json(body)) = gw_publish(State(Arc::clone(&gw)), Json(PublishBody { entry_hex: hex(&entry.encode()) })).await;
         assert_eq!((status, body["error"].as_str()), (StatusCode::CONFLICT, Some("superseded")), "{body}");
         assert_eq!(kv.get(&entry.kv_key()).as_deref(), Some(&b"newer"[..]), "the newer value is kept");
+    }
+
+    /// #1060 review round 1, L4: **the route names `reserved_namespace` ahead of the binding, as the provisioner does.**
+    /// A line in a substrate namespace, or naming a plumbing mark, signed by a trusted key bound nowhere or bound
+    /// elsewhere, is refused 403 `reserved_namespace`, and nothing is written. Seen failing first with the route as it
+    /// stood (`namespace_not_bound`).
+    #[tokio::test]
+    async fn a_substrate_line_is_refused_reserved_namespace_ahead_of_the_binding() {
+        let (unbound, bound) = (SigningKey::from_bytes(&[64u8; 32]), SigningKey::from_bytes(&[65u8; 32]));
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = mycelium::test_util::alloc_port();
+        let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg));
+        let trusted = vec![unbound.verifying_key().to_bytes(), bound.verifying_key().to_bytes()];
+        let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted, bindings: bound_to_route(bound.verifying_key().to_bytes()), librarian_publisher: None });
+        for key in [&unbound, &bound] {
+            for (ns, name) in [("schedule", "nightly"), ("tuple", "orders.primary")] {
+                let e = InstallableEntry::new(Capability::new(ns, name), ArtifactId::of(name.as_bytes())).signed_by(key);
+                let (status, Json(body)) = gw_publish(State(Arc::clone(&gw)), Json(PublishBody { entry_hex: hex(&e.encode()) })).await;
+                assert_eq!((status, body["error"].as_str()), (StatusCode::FORBIDDEN, Some("reserved_namespace")), "{ns}/{name}: {body}");
+                assert!(agent.kv().get(&e.kv_key()).is_none(), "nothing written");
+            }
+        }
     }
 
     /// ER43 (R23; extends ER12): **a line the node's full store refuses is `507 store_full`.** The core receipt path
