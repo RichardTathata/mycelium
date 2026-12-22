@@ -32,8 +32,11 @@ schema `mycelium.doctor/1`, with the logs on stderr.
   or reads its own `guarantee_report()` after attaching. **A stem** runs `mycelium-stem --doctor` (`stem_doctor`, the
   stem's own attachment from its unit): `mycelium doctor` does not read the unit, so it reads the `host.*` and
   `stem.activation_*` guarantees `not_applicable` and can say *would start* for a stem that `mycelium-stem` refuses
-  under `secure-single-domain` rev 8 or `secure-multi-domain` rev 4. Unreadable
-  persisted state is found only by opening the directory, which `doctor` does not do; that refusal stays with
+  under `secure-single-domain` rev 8 or `secure-multi-domain` rev 4. Two journals `start()` would refuse are
+  read without being opened for writing, so `doctor` names their refusal in `start()`'s words: `[authority]`'s epochs
+  journal, and the audit head journal (`{base_path}/{node}/audit/head.journal`, read when `[tls]` and `[persistence]`
+  are set, in a `compliance` build; stage `preflight`, field `persistence`, #1074). Other unreadable persisted state
+  (the WAL and snapshot) is found only by opening the directory, which `doctor` does not do; that refusal stays with
   `start()`.
 
 ## Turn it on
@@ -69,6 +72,9 @@ This feature is turned on in code.
 - [`persistence`](../reference/configuration.md#persistence) — the one field `doctor` inspects on disk, read-only.
 - `doctor_names_the_refusal_start_would_give`, in [`src/doctor.rs`](../../src/doctor.rs): runs `doctor` and
   `start()` over the same configuration under `secure-single-domain` and compares the words.
+- `the_doctor_names_an_unreadable_audit_head_journal_and_opens_nothing`, in [`src/doctor.rs`](../../src/doctor.rs):
+  a head journal entry that does not decode is the refusal `start()` gives, through both doors (with and without attachments), and the
+  file is left as it was.
 
 ## See it work
 
@@ -76,7 +82,9 @@ No runnable example exists: the [example index's capability matrix](../../exampl
 has no row for this feature. The end-to-end runs are tests in [`src/doctor.rs`](../../src/doctor.rs):
 `doctor_names_the_refusal_start_would_give` (the same words as `start()`),
 `a_table_this_build_cannot_enforce_is_a_refusal_naming_the_feature` (a token table in a build without `compliance`),
-`a_missing_persistence_directory_is_reported_and_not_created`, `the_effective_configuration_names_each_fields_source`,
+`a_missing_persistence_directory_is_reported_and_not_created`,
+`the_doctor_names_an_unreadable_audit_head_journal_and_opens_nothing` (a corrupt audit head journal, in `start()`'s
+words), `the_effective_configuration_names_each_fields_source`,
 `a_field_the_file_sets_to_its_default_value_is_the_files`, `the_source_is_the_layer_that_set_the_field_not_a_value_comparison`
 (and, against the binary, `doctor_names_the_layer_that_set_a_field_even_at_the_same_value` in
 [`tests/cli_json.rs`](../../tests/cli_json.rs)),

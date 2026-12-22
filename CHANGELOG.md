@@ -77,6 +77,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   deprecation section. Not reported: `contested`, and what a node's eligibility refuses (`kind_not_declared`, the
   footprint, the memory cap).
   *Check:* `cargo test -p mycelium-wasm-host --lib unit_tests`.
+- **`mycelium doctor` names an unreadable audit head journal** (#1074, `docs/guide/deprecations.md` §251). Before, an
+  operator found a corrupt `{base_path}/{node}/audit/head.journal` (#995) only when `start()` refused. The journal is
+  now read in `preflight()`, the chain `start()` and the doctor share, gated as `start()` reads it (`[tls]` and
+  `[persistence]`, a `compliance` build). `mycelium doctor`, `mycelium-stem --doctor` and `doctor::run_attached`
+  report the refusal `start()` gives, at stage `preflight`, field `persistence`, in the same words. The doctor reads
+  the file and never opens it for writing. `start()` raises the same refusal earlier, before the TLS identity is loaded.
+  *Check:* `cargo test --lib --features compliance,a2a --
+  the_doctor_names_an_unreadable_audit_head_journal_and_opens_nothing`.
 
 ### Changed
 

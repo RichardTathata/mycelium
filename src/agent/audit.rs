@@ -745,6 +745,14 @@ impl HeadJournalError {
     }
 }
 
+/// The refusal an unreadable head journal gives (#1074), in one place: `preflight()` raises it — so `mycelium doctor`
+/// names it as `start()` would — and `start()`'s prepare, which reads the journal again for its value, maps a read
+/// that fails there with the same words.
+#[cfg(feature = "compliance")]
+pub(crate) fn head_journal_unreadable(e: String) -> crate::GossipError {
+    crate::GossipError::InvalidField { field: "persistence", reason: format!("the audit head journal cannot be read: {e}") }
+}
+
 /// The head journal the sink drain writes, one entry per record before it is offered.
 pub(crate) struct HeadJournal {
     journal: std::sync::Arc<super::journal::Journal>,

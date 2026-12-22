@@ -66,8 +66,11 @@ what the `mycelium` binary reads, which attaches none. An embedder that attaches
 preflight, report and profile check, over the node as that program builds it, never started — but the attaching
 function runs as written, so a journal it opens is opened, and a doctor run beside the running node is refused by the
 journal's owner lock (the two-domain scaffold's `doctor` is this, and reads stopped nodes); or it reads its own
-`guarantee_report()` after attaching. Also unseen: unreadable persisted state, which only opening the directory finds, so that refusal stays with
-`start()` (R7). The persistence directory is reported as found — absent, present, read-only by its mode bits (not an
+`guarantee_report()` after attaching. Two journals `start()` would refuse are read, never opened for writing, and
+their refusal named in its words: `[authority]`'s epochs journal, and the audit head journal
+(`{base_path}/{node}/audit/head.journal`, with `[tls]` and `[persistence]`, in a `compliance` build; #1074). Also
+unseen: other unreadable persisted state (the WAL and snapshot), which only opening the directory finds, so that
+refusal stays with `start()` (R7). The persistence directory is reported as found — absent, present, read-only by its mode bits (not an
 access check) — and never created.
 Feature page: [`docs/features/doctor.md`](../features/doctor.md).
 

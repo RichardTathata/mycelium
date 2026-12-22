@@ -207,10 +207,12 @@ impl Drop for StartGuard<'_> {
 
 
 impl GossipAgent {
-    /// Everything `start()` refuses or warns about before it binds a port or touches disk, in the order
+    /// Everything `start()` refuses or warns about before it binds a port or writes to disk, in the order
     /// `start()` does it: `validate()`, the tables a build cannot enforce (v2.18.1's class), the OIDC
     /// issuer against the egress list, the credential bindings read into the gate, an audit sink without
-    /// `[tls]`, the gateway's exposure (post-360 row P1), the retired `kv_require_signed_frames`. One
+    /// `[tls]`, an audit head journal that does not read (#1074), the gateway's exposure (post-360 row P1),
+    /// the retired `kv_require_signed_frames`. It reads, never opens for writing, the journals `start()` would
+    /// refuse: `[authority]`'s epochs and the audit head journal. One
     /// function so that `mycelium doctor` (docs/plans/adopter-surface.md, X1) says what `start()` would
     /// say, in the same words, by calling it — not by copying it.
     pub(crate) fn preflight(&self) -> Result<(), GossipError> {
@@ -481,6 +483,15 @@ impl GossipAgent {
                          remove the sink"
                     .into(),
             });
+        }
+        // #1074: an audit head journal (#995) that does not read refuses here, gated as `start()` reads it — only for a
+        // node with a TLS identity (`compliance` implies `tls`, so `[tls]` configured), whatever the sink — so that
+        // `mycelium doctor` names it in `start()`'s words. Read-only (`read_journal` opens the file to read and
+        // tolerates a torn tail), so a doctor beside a running node is safe; without `[persistence]` there is nothing
+        // to read.
+        #[cfg(feature = "compliance")]
+        if self.config.tls.is_some() {
+            super::audit::journaled_head(&self.task_ctx).map_err(super::audit::head_journal_unreadable)?;
         }
         // External review R7: a bulk fetch from a TLS gateway verifies it, and is never retried in
         // plaintext — so a gateway on an operator certificate must name the roots its peers'
@@ -960,7 +971,8 @@ impl GossipAgent {
 
         // #995 (#1073's review, findings 1–3): the node-local head journal — what this node offered to the sink — is read
         // first and resumed past, so no seq it offered is signed again whatever the store kept. An unreadable journal
-        // refuses the start: the head would be a guess. The drain writes it only with a sink and `[persistence]`. Here,
+        // refuses the start: the head would be a guess. `preflight()` raises that refusal first (#1074, so the doctor
+        // sees it); this read is for the value, and maps a failure here — a journal changed since — the same way. The drain writes it only with a sink and `[persistence]`. Here,
         // with the other refusals (#1069): a journal opened and then refused below (the startup snapshot) is dropped with
         // the prepare, and its lock with it; nothing is deleted. The journal is read only for a node with a TLS identity,
         // as before (`restore_chain_head`, in `start_commit`, needs it installed).
@@ -972,10 +984,7 @@ impl GossipAgent {
         #[cfg(feature = "compliance")]
         let audit_head_journal: Option<super::audit::HeadJournal> = match identity {
             Some(_) => {
-                let journaled = super::audit::journaled_head(&self.task_ctx).map_err(|e| GossipError::InvalidField {
-                    field: "persistence",
-                    reason: format!("the audit head journal cannot be read: {e}"),
-                })?;
+                let journaled = super::audit::journaled_head(&self.task_ctx).map_err(super::audit::head_journal_unreadable)?;
                 match (&self.config.persistence, &audit_sink) {
                     (Some(p), Some(_)) => {
                         let path = super::audit::head_journal_path(p, &self.node_id);

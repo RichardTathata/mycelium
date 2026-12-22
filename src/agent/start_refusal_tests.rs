@@ -494,7 +494,8 @@ async fn a_start_refused_after_the_audit_head_journal_opens_releases_it_for_the_
 
 /// **#1073's own refusal, through the guard**: a head journal holding an entry that does not read refuses the start
 /// (the head would be a guess). #1073 set `Idle` by hand there, after the WAL writer, the identity's journals and its
-/// watcher were already running; now the refusal is the prepare's, and nothing of the start is left.
+/// watcher were already running; now the refusal is `preflight()`'s (#1074, so `mycelium doctor` names it), before the
+/// identity is loaded, and nothing of the start is left.
 #[cfg(feature = "compliance")]
 #[tokio::test]
 async fn a_start_refused_by_an_unreadable_audit_head_journal_leaves_the_agent_as_it_was() {
@@ -514,8 +515,12 @@ async fn a_start_refused_by_an_unreadable_audit_head_journal_leaves_the_agent_as
     let e = a.start().await.expect_err("an unreadable head journal refuses the start");
     assert!(e.to_string().contains("audit head journal"), "{e}");
     assert_as_before(&a, before, "unreadable audit head journal");
-    assert!(ownable(&kv_dir(&base, &id).join("wal.bin")), "no WAL writer owns the persistence directory");
-    assert!(ownable(&base.join("identity").join("revocations.journal")), "the identity's journals are closed");
+    // Since #1074 the refusal is `preflight()`'s, before the persistence directory is owned and the TLS identity loaded:
+    // the WAL and the identity's journals are never opened, so each is absent or, if a file is there, free.
+    let wal = kv_dir(&base, &id).join("wal.bin");
+    assert!(!wal.exists() || ownable(&wal), "no WAL writer owns the persistence directory");
+    let revocations = base.join("identity").join("revocations.journal");
+    assert!(!revocations.exists() || ownable(&revocations), "the identity's journals are closed, or never opened");
     assert!(a.task_ctx.wal.get().is_none() && a.task_ctx.tls.get().is_none(), "nothing installed");
     assert_eq!(std::fs::read(&head).unwrap(), frame, "the journal is left as it was");
     std::fs::remove_file(&head).unwrap();
