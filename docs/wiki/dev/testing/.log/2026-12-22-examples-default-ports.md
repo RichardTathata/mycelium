@@ -14,8 +14,13 @@ PR #1075's CI (run 50853947656, attempt 3, the Test job) failed `cargo run --exa
   six exited 0 with the same listeners held (and with 57501 held too).
 - **Left as they are:** ports that are documented addresses: `stem_driver`'s 57000 (the stem suite's units bootstrap
   to `-r 172.40.0.x:57000`, one container each), `confined_fleet_node`, `three_node_demo` and `chat`'s peer lists,
-  `federation_node`'s one-shot CA issuer (57999, its own `pki-*` container), `llm_agent`'s 56000..56005 and the
-  browser demos' URLs. No CI step runs them on a shared host.
+  `federation_node` (its one-shot CA issuer's 57999, in its own `pki-*` container, and its `MYCELIUM_PORT` default
+  `env_or("MYCELIUM_PORT", "57000")`, a string that R8 does not read; the node runs only in the Docker federation
+  suite), `llm_agent`'s 56000..56005 and the browser demos' URLs. No CI step runs them on a shared host.
+- **Round 2:** R8 reads `port` only as a whole segment of a name (`PORT`, `bind_port`, `PORT_N0`; not `report`,
+  `export`, `transport`, `ports`). A `u16` const with a `PORT` segment is read as a port whatever follows, so
+  `PORT_TIMEOUT_MS` is still flagged: the gate reads names, not meanings. Fail-first: with the old patterns, the
+  self-test's new clean file is named four times (`report_interval`, `export_limit`, `transport_buf`, `max_ports`).
 - **Gate (review round 1):** `scripts/check-port-release.py` R8 refuses a literal in 32768..60999 used as a port
   (`unwrap_or(N)` on a port line, `const …PORT…: u16 = N`, a `…port…` name given N) in any `.rs` under an
   `examples/` directory; the kept ones are baselined with their reasons. It named the six on `main` and found

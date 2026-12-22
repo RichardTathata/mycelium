@@ -39,10 +39,15 @@ Shapes named. Each bind is read with the next six lines joined, so a rustfmt cha
   R8  A literal in Linux's ephemeral range, 32768..60999, used as a port in a `.rs` file under an `examples/`
       directory (#1092): `unwrap_or(N)` on a line that names a port (`env::var("PORT")…unwrap_or(57500)`),
       `const …PORT…: u16 = N`, or a `…port…` name given it (`bind_port = N`, `bind_port: N`, `http_port: Some(N)`).
+      "Names a port" means `port` is a whole segment, bounded by a non-alphanumeric or `_` (`PORT`, `bind_port`,
+      `BASE_PORT`, `PORT_N0`), not `report`, `export`, `transport` or `ports`. A `u16` const with a `PORT` segment
+      is read as a port whatever follows it, `PORT_TIMEOUT_MS` included: the gate reads names, not meanings.
       An example CI runs after the lib suites finds that range full of their source ports and TIME_WAIT sockets,
       so its start fails with `AddrInUse`. Unset, an example's port comes from `tests/support/ports.rs`. A demo
       whose port is a documented address (a container's seed, a peer list, a browser URL) is baselined with that
-      reason. Not read: a shell, compose or Python example (`examples/chat/*.sh`), and a literal in any other shape.
+      reason. Not read: a shell, compose or Python example (`examples/chat/*.sh`); a string default
+      (`env_or("MYCELIUM_PORT", "57000")`); a `NodeId::new(host, N + …)` identifier or any other computed port; and a
+      literal in any other shape.
 Bind-to-port-0 forms: the strings `"127.0.0.1:0"`, `"0.0.0.0:0"`, `"localhost:0"`, `"[::1]:0"`, `"[::]:0"`, `":0"`;
 the tuples `("127.0.0.1", 0)` and likewise, `(Ipv4Addr::…, 0)`; `SocketAddr::from(([…], 0))`.
 
@@ -114,10 +119,14 @@ RS_PORT = [re.compile(p) for p in (
 # R8: a 5-digit literal (the range is checked numerically) in an example's port context.
 EPH = r"(?<![\w.])(\d{2}_?\d{3})(?![\d_])"
 EPH_LO, EPH_HI = 32768, 60999
+# `port` as a whole segment of a name, bounded by a non-alphanumeric or `_`: `PORT`, `bind_port`, `BASE_PORT`,
+# `PORT_N0`; not `report`, `export`, `transport` or `ports`.
+PORT_SEG = r"(?<![^\W_])(?i:port)(?![^\W_])"
+PORT_WORD = r"\b\w*" + PORT_SEG + r"\w*"
 RS_EPH = [re.compile(p) for p in (
-    r"(?i:port)[^;]*?\.unwrap_or\(\s*" + EPH + r"\s*\)",
-    r"\b(?:const|static)\s+\w*(?i:port)\w*\s*:\s*u16\s*=\s*" + EPH,
-    PORT_NAME + r"\s*(?:=|:)\s*(?:Some\(\s*)?" + EPH,
+    PORT_SEG + r"[^;]*?\.unwrap_or\(\s*" + EPH + r"\s*\)",
+    r"\b(?:const|static)\s+" + PORT_WORD + r"\s*:\s*u16\s*=\s*" + EPH,
+    PORT_WORD + r"\s*(?:=|:)\s*(?:Some\(\s*)?" + EPH,
 )]
 FIXED = re.compile(r"(?:(?i:port)\w*[\"']?\s*[=:]\s*[\"']?(?:\$\{\w+:-)?|--port[= ]|\s-p\s+|:)"
                    r"(1[6-9]\d{3}|2\d{4}|3[01]\d{3})(?!\d)")
@@ -454,6 +463,10 @@ PLANTS = {
     "examples/r8_unwrap_or.rs": ('fn main() {\n    let base: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(57500);\n}\n', "R8"),
     "examples/r8_const.rs": ('const BASE_PORT: u16 = 57_600;\nfn main() {}\n', "R8"),
     "examples/r8_bind_port.rs": ('fn main() {\n    cfg.bind_port = 40000;\n}\n', "R8"),
+    # #1093's review, round 2: `PORT` a whole segment of a `u16` const is read as a port whatever follows it; the gate
+    # reads names, not meanings (`PORT_N0` and `PORT_SPARE0` are ports), so a timeout named this way is renamed or
+    # baselined with its reason
+    "examples/r8_port_timeout.rs": ('const PORT_TIMEOUT_MS: u16 = 40000;\nfn main() {}\n', "R8"),
     "coop/examples/r8_http_port.rs": ('fn main() {\n    let c = Cfg { http_port: Some(60999), ..Default::default() };\n}\n', "R8"),
     "rv2_attr_fn.rs": ('#[tokio::test] async fn x() {\n    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();\n    l.local_addr().unwrap().port()\n}\n', "R2"),
 }
@@ -486,6 +499,11 @@ CLEAN = {
     "examples/r8_clean.rs": ('fn main() {\n    let base: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or_else(ports::alloc_port);\n'
                              '    let t = timeout_ms.unwrap_or(40000);\n    const HTTP_PORT: u16 = 8090;\n    cfg.bind_port = 32767;\n'
                              '    let p = env_port.unwrap_or(61000);\n    // unwrap_or(57500) on PORT, in a comment\n}\n'),
+    # #1093's review, round 2: `port` inside another word, or `ports`, is not a port name
+    "examples/r8_not_port_words.rs": ('fn main() {\n    let every = cfg.report_interval.unwrap_or(40000);\n'
+                                      '    let retries: u32 = std::env::var("RETRIES").ok().and_then(|v| v.parse().ok()).unwrap_or(40000);\n'
+                                      '    let limit = cfg.export_limit.unwrap_or(50000);\n    let buf = opts.transport_buf.unwrap_or(40960);\n'
+                                      '    cfg.max_ports = 40000;\n}\n'),
     "src/r8_not_an_example.rs": ('fn f() {\n    let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(57500);\n}\n'),
     "low.sh": ('PORT=15400\nGATEWAY="http://localhost:9050"\n# alloc_port uses 16000..32000\n'),
 }
