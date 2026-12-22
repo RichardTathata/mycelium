@@ -44,8 +44,10 @@ adapter ([knowledge layer](knowledge-layer.md)).
   chained SHA-256 ([`trace_digest`](../../mycelium-reason/src/trace.rs) over each record's key and value bytes as
   stored — no canonical form, so no event another writer appends can make the run un-anchorable, and a record rewritten
   in any byte no longer matches) into the node's audit chain, naming `"form":"raw"`;
-  [`verify_anchor`](../../mycelium-reason/src/trace.rs) reads the node's audit stream once, verifies it as one chain,
-  takes the latest record that is an anchor (a look-alike at the same target is skipped) and rehashes in the form it
+  [`verify_anchor`](../../mycelium-reason/src/trace.rs) reads the node's audit stream once,
+  takes the latest record that is the node's own (checked by its own signature under the node's trusted keys; the chain
+  link is not needed, so a lost earlier slot does not hide it) and an anchor (a look-alike at the same target is
+  skipped) and rehashes in the form it
   names — the legacy serde_json form for an anchor that names none (mycelium-reason 0.12.x and earlier; #933,
   [deprecations §248](../guide/deprecations.md#248-agentfacts-signatures-verify-over-rfc-8785-as-well-as-the-legacy-form-counted-the-trace-anchor-hashes-its-records-as-stored-and-names-its-form-unreleased-933)). Tests: `the_raw_trace_digest_is_pinned`,
   `an_anchor_verifies_from_its_sealed_record`, `an_injected_event_still_anchors_and_a_rewritten_one_fails`,

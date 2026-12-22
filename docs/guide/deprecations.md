@@ -11205,8 +11205,10 @@ serde_json's map is sorted, and the two orders disagree only for a key outside t
   typed reader tells them apart (`as_u64` answers only the first; a rotation check comparing with `==` sees a change).
   `read_verified_fields` and `domain_facts` therefore return the value parsed from the bytes that verified
   (`SignedField::verified_value`), and `SignedFacts::verified_document` the document; `verify()` alone says only that
-  some bytes verified. A JCS number beyond 2^53 is read back as the double it was (the exact form refuses such an
-  integer literal), so what the board serves re-verifies at a puller.
+  some bytes verified. The verified bytes are parsed as they are: a number beyond 2^53 written as an integer reads
+  back as that integer (an owner's legacy-signed `10000000000000000000` presented as `1e19` comes back the u64), the
+  only reading a legacy signer can have meant and the one a 2.44 puller verifies. The JCS reading of a bare large
+  integer (it could be a float's) is revisited with the release that refuses the legacy form (#1104).
 - **The legacy form is counted, by why.** Each verification over the legacy form is counted —
   `mycelium_agentfacts::legacy_form_verified()` and
   `mycelium_agentfacts_legacy_form_verified_total{record="document"|"field", reason}`. It is a **rate of
@@ -11224,9 +11226,10 @@ serde_json's map is sorted, and the two orders disagree only for a key outside t
   No canonical form, so no formatter change moves it, no value is refused — a run is unowned, and one event holding an
   integer beyond 2^53 that any writer appends must not make it un-anchorable — and a record rewritten in any byte
   (`2` as `2.0`, which JCS would have hashed alike) no longer matches. The sealed audit detail gains `"form":"raw"`.
-- **An anchor is checked in code.** `verify_anchor(agent, node, run_id)` reads `node`'s audit stream once, verifies it
-  as one hash-linked chain under the keys this node trusts for `node`, and takes the latest record there that is an
-  anchor — `mycelium-reason`, `reason/{run_id}`, `Invoke`, `Success`, an anchor's detail; a look-alike (a denial
+- **An anchor is checked in code.** `verify_anchor(agent, node, run_id)` reads `node`'s audit stream once and takes
+  the latest record there that is the node's own — checked by its own signature, which covers its seq and detail, under
+  the keys this node trusts for `node`; the chain link is not needed for this decision, so a lost or tombstoned earlier
+  slot does not hide it — and is an anchor — `mycelium-reason`, `reason/{run_id}`, `Invoke`, `Success`, an anchor's detail; a look-alike (a denial
   `mycelium-guardrails` seals at that target, an application's record) is skipped. It rehashes the replayed run in the
   form that record names — `raw`, or the legacy form where it names none, as an anchor sealed by mycelium-reason 0.12.x
   and earlier does — and compares. A rewritten anchor record does not verify, so it is not read.

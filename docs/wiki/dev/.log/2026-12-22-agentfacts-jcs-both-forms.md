@@ -19,7 +19,8 @@ names `"form":"raw"`, and `verify_anchor` checks a run against the latest verifi
   verified**, never on the value presented beside the signature.
 - **RFC 8785 is not injective on integers beyond 2^53.** Bytes that bind a value must refuse such an integer literal
   (`canonical_json_exact`); a float is written distinctly whatever its magnitude, so only integer literals are refused.
-  A JCS number beyond 2^53 read back from verified bytes is therefore a double.
+  Verified bytes are parsed as they are: a large number written as an integer reads back as the integer (reading it
+  as a double, as round 1 tried, reopened the swap above 2^53 for a legacy-signed integer).
 - **Where no counterparty re-renders, hash the bytes as stored.** The KV keeps a value's bytes as written and gossip
   replicates them, so a self-sealed digest over key + value bytes needs no canonical form: nothing is refused (an
   unowned run cannot be made un-anchorable by one writer's value), and no rewrite collides.
@@ -27,3 +28,6 @@ names `"form":"raw"`, and `verify_anchor` checks a run against the latest verifi
   apart (`no_jcs_form`); the counters count verifications, a rate, not records.
 - **A form named in a sealed record is read from the verified record**, never from a caller's string, and from one
   read of the stream: the latest record that *is* an anchor, so a look-alike at the same target does not hide it.
+- **Check one record by its own signature, not by a chain walk over one read.** `verify_linked` sees no store and
+  crosses no gap, so one lost or tombstoned earlier slot made every later record unverified. A record's signature
+  covers its seq and detail, and `audit_stream` reads it only at the seq it signs, so the record alone decides.
