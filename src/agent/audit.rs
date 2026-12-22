@@ -91,7 +91,18 @@ pub(crate) struct AuditChainState {
     /// counted, and mirroring continues. Sticky: nothing reopens the journal while the node runs. `GET /stats`
     /// `audit_head_journal_failed`.
     pub(crate) head_journal_failed: bool,
+    /// Records in a row the head journal did not acknowledge for a transient reason ([`HeadJournalError::Transient`]),
+    /// since its last acknowledgement; back to 0 on the next `Ok` (#1088). A poisoned or lost writer leaves it as it is.
+    /// `GET /stats` `audit_head_journal_unacknowledged_streak`.
+    pub(crate) head_journal_unacked_streak: u64,
+    /// The streak reached [`HEAD_JOURNAL_STALLED_AFTER`]: the journal's disk may be hung — every append times out and
+    /// then the queue fills, so each error alone reads transient — and nothing is mirrored while it lasts. Said once
+    /// at `error` per stall; cleared by the next acknowledged append. `GET /stats` `audit_head_journal_stalled`.
+    pub(crate) head_journal_stalled: bool,
 }
+
+/// Records in a row the head journal may leave unacknowledged before it is reported stalled (#1088).
+pub(crate) const HEAD_JOURNAL_STALLED_AFTER: u64 = 3;
 
 /// How many runs each of `unverified_runs` and `held_runs` keeps. Past it a new, unmergeable run is counted but not
 /// kept, so the lists — and the merge done under the audit lock — stay bounded whatever the interleaving.
@@ -128,6 +139,7 @@ impl AuditChainState {
             next_seq: 0, last_hash: [0u8; 32], unverified: None, unverified_count: 0, malformed: 0,
             unverified_runs: Vec::new(), held_count: 0, held_runs: Vec::new(), runs_overflow: 0, journaled_high: None,
             linked_across_gap: 0, head_journal_failed: false,
+            head_journal_unacked_streak: 0, head_journal_stalled: false,
         }
     }
 
@@ -704,7 +716,10 @@ pub(crate) enum HeadJournalError {
     /// The writer task is gone. Permanent while this `HeadJournal` holds the journal.
     Closed,
     /// The queue was full, or the acknowledgement did not arrive (the record may be on disk). The writer is as it was,
-    /// so the next append can succeed.
+    /// so the next append can succeed. A lost acknowledgement can hide a poisoning on the same append (the write failed
+    /// and its answer came too late); the next record's append is then refused as `Poisoned`, which corrects it. A
+    /// hung disk answers nothing at all, so every record reads `Transient`: the run of them is what reports it
+    /// ([`AuditChainState::head_journal_stalled`]).
     Transient,
 }
 
