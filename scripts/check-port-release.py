@@ -76,8 +76,7 @@ literals in any file but `.sh`, `.yml`, `.yaml` (R6) and `.rs` (R7) — a Python
 not read; and comments. R7 reads one line at a time (two calls excepted, above), so in Rust it misses: a band number
 given as a bare argument (`start_node(20000)`), in an array (`[20000, 20001]`) or a range (`for p in 20000..20010`);
 one held in a name with no `port` in it and no `u16` on its line; a `port:` field split from its value over lines;
-a port computed at run time; a cast (`SocketAddr::new(ip, 20000 as u16)`); and a suffix after two underscores
-(`20000__u16`). Review covers those.
+a port computed at run time; and a cast (`SocketAddr::new(ip, 20000 as u16)`). Review covers those.
 
 A site that holds or releases its socket deliberately is listed in `scripts/port-release-baseline.txt` as
 `path:symbol:rule xN  # reason`: its enclosing function, the rule that names it and how many sites that key covers.
@@ -122,7 +121,7 @@ PORT_NAME = r"\b(?:\w*_|[a-z]\w*(?=Port))?(?i:port)\w*"
 RS_JOIN = 4
 RS_PORT_JOINED = [re.compile(p) for p in (
     r"NodeId::new\(\s*(?:\"[^\"]*\"|[^,()\"]*(?:\([^()]*\))?[^,()\"]*)\s*,\s*" + BAND,
-    r"SocketAddr(?:V4|V6)?::new\(\s*(?:[^;()]|\([^;()]*\))*?,\s*" + BAND + r"(?:_?u16)?\s*,?\s*\)",
+    r"SocketAddr(?:V4|V6)?::new\(\s*(?:[^;()]|\([^;()]*\))*?,\s*" + BAND + r"(?:_*u16)?\s*,?\s*\)",
 )]
 RS_PORT = [re.compile(p) for p in (
     PORT_NAME + r"\s*(?:(?::\s*[\w:<>]+\s*)?=|:)\s*(?:Some\(\s*)?" + BAND,
@@ -509,6 +508,7 @@ PLANTS = {
     "src/r7_suffix_underscore.rs": ('fn f() {\n    cfg.bind_port = 20000_u16;\n}\n', "R7"),
     "r7_socketaddr_suffix.rs": ('fn f() {\n    let a = SocketAddr::new(ip, 20000u16);\n}\n', "R7"),
     "r7_socketaddr_underscore_suffix.rs": ('fn f() {\n    let a = SocketAddr::new(ip, 20_000_u16);\n}\n', "R7"),
+    "r7_socketaddr_double_underscore_suffix.rs": ('fn f() {\n    let a = SocketAddr::new(ip, 20000__u16);\n}\n', "R7"),
     "rv2_attr_fn.rs": ('#[tokio::test] async fn x() {\n    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();\n    l.local_addr().unwrap().port()\n}\n', "R2"),
 }
 # Attribution: (file, body, expected symbol of its one site).

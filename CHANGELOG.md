@@ -178,9 +178,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   any `_` after its digits, so a separated suffix (`cfg.bind_port = 20000_u16;`) escaped every R7 pattern, and
   `SocketAddr::new(ip, N)` wanted the call's `)` straight after the digits, so `20000u16` escaped it too. R7 now
   takes a suffix, attached or separated, as R8 does since #1094, and still refuses more digits after a `_`
-  (`20000_000`, `1_000_000`). Not read, as the script states: a cast (`SocketAddr::new(ip, 20000 as u16)`) and a
-  suffix after two underscores. No new site on `main` (16 sites before and after). The self-test plants each escaped
-  form, seen unnamed by the old matchers.
+  (`20000_000`, `1_000_000`). Not read, as the script states: a cast (`SocketAddr::new(ip, 20000 as u16)`). No new
+  site on `main` (16 sites before and after). The self-test plants each escaped form, seen unnamed by the old
+  matchers.
 
 ## [2.44.0] — 2026-12-21
 
