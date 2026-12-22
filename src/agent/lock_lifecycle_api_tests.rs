@@ -460,3 +460,51 @@ async fn an_earlier_acquires_lease_from_this_node_is_not_this_acquires() {
     drop(first);
     a.shutdown().await;
 }
+
+/// **#1116 review round 1, M1: a forged record is not a grant without this node's own acceptance.** A member that heard
+/// this node's proposal holds its `{holder}:{nonce}` value (it travels inline), and `consensus/life/` records are
+/// unsigned: it can plant a live record naming this node and that value above the legitimate winner's. The refusal
+/// path grants only when this node's own acceptor accepted this acquire's envelope and the record carries that
+/// envelope's token. Here nothing was accepted locally (`own_token` is `None`), and a record with the value but another
+/// token is refused too.
+///
+/// Seen failing first (2026-12-22) on #1123's first head, whose refusal path read the slot alone: the forged record
+/// was granted (`Some(Ok(LockGuard { .. }))`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forged_record_of_this_acquires_value_is_not_a_grant_without_its_own_acceptance() {
+    let (a, _l) = solo().await;
+    let slot = "lock/forged-own";
+    let value = Bytes::from(format!("{}:00000000deadbeef", a.node_id()).into_bytes());
+    let term = Term::Lease { ms: 60_000, expires_at_ms: wall() + 60_000 };
+    let forged = Envelope::new(slot, value.clone(), term, 9, a.node_id().clone(), 4242);
+    deliver(&a, &ConsensusMsg::CommitTerm { slot: Arc::from(slot), ballot: 9, envelope: forged.encode() }, "probe/forged-own").await;
+    assert!(matches!(top(&a, slot), SlotView::Top(t) if !t.ended && t.env == forged), "the forged record is the live top");
+    let started = mycelium_core::sim_seam::mono_instant();
+    let ttl = Duration::from_secs(60);
+    let granted = super::consensus_handle::lock_guard_after_refusal(&a.task_ctx, "forged-own", slot, &value, None, started, ttl).await;
+    assert!(granted.is_none(), "a forged record was granted with no local acceptance: {granted:?}");
+    // With a local acceptance of another envelope of the same value (another token), the record is not this acquire's.
+    let granted = super::consensus_handle::lock_guard_after_refusal(&a.task_ctx, "forged-own", slot, &value, Some(4243), started, ttl).await;
+    assert!(granted.is_none(), "a record whose token is not this node's own acceptance was granted: {granted:?}");
+    a.shutdown().await;
+}
+
+/// **The own-claim watch is filled only by this node's own claim, for the value a door registered** (#1116, M1):
+/// a committed acquire's watch holds its envelope's token; an unregistered proposal creates no entry; the entry is gone
+/// once the watch drops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_own_claim_watch_holds_this_nodes_own_claim_and_nothing_else() {
+    let (a, _l) = solo().await;
+    let leased = ConsensusConfig { committed_lease_secs: Some(60), ..ConsensusConfig::default() };
+    let value = Bytes::from(format!("{}:0000000000000001", a.node_id()).into_bytes());
+    {
+        let watch = crate::consensus::OwnClaimWatch::new(&a.task_ctx.own_claim_watch, "lock/watched", &value);
+        assert_eq!(watch.claimed_token(), None);
+        assert!(matches!(a.consensus().exclusive_propose("lock/watched", value.clone(), leased.clone()).await, ConsensusResult::Committed { .. }));
+        assert_eq!(watch.claimed_token(), Some(top_env(&a, "lock/watched").token), "the watch holds the claimed envelope's token");
+    }
+    assert!(a.task_ctx.own_claim_watch.pin().is_empty(), "a dropped watch left its entry");
+    assert!(matches!(a.consensus().exclusive_propose("lock/unwatched", value, leased).await, ConsensusResult::Committed { .. }));
+    assert!(a.task_ctx.own_claim_watch.pin().is_empty(), "an unwatched proposal created an entry");
+    a.shutdown().await;
+}

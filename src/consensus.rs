@@ -2173,6 +2173,9 @@ impl ConsensusEngine {
                 ballot = next;
                 continue;
             }
+            // Bookkeeping only (#1116): a lock door that registered a watch for this value learns the token of the
+            // envelope its own acceptor just accepted. Changes nothing this proposal does.
+            note_own_claim(&self.task_ctx, &slot, &value);
             // Durable before the proposal leaves, for the same reason the voter records before its
             // vote leaves: a proposal is an acceptance, and an acceptance a restart forgets is one
             // this node can contradict.
@@ -4950,6 +4953,52 @@ pub(crate) fn prewarm_accepted(
 /// This node's acceptor memory, one entry per slot, shared by its acceptor and proposer roles.
 #[cfg(feature = "consensus")]
 pub(crate) type AcceptorMemory = papaya::HashMap<Arc<str>, AcceptorSlot>;
+
+/// The own claims a lock door waits to hear of (`TaskCtx::own_claim_watch`, #1116): `(slot, value digest)` → the
+/// token of the envelope this node's proposer claimed, `None` until it claims.
+#[cfg(feature = "consensus")]
+pub(crate) type OwnClaims = papaya::HashMap<(Arc<str>, [u8; 32]), Option<u64>>;
+
+/// **A door's watch on its own proposal's claim** (#1116, review round 1 M1). Registered before the door proposes
+/// `value` for `slot`; the proposer fills it in when **its own acceptor memory** accepts this node's own envelope of
+/// that value (`note_own_claim`, at the claim in `propose_inner`), with that envelope's token. That is local evidence
+/// no gossiped record and no other member's message can write: only this node's proposer claims, and only for the
+/// envelope it built. Removed on drop, so an abandoned acquire leaves nothing.
+#[cfg(feature = "consensus")]
+pub(crate) struct OwnClaimWatch<'a> {
+    claims: &'a OwnClaims,
+    key:    (Arc<str>, [u8; 32]),
+}
+
+#[cfg(feature = "consensus")]
+impl<'a> OwnClaimWatch<'a> {
+    pub(crate) fn new(claims: &'a OwnClaims, slot: &str, value: &Bytes) -> Self {
+        let key = (Arc::<str>::from(slot), value_digest(value));
+        claims.pin().insert(key.clone(), None);
+        Self { claims, key }
+    }
+
+    /// The token of the envelope this node's own acceptor accepted for this proposal, if it got that far.
+    pub(crate) fn claimed_token(&self) -> Option<u64> {
+        self.claims.pin().get(&self.key).copied().flatten()
+    }
+}
+
+#[cfg(feature = "consensus")]
+impl Drop for OwnClaimWatch<'_> {
+    fn drop(&mut self) { self.claims.pin().remove(&self.key); }
+}
+
+/// Fill in a door's [`OwnClaimWatch`] for `envelope`, which this node's proposer has just claimed in its own acceptor
+/// memory: only an envelope of this node's own, and only for a watch a door registered (`update` changes nothing
+/// absent — no entry is created here, so proposals no door watches cost one lookup).
+#[cfg(feature = "consensus")]
+fn note_own_claim(ctx: &TaskCtx, slot: &Arc<str>, envelope: &Bytes) {
+    let Some(env) = crate::consensus_life::Envelope::decode(envelope) else { return };
+    if env.proposer != ctx.node_id { return; }
+    let token = env.token;
+    ctx.own_claim_watch.pin().update((Arc::clone(slot), env.value_digest), move |_| Some(token));
+}
 
 /// What this node's acceptor holds for one slot: the ballot it has **promised** not to go below,
 /// whom it promised it to, and what it has **accepted**.

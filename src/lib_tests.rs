@@ -226,6 +226,8 @@ fn spawn_handler_on(
         #[cfg(feature = "consensus")]
         consensus_accepted: Arc::new(papaya::HashMap::new()),
         #[cfg(feature = "consensus")]
+        own_claim_watch: papaya::HashMap::new(),
+        #[cfg(feature = "consensus")]
         consensus_refused: Default::default(),
         #[cfg(feature = "consensus")]
         acceptor_records: std::sync::Mutex::new(()),
@@ -6026,6 +6028,8 @@ async fn test_subscribe_notified_via_gossip() {
         let task_ctx = Arc::new(TaskCtx {
         #[cfg(feature = "consensus")]
         consensus_accepted: Arc::new(papaya::HashMap::new()),
+        #[cfg(feature = "consensus")]
+        own_claim_watch: papaya::HashMap::new(),
         #[cfg(feature = "consensus")]
         consensus_refused: Default::default(),
         #[cfg(feature = "consensus")]

@@ -1087,6 +1087,12 @@ pub(crate) struct TaskCtx {
     /// [lock-free-and-atomics](../../docs/wiki/dev/concurrency/lock-free-and-atomics.md).
     #[cfg(feature = "consensus")]
     pub(crate) consensus_accepted: Arc<crate::consensus::AcceptorMemory>,
+    /// **The own claims a lock door is waiting to hear of** (#1116): `(slot, digest of the door's value)` → the token
+    /// of the envelope this node's proposer claimed in its own acceptor memory, `None` until it claims. A door
+    /// registers before proposing and removes on return ([`OwnClaimWatch`](crate::consensus::OwnClaimWatch)), so the
+    /// map holds only acquires in flight. `papaya`, not a lock: no lock-order row; the update is a pure function.
+    #[cfg(feature = "consensus")]
+    pub(crate) own_claim_watch: crate::consensus::OwnClaims,
     /// Consensus messages this node's engine received and did not act on, by why — a payload that did not decode
     /// or verify, and proposals its acceptor abstained from while opaque (`/stats` `consensus_messages_refused`).
     #[cfg(feature = "consensus")]
@@ -2021,6 +2027,8 @@ impl GossipAgent {
         let task_ctx = Arc::new(TaskCtx {
             #[cfg(feature = "consensus")]
             consensus_accepted: Arc::new(papaya::HashMap::new()),
+            #[cfg(feature = "consensus")]
+            own_claim_watch: papaya::HashMap::new(),
             #[cfg(feature = "consensus")]
             consensus_refused: Default::default(),
             #[cfg(feature = "consensus")]

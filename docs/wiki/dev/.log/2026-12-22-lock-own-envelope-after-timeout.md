@@ -5,7 +5,7 @@
 accepted envelope after this node's ballots were spent and commit it, so the slot named this node and this acquire's
 nonce while the caller was told it failed — the lock held by nobody for its TTL. Both doors now go through
 `lock_guard_after_refusal` (`src/agent/consensus_handle.rs`). The engine is unchanged (#877/#882). Pages touched:
-`architecture/runtime-invariants.md` (Distributed locks).
+`architecture/runtime-invariants.md` (Distributed locks), `owner-signed-records.md` (the `consensus/life/` row).
 
 **Durable knowledge:**
 - **A proposal's result is not the slot's decision.** `Timeout` and `Superseded` say what this proposer's ballots did,
@@ -17,3 +17,7 @@ nonce while the caller was told it failed — the lock held by nobody for its TT
   (`TEST_REFUSE_OWN_CLAIMS`), let the rival propose (it adopts and is told `Superseded`), then release the hold. The
   proposer ends `Timeout { ballots_tried: 3 }` in well under a second. Shared as
   `lock_lifecycle_api_tests::rival_commits_own_envelope`.
+- **An unsigned record plus a broadcast value is not evidence** (review round 1): the `{holder}:{nonce}` value and the
+  envelope's token travel inline in the proposal, so the refusal path grants only after this node's own acceptor
+  accepted this acquire's envelope (`OwnClaimWatch`), and the residual — a byte-identical forged record — is listed on
+  the owner-signed-records page.

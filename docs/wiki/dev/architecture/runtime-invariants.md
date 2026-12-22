@@ -964,9 +964,13 @@ have its value decided: once it has accepted its own envelope, a rival's phase 1
 it under the rival's ballot, keeping the original proposer and value. So a door that hands out a releasable handle
 cannot read `Timeout` (or `Superseded`, `AlreadyDecided`) as "not mine" — the slot may name it, with nobody holding the
 guard, until the lease ends. `lock_guard_after_refusal` (`src/agent/consensus_handle.rs`, used by `distributed_lock`
-and the gateway's lock route) reads the slot, polled for up to a second and stopping at a live decision of another
-value, and grants when the live decision's proposer is this node **and** its value is this acquire's
-`{holder}:{nonce}` — the nonce is what keeps an earlier acquire's lease from the same node from counting. Doors whose
+and the gateway's lock route) grants only on **local evidence first**: this node's own acceptor memory accepted this
+acquire's envelope (the proposer notes the claimed envelope's token for a door's `OwnClaimWatch`, `src/consensus.rs`).
+Only then is the slot read, polled for up to a second and stopping at a live decision that is not this acquire's, and
+the live decision must carry this node, this acquire's `{holder}:{nonce}` and that token. The nonce keeps an earlier
+acquire's lease from the same node from counting. It is **not a secret** (the value travels inline in the proposal), and
+`consensus/life/` records are unsigned, so the record alone proves nothing (review round 1 of #1123; the residual is in
+[owner-signed-records](../owner-signed-records.md)). Doors whose
 value has no per-call identity (`elect_leader`, the log-group claim) re-propose the same value and renew instead; they
 are not stranded. Gates: `an_acquire_whose_own_envelope_a_rival_committed_is_acquired`,
 `an_earlier_acquires_lease_from_this_node_is_not_this_acquires` (`src/agent/lock_lifecycle_api_tests.rs`),

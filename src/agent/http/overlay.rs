@@ -311,7 +311,7 @@ pub(super) async fn gw_overlay_lock_acquire(
     // confirmation — the same fix as the Rust `distributed_lock`. The pre-fix gateway lock had
     // all three bugs (no mutual exclusion, decorative ttl, unreleasable slot).
     let value = Bytes::from(
-        format!("{}:{:016x}", ctx.agent_ctx.node_id, fastrand::u64(..)).into_bytes(),
+        format!("{}:{:016x}", ctx.agent_ctx.node_id, crate::agent::consensus_handle::lock_nonce()).into_bytes(),
     );
     let cfg = crate::consensus::ConsensusConfig {
         committed_lease_secs: Some(ttl_secs),
@@ -319,6 +319,8 @@ pub(super) async fn gw_overlay_lock_acquire(
     };
 
     let started = mycelium_core::sim_seam::mono_instant();
+    // #1116: hear whether this node's own acceptor accepts this acquire's envelope (the refusal path's evidence).
+    let watch = crate::consensus::OwnClaimWatch::new(&ctx.agent_ctx.own_claim_watch, &slot, &value);
     let result = overlay_exclusive_propose(&ctx.agent_ctx, &slot, value.clone(), cfg).await;
 
     let ttl = std::time::Duration::from_secs(ttl_secs);
@@ -332,7 +334,7 @@ pub(super) async fn gw_overlay_lock_acquire(
         crate::consensus::ConsensusResult::Timeout { .. }
         | crate::consensus::ConsensusResult::Superseded { .. }
         | crate::consensus::ConsensusResult::AlreadyDecided { .. } => crate::agent::consensus_handle::lock_guard_after_refusal(
-            &ctx.agent_ctx, &body.name, &slot, &value, started, ttl,
+            &ctx.agent_ctx, &body.name, &slot, &value, watch.claimed_token(), started, ttl,
         ).await,
         _ => None,
     };

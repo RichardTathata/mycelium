@@ -91,9 +91,11 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   `Superseded` (engineering review ER29).
 - **A lock acquire that did not commit is read against the slot** (#1116): on `Timeout`, `Superseded` or
   `AlreadyDecided`, `distributed_lock` (so `try_lock` and `LockService::lock`) and `POST /gateway/overlay/lock/acquire`
-  grant the lock when the slot's live decision is this acquire's own envelope — its proposer this node, its value
-  this acquire's nonce — which a rival's phase 1 adopted and committed after this node's ballots were spent. An
-  earlier acquire's lease from the same node is not this acquire's
+  grant the lock when this node's own acceptor accepted this acquire's envelope and the slot's live decision is that
+  envelope — its proposer this node, its value this acquire's nonce, its token the one accepted locally — which a
+  rival's phase 1 adopted and committed after this node's ballots were spent. An earlier acquire's lease from the same
+  node is not this acquire's. Decision records are unsigned and the value is broadcast, so a member can still forge a
+  matching record for an acquire that accepted its envelope
   ([deprecations §256](../guide/deprecations.md#256-a-lock-acquire-whose-own-envelope-a-rival-committed-is-granted-not-reported-failed-unreleased-1116)).
 
 - **Guarantee:** [`cons.safety_profile`](../reference/guarantee-catalogue.md#cons.safety_profile) — an exclusive
