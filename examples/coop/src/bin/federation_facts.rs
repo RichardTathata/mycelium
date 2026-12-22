@@ -94,11 +94,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     let signed = signed.expect("coop-b fetched coop-a's AgentFacts (with its capability)");
-    assert!(signed.verify(), "[coop-b] A's self-signed AgentFacts must verify against its embedded key");
+    // Act on the document the verified bytes say, not the one presented beside the signature (#933).
+    let (_form, doc) = signed.verified_document().expect("[coop-b] A's self-signed AgentFacts must verify against its embedded key");
     println!("[coop-b] fetched coop-a's AgentFacts and verified the self-signature ✓ (no shared CA)");
 
     // ── B reads the capability list and decides to route overflow to A ──────────
-    let doc = &signed.document;
     let caps = doc["capabilities"].as_array().cloned().unwrap_or_default();
     let cap_ids: Vec<String> = caps.iter().filter_map(|c| c["id"].as_str().map(String::from)).collect();
     println!("[coop-b] coop-a advertises: {cap_ids:?}");

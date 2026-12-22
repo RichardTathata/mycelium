@@ -64,6 +64,9 @@ impl SignedField {
     }
 
     /// Verify the field's signature against `pubkey` (the node's identity verifying key), in either form.
+    ///
+    /// `true` says the bytes verified, not that `value` is them: JCS writes `2` and `2.0` alike, so a value rewritten
+    /// from `2` to `2.0` still verifies. Act on [`verified_value`](Self::verified_value).
     pub fn verify(&self, pubkey: &[u8; 32]) -> bool {
         self.verified_form_any(std::slice::from_ref(pubkey)).is_some()
     }
@@ -71,6 +74,9 @@ impl SignedField {
     /// Verify against any key in a node's retained set (current key + rotation history). `true` if
     /// the signature checks out under *some* key the node has published — so a field signed before
     /// an identity rotation still verifies (the WS5 retained-key-set posture). Empty set ⇒ `false`.
+    ///
+    /// As with [`verify`](Self::verify), `true` does not say `value` is the bytes that verified: act on
+    /// [`verified_value`](Self::verified_value).
     pub fn verify_any(&self, pubkeys: &[[u8; 32]]) -> bool {
         self.verified_form_any(pubkeys).is_some()
     }
@@ -85,10 +91,11 @@ impl SignedField {
     /// The form the signature verified over under some key of `pubkeys` **and the value parsed from the bytes it
     /// covers** (#933's review): what a reader acts on, and what [`read_verified_fields`] and [`domain_facts`] return.
     /// It equals `value` except where two values share the form's bytes — a signed `2` presented as `2.0` comes back
-    /// `2`. `None` if the signature verifies over neither form.
+    /// `2`, a signed `10000000000000000000` presented as `1e19` comes back the integer. `None` if the signature verifies
+    /// over neither form.
     pub fn verified_value(&self, pubkeys: &[[u8; 32]]) -> Option<(FactsForm, Value)> {
         let (form, bytes) = self.verified_bytes_any(pubkeys)?;
-        let mut tuple = crate::parse_verified(form, &bytes)?;
+        let mut tuple = crate::parse_verified(&bytes)?;
         Some((form, tuple.get_mut("v")?.take()))
     }
 
@@ -345,6 +352,39 @@ mod tests {
         assert_eq!(served["n"].as_u64(), Some(2), "the board served the rewritten float: {served}");
     }
 
+    /// **A signed integer beyond 2^53 rewritten as a float is read as the integer** (#933's review, round 2). The owner
+    /// legacy-signs the u64 `10000000000000000000`; a member presents `1e19`, whose JCS bytes are the same, so it
+    /// verifies as JCS. The reader parses the verified bytes as they are — the integer, the only reading a legacy signer
+    /// can have meant — and the board serves that, which a 2.44 puller verifies too. Seen failing first on 752a9120,
+    /// where the JCS read-back turned it into a float.
+    #[tokio::test]
+    async fn a_signed_large_integer_rewritten_as_a_float_is_read_as_the_integer() {
+        let cert_dir = std::env::temp_dir().join(format!("myc-crdt-r2-{}", alloc_port()));
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let (agent, _p) = tls_agent(None, &cert_dir).await;
+        let me = agent.node_id().to_string();
+        wait_identity(&agent, &me).await;
+        let issued_at_ms = now_ms();
+        let signed = format!(r#"{{"f":"big","t":{issued_at_ms},"v":10000000000000000000}}"#);
+        let sig = agent.sign_with_identity(signed.as_bytes()).expect("a tls identity");
+        let rewritten = SignedField { field: "big".into(), value: json!(1e19), issued_at_ms, signature: sig.to_vec() };
+        let _ = agent.kv().set(field_key(&me, "big"), rewritten.encode());
+        let read = read_verified_fields(&agent, &me, 60_000).get("big").cloned();
+        let board = domain_facts(&agent, 60_000);
+        let served = board.iter().find(|n| n.node == me).and_then(|n| n.fields.iter().find(|f| f.field == "big").cloned());
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let read = read.expect("the field verifies");
+        assert_eq!(read.as_u64(), Some(10_000_000_000_000_000_000), "read the rewritten float, not the signed integer: {read}");
+        let served = served.expect("on the board");
+        assert_eq!(served.value.as_u64(), Some(10_000_000_000_000_000_000), "the board served the rewritten float");
+        assert_eq!(
+            SignedField::canonical_legacy("big", &served.value, issued_at_ms),
+            signed.as_bytes(),
+            "what the board serves is the integer a 2.44 puller verifies"
+        );
+    }
+
     /// **A JCS-signed field is read and served** (#933): `read_verified_fields` and the domain board (`domain_facts`)
     /// keep a field the node signed over its RFC 8785 form. Seen failing first on 549b7a6b: both dropped it as forged.
     #[tokio::test]
@@ -364,8 +404,8 @@ mod tests {
         let on_board = board.iter().find(|n| n.node == me).is_some_and(|n| n.fields.iter().any(|f| f.field == "load"));
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(&cert_dir);
-        // Read as the JCS bytes say (#933's review): the integral floats as the integers JCS wrote, 1e16 as its double.
-        assert_eq!(read, Some(json!({"a": 2, "b": 1e16, "c": 1_000_000_000_000_000u64})), "read_verified_fields dropped a JCS-signed field");
+        // Read as the verified bytes say (#933's review): the integers JCS wrote.
+        assert_eq!(read, Some(json!({"a": 2, "b": 10_000_000_000_000_000u64, "c": 1_000_000_000_000_000u64})), "read_verified_fields dropped a JCS-signed field");
         assert!(on_board, "the domain board dropped a JCS-signed field");
     }
 

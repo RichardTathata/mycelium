@@ -296,28 +296,11 @@ pub(crate) fn count_legacy(record: &'static str, no_jcs_form: bool) {
     metrics::counter!("mycelium_agentfacts_legacy_form_verified_total", "record" => record, "reason" => reason).increment(1);
 }
 
-/// The value a form's verified bytes say. A JCS number beyond ±(2^53 − 1) is read back as the double it is: the exact
-/// form refuses an integer literal there, so every such number in JCS bytes was a float (`1e16` is written
-/// `10000000000000000`). Read as an integer it would have no JCS form of its own, and a puller re-verifying what the
-/// board serves would not reproduce the bytes.
-pub(crate) fn parse_verified(form: FactsForm, bytes: &[u8]) -> Option<Value> {
-    fn as_doubles(v: &mut Value) {
-        match v {
-            Value::Number(n) if n.as_u64().is_some_and(|u| u > (1 << 53) - 1) || n.as_i64().is_some_and(|i| i.unsigned_abs() > (1 << 53) - 1) => {
-                if let Some(x) = n.as_f64().and_then(serde_json::Number::from_f64) {
-                    *n = x;
-                }
-            }
-            Value::Array(items) => items.iter_mut().for_each(as_doubles),
-            Value::Object(map) => map.values_mut().for_each(as_doubles),
-            _ => {}
-        }
-    }
-    let mut value: Value = serde_json::from_slice(bytes).ok()?;
-    if form == FactsForm::Jcs {
-        as_doubles(&mut value);
-    }
-    Some(value)
+/// The value the verified bytes say, parsed as they are. A number beyond ±(2^53 − 1) written as an integer reads back
+/// as the integer: the only reading a legacy signer can have meant, and the one a 2.44 reader verifies. (Under JCS the
+/// same bytes could be a float's; that reading is revisited with the release that refuses the legacy form, #1104.)
+pub(crate) fn parse_verified(bytes: &[u8]) -> Option<Value> {
+    serde_json::from_slice(bytes).ok()
 }
 
 /// The first of `forms` whose bytes `verifies`, counting a legacy-form verification of `record`.
@@ -364,7 +347,7 @@ impl SignedFacts {
     /// presented as `2.0` comes back `2`. `None` if the signature verifies over neither form.
     pub fn verified_document(&self) -> Option<(FactsForm, Value)> {
         let (form, bytes) = self.verified_bytes()?;
-        Some((form, parse_verified(form, &bytes)?))
+        Some((form, parse_verified(&bytes)?))
     }
 
     /// The document serialised as a JSON string (what an edge endpoint serves).
@@ -492,8 +475,8 @@ mod tests {
 
     /// **A signed integer rewritten as a float is read as the integer that was signed** (#933's review, M1). JCS writes
     /// `2` and `2.0` alike, so a document the owner signed as `{"slots":2}` and a member rewrote to `{"slots":2.0}`
-    /// still verifies; the reader acts on the document parsed from the bytes that verified. A JCS-signed large float
-    /// comes back the double it was, so a puller re-verifying it reproduces the bytes. Seen failing with
+    /// still verifies; the reader acts on the document parsed from the bytes that verified. A number beyond 2^53 in them
+    /// reads back as the integer they write, and what a reader got still verifies. Seen failing with
     /// `verified_document` planted to return `document` as presented.
     #[test]
     fn a_rewritten_document_is_read_as_the_bytes_that_verified() {
@@ -504,9 +487,10 @@ mod tests {
         assert_eq!((doc["slots"].as_u64(), doc["zero"].as_u64()), (Some(2), Some(0)), "read the rewritten floats: {doc}");
         let jcs = signed_over(0x07, divergent_document(), DIVERGENT_DOCUMENT_JCS.as_bytes());
         let (_, doc) = jcs.verified_document().expect("verifies");
-        assert_eq!(doc["big"], json!(1e16), "a JCS large float came back an integer");
+        assert_eq!(doc["big"].as_u64(), Some(10_000_000_000_000_000), "read as the integer the verified bytes write");
+        // As an integer beyond 2^53 it has no JCS form; its legacy bytes are the signed ones, so it still verifies.
         let served = SignedFacts { document: doc, ..jcs };
-        assert_eq!(served.verified_form(), Some(FactsForm::Jcs), "what a reader got does not re-verify");
+        assert_eq!(served.verified_form(), Some(FactsForm::Legacy), "what a reader got does not re-verify");
     }
 
     /// **A forged document fails under both forms** (#933): signed by another key, or over other bytes.
