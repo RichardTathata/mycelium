@@ -364,6 +364,8 @@ fn spawn_handler_on(
         grant_decisions_in_flight: papaya::HashSet::new(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_issued_refused: Default::default(),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        grant_decision_refusals: Default::default(),
         #[cfg(feature = "compliance")]
         oidc_verifier: std::sync::OnceLock::new(),
         #[cfg(feature = "compliance")]
@@ -6163,6 +6165,8 @@ async fn test_subscribe_notified_via_gossip() {
         grant_decisions_in_flight: papaya::HashSet::new(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_issued_refused: Default::default(),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        grant_decision_refusals: Default::default(),
         #[cfg(feature = "compliance")]
         oidc_verifier: std::sync::OnceLock::new(),
         #[cfg(feature = "compliance")]

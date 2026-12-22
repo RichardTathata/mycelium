@@ -526,6 +526,15 @@ pub(crate) enum DecisionRefusal {
     /// The signature does not verify under the key it carries, or that key is not the decider's current client key
     /// here (unknown, superseded, or no certificate on record) — the detail says which.
     NotTheDecider(String),
+    /// A current consent key whose certificate — the one its principal's mark names — is not on record here, so the
+    /// grade it carries cannot be read. Answered `not_the_decider`, as before (#911); apart from [`Self::NotTheDecider`]
+    /// only in its evidence record's verdict: this node could not establish the decision's grade, rather than
+    /// establishing that the key is not the decider's.
+    CertificateUnread(String),
+    /// A key this node holds no certificate for under the decider — unknown here, or its record not yet arrived or
+    /// tombstoned. Answered `not_the_decider`, as before; recorded `Indeterminate`, because it rests on a KV record's
+    /// absence, which any member can cause (#1078's review, round 3). The refusal stands: absence fails closed.
+    KeyNotOnRecord(String),
     /// The signed holder or request is not the route's: the decision was presented for another request.
     Retargeted,
     /// The signed node is not this one (the node it names, in the detail).
@@ -572,7 +581,7 @@ impl DecisionRefusal {
     pub(crate) fn code(&self) -> &'static str {
         match self {
             Self::Malformed => "decision_signature_malformed",
-            Self::NotTheDecider(_) => "not_the_decider",
+            Self::NotTheDecider(_) | Self::CertificateUnread(_) | Self::KeyNotOnRecord(_) => "not_the_decider",
             Self::Retargeted => "decision_retargeted",
             Self::NotAddressedHere(_) => "not_addressed_here",
             Self::Stale => "stale",
@@ -606,7 +615,7 @@ impl DecisionRefusal {
     pub(crate) fn detail(&self) -> String {
         match self {
             Self::Malformed => "signed.k is not a base64 32-byte Ed25519 key with a base64 64-byte signature, nor a base64 65-byte P-256 point with a base64 DER signature".into(),
-            Self::NotTheDecider(why) => why.clone(),
+            Self::NotTheDecider(why) | Self::CertificateUnread(why) | Self::KeyNotOnRecord(why) => why.clone(),
             Self::Retargeted => "the signed agent or request is not this route's: a decision is signed for one request".into(),
             Self::NotAddressedHere(node) => format!("the decision is addressed to {node}, not this node; deliver it there"),
             Self::Stale => "the decider's clock is outside the caller envelope's window".into(),
@@ -625,6 +634,64 @@ impl DecisionRefusal {
             Self::NamesNothing => "the decision names nothing of what its decider saw: sign it naming the request record's tool, resource, arguments_digest and expires_at_ms (signed.shown), or send them as `shown` beside a bearer's decision; gateway_accept_unnamed_decisions admits such a decision, counted, for one release (deprecations.md §123)".into(),
             Self::ShownOnRevoke => "a revocation names the grant at its path; it carries no `shown`".into(),
         }
+    }
+
+    /// The verdict this refusal's evidence record carries (#911), by AE0 §9's rule: `Indeterminate` where this node
+    /// could not establish whether the decision carries authority — a body it cannot read (the `400`s), a build or a
+    /// configuration that judges no such decision, a certificate it does not hold — and `Deny` where it established
+    /// that the decision does not: another's signature, another request or node, a stale clock, a decider without the
+    /// scope or the accepted grade, a decision the gateway's rules refuse.
+    pub(crate) fn verdict(&self) -> crate::agent::action_evaluator::Verdict {
+        use crate::agent::action_evaluator::Verdict;
+        match self {
+            Self::Malformed
+            | Self::GradeEmpty
+            | Self::ShownUngraded
+            | Self::ShownOnRevoke
+            | Self::Unverifiable
+            | Self::IssuerUnset
+            | Self::ConsentUnread
+            | Self::CertificateUnread(_)
+            | Self::KeyNotOnRecord(_) => Verdict::Indeterminate,
+            Self::NotTheDecider(_)
+            | Self::Retargeted
+            | Self::NotAddressedHere(_)
+            | Self::Stale
+            | Self::DeciderLacksScope
+            | Self::Unsigned
+            | Self::GradeMissing
+            | Self::GradeMismatch(_)
+            | Self::RecordingOutsideSim
+            | Self::GradeNotAccepted(_)
+            | Self::ShownMissing
+            | Self::NamesNothing => Verdict::Deny,
+        }
+    }
+}
+
+/// **The grant decisions the decision routes refused on authority grounds before the evaluator ran** (#911), by
+/// refusal code — every such refusal, each also recorded in the evidence journal where an action evaluator is attached
+/// (`http/grants.rs`, `record_refusal`). `GET /stats` `grant_decisions_refused`; the metric
+/// `mycelium_grant_decision_refusals_total{code}`. The codes are a closed set of `&'static str`s. A papaya map, no lock
+/// (no lock-order row); in memory, so zero again after a restart.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[derive(Default)]
+pub(crate) struct DecisionRefusals {
+    by_code: papaya::HashMap<&'static str, u64>,
+}
+
+#[cfg(all(feature = "gateway", feature = "tls"))]
+impl DecisionRefusals {
+    /// Count one refusal under `code`. The closure is pure, so papaya's retry is safe.
+    pub(crate) fn note(&self, code: &'static str) {
+        self.by_code.pin().update_or_insert(code, |n| n + 1, 1);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("mycelium_grant_decision_refusals_total", "code" => code).increment(1);
+    }
+
+    /// Every code counted, with its count, as `/stats` serves it.
+    pub(crate) fn snapshot(&self) -> serde_json::Map<String, serde_json::Value> {
+        self.by_code.pin().iter().map(|(k, v)| (k.to_string(), serde_json::json!(*v))).collect()
     }
 }
 
@@ -646,9 +713,10 @@ pub(crate) fn shown_refusal(ctx: &super::TaskCtx, shown: bool, graded: bool, con
     }
 }
 
-/// Verify `signed` for the decision a route holds: `holder` and `request` the route's path, `decision`, `ttl_secs`
-/// and `reason` its body. Checked in the module's order; `Ok` means the decider signed exactly this, here, now, and
-/// names which key signed and the grade recorded with it ([`SignedWith`]).
+/// Verify `signed`'s key and grade for the decision a route holds — `decision`, `ttl_secs` and `reason` its body —
+/// in the module's order; `Ok` means the decider signed exactly these terms, and names which key signed and the grade
+/// recorded with it ([`SignedWith`]). Whether it is this route's holder and request, this node, and now is
+/// [`verify_targets`]'s, checked after.
 ///
 /// The grade's order (identity-and-lifecycle I7): a consent decider at a build that reads no consent certificate is
 /// refused first, by name; then the body's grade as written (empty; absent from a consent decider; a service naming
@@ -656,16 +724,12 @@ pub(crate) fn shown_refusal(ctx: &super::TaskCtx, shown: bool, graded: bool, con
 /// key's standing; and, for a consent key, the grade of **the certificate at the principal's mark** against the
 /// body's.
 #[cfg(all(feature = "gateway", feature = "tls"))]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn verify(
+pub(crate) fn verify_key(
     ctx: &super::TaskCtx,
     signed: &SignedDecision,
-    holder: &str,
-    request: &str,
     decision: &str,
     ttl_secs: Option<u64>,
     reason: Option<&str>,
-    now_ms: u64,
 ) -> Result<SignedWith, DecisionRefusal> {
     use super::client_cert::ClientKeyStanding;
     let consent = is_consent_principal(&signed.decider);
@@ -715,7 +779,7 @@ pub(crate) fn verify(
                 SignedWith::service().from_certificate(ctx.client_certs.mark(&signed.decider).filter(|m| m.key == *key).map(|m| m.issued), None)
             }
             ClientKeyStanding::Superseded => return Err(superseded()),
-            _ => return Err(DecisionRefusal::NotTheDecider(format!("the key is not {}'s client key on record here", signed.decider))),
+            _ => return Err(DecisionRefusal::KeyNotOnRecord(format!("the key is not {}'s client key on record here", signed.decider))),
         },
         DeciderKey::P256(point, _) => match super::client_cert::consent_key_grade(ctx, &signed.decider, point) {
             (ClientKeyStanding::Current, Some(read)) => {
@@ -734,15 +798,42 @@ pub(crate) fn verify(
                 SignedWith::consent(certified.as_str()).from_certificate(Some(read.issued_ms), Some(read.sha256))
             }
             (ClientKeyStanding::Current, None) => {
-                return Err(DecisionRefusal::NotTheDecider(format!(
+                return Err(DecisionRefusal::CertificateUnread(format!(
                     "the consent certificate at {}'s mark is not on record here, so its grade cannot be read",
                     signed.decider
                 )))
             }
             (ClientKeyStanding::Superseded, _) => return Err(superseded()),
-            _ => return Err(DecisionRefusal::NotTheDecider(format!("the key is not {}'s consent key on record here", signed.decider))),
+            _ => return Err(DecisionRefusal::KeyNotOnRecord(format!("the key is not {}'s consent key on record here", signed.decider))),
         },
     };
+    Ok(signed_with)
+}
+
+/// The whole check: the key and grade ([`verify_key`]), then the targets ([`verify_targets`]). The route calls the two
+/// apart, so a refusal of the targets — after the signature verified — keeps the `signed_with` it established (#1078's
+/// review, L1); the tests drive both at once here.
+#[cfg(all(test, feature = "gateway", feature = "tls", feature = "compliance"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn verify(
+    ctx: &super::TaskCtx,
+    signed: &SignedDecision,
+    holder: &str,
+    request: &str,
+    decision: &str,
+    ttl_secs: Option<u64>,
+    reason: Option<&str>,
+    now_ms: u64,
+) -> Result<SignedWith, DecisionRefusal> {
+    let signed_with = verify_key(ctx, signed, decision, ttl_secs, reason)?;
+    verify_targets(ctx, signed, holder, request, now_ms)?;
+    Ok(signed_with)
+}
+
+/// What [`verify`] checks once the signature and the key's standing are established: the route's holder and request,
+/// this node, the decider's clock.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) fn verify_targets(ctx: &super::TaskCtx, signed: &SignedDecision, holder: &str, request: &str, now_ms: u64) -> Result<(), DecisionRefusal> {
     if signed.agent != holder || signed.request != request {
         return Err(DecisionRefusal::Retargeted);
     }
@@ -752,5 +843,5 @@ pub(crate) fn verify(
     if !super::gateway_caller::client_issue_time_fresh(ctx, signed.t, now_ms) {
         return Err(DecisionRefusal::Stale);
     }
-    Ok(signed_with)
+    Ok(())
 }
