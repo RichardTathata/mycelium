@@ -35,6 +35,11 @@ checks=(
   "mycelium-core --all-features"
   "mycelium-wasm-host"
   "mycelium-wasm-host --all-features"
+  # The companions sign and hash a parsed value in RFC 8785 (#933): the AgentFacts verifier re-renders a fetched
+  # document, the trace anchor a replayed record, so each must read the signer's double.
+  "mycelium-agentfacts"
+  "mycelium-reason"
+  "mycelium-reason --all-features"
 )
 
 fail=0

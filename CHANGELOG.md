@@ -26,6 +26,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of them is refused. *Check:* `cargo test -p mycelium-wasm-host
   --features stem,gateway --lib -- an_unbound_trusted_publisher_is_refused_at_every_door`.
 
+### Added
+
+- **`mycelium::canonical_json` and `canonical_json_exact`: the RFC 8785 (JCS) form, exported** (#933). The client
+  signature's canonical form, which the SDKs reproduce byte for byte, is now public, so the companions sign and hash
+  over the one implementation instead of `serde_json`'s rendering (which changed in 1.0.157, `deprecations.md` §201).
+  `canonical_json_exact` refuses (`UnsafeInteger`) a value holding an integer literal outside ±(2^53 − 1), which
+  RFC 8785 writes as the double it rounds to; a float of any magnitude is written distinctly and is not refused.
+  *Check:* `cargo test --lib -- canonical_json_tests`.
+
 ### Changed
 
 - **wire-check counts a host for an artifact only where the host would admit its publisher there** (#1060 review
