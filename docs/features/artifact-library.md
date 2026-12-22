@@ -44,6 +44,19 @@ This feature is turned on in code or by the stem's flags. `object_store` (on `my
   (`stem,gateway,llm,object_store,compliance`, since the release after 2.39.0); a stem built without it admits any
   valid bearer (or anyone, on an open gateway with no token model) — either way the line's provenance is still checked
   against the trusted publishers before it is written.
+- `mycelium-artifact verify <library> --unit <unit.toml>` checks a library against one node's unit file (#1081): the
+  trusted publishers and reviewers are that unit's `[hosts]` ([unit-file § hosts](../reference/unit-file.md#hosts)), and
+  each line the node refuses is a problem, exit 1 — `namespace_not_bound` when its signer is bound in
+  `[hosts].publisher_namespaces` to other namespaces or to none, by the rule both provisioning passes read
+  (`PublisherStanding::refuses_install`, in [`catalog.rs`](../../mycelium-wasm-host/src/catalog.rs); what
+  [`host.install_namespaced`](../reference/guarantee-catalogue.md#host.install_namespaced) enforces), `reserved_namespace`
+  for a substrate namespace or a plumbing mark, and an accepted proposal no reviewer of the unit promotes, which stays in
+  the shadow lane there. The unit is read and validated as a stem reads it at start; `--unit` beside `--trusted` or
+  `--reviewer` exits 2, since a node reads only its unit. Without `--unit`, `verify` checks provenance and bytes and says
+  on stderr that no node's bindings were read; its output and exit codes are unchanged. In code,
+  [`verify_against_unit`](../../mycelium-wasm-host/src/tools.rs) (re-exported as `verify_library_against_unit`) and
+  [`verify_store_against_unit`](../../mycelium-wasm-host/src/object_store_source.rs) with a
+  [`UnitTrust`](../../mycelium-wasm-host/src/tools.rs); the tests are `unit_tests` in `tools.rs`.
 - `reconciles_manifest_to_catalogue_scoped_to_its_own_signer`, in
   [`mycelium-wasm-host/src/librarian.rs`](../../mycelium-wasm-host/src/librarian.rs).
 
@@ -70,7 +83,9 @@ as two signed, content-addressed artifacts; it needs Ollama, so it is a manual r
   redirects inside `object_store`'s own client are outside the egress check; Azure and plain HTTPS object stores (the
   `object_store` crate is built with `aws` and `gcp` only, ER22); a librarian reconciles only its own
   signer's entries — scoped to the key, not the node, so a librarian on another node holding the same key with a
-  different manifest tombstones what this one lists.
+  different manifest tombstones what this one lists; `verify --unit` reads one unit per run, and does not report a
+  `contested` line (a second bound key's line for a name an earlier key's line holds) or what a node's eligibility
+  refuses (its kinds, footprint, memory cap).
 - **Evidence:** the ledger rows
   [a signed catalogue line reaches a second node](../operations/what-is-proven.md#signed-catalogue-line-reaches-second-node)
   and [models pulled from S3 or GCS](../operations/what-is-proven.md#models-pulled-from-s3-gcs) (not yet shown).

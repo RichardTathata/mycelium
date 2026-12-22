@@ -822,6 +822,15 @@ impl PublisherStanding {
     pub fn refuses(self) -> bool {
         matches!(self, Self::NotBound | Self::Unbound)
     }
+
+    /// #1060: whether `entry`, a line of this standing, is refused `namespace_not_bound` at install — its signer bound
+    /// elsewhere or nowhere ([`refuses`](Self::refuses)) — **unless the line is in a substrate namespace or names a
+    /// plumbing mark**, which eligibility refuses `reserved_namespace` for every publisher (SR9): the refusal no binding
+    /// could lift is the one named. The one rule both provisioning passes read and `mycelium-artifact verify --unit`
+    /// reports (#1081), so the offline verdict is the host's.
+    pub fn refuses_install(self, entry: &InstallableEntry) -> bool {
+        self.refuses() && !mycelium::capability::is_reserved_for_the_substrate(&entry.provides.namespace, &entry.provides.name)
+    }
 }
 
 impl PublisherBindings {

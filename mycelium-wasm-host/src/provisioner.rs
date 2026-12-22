@@ -993,9 +993,10 @@ impl Provisioner {
     /// nowhere — **unless the line is in a substrate namespace or names a plumbing mark**, which eligibility refuses
     /// `reserved_namespace` for every publisher (SR9): the refusal no binding could lift is the one named. (Before
     /// #1060 an unbound key's such line reached eligibility and was named so; this keeps that name now that the key is
-    /// refused too, and gives a key bound elsewhere the same one.)
+    /// refused too, and gives a key bound elsewhere the same one.) The rule is
+    /// [`PublisherStanding::refuses_install`], which `mycelium-artifact verify --unit` reads too (#1081).
     fn refused_by_standing(&self, standing: PublisherStanding, entry: &InstallableEntry) -> bool {
-        standing.refuses() && !mycelium::capability::is_reserved_for_the_substrate(&entry.provides.namespace, &entry.provides.name)
+        standing.refuses_install(entry)
     }
 
     /// SR5 at the demand pass, for a line this node would otherwise act on: `namespace_not_bound` when its signer is
