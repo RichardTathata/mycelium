@@ -24,8 +24,9 @@
 //!
 //! `verify --unit` (#1081) checks the lines against one node's unit file instead of keys typed beside it: its `[hosts]`
 //! trusted publishers and reviewers, and its publisher bindings (`[hosts].publisher_namespaces`, SR5). A line that node
-//! refuses — `namespace_not_bound`, `reserved_namespace` — or keeps in the shadow lane is a problem, by the rule the node
-//! reads. `--unit` beside `--trusted` or `--reviewer` is a usage error: a node reads only its unit. Without `--unit`,
+//! refuses — `namespace_not_bound`, `reserved_namespace`, `shadow_name`, `shadow_namespace` — and each accepted proposal
+//! the unit does not promote is a problem, by the rule the node reads. `--unit` beside `--trusted` or `--reviewer`, or a
+//! second `--unit`, is a usage error: a node reads only its unit, and one run checks one node. Without `--unit`,
 //! a note on stderr says only provenance was checked.
 
 use std::path::PathBuf;
@@ -269,7 +270,13 @@ fn verify(args: &[String]) -> i32 {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--unit" => unit = Some(PathBuf::from(option_value(&mut it, a))),
+            "--unit" => {
+                let path = PathBuf::from(option_value(&mut it, a));
+                if unit.replace(path).is_some() {
+                    eprintln!("mycelium-artifact: --unit is given once: one run checks one node's unit");
+                    std::process::exit(2)
+                }
+            }
             "--trusted" => match publisher_from_str(option_value(&mut it, a)) {
                 Ok(k) => trusted.push(k),
                 Err(e) => return fail(e),

@@ -52,10 +52,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   read only `--trusted`, reported such a line `ok`. With `--unit`, the trusted publishers, reviewers and
   `[hosts].publisher_namespaces` bindings are the unit's (read and validated as a stem reads it), and each line that
   node refuses is a problem, exit 1: `namespace_not_bound` by the provisioner's own rule (now
-  `PublisherStanding::refuses_install`, read by both passes), `reserved_namespace`, and an accepted proposal no reviewer
-  of the unit promotes. `--unit` with `--trusted` or `--reviewer` exits 2. Without `--unit`, stdout and the exit codes
-  are unchanged; a note on stderr says no node's bindings were read. In code: `verify_library_against_unit`,
-  `verify_store_against_unit` and `UnitTrust`. Additive, so no deprecation section. Not reported: `contested`.
+  `PublisherStanding::refuses_install`, read by both passes), `reserved_namespace`, `shadow_name` and
+  `shadow_namespace` (a line named for the shadow lane, which `publish` still accepts: #1128), and an accepted proposal
+  the unit does not promote. `--unit` with `--trusted` or `--reviewer`, or given twice, exits 2. **Without `--unit`, a
+  note now goes to stderr** (no node's bindings were read); stdout and the exit codes are unchanged. In code:
+  `verify_library_against_unit`, `verify_store_against_unit` and `UnitTrust` (built only from a unit). Additive, so no
+  deprecation section. Not reported: `contested`, and what a node's eligibility refuses (`kind_not_declared`, the
+  footprint, the memory cap).
   *Check:* `cargo test -p mycelium-wasm-host --lib unit_tests`.
 
 ### Changed
