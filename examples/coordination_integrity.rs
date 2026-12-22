@@ -61,8 +61,9 @@ impl FencedResource {
 
 #[tokio::main]
 async fn main() {
-    // A fixed port: this example is a narrative, not a cluster — one node is the whole electorate.
-    let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(57310);
+    // One port (pinned by `PORT`, otherwise allocated): this example is a narrative, not a cluster — one node is the
+    // whole electorate.
+    let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse::<u16>().ok()).unwrap_or_else(ports::alloc_port);
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
     let agent = Arc::new(GossipAgent::new(
@@ -142,3 +143,8 @@ async fn main() {
 
     agent.shutdown().await;
 }
+
+// The loopback allocator the crate's integration tests share: below the OS ephemeral range, unique in the
+// process and bind-verified. A fixed default inside that range failed CI's start with `AddrInUse` (#1092).
+#[path = "../tests/support/ports.rs"]
+mod ports;

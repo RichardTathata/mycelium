@@ -626,6 +626,14 @@ to 60 s in client-side TIME_WAIT after it closes normally, a restarted node's bi
 the port can stay blocked after every process is dead. Found by the AFN smoke's push-mode restart
 (`examples/fluid_pipeline/ci_smoke.sh`, #893; the writer's own self-connect variant is #895).
 
+**The same holds for an example's default port.** Six examples CI's Test job runs took a fixed default between
+57310 and 57901 when `PORT` was unset; `identity_one_record` failed its start with `AddrInUse` on 57500 after the lib
+suites had run (#1092). Unset, an example's port now comes from `tests/support/ports.rs`, one call per port (never
+`base + 1`); `PORT` still pins it. A demo whose port is a documented address (a peer list, a container's
+`-r host:57000`, a browser URL) keeps it: no CI step runs it on a shared host, and a collision where an operator runs
+it is the operator's to resolve with the demo's port variable. Since #1092, `scripts/check-port-release.py` R8 refuses
+such a literal in any `.rs` under an `examples/` directory; each kept one is baselined with its reason.
+
 **Never pick a port by binding `:0`, reading it and releasing the socket.** Since #897 this is gated by
 `scripts/check-port-release.py`, which runs in `make check` and in CI's clippy job and has a `--self-test`. The number
 is in the ephemeral range, which every other `bind(:0)` on the host is served from (and, on Linux, every outbound
