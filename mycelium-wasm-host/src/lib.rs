@@ -104,10 +104,13 @@ pub use gateway::{artifact_router_with_bindings, ArtifactGateway};
 pub use tools::{
     accept as accept_entry, acceptance_problem, build_entry, kind_from_name, kind_name, list as list_manifest,
     publish as publish_artifact, publisher_from_str, read_description_and_bytes, render_entry, select_entry,
-    signing_key_from_hex, verify as verify_library, AcceptOutcome, PublishOutcome, VerifyReport,
+    signing_key_from_hex, verify as verify_library, verify_against_unit as verify_library_against_unit, AcceptOutcome,
+    PublishOutcome, UnitTrust, VerifyReport,
 };
 #[cfg(feature = "object_store")]
-pub use object_store_source::{accept_in_store, dial_hosts, list_store, publish_to_store, verify_store, ObjectStoreFetcher};
+pub use object_store_source::{
+    accept_in_store, dial_hosts, list_store, publish_to_store, verify_store, verify_store_against_unit, ObjectStoreFetcher,
+};
 pub use resources::{ResourceProbe, SystemResourceProbe};
 pub use runtime::{
     cap_invoke_kind, ArtifactRuntime, BlobRuntime, EntryActivateFn, FuelPolicy, InstallError, Installed, InvocationLog,

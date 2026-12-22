@@ -45,6 +45,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `SignedField::verified_form_any`, `verified_value`, `LegacyFormVerified`. *Check:* `cargo test -p mycelium-agentfacts
   --lib -- jcs legacy forged rewritten`; `cargo test --lib -- canonical_json_tests`.
 
+### Added
+
+- **`mycelium-artifact verify --unit <unit.toml>` checks a library against one node's unit** (#1081). Since SR5 a host
+  refuses `namespace_not_bound` a line whose trusted signer is bound to other namespaces or to none, and `verify`, which
+  read only `--trusted`, reported such a line `ok`. With `--unit`, the trusted publishers, reviewers and
+  `[hosts].publisher_namespaces` bindings are the unit's (read and validated as a stem reads it), and each line that
+  node refuses is a problem, exit 1: `namespace_not_bound` by the provisioner's own rule (now
+  `PublisherStanding::refuses_install`, read by both passes), `reserved_namespace`, and an accepted proposal no reviewer
+  of the unit promotes. `--unit` with `--trusted` or `--reviewer` exits 2. Without `--unit`, stdout and the exit codes
+  are unchanged; a note on stderr says no node's bindings were read. In code: `verify_library_against_unit`,
+  `verify_store_against_unit` and `UnitTrust`. Additive, so no deprecation section. Not reported: `contested`.
+  *Check:* `cargo test -p mycelium-wasm-host --lib unit_tests`.
+
 ### Changed
 
 - **wire-check counts a host for an artifact only where the host would admit its publisher there** (#1060 review

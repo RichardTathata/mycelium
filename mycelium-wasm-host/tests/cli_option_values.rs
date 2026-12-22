@@ -23,11 +23,32 @@ fn mycelium_artifact_refuses_an_option_without_its_value() {
     refused(bin, &["verify", lib, "--descriptions"], "--descriptions");
     refused(bin, &["verify", lib, "--trusted"], "--trusted");
     refused(bin, &["verify", lib, "--reviewer"], "--reviewer");
+    refused(bin, &["verify", lib, "--unit"], "--unit");
+    refused(bin, &["verify", lib, "--unit", "--trusted", "ed25519:00"], "--unit");
     refused(bin, &["verify", lib, "--descriptions", "--trusted", "ed25519:00"], "--descriptions");
     refused(bin, &["verify", lib, "--descriptions", "-x"], "--descriptions");
     refused(bin, &["publish", "d.toml", "--library"], "--library");
     refused(bin, &["publish", "d.toml", "--library", lib, "--key"], "--key");
     refused(bin, &["accept", lib, "ns/name", "--key-env"], "--key-env");
+    assert!(!std::path::Path::new(lib).exists(), "nothing was written");
+}
+
+/// #1081: `--unit` takes the trusted keys and reviewers from the unit, so `--trusted` or `--reviewer` beside it is a
+/// usage error, exit 2 — a node reads only its unit — before the unit or the library is read.
+#[test]
+fn mycelium_artifact_refuses_unit_beside_trusted_or_reviewer() {
+    let bin = env!("CARGO_BIN_EXE_mycelium-artifact");
+    let lib = std::env::temp_dir().join(format!("artifact-unit-{}", std::process::id()));
+    let lib = lib.to_str().unwrap();
+    let key = format!("ed25519:{}", "11".repeat(32));
+    for extra in [["--trusted", key.as_str()], ["--reviewer", key.as_str()]] {
+        let mut args = vec!["verify", lib, "--unit", "no-such-unit.toml"];
+        args.extend(extra);
+        let o = Command::new(bin).args(&args).output().expect("the binary runs");
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: exit {:?}\n{err}", o.status.code());
+        assert!(err.contains("drop --trusted and --reviewer"), "{args:?}:\n{err}");
+    }
     assert!(!std::path::Path::new(lib).exists(), "nothing was written");
 }
 

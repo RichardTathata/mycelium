@@ -442,6 +442,7 @@ name = "Artifact library and publishing"
 page = "artifact-library.md"
 example = "model_deploy"
 ids = ["concept:library", "cargo:mycelium-wasm-host/object_store", "cargo:mycelium-wasm-host/gateway", "concept:artifact"]
+links = ["guarantee:host.install_namespaced"]
 
 [[feature]]
 name = "Presence bands (floors and ceilings)"

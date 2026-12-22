@@ -6,6 +6,7 @@
 //! mycelium-artifact publish <description.toml> --library <dir|url> (--key <seed-file> | --key-env <VAR>)
 //! mycelium-artifact list    <library-dir|url>
 //! mycelium-artifact verify  <library-dir|url> [--trusted ed25519:<hex>]... [--reviewer ed25519:<hex>]... [--descriptions <dir>]
+//! mycelium-artifact verify  <library-dir|url> --unit <unit.toml> [--descriptions <dir>]
 //! mycelium-artifact accept  <library-dir|url> <ns/name | artifact-hex> (--key <seed-file> | --key-env <VAR>)
 //! ```
 //!
@@ -20,11 +21,18 @@
 //! built (ER22): such a URL is refused when the store is opened. The signed manifest stays the
 //! library's truth (in the store, at `<prefix>/manifest`); the description is what a reviewer
 //! reads, and this tool derives the one from the other. `verify` exits 1 with every problem named.
+//!
+//! `verify --unit` (#1081) checks the lines against one node's unit file instead of keys typed beside it: its `[hosts]`
+//! trusted publishers and reviewers, and its publisher bindings (`[hosts].publisher_namespaces`, SR5). A line that node
+//! refuses — `namespace_not_bound`, `reserved_namespace` — or keeps in the shadow lane is a problem, by the rule the node
+//! reads. `--unit` beside `--trusted` or `--reviewer` is a usage error: a node reads only its unit. Without `--unit`,
+//! a note on stderr says only provenance was checked.
 
 use std::path::PathBuf;
 
 use mycelium_wasm_host::{
-    accept_entry, list_manifest, publish_artifact, publisher_from_str, signing_key_from_hex, verify_library, VerifyReport,
+    accept_entry, list_manifest, publish_artifact, publisher_from_str, signing_key_from_hex, verify_library,
+    verify_library_against_unit, UnitTrust, VerifyReport,
 };
 
 fn usage() -> ! {
@@ -33,6 +41,7 @@ fn usage() -> ! {
          \x20 mycelium-artifact publish <description.toml> --library <dir|url> (--key <seed-file> | --key-env <VAR>)\n\
          \x20 mycelium-artifact list    <library-dir|url>\n\
          \x20 mycelium-artifact verify  <library-dir|url> [--trusted ed25519:<hex>]... [--reviewer ed25519:<hex>]... [--descriptions <dir>]\n\
+         \x20 mycelium-artifact verify  <library-dir|url> --unit <unit.toml> [--descriptions <dir>]\n\
          \x20 mycelium-artifact accept  <library-dir|url> <ns/name | artifact-hex> (--key <seed-file> | --key-env <VAR>)\n\
          \x20 mycelium-artifact --version\n\
          \n\
@@ -256,9 +265,11 @@ fn verify(args: &[String]) -> i32 {
     let mut trusted = Vec::new();
     let mut reviewers = Vec::new();
     let mut descriptions: Option<PathBuf> = None;
+    let mut unit: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--unit" => unit = Some(PathBuf::from(option_value(&mut it, a))),
             "--trusted" => match publisher_from_str(option_value(&mut it, a)) {
                 Ok(k) => trusted.push(k),
                 Err(e) => return fail(e),
@@ -273,13 +284,30 @@ fn verify(args: &[String]) -> i32 {
         }
     }
     let Some(library) = library else { usage() };
+    // #1081: a node reads only its unit, so keys typed beside it would describe no node — refused, not merged.
+    if unit.is_some() && !(trusted.is_empty() && reviewers.is_empty()) {
+        eprintln!("mycelium-artifact: --unit takes the trusted publishers and reviewers from the unit's [hosts]; drop --trusted and --reviewer");
+        std::process::exit(2)
+    }
+    let unit = match unit.as_deref().map(UnitTrust::from_unit_file).transpose() {
+        Ok(u) => u,
+        Err(e) => return fail(e),
+    };
+    match &unit {
+        Some(u) => u.notes().iter().for_each(|n| eprintln!("note: {n}")),
+        None => eprintln!("note: provenance only — pass --unit <unit.toml> to check what a node with that unit installs (its publisher bindings)"),
+    }
     if is_url(&library) {
         #[cfg(feature = "object_store")]
         {
             if descriptions.is_some() {
                 eprintln!("mycelium-artifact: --descriptions is checked against a library directory; against a store, verify checks provenance and the streamed hash");
             }
-            return match open_store(&library).and_then(|store| block_on(mycelium_wasm_host::verify_store(&store, &trusted, &reviewers))) {
+            let verified = open_store(&library).and_then(|store| match &unit {
+                Some(u) => block_on(mycelium_wasm_host::verify_store_against_unit(&store, u)),
+                None => block_on(mycelium_wasm_host::verify_store(&store, &trusted, &reviewers)),
+            });
+            return match verified {
                 Ok(r) => report_verify(r),
                 Err(e) => fail(e),
             };
@@ -287,7 +315,12 @@ fn verify(args: &[String]) -> i32 {
         #[cfg(not(feature = "object_store"))]
         return not_built(&library);
     }
-    match verify_library(std::path::Path::new(&library), &trusted, &reviewers, descriptions.as_deref()) {
+    let library = std::path::Path::new(&library);
+    let verified = match &unit {
+        Some(u) => verify_library_against_unit(library, u, descriptions.as_deref()),
+        None => verify_library(library, &trusted, &reviewers, descriptions.as_deref()),
+    };
+    match verified {
         Ok(r) => report_verify(r),
         Err(e) => fail(e),
     }

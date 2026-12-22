@@ -361,23 +361,36 @@ pub async fn list_store(fetcher: &ObjectStoreFetcher) -> Result<String, String> 
 }
 
 /// `mycelium-artifact verify` against a store URL: provenance, presence, and a streamed hash. A store with no
-/// manifest is refused, not reported as zero lines.
+/// manifest is refused, not reported as zero lines. It reads no node's publisher bindings: [`verify_store_against_unit`]
+/// does.
 pub async fn verify_store(
     fetcher: &ObjectStoreFetcher,
     trusted: &[[u8; 32]],
     reviewers: &[[u8; 32]],
+) -> Result<crate::tools::VerifyReport, String> {
+    verify_store_lines(fetcher, trusted, reviewers, None).await
+}
+
+/// [`verify_store`] against one node's unit (#1081), as [`crate::tools::verify_against_unit`] is for a directory.
+pub async fn verify_store_against_unit(
+    fetcher: &ObjectStoreFetcher,
+    unit: &crate::tools::UnitTrust,
+) -> Result<crate::tools::VerifyReport, String> {
+    verify_store_lines(fetcher, &[], &[], Some(unit)).await
+}
+
+async fn verify_store_lines(
+    fetcher: &ObjectStoreFetcher,
+    trusted: &[[u8; 32]],
+    reviewers: &[[u8; 32]],
+    unit: Option<&crate::tools::UnitTrust>,
 ) -> Result<crate::tools::VerifyReport, String> {
     let m = present_manifest(fetcher).await?;
     let mut r = crate::tools::VerifyReport::default();
     for (i, e) in m.entries().iter().enumerate() {
         r.checked += 1;
         let who = format!("line {} ({}/{}, {})", i + 1, e.provides.namespace, e.provides.name, &e.artifact.to_hex()[..12]);
-        if !trusted.is_empty() && !e.verify_provenance(trusted) {
-            r.problems.push(format!("{who}: provenance does not verify against any trusted publisher"));
-        }
-        if let Some(p) = crate::tools::acceptance_problem(e, reviewers) {
-            r.problems.push(format!("{who}: {p}"));
-        }
+        r.problems.extend(crate::tools::line_problems(e, trusted, reviewers, unit).into_iter().map(|p| format!("{who}: {p}")));
         match fetcher.hash_matches(&e.artifact, crate::http_source::DEFAULT_RANGE_CHUNK_BYTES).await? {
             None => r.problems.push(format!("{who}: bytes are not in the store")),
             Some(false) => r.problems.push(format!("{who}: bytes in the store do not hash to their address")),
@@ -562,6 +575,21 @@ mod tests {
         let other = signing_key_from_hex(&"5a".repeat(32)).unwrap().verifying_key().to_bytes();
         let r = verify_store(&again, &[other], &[]).await.unwrap();
         assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+
+        // #1081: against a unit binding the publisher to another namespace, the store's line is named
+        // `namespace_not_bound`; bound to `llm`, it is ok. Seen failing first with the binding branch planted out.
+        let named = format!("ed25519:{}", key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>());
+        let unit = |pattern: &str| {
+            crate::tools::UnitTrust::from_unit_str(&format!(
+                "[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"{named}\"]\n[hosts.publisher_namespaces]\n\"{named}\" = [\"{pattern}\"]\n"
+            ))
+            .unwrap()
+        };
+        let r = verify_store_against_unit(&again, &unit("text")).await.unwrap();
+        assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+        assert!(r.problems[0].contains("namespace_not_bound"), "{}", r.problems[0]);
+        let r = verify_store_against_unit(&again, &unit("llm")).await.unwrap();
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
 
         // A miss is a miss.
         assert_eq!(again.size(&ArtifactId::of(b"nobody")).await.unwrap(), None);
