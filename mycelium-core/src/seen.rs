@@ -105,6 +105,13 @@ impl ShardedSeen {
         self.shard(nonce).pin().get(&nonce).and_then(|e| e.first_budget)
     }
 
+    /// Whether `nonce` is held, read without marking it: a test's receipt that a frame reached this node's reader
+    /// (#1084). The `SignedData` reader arm (`connection`) marks a frame's nonce before it checks its signature.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn contains(&self, nonce: u64) -> bool {
+        self.shard(nonce).pin().contains_key(&nonce)
+    }
+
     /// Total number of entries across all shards.
     pub fn len(&self) -> usize {
         self.shards.iter().map(|s| s.len()).sum()

@@ -2864,15 +2864,17 @@ async fn a_replayed_pre_rotation_sealed_record_does_not_replace_the_current_one(
 // ── Post-360 plan row Q: revocation reaches every verifier ──────────────────────────────────────
 
 /// A `SignedData` frame A sends in `as_node`'s name, signed by `sk` — what a holder of one of
-/// `as_node`'s keys can put on the wire.
+/// `as_node`'s keys can put on the wire. Returns the frame's nonce, which `forgery_reaches` reads the receipt by.
 #[cfg(feature = "tls")]
-fn send_signed_as(a: &GossipAgent, as_node: &NodeId, sk: &ed25519_dalek::SigningKey, key: &str, value: &'static [u8]) {
+fn send_signed_as(a: &GossipAgent, as_node: &NodeId, sk: &ed25519_dalek::SigningKey, key: &str, value: &'static [u8]) -> u64 {
     let mut u = crate::framing::make_gossip_update(&a.node_id, a.task_ctx.default_ttl, Arc::from(key), Bytes::from_static(value), false, &a.task_ctx.hlc);
     u.sender = as_node.id_hash();
+    let nonce = u.nonce;
     let canonical = crate::framing::canonical_sign_bytes(&u);
     let msg = signed_data_over(u, as_node.id_hash(), sk, &crate::framing::kv_signing_message(&canonical));
     crate::framing::dispatch_gossip_try_send(&a.task_ctx.gossip_txs, msg, a.node_id.id_hash(),
         crate::framing::ForwardHint::All, &a.task_ctx.kv_state.dropped_frames);
+    nonce
 }
 
 /// A signed revocation of `revoked` in `node`'s name, signed by `sk` — whoever holds it.
@@ -3108,30 +3110,22 @@ async fn a_revocation_still_filters_after_the_verifier_restarts() {
         if within_3s(|| b.kv().get("restart/plant").is_some()).await { plant = true; break; }
     }
     // The forgery is A's, so it is A's delivery that has to be shown (#834's review): A's writer to B held the
-    // connection B's restart broke too (O2, #746), and a lost forgery also reads as `!landed`. Only A's own writer to
-    // B carries the forgery: C refuses to relay it. So the controls take that path too (#835's review): a write `a.kv()`
-    // makes is relayed by C and would reach B with A's writer lost. Each is sent direct, on the forgery's shard, one
-    // before it and one after it. And the forgery's own receipt is shown: B counts it refused as signed by a revoked key
-    // (`kv_revoked_key_refused`), or it landed. Not a stopgap.
+    // connection B's restart broke too (O2, #746), and a lost forgery also reads as `!landed`. The receipt is the
+    // forgery's own (#1084): it is re-sent until B's reader has read a copy, and then B's verdict on that copy is
+    // read — counted refused as signed by a revoked key, and not landed. A single-shot forgery, or a single-shot
+    // control behind it, lost one copy to a writer B's restart broke and failed the test. Not a stopgap.
+    let plant = plant && plant_lands(&c, &b, "restart/plant-2").await;
     let refused0 = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed);
-    let a_reaches = direct_lands(&a, &b, &same_shard_key(&a, "restart/from-a", "restart/as-c")).await;
-    send_signed_as(&a, &nc, &k0_sk, "restart/as-c", b"by-k0");
-    let after_key = same_shard_key(&a, "restart/after-a", "restart/as-c");
-    send_direct(&a, &b, &after_key, b"after".to_vec());
-    let _ = c.kv().set("restart/plant-2", b"by-k1".to_vec());
-    let plant = plant && within_3s(|| b.kv().get("restart/plant-2").is_some()).await;
-    let after = within_3s(|| b.kv().get(&after_key).is_some()).await;
-    let received = within_3s(|| {
-        b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed) > refused0 || b.kv().get("restart/as-c").is_some()
-    }).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let received = forgery_reaches(&a, &b, &nc, &k0_sk, "restart/as-c", b"by-k0").await;
+    let refused = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed) > refused0;
     let landed = b.kv().get("restart/as-c").is_some();
+    let a_losses = a_loss_counts(&a);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&base);
     assert!(seen && rejoined && plant, "B saw the revocation ({seen}), came back ({rejoined}), and C's new-key writes arrived ({plant})");
-    assert!(a_reaches && after, "A's own writer to B delivers after its restart, before ({a_reaches}) and after ({after}) the forgery");
-    assert!(received, "the forgery reached B: counted refused as signed by a revoked key, or landed");
+    assert!(received, "a copy of the forgery reached B's reader after its restart (A's losses: {a_losses})");
+    assert!(refused || landed, "and B counted it refused as signed by a revoked key (or it landed: the assertion below names that)");
     assert!(trusted_after.contains(&k1) && !trusted_after.contains(&k0), "at restart B trusts k1 and not k0: {trusted_after:?}");
     assert!(!landed, "REVOKED KEY: after B restarted, C's revoked key signed C's KV writes at B");
 }
@@ -3283,39 +3277,30 @@ fn revocation_v2_by(node: &NodeId, revoked: [u8; 32], sk: &ed25519_dalek::Signin
     (format!("sys/revocation/{node}/{}/{}", hex_key(&revoked), hex_key(&revoker)), out)
 }
 
-/// A key `base-{i}` that rides the same gossip shard as `like` at `a` (#835's review): a control sent under it
-/// goes through the same shard queue, and so the same writer to each peer, as a frame keyed `like` — behind it,
-/// when sent after it.
+/// Re-send a forgery from [`send_signed_as`] until `b`'s reader has read a copy (#1084): A's writer to a `b` that
+/// restarted held the connection the restart broke, and loses its first frames (O2, #746). The receipt is the copy's
+/// own nonce in `b`'s seen-set, which the `SignedData` arm marks before it checks the signature and then checks and
+/// applies the frame without yielding (`mycelium_core::connection`); on these tests' current-thread runtime, once it
+/// reads `true` `b`'s verdict on that copy is in its store and counters. A copy C relays would carry the same nonce,
+/// but C refuses to relay a forgery, and no node stores one, so no anti-entropy copy exists. Each round sends a fresh
+/// frame (a fresh nonce).
 #[cfg(all(feature = "tls", feature = "compliance", unix))]
-fn same_shard_key(a: &GossipAgent, base: &str, like: &str) -> String {
-    let n = a.task_ctx.gossip_txs.len();
-    let want = crate::framing::shard_for_key(like, n);
-    (0..).map(|i| format!("{base}-{i}")).find(|k| crate::framing::shard_for_key(k, n) == want).unwrap()
-}
-
-/// A write A sends to `to` alone, signed under A's own key, over A's own data writer to `to` (#835's review): the
-/// path a forgery from [`send_signed_as`] takes. It is dispatched straight to the wire with a TTL of 1, so it is
-/// never stored at A, never relayed by `to`, and never reaches `to` through a third node's relay or anti-entropy
-/// — unlike `a.kv().set`, which C verifies and relays to B, and which therefore proves nothing about A's writer.
-#[cfg(all(feature = "tls", feature = "compliance", unix))]
-fn send_direct(a: &GossipAgent, to: &GossipAgent, key: &str, value: Vec<u8>) {
-    let sk = a.task_ctx.tls.get().unwrap().signing_key();
-    let u = crate::framing::make_gossip_update(&a.node_id, 1, Arc::from(key), Bytes::from(value), false, &a.task_ctx.hlc);
-    let canonical = crate::framing::canonical_sign_bytes(&u);
-    let msg = signed_data_over(u, a.node_id.id_hash(), &sk, &crate::framing::kv_signing_message(&canonical));
-    crate::framing::dispatch_gossip_try_send(&a.task_ctx.gossip_txs, msg, a.node_id.id_hash(),
-        crate::framing::ForwardHint::Individual(to.node_id.clone()), &a.task_ctx.kv_state.dropped_frames);
-}
-
-/// Re-send [`send_direct`] until `b` holds `key`: A's own writer to `b` delivers (a writer whose connection a
-/// restart broke loses its first frames, O2, #746).
-#[cfg(all(feature = "tls", feature = "compliance", unix))]
-async fn direct_lands(a: &GossipAgent, b: &GossipAgent, key: &str) -> bool {
-    for i in 0..20 {
-        send_direct(a, b, key, format!("direct-{i}").into_bytes());
-        if within_3s(|| b.kv().get(key).is_some()).await { return true; }
+async fn forgery_reaches(a: &GossipAgent, b: &GossipAgent, as_node: &NodeId, sk: &ed25519_dalek::SigningKey, key: &str, value: &'static [u8]) -> bool {
+    for _ in 0..20 {
+        let nonce = send_signed_as(a, as_node, sk, key, value);
+        if within_3s(|| b.task_ctx.seen.contains(nonce)).await { return true; }
     }
     false
+}
+
+/// What A counted lost, for a failed receipt's message (#1084's "to find out"): frames its shard queues dropped,
+/// frames whose fate a failed write left unknown, and Individual frames flooded for want of a direct route.
+#[cfg(all(feature = "tls", feature = "compliance", unix))]
+fn a_loss_counts(a: &GossipAgent) -> String {
+    format!("dropped_frames {}, frames_fate_unknown {}, individual_flood_fallbacks {}",
+        a.task_ctx.kv_state.dropped_frames.load(Ordering::Relaxed),
+        a.task_ctx.transport_bounds.frames_fate_unknown.load(Ordering::Relaxed),
+        a.task_ctx.kv_state.individual_flood_fallbacks.load(Ordering::Relaxed))
 }
 
 /// Re-send `c`'s write until `b` has it (a writer whose connection a restart broke loses its first frame).
@@ -3454,26 +3439,20 @@ async fn a_fork_from_a_revoked_key_is_not_trusted_after_the_verifier_restarts() 
     let b = restart(b).await;
     let plant = plant_lands(&c, &b, "fork/plant").await;
     // Delivery first (#834's review): A held a writer to B's previous process, so a forged frame A sends after the
-    // restart can be lost (O2, #746), and a lost one also reads as `!landed`. Only A's own writer to B carries the
-    // forgery: C refuses to relay it. So the controls take that path too (#835's review): a write `a.kv()` makes is
-    // relayed by C and would reach B with A's writer lost. Each is sent direct, on the forgery's shard, so through the
-    // same shard queue and writer: one shows A's writer delivers before the forgery, and one sent after it arrives
-    // behind it before `landed` is read. That ordering is the receipt's only evidence: the forgery is signed by a key
-    // B never held for C, so B drops it as a bad signature and no counter names it (`kv_revoked_key_refused` counts a
-    // key that was held and is now revoked). Not a stopgap: this stays when O2 is fixed.
-    let a_reaches = direct_lands(&a, &b, &same_shard_key(&a, "fork/from-a", "fork/as-c")).await;
-    send_signed_as(&a, &nc, &thief, "fork/as-c", b"by-ka");
-    let after_key = same_shard_key(&a, "fork/after", "fork/as-c");
-    send_direct(&a, &b, &after_key, b"after".to_vec());
-    let after = within_3s(|| b.kv().get(&after_key).is_some()).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // restart can be lost (O2, #746), and a lost one also reads as `!landed`. The forgery is signed by a key B does
+    // not trust for C and has not revoked, so B drops it as a bad signature and no counter names it; the receipt is B's reader having read a
+    // copy (#1084), re-sent until it has, and `landed` is read after it. A single-shot control sent behind the
+    // forgery lost its one copy to the writer B's restart broke and failed the test. Not a stopgap: this stays when
+    // O2 is fixed.
+    let received = forgery_reaches(&a, &b, &nc, &thief, "fork/as-c", b"by-ka").await;
     let landed = b.kv().get("fork/as-c").is_some();
     let ka_trusted = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&ka);
+    let a_losses = a_loss_counts(&a);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&base);
     assert!(seen && plant, "B saw the revocation, and C's write under its new key arrived after the restart");
-    assert!(a_reaches && after, "A's own writer to B delivers after its restart, before ({a_reaches}) and after ({after}) the forgery");
+    assert!(received, "a copy of the forgery reached B's reader after its restart (A's losses: {a_losses})");
     assert!(!ka_trusted, "RESTART: a key chained through C's revoked key is trusted for C after B restarted");
     assert!(!landed, "RESTART: a key chained through C's revoked key signs as C after B restarted");
 }
@@ -3539,15 +3518,18 @@ async fn a_revocation_hidden_while_the_verifier_was_down_still_counts() {
     // Sound only because C is down (#835's review): with no third node to relay or answer anti-entropy, A's write
     // reaches B over A's own writer to B, the path the forgery below takes. With C up, `a.kv().set` could reach B
     // through C while A's writer was lost (O2, #746), and `!landed` would pass vacuously: use `direct_lands` then.
+    // The forgery's own receipt (#1084): re-sent until B's reader has read a copy, so a copy lost to A's writer to B's
+    // previous process (O2, #746) cannot pass as a refusal.
     let plant = plant_lands(&a, &b, "hide/plant-a").await;
-    send_signed_as(&a, &nc, &k0_sk, "hide/as-c", b"by-k0");
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let received = forgery_reaches(&a, &b, &nc, &k0_sk, "hide/as-c", b"by-k0").await;
     let k0_trusted = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
     let landed = b.kv().get("hide/as-c").is_some();
+    let a_losses = a_loss_counts(&a);
     a.shutdown().await; b.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&base);
     assert!(seen && !records.is_empty() && hidden && plant, "counted, hidden at B ({hidden}), B back ({plant})");
+    assert!(received, "a copy of the forgery reached B's reader after its restart (A's losses: {a_losses})");
     assert!(!k0_trusted, "HIDDEN: after B restarted, the hidden revocation no longer counted");
     assert!(!landed, "HIDDEN: after B restarted, C's revoked key signed C's writes");
 }

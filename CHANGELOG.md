@@ -307,6 +307,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   before it asserts, with no sleep; each assertion was seen failing with its fault planted. The test now needs
   `test-frame-filter` and runs strict, by name, in its own CI step; its single-store half is a separate test that does
   not.
+- **Test flake: the restart revocation tests wait on the forgery's own receipt, re-sent until it arrives** (2026-12-22,
+  #1084). Test builds only; no runtime change. `a_revocation_still_filters_after_the_verifier_restarts` failed at
+  `a_reaches && after`: after B restarts, A's writer to B holds the connection the restart broke (O2, #746), and the
+  test sent its forgery and a control behind it once each, so one lost copy failed it. It,
+  `a_fork_from_a_revoked_key_is_not_trusted_after_the_verifier_restarts` and
+  `a_revocation_hidden_while_the_verifier_was_down_still_counts` now re-send the forgery until its nonce is in B's
+  seen-set (`ShardedSeen::contains`, behind `mycelium-core`'s `test-support`), then read B's verdict with no settle
+  sleep; the single-shot controls are gone. Seen failing first with B dropping the first copy; with the revoked key
+  planted back into B's verifying set, the new tests fail at `!landed`.
 
 ## [2.44.0] — 2026-12-21
 
