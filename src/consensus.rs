@@ -345,8 +345,10 @@ pub enum ConsensusResult {
     /// [`Committed`](Self::Committed) either: no ballot ran, so this call has no commit, no `persisted` and no receipt to
     /// claim, and a retried exclusive verb must not read it as having won now. The value is readable via
     /// [`consensus_get`](crate::ConsensusHandle::consensus_get). The verbs built on this result read it as they read
-    /// `Superseded`, so they are unchanged: `consistent_set`, `try_lock` and `distributed_lock` answer
-    /// `ConsistencyError::Superseded`, the receipt path `CommitError::Superseded`, the gateway's routes `409 superseded`.
+    /// `Superseded`: `consistent_set` answers `ConsistencyError::Superseded`, the receipt path `CommitError::Superseded`,
+    /// the gateway's routes `409 superseded`; `try_lock`, `distributed_lock` and the gateway's lock route do too, unless
+    /// the slot's decision is this acquire's own envelope (its proposer this node, its value this acquire's nonce),
+    /// which they grant (#1116, as after a `Timeout`).
     /// A leased slot's same-value re-proposal is still a renewal, and a carry ballot never stops here.
     AlreadyDecided {
         slot:   Arc<str>,

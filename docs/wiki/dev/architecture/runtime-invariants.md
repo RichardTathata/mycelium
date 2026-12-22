@@ -959,6 +959,20 @@ reach for the HLC of the commit, never the ballot. Gates: `distributed_lock_gran
 (`src/agent/lock_service.rs`).
 The runnable demo is `examples/distributed_lock.rs`.
 
+**A lock acquire that did not commit is read against the slot (#1116).** A proposer can lose every ballot and still
+have its value decided: once it has accepted its own envelope, a rival's phase 1 must carry that acceptance and commits
+it under the rival's ballot, keeping the original proposer and value. So a door that hands out a releasable handle
+cannot read `Timeout` (or `Superseded`, `AlreadyDecided`) as "not mine" — the slot may name it, with nobody holding the
+guard, until the lease ends. `lock_guard_after_refusal` (`src/agent/consensus_handle.rs`, used by `distributed_lock`
+and the gateway's lock route) reads the slot, polled for up to a second and stopping at a live decision of another
+value, and grants when the live decision's proposer is this node **and** its value is this acquire's
+`{holder}:{nonce}` — the nonce is what keeps an earlier acquire's lease from the same node from counting. Doors whose
+value has no per-call identity (`elect_leader`, the log-group claim) re-propose the same value and renew instead; they
+are not stranded. Gates: `an_acquire_whose_own_envelope_a_rival_committed_is_acquired`,
+`an_earlier_acquires_lease_from_this_node_is_not_this_acquires` (`src/agent/lock_lifecycle_api_tests.rs`),
+`the_lock_route_grants_a_lock_whose_own_envelope_a_rival_committed` (`src/agent/http/http_tests.rs`). The
+interleaving is built with `hold_proposals` and `TEST_REFUSE_OWN_CLAIMS` (`src/consensus.rs`), not by load.
+
 ## Persistence: the store is never behind the WAL, and a snapshot never discards a WAL record
 
 Three durability invariants, written down after an external review (2026-09-05) reproduced three

@@ -85,6 +85,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Fixed: a lock acquire whose own envelope a rival committed reported failure, leaving the lock held by nobody**
+  (2026-12-22, #1116; `deprecations.md` §256). When an acquire's ballots were spent after it had accepted its own
+  envelope, a rival's phase 1 could adopt that acceptance and commit it: the slot then named this node and this
+  acquire's nonce, `distributed_lock` (and so `try_lock` and `LockService::lock`) answered `Err(Timeout)` and
+  `POST /gateway/overlay/lock/acquire` `504`, and every acquirer was `Superseded` until the lease ended. On `Timeout`,
+  `Superseded` or `AlreadyDecided` both doors now read the slot, polled for up to a second and stopping at a live
+  decision of another value, and grant the lock — the same guard and token a commit gets — when its live decision's
+  proposer is this node and its value is this acquire's. An earlier acquire's lease from the same node does not count.
+  The consensus engine is unchanged. Check: an acquire that times out with no decision now answers about a second later.
 - **Fixed: a grant decision refused on authority grounds before the evaluator wrote no evidence record** (2026-12-21,
   #911, #1078; `deprecations.md` §244). The grant decision and revoke routes refused a forged, stale, retargeted, replayed or
   unnamed decision, a decider without the scope, an answered or revoked request and a record that does not check before

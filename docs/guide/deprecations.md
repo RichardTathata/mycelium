@@ -198,6 +198,7 @@ the notice.
 | 246 | a dashboard, alert or tool that pins `secure-single-domain` rev 7, `secure-multi-domain` rev 3 or either profile's size (26 and 33); a test or runbook that quotes a profile refusal's full text | unreleased (#1076) | move a pinned revision to rev 8 / rev 4 and a pinned size to 27 / 34; an operator under either profile does nothing: `host.install_namespaced` resolves as `host.install_signed` does, which both profiles already required | **No** — a profile revision that refuses no node the old one admitted; a refusal that already named `host.install_signed` names `host.install_namespaced` beside it ([§246](#246-the-production-profiles-require-hostinstall_namespaced-unreleased-1076)) |
 | 252 | an operator or embedder whose unit file's `[hosts]` holds, in `trusted_publishers`, `operator_publishers`, `trusted_reviewers` or a `publisher_namespaces` key, a string that is not `ed25519:<64 hex>` (a placeholder, white space around a key, `ED25519:`), read by `mycelium wire-check`, `mycelium test --faults`, `mycelium declare`, `POST /gateway/units/declare` or a stem's SIGHUP reload; an operator whose `operator_publishers` spells a trusted key in the other case | unreleased (#1086) | write every key as `ed25519:<64 hex>` (the public half of the signing key, as `mycelium-artifact` reports a line's signer) | **No** — a refusal at load, naming the field; and two spellings of one operator key now load ([§252](#252-a-hosts-key-that-is-not-an-ed25519-key-is-refused-at-load-by-every-reader-unreleased-1086)) |
 | 249 | a supervisor, `mycelium dev consent approve` or an SDK `grantDecide` / `grant_decide` with a `signer`, deciding at a gateway that cannot remember an earlier process (no `[persistence]`, or a first start); a tool or test that parses or pins the shape of a grant request id; a dashboard on `/stats` `grant_decision_memory` | unreleased (#1068, PR 1) | nothing, to take the change; treat a request id as opaque (it now ends with `-{start tag}`); read `fence_lifted_minted_here`, `minted_unrecorded` and `minted` | **No** — a fence refusal lifted at run time, a longer request id and three `/stats` fields ([§249](#249-the-start-fence-is-lifted-for-a-grant-request-this-process-created-its-id-ends-with-the-starts-tag-unreleased-1068)) |
+| 256 | a caller of `distributed_lock`, `LockService::try_lock` or `LockService::lock`, or a client of `POST /gateway/overlay/lock/acquire`, that reads a failed acquire as "not held"; a dashboard or test timing an acquire that times out | unreleased (#1116) | treat a granted guard as any other (hold it, fence with its token, release it); expect a timeout with no decision to answer about a second later | **No** — a behaviour change: an acquire that answered `Err` (`504` / `409` at the gateway) now answers the guard when its own envelope was committed ([§256](#256-a-lock-acquire-whose-own-envelope-a-rival-committed-is-granted-not-reported-failed-unreleased-1116)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -11355,5 +11356,60 @@ checked-in corpora were re-recorded with this change.
 - **Code:** `src/agent/grant_spent.rs` (`start_tag`, `note_minted`, `lifted_minted_here`, `MINTED_CAP`),
   `src/agent/http/grants.rs` (`fence`, `gw_grant_request`), `src/agent/state_machine.rs` (`await_grant`),
   `src/agent/http/node.rs` (`/stats`).
+
+Wire **v12** unchanged.
+
+## 256. A lock acquire whose own envelope a rival committed is granted, not reported failed (unreleased, #1116)
+
+**What changes.** A lock acquire whose proposal ends `Timeout`, `Superseded` or `AlreadyDecided` now reads the lock's
+slot before it answers. When the slot's live decision is **this acquire's own envelope** — its proposer is this node
+and its value is this acquire's `{holder}:{nonce}` — the acquire is granted: the same `LockGuard` (or, at the gateway,
+the same `200 {"guard_id", "token"}`) a `Committed` acquire gets, its token the decision's, its deadline the acquire's
+start plus `ttl` (past it, the decision is released and the answer is `Timeout`, as after a slow commit). Otherwise the
+answer is what it was: `Err(Timeout)` / `504`, `Err(Superseded)` / `409 superseded`.
+
+- **Where:** `ConsensusHandle::distributed_lock`, so `LockService::try_lock` and `LockService::lock` (which call it), and
+  `POST /gateway/overlay/lock/acquire`, through one helper (`lock_guard_after_refusal`,
+  `src/agent/consensus_handle.rs`).
+- **How long it reads:** a commit of the envelope can land just after the ballots are spent, so the read is polled,
+  bounded by the second `lock_guard_after_commit` already waits, through the replay seam's `lock/converge` stream. It
+  stops at once at a live decision of another value — the ordinary `Superseded`, which costs one read. A `Timeout` with
+  no decision on this node answers about **one second later** than before.
+- **Not an earlier acquire.** A live decision from this node whose value carries another nonce is an earlier acquire's
+  lease (its guard may still hold it, or was dropped and its release has not landed): it is not taken for this acquire,
+  which answers as before.
+
+**Why.** A proposer that accepted its own envelope and then spent its ballots can still have that envelope decided: a
+rival's phase 1 hears the acceptance and must carry it (accepted-value preservation), and commits it under the rival's
+ballot. The decision record keeps the original proposer and value, so the slot named this node while this node's
+caller was told the acquire failed; nobody held the guard that could release it, and every acquirer — this node's
+next acquire included, with its new nonce — was `Superseded` until the lease ended (#1116, reproduced about once in 84
+runs of `distributed_lock_grants_single_holder_under_race` under load). The fix is at the door, which knows the nonce;
+whether the engine should itself report such a proposal `Committed` is the open #877/#882 question, unchanged here.
+
+**Who is affected.**
+- A caller that reads a failed acquire as "this node does not hold it": an acquire that used to fail now succeeds in
+  this case. Hold, fence and release the guard as any other.
+- A client of the gateway route: `200` where it was `504` or `409`.
+- A test or dashboard timing a timed-out acquire: about a second longer when nothing was decided.
+
+**The read and owner-signed records.** The slot is read with `consensus_life::read_slot`, the read
+`lock_guard_after_commit` makes after a `Committed`: the record's slot is checked against its key and the value
+against its digest, and the highest ballot wins. `consensus/life/` records are not signed
+([owner-signed-records](../wiki/dev/owner-signed-records.md), the `consensus/life/` row: *does not hold*), so a member
+that plants a record naming this node's value could make this door grant — exactly as it could make the `Committed`
+door grant today, and only with this acquire's random nonce in hand. This admits nothing the existing door does not;
+exclusivity is enforced at the resource, by the fencing token.
+
+**Not covered.** A commit of the envelope that lands more than a second after the ballots are spent is still missed:
+the acquire answers `Timeout`, and the lock is held by nobody until its lease ends. Leader election
+(`elect_leader*`, `POST /gateway/overlay/elect`) proposes the node id with no per-call nonce, and a node that timed out
+while the slot names it re-elects and renews; `consistent_set` writes the caller's own value, which `consistent_get`
+reads; a fleet counter's seat claim (`fleet_history::claim_seat`) answers `Indeterminate` on `Timeout`, which fails
+closed. None is changed here.
+
+**Check.** `an_acquire_whose_own_envelope_a_rival_committed_is_acquired` and
+`an_earlier_acquires_lease_from_this_node_is_not_this_acquires` (`src/agent/lock_lifecycle_api_tests.rs`),
+`the_lock_route_grants_a_lock_whose_own_envelope_a_rival_committed` (`src/agent/http/http_tests.rs`).
 
 Wire **v12** unchanged.
