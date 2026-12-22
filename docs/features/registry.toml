@@ -630,7 +630,7 @@ page = "guarantee-report.md"
 example = "none"
 example_watch = ["guarantee_report"]
 ids = ["concept:guarantee-report"]
-# The profiles' revisions that require them: secure-single-domain rev 7, secure-multi-domain rev 3 (SR3).
+# The profiles' revisions that require them: secure-single-domain rev 7 and later, secure-multi-domain rev 3 and later (SR3).
 links = ["guarantee:host.component_bounded", "guarantee:stem.activation_confined"]
 
 [[feature]]
