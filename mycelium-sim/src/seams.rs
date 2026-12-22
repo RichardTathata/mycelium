@@ -302,6 +302,8 @@ impl<'k> Seams<'k> {
     /// `op` names the kind of wait — `sleep` or `tick` — and is part of the request, so a recorded
     /// sleep cannot be replayed as a tick of the same length: they are different decisions with the
     /// same duration, and a trace that merged them would replay a periodic loop from a one-off wait.
+    /// A third op, `stop` (`stop(0ms)`, effective 0), is a loop's record that a stop won the race
+    /// against its next wait (#913): what the loop did instead of a step, written by the loop itself.
     pub fn timer(
         &mut self,
         op: &'static str,
