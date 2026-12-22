@@ -52,7 +52,12 @@ adapter ([knowledge layer](knowledge-layer.md)).
   [deprecations §248](../guide/deprecations.md#248-agentfacts-signatures-verify-over-rfc-8785-as-well-as-the-legacy-form-counted-the-trace-anchor-hashes-its-records-as-stored-and-names-its-form-unreleased-933)). Tests: `the_raw_trace_digest_is_pinned`,
   `an_anchor_verifies_from_its_sealed_record`, `an_injected_event_still_anchors_and_a_rewritten_one_fails`,
   `a_legacy_anchor_verifies_by_the_legacy_rehash`, `a_rewritten_anchor_record_is_not_read`,
-  `a_look_alike_record_after_the_anchor_does_not_hide_it`.
+  `a_look_alike_record_after_the_anchor_does_not_hide_it`, `a_tombstoned_earlier_audit_record_does_not_hide_the_anchor`,
+  `a_forged_or_moved_anchor_record_is_not_read`. Its `Ok` is a
+  [`VerifiedAnchor`](../../mycelium-reason/src/trace.rs) naming the anchor that matched (seq, HLC, events): a deleted
+  newer anchor falls back to the latest remaining one, since the audit chain's truncation is not detected
+  ([what-is-proven](../operations/what-is-proven.md#audit-chain-truncation-is-detected)), so compare it with the anchor
+  you expect (`a_deleted_newer_anchor_falls_back_and_ok_names_the_older_one`).
 
 ## See it work
 

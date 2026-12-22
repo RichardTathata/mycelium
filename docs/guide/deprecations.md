@@ -11232,7 +11232,12 @@ serde_json's map is sorted, and the two orders disagree only for a key outside t
   slot does not hide it — and is an anchor — `mycelium-reason`, `reason/{run_id}`, `Invoke`, `Success`, an anchor's detail; a look-alike (a denial
   `mycelium-guardrails` seals at that target, an application's record) is skipped. It rehashes the replayed run in the
   form that record names — `raw`, or the legacy form where it names none, as an anchor sealed by mycelium-reason 0.12.x
-  and earlier does — and compares. A rewritten anchor record does not verify, so it is not read.
+  and earlier does — and compares. A rewritten anchor record does not verify, so it is not read. `Ok` is a
+  `VerifiedAnchor` naming the anchor that matched (its seq, HLC and event count): **a deleted newer anchor falls back
+  to the latest remaining one**, so a member that tombstones the newest anchor and the events after the one before it
+  leaves a shortened run that verifies against that older anchor (the audit chain's truncation is not detected:
+  [what-is-proven](../operations/what-is-proven.md#audit-chain-truncation-is-detected)). Compare the matched anchor
+  with the one you expect.
 
 **The plan for the next two releases (*not built*; tracked in #1104).**
 
