@@ -644,13 +644,6 @@ mod tests {
         assert_eq!((fenced, k.undecoded.load(Ordering::Relaxed)), (Some(400_000), 1), "an undecoded entry raises the fence");
     }
 
-    /// **The fence is lifted only for a request this start minted** (#1068, PR 1), at the memory: a mint before any
-    /// start, dated before this start, or under an id without this start's tag is not remembered; a remembered one is
-    /// lifted for exactly its block and a signature no earlier than the mint less `ahead`; a retried start draws a new
-    /// tag and forgets what the earlier attempt minted; a failed write is forgotten; past the cap the expired are pruned,
-    /// and past it still nothing is remembered, counted. Seen failing first, one build per plant: the tag check removed
-    /// (the untagged and the earlier-start ids were lifted); the `t` bound removed; the clear at `mark_started` removed;
-    /// the prune removed (the cap counted a request while the memory held only expired ones).
     /// **Two starts at the same instant draw different tags** (#1068, PR 1; review round 1, M1): the tag's draw is the
     /// OS source's, so an earlier process cannot reproduce a later start's tag from its time. Seen failing first with
     /// the draw planted to 0 (the two tags were equal).
@@ -663,6 +656,28 @@ mod tests {
         assert!(a.start_draw_ok.load(Ordering::Relaxed) && b.start_draw_ok.load(Ordering::Relaxed), "the OS source answered");
     }
 
+    /// **A start whose draw failed lifts nothing** (#1068, PR 1; review round 2): with the OS source unavailable the
+    /// tag is guessable, so a request minted under it, named exactly, stays fenced. Seen failing first with the
+    /// `start_draw_ok` check removed from `lifted_minted_here` (the request was lifted).
+    #[test]
+    fn a_start_whose_draw_failed_lifts_nothing() {
+        let shown = Shown::new("t", "tool:t@n", "00", 9_000_000);
+        let m = SpentDecisions::default();
+        m.mark_started(100_000, 0);
+        m.start_draw_ok.store(false, Ordering::Release);
+        let key = format!("grant/a/01-{}", m.start_tag());
+        m.note_minted(&key, shown.clone(), 100_000);
+        assert!(!m.lifted_minted_here(&key, &shown, 100_000, 300_000), "FAIL CLOSED: a start whose draw failed lifted the fence");
+        assert_eq!(m.fence_lifted_minted_here.load(Ordering::Relaxed), 0);
+    }
+
+    /// **The fence is lifted only for a request this start minted** (#1068, PR 1), at the memory: a mint before any
+    /// start, dated before this start, or under an id without this start's tag is not remembered; a remembered one is
+    /// lifted for exactly its block and a signature no earlier than the mint less `ahead`; a retried start draws a new
+    /// tag and forgets what the earlier attempt minted; a failed write is forgotten; past the cap the expired are pruned,
+    /// and past it still nothing is remembered, counted. Seen failing first, one build per plant: the tag check removed
+    /// (the untagged and the earlier-start ids were lifted); the `t` bound removed; the clear at `mark_started` removed;
+    /// the prune removed (the cap counted a request while the memory held only expired ones).
     #[test]
     fn the_fence_is_lifted_only_for_a_request_this_start_minted() {
         let shown = |exp: u64| Shown::new("t", "tool:t@n", "00", exp);
