@@ -1616,14 +1616,84 @@ async fn an_entry_outliving_its_collected_heartbeat_is_collected() {
     b.shutdown().await;
 }
 
+/// A node at `p` dialling `peers`, with a strict evidence journal and `policy`, **built and not started** — what
+/// [`node_with`] does up to `start()`, for a test that must set something on the node before its connections come up.
+#[cfg(feature = "test-frame-filter")]
+fn unstarted_with(p: u16, peers: &[u16], policy: ReferenceEvaluator, tune: impl FnOnce(&mut GossipConfig)) -> Arc<GossipAgent> {
+    let mut cfg = GossipConfig::default();
+    cfg.bind_address = "127.0.0.1".parse().unwrap();
+    cfg.bind_port = p;
+    cfg.bootstrap_peers = peers.iter().map(|q| NodeId::new("127.0.0.1", *q).unwrap()).collect();
+    tune(&mut cfg);
+    let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", p).unwrap(), cfg));
+    let dir = std::env::temp_dir().join(format!("k2-fleet-{p}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    agent.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Strict).unwrap());
+    agent.with_action_evaluator(Arc::new(policy));
+    agent
+}
+
+/// Structural: every node's peer map holds every other node. [`ready`] without its heartbeat condition, for a test that
+/// holds a node's heartbeat.
+#[cfg(feature = "test-frame-filter")]
+async fn peered(nodes: &[&Arc<GossipAgent>]) {
+    for a in nodes {
+        let ctx = Arc::clone(&a.task_ctx);
+        let others: Vec<NodeId> = nodes.iter().map(|o| o.node_id().clone()).filter(|o| o != a.node_id()).collect();
+        assert!(until(|| others.iter().all(|o| ctx.peers.pin().contains_key(o)), Duration::from_secs(20)).await, "the mesh forms");
+    }
+}
+
+/// `from` asks `peer` for anti-entropy now — the `StateRequest` its health tick sends, built the same way (as
+/// `call_cancel_tests::synced_from` does). Here the reason is not a lost reply (#746): the test's own gate dropped
+/// `peer`'s answer to the request sent at start, and the next tick is ten seconds away.
+#[cfg(feature = "test-frame-filter")]
+fn ask_state(from: &GossipAgent, peer: &NodeId) {
+    mycelium_core::writer::request_state(
+        peer,
+        &from.peer_writers,
+        from.task_ctx.hot.writer_depth(),
+        Duration::from_secs(from.task_ctx.hot.reconnect_backoff_secs(from.config.reconnect_backoff_secs)),
+        &mycelium_core::writer::WriterTiming::from_config(&from.config),
+        &from.shutdown_tx,
+        from.node_id(),
+        &from.kv_state.hash_acc,
+        &from.kv_state.dropped_frames,
+        crate::store::store_bucket_hashes(&from.kv_state),
+        from.task_ctx.tls.get().cloned(),
+        from.task_ctx.gossip_txs.unsent(),
+    );
+}
+
+/// Releases a WAL inbound pause when dropped, so a failed assertion does not leave the connection reader parked.
+#[cfg(feature = "test-frame-filter")]
+struct Released(Arc<mycelium_core::persistence::InboundPause>);
+
+#[cfg(feature = "test-frame-filter")]
+impl Drop for Released {
+    fn drop(&mut self) { self.0.release() }
+}
+
 /// **Round 4, finding 1: a returning node's newer records survive a collector that held its old ones**, and its
 /// `sys/` tripwire counts nothing. `a` departs; `b`, a peer no longer, collects `a`'s keys at their own stamps; `a`
-/// returns under `[persistence]` — re-asserting its keys before its connections come up — and its heartbeat is current
-/// at both nodes, with no foreign write counted. A collector's tombstone, stamped at an old record, never removes a
-/// newer one.
+/// returns under `[persistence]`, re-asserting its keys before its connections come up. A collector's tombstone,
+/// stamped at an old record, never removes a newer one.
+///
+/// **The tombstone is made to reach `a`, and its arrival is witnessed** (#837). Left alone it almost never arrives:
+/// `a`'s first heartbeat after the restart reaches `b`, replaces the tombstone there, and `b` has nothing left to
+/// send; and if it did arrive late, `a`'s heartbeat tick had re-stamped the key already, so a missing re-assert would
+/// pass. So `b` drops `a`'s heartbeat frames and keeps its tombstone; `a`'s heartbeat task is held (its once-guard is
+/// taken before `start()`), so the key holds only what `reassert_own` wrote; `a` drops inbound copies of the key until
+/// a WAL pause is set on it (the WAL exists only once `start()` has run); then `a` asks `b` for anti-entropy until the
+/// pause fires. It fires after `a` has applied `b`'s record and the tripwire has judged it, whatever LWW made of it —
+/// and with `b`'s filter in place the first inbound record for the key can only be `b`'s tombstone. The assertions at
+/// `a` read the state then; the heartbeat is released and `b` then holds `a`'s current heartbeat.
+#[cfg(feature = "test-frame-filter")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_returning_nodes_newer_records_survive_a_collector() {
     use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use crate::store::FrameView;
+    use std::sync::atomic::{AtomicBool, Ordering};
     let (p1, p2) = (port(), port());
     let persist = |p: u16| {
         let base = std::env::temp_dir().join(format!("k2-persist-{p}"));
@@ -1673,24 +1743,74 @@ async fn a_returning_nodes_newer_records_survive_a_collector() {
         .await,
         "b collected a's keys once a was silent past the horizon"
     );
+    let tombstone = bctx.kv_state.store.pin().get(hb.as_str()).map(|e| (e.data.is_none(), e.timestamp));
+    let Some((true, tombstone_ts)) = tombstone else { panic!("b holds a tombstone for a's heartbeat: {tombstone:?}") };
 
-    let a = node(p1, &[p2], 3, HistoryScope::FleetTally, persist(p1)).await;
-    ready(&[&a, &b]).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    for (who, ctx) in [("a", &a.task_ctx), ("b", &b.task_ctx)] {
-        let v = mycelium_core::ops::kv_get(ctx, &hb).unwrap_or_else(|| panic!("a's heartbeat is current at {who}"));
-        assert!(!String::from_utf8_lossy(&v).contains("departed"), "a's newer heartbeat at {who}");
+    // `b` keeps its tombstone: it drops every copy of `a`'s heartbeat, gossiped or by anti-entropy.
+    let key = hb.clone();
+    bctx.kv_state.frame_filter.pin().insert(837, Arc::new(move |v: &FrameView<'_>| matches!(v, FrameView::Kv { key: k, .. } if *k == key)));
+    let a = unstarted_with(p1, &[p2], posts(3, TEN_MIN, HistoryScope::FleetTally), persist(p1));
+    // The heartbeat task's once-guard, taken: `start()` does not start it, so only `reassert_own` writes the key (no
+    // post is made at `a` either, the other writer, `publish`'s closing heartbeat).
+    a.task_ctx.ae_tally_heartbeat.store(true, Ordering::SeqCst);
+    let open = Arc::new(AtomicBool::new(false));
+    let (gate, key) = (Arc::clone(&open), hb.clone());
+    a.task_ctx.kv_state.frame_filter.pin().insert(
+        837,
+        Arc::new(move |v: &FrameView<'_>| !gate.load(Ordering::SeqCst) && matches!(v, FrameView::Kv { key: k, .. } if *k == key)),
+    );
+    a.start().await.unwrap();
+    let actx = Arc::clone(&a.task_ctx);
+    let stamp = |ctx: &crate::agent::TaskCtx| ctx.kv_state.store.pin().get(hb.as_str()).map(|e| e.timestamp);
+    let reasserted = stamp(&actx).expect("a holds its heartbeat after start");
+    peered(&[&a, &b]).await;
+    let seen = Released(actx.wal.get().expect("a persists").pause_inbound_after_apply(&hb));
+    open.store(true, Ordering::SeqCst);
+    // Bounded past `b`'s per-connection anti-entropy cooldown (`health_check_interval_secs` − 1, 9 s by default): `b`
+    // answered `a`'s request at start, which the gate dropped, so it ignores a new one until then.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut arrived = false;
+    while !arrived && std::time::Instant::now() < deadline {
+        ask_state(&a, b.node_id());
+        arrived = tokio::time::timeout(Duration::from_secs(2), seen.0.reached()).await.is_ok();
     }
-    assert_eq!(a.task_ctx.sys_namespace_violations.load(std::sync::atomic::Ordering::Relaxed), 0, "no foreign write counted");
+    assert!(arrived, "b's collection of a's heartbeat reached a and was applied");
 
-    // And at one store, either order: a tombstone at an old record's stamp never removes a newer write.
+    // `b`'s tombstone has been applied at `a` and judged by its tripwire; the reader waits before the WAL append.
+    let v = mycelium_core::ops::kv_get(&actx, &hb).expect("a's heartbeat is current at a");
+    assert!(!departed(&v), "a's newer heartbeat at a");
+    assert_eq!(stamp(&actx), Some(reasserted), "still the re-asserted record: nothing else wrote a's heartbeat");
+    assert!(reasserted > tombstone_ts, "the re-asserted record is newer than the collector's tombstone");
+    assert_eq!(actx.sys_namespace_violations.load(Ordering::Relaxed), 0, "no foreign write counted");
+    drop(seen);
+
+    // Released: `b` takes `a`'s heartbeat again, and `a`'s heartbeat task starts; `b` then holds the current one.
+    bctx.kv_state.frame_filter.pin().remove(&837);
+    actx.kv_state.frame_filter.pin().remove(&837);
+    actx.ae_tally_heartbeat.store(false, Ordering::SeqCst);
+    super::start_heartbeat(&actx);
+    assert!(
+        until(|| mycelium_core::ops::kv_get(&bctx, &hb).is_some_and(|v| !departed(&v)), Duration::from_secs(10)).await,
+        "a's newer heartbeat at b"
+    );
+    assert_eq!(actx.sys_namespace_violations.load(Ordering::Relaxed), 0, "nothing counted after the release either");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **At one store, either order: a collector's tombstone at an old record's stamp never removes a newer write**
+/// (round 4, finding 1's single-store half; split from the live test above, which needs `test-frame-filter`, so it
+/// still runs on every line that builds this module).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tombstone_at_an_old_stamp_never_removes_a_newer_write() {
+    let b = node(port(), &[], 3, HistoryScope::FleetTally, |_| {}).await;
+    let bctx = Arc::clone(&b.task_ctx);
     let key: Arc<str> = Arc::from(super::heartbeat_key("127.0.0.1:1").as_str());
     let _ = mycelium_core::ops::kv_set(&bctx, Arc::clone(&key), bytes::Bytes::from_static(b"old"));
     let old = bctx.kv_state.store.pin().get(key.as_ref()).unwrap().timestamp;
     let _ = mycelium_core::ops::kv_set(&bctx, Arc::clone(&key), bytes::Bytes::from_static(b"new"));
     assert!(!mycelium_core::ops::kv_delete_held(&bctx, Arc::clone(&key), old), "the held record is not the observed one");
     assert_eq!(mycelium_core::ops::kv_get(&bctx, &key).as_deref(), Some(&b"new"[..]));
-    a.shutdown().await;
     b.shutdown().await;
 }
 
