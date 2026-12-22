@@ -4738,7 +4738,11 @@ Items found while building a row that the row does not own. Each names its home,
     consent: no one is founded into a group it did not join. Conscription is then closed by the conscript's own refusal.
     Exclusion is not — a member left off the roster is never asked — so step 2 makes every roster reader assess the
     other members' published consent records as their promises, as the owner-signed-records rule requires for a record
-    that decides admission.
+    that decides admission. **The limit, stated (round 2 of #1126's review, the lead's decision):** under step 2's
+    rule as designed (a member counts only when its `grp/` entry is live **and** its consent record verifies), step 2
+    closes conscription at other readers but leaves **exclusion through a forged `grp/{g}/{member}` tombstone open**
+    until the member rewrites its `grp/` entry itself: `grp/` is unsigned, and promise 7's republish restores only the
+    `sys/grp-consent/` record, so it narrows only the consent-record path (open item 6).
   - **Where a node's own join is held today.** There is no join record only the node writes. `Boundary::groups`
     (`mycelium-core/src/signal.rs:128`–`129`) is written by the node's own joins — `MeshHandle::join_group` /
     `leave_group` (`mycelium-core/src/mesh_handle.rs:100`, `:110`), the watcher's and the membership governor's
@@ -4827,9 +4831,14 @@ Items found while building a row that the row does not own. Each names its home,
        `JOURNAL_PER_PRINCIPAL` / `JOURNAL_TOTAL`, `src/agent/client_cert.rs:84`, `:86`) and compacts to the newest entry
        per group; a join past the total budget still joins the boundary but records no consent, and is counted — fail
        closed, never a silent drop. **A leave is always recorded** (the lead's decision of 2026-12-22): it replaces the
-       group's entry, and compaction keeps one per group, so it never needs budget room; a leave that cannot be
-       recorded at all (the journal's write fails) erases the group's consent in memory and on the next compaction —
-       failing closed — since a joined entry left standing would let a forged roster entry conscript the node.
+       group's entry, and compaction keeps one per group, so it never needs budget room; a joined entry left standing
+       would let a forged roster entry conscript the node. **A leave whose journal write fails** (the lead's decision
+       of 2026-12-22, review round 2): (a) `leave_group` returns an error, so the caller knows the withdrawal did not
+       persist and can retry — a public signature change today's `()` return does not have, named in §230 and by the
+       compiler; the gateway's leave routes answer it as a failure; (b) until a later journal write by this node
+       succeeds, the node votes **no on every genesis**, held in memory — fails closed (counted `unrecorded`, open item
+       5); (c) **the residual, stated:** if the process restarts before any write succeeds, the journal still says
+       joined, and the caller was told the leave failed.
     5. **A signed copy is published at `sys/grp-consent/{self}/{g}`** (the name decided by open item 4): a live value,
        never a tombstone, `{group, node, joined, stamp}` signed under this node's current key, the body's stamp equal to
        the entry's (N2-a: mint, sign, build). Its prefix joins `SELF_OWNED_SYS_PREFIXES`
@@ -4871,7 +4880,9 @@ Items found while building a row that the row does not own. Each names its home,
       — `revoke_identity_key`, `rotate_identity_on_compromise`, `POST /gateway/identity/revoke` — with a record forged
       under the revoked key not re-signed (plant: re-sign from the KV); `a_leave_past_the_budget_still_withdraws_consent`
       (M2: a full journal, a leave, then a forged roster entry and a genesis: refused; plant: a leave takes budget
-      room); `a_join_past_the_budget_records_no_consent_and_is_counted` (refused, counted, the boundary still joined;
+      room); `a_leave_whose_journal_write_fails_returns_an_error_and_refuses_every_genesis` (a failing journal writer:
+      `leave_group` returns the error, and every genesis is refused and counted `unrecorded` until a later write
+      succeeds, then answered again; plants: the error swallowed, the in-memory hold skipped); `a_join_past_the_budget_records_no_consent_and_is_counted` (refused, counted, the boundary still joined;
       plant: the overflow records consent); `a_foreign_write_to_a_nodes_consent_record_is_counted_by_its_tripwire`
       (plant: the prefix left out of `SELF_OWNED_SYS_PREFIXES`); `without_tls_the_journal_gate_applies_and_nothing_is_published`
       (plant: the gate skipped without `[tls]`).
@@ -4881,11 +4892,14 @@ Items found while building a row that the row does not own. Each names its home,
     - **Behaviour change:** a node that never joined `g` explicitly stops consenting to a genesis for `g` —
       **`deprecations.md` §230, reserved for this step** (not written until the PR).
   - **Step 2, after step 1 — every other roster reader assesses the other members' published consent.** *Design until
-    open item 2 is answered.* Under N1-d step 2 verifies the members' `sys/grp-consent/` records (step 1's promise 6)
+    open items 2 and 6 are answered.* Under N1-d step 2 verifies the members' `sys/grp-consent/` records (step 1's promise 6)
     next to the roster rather than signing `grp/` entries; the reader list below is unchanged. **Where step 2 reads
     membership from:** a reader that decides counts a member only when the unsigned `grp/{g}/{member}` roster entry
     is live **and** that member's published consent record verifies and says joined; the boundary keeps reading
-    `grp/` only. A forged later write still reads as absence there (below), narrowed by the owner's republish. Each reader reads a
+    `grp/` only. A forged later write to the consent record still reads as absence there (below), narrowed by the
+    owner's republish. **Under this AND rule step 2 closes conscription at other readers but leaves exclusion through
+    a forged `grp/{g}/{member}` tombstone open** until the member rewrites `grp/` itself: `grp/` is unsigned, and the
+    republish restores only `sys/grp-consent/` (open item 6 weighs the alternative). Each reader reads a
     record that does not verify as absent, and counts it. A mixed-version fleet publishes no consent records, so step 2
     **counts** a missing one for one release before it reads it as absent (O3's and O6's shape), with its own
     `deprecations.md` § then; and it holds under `[tls]` only. **As written on 2026-12-17, step 2 promised that "a
@@ -4909,8 +4923,12 @@ Items found while building a row that the row does not own. Each names its home,
       entries as stored.
     - **Fail-first tests (planned, to be restated when step 2 is buildable):**
       `a_forged_consent_record_is_read_as_absent_by_every_roster_reader`,
-      `a_forged_consent_tombstone_is_read_as_absent_counted_and_republished`, `a_missing_consent_record_is_counted_for_a_release`.
-  - **Open items inside the row** (the 2026-12-22 note's sub-questions 2–5, each with the note's recommendation; its
+      `a_forged_tombstone_of_a_consent_record_is_read_as_absent_counted_and_republished` (the `sys/grp-consent/`
+      record only; a forged `grp/` tombstone is the stated limit above, pinned by
+      `a_forged_grp_tombstone_still_excludes_a_member_until_it_rewrites_its_entry`, a test of the limit as stated),
+      `a_missing_consent_record_is_counted_for_a_release`.
+  - **Open items inside the row** (items 2–5 are the 2026-12-22 note's sub-questions 2–5, each with a recommendation;
+    item 6 is from round 2 of #1126's review; the note's
     sub-question 1 is the decision above, and its sub-question 6, consent across a restart without `[persistence]`, is
     dropped: answering a genesis already requires `[persistence]`):
     1. *(Reserved: the note's sub-question 1, answered — consent moves off `grp/{g}/{self}`, above.)*
@@ -4940,7 +4958,15 @@ Items found while building a row that the row does not own. Each names its home,
        `g`), `left` (the newest entry is a leave) and `unrecorded` (a join past the budget, promise 4), so a node that
        stops founding electorates (no explicit join, an explicit leave, a full journal) shows why. A genesis refused on
        the roster with consent in hand is not "lack of its own consent", so promise 9 does not count it; if step 1's PR
-       counts it (M6), it is a separate `roster_mismatch` label, named there.
+       counts it (M6), it is a separate `roster_mismatch` label, named there. `unrecorded` also counts a genesis
+       refused while a failed leave is held (promise 4 (b)).
+    6. **Step 2's membership source** (round 2 of #1126's review; open, no recommendation yet). The alternative to the
+       AND rule: a deciding reader takes membership from the **verified consent record alone**, `grp/` read for the
+       boundary only. That narrows exclusion to the republish window (and far-future stamps, item 3), since the owner
+       republishes the consent record and nothing else decides. It conflicts with automation: an automated leave
+       tombstones only `grp/` and never touches the journal or the consent record (N6), so under it a node the governor
+       drained would still count as a member at other readers. The trade-off is to be weighed before step 2 is
+       buildable.
   - **Superseded: step 1 as decided on 2026-12-17** (kept as history, in summary — git keeps the verbatim text,
     e.g. `git show 4deb0379:docs/plans/identity-and-lifecycle.md`; replaced by the decision of 2026-12-22 above).
     Step 1 then made the node's own `grp/{g}/{self}` entry the consent record: (1) on every explicit join or leave the
