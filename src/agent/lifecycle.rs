@@ -2002,6 +2002,9 @@ impl GossipAgent {
         // ask, so whether the heartbeat took one more step first is in the trace. No await while recording or in a
         // shipped build — one here would let any task's overdue choice be recorded inside this section; only a replay
         // waits, for the heartbeat to take the waits its recording took before the ask, and that wait records nothing.
+        // A test's loaded-runner plant (`test_util::hold_before_shutdown`), never in a build without `test-util`.
+        #[cfg(all(feature = "sim", feature = "test-util"))]
+        crate::test_util::before_shutdown().await;
         #[cfg(all(feature = "gateway", feature = "tls"))]
         self.task_ctx.ae_tally_heartbeat_stop.stop().await;
         // Close the soft-state gate before the sweep: from here no task re-asserts a key, and a

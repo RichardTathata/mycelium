@@ -52,18 +52,34 @@ fn assert_the_heartbeats_stop_heads_shutdown(trace: &mycelium_sim::Trace, node: 
     last.stream.clone()
 }
 
+/// Removes a kept run's directory however the test ends, a failed assertion included.
+struct RemoveOnDrop(std::path::PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Two units, so the class starts two nodes, each recorded and replayed alone.
+fn two_units() -> Vec<Unit> {
+    ["p", "q"].iter().map(|name| Unit {
+        name: (*name).into(),
+        config: mycelium::NodeCapabilityConfig::from_toml_str(&format!("principal = \"{name}\"\n[[capability]]\nns = \"demo\"\nname = \"thing\"\nttl_secs = 5\n")).unwrap(),
+    }).collect()
+}
+
 /// **The replay class's recording, pinned for its shape** (#913's review, M3), on a fresh recording each run: every
-/// started node records the heartbeat's stop once, last of its heartbeat's choices, and at the head of shutdown. The
-/// class writes each recording's trace into its directory, which `keep` leaves in place.
+/// started node (two units, so two) records the heartbeat's stop once, last of its heartbeat's choices, and at the head
+/// of shutdown. The class writes each recording's trace into its directory, which `keep` leaves in place; the test
+/// removes it however it ends.
 #[test]
 fn the_replay_class_records_each_nodes_heartbeat_stop_once_last_and_at_the_head_of_shutdown() {
-    let units = vec![Unit {
-        name: "p".into(),
-        config: mycelium::NodeCapabilityConfig::from_toml_str("principal = \"p\"\n[[capability]]\nns = \"demo\"\nname = \"thing\"\nttl_secs = 5\n").unwrap(),
-    }];
+    let units = two_units();
     let opts = Options { classes: vec![Class::Replay], seed: 11, keep: true, ..Default::default() };
     let report = run(&units, &[], &CheckOptions::default(), &opts).expect("the run");
     let kept = report.kept.clone().expect("keep names the run's directory");
+    let _cleanup = RemoveOnDrop(kept.clone());
     let started = report.classes[0].checks.iter().filter(|k| k.name.contains("is recorded under the kernel") && k.ok == Some(true)).count();
     assert_eq!(started, units.len(), "every unit's node was recorded: {}", report.render());
     for i in 0..units.len() {
@@ -72,7 +88,35 @@ fn the_replay_class_records_each_nodes_heartbeat_stop_once_last_and_at_the_head_
         let trace = mycelium_sim::Trace::parse(&text).expect("the recorded trace parses");
         assert_the_heartbeats_stop_heads_shutdown(&trace, &format!("node-{i}"));
     }
-    let _ = std::fs::remove_dir_all(&kept);
+}
+
+/// Disarms this thread's shutdown plant however the test ends.
+struct Disarm;
+
+impl Drop for Disarm {
+    fn drop(&mut self) {
+        mycelium::test_util::hold_before_shutdown(None);
+    }
+}
+
+/// **A loaded runner at shutdown replays** (#913's review, round 2: the fix's core, committed as a test). The
+/// recording's thread is held 150 ms at the top of shutdown and then given one unrecorded 5 ms wait
+/// (`test_util::hold_before_shutdown`): the recording's heartbeat takes its overdue grace step in that wait, and the
+/// replay's would reach it only after the sweep's strict reads. The replay class passes because a replay's shutdown
+/// waits for the heartbeat to decide before its stop point. Seen failing 5/5 with that wait removed
+/// (`HeartbeatStop::stop`): the class diverges at shutdown, at the recording's 73rd choice. A build before #913
+/// diverged 10/10 under the same plant.
+#[test]
+fn a_loaded_runner_at_shutdown_replays_because_the_replay_waits_for_the_heartbeat() {
+    let _disarm = Disarm;
+    mycelium::test_util::hold_before_shutdown(Some((150, 5)));
+    let units = vec![Unit {
+        name: "p".into(),
+        config: mycelium::NodeCapabilityConfig::from_toml_str("principal = \"p\"\n[[capability]]\nns = \"demo\"\nname = \"thing\"\nttl_secs = 5\n").unwrap(),
+    }];
+    let opts = Options { classes: vec![Class::Replay], seed: 11, ..Default::default() };
+    let report = run(&units, &[], &CheckOptions::default(), &opts).expect("the run");
+    assert_eq!(report.classes[0].state, ClassState::Passed, "{}", report.render());
 }
 
 /// One node recorded (or replayed) for `settle_ms`, then shut down `shutdowns` times at once. Past 5,000 ms the
