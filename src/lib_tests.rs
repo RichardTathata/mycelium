@@ -2918,15 +2918,19 @@ async fn a_kv_write_signed_by_a_revoked_key_is_refused_once_the_revocation_is_se
     let k0 = k0_sk.verifying_key().to_bytes();
     let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
-    send_signed_as(&a, &nc, &k0_sk, "revoked/as-c", b"by-k0");
-    let _ = c.kv().set("revoked/plant", b"by-k1".to_vec());
-    let plant = within_3s(|| b.kv().get("revoked/plant").is_some()).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The forgery's own receipt (#1084, #1117): re-sent until B's reader has read a copy, and B's verdict on it read then.
+    let refused0 = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed);
+    let received = forgery_reaches(&a, &b, &nc, &k0_sk, "revoked/as-c", b"by-k0").await;
+    let refused = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed) > refused0;
     let landed = b.kv().get("revoked/as-c").is_some();
+    let plant = plant_lands(&c, &b, "revoked/plant").await;
+    let a_losses = a_loss_counts(&a);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     assert!(seen, "B saw C's old key revoked and its new key held");
     assert!(plant, "C's write under its new key reached B");
+    assert!(received, "a copy of the forgery reached B's reader (A's losses: {a_losses})");
+    assert!(refused || landed, "and B counted it refused as signed by a revoked key (or it landed: the assertion below names that)");
     assert!(!landed, "REVOKED KEY: C's revoked key still signs C's KV writes at B");
 }
 
@@ -3119,11 +3123,12 @@ async fn a_revocation_still_filters_after_the_verifier_restarts() {
     let received = forgery_reaches(&a, &b, &nc, &k0_sk, "restart/as-c", b"by-k0").await;
     let refused = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed) > refused0;
     let landed = b.kv().get("restart/as-c").is_some();
+    let plant = plant && plant_lands(&c, &b, "restart/plant-3").await;
     let a_losses = a_loss_counts(&a);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&base);
-    assert!(seen && rejoined && plant, "B saw the revocation ({seen}), came back ({rejoined}), and C's new-key writes arrived ({plant})");
+    assert!(seen && rejoined && plant, "B saw the revocation ({seen}), came back ({rejoined}), and C's new-key writes arrived before and after the forgery ({plant})");
     assert!(received, "a copy of the forgery reached B's reader after its restart (A's losses: {a_losses})");
     assert!(refused || landed, "and B counted it refused as signed by a revoked key (or it landed: the assertion below names that)");
     assert!(trusted_after.contains(&k1) && !trusted_after.contains(&k0), "at restart B trusts k1 and not k0: {trusted_after:?}");
@@ -3284,8 +3289,11 @@ fn revocation_v2_by(node: &NodeId, revoked: [u8; 32], sk: &ed25519_dalek::Signin
 /// reads `true` `b`'s verdict on that copy is in its store and counters. A copy C relays would carry the same nonce,
 /// but C refuses to relay a forgery, and no node stores one, so no anti-entropy copy exists. Each round sends a fresh
 /// frame (a fresh nonce).
-#[cfg(all(feature = "tls", feature = "compliance", unix))]
+#[cfg(feature = "tls")]
 async fn forgery_reaches(a: &GossipAgent, b: &GossipAgent, as_node: &NodeId, sk: &ed25519_dalek::SigningKey, key: &str, value: &'static [u8]) -> bool {
+    // The receipt is sound only where this test's task cannot run between B's nonce mark and its verdict (#1114's review).
+    assert_eq!(tokio::runtime::Handle::current().runtime_flavor(), tokio::runtime::RuntimeFlavor::CurrentThread,
+        "forgery_reaches reads its receipt on a current-thread runtime only");
     for _ in 0..20 {
         let nonce = send_signed_as(a, as_node, sk, key, value);
         if within_3s(|| b.task_ctx.seen.contains(nonce)).await { return true; }
@@ -3295,7 +3303,7 @@ async fn forgery_reaches(a: &GossipAgent, b: &GossipAgent, as_node: &NodeId, sk:
 
 /// What A counted lost, for a failed receipt's message (#1084's "to find out"): frames its shard queues dropped,
 /// frames whose fate a failed write left unknown, and Individual frames flooded for want of a direct route.
-#[cfg(all(feature = "tls", feature = "compliance", unix))]
+#[cfg(feature = "tls")]
 fn a_loss_counts(a: &GossipAgent) -> String {
     format!("dropped_frames {}, frames_fate_unknown {}, individual_flood_fallbacks {}",
         a.task_ctx.kv_state.dropped_frames.load(Ordering::Relaxed),
@@ -3521,7 +3529,9 @@ async fn a_revocation_hidden_while_the_verifier_was_down_still_counts() {
     // The forgery's own receipt (#1084): re-sent until B's reader has read a copy, so a copy lost to A's writer to B's
     // previous process (O2, #746) cannot pass as a refusal.
     let plant = plant_lands(&a, &b, "hide/plant-a").await;
+    let refused0 = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed);
     let received = forgery_reaches(&a, &b, &nc, &k0_sk, "hide/as-c", b"by-k0").await;
+    let refused = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed) > refused0;
     let k0_trusted = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
     let landed = b.kv().get("hide/as-c").is_some();
     let a_losses = a_loss_counts(&a);
@@ -3530,6 +3540,7 @@ async fn a_revocation_hidden_while_the_verifier_was_down_still_counts() {
     let _ = std::fs::remove_dir_all(&base);
     assert!(seen && !records.is_empty() && hidden && plant, "counted, hidden at B ({hidden}), B back ({plant})");
     assert!(received, "a copy of the forgery reached B's reader after its restart (A's losses: {a_losses})");
+    assert!(refused || landed, "and B counted it refused as signed by a revoked key (or it landed: the assertion below names that)");
     assert!(!k0_trusted, "HIDDEN: after B restarted, the hidden revocation no longer counted");
     assert!(!landed, "HIDDEN: after B restarted, C's revoked key signed C's writes");
 }
@@ -3553,13 +3564,18 @@ async fn a_tls_only_node_honours_a_revocation() {
     let _ = c.kv().set(path.clone(), bytes);
     let _ = within_3s(|| b.kv().get(&path).is_some()).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    send_signed_as(&a, &nc, &k0_sk, "tlsonly/as-c", b"by-k0");
-    let plant = plant_lands(&c, &b, "tlsonly/plant").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The forgery's own receipt (#1084, #1117): re-sent until B's reader has read a copy, and B's verdict on it read then.
+    let refused0 = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed);
+    let received = forgery_reaches(&a, &b, &nc, &k0_sk, "tlsonly/as-c", b"by-k0").await;
+    let refused = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed) > refused0;
     let landed = b.kv().get("tlsonly/as-c").is_some();
+    let plant = plant_lands(&c, &b, "tlsonly/plant").await;
+    let a_losses = a_loss_counts(&a);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     assert!(plant, "C's writes under k1 arrive at B");
+    assert!(received, "a copy of the forgery reached B's reader (A's losses: {a_losses})");
+    assert!(refused || landed, "and B counted it refused as signed by a revoked key (or it landed: the assertion below names that)");
     assert!(!landed, "TLS-ONLY: C's revoked key still signs C's writes at B");
 }
 

@@ -2610,7 +2610,10 @@ B's seen-set, then the verdict is read with no settle sleep; the controls, `dire
 `a_reaches && after` (the control dropped, #1084's line) and at `received` (the forgery dropped), the old fork test at
 `a_reaches && after`; with the forgery dropped, the old fork and hidden tests passed without B having read it. The new
 three passed on the second round, and failed at `received` with every copy dropped. With B's revoked keys planted back
-into its verifying set, all three new tests fail at `!landed`. Which value the
+into its verifying set, all three new tests fail at `!landed`; with the revoked-key count planted off (the forgery dropped
+as a plain bad signature), the revocation and hidden tests fail at the count, which the hidden test did not read before
+(review round 1). Two live tests of the same shape, `a_kv_write_signed_by_a_revoked_key_is_refused_once_the_revocation_is_seen`
+and `a_tls_only_node_honours_a_revocation`, were converted too (with every copy dropped both had passed); the rest are #1117. Which value the
 issue's run saw is not known (its message was lost); a false `a_reaches` would also be gone, since that control is.
 Rule: [testing](../wiki/dev/testing/testing.md), § Structural polling, *After a restart, a negative assertion waits
 on the frame's own receipt*.

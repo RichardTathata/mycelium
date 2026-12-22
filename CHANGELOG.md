@@ -312,10 +312,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `a_reaches && after`: after B restarts, A's writer to B holds the connection the restart broke (O2, #746), and the
   test sent its forgery and a control behind it once each, so one lost copy failed it. It,
   `a_fork_from_a_revoked_key_is_not_trusted_after_the_verifier_restarts` and
-  `a_revocation_hidden_while_the_verifier_was_down_still_counts` now re-send the forgery until its nonce is in B's
-  seen-set (`ShardedSeen::contains`, behind `mycelium-core`'s `test-support`), then read B's verdict with no settle
-  sleep; the single-shot controls are gone. Seen failing first with B dropping the first copy; with the revoked key
-  planted back into B's verifying set, the new tests fail at `!landed`.
+  `a_revocation_hidden_while_the_verifier_was_down_still_counts`, and the live
+  `a_kv_write_signed_by_a_revoked_key_is_refused_once_the_revocation_is_seen` and `a_tls_only_node_honours_a_revocation`,
+  now re-send the forgery until its nonce is in B's seen-set (`ShardedSeen::contains`, behind `mycelium-core`'s
+  `test-support`), then read B's verdict with no settle sleep, on a current-thread runtime the helper asserts; where the
+  forgery is signed by a revoked key, the refusal must be counted (`kv_revoked_key_refused`). The single-shot controls
+  are gone; the remaining live tests of this shape are #1117. Seen failing first with B dropping the first copy; with
+  the revoked key planted back into B's verifying set the new tests fail at `!landed`, and with the revoked-key count
+  planted off at the refusal.
 
 ## [2.44.0] — 2026-12-21
 

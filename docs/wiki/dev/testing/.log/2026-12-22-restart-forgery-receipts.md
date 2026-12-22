@@ -20,10 +20,14 @@ loaded local `make check`; the assertion's message was lost, so which of the two
   old fork and hidden tests pass over a forgery B never read. The new tests passed with the first copy dropped and
   failed at `received` with every copy dropped (A counted one frame of unknown fate in each run). With
   B's revoked keys planted back into its verifying set, all three new tests fail at `!landed`.
-- **Same shape, not changed:** the live tests with no restart send a single-shot forgery before a negative read
-  (`a_kv_write_signed_by_a_revoked_key_is_refused_once_the_revocation_is_seen`, the poison tests,
-  `a_tls_only_node_honours_a_revocation`, and the `forge_unsigned_as` sites); with no broken writer they do not flake,
-  but a lost copy would pass them. `forgery_reaches` fits them. `src/faults.rs`'s revoke probe has the same shape.
+- **Review round 1:** the hidden test now reads `kv_revoked_key_refused` after the receipt (with the count planted
+  off it had passed; now it fails); `forgery_reaches` asserts a current-thread runtime, on which its receipt rests; the
+  revocation test shows C's writes landing after the refusal too. Two live tests of the same shape were converted:
+  `a_kv_write_signed_by_a_revoked_key_is_refused_once_the_revocation_is_seen` and `a_tls_only_node_honours_a_revocation`
+  (each passed with every copy of its forgery dropped; now each fails at the receipt, at `!landed` with the revoked key
+  re-admitted, and at the count with it planted off).
+- **Same shape, not changed (#1117):** the poison tests and the `forge_unsigned_as` sites; with no broken writer they
+  do not flake, but a lost copy would pass them. `src/faults.rs`'s revoke probe has the same shape.
 
 Pages: `dev/testing/testing.md` (§ Structural polling, *After a restart, a negative assertion waits on the frame's own
 receipt*).
