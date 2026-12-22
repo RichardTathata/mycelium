@@ -527,9 +527,12 @@ phase says which stream the stop point is on (grace or ticker), and a drop guard
 by `sim_seam::tests::a_wait_and_a_stop_that_tie_replay_as_recorded` (grid and ticker; a flush, a strict read or nothing
 after the stop) with its `before_913_*` plants, which fail. Also pinned by `…a_loop_cut_off_before_its_stop_replays_without_a_stop`,
 `tests/schedule_replay.rs`'s `shutdown_records_the_tally_heartbeats_stop_once_and_last` on the re-recorded y2 corpus, and
-`tests/faults_replay.rs` on a fresh recording each run: the replay class's node records the stop once, last of the
-heartbeat's choices, with no wait before the sweep's first send and before `shutdown-flush`
-(`the_replay_class_records_each_nodes_heartbeat_stop_once_last_and_at_the_head_of_shutdown`); a node run past the grace
+`tests/faults_replay.rs` on a fresh recording each run: each of the replay class's two nodes records the stop once,
+last of the heartbeat's choices, with no wait before the sweep's first send and before `shutdown-flush`
+(`the_replay_class_records_each_nodes_heartbeat_stop_once_last_and_at_the_head_of_shutdown`); under a loaded runner at
+shutdown (`test_util::hold_before_shutdown`, the thread held 150 ms then one unrecorded 5 ms wait) the class replays,
+and fails 5/5 with the replay's wait for `decided` removed
+(`a_loaded_runner_at_shutdown_replays_because_the_replay_waits_for_the_heartbeat`); a node run past the grace
 stops in the ticker's phase and replays (`a_heartbeat_stopped_in_its_ticker_phase_records_the_stop_there_and_replays`);
 two shutdowns at once record one stop (`two_shutdowns_at_once_record_one_heartbeat_stop`). No checked-in corpus reaches
 the ticker's phase.
