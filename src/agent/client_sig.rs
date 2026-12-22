@@ -101,7 +101,7 @@ pub fn client_signature_message(
     out
 }
 
-/// SHA-256 of the arguments' canonical form: `canonical_json` (this module's, not re-exported), RFC 8785 (JCS), which
+/// SHA-256 of the arguments' canonical form: [`canonical_json`], RFC 8785 (JCS), which
 /// the three languages reproduce byte for byte — `serde_json`'s own encoding writes `0.00001` and (since 1.0.157)
 /// `1e+16`, Python's `json.dumps` as `1e-05` and `1e+16`, JavaScript's as `1e+21` (#742's review, finding 1). The
 /// digest is of the value parsed from the body, so it needs the same double every language reads: serde_json's
@@ -116,10 +116,44 @@ pub fn client_arguments_digest(arguments: &serde_json::Value) -> [u8; 32] {
 /// `\b \f \n \r \t`, other controls as `\u00xx`, everything else literal); numbers as ECMAScript's
 /// `Number.prototype.toString` writes the IEEE-754 double. An integer beyond ±2^53 is written as the double it rounds
 /// to, as a JavaScript client would have parsed it.
+///
+/// This is the one implementation in the workspace: the client signature's arguments digest and the AgentFacts
+/// signatures (`mycelium-agentfacts`, #933) read it. A value signed over it does not depend on `serde_json`'s number formatter (which changed in 1.0.157, `deprecations.md` §201). Where the
+/// bytes bind a value a reader acts on, use [`canonical_json_exact`]: this form writes two integers beyond ±2^53 alike.
 pub fn canonical_json(value: &serde_json::Value) -> String {
     let mut out = String::new();
     write_jcs(value, &mut out);
     out
+}
+
+/// [`canonical_json`], refusing ([`UnsafeInteger`]) a value that holds, at any depth, an **integer literal** outside
+/// ±(2^53 − 1) (#933). RFC 8785 writes such an integer as the double it rounds to, so `9007199254740993` and
+/// `9007199254740992` give the same bytes and one could be swapped for the other under a signature that still
+/// verifies; refused, the bytes bind exactly the value a reader parses. A **float** is not refused, whatever its
+/// magnitude: RFC 8785 writes each double its own way (`1e16` as `10000000000000000`, `6.022e23` as `6.022e+23`), so
+/// a schema bound of `1e308` stays signable. That is where this differs from [`holds_unsafe_integer`], which the client
+/// signature uses and which also refuses an integral float of 2^53 or more, the line the SDKs draw. What JCS does
+/// **not** separate: `2` and `2.0`, `0` and `-0.0` give the same bytes. JavaScript cannot tell them apart, but a
+/// typed reader can (`serde_json::Value` holds `2` as an integer and `2.0` as a float, and `as_u64` answers only the
+/// first), so a reader of signed bytes acts on the value parsed from **the bytes that verified**, never on the value
+/// as presented beside the signature (#933's review: a member rewriting a signed `2` as `2.0` keeps the signature).
+pub fn canonical_json_exact(value: &serde_json::Value) -> Result<String, UnsafeInteger> {
+    if holds_unsafe_integer_literal(value) {
+        return Err(UnsafeInteger);
+    }
+    Ok(canonical_json(value))
+}
+
+/// Does `value` hold, at any depth, an integer literal (a number `serde_json` keeps as `u64` or `i64`) outside
+/// ±(2^53 − 1)? Floats are not judged: [`canonical_json`] writes every double distinctly.
+fn holds_unsafe_integer_literal(value: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match value {
+        Value::Number(n) => n.as_u64().map(|u| u > MAX_SAFE_INTEGER).or_else(|| n.as_i64().map(|i| i.unsigned_abs() > MAX_SAFE_INTEGER)).unwrap_or(false),
+        Value::Array(items) => items.iter().any(holds_unsafe_integer_literal),
+        Value::Object(map) => map.values().any(holds_unsafe_integer_literal),
+        _ => false,
+    }
 }
 
 fn write_jcs(value: &serde_json::Value, out: &mut String) {
@@ -243,7 +277,7 @@ pub fn door_binding_mcp(name: &str, arguments: &serde_json::Value) -> Result<(St
 }
 
 /// A signed call's arguments held an integral number outside ±(2^53 − 1), which the canonical form cannot bind
-/// exactly. Send it as a string.
+/// exactly ([`door_binding_mcp`], [`canonical_json_exact`]). Send it as a string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnsafeInteger;
 
@@ -799,5 +833,52 @@ mod float_parse_tests {
         assert_eq!(parsed.to_bits(), text.parse::<f64>().unwrap().to_bits());
         let args: serde_json::Value = serde_json::from_str(r#"{"price":95728.27934372761}"#).unwrap();
         assert_eq!(super::canonical_json(&args), r#"{"price":95728.27934372761}"#, "the vector's digest case");
+    }
+}
+
+/// The exported canonical form (#933), in the default build (`client_sig_tests` needs `tls` and `gateway`).
+#[cfg(test)]
+mod canonical_json_tests {
+    use super::{canonical_json, canonical_json_exact, UnsafeInteger};
+    use serde_json::json;
+
+    /// **Where RFC 8785 and `serde_json` write a value differently** — the bytes a signature over each form covers. Not
+    /// only large floats: an integral float (`2.0`, `1e15`) and unsorted nested keys too.
+    #[test]
+    fn the_canonical_form_differs_from_serde_json_where_it_should() {
+        for (v, jcs, serde) in [
+            (json!(2.0), "2", "2.0"),
+            (json!(1e15), "1000000000000000", "1000000000000000.0"),
+            (json!(1e16), "10000000000000000", "1e+16"),
+            (json!(6.022e23), "6.022e+23", "6.022e+23"),
+            (json!(0.00001), "0.00001", "0.00001"),
+            (json!(1e-7), "1e-7", "1e-7"),
+            (json!(9007199254740993u64), "9007199254740992", "9007199254740993"),
+        ] {
+            assert_eq!(canonical_json(&v), jcs, "the JCS form of {v}");
+            assert_eq!(serde_json::to_string(&v).unwrap(), serde, "the serde_json form of {v}");
+        }
+        let nested = json!({"z": {"b": 2.0, "a": [1e16, {"y": 1, "x": "\u{e000}"}]}, "a": null});
+        assert_eq!(canonical_json(&nested), "{\"a\":null,\"z\":{\"a\":[10000000000000000,{\"x\":\"\u{e000}\",\"y\":1}],\"b\":2}}");
+    }
+
+    /// **The exact form refuses an integer literal it would round, and only that** (#933): a float of any magnitude is
+    /// written distinctly and stays signable.
+    #[test]
+    fn the_exact_form_refuses_an_integer_literal_beyond_2_pow_53() {
+        assert_eq!(canonical_json_exact(&json!({"id": 9007199254740993u64})), Err(UnsafeInteger));
+        assert_eq!(canonical_json_exact(&json!([-9007199254740993i64])), Err(UnsafeInteger));
+        assert_eq!(canonical_json_exact(&json!({"max": u64::MAX})), Err(UnsafeInteger));
+        assert_eq!(canonical_json_exact(&json!({"id": 9007199254740991u64})).as_deref(), Ok("{\"id\":9007199254740991}"));
+        assert_eq!(canonical_json_exact(&json!({"big": 1e16, "max": 1e308})).as_deref(), Ok("{\"big\":10000000000000000,\"max\":1e+308}"));
+    }
+
+    /// RFC 8785 orders members by UTF-16 code units, `serde_json`'s map by UTF-8 bytes: they disagree only for a key
+    /// outside the BMP against one in U+E000–U+FFFF. Pinned, so a change of either order is seen here.
+    #[test]
+    fn members_are_ordered_by_utf16_code_units() {
+        let v = json!({"\u{1f600}": 1, "\u{ff61}": 2});
+        assert_eq!(canonical_json(&v), "{\"\u{1f600}\":1,\"\u{ff61}\":2}");
+        assert_eq!(serde_json::to_string(&v).unwrap(), "{\"\u{ff61}\":2,\"\u{1f600}\":1}");
     }
 }
