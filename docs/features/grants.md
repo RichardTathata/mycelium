@@ -217,7 +217,7 @@ This feature is turned on in code.
     - **The fence is lifted for a request this process created** (#1068, PR 1; `deprecations.md` §249). No earlier
       process can have answered a request this one minted after its start — at `POST /gateway/grants/request` or at a
       node agent's grant-required call — so a signed issue on it is admitted at once, counted
-      `fence_lifted_minted_here`, when: the request id ends with this start's tag (the start's time and a draw made
+      `fence_lifted_minted_here`, when: the request id ends with this start's tag (the start's time and 64 bits from the OS's cryptographic source drawn
       at it, so no earlier process minted that id and no member wrote one for an earlier process to answer); this
       process recorded the request when it minted it (in memory, never the KV); the decision's signed `shown` block
       names exactly what was minted, not the KV record a member can rewrite; and it was signed no earlier than the

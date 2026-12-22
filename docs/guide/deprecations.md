@@ -11311,7 +11311,9 @@ start, and stood in the way of refusing unsigned decisions (identity-and-lifecyc
   nothing to compare), and a decision signed earlier than the mint less the drift bound.
 - **A grant request id ends with its start's tag.** `{tick:016x}-{node}-{tag}` at `POST /gateway/grants/request` (it was
   `{tick:016x}-{node}`), `{tick:016x}-{tag}` at a node agent's door (it was `{tick:016x}`). The tag is the start's node
-  time in hex followed by sixteen hex digits drawn at the start (the replay seam's `grant/start-tag` stream). The HLC
+  time in hex followed by sixteen hex digits drawn at the start from the operating system's cryptographic source
+  (`sim_seam::os_random_u64`, recorded as the `grant/start-tag` input so a replay supplies it; if the source fails,
+  nothing is lifted for that start). The HLC
   is held in memory only, and a peer's stamp can push it ahead by up to the drift bound, so a restarted gateway can
   tick again to an id an earlier process minted, with the same expiry — and the earlier process's signed issue on it
   would then name this process's request exactly. The tag makes that id one no earlier process minted, and one no member
@@ -11331,7 +11333,9 @@ it: the gateway did not mint it, and nothing it holds says no earlier process of
 supervisors wait up to `max_clock_drift_ms` after the gateway starts, or the gateway runs with `[persistence]` and a
 journal that remembers. Closing it needs the requesting node to sign the request (its time and content), which is not
 built. A request is recorded only after this start's mark: one minted by a `start()` that was then refused and retried
-is fenced.
+is fenced. A request **reused** from an earlier process — `POST /gateway/grants/request` or an agent's call for the same
+tool and arguments answers the standing request rather than mint one — keeps that process's tag and stays fenced: it
+costs a wait, never a wrong admission.
 
 **Will the compiler tell me?** **No.** A refusal lifted at run time, a longer request id and three new `/stats` fields.
 

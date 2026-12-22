@@ -28,8 +28,8 @@
 //! - **The fence lifted for a request this process created** (#1068, PR 1; `deprecations.md` §249). No earlier process
 //!   can have answered a request this one created after its start, so a signed issue on it is not fenced — when all
 //!   of these hold, and only then: the request id carries **this start's tag** ([`SpentDecisions::start_tag`]: the
-//!   start's time and a draw made at the start, so an earlier process can neither have minted the id nor have had a
-//!   decider sign for it); this process recorded the request when it minted it ([`SpentDecisions::note_minted`], in
+//!   start's time and 64 bits from the OS's cryptographic source drawn at the start, so an earlier process can
+//!   neither have minted the id nor have had a decider sign for it); this process recorded the request when it minted it ([`SpentDecisions::note_minted`], in
 //!   memory only, never the KV — a member's write cannot add an entry); the decision's signed `shown` block names
 //!   exactly what was minted (not the KV record, which a member can rewrite); and the decision was signed no earlier
 //!   than the mint less the drift bound ahead. Counted `fence_lifted_minted_here`. An unnamed signed decision (admitted
@@ -157,8 +157,12 @@ pub(crate) struct SpentDecisions {
     /// Whether the memory holds every answer an earlier process gave: a journal **that existed before this start** is
     /// open and every entry decoded.
     remembers: AtomicBool,
-    /// A draw made at this start (the replay seam's `grant/start-tag` stream): with `started_ms`, this start's tag.
+    /// A draw from the operating system's cryptographic source at this start (`sim_seam::os_random_u64`, recorded as
+    /// the `grant/start-tag` input so a replay supplies it): with `started_ms`, this start's tag.
     start_draw: AtomicU64,
+    /// Whether this start's draw came from the OS source. When it did not, the tag is guessable and nothing is lifted:
+    /// every signed issue is fenced as before (fails closed).
+    start_draw_ok: AtomicBool,
     /// The grant requests this process minted since its start, by key (#1068, PR 1): `papaya`, not a lock — every
     /// entry is written once at its mint and removed only when its write failed or it is pruned past its expiry, so no
     /// lock-order row. In memory only; cleared at each start.
@@ -211,6 +215,26 @@ fn withdraw(held: &mut HashMap<String, Held>, key: &str, answer: Answer) {
     }
 }
 
+/// This start's draw for its tag (#1068, PR 1; review round 1, M1): 64 bits from the operating system's cryptographic
+/// source — not a replay stream, whose shipped generator is not cryptographic — wrapped in [`sim_seam::input`] so a
+/// recording keeps the value and a replay supplies it. `false` when the source failed: the lift is then off for this
+/// start (fails closed), and said so.
+///
+/// [`sim_seam::input`]: mycelium_core::sim_seam::input
+fn start_draw() -> (u64, bool) {
+    let drawn = mycelium_core::sim_seam::input("grant/start-tag", "os_random_u64", || match mycelium_core::sim_seam::os_random_u64() {
+        Ok(v) => format!("{v:016x}"),
+        Err(e) => format!("unavailable: {e}"),
+    });
+    match u64::from_str_radix(&drawn, 16) {
+        Ok(v) if drawn.len() == 16 => (v, true),
+        _ => {
+            tracing::warn!(drawn = %drawn, "grant requests: the start tag's random draw failed; the start fence is not lifted for any request this process mints");
+            (0, false)
+        }
+    }
+}
+
 impl SpentDecisions {
     /// Mark this process's start, in node time: the fence's origin. Run by `GossipAgent::start` before any route
     /// serves.
@@ -219,13 +243,15 @@ impl SpentDecisions {
     /// on the same agent (#1062) lifts nothing an earlier attempt minted.
     pub(crate) fn mark_started(&self, now_ms: u64, span_ms: u64) {
         self.span_ms.store(span_ms, Ordering::Release);
-        self.start_draw.store(mycelium_core::sim_seam::rng_u64_from("grant/start-tag", 0), Ordering::Release);
+        let (draw, ok) = start_draw();
+        self.start_draw.store(draw, Ordering::Release);
+        self.start_draw_ok.store(ok, Ordering::Release);
         self.minted.pin().clear();
         self.started_ms.store(now_ms, Ordering::Release);
     }
 
     /// **This start's tag** (#1068, PR 1), which every grant request id this process mints ends with (`-{tag}`): the
-    /// start's node time and a draw made at the start, in hex. An earlier process could not have minted an id carrying
+    /// start's node time and 64 bits drawn from the operating system's cryptographic source at the start, in hex. An earlier process could not have minted an id carrying
     /// it — nor a member have written one for an earlier process to answer — so a decision an earlier process admitted
     /// never names a request the fence is lifted for. `0` and a zero draw before any start.
     pub(crate) fn start_tag(&self) -> String {
@@ -279,7 +305,7 @@ impl SpentDecisions {
     /// minted, and `t` is no earlier than the mint less `ahead`. Counted when it is.
     pub(crate) fn lifted_minted_here(&self, key: &str, shown: &Shown, t: u64, ahead: u64) -> bool {
         let started = self.started_ms.load(Ordering::Acquire);
-        if started == 0 || !self.carries_tag(key) {
+        if started == 0 || !self.start_draw_ok.load(Ordering::Acquire) || !self.carries_tag(key) {
             return false;
         }
         let m = self.minted.pin();
@@ -625,6 +651,18 @@ mod tests {
     /// and past it still nothing is remembered, counted. Seen failing first, one build per plant: the tag check removed
     /// (the untagged and the earlier-start ids were lifted); the `t` bound removed; the clear at `mark_started` removed;
     /// the prune removed (the cap counted a request while the memory held only expired ones).
+    /// **Two starts at the same instant draw different tags** (#1068, PR 1; review round 1, M1): the tag's draw is the
+    /// OS source's, so an earlier process cannot reproduce a later start's tag from its time. Seen failing first with
+    /// the draw planted to 0 (the two tags were equal).
+    #[test]
+    fn two_starts_at_the_same_instant_draw_different_tags() {
+        let (a, b) = (SpentDecisions::default(), SpentDecisions::default());
+        a.mark_started(100_000, 0);
+        b.mark_started(100_000, 0);
+        assert_ne!(a.start_tag(), b.start_tag(), "TAG: two starts at one instant share a tag");
+        assert!(a.start_draw_ok.load(Ordering::Relaxed) && b.start_draw_ok.load(Ordering::Relaxed), "the OS source answered");
+    }
+
     #[test]
     fn the_fence_is_lifted_only_for_a_request_this_start_minted() {
         let shown = |exp: u64| Shown::new("t", "tool:t@n", "00", exp);

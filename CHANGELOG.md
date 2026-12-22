@@ -56,7 +56,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   decision_predates_start`, even on a request it had just created. A signed issue is now admitted past the fence when
   the request id carries this start's tag, the gateway recorded the request when it minted it (in memory, never the
   KV), the decision's signed `shown` names exactly what was minted, and it was signed no earlier than the mint less
-  the drift bound. A request id now ends with `-{start tag}` (the start's time and a draw made at it), so a restarted
+  the drift bound. A request id now ends with `-{start tag}` (the start's time and 64 bits from the OS's cryptographic source), so a restarted
   gateway whose clock is pushed back to an earlier process's id does not mint that id again. Everything else stays
   fenced, unnamed signed decisions and requests created on another node included (*not built*). `/stats`
   `grant_decision_memory` gains `fence_lifted_minted_here`, `minted_unrecorded` and `minted`. *Check:* `cargo test
