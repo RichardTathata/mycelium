@@ -92,6 +92,6 @@ pub use route::{ModelProfile, ModelReg, serve_model};
 pub use route::{InferenceRouter, ModelQuery, RouteError, Routed, RouterConfig, llm_meta};
 pub use trace::{MAX_RUN_ID_BYTES, RunIdError, TraceDigestForm, TraceEvent, TraceRecorder, narrate, replay, trace_digest, validate_run_id};
 #[cfg(feature = "compliance")]
-pub use trace::{AnchorVerifyError, verify_anchor};
+pub use trace::{AnchorVerifyError, VerifiedAnchor, verify_anchor};
 #[cfg(feature = "knowledge")]
 pub use knowledge::{TraceAdapterError, observation, observations};

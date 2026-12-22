@@ -19,7 +19,8 @@ A MINOR (0.13.0): new API and a change in what `anchor()` seals. Needs no `mycel
   (`compliance`) reads the node's audit stream once and takes the latest record there that is the node's own (its
   signature verifies under the node's trusted keys; an earlier lost or tombstoned slot does not matter) and an anchor (`Invoke`, `Success`, an anchor's detail; a look-alike such
   as a sealed denial is skipped) and rehashes in the form it names — the legacy form for an anchor sealed by 0.12.x
-  and earlier, which names none. A hand-rolled verifier that follows 0.12.x's "rehash over each event's canonical
+  and earlier, which names none. `Ok` is a `VerifiedAnchor` naming the anchor that matched (its seq, HLC and event
+  count): a deleted newer anchor falls back to the latest remaining one, so compare it with the one you expect. A hand-rolled verifier that follows 0.12.x's "rehash over each event's canonical
   bytes" recipe fails on every new anchor; use `verify_anchor`. *Check:* `cargo test -p mycelium-reason --features
   compliance --lib -- trace_digest anchor`.
 
