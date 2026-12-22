@@ -145,7 +145,9 @@
 //! enumerates nothing; a presence floor of zero or a ceiling below it; a `[hosts]` table naming an
 //! unknown kind, a headroom outside `(0, 1]`, a `fuel_per_call`, `operator_fuel_per_call` or
 //! `call_deadline_ms` or `install_deadline_secs` of `0`, a `memory_limit_bytes` of `0` or above 4 GiB,
-//! or `operator_publishers` that are not all in `trusted_publishers`, or a `publisher_namespaces` key that is not in
+//! a key in `trusted_publishers`, `operator_publishers`, `trusted_reviewers` or `publisher_namespaces` that is not
+//! `ed25519:<64 hex>` (#1086), or `operator_publishers` that are not all in `trusted_publishers` (compared as keys), or a
+//! `publisher_namespaces` key that is not in
 //! `trusted_publishers` (compared as keys), bound twice or bound to nothing, or a malformed pattern; an `[[activation]]` with an
 //! empty `command`, `timeout_secs = 0`, a placeholder outside `{path} {dir} {artifact} {ns} {name}
 //! {rendered}`, `{rendered}` without `resolve_artifact_refs = true`, or in a unit whose `[hosts]`
@@ -764,6 +766,28 @@ fn invalid(field: &'static str, reason: impl Into<String>) -> GossipError {
     GossipError::InvalidField { field, reason: reason.into() }
 }
 
+/// #1086 (`docs/guide/deprecations.md` §252): a `[hosts]` publisher or reviewer key — `ed25519:<64 hex>`, exactly as the
+/// stem reads it: the lower-case prefix, no white space, 64 ASCII hex digits (either case). Anything else is refused
+/// under `field`, with the stem's wording, so `wire-check`, `test --faults`, `declare`, the declare route and the stem
+/// read one unit file one way: a string that is not a key promises nothing, and the loader refuses what a reader would
+/// ignore (ER37, §219). The length is checked before the digits, and the digits before decoding, so a multi-byte
+/// character or a sign (`+f`, which `u8::from_str_radix` takes) is refused rather than sliced or decoded.
+pub(crate) fn parse_publisher_key(field: &'static str, s: &str) -> Result<[u8; 32], GossipError> {
+    let hex = s.strip_prefix("ed25519:").ok_or_else(|| invalid(field, format!("{s:?} must be ed25519:<64 hex>")))?;
+    if hex.len() != 64 {
+        return Err(invalid(field, format!("{s:?} must carry 64 hex characters")));
+    }
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid(field, format!("{s:?} is not hex")));
+    }
+    let mut key = [0u8; 32];
+    for (i, b) in key.iter_mut().enumerate() {
+        // Every byte is an ASCII hex digit (checked above), so the slice is on a character boundary and decodes.
+        *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|_| invalid(field, format!("{s:?} is not hex")))?;
+    }
+    Ok(key)
+}
+
 /// SR5: `[hosts].publisher_namespaces` — every key a key of `trusted_publishers` (compared as keys, so
 /// `ed25519:AB…` and `ed25519:ab…` are one), none bound twice (two spellings of one key) or to nothing, every pattern
 /// a namespace or `ns/name` ([`crate::capability::NamespacePattern::parse`]). Each refusal names the key.
@@ -778,6 +802,9 @@ fn validate_publisher_namespaces(h: &HostsDecl) -> Result<(), GossipError> {
         if k.chars().any(char::is_whitespace) {
             return Err(invalid(FIELD, format!("{k:?} holds white space: write the key as `ed25519:<64 hex>`, as in hosts.trusted_publishers")));
         }
+        // #1086: a binding key that is not a key is refused by name, before the comparison, which would otherwise match
+        // it against an identical non-key in `trusted_publishers` (`PublisherKey::Unparsed` compares the strings).
+        parse_publisher_key(FIELD, k)?;
         let key = PublisherKey::parse(k);
         if !trusted.contains(&key) {
             return Err(invalid(FIELD, format!("{k:?} is not in hosts.trusted_publishers (only a trusted key can be bound to a namespace)")));
@@ -1537,8 +1564,20 @@ impl NodeCapabilityConfig {
                     "names operator keys but hosts.trusted_publishers is empty: without provenance a signer is a claim, so nothing could tell an operator's entry from an agent's",
                 ));
             }
+            // #1086 (§252): every key in the four key-bearing fields is `ed25519:<64 hex>`, refused by field name
+            // otherwise — the stem refuses such a key at start, so wire-check and every other loader must too. The
+            // binding keys are parsed in `validate_publisher_namespaces`, after its white-space refusal.
+            let mut trusted = Vec::with_capacity(h.trusted_publishers.len());
+            for k in &h.trusted_publishers {
+                trusted.push(parse_publisher_key("hosts.trusted_publishers", k)?);
+            }
+            for k in &h.trusted_reviewers {
+                parse_publisher_key("hosts.trusted_reviewers", k)?;
+            }
             for k in &h.operator_publishers {
-                if !h.trusted_publishers.contains(k) {
+                // #1086: compared as keys, as the stem and `admits_non_operator` read them — `ed25519:AB…` and
+                // `ed25519:ab…` are one key (before, the raw strings were compared and two spellings were refused).
+                if !trusted.contains(&parse_publisher_key("hosts.operator_publishers", k)?) {
                     return Err(invalid(
                         "hosts.operator_publishers",
                         format!("{k:?} is not in hosts.trusted_publishers (an operator key must be a trusted key)"),
@@ -1971,7 +2010,7 @@ requires_mandate = "routers"
 kinds = ["wasm-component", "blob"]
 install_budget_bytes = 8589934592
 headroom = 0.8
-trusted_publishers = ["ed25519:3f"]
+trusted_publishers = ["ed25519:3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f"]
 placement_root = "/var/lib/mycelium/artifacts"
 
 [[presence]]
@@ -2459,7 +2498,8 @@ max_providers = 4
         let e = refused("[hosts]\noperator_publishers = [\"ed25519:aa\"]\n");
         assert!(e.contains("hosts.operator_publishers") && e.contains("trusted_publishers is empty"), "{e}");
 
-        let e = refused("[hosts]\ntrusted_publishers = [\"ed25519:bb\"]\noperator_publishers = [\"ed25519:aa\"]\n");
+        let (aa, bb) = (format!("ed25519:{}", "aa".repeat(32)), format!("ed25519:{}", "bb".repeat(32)));
+        let e = refused(&format!("[hosts]\ntrusted_publishers = [\"{bb}\"]\noperator_publishers = [\"{aa}\"]\n"));
         assert!(e.contains("hosts.operator_publishers") && e.contains("not in hosts.trusted_publishers"), "{e}");
 
         let e = refused("[[requirement]]\nns = \"a\"\nname = \"b\"\n[requirement.attrs]\nx = { gte = 1, lte = 9 }\n");
@@ -2496,6 +2536,110 @@ max_providers = 4
         }
     }
 
+    /// #1086 (`docs/guide/deprecations.md` §252): a key in any of `[hosts]`' four key-bearing fields that is not
+    /// `ed25519:<64 hex>` — a placeholder, white space around it, an upper-case prefix, a short key, a multi-byte
+    /// character in 64 bytes, a sign — is refused at load naming the field and the key, as the stem refuses it at
+    /// start. Seen failing first: every placeholder case validated (the `publisher_namespaces` one because two equal
+    /// non-keys compared equal), the padded trusted key validated beside an unpadded binding, and the multi-byte and
+    /// sign cases were refused only where the binding check happened to catch them.
+    #[test]
+    fn a_hosts_key_that_is_not_an_ed25519_key_is_refused_by_name() {
+        let k = format!("ed25519:{}", "ab".repeat(32));
+        let euro = format!("ed25519:\u{20ac}{}", "a".repeat(61));
+        assert_eq!(euro.len() - "ed25519:".len(), 64, "64 bytes, one of them inside a character");
+        let sign = format!("ed25519:+f{}", "ab".repeat(31));
+        let head = "[hosts]\nkinds = [\"wasm-component\"]\n";
+        let cases: Vec<(String, &str, String)> = vec![
+            ("trusted_publishers = [\"ed25519:coop-ci\"]\n".into(), "hosts.trusted_publishers", "ed25519:coop-ci".into()),
+            (
+                "trusted_publishers = [\"ed25519:coop-ci\"]\npublisher_namespaces = { \"ed25519:coop-ci\" = [\"route/optimize\"] }\n".into(),
+                "hosts.trusted_publishers",
+                "ed25519:coop-ci".into(),
+            ),
+            (format!("trusted_publishers = [\"{k}\"]\noperator_publishers = [\"ed25519:op\"]\n"), "hosts.operator_publishers", "ed25519:op".into()),
+            (format!("trusted_publishers = [\"{k}\"]\ntrusted_reviewers = [\"ed25519:coop-reviewer\"]\n"), "hosts.trusted_reviewers", "ed25519:coop-reviewer".into()),
+            (
+                format!("trusted_publishers = [\"{k}\"]\npublisher_namespaces = {{ \"ed25519:coop-ci\" = [\"route\"] }}\n"),
+                "hosts.publisher_namespaces",
+                "ed25519:coop-ci".into(),
+            ),
+            // The critique's padded and upper-case spellings: `PublisherKey::parse` trims, the stem does not.
+            (format!("trusted_publishers = [\" {k}\"]\npublisher_namespaces = {{ \"{k}\" = [\"route\"] }}\n"), "hosts.trusted_publishers", format!(" {k}")),
+            (format!("trusted_publishers = [\"{k}\"]\noperator_publishers = [\"{k} \"]\n"), "hosts.operator_publishers", format!("{k} ")),
+            (format!("trusted_publishers = [\"{k}\"]\ntrusted_reviewers = [\" {k}\"]\n"), "hosts.trusted_reviewers", format!(" {k}")),
+            (format!("trusted_publishers = [\"{}\"]\n", k.replace("ed25519", "ED25519")), "hosts.trusted_publishers", k.replace("ed25519", "ED25519")),
+            (format!("trusted_publishers = [\"{euro}\"]\n"), "hosts.trusted_publishers", euro.clone()),
+            (format!("trusted_publishers = [\"{sign}\"]\n"), "hosts.trusted_publishers", sign.clone()),
+        ];
+        for (body, field, key) in cases {
+            let e = refused(&format!("{head}{body}"));
+            assert!(e.contains(field) && e.contains(&format!("{key:?}")), "{body}: {e}");
+        }
+        // The stem's wording, so the two readers say one thing.
+        assert!(refused(&format!("{head}trusted_publishers = [\"rsa:aa\"]\n")).contains("must be ed25519:<64 hex>"));
+        assert!(refused(&format!("{head}trusted_publishers = [\"ed25519:zz\"]\n")).contains("must carry 64 hex characters"));
+        assert!(refused(&format!("{head}trusted_publishers = [\"{sign}\"]\n")).contains("is not hex"));
+        // A real key in every field validates.
+        NodeCapabilityConfig::from_toml_str(&format!(
+            "{head}trusted_publishers = [\"{k}\"]\noperator_publishers = [\"{k}\"]\ntrusted_reviewers = [\"{k}\"]\npublisher_namespaces = {{ \"{k}\" = [\"route\"] }}\n"
+        ))
+        .expect("real keys validate");
+    }
+
+    /// #1086 (§252): `operator_publishers` is compared with `trusted_publishers` as keys, as the stem and
+    /// `HostsDecl::admits_non_operator` read them — `ed25519:AB…` and `ed25519:ab…` are one key — so two spellings of one
+    /// operator key load. Seen failing first: refused `not in hosts.trusted_publishers` (the strings were compared).
+    #[test]
+    fn an_operator_key_spelled_in_the_other_case_is_the_trusted_key() {
+        let lower = format!("ed25519:{}", "ab".repeat(32));
+        let upper = format!("ed25519:{}", "AB".repeat(32));
+        NodeCapabilityConfig::from_toml_str(&format!(
+            "[hosts]\nkinds = [\"wasm-component\"]\ntrusted_publishers = [\"{upper}\"]\noperator_publishers = [\"{lower}\"]\n"
+        ))
+        .expect("one key, two spellings");
+    }
+
+    /// #1086: the load-time parser and `PublisherKey::parse` (which `validate_publisher_namespaces`, wire-check and
+    /// `admits_non_operator` compare with) agree on one table of inputs: the parser accepts exactly when
+    /// `PublisherKey::parse` reads the same bytes as `Ed25519`, apart from two inputs `PublisherKey::parse` is lenient
+    /// with and the parser refuses: white space around the key (trimmed) and a `+` sign before a digit
+    /// (`u8::from_str_radix` takes `+f`). So a key the loader admits compares as a key everywhere after it; making
+    /// `PublisherKey::parse` delegate is the follow-up named in the PR.
+    #[test]
+    fn the_load_time_key_parser_agrees_with_publisher_key_parse() {
+        use crate::agent::host_policy::PublisherKey;
+        let k = "ab".repeat(32);
+        let inputs = [
+            format!("ed25519:{k}"),
+            format!("ed25519:{}", "AB".repeat(32)),
+            format!("ed25519:{}", &"0123456789abcdefABCDEF".repeat(3)[..64]),
+            format!(" ed25519:{k}"),
+            format!("ed25519:{k} "),
+            format!("ED25519:{k}"),
+            format!("ed25519:{}", &k[..62]),
+            format!("ed25519:{k}ab"),
+            format!("ed25519:+f{}", &k[..62]),
+            format!("ed25519:\u{20ac}{}", "a".repeat(61)),
+            format!("ed25519:{}", "zz".repeat(32)),
+            "ed25519:coop-ci".to_string(),
+            "ed25519:".to_string(),
+            String::new(),
+        ];
+        for s in &inputs {
+            let strict = parse_publisher_key("hosts.trusted_publishers", s).ok();
+            let lenient = match PublisherKey::parse(s) {
+                PublisherKey::Ed25519(b) => Some(b),
+                PublisherKey::Unparsed(_) => None,
+            };
+            if s.trim() != s.as_str() || s.contains('+') {
+                assert_eq!(strict, None, "{s:?}: the loader refuses white space and a sign");
+                assert!(lenient.is_some(), "{s:?}: PublisherKey::parse is lenient here");
+            } else {
+                assert_eq!(strict, lenient, "{s:?}");
+            }
+        }
+    }
+
     /// A `[hosts]` table with no `trusted_publishers` installs anything any peer publishes
     /// (`Provisioner::provenance_ok` is true for an empty list), so it is refused by name unless
     /// the unit says `accept_unsigned = true` on purpose. Seen failing first: the table validated.
@@ -2507,10 +2651,11 @@ max_providers = 4
         NodeCapabilityConfig::from_toml_str("[hosts]\nkinds = [\"wasm-component\"]\naccept_unsigned = true\n")
             .expect("the opt-out validates");
         // Keys listed: validates, as before.
-        NodeCapabilityConfig::from_toml_str("[hosts]\nkinds = [\"wasm-component\"]\ntrusted_publishers = [\"ed25519:aa\"]\n")
+        let aa = format!("ed25519:{}", "aa".repeat(32));
+        NodeCapabilityConfig::from_toml_str(&format!("[hosts]\nkinds = [\"wasm-component\"]\ntrusted_publishers = [\"{aa}\"]\n"))
             .expect("a trusted list validates");
         // Both at once name two policies.
-        let e = refused("[hosts]\nkinds = [\"wasm-component\"]\naccept_unsigned = true\ntrusted_publishers = [\"ed25519:aa\"]\n");
+        let e = refused(&format!("[hosts]\nkinds = [\"wasm-component\"]\naccept_unsigned = true\ntrusted_publishers = [\"{aa}\"]\n"));
         assert!(e.contains("hosts.accept_unsigned"), "{e}");
     }
 

@@ -59,6 +59,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   edge `unhostable entry`, and a `[[presence]]` floor it would fill `presence unhostable`. Since #1060 such a host
   installs nothing (`docs/guide/deprecations.md` §243). The co-op fixture's depots bind their key. *Check:*
   `cargo test --lib -- a_host_whose_trusted_keys_bind_nothing_hosts_nothing`.
+- **A unit file whose `[hosts]` key is not `ed25519:<64 hex>` is refused at load, by every reader** (#1086;
+  `docs/guide/deprecations.md` §252). A placeholder such as `ed25519:coop-ci`, white space around a key or an
+  `ED25519:` prefix, in `trusted_publishers`, `operator_publishers`, `trusted_reviewers` or a `publisher_namespaces`
+  key, is refused naming the field, in the stem's words. Before, wire-check read a placeholder bound to an identical
+  placeholder as a host, and a stem refused the same file at start. Now `wire-check`, `test --faults`, `mycelium
+  declare`, `POST /gateway/units/declare` (400 `invalid unit file`, was 422 `hosting sections`) and a stem's SIGHUP
+  reload (which now applies nothing) refuse it too. Relaxed beside it: an operator key is compared with the trusted
+  keys as a key, so two spellings of one key load. wire-check counts no placeholder host or reviewer in a `Unit`
+  built in code. The co-op fixture `tests/fixtures/units/coop/depot-{a,b}.toml` now carries real test keys.
+  *Check:* `cargo test --lib -- a_hosts_key_that_is_not_an_ed25519_key_is_refused_by_name` and
+  `cargo test --test wire_check_fixtures`.
 
 ### Fixed
 
