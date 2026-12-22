@@ -365,7 +365,7 @@ pub use mycelium_core::tls::{
 /// A2A send with its client certificate's key ([`ClientSigner`]) and sends `cs`/`cn` in `params._meta`; the provider
 /// checks it at its receive boundary. [`client_signature_message`] is the published format the SDKs compute too.
 /// [`canonical_json`] is the RFC 8785 (JCS) form the SDKs reproduce byte for byte, the one implementation the companions
-/// sign and hash over too (#933); [`canonical_json_exact`] refuses an integer literal it cannot bind exactly.
+/// sign over too (#933); [`canonical_json_exact`] refuses an integer literal it cannot bind exactly.
 pub use agent::client_sig::{
     canonical_json, canonical_json_exact, client_arguments_digest, client_signature_message, door_binding_a2a, door_binding_mcp, holds_unsafe_integer, ClientNonce, ClientSignature,
     UnsafeInteger,

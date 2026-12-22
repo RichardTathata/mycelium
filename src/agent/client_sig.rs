@@ -117,9 +117,8 @@ pub fn client_arguments_digest(arguments: &serde_json::Value) -> [u8; 32] {
 /// `Number.prototype.toString` writes the IEEE-754 double. An integer beyond ±2^53 is written as the double it rounds
 /// to, as a JavaScript client would have parsed it.
 ///
-/// This is the one implementation in the workspace: the client signature's arguments digest, the AgentFacts signatures
-/// (`mycelium-agentfacts`, #933) and the `mycelium-reason` trace anchor all read it. A value signed or hashed over it
-/// does not depend on `serde_json`'s number formatter (which changed in 1.0.157, `deprecations.md` §201). Where the
+/// This is the one implementation in the workspace: the client signature's arguments digest and the AgentFacts
+/// signatures (`mycelium-agentfacts`, #933) read it. A value signed over it does not depend on `serde_json`'s number formatter (which changed in 1.0.157, `deprecations.md` §201). Where the
 /// bytes bind a value a reader acts on, use [`canonical_json_exact`]: this form writes two integers beyond ±2^53 alike.
 pub fn canonical_json(value: &serde_json::Value) -> String {
     let mut out = String::new();
@@ -134,7 +133,10 @@ pub fn canonical_json(value: &serde_json::Value) -> String {
 /// magnitude: RFC 8785 writes each double its own way (`1e16` as `10000000000000000`, `6.022e23` as `6.022e+23`), so
 /// a schema bound of `1e308` stays signable. That is where this differs from [`holds_unsafe_integer`], which the client
 /// signature uses and which also refuses an integral float of 2^53 or more, the line the SDKs draw. What JCS does
-/// identify, as JSON does: `2` and `2.0`, `0` and `-0.0`, which no JSON reader tells apart as numbers.
+/// **not** separate: `2` and `2.0`, `0` and `-0.0` give the same bytes. JavaScript cannot tell them apart, but a
+/// typed reader can (`serde_json::Value` holds `2` as an integer and `2.0` as a float, and `as_u64` answers only the
+/// first), so a reader of signed bytes acts on the value parsed from **the bytes that verified**, never on the value
+/// as presented beside the signature (#933's review: a member rewriting a signed `2` as `2.0` keeps the signature).
 pub fn canonical_json_exact(value: &serde_json::Value) -> Result<String, UnsafeInteger> {
     if holds_unsafe_integer_literal(value) {
         return Err(UnsafeInteger);
