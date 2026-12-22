@@ -333,7 +333,8 @@ async fn the_revoke_routes_refusals_before_the_preflight_are_recorded() {
 }
 
 /// **A signed issue the start fence refuses is recorded `Indeterminate`** (`decision_predates_start`): whether an
-/// earlier process answered it is what this node cannot establish. The memory's own counter still moves.
+/// earlier process answered it is what this node cannot establish. The memory's own counter still moves. The request
+/// is a member's record at a key this process did not mint (a request it minted itself is not fenced since #1068).
 #[tokio::test]
 async fn a_decision_the_start_fence_refuses_is_recorded_indeterminate() {
     let dir = scratch("refusal-fence");
@@ -347,9 +348,15 @@ async fn a_decision_the_start_fence_refuses_is_recorded_indeterminate() {
     let treasurer = client_key_in(&a, &dir.join("tls"), &dir.join("client-treasurer"), "treasurer");
     let (status, asked) = http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": {"city": "Sète"}}))).await;
     assert_eq!(status, 200, "{asked}");
-    let request = asked["request"].as_str().unwrap().to_string();
+    let minted = asked["request"].as_str().unwrap().to_string();
+    // A member's copy of the record under an id this process did not mint.
+    let request = format!("{:016x}{}", u64::MAX, &minted[16..]);
+    let mut rec: serde_json::Value = serde_json::from_slice(&mycelium_core::ops::kv_get(&a.task_ctx, &key(FORECASTER, &minted)).unwrap()).unwrap();
+    rec["request"] = serde_json::json!(request);
+    assert!(a.kv().set(key(FORECASTER, &request), rec.to_string().into_bytes()), "a member's write");
     let node = a.node_id().to_string();
-    let answer = post_decision(http_port, "relay-secret", &request, serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": signed_at(&treasurer, &node, &request, "issue", Some(600), None, mycelium_core::sim_seam::wall_now_ms())})).await;
+    let signed = crate::sign_grant_decision_naming(&treasurer, DECIDER, &node, FORECASTER, &request, "issue", Some(600), None, mycelium_core::sim_seam::wall_now_ms(), &crate::Shown::from_record(&rec).unwrap());
+    let answer = post_decision(http_port, "relay-secret", &request, serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": signed})).await;
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
     a.shutdown().await;
     let journal = journal_of(&dir);
