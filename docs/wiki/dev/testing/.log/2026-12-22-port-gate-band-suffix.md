@@ -15,7 +15,8 @@
 - **Not read, stated in the script:** a cast (`SocketAddr::new(ip, 20000 as u16)`).
 - **Review round 1 (#1121):** the first fix's `(?:_?u16)?` missed `SocketAddr::new(ip, 20000__u16)` (valid Rust),
   which the other R7 routes read through the new lookahead; the group is now `(?:_*u16)?`, and the plant was seen
-  unnamed first.
+  unnamed first. R8's `unwrap_or(N)` default pattern had the same `(?:_?u16)?` group and missed
+  `unwrap_or(57500__u16)`; it is `(?:_*u16)?` too, with a plant seen unnamed first.
 - **Tree:** 16 sites before and after, none added or lost.
 
 Pages: none rewritten; `dev/testing/testing.md` § Ports states R7 at the rule level, which stays true.
