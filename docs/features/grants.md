@@ -214,6 +214,20 @@ This feature is turned on in code.
       refusal and a revocation are not fenced (replaying either is idempotent or on the denial side), nor is a bearer's
       unsigned decision (no signature to replay). A memory whose start was never marked fences every signed issue.
       `/stats` `grant_decision_memory.remembers` says which a node is.
+    - **The fence is lifted for a request this process created** (#1068, PR 1; `deprecations.md` §249). No earlier
+      process can have answered a request this one minted after its start — at `POST /gateway/grants/request` or at a
+      node agent's grant-required call — so a signed issue on it is admitted at once, counted
+      `fence_lifted_minted_here`, when: the request id ends with this start's tag (the start's time and a draw made
+      at it, so no earlier process minted that id and no member wrote one for an earlier process to answer); this
+      process recorded the request when it minted it (in memory, never the KV); the decision's signed `shown` block
+      names exactly what was minted, not the KV record a member can rewrite; and it was signed no earlier than the
+      mint less the drift bound ahead. An unnamed signed decision (`gateway_accept_unnamed_decisions`) names nothing to
+      compare and stays fenced. The memory holds at most 4 096 minted requests; past that, after the expired are
+      pruned, a request is not recorded and stays fenced (`minted_unrecorded`); `minted` is its size. **Not built:** a
+      request created on another node (a node agent on a member, decided at this gateway) is not this process's, and
+      stays fenced for the drift bound after the gateway's start where it cannot remember — such a gateway needs
+      `[persistence]` and a journal that remembers, or its supervisors wait out the window; closing it needs the
+      requesting node to sign its request.
     - **An answer whose KV write fails is withdrawn** from the memory in this process, so the retry the route asks for
       is admitted. The withdrawal is journaled only when the write is known never to reach the disk (`store_full`, a
       rejected write): a write whose durability was not established may still be in the WAL and come back at a

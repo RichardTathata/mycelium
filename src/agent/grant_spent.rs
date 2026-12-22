@@ -25,6 +25,17 @@
 //!   bound ahead after the start, 300 s at the default. Refusals and revocations (idempotent, or on the denial side) and
 //!   a bearer's unsigned decision (no signature to replay) are not fenced. A memory whose start was never marked
 //!   fences every signed issue.
+//! - **The fence lifted for a request this process created** (#1068, PR 1; `deprecations.md` §249). No earlier process
+//!   can have answered a request this one created after its start, so a signed issue on it is not fenced — when all
+//!   of these hold, and only then: the request id carries **this start's tag** ([`SpentDecisions::start_tag`]: the
+//!   start's time and a draw made at the start, so an earlier process can neither have minted the id nor have had a
+//!   decider sign for it); this process recorded the request when it minted it ([`SpentDecisions::note_minted`], in
+//!   memory only, never the KV — a member's write cannot add an entry); the decision's signed `shown` block names
+//!   exactly what was minted (not the KV record, which a member can rewrite); and the decision was signed no earlier
+//!   than the mint less the drift bound ahead. Counted `fence_lifted_minted_here`. An unnamed signed decision (admitted
+//!   under `gateway_accept_unnamed_decisions`) names nothing to compare and stays fenced. The memory of minted
+//!   requests is bounded ([`MINTED_CAP`]): past it, after a prune of the expired, a request is not recorded and stays
+//!   fenced (`minted_unrecorded`) — the safe side.
 //!
 //! **How long an answer is kept** (the row's window: the signature's admission span, bounded further by the signed
 //! expiry). Until the latest of: the decision's admission span (`t` plus `CALLER_CONTEXT_MAX_AGE_MS` plus the drift
@@ -37,8 +48,11 @@
 //!
 //! **Not built, stated:** two gateways answering one request each remember only their own answer (as the claim
 //! serialises only one node's decisions); a journal entry corrupted inside a complete frame is skipped and counted, and
-//! raises the start fence.
+//! raises the start fence. A request created on **another** node (an agent on a member, decided at this gateway) is
+//! not this process's and stays fenced for the drift bound after this gateway's start, where it cannot remember
+//! (#1068).
 
+use super::grant_decision::Shown;
 use super::journal::{Journal, KeepRecord, RewriteOutcome};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -57,6 +71,18 @@ const PRUNE_FLOOR: u64 = 1_024;
 /// the span ([`SpentDecisions::hold_cap_ms`]), whatever the caller passes (#886's review, finding 5; confirm round,
 /// item 5: past about 1 650 s of drift the span exceeds the hour).
 pub(crate) const HOLD_CAP_MS: u64 = crate::mandate::grant::GRANT_TTL_CAP_SECS * 1_000;
+
+/// The most requests this process remembers minting (#1068, PR 1): past it, after the expired are pruned, a request is
+/// not recorded, and a signed issue on it is fenced as any other (`minted_unrecorded`). A soft bound: concurrent mints
+/// at the edge may each pass the check.
+pub(crate) const MINTED_CAP: usize = 4_096;
+
+/// A grant request this process minted after its start (#1068, PR 1): when, and what a decision on it must name.
+#[derive(Clone, Debug)]
+struct Minted {
+    at_ms: u64,
+    shown: Shown,
+}
 
 /// An answer this node gave to a grant request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +157,17 @@ pub(crate) struct SpentDecisions {
     /// Whether the memory holds every answer an earlier process gave: a journal **that existed before this start** is
     /// open and every entry decoded.
     remembers: AtomicBool,
+    /// A draw made at this start (the replay seam's `grant/start-tag` stream): with `started_ms`, this start's tag.
+    start_draw: AtomicU64,
+    /// The grant requests this process minted since its start, by key (#1068, PR 1): `papaya`, not a lock — every
+    /// entry is written once at its mint and removed only when its write failed or it is pruned past its expiry, so no
+    /// lock-order row. In memory only; cleared at each start.
+    minted: papaya::HashMap<String, Minted>,
+    /// Signed issues the start fence let through because this process minted their request (`/stats`
+    /// `grant_decision_memory.fence_lifted_minted_here`).
+    pub(crate) fence_lifted_minted_here: AtomicU64,
+    /// Requests minted while [`MINTED_CAP`] was reached: not remembered, so fenced as any other.
+    pub(crate) minted_unrecorded: AtomicU64,
     pub(crate) answered_off_record: AtomicU64,
     pub(crate) before_start: AtomicU64,
     /// Copies of `…/checkpoint` an issue read and treated as absent: not this node's signature, or another grant's.
@@ -177,9 +214,80 @@ fn withdraw(held: &mut HashMap<String, Held>, key: &str, answer: Answer) {
 impl SpentDecisions {
     /// Mark this process's start, in node time: the fence's origin. Run by `GossipAgent::start` before any route
     /// serves.
+    ///
+    /// Also this start's tag (#1068, PR 1): a fresh draw, and the memory of minted requests cleared — a `start()` retried
+    /// on the same agent (#1062) lifts nothing an earlier attempt minted.
     pub(crate) fn mark_started(&self, now_ms: u64, span_ms: u64) {
         self.span_ms.store(span_ms, Ordering::Release);
+        self.start_draw.store(mycelium_core::sim_seam::rng_u64_from("grant/start-tag", 0), Ordering::Release);
+        self.minted.pin().clear();
         self.started_ms.store(now_ms, Ordering::Release);
+    }
+
+    /// **This start's tag** (#1068, PR 1), which every grant request id this process mints ends with (`-{tag}`): the
+    /// start's node time and a draw made at the start, in hex. An earlier process could not have minted an id carrying
+    /// it — nor a member have written one for an earlier process to answer — so a decision an earlier process admitted
+    /// never names a request the fence is lifted for. `0` and a zero draw before any start.
+    pub(crate) fn start_tag(&self) -> String {
+        format!("{:x}{:016x}", self.started_ms.load(Ordering::Acquire), self.start_draw.load(Ordering::Acquire))
+    }
+
+    /// Remember that this process minted the grant request at `key` at `at_ms`, a decision on it to name `shown`
+    /// (#1068, PR 1). Run by the two mint sites before the request's KV write. Nothing is remembered before a start, for
+    /// a mint dated before it, or for an id without this start's tag; past [`MINTED_CAP`] (after a prune of the expired)
+    /// nothing either, counted — each stays fenced.
+    pub(crate) fn note_minted(&self, key: &str, shown: Shown, at_ms: u64) {
+        let started = self.started_ms.load(Ordering::Acquire);
+        if started == 0 || at_ms < started || !self.carries_tag(key) {
+            return;
+        }
+        let m = self.minted.pin();
+        if m.len() >= MINTED_CAP {
+            // Not papaya 0.1.9's `retain`, which dereferences a tagged entry pointer (a misaligned read, an abort under
+            // debug assertions): the expired keys collected, then removed.
+            let expired: Vec<String> = m.iter().filter(|(_, v)| v.shown.request_expires_at_ms <= at_ms).map(|(k, _)| k.clone()).collect();
+            for k in &expired {
+                m.remove(k);
+            }
+        }
+        if m.len() >= MINTED_CAP {
+            self.minted_unrecorded.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(key, cap = MINTED_CAP, "grant requests: this process remembers {MINTED_CAP} it minted; this one is not remembered, so a signed issue on it is fenced after a start as any other");
+            return;
+        }
+        m.insert(key.to_string(), Minted { at_ms, shown });
+    }
+
+    /// Forget a request [`note_minted`](Self::note_minted) remembered: its write failed, so the request this process
+    /// minted stands nowhere, and a record a member later writes at the key is not this process's.
+    pub(crate) fn forget_minted(&self, key: &str) {
+        self.minted.pin().remove(key);
+    }
+
+    /// How many minted requests the memory holds now (`/stats`, tests).
+    pub(crate) fn minted_len(&self) -> usize {
+        self.minted.pin().len()
+    }
+
+    /// Whether `key`'s request id (its last segment) ends with `-{this start's tag}`.
+    fn carries_tag(&self, key: &str) -> bool {
+        key.rsplit('/').next().and_then(|request| request.strip_suffix(self.start_tag().as_str())).is_some_and(|head| head.ends_with('-'))
+    }
+
+    /// **Whether the start fence is lifted** for a signed issue at `key` naming `shown`, signed at `t` (#1068, PR 1):
+    /// the id carries this start's tag, this process minted it after this start, the block names exactly what was
+    /// minted, and `t` is no earlier than the mint less `ahead`. Counted when it is.
+    pub(crate) fn lifted_minted_here(&self, key: &str, shown: &Shown, t: u64, ahead: u64) -> bool {
+        let started = self.started_ms.load(Ordering::Acquire);
+        if started == 0 || !self.carries_tag(key) {
+            return false;
+        }
+        let m = self.minted.pin();
+        let lifted = m.get(key).is_some_and(|e| e.at_ms >= started && e.shown.differs_from(shown).is_none() && t >= e.at_ms.saturating_sub(ahead));
+        if lifted {
+            self.fence_lifted_minted_here.fetch_add(1, Ordering::Relaxed);
+        }
+        lifted
     }
 
     /// The longest an answer is held after it is recorded: the larger of [`HOLD_CAP_MS`] and the signature's admission
@@ -508,5 +616,60 @@ mod tests {
         k.close_journal();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!((fenced, k.undecoded.load(Ordering::Relaxed)), (Some(400_000), 1), "an undecoded entry raises the fence");
+    }
+
+    /// **The fence is lifted only for a request this start minted** (#1068, PR 1), at the memory: a mint before any
+    /// start, dated before this start, or under an id without this start's tag is not remembered; a remembered one is
+    /// lifted for exactly its block and a signature no earlier than the mint less `ahead`; a retried start draws a new
+    /// tag and forgets what the earlier attempt minted; a failed write is forgotten; past the cap the expired are pruned,
+    /// and past it still nothing is remembered, counted. Seen failing first, one build per plant: the tag check removed
+    /// (the untagged and the earlier-start ids were lifted); the `t` bound removed; the clear at `mark_started` removed;
+    /// the prune removed (the cap counted a request while the memory held only expired ones).
+    #[test]
+    fn the_fence_is_lifted_only_for_a_request_this_start_minted() {
+        let shown = |exp: u64| Shown::new("t", "tool:t@n", "00", exp);
+        let m = SpentDecisions::default();
+        let key = |m: &SpentDecisions, id: &str| format!("grant/a/{id}-{}", m.start_tag());
+        let early = key(&m, "01");
+        m.note_minted(&early, shown(9_000_000), 50_000);
+        m.mark_started(100_000, 0);
+        let first_tag = m.start_tag();
+        assert!(!m.lifted_minted_here(&early, &shown(9_000_000), 100_000, 300_000), "UNSTARTED: a mint before any start is not remembered");
+        let before = key(&m, "02");
+        m.note_minted(&before, shown(9_000_000), 99_999);
+        assert!(!m.lifted_minted_here(&before, &shown(9_000_000), 100_000, 300_000), "BEFORE: a mint dated before this start");
+        m.note_minted("grant/a/03", shown(9_000_000), 100_000);
+        assert!(!m.lifted_minted_here("grant/a/03", &shown(9_000_000), 100_000, 300_000), "UNTAGGED: an id without this start's tag");
+        let k = key(&m, "04");
+        m.note_minted(&k, shown(9_000_000), 500_000);
+        assert!(!m.lifted_minted_here(&k, &shown(9_000_001), 500_000, 300_000), "BLOCK: another block than the one minted");
+        assert!(!m.lifted_minted_here(&k, &shown(9_000_000), 199_999, 300_000), "EARLY: signed before the mint less ahead");
+        assert!(m.lifted_minted_here(&k, &shown(9_000_000), 200_000, 300_000), "LIFTED");
+        assert_eq!(m.fence_lifted_minted_here.load(Ordering::Relaxed), 1, "counted once");
+        let failed = key(&m, "05");
+        m.note_minted(&failed, shown(9_000_000), 500_000);
+        m.forget_minted(&failed);
+        assert!(!m.lifted_minted_here(&failed, &shown(9_000_000), 500_000, 300_000), "FORGOTTEN: a request whose write failed");
+
+        // A retried start on the same agent: a new tag, and nothing the earlier attempt minted is lifted.
+        m.mark_started(600_000, 0);
+        assert_ne!(m.start_tag(), first_tag, "a new start, a new tag");
+        assert!(!m.lifted_minted_here(&k, &shown(9_000_000), 600_000, 300_000), "RETRIED: the earlier attempt's mint");
+        assert_eq!(m.minted_len(), 0, "cleared at the start");
+
+        // The bound: expired entries pruned first; past the cap with none expired, not remembered and counted.
+        for i in 0..MINTED_CAP {
+            m.note_minted(&key(&m, &format!("x{i}")), shown(700_000), 600_000);
+        }
+        let late = key(&m, "late");
+        m.note_minted(&late, shown(9_000_000), 800_000);
+        assert_eq!((m.minted_len(), m.minted_unrecorded.load(Ordering::Relaxed)), (1, 0), "PRUNED: the expired made room");
+        for i in 0..MINTED_CAP - 1 {
+            m.note_minted(&key(&m, &format!("y{i}")), shown(9_000_000), 800_000);
+        }
+        let over = key(&m, "over");
+        m.note_minted(&over, shown(9_000_000), 800_000);
+        assert_eq!(m.minted_unrecorded.load(Ordering::Relaxed), 1, "CAPPED: counted");
+        assert!(!m.lifted_minted_here(&over, &shown(9_000_000), 800_000, 300_000), "CAPPED: fenced as any other");
     }
 }

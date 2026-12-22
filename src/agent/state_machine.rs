@@ -646,7 +646,9 @@ impl AgentStateMachine {
                 (r, v["expires_at_ms"].as_u64().unwrap_or(now_ms + window_ms))
             }
             None => {
-                let request = format!("{:016x}", self.ctx.hlc.tick());
+                // The id ends with this start's tag (#1068, PR 1): one no earlier process minted, nor had a decision
+                // signed for.
+                let request = format!("{:016x}-{}", self.ctx.hlc.tick(), self.ctx.grant_decisions_spent.start_tag());
                 let expires_at_ms = now_ms + window_ms;
                 let (class, renderable) = {
                     let p = self.policy.read();
@@ -664,9 +666,16 @@ impl AgentStateMachine {
                     now_ms,
                     expires_at_ms,
                 });
+                // #1068, PR 1: remembered as this process's before the write, so the start fence is lifted for a
+                // decision naming it; forgotten if the store refuses it.
+                let key = self.grant_key(&request);
+                if let Some(shown) = super::grant_decision::Shown::from_record(&record) {
+                    self.ctx.grant_decisions_spent.note_minted(&key, shown, now_ms);
+                }
                 // ER43's review, M2: a request the store refused stands nowhere for a supervisor to answer; waiting out
                 // the window for it would only end in "no grant presented". Refused at once, by name.
-                if self.write_kv(&self.grant_key(&request), record.to_string().into_bytes()) == mycelium_core::receipt::LocalApplication::Refused {
+                if self.write_kv(&key, record.to_string().into_bytes()) == mycelium_core::receipt::LocalApplication::Refused {
+                    self.ctx.grant_decisions_spent.forget_minted(&key);
                     return Err(PolicyViolation::GrantNotPresented(format!(
                         "{tool}: the grant request was not written: store_full — this node's store is at its live-entry cap (max_store_entries)"
                     )));

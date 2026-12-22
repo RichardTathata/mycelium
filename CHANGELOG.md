@@ -50,6 +50,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   New: `FactsForm`, `SignedFacts::verified_form`, `verified_bytes`, `verified_document`,
   `SignedField::verified_form_any`, `verified_value`, `LegacyFormVerified`. *Check:* `cargo test -p mycelium-agentfacts
   --lib -- jcs legacy forged rewritten`; `cargo test --lib -- canonical_json_tests`.
+- **The start fence is lifted for a grant request the gateway itself created after its start** (#1068, PR 1;
+  `docs/guide/deprecations.md` §249). A gateway that cannot remember an earlier process (no `[persistence]`, or a
+  first start) refused every signed issue for up to `max_clock_drift_ms` after it started, `409
+  decision_predates_start`, even on a request it had just created. A signed issue is now admitted past the fence when
+  the request id carries this start's tag, the gateway recorded the request when it minted it (in memory, never the
+  KV), the decision's signed `shown` names exactly what was minted, and it was signed no earlier than the mint less
+  the drift bound. A request id now ends with `-{start tag}` (the start's time and a draw made at it), so a restarted
+  gateway whose clock is pushed back to an earlier process's id does not mint that id again. Everything else stays
+  fenced, unnamed signed decisions and requests created on another node included (*not built*). `/stats`
+  `grant_decision_memory` gains `fence_lifted_minted_here`, `minted_unrecorded` and `minted`. *Check:* `cargo test
+  --lib --features compliance -- grant_spent`.
 
 ### Changed
 
