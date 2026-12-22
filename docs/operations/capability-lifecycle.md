@@ -176,7 +176,8 @@ mycelium-stem --units /repo/examples/units/model_deploy/model-host.toml --librar
 For every artifact in `deploy/artifacts/`: build the bytes, then `mycelium-artifact publish
 <description> --library <dir> --key-env <SEED>` stores them, signs the entry and appends the manifest
 line; `mycelium-artifact verify <library> --trusted ed25519:<hex> --descriptions deploy/artifacts` in CI keeps the reviewable
-description and the signed manifest from drifting ([artifacts.md](artifacts.md) §2). A librarian reconciles the
+description and the signed manifest from drifting ([artifacts.md](artifacts.md) §2), and `verify <library> --unit
+<unit.toml>` names each line a node with that unit refuses under its publisher bindings (#1081). A librarian reconciles the
 manifest to the gossiped catalogue, so every node sees the entry; the bytes travel only to the nodes
 that install. A large artifact reaches a host in `Range` pieces staged to disk, never through memory
 ([artifacts.md](artifacts.md) § Remote blob stores).
