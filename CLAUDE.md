@@ -187,7 +187,8 @@ is the state of play).
   E1–E6.
 - **Open items the plan tracks (§9):** O2, a reply to a restarted peer is lost (#746); O6, the last counter to become a
   refusal, deferred (#1068: a request-bound start fence first; O3 and O5 refuse since v2.44.0); O16–O18 (2026-12-17):
-  electorate founding on each member's own signed join (O16, in design), a bounded cancel answer (O17, built in
+  electorate founding on each member's own consent (O16; step 1 *buildable* since the decision of 2026-12-22: a node's
+  own vote reads its own journal, a signed copy at `sys/grp-consent/{node}/{group}` for others; step 2 in design), a bounded cancel answer (O17, built in
   v2.44.0, not yet closed on evidence), `PEER_WRITE_STALL_DEFAULT_MS` re-measured (O18,
   buildable). Beside them, issue #753: a bounded retry for `unknown_signer`
   (`docs/operations/what-is-proven.md`).
