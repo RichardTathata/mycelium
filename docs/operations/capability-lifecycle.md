@@ -26,7 +26,8 @@ Every deployable unit gets a **unit file** (the [unit-file reference](../referen
 every field, type and default; guide 02 has the summary): its `principal`, the `[[capability]]` blocks it
 offers, the `[[requirement]]` filters it needs, the `[[group]]`s it defines, the `[[lane]]`s it feeds or
 drains, the `[[mandate]]`s and `[[rule]]`s it expects, and — for a host — the `[hosts]` table (kinds,
-install budget, headroom, trusted publisher keys, placement root, fuel and reviewers), the
+install budget, headroom, trusted publisher keys and the namespaces each is bound to, placement root, fuel and
+reviewers), the
 `[[presence]]` floors it keeps, the `[[activation]]` that hands a placed blob to its local runtime, and
 the `[[serve]]` that makes a live install a routable model skill. The unit directory is the thing the rest of this page checks, deploys and compares.
 Keep credentials out of committed units.
@@ -39,7 +40,9 @@ deploy/
 ```
 
 The co-op deployment is the worked example: `tests/fixtures/units/coop/` (six units, one artifact,
-one presence floor), with its README.
+one presence floor), with its README. Its two depots bind their trusted key to `route/optimize`: a trusted key
+no `publisher_namespaces` binding names provides nothing (`docs/guide/deprecations.md` §243), so an unbound
+depot would host nothing.
 
 ## 2 · Check — before anything runs
 
@@ -59,7 +62,7 @@ Each finding has a `kind` a script can key on (`src/wire_check.rs`):
 | `unknown schema` — a `schema_id` the schema directory does not define (only with `--schemas`) | error |
 | `group requires unmet` — a group's `requires` binds to nothing | error |
 | `orphan lane` — consumed and never produced, or the reverse | error |
-| `unhostable entry` — an artifact would satisfy the filter but no `[hosts]` can take it, and nothing else binds the edge | error |
+| `unhostable entry` — an artifact would satisfy the filter but no `[hosts]` can take it, and nothing else binds the edge. A host can take it only if its kind and budget fit **and** a trusted key is bound to the artifact's namespace or `ns/name` in `publisher_namespaces`, or it accepts unsigned entries (#1060). A description names no signer, so a host counts when **any** trusted key is bound there; a line signed by a key bound nowhere, or elsewhere, is still refused at run time (`namespace_not_bound`). | error |
 | `unacceptable proposal` — a **proposed** artifact would satisfy the filter, but no unit that could host it names a `trusted_reviewers` key, so it never loads for real; reported only when nothing else binds the edge | error |
 | `presence unhostable` — a `[[presence]]` floor cannot be met (it counts every unit that could host a matching artifact — a proposed one only where the unit names a reviewer; the finding names those that do not declare the band, which do not fill it at run time) | error |
 | `presence met by undeclared hosts` — a `[[presence]]` floor is met only by counting hosts that do not declare the band | warning |

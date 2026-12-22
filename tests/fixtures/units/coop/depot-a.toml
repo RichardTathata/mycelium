@@ -14,6 +14,8 @@ kinds                = ["wasm-component", "blob"]
 install_budget_bytes = 8589934592
 headroom             = 0.8
 trusted_publishers   = ["ed25519:coop-ci"]
+# #1060: a trusted key provides only what it is bound to; the co-op's publisher provides the route optimizer.
+publisher_namespaces = { "ed25519:coop-ci" = ["route/optimize"] }
 # D20: a proposed entry this depot may accept; without a reviewer a proposal never loads for real here, and
 # wire-check counts this depot for a proposal only because it names one.
 trusted_reviewers    = ["ed25519:coop-reviewer"]

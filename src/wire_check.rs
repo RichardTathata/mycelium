@@ -19,7 +19,7 @@
 //! | `unknown schema` | a unit or an artifact names a `schema_id` the schema directory does not define (only with a schema directory — `--schemas`) | error |
 //! | `group requires unmet` | a group's `requires` filter binds to nothing | error |
 //! | `orphan lane` | a lane consumed and never produced, or produced and never consumed | error |
-//! | `unhostable entry` | an artifact would satisfy the filter but no unit's `[hosts]` names its kind with budget for its footprint, and nothing else binds the edge (beside an artifact or provider that does, it is not reported; #976's review) | error |
+//! | `unhostable entry` | an artifact would satisfy the filter but no unit's `[hosts]` names its kind with budget for its footprint and binds a trusted key to its namespace or `ns/name` (`publisher_namespaces`; #1060), or accepts unsigned entries, and nothing else binds the edge. A description names no signer, so a host counts when any trusted key is bound there; a line signed by an unbound key is still refused at run time (beside an artifact or provider that does, it is not reported; #976's review) | error |
 //! | `unacceptable proposal` | a **proposed** artifact (D20) would satisfy the filter and units could host it, but none of them names a `trusted_reviewers` key — on such a host a proposal never loads for real, so it binds nothing (ER37's follow-up); reported only when nothing else binds the edge | error |
 //! | `presence unhostable` | a `[[presence]]` floor cannot be met by deployed providers plus distinct hosting units. A hosting unit is any unit whose `[hosts]` could take a matching artifact — for a proposed artifact, only one that names a `trusted_reviewers` key, and a proposal left out is named — **whether or not it declares the band** (plan D17, kept by D11); at runtime only a stem that declares the band fills it, so the finding names the counted hosts that do not, other than deployed providers (ER34, R7-05); a floor met only by counting them is `presence met by undeclared hosts` | error |
 //! | `presence met by undeclared hosts` | a `[[presence]]` floor is met only by counting hosting units that do not declare the band; at run time only a stem that declares a band fills it (#975's review, D11: it blocks nothing) | warning |
@@ -737,6 +737,23 @@ fn join_or(set: &BTreeSet<String>, empty: &str) -> String {
     if set.is_empty() { empty.to_string() } else { set.iter().cloned().collect::<Vec<_>>().join("|") }
 }
 
+/// #1060 (`docs/guide/deprecations.md` §243): whether a host would admit a line providing `a` from some publisher it
+/// trusts. A description names no signer, so the question is whether **any** trusted key is bound, in
+/// `[hosts].publisher_namespaces`, to the line's namespace or `ns/name`. A trusted key no binding names provides
+/// nothing, so a host whose keys bind nothing, or bind other namespaces, hosts nothing here. A host that trusts no key
+/// takes unsigned entries (`accept_unsigned`, which `validate()` requires then), and its provisioner reads no binding.
+fn admits_publisher_for(h: &crate::capability_config::HostsDecl, a: &ArtifactDescription) -> bool {
+    use crate::agent::host_policy::PublisherKey;
+    if h.trusted_publishers.is_empty() {
+        return h.accept_unsigned;
+    }
+    let trusted: Vec<PublisherKey> = h.trusted_publishers.iter().map(|k| PublisherKey::parse(k)).collect();
+    h.publisher_namespaces.iter().any(|(k, patterns)| {
+        trusted.contains(&PublisherKey::parse(k))
+            && patterns.iter().filter_map(|p| crate::capability::NamespacePattern::parse(p).ok()).any(|p| p.covers(&a.provides.ns, &a.provides.name))
+    })
+}
+
 /// Everything one resolution needs to see.
 struct Resolver<'a> {
     units:     &'a [Unit],
@@ -746,11 +763,12 @@ struct Resolver<'a> {
 }
 
 impl Resolver<'_> {
-    /// The units whose `[hosts]` could take `a`.
+    /// The units whose `[hosts]` could take `a`: the kind and footprint fit, and (#1060) the host would admit the
+    /// line's publisher in its namespace ([`admits_publisher_for`]).
     fn hosts_for(&self, a: &ArtifactDescription) -> Vec<String> {
         self.units
             .iter()
-            .filter(|u| u.config.hosts.as_ref().is_some_and(|h| h.can_host(&a.kind, a.footprint_bytes())))
+            .filter(|u| u.config.hosts.as_ref().is_some_and(|h| h.can_host(&a.kind, a.footprint_bytes()) && admits_publisher_for(h, a)))
             .map(|u| u.name.clone())
             .collect()
     }
@@ -764,7 +782,9 @@ impl Resolver<'_> {
             .iter()
             .filter(|u| {
                 u.config.hosts.as_ref().is_some_and(|h| {
-                    h.can_host(&a.kind, a.footprint_bytes()) && (!a.proposed || !h.trusted_reviewers.is_empty())
+                    h.can_host(&a.kind, a.footprint_bytes())
+                        && admits_publisher_for(h, a)
+                        && (!a.proposed || !h.trusted_reviewers.is_empty())
                 })
             })
             .map(|u| u.name.clone())
@@ -837,11 +857,13 @@ impl Resolver<'_> {
                         Severity::Error,
                         "unhostable entry",
                         format!(
-                            "{label} {}/{}: artifact {aname:?} ({}, footprint {} B) would satisfy it, but no unit's [hosts] names that kind with budget for it",
+                            "{label} {}/{}: artifact {aname:?} ({}, footprint {} B) would satisfy it, but no unit's [hosts] names that kind with budget for it and binds a trusted key to {}/{} (publisher_namespaces), or accepts unsigned entries",
                             filter.namespace,
                             filter.name,
                             a.kind,
-                            a.footprint_bytes()
+                            a.footprint_bytes(),
+                            a.provides.ns,
+                            a.provides.name
                         ),
                     ));
                     continue;
@@ -1938,6 +1960,32 @@ mod tests {
             "only the reviewing host is counted: {}",
             r.render_text()
         );
+    }
+
+    /// #1060 review round 1, M2: **a host counts for a line only where it would admit the line's publisher there.** Since
+    /// #1060 a trusted key no `publisher_namespaces` binding names provides nothing, so a host whose trusted keys bind
+    /// nothing (or bind other namespaces) would install nothing, and wire-check reports the edge `unhostable entry`.
+    /// A host that binds a trusted key to the line's namespace or `ns/name`, or one that accepts unsigned entries,
+    /// counts. Seen failing first: the unbound host was counted, and the edge read `would bind by provisioning`.
+    #[test]
+    fn a_host_whose_trusted_keys_bind_nothing_hosts_nothing() {
+        let key = "ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12";
+        let art = ("route-optimizer".to_string(), ArtifactDescription::from_toml_str("kind=\"wasm-component\"\n[provides]\nns=\"route\"\nname=\"optimize\"\n").unwrap());
+        let worker = unit("worker", "[[requirement]]\nns=\"route\"\nname=\"optimize\"\n");
+        let host = |binding: &str| unit("depot", &format!("[hosts]\nkinds=[\"wasm-component\"]\ntrusted_publishers=[\"{key}\"]\n{binding}"));
+        for (binding, what) in [("", "no binding"), (&format!("publisher_namespaces={{\"{key}\"=[\"text\"]}}\n")[..], "bound to another namespace")] {
+            let r = check(&[worker.clone(), host(binding)], std::slice::from_ref(&art), &CheckOptions::default());
+            assert!(kinds(&r).contains(&("unhostable entry", Severity::Error)), "{what}: {}", r.render_text());
+            assert!(!kinds(&r).iter().any(|(k, _)| *k == "would bind by provisioning"), "{what}: {}", r.render_text());
+        }
+        for binding in [format!("publisher_namespaces={{\"{key}\"=[\"route\"]}}\n"), format!("publisher_namespaces={{\"{key}\"=[\"route/optimize\"]}}\n")] {
+            let r = check(&[worker.clone(), host(&binding)], std::slice::from_ref(&art), &CheckOptions::default());
+            assert!(kinds(&r).contains(&("would bind by provisioning", Severity::Warning)), "{binding}: {}", r.render_text());
+            assert_eq!(r.exit_code(), 0, "{binding}: {}", r.render_text());
+        }
+        let unsigned = unit("depot", "[hosts]\nkinds=[\"wasm-component\"]\naccept_unsigned=true\n");
+        let r = check(&[worker, unsigned], std::slice::from_ref(&art), &CheckOptions::default());
+        assert!(kinds(&r).contains(&("would bind by provisioning", Severity::Warning)), "accept_unsigned: {}", r.render_text());
     }
 
     #[test]
