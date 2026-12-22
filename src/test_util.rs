@@ -174,8 +174,8 @@ pub fn peered(x: &crate::GossipAgent, y: &crate::GossipAgent) -> bool {
 ///
 /// [`peered`] alone is not enough before a consensus race between two nodes. A node that dialled the other before it
 /// listened has its writer in the reconnect backoff (`reconnect_backoff_secs`, jittered to half to one and a half of
-/// it), dropping every frame it is handed (`mycelium-core/src/writer.rs`), while the other's inbound connection has
-/// already put it in the peers table. With two nodes there is no other route, so a ballot started then loses its
+/// it), dropping every frame it is handed (`mycelium-core/src/writer.rs`), while the other's SWIM ping or connection
+/// has already put it in the peers table. With two nodes there is no other route, so a ballot started then loses its
 /// prepares and promises and waits out its phase-1 timeout. A connected writer is not backing off: a successful
 /// connect is what ends the backoff.
 pub fn linked(x: &crate::GossipAgent, y: &crate::GossipAgent) -> bool {
@@ -193,7 +193,11 @@ pub fn link_state(x: &crate::GossipAgent, y: &crate::GossipAgent) -> String {
 }
 
 /// Poll [`linked`] until it holds, for at most `bound`; `Err` carries [`link_state`] when it never did.
-pub async fn until_linked(x: &crate::GossipAgent, y: &crate::GossipAgent, bound: std::time::Duration) -> Result<(), String> {
+pub async fn until_linked(
+    x: &crate::GossipAgent,
+    y: &crate::GossipAgent,
+    bound: std::time::Duration,
+) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + bound;
     loop {
         if linked(x, y) { return Ok(()); }
@@ -386,13 +390,13 @@ mod tests {
 
     /// **#882: `peered` holds while a writer drops every frame; `linked` waits for the writer.** The consensus pairs'
     /// old order, made deterministic (the old helpers reached it only when B started more than about 5 s after A, the
-    /// first dial waiting out the marker grace in `src/agent/lifecycle.rs`): A starts with B as its bootstrap peer before B listens, so A's first dial is
-    /// refused and its writer to B backs off (a long backoff here, so the state outlasts the test's checks). B then
-    /// starts with A, and B's SWIM ping or connection makes the pair `peered` — the old helpers' gate, which returned here
-    /// with A's writer still dropping what it is handed. `linked` does not hold, and `until_linked` does not return
-    /// `Ok`, until A's writer is connected (the one-second `until_linked` check is illustrative: the backoff outlasts it
-    /// by far). Seen failing first with `linked` reduced to `peered`: the assertion that
-    /// the pair is not linked failed.
+    /// first dial waiting out the marker grace in `src/agent/lifecycle.rs`): A starts with B as its bootstrap peer
+    /// before B listens, so A's first dial is refused and its writer to B backs off (a long backoff here, so the state
+    /// outlasts the test's checks). B then starts with A, and B's SWIM ping or connection makes the pair `peered` — the
+    /// old helpers' gate, which returned here with A's writer still dropping what it is handed. `linked` does not hold,
+    /// and `until_linked` does not return `Ok`, until A's writer is connected (the one-second `until_linked` check is
+    /// illustrative: the backoff outlasts it by far). Seen failing first with `linked` reduced to `peered`: the
+    /// assertion that the pair is not linked failed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn peered_holds_while_a_writer_backs_off_and_linked_waits_for_it() {
         use std::time::Duration;
