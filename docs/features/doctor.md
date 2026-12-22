@@ -36,7 +36,7 @@ schema `mycelium.doctor/1`, with the logs on stderr.
   checked, so `doctor` names their refusal in `start()`'s words: the audit head journal
   (`{base_path}/{node}/audit/head.journal`, when `[tls]` and `[persistence]` are set, in a `compliance` build; stage
   `preflight`, field `persistence`, #1074) is only read; `[authority]`'s epochs journal is read and checked for
-  writing (an existing file opened for append and closed, or a probe file created and removed beside a missing one).
+  writing (an existing file opened for append and closed, or a probe file created and removed in the nearest existing directory above a missing one).
   Run `doctor` as the node's own user: a permission error on either journal reads as a refusal that `start()`, run as
   that user, would not make. Other unreadable persisted state
   (the WAL and snapshot) is found only by opening the directory, which `doctor` does not do; that refusal stays with

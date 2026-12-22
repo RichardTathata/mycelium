@@ -11242,6 +11242,9 @@ only the contents of `required` and `revision` change), no wire change, and no n
   a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids`.
 - **Code:** `src/agent/guarantee.rs` (`SECURE_SINGLE_DOMAIN` rev 8, `SECURE_MULTI_DOMAIN` rev 4),
   `src/agent/host_policy.rs` (`install_namespaced`, `install_signed`, `unattached_refusal`).
+
+Wire **v12** unchanged.
+
 ## 251. `mycelium doctor` names an unreadable audit head journal, and `start()` refuses it at preflight (unreleased, #1074)
 
 **What changes.** The audit head journal (`{base_path}/{node}/audit/head.journal`, [§245](#245-a-slot-of-the-audit-stream-that-holds-anything-but-this-nodes-record-is-never-sealed-at-auditsink-rev-3-promises-one-record-per-seq-unreleased-995))

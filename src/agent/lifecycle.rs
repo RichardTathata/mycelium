@@ -213,7 +213,8 @@ impl GossipAgent {
     /// `[tls]`, an audit head journal that does not read (#1074), the gateway's exposure (post-360 row P1),
     /// the retired `kv_require_signed_frames`. It touches two journals `start()` would refuse: the audit head
     /// journal is only read; `[authority]`'s epochs journal is read and checked for writing (an existing file
-    /// opened for append and closed, or a probe file created and removed beside a missing one). One
+    /// opened for append and closed, or a probe file created and removed in the nearest existing directory above a
+    /// missing one). One
     /// function so that `mycelium doctor` (docs/plans/adopter-surface.md, X1) says what `start()` would
     /// say, in the same words, by calling it — not by copying it.
     pub(crate) fn preflight(&self) -> Result<(), GossipError> {
