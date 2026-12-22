@@ -26,6 +26,25 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of them is refused. *Check:* `cargo test -p mycelium-wasm-host
   --features stem,gateway --lib -- an_unbound_trusted_publisher_is_refused_at_every_door`.
 
+- **AgentFacts signatures verify over RFC 8785 (JCS) as well as `serde_json`'s rendering; the legacy form is
+  counted** (#933, `docs/guide/deprecations.md` §248). The edge document (`SignedFacts`, `claim`) and each gossiped CRDT
+  field (`SignedField`, `read_verified_fields`, `domain_facts`) were signed and verified over whatever `serde_json`
+  writes, which is not a standard and changed in 1.0.157 (§201). The root crate now exports its one RFC 8785
+  implementation, `mycelium::canonical_json`, and `canonical_json_exact`, which refuses (`UnsafeInteger`) an integer
+  literal outside ±(2^53 − 1) that RFC 8785 would round. A verifier tries the JCS form first, then the legacy form only
+  where its bytes differ (an integral or large float such as `2.0` or `1e16`), and counts each legacy-form
+  verification — a rate, not a number of records — by why: `reason="legacy_signed"`, or `reason="no_jcs_form"` for a
+  value holding such an integer, which has only its exact legacy form
+  (`mycelium_agentfacts::legacy_form_verified()`, `mycelium_agentfacts_legacy_form_verified_total{record,reason}`).
+  **A reader acts on the bytes that verified**: `read_verified_fields`, `domain_facts`,
+  `SignedField::verified_value` and `SignedFacts::verified_document` return the value parsed from them, so a member
+  that rewrites a signed `2` as `2.0` (which JCS writes alike) gets `2` back. **Signers still sign the legacy form** in
+  this release, so readers on 2.44 keep verifying; the next release signs JCS and the one after refuses the legacy form
+  (#1104, *not built*). `claim`'s body is the bytes that verified, so a JCS-signed document gets a different record id.
+  New: `FactsForm`, `SignedFacts::verified_form`, `verified_bytes`, `verified_document`,
+  `SignedField::verified_form_any`, `verified_value`, `LegacyFormVerified`. *Check:* `cargo test -p mycelium-agentfacts
+  --lib -- jcs legacy forged rewritten`; `cargo test --lib -- canonical_json_tests`.
+
 ### Changed
 
 - **wire-check counts a host for an artifact only where the host would admit its publisher there** (#1060 review

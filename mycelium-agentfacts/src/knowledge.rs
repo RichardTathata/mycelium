@@ -61,8 +61,11 @@ pub fn subject_for(public_key_b64: &str) -> String {
 /// **A verified AgentFacts document as a claim.**
 ///
 /// The signature is checked first; a document that does not verify produces no record. The body is
-/// the document's canonical bytes — the same bytes that were signed — so the record digests exactly
-/// what the node put its name to.
+/// the document's canonical bytes — the same bytes that were signed, in the form they verified over
+/// ([`SignedFacts::verified_bytes`]) — so the record digests exactly what the node put its name to. A
+/// document signed over its RFC 8785 form (from the next release's signers, #933) therefore gives a
+/// different body, and record id, from the same document signed over the legacy form where the two
+/// renderings differ.
 ///
 /// `at_ms` is the caller's: pass the document's issuance time if you have the [`AgentFacts`] it was
 /// built from, or the time you fetched it if you do not — and know which you passed. The adapter
@@ -71,11 +74,10 @@ pub fn subject_for(public_key_b64: &str) -> String {
 ///
 /// [`AgentFacts`]: crate::AgentFacts
 pub fn claim(signed: &SignedFacts, at_ms: u64) -> Result<KnowledgeRecord, ClaimError> {
-    if !signed.verify() {
+    let Some((_form, body)) = signed.verified_bytes() else {
         return Err(ClaimError::BadSignature);
-    }
+    };
     let issuer = IssuerId::new(&signed.public_key_b64).ok_or(ClaimError::EmptyKey)?;
-    let body = serde_json::to_vec(&signed.document).unwrap_or_default();
     Ok(KnowledgeRecord::new(
         issuer,
         RecordKind::Claim,
@@ -123,6 +125,19 @@ mod tests {
         assert_eq!(r.subject(), subject_for(&s.public_key_b64));
         assert_eq!(r.body(), serde_json::to_vec(&s.document).unwrap(), "the signed bytes exactly");
         assert!(r.links().is_empty());
+    }
+
+    /// **A JCS-signed document becomes a claim over the bytes that were signed** (#933): its RFC 8785 form, not
+    /// `serde_json`'s. Seen failing first on 549b7a6b: `claim` refused it as `BadSignature`.
+    #[test]
+    fn a_jcs_signed_document_is_claimed_over_its_jcs_bytes() {
+        let s = crate::tests::signed_over(3, crate::tests::divergent_document(), crate::tests::DIVERGENT_DOCUMENT_JCS.as_bytes());
+        let r = claim(&s, 1_000).expect("a JCS-signed document verifies");
+        assert_eq!(r.body(), crate::tests::DIVERGENT_DOCUMENT_JCS.as_bytes(), "the signed bytes exactly");
+        // The same document signed over the legacy form is claimed over its legacy bytes, as before.
+        let legacy = serde_json::to_vec(&crate::tests::divergent_document()).unwrap();
+        let l = crate::tests::signed_over(3, crate::tests::divergent_document(), &legacy);
+        assert_eq!(claim(&l, 1_000).expect("verifies").body(), legacy.as_slice());
     }
 
     /// A tampered document yields **no record**, not a record with a bad flag.

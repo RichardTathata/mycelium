@@ -23,6 +23,7 @@ use base64::Engine as _;
 use mycelium::GossipAgent;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 mod crdt;
 mod http;
@@ -197,28 +198,97 @@ pub struct SignedFacts {
     pub signature_b64:  String,
 }
 
-/// Canonical bytes that are signed and verified: serde_json's deterministic (sorted-key)
-/// serialization of the document. A fetcher re-serialises the `document` the same way to verify.
-fn canonical(document: &Value) -> Vec<u8> {
-    serde_json::to_vec(document).unwrap_or_default()
+/// **The form a signature verified over** (#933, `deprecations.md` §248). An AgentFacts signature — the edge document's
+/// and each CRDT field's — was made over `serde_json`'s rendering of the value, which a verifier rebuilds with its own
+/// `serde_json`; that rendering is not a standard and changed in 1.0.157 (§201). RFC 8785 (JCS,
+/// [`mycelium::canonical_json`], the client signature's form) is. This release verifies both — JCS first, the legacy
+/// form where its bytes differ, counted ([`legacy_form_verified`]) — and still **signs the legacy form**, so a reader
+/// on 2.44 keeps verifying what this node signs. The next release signs JCS; the one after refuses the legacy form.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FactsForm {
+    /// RFC 8785, with an integer literal beyond ±(2^53 − 1) refused ([`mycelium::canonical_json_exact`]).
+    Jcs,
+    /// `serde_json::to_vec` of the value: what every signer before the next release signs.
+    Legacy,
+}
+
+/// The legacy-form bytes: `serde_json`'s deterministic (sorted-key) serialization. What [`signed_agent_facts`] and
+/// [`publish_field`] sign in this release.
+pub(crate) fn legacy_canonical(value: &Value) -> Vec<u8> {
+    serde_json::to_vec(value).unwrap_or_default()
+}
+
+/// The forms a verifier tries, in order, with their bytes: JCS, then the legacy form **only where its bytes differ**
+/// — a value without an integral or large float (strings, booleans, safe integers, sorted members) has one rendering,
+/// so it is verified once and is not counted as legacy. A value holding an integer literal JCS would round has no JCS
+/// form: only the legacy form, which binds the integer exactly.
+pub(crate) fn candidate_forms(value: &Value) -> Vec<(FactsForm, Vec<u8>)> {
+    let legacy = legacy_canonical(value);
+    match mycelium::canonical_json_exact(value) {
+        Ok(jcs) if jcs.as_bytes() == legacy.as_slice() => vec![(FactsForm::Jcs, legacy)],
+        Ok(jcs) => vec![(FactsForm::Jcs, jcs.into_bytes()), (FactsForm::Legacy, legacy)],
+        Err(_) => vec![(FactsForm::Legacy, legacy)],
+    }
+}
+
+static LEGACY_DOCUMENTS: AtomicU64 = AtomicU64::new(0);
+static LEGACY_FIELDS: AtomicU64 = AtomicU64::new(0);
+
+/// How many signatures this process verified over the **legacy form only** — a record whose legacy bytes differ from
+/// its RFC 8785 bytes and that verified over the legacy ones (#933). Each is a record the release that refuses the
+/// legacy form (§248, *not built*) will read as absent unless its signer re-signs it. Process-wide, since start.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LegacyFormVerified {
+    /// Edge documents ([`SignedFacts::verify`], [`claim`]).
+    pub document: u64,
+    /// CRDT fields ([`SignedField::verify`], [`read_verified_fields`], [`domain_facts`]).
+    pub field: u64,
+}
+
+/// The legacy-form counters ([`LegacyFormVerified`]); also on the `metrics` facade as
+/// `mycelium_agentfacts_legacy_form_verified_total{record="document"|"field"}`.
+pub fn legacy_form_verified() -> LegacyFormVerified {
+    LegacyFormVerified { document: LEGACY_DOCUMENTS.load(Ordering::Relaxed), field: LEGACY_FIELDS.load(Ordering::Relaxed) }
+}
+
+/// Count one legacy-form verification of a `"document"` or a `"field"`.
+pub(crate) fn count_legacy(record: &'static str) {
+    match record {
+        "document" => LEGACY_DOCUMENTS.fetch_add(1, Ordering::Relaxed),
+        _ => LEGACY_FIELDS.fetch_add(1, Ordering::Relaxed),
+    };
+    metrics::counter!("mycelium_agentfacts_legacy_form_verified_total", "record" => record).increment(1);
 }
 
 impl SignedFacts {
-    /// Verify the self-signature: the signature is a valid Ed25519 signature over the canonical
-    /// document bytes by the embedded public key. (Whether to *trust* that key is the caller's.)
+    /// Verify the self-signature: the signature is a valid Ed25519 signature over the document's canonical bytes,
+    /// in either form ([`FactsForm`]), by the embedded public key. (Whether to *trust* that key is the caller's.)
     pub fn verify(&self) -> bool {
+        self.verified_form().is_some()
+    }
+
+    /// The form the self-signature verified over, or `None` if it verifies over neither (#933). A legacy-form
+    /// verification is counted ([`legacy_form_verified`]).
+    pub fn verified_form(&self) -> Option<FactsForm> {
+        self.verified_bytes().map(|(form, _)| form)
+    }
+
+    /// The form the self-signature verified over **and the bytes it covers** — what [`claim`] files as the record's
+    /// body. `None` if it verifies over neither form.
+    pub fn verified_bytes(&self) -> Option<(FactsForm, Vec<u8>)> {
         use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-        let (Ok(pk), Ok(sig)) = (b64().decode(&self.public_key_b64), b64().decode(&self.signature_b64))
-        else {
-            return false;
-        };
-        let (Ok(pk), Ok(sig)) =
-            (<[u8; 32]>::try_from(pk.as_slice()), <[u8; 64]>::try_from(sig.as_slice()))
-        else {
-            return false;
-        };
-        let Ok(vk) = VerifyingKey::from_bytes(&pk) else { return false };
-        vk.verify(&canonical(&self.document), &Signature::from_bytes(&sig)).is_ok()
+        let pk = b64().decode(&self.public_key_b64).ok()?;
+        let sig = b64().decode(&self.signature_b64).ok()?;
+        let pk = <[u8; 32]>::try_from(pk.as_slice()).ok()?;
+        let sig = Signature::from_bytes(&<[u8; 64]>::try_from(sig.as_slice()).ok()?);
+        let vk = VerifyingKey::from_bytes(&pk).ok()?;
+        let (form, bytes) = candidate_forms(&self.document).into_iter().find(|(_, bytes)| vk.verify(bytes, &sig).is_ok())?;
+        if form == FactsForm::Legacy {
+            count_legacy("document");
+        }
+        Some((form, bytes))
     }
 
     /// The document serialised as a JSON string (what an edge endpoint serves).
@@ -229,11 +299,12 @@ impl SignedFacts {
 
 /// Build **and** self-sign this node's AgentFacts (the one-shot edge document). `None` if the node
 /// has no `tls` identity. Run-dark: nothing is published until an operator calls this and serves
-/// the result.
+/// the result. Signed over the legacy form ([`FactsForm::Legacy`]) in this release, so a reader on 2.44 verifies it;
+/// the next release signs JCS (#933, `deprecations.md` §248).
 pub fn signed_agent_facts(agent: &GossipAgent, opts: &FactsOptions) -> Option<SignedFacts> {
     let facts = AgentFacts::from_agent(agent, opts)?;
     let document = to_nanda_jsonld(&facts);
-    let signature = agent.sign_with_identity(&canonical(&document))?;
+    let signature = agent.sign_with_identity(&legacy_canonical(&document))?;
     let public_key = agent.identity_public_key()?;
     Some(SignedFacts {
         document,
@@ -254,22 +325,111 @@ mod tests {
         mycelium::test_util::alloc_port()
     }
 
-    /// **The signed bytes of a large float are pinned** (`deprecations.md` §201). The document and each CRDT field are
-    /// signed over serde_json's own encoding, re-serialised by the verifier. serde_json 1.0.157 writes a positive
-    /// exponent with a `+` (zmij); 1.0.143 wrote `1e16` (ryu). A signature made over one form fails against the other, so
-    /// a change to this rendering is a signature break and must be seen here first. Negative exponents and plain
-    /// decimals are unchanged.
+    /// **The signed bytes of a large float are pinned, in both forms** (`deprecations.md` §201, §248). The legacy form
+    /// is serde_json's own encoding, re-serialised by the verifier: serde_json 1.0.157 writes a positive exponent with a
+    /// `+` (zmij); 1.0.143 wrote `1e16` (ryu). A signature made over one rendering fails against the other, so a change
+    /// to it is a signature break and must be seen here first. The JCS form is RFC 8785's (#933), which no formatter
+    /// change moves.
     #[test]
     fn the_signed_encoding_of_a_large_float_is_pinned() {
         assert_eq!(serde_json::to_string(&1e16f64).unwrap(), "1e+16");
         assert_eq!(serde_json::to_string(&1e-7f64).unwrap(), "1e-7");
         assert_eq!(serde_json::to_string(&1e15f64).unwrap(), "1000000000000000.0");
         let doc = serde_json::json!({"max_tokens": 1e16, "rate": 6.022e23, "small": 0.00001});
-        assert_eq!(String::from_utf8(canonical(&doc)).unwrap(), r#"{"max_tokens":1e+16,"rate":6.022e+23,"small":0.00001}"#);
         assert_eq!(
-            String::from_utf8(crate::crdt::SignedField::canonical("f", &serde_json::json!(1e16), 7)).unwrap(),
-            r#"{"f":"f","t":7,"v":1e+16}"#,
+            candidate_forms(&doc),
+            vec![
+                (FactsForm::Jcs, br#"{"max_tokens":10000000000000000,"rate":6.022e+23,"small":0.00001}"#.to_vec()),
+                (FactsForm::Legacy, br#"{"max_tokens":1e+16,"rate":6.022e+23,"small":0.00001}"#.to_vec()),
+            ],
         );
+        assert_eq!(
+            crate::crdt::SignedField::candidate_forms("f", &serde_json::json!(1e16), 7),
+            vec![(FactsForm::Jcs, br#"{"f":"f","t":7,"v":10000000000000000}"#.to_vec()), (FactsForm::Legacy, br#"{"f":"f","t":7,"v":1e+16}"#.to_vec())],
+        );
+        // One rendering: verified once, never counted as legacy.
+        assert_eq!(candidate_forms(&serde_json::json!({"b": "x", "a": 1})), vec![(FactsForm::Jcs, br#"{"a":1,"b":"x"}"#.to_vec())]);
+        // An integer literal JCS would round has only the exact legacy form.
+        assert_eq!(candidate_forms(&serde_json::json!(9007199254740993u64)), vec![(FactsForm::Legacy, b"9007199254740993".to_vec())]);
+    }
+
+    /// The document of #933's tests: an integral float (`2.0`, `1e15`), a large one (`1e16`, `1e21`) and nested members
+    /// out of order, where RFC 8785 and `serde_json` write different bytes.
+    pub(crate) fn divergent_document() -> Value {
+        json!({"n": {"y": [1e21, "s"], "x": 2.0}, "mid": 1e15, "big": 1e16, "a": 2.0})
+    }
+
+    /// That document's RFC 8785 bytes, written out by hand rather than computed by the code under test.
+    pub(crate) const DIVERGENT_DOCUMENT_JCS: &str = r#"{"a":2,"big":10000000000000000,"mid":1000000000000000,"n":{"x":2,"y":[1e+21,"s"]}}"#;
+
+    pub(crate) fn signed_over(seed: u8, document: Value, bytes: &[u8]) -> SignedFacts {
+        use ed25519_dalek::Signer;
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+        SignedFacts {
+            document,
+            alg: "ed25519",
+            public_key_b64: b64().encode(sk.verifying_key().to_bytes()),
+            signature_b64: b64().encode(sk.sign(bytes).to_bytes()),
+        }
+    }
+
+    /// **A document signed over its RFC 8785 form verifies** (#933). A signer that signs JCS — the next release's
+    /// signer, or another language's — is read by this one. Seen failing first on 549b7a6b, where `verify` rebuilt only
+    /// `serde_json`'s `{"a":2.0,"big":1e+16,…}`.
+    #[test]
+    fn a_document_signed_over_its_jcs_form_verifies() {
+        let doc = divergent_document();
+        assert_ne!(serde_json::to_string(&doc).unwrap(), DIVERGENT_DOCUMENT_JCS, "the two forms differ for this document");
+        let facts = signed_over(0x07, doc, DIVERGENT_DOCUMENT_JCS.as_bytes());
+        assert!(facts.verify(), "a JCS-signed document did not verify");
+        let mut tampered = facts.clone();
+        tampered.document["n"]["x"] = json!(3.0);
+        assert!(!tampered.verify(), "a tampered JCS-signed document verified");
+    }
+
+    /// **A document signed over the legacy form still verifies, and is counted** (#933): this release's signers — and
+    /// 2.44's — sign `serde_json`'s rendering, so a reader that took only JCS would drop every document holding an
+    /// integral float. A JCS-signed one verifies as JCS and is not counted. Seen failing with the legacy branch of
+    /// `candidate_forms` planted out (the legacy document read as `None`).
+    #[test]
+    fn a_document_signed_over_the_legacy_form_still_verifies_and_is_counted() {
+        let doc = divergent_document();
+        let legacy = serde_json::to_vec(&doc).unwrap();
+        let before = legacy_form_verified().document;
+        let facts = signed_over(0x07, doc.clone(), &legacy);
+        assert_eq!(facts.verified_form(), Some(FactsForm::Legacy), "a legacy-signed document did not verify");
+        assert!(legacy_form_verified().document > before, "a legacy-form verification was not counted");
+        assert_eq!(facts.verified_bytes().map(|(_, b)| b), Some(legacy), "the bytes it verified over");
+        let jcs = signed_over(0x07, doc, DIVERGENT_DOCUMENT_JCS.as_bytes());
+        assert_eq!(jcs.verified_form(), Some(FactsForm::Jcs));
+        // A schema bound beyond 2^53 has no JCS form here; the legacy form binds it exactly.
+        let bound = json!({"capabilities": [{"inputSchema": {"maximum": u64::MAX}}], "rate": 2.0});
+        let facts = signed_over(0x07, bound.clone(), &serde_json::to_vec(&bound).unwrap());
+        assert_eq!(facts.verified_form(), Some(FactsForm::Legacy), "a u64::MAX schema bound did not verify");
+    }
+
+    /// **A forged document fails under both forms** (#933): signed by another key, or over other bytes.
+    #[test]
+    fn a_forged_document_fails_under_both_forms() {
+        let doc = divergent_document();
+        let mut other_key = signed_over(0x07, doc.clone(), DIVERGENT_DOCUMENT_JCS.as_bytes());
+        other_key.public_key_b64 = signed_over(0x08, doc.clone(), b"").public_key_b64;
+        assert_eq!(other_key.verified_form(), None, "another key's document verified");
+        let mut legacy_other_key = signed_over(0x07, doc.clone(), &serde_json::to_vec(&doc).unwrap());
+        legacy_other_key.public_key_b64 = other_key.public_key_b64.clone();
+        assert_eq!(legacy_other_key.verified_form(), None, "another key's legacy document verified");
+        let other_bytes = signed_over(0x07, doc, br#"{"a":3}"#);
+        assert_eq!(other_bytes.verified_form(), None, "a signature over other bytes verified");
+    }
+
+    /// **A JCS signature does not verify a swapped integer beyond 2^53** (#933). RFC 8785 writes `9007199254740993` as
+    /// `9007199254740992`, so a signature over the JCS form of one would verify the other; the exact form refuses such a
+    /// value, which then has only its legacy form. A guard, not fail-first (on 549b7a6b no JCS form was tried): seen
+    /// failing with `canonical_json_exact` planted to `canonical_json`.
+    #[test]
+    fn a_jcs_signature_does_not_verify_a_swapped_unsafe_integer() {
+        let facts = signed_over(0x07, json!({"id": 9007199254740993u64}), br#"{"id":9007199254740992}"#);
+        assert_eq!(facts.verified_form(), None, "a JCS signature verified a swapped integer");
     }
 
     async fn tls_agent() -> (Arc<GossipAgent>, std::path::PathBuf) {
@@ -460,7 +620,7 @@ mod ed25519_golden {
     fn a_self_signed_document_signs_the_pinned_bytes() {
         let sk = ed25519_dalek::SigningKey::from_bytes(&[0x07; 32]);
         let document = serde_json::json!({"@context": "https://example.org/agentfacts", "id": "agent:10.0.0.2:7946", "skills": ["weather.forecast"]});
-        let sig = mycelium_core::tls::sign_bytes(&sk, &canonical(&document));
+        let sig = mycelium_core::tls::sign_bytes(&sk, &legacy_canonical(&document));
         let facts = SignedFacts {
             document,
             alg: "ed25519",

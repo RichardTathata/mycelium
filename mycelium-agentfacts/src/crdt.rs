@@ -19,6 +19,8 @@ use mycelium::GossipAgent;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::{candidate_forms, count_legacy, legacy_canonical, FactsForm};
+
 /// KV prefix owned by the per-field AgentFacts CRDT layer: `facts/{node}/{field}`.
 pub const FACTS_PREFIX: &str = "facts/";
 
@@ -40,30 +42,56 @@ pub struct SignedField {
     pub field:        String,
     pub value:        Value,
     pub issued_at_ms: u64,
-    /// 64-byte Ed25519 signature over the field's canonical bytes (the crate-private `canonical`) by the node identity.
+    /// 64-byte Ed25519 signature over the canonical bytes of the tuple `{"f","t","v"}` by the node identity, in either
+    /// form ([`FactsForm`]); [`publish_field`] signs the legacy form in this release (#933).
     pub signature:    Vec<u8>,
 }
 
 impl SignedField {
-    /// Canonical bytes signed/verified — deterministic (sorted-key) JSON of the tuple.
-    pub(crate) fn canonical(field: &str, value: &Value, issued_at_ms: u64) -> Vec<u8> {
-        serde_json::to_vec(&json!({ "f": field, "t": issued_at_ms, "v": value })).unwrap_or_default()
+    /// The tuple a field's signature covers.
+    fn tuple(field: &str, value: &Value, issued_at_ms: u64) -> Value {
+        json!({ "f": field, "t": issued_at_ms, "v": value })
     }
 
-    /// Verify the field's signature against `pubkey` (the node's identity verifying key).
+    /// The legacy-form bytes signed in this release: deterministic (sorted-key) `serde_json` of the tuple.
+    pub(crate) fn canonical_legacy(field: &str, value: &Value, issued_at_ms: u64) -> Vec<u8> {
+        legacy_canonical(&Self::tuple(field, value, issued_at_ms))
+    }
+
+    /// The forms a verifier tries for the tuple, in order ([`candidate_forms`](crate::candidate_forms)).
+    pub(crate) fn candidate_forms(field: &str, value: &Value, issued_at_ms: u64) -> Vec<(FactsForm, Vec<u8>)> {
+        candidate_forms(&Self::tuple(field, value, issued_at_ms))
+    }
+
+    /// Verify the field's signature against `pubkey` (the node's identity verifying key), in either form.
     pub fn verify(&self, pubkey: &[u8; 32]) -> bool {
-        use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-        let Ok(sig) = <[u8; 64]>::try_from(self.signature.as_slice()) else { return false };
-        let Ok(vk) = VerifyingKey::from_bytes(pubkey) else { return false };
-        vk.verify(&Self::canonical(&self.field, &self.value, self.issued_at_ms), &Signature::from_bytes(&sig))
-            .is_ok()
+        self.verified_form_any(std::slice::from_ref(pubkey)).is_some()
     }
 
     /// Verify against any key in a node's retained set (current key + rotation history). `true` if
     /// the signature checks out under *some* key the node has published — so a field signed before
     /// an identity rotation still verifies (the WS5 retained-key-set posture). Empty set ⇒ `false`.
     pub fn verify_any(&self, pubkeys: &[[u8; 32]]) -> bool {
-        pubkeys.iter().any(|pk| self.verify(pk))
+        self.verified_form_any(pubkeys).is_some()
+    }
+
+    /// The form the signature verified over under some key of `pubkeys`, or `None` (#933). The tuple is rendered once
+    /// per form, each form tried against every key before the next; a legacy-form verification is counted once
+    /// ([`legacy_form_verified`](crate::legacy_form_verified)).
+    pub fn verified_form_any(&self, pubkeys: &[[u8; 32]]) -> Option<FactsForm> {
+        use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+        let sig = Signature::from_bytes(&<[u8; 64]>::try_from(self.signature.as_slice()).ok()?);
+        let keys: Vec<VerifyingKey> = pubkeys.iter().filter_map(|pk| VerifyingKey::from_bytes(pk).ok()).collect();
+        if keys.is_empty() {
+            return None;
+        }
+        let (form, _) = Self::candidate_forms(&self.field, &self.value, self.issued_at_ms)
+            .into_iter()
+            .find(|(_, bytes)| keys.iter().any(|vk| vk.verify(bytes, &sig).is_ok()))?;
+        if form == FactsForm::Legacy {
+            count_legacy("field");
+        }
+        Some(form)
     }
 
     fn encode(&self) -> Vec<u8> {
@@ -78,10 +106,11 @@ impl SignedField {
 /// Publish (or update) one self-signed AgentFacts `field` for **this** node. Writes
 /// `facts/{self}/{field}` — gossiped like any KV value, LWW-merged by HLC. `false` if the node has
 /// no `tls` identity to sign with. Updating the same field again supersedes it (newest HLC wins);
-/// distinct fields never conflict.
+/// distinct fields never conflict. Signed over the legacy form in this release, so a reader on 2.44 verifies it; the
+/// next release signs JCS (#933, `deprecations.md` §248).
 pub fn publish_field(agent: &GossipAgent, field: &str, value: Value) -> bool {
     let issued_at_ms = now_ms();
-    let canonical = SignedField::canonical(field, &value, issued_at_ms);
+    let canonical = SignedField::canonical_legacy(field, &value, issued_at_ms);
     let Some(sig) = agent.sign_with_identity(&canonical) else { return false };
     let sf = SignedField { field: field.to_string(), value, issued_at_ms, signature: sig.to_vec() };
     agent.kv().set(field_key(&agent.node_id().to_string(), field), sf.encode())
@@ -216,6 +245,86 @@ mod tests {
         panic!("identity never gossiped");
     }
 
+    /// A field value where RFC 8785 and `serde_json` differ, and its JCS tuple written out by hand (#933).
+    fn divergent_value() -> Value {
+        json!({"b": 1e16, "a": 2.0, "c": 1e15})
+    }
+    const DIVERGENT_FIELD_JCS: &str = r#"{"f":"load","t":7,"v":{"a":2,"b":10000000000000000,"c":1000000000000000}}"#;
+
+    fn field_signed_over(sk: &ed25519_dalek::SigningKey, value: Value, issued_at_ms: u64, bytes: &[u8]) -> SignedField {
+        use ed25519_dalek::Signer;
+        SignedField { field: "load".into(), value, issued_at_ms, signature: sk.sign(bytes).to_bytes().to_vec() }
+    }
+
+    /// **A field signed over its RFC 8785 form verifies** (#933), and a tampered one does not. Seen failing first on
+    /// 549b7a6b, where `verify` rebuilt only `serde_json`'s tuple.
+    #[test]
+    fn a_field_signed_over_its_jcs_form_verifies() {
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[0x07; 32]);
+        let pk = sk.verifying_key().to_bytes();
+        let f = field_signed_over(&sk, divergent_value(), 7, DIVERGENT_FIELD_JCS.as_bytes());
+        assert!(f.verify(&pk), "a JCS-signed field did not verify");
+        assert!(f.verify_any(&[[9u8; 32], pk]), "a JCS-signed field did not verify against the key set");
+        let tampered = SignedField { value: json!({"b": 1e16, "a": 2.0, "c": 1e14}), ..f.clone() };
+        assert!(!tampered.verify(&pk), "a tampered JCS-signed field verified");
+        let restamped = SignedField { issued_at_ms: 8, ..f };
+        assert!(!restamped.verify(&pk), "a JCS-signed field verified under another stamp");
+    }
+
+    /// **A field signed over the legacy form still verifies, once, and is counted** (#933) — what `publish_field` signs
+    /// in this release, and 2.44 did. Seen failing with the legacy branch of `candidate_forms` planted out.
+    #[test]
+    fn a_field_signed_over_the_legacy_form_still_verifies_and_is_counted() {
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[0x07; 32]);
+        let pk = sk.verifying_key().to_bytes();
+        let legacy = SignedField::canonical_legacy("load", &divergent_value(), 7);
+        assert_ne!(legacy, DIVERGENT_FIELD_JCS.as_bytes());
+        let f = field_signed_over(&sk, divergent_value(), 7, &legacy);
+        let before = crate::legacy_form_verified().field;
+        assert_eq!(f.verified_form_any(&[[9u8; 32], pk]), Some(FactsForm::Legacy), "a legacy-signed field did not verify");
+        assert_eq!(crate::legacy_form_verified().field, before + 1, "counted once, not once per key tried");
+        let jcs = field_signed_over(&sk, divergent_value(), 7, DIVERGENT_FIELD_JCS.as_bytes());
+        assert_eq!(jcs.verified_form_any(&[pk]), Some(FactsForm::Jcs));
+    }
+
+    /// **A forged field fails under both forms, and a swapped integer beyond 2^53 under JCS** (#933). The swap is a
+    /// guard, seen failing with `canonical_json_exact` planted to `canonical_json`.
+    #[test]
+    fn a_forged_field_fails_under_both_forms() {
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[0x07; 32]);
+        let other = ed25519_dalek::SigningKey::from_bytes(&[0x08; 32]).verifying_key().to_bytes();
+        let jcs = field_signed_over(&sk, divergent_value(), 7, DIVERGENT_FIELD_JCS.as_bytes());
+        let legacy = field_signed_over(&sk, divergent_value(), 7, &SignedField::canonical_legacy("load", &divergent_value(), 7));
+        assert_eq!(jcs.verified_form_any(&[other]), None);
+        assert_eq!(legacy.verified_form_any(&[other]), None);
+        assert_eq!(jcs.verified_form_any(&[]), None, "an empty key set verifies nothing");
+        let swapped = field_signed_over(&sk, json!(9007199254740993u64), 7, br#"{"f":"load","t":7,"v":9007199254740992}"#);
+        assert!(!swapped.verify(&sk.verifying_key().to_bytes()), "a JCS signature verified a swapped integer");
+    }
+
+    /// **A JCS-signed field is read and served** (#933): `read_verified_fields` and the domain board (`domain_facts`)
+    /// keep a field the node signed over its RFC 8785 form. Seen failing first on 549b7a6b: both dropped it as forged.
+    #[tokio::test]
+    async fn a_jcs_signed_field_is_read_and_on_the_board() {
+        let cert_dir = std::env::temp_dir().join(format!("myc-crdt-jcs-{}", alloc_port()));
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let (agent, _p) = tls_agent(None, &cert_dir).await;
+        let me = agent.node_id().to_string();
+        wait_identity(&agent, &me).await;
+        let issued_at_ms = now_ms();
+        let jcs = format!(r#"{{"f":"load","t":{issued_at_ms},"v":{{"a":2,"b":10000000000000000,"c":1000000000000000}}}}"#);
+        let sig = agent.sign_with_identity(jcs.as_bytes()).expect("a tls identity");
+        let sf = SignedField { field: "load".into(), value: divergent_value(), issued_at_ms, signature: sig.to_vec() };
+        let _ = agent.kv().set(field_key(&me, "load"), sf.encode());
+        let read = read_verified_fields(&agent, &me, 60_000).get("load").cloned();
+        let board = domain_facts(&agent, 60_000);
+        let on_board = board.iter().find(|n| n.node == me).is_some_and(|n| n.fields.iter().any(|f| f.field == "load"));
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        assert_eq!(read, Some(divergent_value()), "read_verified_fields dropped a JCS-signed field");
+        assert!(on_board, "the domain board dropped a JCS-signed field");
+    }
+
     #[tokio::test]
     async fn per_field_merge_lww_and_forgery_rejection() {
         let cert_dir = std::env::temp_dir().join(format!("myc-crdt-1-{}", alloc_port()));
@@ -272,7 +381,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let issued_at_ms = now_ms();
         let value = json!("intruder");
-        let canonical = SignedField::canonical("owner", &value, issued_at_ms);
+        let canonical = SignedField::canonical_legacy("owner", &value, issued_at_ms);
         let signature = {
             use ed25519_dalek::Signer;
             intruder.sign(&canonical).to_bytes().to_vec()

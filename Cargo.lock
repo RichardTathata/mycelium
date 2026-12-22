@@ -2351,6 +2351,7 @@ dependencies = [
  "axum 0.8.9",
  "base64 0.22.1",
  "ed25519-dalek",
+ "metrics",
  "mycelium",
  "mycelium-core",
  "reqwest 0.12.28",

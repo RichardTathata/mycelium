@@ -22,6 +22,9 @@ base64        = "0.22"
 ed25519-dalek = "3"
 # The edge endpoint mounts onto the agent's embedded gateway declared public, via `with_declared_routes`.
 axum          = "0.8"
+# The legacy-form counter (#933) through the `metrics` facade, as mycelium-reason's tripwires: a no-op without a
+# recorder, on the node's /metrics when the embedder enables mycelium's `metrics` feature.
+metrics       = "0.24"
 
 [dev-dependencies]
 # test-only: the bind-verified, process-unique port allocator (retires the free_port TOCTOU
