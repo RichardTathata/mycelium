@@ -63,7 +63,8 @@ signed echo component, invoked by discovery, and recover when one goes. CI runs 
   guarantees [`host.component_bounded`](../reference/guarantee-catalogue.md#host.component_bounded), [`host.component_no_ambient`](../reference/guarantee-catalogue.md#host.component_no_ambient) and [`host.install_signed`](../reference/guarantee-catalogue.md#host.install_signed)
   ([hosted components](hosted-components.md)), and [`host.install_namespaced`](../reference/guarantee-catalogue.md#host.install_namespaced)
   (SR5: it binds its provisioner and its publish route to `[hosts].publisher_namespaces`, and warns at start naming the
-  trusted keys no binding names — [signed catalogue](signed-catalogue.md)) — and the assessor behind the core [`stem.activation_confined`](../reference/guarantee-catalogue.md#stem.activation_confined) and
+  trusted keys no binding names, whose lines it refuses `namespace_not_bound` at both passes, the route and staging —
+  [§ 243](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5), [signed catalogue](signed-catalogue.md)) — and the assessor behind the core [`stem.activation_confined`](../reference/guarantee-catalogue.md#stem.activation_confined) and
   [`stem.activation_egress`](../reference/guarantee-catalogue.md#stem.activation_egress) (the [activation pages](declared-activation.md)); `mycelium-stem --doctor` runs the same
   attachment. Its provisioning rules are [demand-driven provisioning](demand-provisioning.md)'s.
 - **Under `secure-single-domain` (rev 7) or `secure-multi-domain` (rev 3) a stem must meet the five ids those revisions require** — `host.install_namespaced` is not one: no profile requires it yet
@@ -130,7 +131,7 @@ signed echo component, invoked by discovery, and recover when one goes. CI runs 
   `tools/{name}/{node}` entry ([§137](../guide/deprecations.md)).
 - **One set of `[[serve]]` settings per name:** two sections of one name with different settings are refused at start,
   by name — see [model serving](model-serving.md).
-- **Not built:** the catalogue is the supply chain, so `[hosts].trusted_publishers` is the posture to review; a stem's
+- **Not built:** the catalogue is the supply chain, so `[hosts].trusted_publishers` and their bindings (`[hosts].publisher_namespaces`) are the posture to review; a stem's
   placement is decided at runtime, never by the file; a stem built without `llm` refuses a unit file with a `[[serve]]`.
 - **Evidence:** the ledger row
   [every artifact-shaped co-op demo reaches the same outcome as stem nodes](../operations/what-is-proven.md#coop-demos-same-outcome-as-stems).

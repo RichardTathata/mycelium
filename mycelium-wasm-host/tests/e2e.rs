@@ -105,7 +105,7 @@ async fn fuel_budget_bounds_a_component_invocation() {
 
 #[tokio::test]
 // SR8 (deprecations.md §239): `provision_for` is deprecated on 2.x and removed at 3.0.0; this keeps its existing
-// behaviour covered until then. Its install path for new code is `resolve_trusted` then `provision`.
+// behaviour covered until then. Its install path for new code is `resolve_bound` then `provision`.
 #[allow(deprecated)]
 async fn provision_for_resolves_a_requirement_then_pulls_and_runs_the_match() {
     // The full M15→M12 path: a requirement (CapFilter) is resolved against an installable

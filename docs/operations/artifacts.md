@@ -83,8 +83,8 @@ hash) on arrival — a peer cannot substitute different bytes. That covers
 
 For *origin*, sign the catalogue entry. A publisher signs with a key
 (`InstallableEntry::signed_by(&key)`); an installer that sets
-`Provisioner::require_provenance([trusted_pubkey])` (or, installing by hand,
-chooses with `catalog.resolve_trusted(&filter, &[trusted_pubkey], &reviewers)`,
+`Provisioner::require_provenance([trusted_pubkey])` and binds the key (below) (or, installing by hand,
+chooses with `catalog.resolve_bound(&filter, &[trusted_pubkey], &bindings, &reviewers)`,
 which checks before it chooses — [§ 3](#3--how-another-node-installs-it)) refuses
 any entry not signed by a trusted publisher — even if its bytes hash correctly.
 Calling `verify_provenance` on a line some other chooser already picked is not
@@ -109,16 +109,18 @@ trusted_publishers = ["ed25519:<the data team's key>", "ed25519:<the tools team'
 ```
 
 A line whose signer is bound, but not to its namespace or name, is refused `namespace_not_bound` at
-both provisioning passes, at the publish route (403) and at staging; where two bound keys provide one
+both provisioning passes, at the publish route (403), at staging and by `resolve_bound`; where two bound keys provide one
 name, a new install takes the line of the key first in `trusted_publishers` (a node already holding
 the name from another key's line keeps it until a probe failure, a withdrawal or a restart) and the other's line is counted
 `contested` (`mycelium_artifact_publisher_contested_total`), whatever the lines' unsigned size hints
 say. In code: `Provisioner::bind_publishers` with a `PublisherBindings`, before the first round, and
-`resolve_bound` for a hand-wired choice. **A key with no binding may still provide any name in this
-release** — the stem names the unbound keys at start, and each install one starts is warned and counted
-(`mycelium_artifact_publisher_unbound_total`) — **and is refused from the next release**
-([deprecations §240](../guide/deprecations.md#240-a-publisher-is-bound-to-the-namespaces-it-may-provide-2440-sr5)).
-`host.install_namespaced` reads *enforced* once every trusted key is bound.
+`resolve_bound` for a hand-wired choice. **A trusted key with no binding provides nothing**: it has
+promised no namespace here, so every line it signs is refused `namespace_not_bound` at the same doors,
+counted (`mycelium_artifact_publisher_unbound_total{at}`, `at` ∈ `demand` · `presence` · `publish`),
+and the stem names the unbound keys once at start
+([deprecations §243](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5); in 2.44.0 such a key
+was installed and counted, [§240](../guide/deprecations.md#240-a-publisher-is-bound-to-the-namespaces-it-may-provide-2440-sr5)).
+Bind every key before upgrading. `host.install_namespaced` reads *enforced* on every signed host.
 
 ### Publishing through a gateway (A3)
 
@@ -126,10 +128,11 @@ A line the CI step already signed can be announced to a running cluster without 
 library's manifest: `POST /gateway/artifacts/publish` with `{"entry_hex": "<the manifest line>"}`
 (`entry_hex` is exactly one manifest line)
 under a bearer holding `artifact:publish` (both SDKs: `agent.artifacts().publish(line)`). The node
-verifies the line against its `[hosts].trusted_publishers` and writes it to `installable/`; the
-bytes stay at the library. It is refused by name when unsigned, untrusted, altered after signing,
-signed by a key `[hosts].publisher_namespaces` binds to other namespaces (`namespace_not_bound`),
-or when the node lists no trusted publishers (403), when the signer is a key a librarian on that
+verifies the line against its `[hosts].trusted_publishers` **and their bindings** (`[hosts].publisher_namespaces`)
+and writes it to `installable/`; the bytes stay at the library. It is refused by name when unsigned, untrusted,
+altered after signing, in a substrate namespace or naming a plumbing mark (`reserved_namespace`, ahead of the
+binding), signed by a key `[hosts].publisher_namespaces` binds to other namespaces, or binds nowhere
+(`namespace_not_bound`), or when the node lists no trusted publishers (403), when the signer is a key a librarian on that
 node manages (409 — the librarian's manifest would tombstone it at the next sync; publish to the
 library instead), or malformed (400). The stem binary mounts the route when built with the
 `gateway` feature and the hosts table names trusted publishers. The route is served by the node's
@@ -397,22 +400,27 @@ default does.
 > workflow, from the unit files through the offline check to what the fleet reports back, is
 > [capability-lifecycle.md](capability-lifecycle.md); this section is its step 4 and step 5.
 
-The installing node needs no configuration beyond being in the cluster:
+The installing node needs no configuration beyond being in the cluster and its operator's binding of the
+publisher's key (`bindings` below, what a stem reads from `[hosts].publisher_namespaces`):
 
 ```rust
 use mycelium_wasm_host::{librarian_filter, ArtifactKind, InstallableCatalog, MeshArtifactSource,
-                         WasmHost, HostState};
+                         PublisherBindings, WasmHost, HostState};
+use mycelium::capability::NamespacePattern;
 use mycelium::CapFilter;
 
 let filter = CapFilter::new("route", "optimize");
-// The gossiped catalogue, narrowed to the kind this host runs: `resolve_trusted` leaves the kind to the caller, and a
+// The gossiped catalogue, narrowed to the kind this host runs: `resolve_bound` leaves the kind to the caller, and a
 // cheaper trusted line of another kind (a blob) would otherwise be chosen and fail to instantiate every time.
 let mut catalog = InstallableCatalog::new();
 for line in InstallableCatalog::from_kv(&agent.kv()).entries() {
     if line.kind == ArtifactKind::WasmComponent { catalog.add(line.clone()); }
 }
-// Check, then choose: only lines `trusted_pub` signed, and no proposal a listed reviewer has not accepted.
-let entry = catalog.resolve_trusted(&filter, &[trusted_pub], &[]).expect("a trusted line").clone();
+// The operator's binding: `trusted_pub` may provide `route` here (a key bound nowhere provides nothing).
+let mut bindings = PublisherBindings::new();
+bindings.bind(trusted_pub, vec![NamespacePattern::parse("route")?])?;
+// Check, then choose: only lines `trusted_pub` signed inside its binding, and no proposal a listed reviewer has not accepted.
+let entry = catalog.resolve_bound(&filter, &[trusted_pub], &bindings, &[]).expect("a trusted line").clone();
 
 // Holders are DISCOVERED via the capability ring — no node-ids in installer code.
 let src = MeshArtifactSource::resolving(agent.clone(), librarian_filter(), timeout);
@@ -425,12 +433,14 @@ let mut instance = host.provision(&src, &entry.artifact, state)?;  // verify + i
 // register an rpc handler on `cap_invoke_kind(ns, name)`, advertise `entry.provides`, serve.
 ```
 
-`resolve_trusted` checks before it chooses. Choosing first — `resolve_best`, then `verify_provenance` on the one line
+`resolve_bound` checks before it chooses. Choosing first — `resolve_best`, then `verify_provenance` on the one line
 it returned — lets any member gossip an unsigned line with a smaller `size_bytes`: that line is chosen every time, the
 check refuses it every time, and the trusted line is never reached. `resolve_best` checks nothing; it is for asking
-whether the catalogue names a capability at all. `resolve_trusted` does not read what depends on the node (a runtime
+whether the catalogue names a capability at all. `resolve_bound` does not read what depends on the node (a runtime
 for the line's kind, budget, headroom), which a `Provisioner` does; `WasmHost::provision_for` is deprecated
-([deprecations § 239](../guide/deprecations.md#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-2440-sr8)).
+([deprecations § 239](../guide/deprecations.md#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-2440-sr8)),
+and so is `resolve_trusted`, which reads no binding and so chooses nothing from 2.45.0
+([§ 243](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5)).
 
 The fully wired version (publisher + installer + caller, with the serve loop) is
 [`examples/coop/src/bin/catalog.rs`](../../examples/coop/src/bin/catalog.rs).
