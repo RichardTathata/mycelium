@@ -25,6 +25,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`examples/units/*`, the coop `provisioning` demo and hand-wired installs, `first_stem_fleet`; #1072), so none
   of them is refused. *Check:* `cargo test -p mycelium-wasm-host
   --features stem,gateway --lib -- an_unbound_trusted_publisher_is_refused_at_every_door`.
+- **Both production profiles require `host.install_namespaced`** (#1076; `docs/guide/deprecations.md` §246):
+  `secure-single-domain` rev 8 (27 ids) and `secure-multi-domain` rev 4 (34). Since #1060 the guarantee resolves on
+  exactly what `host.install_signed` does, which both profiles already required, so no node the old revisions admitted
+  is refused. A stem refused for `accept_unsigned` now names both ids, and `doctor` prints the new revision.
+  **Upgrade:** move a pinned revision to rev 8 / rev 4. *Check:* `cargo test --lib --features compliance,a2a --
+  the_secure_profiles_required_set_is_pinned the_production_profiles_require_install_namespaced`.
 
 ### Changed
 

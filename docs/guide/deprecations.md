@@ -195,6 +195,7 @@ the notice.
 | 243 | an operator of a stem, or an embedder of a `Provisioner`, that trusts a publisher key it has not bound in `[hosts].publisher_namespaces` (`bind_publishers`); an embedder that mounts `artifact_router` or chooses with `resolve_trusted`; a dashboard or alert on `mycelium_artifact_publisher_unbound_total{at="install"}`, on an unbound key's `contested` count, or on the revisions of `prov.provenance`, `prov.demand_response`, `prov.presence_floor` or `host.install_namespaced`; code that reads `BindingCounts::unbound_installs` | unreleased (#1060, SR5's refusal half): `resolve_trusted` and `artifact_router` `#[deprecated(since = "2.45.0")]` | bind every trusted key to the namespaces it may provide before upgrading; `resolve_bound` and `artifact_router_with_bindings` with the same bindings; read `mycelium_artifact_publisher_unbound_total{at}` (`demand` · `presence` · `publish`) and `BindingCounts::unbound_refused` as refusals | **Yes** for `resolve_trusted` and `artifact_router` (`#[deprecated]`); **no** for the refusal, which happens at run time, though 2.44.0's start warning and counter named every key it refuses ([§243](#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5)) |
 | 244 | an operator or exporter reading the evidence journal or the audit chain, and a tool that counts its `grant.issue`, `grant.refuse` or `grant.revoke` records as the evaluator's decisions; a dashboard on `/stats`; a client sending a grant decision or revocation body over 64 KiB, or asking a grant for a tool name over 1 KiB | unreleased (#911) | nothing, to take the change; tell a refusal before the evaluator by its `checked` (`refused before the evaluator: {code}`); read the new `grant_decisions_refused` counter; keep a decision body under 64 KiB (`413` over it) and a tool name under 1 KiB (`400 tool_name_too_long`) | **No** — new evidence records and a new counter at run time ([§244](#244-a-grant-decision-refused-on-authority-grounds-before-the-evaluator-is-recorded-and-counted-unreleased-911)) |
 | 245 | a reader of `GET /stats` or a dashboard keyed on its fields; an operator of a node with `[persistence]` and an audit sink (a new journal file, and a start refused when it does not read); an operator who deletes kept, unverified audit records to free their slots; an `AuditSink` consumer; code reading `AuditSegments`; a tool that pins `audit.sink` rev 2 | unreleased (#995) | read `audit_held_slots`, `audit_skipped_runs_overflow` and `audit_linked_across_gap` (alert above 0) and `audit_head_journal_failed` and the `start()` logs naming held slots or a journal ahead of the stream; back up `{base_path}/{node}/audit/head.journal`; expect a deleted record's slot to stay skipped; read `linked_across_gap`; read `audit.sink` rev 3 | **No** — a behaviour change at a seal and at `start()`, four `/stats` fields and a field on a `#[non_exhaustive]` struct ([§245](#245-a-slot-of-the-audit-stream-that-holds-anything-but-this-nodes-record-is-never-sealed-at-auditsink-rev-3-promises-one-record-per-seq-unreleased-995)) |
+| 246 | a dashboard, alert or tool that pins `secure-single-domain` rev 7, `secure-multi-domain` rev 3 or either profile's size (26 and 33); a test or runbook that quotes a profile refusal's full text | unreleased (#1076) | move a pinned revision to rev 8 / rev 4 and a pinned size to 27 / 34; an operator under either profile does nothing: `host.install_namespaced` resolves as `host.install_signed` does, which both profiles already required | **No** — a profile revision that refuses no node the old one admitted; a refusal that already named `host.install_signed` names `host.install_namespaced` beside it ([§246](#246-the-production-profiles-require-hostinstall_namespaced-unreleased-1076)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -10984,7 +10985,7 @@ the 2.44.0 route, though the provisioner refused it anyway. It is now refused 40
   that profile admits today. Both production profiles already require `host.install_signed`, and a node that attaches
   no host policy (one that installs nothing) reads *not_applicable*. **No profile requires it yet.** Adding
   `host.install_namespaced` to `secure-single-domain` and `secure-multi-domain` is a profile revision of its own,
-  planned for after this change (#1076).
+  planned for after this change (#1076; built: [§246](#246-the-production-profiles-require-hostinstall_namespaced-unreleased-1076)).
 - **Deprecated, with `#[deprecated(since = "2.45.0")]`:** `InstallableCatalog::resolve_trusted`, `artifact_router` and the
   field `BindingCounts::unbound_installs` (read `unbound_refused`). The two functions read no binding, so with no binding every trusted key is unbound: `resolve_trusted` now chooses nothing, and
   `artifact_router` refuses every signed line 403. Replace them with `resolve_bound(filter, trusted, &bindings,
@@ -11174,5 +11175,51 @@ journal), four new `/stats` fields, a new public field on a `#[non_exhaustive]` 
   `src/agent/lifecycle.rs` (the journal opened at `start()`, the drain), `src/agent/http/node.rs` (`/stats`),
   `src/agent/http/compliance.rs` (`GET /gateway/audit`),
   `src/agent/guarantee.rs` (`audit.sink` rev 3).
+
+Wire **v12** unchanged.
+
+## 246. The production profiles require `host.install_namespaced` (unreleased, #1076)
+
+**What changes.**
+
+- **`secure-single-domain` moves to rev 8 and `secure-multi-domain` to rev 4.** Each now requires
+  `host.install_namespaced`, listed after `host.install_signed` (27 and 34 ids). Nothing else in either set changes.
+- **No node is newly refused.** Since #1060 (§243) `host.install_namespaced` rev 2 resolves on exactly what
+  `host.install_signed` does: *enforced* on a signed host (a non-empty `[hosts].trusted_publishers`, without
+  `accept_unsigned`), bound or not; *not_configured* for `accept_unsigned` or an empty list; *not_applicable* with no
+  host policy attached (an embedded node, the `mycelium` binary, a stem with no `[hosts]`). Both profiles already
+  required `host.install_signed` (rev 7 / rev 3, §234), so every node the old revisions admitted, the new ones admit.
+- **A refusal names one more id.** A stem with `accept_unsigned` (or no trusted key) under either profile was refused
+  naming `host.install_signed`; it is now refused naming `host.install_namespaced` beside it. `Provisioner::new` on a
+  node with no host policy attached lists `host.install_namespaced` among the ids the profile requires. `doctor` prints
+  the new revision.
+
+**Why.** The binding is the receiving operator's own promise about its node: whom it accepts for which namespace
+(`[hosts].publisher_namespaces`). The publisher's signature stays the publisher's promise about its bytes. Since §243 a
+key no binding names provides nothing, so the binding holds wherever installs are signed. Requiring the guarantee by
+name makes the profile's report say so: a signed install under a production profile is also a namespaced one. It adds
+no promise about another agent. G12 lets a MINOR add a requirement a deployment meets by configuration, and here none
+is needed beyond what rev 7 / rev 3 asked for.
+
+**Not covered.** The claim that no node is newly refused rests on the two resolvers staying the same. A later revision
+of `host.install_namespaced` that reads more (bindings again, as rev 1 did) would refuse nodes these revisions admit;
+`the_production_profiles_require_install_namespaced_and_refuse_no_node_rev7_admitted` fails first if one does.
+
+**Who is affected.** A dashboard, alert or tool that pins `secure-single-domain` rev 7, `secure-multi-domain` rev 3, or
+either profile's size (26 and 33); a test or runbook that quotes a profile refusal's full text. An operator under either
+profile: nothing to do.
+
+**Will the compiler tell me?** **No**, and nothing needs it to: no source change (`Profile` is a struct of constants;
+only the contents of `required` and `revision` change), no wire change, and no new refusal at `start()`.
+
+**What you do.** Move a pinned revision to rev 8 / rev 4 and a pinned size to 27 / 34.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- the_secure_profiles_required_set_is_pinned
+  the_production_profiles_require_install_namespaced_and_refuse_no_node_rev7_admitted
+  a_node_without_a_stem_reads_the_activation_ids_not_applicable`; `cargo test -p mycelium-wasm-host --lib --
+  a_stem_accepting_unsigned_entries_is_refused_under_secure_single_domain
+  a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids`.
+- **Code:** `src/agent/guarantee.rs` (`SECURE_SINGLE_DOMAIN` rev 8, `SECURE_MULTI_DOMAIN` rev 4),
+  `src/agent/host_policy.rs` (`install_namespaced`, `install_signed`, `unattached_refusal`).
 
 Wire **v12** unchanged.

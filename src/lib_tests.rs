@@ -19897,7 +19897,7 @@ async fn a_node_providing_every_requirement_starts_under_the_secure_profile() {
     a.start().await.expect("and so the profile admits the node");
     let r = a.guarantee_report();
     assert!(r.started && r.node_requirements_satisfied(), "required unmet: {:?}", r.required_unmet());
-    assert_eq!(r.profile.as_ref().map(|p| (p.name, p.revision, p.selected)), Some(("secure-single-domain", 7, true)));
+    assert_eq!(r.profile.as_ref().map(|p| (p.name, p.revision, p.selected)), Some(("secure-single-domain", 8, true)));
     // Rev 5's requirement (row F2), met by `[tls]` alone: no new setting is needed to start.
     assert_eq!(r.entry("mesh.signed_writes").unwrap().resolution.state(), "enforced");
     assert!(!cert_dir.join("ca-key.pem").exists(), "start() minted no CA key on the node");
@@ -20060,7 +20060,7 @@ async fn secure_node_under(profile: &str, tag: &str, federated: bool) -> (Gossip
 }
 
 /// Y7 review finding 6: the profile can be met. A node providing every requirement, with an edge
-/// and a client set as the runbook says, starts `Ok` under `secure-multi-domain` rev 3, every `fed.*`
+/// and a client set as the runbook says, starts `Ok` under `secure-multi-domain` rev 4, every `fed.*`
 /// node fact enforced and the three partner-side ones listed as unresolved. Seen failing first: with
 /// the edge's `max_in_flight_per_partner` planted to 0 the start was refused naming `fed.partner_slots`.
 #[cfg(all(feature = "compliance", feature = "a2a"))]
@@ -20072,7 +20072,7 @@ async fn a_node_providing_every_requirement_starts_under_the_multi_domain_profil
     a.start().await.expect("and so the profile admits the node");
     let r = a.guarantee_report();
     assert!(r.started && r.node_requirements_satisfied(), "required unmet: {:?}", r.required_unmet());
-    assert_eq!(r.profile.as_ref().map(|p| (p.name, p.revision, p.selected)), Some(("secure-multi-domain", 3, true)));
+    assert_eq!(r.profile.as_ref().map(|p| (p.name, p.revision, p.selected)), Some(("secure-multi-domain", 4, true)));
     for id in ["fed.domain_enforced", "fed.pinned", "fed.body_bound", "fed.partner_slots", "fed.caller_named", "fed.catalogue_signed", "fed.partner_egress"] {
         assert_eq!(r.entry(id).unwrap().resolution.state(), "enforced", "{id}");
     }
