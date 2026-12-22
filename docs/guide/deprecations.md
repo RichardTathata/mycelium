@@ -10983,9 +10983,8 @@ the 2.44.0 route, though the provisioner refused it anyway. It is now refused 40
   guarantee now resolves exactly as `host.install_signed` does: *not_configured* for `accept_unsigned` or an empty
   list, and *not_applicable* with no host attached. Requiring it in a production profile therefore cannot refuse a node
   that profile admits today. Both production profiles already require `host.install_signed`, and a node that attaches
-  no host policy (one that installs nothing) reads *not_applicable*. **No profile requires it yet.** Adding
-  `host.install_namespaced` to `secure-single-domain` and `secure-multi-domain` is a profile revision of its own,
-  planned for after this change (#1076; built: [§246](#246-the-production-profiles-require-hostinstall_namespaced-unreleased-1076)).
+  no host policy (one that installs nothing) reads *not_applicable*. This change alone made no profile require it; [§246](#246-the-production-profiles-require-hostinstall_namespaced-unreleased-1076),
+  in the same release, does (`secure-single-domain` rev 8, `secure-multi-domain` rev 4; #1076).
 - **Deprecated, with `#[deprecated(since = "2.45.0")]`:** `InstallableCatalog::resolve_trusted`, `artifact_router` and the
   field `BindingCounts::unbound_installs` (read `unbound_refused`). The two functions read no binding, so with no binding every trusted key is unbound: `resolve_trusted` now chooses nothing, and
   `artifact_router` refuses every signed line 403. Replace them with `resolve_bound(filter, trusted, &bindings,
@@ -11189,8 +11188,10 @@ Wire **v12** unchanged.
   `accept_unsigned`), bound or not; *not_configured* for `accept_unsigned` or an empty list; *not_applicable* with no
   host policy attached (an embedded node, the `mycelium` binary, a stem with no `[hosts]`). Both profiles already
   required `host.install_signed` (rev 7 / rev 3, §234), so every node the old revisions admitted, the new ones admit.
-- **A refusal names one more id.** A stem with `accept_unsigned` (or no trusted key) under either profile was refused
-  naming `host.install_signed`; it is now refused naming `host.install_namespaced` beside it. `Provisioner::new` on a
+- **A refusal names one more id.** A stem with `accept_unsigned` under either profile, or an embedder's attached host
+  policy with no trusted key, was refused naming `host.install_signed`; it is now refused naming
+  `host.install_namespaced` beside it. (A stem's `[hosts]` with an empty `trusted_publishers` and no `accept_unsigned`
+  never reaches the profile: `NodeCapabilityConfig::validate` refuses it by name first, `src/capability_config.rs`.) `Provisioner::new` on a
   node with no host policy attached lists `host.install_namespaced` among the ids the profile requires. `doctor` prints
   the new revision.
 
