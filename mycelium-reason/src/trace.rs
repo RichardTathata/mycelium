@@ -268,7 +268,7 @@ fn digest_records(records: &[(TraceEvent, Arc<str>, bytes::Bytes)], form: TraceD
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AnchorVerifyError {
     /// `node`'s audit stream holds no **verified** anchor record for the run — none sealed, or none whose signature
-    /// and chain link verify (a planted or altered record is not read).
+    /// verifies under the keys this node trusts for `node` (a planted or altered record is not read).
     NoAnchor,
     /// The anchor names a form this build does not know.
     UnknownForm(String),
@@ -303,11 +303,13 @@ fn anchor_detail(detail: Option<&str>) -> Option<(String, Option<serde_json::Val
     (sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()) && d.get("events")?.is_u64()).then(|| (sha.to_string(), d.get("form").cloned()))
 }
 
-/// **Check a run against the latest anchor `node` sealed for it** (#933). `node`'s audit stream is read **once** and
-/// verified as one hash-linked chain under the keys this node trusts for `node`
-/// ([`GossipAgent::trusted_identity_keys`], [`mycelium::verify_linked`]); the anchor is the latest record of that
-/// chain that is an anchor — principal `mycelium-reason`, target `reason/{run_id}`, `Invoke`, `Success`, and an anchor's
-/// detail. Any other record at that target (a denial another component sealed, an application's record) is skipped,
+/// **Check a run against the latest anchor `node` sealed for it** (#933). `node`'s audit stream is read **once**
+/// ([`GossipAgent::audit_stream`], which reads a record only at the seq it signs and only if it names `node`); the
+/// anchor is the latest record there that is `node`'s own — its signature verifies under the keys this node trusts for
+/// `node` ([`GossipAgent::trusted_identity_keys`]) — and is an anchor: principal `mycelium-reason`, target
+/// `reason/{run_id}`, `Invoke`, `Success`, and an anchor's detail. The record is checked by its own signature, which
+/// covers its seq and detail; its chain link is not needed for this decision, so an earlier slot lost or tombstoned
+/// does not hide it. A record that fails the signature (a planted or altered one) is not read. Any other record at that target (a denial another component sealed, an application's record) is skipped,
 /// not mistaken for the anchor. The form it names (`"form":"raw"`, or none for an anchor sealed by
 /// mycelium-reason 0.12.x and earlier: [`TraceDigestForm::Legacy`]) is the sealer's, not a caller's. The run is
 /// replayed from this node's view and rehashed ([`trace_digest`]) in that form. A run extended after its anchor does
@@ -315,14 +317,14 @@ fn anchor_detail(detail: Option<&str>) -> Option<(String, Option<serde_json::Val
 #[cfg(feature = "compliance")]
 pub fn verify_anchor(agent: &GossipAgent, node: &NodeId, run_id: &str) -> Result<TraceDigestForm, AnchorVerifyError> {
     let target = format!("reason/{run_id}");
-    let stream = agent.audit_stream(node);
-    let first = stream.first().ok_or(AnchorVerifyError::NoAnchor)?;
-    let linked = mycelium::verify_linked(&stream, node, &agent.trusted_identity_keys(node), first.record.seq, first.record.prev_hash).linked;
-    let (sealed, form) = stream
+    let keys = agent.trusted_identity_keys(node);
+    let (sealed, form) = agent
+        .audit_stream(node)
         .iter()
         .rev()
         .filter(|r| {
-            linked.contains(&r.record.seq)
+            r.record.node_id == *node
+                && r.verify_any(&keys)
                 && r.record.principal == ANCHOR_PRINCIPAL
                 && r.record.target == target
                 && r.record.action == mycelium::AuditAction::Invoke
@@ -675,6 +677,59 @@ mod anchor_tests {
         assert_eq!(verify_anchor(&agent, &me, "tamper-run"), Err(AnchorVerifyError::NoAnchor), "a rewritten anchor record was read");
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(&cert_dir);
+    }
+
+    /// **A lost or tombstoned earlier audit slot does not hide the anchor** (#933's review, round 2). The anchor record is
+    /// checked by its own signature under the node's trusted keys; the chain link is not needed for this decision. Read
+    /// as one chain from the stream's first record (`verify_linked` sees no store, so it crosses no gap), one deleted
+    /// earlier record marked every later one unverified. Seen failing first on 7f3e387c: `NoAnchor`.
+    #[tokio::test]
+    async fn a_tombstoned_earlier_audit_record_does_not_hide_the_anchor() {
+        let (agent, cert_dir) = tls_agent().await;
+        let me = agent.node_id().clone();
+        for i in 0..2 {
+            agent.audit(mycelium::AuditAction::Invoke, "app", format!("app/{i}"), mycelium::AuditOutcome::Success, None).unwrap();
+        }
+        let rec = TraceRecorder::new(agent.clone(), "gap-run").unwrap();
+        record_divergent_run(&rec);
+        rec.anchor().expect("anchored");
+        let app = agent.audit_stream(&me).into_iter().find(|r| r.record.target == "app/1").unwrap();
+        assert!(agent.kv().delete(mycelium::audit_key(&me, app.record.seq)));
+        let verified = verify_anchor(&agent, &me, "gap-run");
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        assert_eq!(verified, Ok(TraceDigestForm::Raw), "a tombstoned earlier slot hid the anchor");
+    }
+
+    /// **A forged anchor-shaped record is not read, and a moved copy of an older anchor is not taken for a newer one**
+    /// (#933's review, round 2). A member can write any audit slot: an anchor-shaped record later than the real anchor,
+    /// naming the legacy form and the run's legacy digest, with a signature that does not verify, is skipped; a genuine
+    /// older anchor copied into a later slot names its own signed seq, which is not that slot's
+    /// (`GossipAgent::audit_stream` reads a record only at the seq it signs), so it is not read there.
+    #[tokio::test]
+    async fn a_forged_or_moved_anchor_record_is_not_read() {
+        let (agent, cert_dir) = tls_agent().await;
+        let me = agent.node_id().clone();
+        let rec = TraceRecorder::new(agent.clone(), "forge-run").unwrap();
+        record_divergent_run(&rec);
+        rec.anchor().expect("first anchor");
+        let older = agent.audit_stream(&me).into_iter().rev().find(|r| r.record.target == "reason/forge-run").unwrap();
+        rec.record("tool_call", json!({"name": "later", "ok": true}));
+        rec.anchor().expect("second anchor");
+        let newer = agent.audit_stream(&me).into_iter().rev().find(|r| r.record.target == "reason/forge-run").unwrap();
+        // A moved copy of the older anchor in the slot after the newer one.
+        let _ = agent.kv().set(mycelium::audit_key(&me, newer.record.seq + 1), older.encode().to_vec());
+        // A forged anchor-shaped record two slots later: the legacy form, the run's legacy digest, a bad signature.
+        let mut forged = newer.clone();
+        forged.record.seq = newer.record.seq + 2;
+        let legacy = trace_digest(&agent, "forge-run", TraceDigestForm::Legacy);
+        forged.record.detail = Some(json!({ "events": 3, "sha256": hex(&legacy) }).to_string());
+        forged.sig = vec![0u8; 64];
+        let _ = agent.kv().set(mycelium::audit_key(&me, forged.record.seq), forged.encode().to_vec());
+        let verified = verify_anchor(&agent, &me, "forge-run");
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        assert_eq!(verified, Ok(TraceDigestForm::Raw), "a forged or moved anchor record was read");
     }
 
     /// **A look-alike record sealed after the anchor does not hide it** (#933's review, L2). Another component can seal

@@ -16,8 +16,8 @@ A MINOR (0.13.0): new API and a change in what `anchor()` seals. Needs no `mycel
   key and value bytes as written and replicated, length-prefixed, with no canonical form — and seals `"form":"raw"` in
   the audit detail. So no event another writer appends to the (unowned) run can make it un-anchorable, and a record
   rewritten in any byte, `2` as `2.0` included, no longer matches. New `verify_anchor(agent, node, run_id)`
-  (`compliance`) reads the node's audit stream once, verifies it as one hash-linked chain under the node's trusted
-  keys, takes the latest record there that is an anchor (`Invoke`, `Success`, an anchor's detail; a look-alike such
+  (`compliance`) reads the node's audit stream once and takes the latest record there that is the node's own (its
+  signature verifies under the node's trusted keys; an earlier lost or tombstoned slot does not matter) and an anchor (`Invoke`, `Success`, an anchor's detail; a look-alike such
   as a sealed denial is skipped) and rehashes in the form it names — the legacy form for an anchor sealed by 0.12.x
   and earlier, which names none. A hand-rolled verifier that follows 0.12.x's "rehash over each event's canonical
   bytes" recipe fails on every new anchor; use `verify_anchor`. *Check:* `cargo test -p mycelium-reason --features
