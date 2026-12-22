@@ -123,7 +123,7 @@ async fn main() {
             if wants_state {
                 let t = tick.load(Ordering::Relaxed);
                 // Alternate the rule every phase, so the contrast is the thing you watch.
-                let (rule, rule_name) = if t % 2 == 0 {
+                let (rule, rule_name) = if t.is_multiple_of(2) {
                     (Rule::LowestId, "lowest candidate id wins")
                 } else {
                     (Rule::Rendezvous, "rendezvous — hash(ring, node)")
@@ -147,12 +147,11 @@ async fn main() {
                     "spread across holders — a failover now moves one role, not all of them as a block"
                 };
 
+                let nodes_json =
+                    format!("[{}]", nodes.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(","));
                 let json = format!(
                     r#"{{"rule":"{rule_name}","lowest_id":{lowest},"nodes":{nodes_json},"rings":[{rings}],"concentration_pct":{pct},"distinct_holders":{distinct},"verdict":"{verdict}","tick":{t}}}"#,
-                    lowest = (t % 2 == 0),
-                    nodes_json = format!(
-                        "[{}]",
-                        nodes.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(",")),
+                    lowest = t.is_multiple_of(2),
                     rings = rings.join(","),
                 );
                 let resp = format!(

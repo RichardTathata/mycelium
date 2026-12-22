@@ -2582,6 +2582,19 @@ Three smaller changes came from the same review:
 - The gateway-side `a_claim_waiting_on_a_quorum_holds_up_no_other_call` keeps its 300 ms sleep. It has no deferred set,
   and a late claim there passes it vacuously but cannot fail it.
 
+**Known flake, closed (#1092, 2026-12-22): a fixed default port in the ephemeral range, not a product defect.**
+`scripts/example-case.sh cargo run --example identity_one_record --features tls,compliance` panicked *"start a:
+Io(Custom { kind: AddrInUse, error: \"the gossip listener cannot bind 127.0.0.1:57500: Address already in use (os
+error 98)\" })"* on PR #1075's CI (run 50853947656, attempt 3, the Test job), a PR that does not touch the example;
+attempts 1 and 2 of the same head passed. With `PORT` unset the example bound 57500 and 57501, inside Linux's
+ephemeral range (32768–60999), after the lib suites had drawn source ports from it, so a live or TIME_WAIT socket could
+already hold the port. Five siblings in the same job had the same shape: `coordination_integrity` (57310),
+`auditor_questions` (57700), `mcp_tool_authority` (57800, 57801), `a2a_skill_authority` (57840, 57841),
+`composed_commit` (57900, 57901). **Fixed in the examples:** unset, each port comes from `tests/support/ports.rs`'s
+`alloc_port`, one call per port; `PORT` still pins the port and the next one up. Fail-first: with a listener on each
+old default, the six old examples panicked `AddrInUse` at start; the fixed six exited 0 with the same listeners held.
+Rule: [testing](../wiki/dev/testing/testing.md), § Ports, *The same holds for an example's default port*.
+
 **Known flakes, open (seen during the v2.36.0 work, 2026-10-19; not yet investigated):**
 - `agent::exposure::tests::doors::the_shadow_profile_counts_and_holds_nothing` (Y5/Y11, the exposure policy's shadow
   rung) — *"legacy held: … the actor's history kept changing while this decision was made on it"*, once on PR #765's

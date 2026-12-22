@@ -51,8 +51,11 @@ fn note(s: impl AsRef<str>) { println!("   {}", s.as_ref()); }
 
 #[tokio::main]
 async fn main() {
-    let base: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(57500);
-    let (pa, pb) = (base, base + 1);
+    // `PORT` pins node A's port and B takes the next one up; unset, each is allocated on its own.
+    let (pa, pb) = match std::env::var("PORT").ok().and_then(|p| p.parse::<u16>().ok()) {
+        Some(base) => (base, base + 1),
+        None => (ports::alloc_port(), ports::alloc_port()),
+    };
     let node_a = NodeId::new("127.0.0.1", pa).expect("node id");
 
     // One cert dir ⇒ one CA ⇒ mutual trust. A unique dir per run keeps concurrent runs apart.
@@ -147,3 +150,8 @@ async fn main() {
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
+
+// The loopback allocator the crate's integration tests share: below the OS ephemeral range, unique in the
+// process and bind-verified. A fixed default inside that range failed CI's start with `AddrInUse` (#1092).
+#[path = "../tests/support/ports.rs"]
+mod ports;
