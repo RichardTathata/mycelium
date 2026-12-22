@@ -68,15 +68,15 @@ installs a WASM component that arrives over the mesh, and the component is bridg
   `accept_unsigned`; [`host.install_namespaced`](../reference/guarantee-catalogue.md#host.install_namespaced) — a signed
   line installs only inside its key's binding (`[hosts].publisher_namespaces`, SR5; a trusted key no binding names is
   refused from 2.45.0, [§ 243](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5), so rev 2 reads *enforced* on every signed host;
-  no profile requires it yet, [signed catalogue](signed-catalogue.md)); and the external prerequisite
+  both production profiles require it since rev 8 / rev 4, [§ 246](../guide/deprecations.md#246-the-production-profiles-require-hostinstall_namespaced-unreleased-1076), [signed catalogue](signed-catalogue.md)); and the external prerequisite
   [`host.os_bounded`](../reference/guarantee-catalogue.md#host.os_bounded) — the process's CPU share and memory, which
   only the OS bounds. The node reports them from the plain-data policy the agent that owns the host attaches **before
   `start()`** (`GossipAgent::attach_host_policy`; after it, refused by name and counted); a stem attaches it from its
   `[hosts]` (`mycelium_wasm_host::attach_before_start`, which `mycelium-stem` and its `--doctor` run). With nothing
   attached — an embedded node, the `mycelium` binary, a stem with no `[hosts]` — each reads `not_applicable`, and
   without `wasm-component` in `[hosts].kinds` the two component ids do.
-- **The production profiles require the three node-enforced ids** — `secure-single-domain` rev 7 and
-  `secure-multi-domain` rev 3 ([deprecations §234](../guide/deprecations.md#234-the-capability-hosts-confinement-2440-sr3)),
+- **The production profiles require the four node-enforced ids** — `secure-single-domain` rev 8 and
+  `secure-multi-domain` rev 4 (the three since rev 7 / rev 3, [deprecations §234](../guide/deprecations.md#234-the-capability-hosts-confinement-2440-sr3); `host.install_namespaced` since rev 8 / rev 4, [§ 246](../guide/deprecations.md#246-the-production-profiles-require-hostinstall_namespaced-unreleased-1076)),
   [guarantee report](guarantee-report.md). A stem under either is refused at `start()` without `[hosts].fuel_per_call`
   where a non-operator publisher is trusted, with `accept_unsigned`, or with `call_deadline_ms` above 60 000, naming the
   guarantee and the setting; a node that hosts nothing reads them `not_applicable` and starts. `host.os_bounded` is not
