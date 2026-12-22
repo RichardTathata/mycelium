@@ -232,6 +232,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a `Timeout` while the rival commits this node's own envelope, so nobody holds the lock for its TTL (#1116). The
   other is both nodes timing out with nothing decided, two proposers pre-empting each other through all three ballots.
   Neither is fixed here; the livelock waits on a decision.
+- **Test flake: the D1 renewal test's premise rests on P's own acceptor, not on the shared ballot key** (2026-12-22,
+  #876). `d1_a_renewal_never_adopts_a_lower_value_over_its_own` saw `consensus/ballot/leader/d1 = b′` once, but the key
+  is last-writer-wins, not a max-register: a late vote from the first election could lower it afterwards, so P renewed
+  below the fabricated foreign acceptance at b′ and then adopted it. P's acceptor now promises b′ to the other proposer,
+  so P's own prepares at or below b′ are refused and it draws above b′. The test lowers the key on purpose after its
+  wait, so it always runs that interleaving; b′ comes from P's own decided ballot; every wait and assert prints the
+  acceptor timeline. The cause is inferred from the code (the failure message was not kept). No product change.
 
 ## [2.44.0] — 2026-12-21
 

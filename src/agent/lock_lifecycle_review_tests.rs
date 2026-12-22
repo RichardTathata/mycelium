@@ -90,41 +90,88 @@ fn decided(a: &GossipAgent, slot: &str) -> u64 {
 /// **D1 (S): a renewal decides on the full report set.** P leads; C has accepted W at b′ and is
 /// partitioned; P renews at b″ > b′ on {P, X}; then, with X partitioned and C back, P renews again on
 /// {P, C}: it must keep its own leadership, not adopt W.
+///
+/// The premise b″ > b′ rests on P's own acceptor, which has promised b′ to X — not on the shared
+/// ballot key. **That key is an LWW liveness aid, not a max-register:** a voter writes it after its
+/// acceptor fsync (`src/consensus.rs`, the listener's `kv_set_returning` of `consensus_ns::BALLOT`), so
+/// a late vote from the first election can lower it after any test has seen it high (#876). The test
+/// lowers it on purpose, so that interleaving is the one it always runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn d1_a_renewal_never_adopts_a_lower_value_over_its_own() {
     let (n, _l) = mesh(3).await;
     let (p, x, c) = (&n[0], &n[1], &n[2]);
     for a in [p, x, c] { a.mesh().join_group("d1"); }
-    assert!(until(|| [p, x, c].iter().all(|a| a.mesh().group_members("d1").len() >= 3), 30_000).await);
+    assert!(until(|| [p, x, c].iter().all(|a| a.mesh().group_members("d1").len() >= 3), 30_000).await,
+        "the group never formed");
     let slot = "leader/d1";
     let first = p.consensus().elect_leader_receipt("d1").await.expect("P elects");
     assert_eq!(first.leader, *p.node_id());
-    assert!(until(|| c.consensus().consensus_get(slot).is_some(), 5_000).await);
+    assert!(until(|| c.consensus().consensus_get(slot).is_some(), 5_000).await,
+        "C never held the first decision: {}", timeline(p, c, slot));
+    // b′ from P's own decided ballot: P records it before the election returns, whereas C's gossiped
+    // `consensus/decided/` key may still be in flight.
+    let b1 = decided(p, slot);
+    let b_prime = b1 + 3;
     // C accepts W at b′ (another proposer's round that never committed), and the ballot is published.
-    let b_prime = decided(c, slot) + 3;
     let w = Envelope::new(slot, Bytes::from(x.node_id().to_string().into_bytes()), Term::Lease { ms: 60_000, expires_at_ms: wall() + 60_000 },
         b_prime, x.node_id().clone(), 1);
     let cs: Arc<str> = Arc::from(slot);
-    assert!(crate::consensus::claim_envelope(&c.task_ctx.consensus_accepted, &cs, b_prime, &w.encode(), x.node_id().id_hash(), 0));
+    assert!(crate::consensus::claim_envelope(&c.task_ctx.consensus_accepted, &cs, b_prime, &w.encode(), x.node_id().id_hash(), 0),
+        "C refused W at b′ {b_prime} (b1 {b1}): {}", timeline(p, c, slot));
+    // **The premise, in P's own memory** (#876): P's acceptor promises b′ to X — X's round at b′ was
+    // promised by P and accepted only by C. Any prepare P makes at or below b′ is then refused by its
+    // own acceptor, so renewal 1 draws above b′ whatever the gossiped ballot key says.
+    assert!(matches!(crate::consensus::prepare_slot(&p.task_ctx.consensus_accepted, &cs, b_prime, x.node_id().id_hash(), 0),
+        crate::consensus::PrepareOutcome::Promised(_)), "P's acceptor refused b′ {b_prime}: {}", timeline(p, c, slot));
     let _ = c.kv().set(format!("consensus/ballot/{slot}"), crate::consensus::encode_ballot(b_prime));
-    assert!(until(|| p.task_ctx.kv_state.store.pin().get(format!("consensus/ballot/{slot}").as_str())
-        .and_then(|e| e.data.clone()).map(|b| crate::consensus::decode_ballot(&b)) == Some(b_prime), 5_000).await);
+    assert!(until(|| ballot_key(p, slot) == b_prime, 5_000).await, "P never read b′ {b_prime}: {}", timeline(p, c, slot));
+    // The late first-election vote, made deterministic: X's write of b1 lands after P has read b′ and,
+    // with a newer stamp, wins LWW everywhere — the interleaving #876 met under load.
+    let _ = x.kv().set(format!("consensus/ballot/{slot}"), crate::consensus::encode_ballot(b1));
+    assert!(until(|| ballot_key(p, slot) == b1, 5_000).await, "P never read the late b1 {b1}: {}", timeline(p, c, slot));
     // C partitioned; P renews on {P, X}.
     withhold(c, 1, from(vec![p.node_id().id_hash(), x.node_id().id_hash()]));
     withhold(p, 1, from(vec![c.node_id().id_hash()]));
     withhold(x, 1, from(vec![c.node_id().id_hash()]));
-    let r = p.consensus().elect_leader_receipt("d1").await.expect("P renews on {P, X}");
+    let r = match p.consensus().elect_leader_receipt("d1").await {
+        Ok(r) => r,
+        Err(e) => panic!("P renews on {{P, X}}: {e:?}; {}", timeline(p, c, slot)),
+    };
     assert_eq!(r.leader, *p.node_id());
-    // C back, X partitioned; P renews on {P, C}.
-    heal(c, 1);
-    heal(p, 1);
+    let b2 = accepted_at(p, slot);
+    assert!(b2 > b_prime, "renewal 1 at b″ {b2} is not above W at b′ {b_prime} (b1 {b1}): {}", timeline(p, c, slot));
+    // X partitioned, C back; P renews on {P, C}. The new partition is installed before the old one is
+    // healed (filters are OR'd), so no frame from X slips through between the two.
     withhold(p, 2, from(vec![x.node_id().id_hash()]));
     withhold(c, 2, from(vec![x.node_id().id_hash()]));
     withhold(x, 2, from(vec![p.node_id().id_hash(), c.node_id().id_hash()]));
+    heal(c, 1);
+    heal(p, 1);
     let again = p.consensus().elect_leader_receipt("d1").await;
     assert!(matches!(&again, Ok(l) if l.leader == *p.node_id() && l.basis == crate::LeadershipBasis::Decided),
-        "the renewal adopted W over its own higher decided acceptance: {again:?}");
+        "the renewal adopted W over its own higher decided acceptance: {again:?}; b1 {b1}, b′ {b_prime}, b″ {b2}; {}",
+        timeline(p, c, slot));
     for a in [p, x, c] { a.shutdown().await; }
+}
+
+/// The shared ballot key as `a` reads it (`0` when absent).
+fn ballot_key(a: &GossipAgent, slot: &str) -> u64 {
+    a.task_ctx.kv_state.store.pin().get(format!("consensus/ballot/{slot}").as_str())
+        .and_then(|e| e.data.clone()).map(|b| crate::consensus::decode_ballot(&b)).unwrap_or(0)
+}
+
+/// The ballot `a`'s acceptor last accepted at for `slot` (`0` when none).
+fn accepted_at(a: &GossipAgent, slot: &str) -> u64 {
+    a.task_ctx.consensus_accepted.pin().get(slot).and_then(|s| s.accepted.as_ref().map(|(b, _)| *b)).unwrap_or(0)
+}
+
+/// P's and C's acceptor state and ballot key, for a failure message.
+fn timeline(p: &GossipAgent, c: &GossipAgent, slot: &str) -> String {
+    let acc = |a: &GossipAgent| a.task_ctx.consensus_accepted.pin().get(slot)
+        .map(|s| format!("promised {} to {:?}, accepted at {:?}", s.promised, s.promised_to, s.accepted.as_ref().map(|(b, _)| *b)))
+        .unwrap_or_else(|| "no slot".into());
+    format!("P [{}; key {}; decided {}], C [{}; key {}; decided {}]",
+        acc(p), ballot_key(p, slot), decided(p, slot), acc(c), ballot_key(c, slot), decided(c, slot))
 }
 
 /// **D2 (S, mixed fleet): an upgraded proposer never sets acceptances aside by `decided`.** U and O
@@ -374,15 +421,18 @@ async fn f2_a_renewal_adopts_a_higher_foreign_acceptance() {
     assert!(until(|| [p, x, c].iter().all(|a| a.mesh().group_members("f2").len() >= 3), 30_000).await);
     let slot = "leader/f2";
     p.consensus().elect_leader_receipt("f2").await.expect("P elects");
-    assert!(until(|| c.consensus().consensus_get(slot).is_some(), 5_000).await);
-    let b_prime = decided(c, slot) + 3;
+    assert!(until(|| c.consensus().consensus_get(slot).is_some(), 5_000).await,
+        "C never held the first decision: {}", timeline(p, c, slot));
+    // b′ from P's own decided ballot, recorded before the election returns (C's may be in flight).
+    let b_prime = decided(p, slot) + 3;
     let w = Envelope::new(slot, Bytes::from(x.node_id().to_string().into_bytes()), Term::Lease { ms: 60_000, expires_at_ms: wall() + 60_000 },
         b_prime, x.node_id().clone(), 1);
     let cs: Arc<str> = Arc::from(slot);
-    assert!(crate::consensus::claim_envelope(&c.task_ctx.consensus_accepted, &cs, b_prime, &w.encode(), x.node_id().id_hash(), 0));
+    assert!(crate::consensus::claim_envelope(&c.task_ctx.consensus_accepted, &cs, b_prime, &w.encode(), x.node_id().id_hash(), 0),
+        "C refused W at b′ {b_prime}: {}", timeline(p, c, slot));
     let _ = c.kv().set(format!("consensus/ballot/{slot}"), crate::consensus::encode_ballot(b_prime));
-    assert!(until(|| p.task_ctx.kv_state.store.pin().get(format!("consensus/ballot/{slot}").as_str())
-        .and_then(|e| e.data.clone()).map(|b| crate::consensus::decode_ballot(&b)) == Some(b_prime), 5_000).await);
+    // Not load-bearing (C's own claim at b′ refuses P's lower ballot, whatever the key says).
+    assert!(until(|| ballot_key(p, slot) == b_prime, 5_000).await, "P never read b′ {b_prime}: {}", timeline(p, c, slot));
     // X partitioned: P's promise quorum is {P, C}.
     withhold(p, 1, from(vec![x.node_id().id_hash()]));
     withhold(c, 1, from(vec![x.node_id().id_hash()]));
@@ -392,7 +442,7 @@ async fn f2_a_renewal_adopts_a_higher_foreign_acceptance() {
     // lineage, `Decided`, over W.
     let r = p.consensus().elect_leader_receipt("f2").await;
     assert!(!matches!(&r, Ok(l) if l.leader == *p.node_id() && l.basis == crate::LeadershipBasis::Decided),
-        "the renewal kept its own lower lineage over a higher foreign acceptance: {r:?}");
+        "the renewal kept its own lower lineage over a higher foreign acceptance: {r:?}; {}", timeline(p, c, slot));
     for a in [p, x, c] { a.shutdown().await; }
 }
 
