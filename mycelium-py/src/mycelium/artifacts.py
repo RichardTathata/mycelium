@@ -19,14 +19,18 @@ refuse the line too, §240 and §243), ``insufficient scope`` (from the auth lay
 ``librarian-managed signer`` (409 — a librarian's manifest is the truth for its key and would
 tombstone the line), ``superseded`` (409 — a newer value already holds the line's key; read it
 before publishing again, since a retry would overwrite it), ``store_full`` (507 — the node's store
-is at its live-entry cap, ``max_store_entries``; nothing was applied), ``not written`` (503 — refused
-before anything was applied, an oversized line), ``malformed entry`` (400). The two 409s are told apart by ``kind``, never by the status.
+is at its live-entry cap, ``max_store_entries``; nothing was applied), ``not written`` (503 — the KV
+write was refused before anything was applied), ``malformed entry`` (400). The two 409s are told apart by ``kind``, never by the status.
+``authentication required`` (401) comes from the auth layer. A body the route cannot read arrives as
+``http-<status>``, with no name from the gateway: a body over the route's limit (axum's default, 2 MB;
+``entry_hex`` is hex, so twice the line's size) is refused before the route runs, ``http-413``.
 
 The name a line gets depends on the node's version. ``reserved_namespace`` and the bound-nowhere
 ``namespace_not_bound`` are answered from 2.45.0 (§243). A 2.44.0 node writes a line from a key
 bound nowhere (it only counts it), writes a line naming a plumbing mark inside the signer's own
 bound namespace, and answers ``namespace_not_bound`` for a reserved line whose signer is bound
-elsewhere; its provisioner never installs a reserved line either way (§235).
+elsewhere (a librarian's own key: 409 ``librarian-managed signer`` in 2.44.0); its provisioner never
+installs a reserved line either way (§235).
 
 A ``200``'s receipt carries the line (``key``, ``artifact``, ``signer``, ``kind``, ``provides``)
 and the write's local rungs: ``operation_id``, ``application`` (``applied`` or

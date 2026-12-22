@@ -114,7 +114,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   doc named. Both now name all three and say the name depends on the node's version: `reserved_namespace`, and
   `namespace_not_bound` for a key bound nowhere, are answered from 2.45.0 (§243); a 2.44.0 node writes a line from a
   key bound nowhere, or one naming a plumbing mark inside its signer's own namespace, and names a reserved line from
-  a key bound elsewhere `namespace_not_bound`. Each SDK's refusal test pins both kinds and their 403.
+  a key bound elsewhere `namespace_not_bound` (from a librarian's own key, `409 librarian-managed signer`). Both docs
+  also stop calling `503 not written` an oversized line: a body over the route's limit is refused `413` before the
+  route runs and arrives as `http-413`; they name `401 authentication required` too. A new `mycelium-py` test reads
+  `gw_publish`'s refusals from the route's source and fails when either SDK's module doc leaves one out (seen
+  failing on the old docs, naming the two kinds); each SDK's refusal test pins both kinds, their 403 and `detail`.
 
 ## [2.44.0] — 2026-12-21
 

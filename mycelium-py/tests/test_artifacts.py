@@ -7,8 +7,10 @@ the gateway's own name for itself — `untrusted publisher` is not the same even
 from __future__ import annotations
 
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -94,7 +96,7 @@ def test_a_refusal_keeps_the_gateway_s_name_for_it(port):
         _Stub.status, _Stub.reply = status, {"error": kind, "detail": detail}
         with pytest.raises(ArtifactError) as e:
             MyceliumAgent("127.0.0.1", port).artifacts().publish(LINE)
-        assert (e.value.kind, e.value.status) == (kind, status)
+        assert (e.value.kind, e.value.status, e.value.detail) == (kind, status, detail)
 
 
 @pytest.mark.asyncio
@@ -103,3 +105,33 @@ async def test_the_async_verb_is_the_same_call(port):
     with pytest.raises(ArtifactError) as e:
         await MyceliumAgent("127.0.0.1", port).artifacts().apublish(LINE)
     assert e.value.kind == "librarian-managed signer"
+
+
+# #1080: the drift check. Every refusal `gw_publish` names must be in both SDKs' module docs, read
+# from the route's source, so a new refusal at the route fails here until the SDKs document it.
+# Skipped where the repo is not beside the package (an sdist).
+_REPO = Path(__file__).resolve().parents[2]
+_ROUTE = _REPO / "mycelium-wasm-host" / "src" / "gateway.rs"
+_TS = _REPO / "mycelium-ts" / "src" / "artifacts.ts"
+
+
+def _route_refusal_kinds() -> set[str]:
+    src = _ROUTE.read_text(encoding="utf-8")
+    start = src.index("async fn gw_publish(")
+    body = src[start : src.index("\n}\n", start)]
+    return set(re.findall(r'refuse\(\s*StatusCode::\w+,\s*"([^"]+)"', body))
+
+
+@pytest.mark.skipif(not (_ROUTE.is_file() and _TS.is_file()), reason="the route's source and the TS SDK are not beside this package")
+def test_both_sdk_docs_name_every_refusal_the_publish_route_answers():
+    import mycelium.artifacts as artifacts
+
+    kinds = _route_refusal_kinds()
+    assert {"untrusted publisher", "malformed entry", "store_full"} <= kinds, f"the extraction found too little: {kinds}"
+    ts = _TS.read_text(encoding="utf-8")
+    # A kind may wrap across doc lines: read each doc as one line (the TS one without its ` * ` gutters).
+    ts_doc = " ".join(" ".join(re.sub(r"^\s*/?\*+/?", "", line) for line in ts[: ts.index("*/")].splitlines()).split())
+    py_doc = " ".join((artifacts.__doc__ or "").split())
+    missing_py = sorted(k for k in kinds if f"``{k}``" not in py_doc)
+    missing_ts = sorted(k for k in kinds if f"`{k}`" not in ts_doc)
+    assert not missing_py and not missing_ts, f"undocumented refusals: mycelium-py {missing_py}, mycelium-ts {missing_ts}"

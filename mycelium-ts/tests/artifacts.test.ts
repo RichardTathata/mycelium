@@ -62,7 +62,7 @@ test("a refusal keeps the gateway's name for it", async () => {
   await expect(arts().publish(LINE)).rejects.toMatchObject({ kind: "store_full", status: 507 });
   // #1080: SR9's and SR5's 403s, kept snake_case as the gateway sends them (mycelium-wasm-host/src/gateway.rs).
   stub({ error: "reserved_namespace", detail: "artifact/x is a substrate namespace or a plumbing mark, which no publisher may provide (deprecations.md §235)" }, 403);
-  await expect(arts().publish(LINE)).rejects.toMatchObject({ kind: "reserved_namespace", status: 403 });
+  await expect(arts().publish(LINE)).rejects.toMatchObject({ kind: "reserved_namespace", status: 403, detail: "artifact/x is a substrate namespace or a plumbing mark, which no publisher may provide (deprecations.md §235)" });
   stub({ error: "namespace_not_bound", detail: "ed25519:cd has no binding on this node ([hosts].publisher_namespaces), so it may provide no namespace here, not route/x (deprecations.md §243)" }, 403);
-  await expect(arts().publish(LINE)).rejects.toMatchObject({ kind: "namespace_not_bound", status: 403 });
+  await expect(arts().publish(LINE)).rejects.toMatchObject({ kind: "namespace_not_bound", status: 403, detail: "ed25519:cd has no binding on this node ([hosts].publisher_namespaces), so it may provide no namespace here, not route/x (deprecations.md §243)" });
 });
