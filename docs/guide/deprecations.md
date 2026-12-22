@@ -203,6 +203,7 @@ the notice.
 | 255 | anyone holding a replay bundle (`GOSSIP_RECORD_BUNDLE_DIR`) recorded before this change from a node built with `gateway` and `tls`; a tool that reads a bundle's `choices.trace` stream by stream | unreleased (#913) | re-record the bundle with the new build; expect `stop(0ms)` on `ae/tally-heartbeat-grace` (or `ae/tally-heartbeat`) in a new trace | **No** — an old bundle diverges at run time, at the stop point, and does not replay wrongly ([§255](#255-shutdown-records-the-tally-heartbeats-stop-a-replay-bundle-of-a-gateway-and-tls-node-recorded-before-it-is-re-recorded-unreleased-913)) |
 | 251 | an operator who runs `mycelium doctor`, `mycelium-stem --doctor` or `doctor::run_attached` over a node with `[tls]` and `[persistence]`; a tool that reads `mycelium.doctor/1`'s `refusal`; a test or tool that asserts which of two refusals `start()` reports first | unreleased (#1074) | nothing, to take the change; read a doctor `refusal` at stage `preflight`, field `persistence`, `the audit head journal cannot be read: …` as the refusal `start()` would give, and treat the file as audit.md's troubleshooting row says | **No** — a new doctor finding, and a refusal `start()` already gave now given earlier ([§251](#251-mycelium-doctor-names-an-unreadable-audit-head-journal-and-start-refuses-it-at-preflight-unreleased-1074)) |
 | 257 | code that builds a `SystemStats` by struct expression; a dashboard or alert on `GET /stats` or `mycelium_consensus_*`; an operator reading `commit_conflicts` as the only consensus tripwire | unreleased (#1133 step 1) | add `consensus_split_decisions`, `consensus_split_decisions_pending` and `consensus_same_value_other_identity` to a `SystemStats` literal (or build with `..`); alert on `delta(mycelium_consensus_split_decisions[10m])` and read the evidence's cause before acting on it; read `consensus_split_undeterminable` as a report (honest failovers raise it) | **Yes** for the `SystemStats` literal; **no** otherwise — counters, gauges and a `warn!`, nothing refused ([§257](#257-a-split-decision-under-consensuslife-is-detected-counted-and-kept-unreleased-1133)) |
+| 247 | an application whose agent asks a grant (`AgentPolicy::require_grant_for`, `transition_invoking`) for a tool name over 1 KiB; a dashboard on `/stats` | unreleased (#1089) | nothing: such a request could never be answered; keep a tool that needs a grant under 1 KiB; read the new `grant_requests_refused` counter | **No** — a refusal at once instead of a wait that ended in the same `GrantNotPresented`, and a new counter ([§247](#247-an-agents-grant-request-for-a-tool-name-over-1-kib-is-refused-at-once-tool_name_too_long-unreleased-1089)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -11084,7 +11085,7 @@ refusing a decider's decision as not authoritative here is such a decision.
   own block, are `deny`.
 - **A tool name is at most 1 KiB at `POST /gateway/grants/request`** (`400 tool_name_too_long` by name), so a decision
   on a request made through that door, which names the tool twice, never nears the decision routes' 64 KiB limit. An
-  agent-side request carries a registered tool's name, which today has no length bound (`register_mcp_tool`; #1089).
+  agent-side request carried a tool's name with no length bound; since [§247](#247-an-agents-grant-request-for-a-tool-name-over-1-kib-is-refused-at-once-tool_name_too_long-unreleased-1089) it is bounded alike.
 - **`not_the_decider` resting on an absent record** — a key no certificate here names, or a consent key whose
   certificate at the mark is not on record — is recorded `indeterminate`; a signature that does not verify, a key of the
   wrong kind and a superseded key (this node's own mark) are `deny`. The answer is the same.
@@ -11722,5 +11723,48 @@ operator's quarantine come later.
 `an_acquire_whose_own_envelope_a_rival_committed_is_acquired` (`src/agent/lock_lifecycle_api_tests.rs`); and the
 carry-conflict pin in `a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_retirement_is_a_detected_conflict`
 (`src/lib_tests.rs`).
+## 247. An agent's grant request for a tool name over 1 KiB is refused at once, `tool_name_too_long` (unreleased, #1089)
+
+**What changes.** `AgentStateMachine::transition_invoking`, for a tool in `AgentPolicy::require_grant_for` whose name
+is over 1 KiB (`MAX_GRANT_TOOL_NAME_BYTES`, 1 024 bytes), now returns at once
+`PolicyViolation::GrantNotPresented("{tool}: the grant request was not written: tool_name_too_long — a tool name is at
+most 1024 bytes; this one is {n}")`, the name cut to 128 bytes in the message. No request record is written and no
+grant window is waited out. Before, the request was written and the agent waited its whole window, then returned
+`GrantNotPresented` naming no grant presented.
+
+- **One bound, both writers.** `POST /gateway/grants/request` already refused such a name `400 tool_name_too_long`
+  (§244); the door and the agent now share the constant and the check. The door's answer is unchanged.
+- **Counted.** `GET /stats` gains **`grant_requests_refused`** (`tool_name_too_long`, `store_full`), and the metric
+  **`mycelium_grant_request_refusals_total{code}`** — the agent's own requests it did not write; `store_full` is the
+  ER43 refusal at the same call site, counted now too. In memory, so zero again after a restart. The door's refusals
+  are answered to its caller and not counted.
+
+**Why.** A decision on a grant request names the tool twice (its block and the resource), and the decision and revoke
+routes refuse a body over 64 KiB with `413` before any handler runs (§244). A request for a name near 32 KiB could
+therefore only expire. The agent that writes the request is the one party that can promise to ask only for what can be
+answered, so the bound lives where the request is written. A bound where a tool is registered would not cover it: the
+agent asks for the names in its operator's `require_grant_for`, which need not be registered on this node at all.
+
+**Who is affected.** An application whose agent asks a grant for a tool name over 1 KiB: the same refusal, at once,
+naming the bound. An in-process Rust supervisor that writes a signed `…/issued` record straight into the KV, bypassing
+the decision route, could answer such a request before; it no longer gets one to answer. A dashboard on `/stats`: one
+new field.
+
+**Not covered.** The bound is what Mycelium's two writers promise about their own records, not a property of every
+record under `grant/`: any admitted member can write a request record there, and a request an older binary wrote
+still stands, is listed by `GET /gateway/grants/pending`, and expires as before. No reader-side guard is added: an
+unanswerable request harms only the party that wrote it. A tool's name is not bounded where it is registered
+(`register_mcp_tool` and its siblings; `mcp/provide` and a declared `[[mcp_bridge]]` cap names at 128 bytes).
+
+**Will the compiler tell me?** **No.** A behaviour change at run time and a new `/stats` field; the existing
+`GrantNotPresented` variant carries the refusal.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a --
+  an_agent_grant_request_for_an_over_long_tool_name_is_refused_at_once_naming_it
+  an_agent_grant_request_at_the_tool_name_bound_is_written_and_answerable
+  a_body_over_the_decision_routes_limit_is_refused_before_anything_is_recorded`.
+- **Code:** `src/agent/state_machine.rs` (`MAX_GRANT_TOOL_NAME_BYTES`, `grant_tool_name_too_long`,
+  `GrantRequestRefusals`, `await_grant`), `src/agent/http/grants.rs` (`gw_grant_request`), `src/agent/http/node.rs`
+  (`/stats`).
 
 Wire **v12** unchanged.

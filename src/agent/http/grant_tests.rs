@@ -215,6 +215,70 @@ async fn a_grant_request_the_store_refuses_fails_at_once_naming_store_full() {
     assert_eq!(ran.load(Ordering::SeqCst), 0);
 }
 
+/// **An agent's grant request for an over-long tool name is refused at once, by name, and counted** (#1089). A
+/// decision names the tool twice, so a request for a name near 32 KiB could only be answered by a decision the decision
+/// routes refuse `413`; the agent wrote it anyway and waited out its window. Now nothing is written and the refusal
+/// names the bound, the name itself cut (a multi-byte name, so the cut falls inside a char). Seen failing first on
+/// unfixed main: the request was written and the window waited out, ending "no grant presented" without the code.
+#[tokio::test]
+async fn an_agent_grant_request_for_an_over_long_tool_name_is_refused_at_once_naming_it() {
+    use crate::agent::state_machine::MAX_GRANT_TOOL_NAME_BYTES;
+    let http_port = alloc_port();
+    let (a, _journal, ran) = node(http_port).await;
+    let long = "€".repeat(MAX_GRANT_TOOL_NAME_BYTES / 3 + 1);
+    assert!(long.len() > MAX_GRANT_TOOL_NAME_BYTES);
+    let sm = a.agent_state_machine(AgentPolicy { require_grant_for: vec![long.clone()], ..policy(3_000) });
+    sm.transition(ExecutionState::Planning).await.unwrap();
+    let started = std::time::Instant::now();
+    let err = sm.transition_invoking(&long, &serde_json::json!({})).await.unwrap_err();
+    let took = started.elapsed();
+    let agent_principal = crate::agent::gateway_caller::node_principal(a.node_id());
+    let recs = crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &format!("grant/{agent_principal}/"));
+    let counted = a.task_ctx.grant_request_refusals.tool_name_too_long.load(Ordering::Relaxed);
+    let (_, stats) = supervisor(http_port, "alice-secret", reqwest::Method::GET, "/stats", None).await;
+    a.shutdown().await;
+    let PolicyViolation::GrantNotPresented(m) = &err else { panic!("{err}") };
+    assert!(m.contains("tool_name_too_long") && m.contains(&format!("at most {MAX_GRANT_TOOL_NAME_BYTES} bytes")), "named: {m}");
+    assert!(m.len() < 512, "the name is cut, not echoed whole: {} bytes", m.len());
+    assert!(recs.is_empty(), "no request was written: {recs:?}");
+    assert!(took < Duration::from_millis(1_500), "the agent waited {took:?} for a request it should not have written");
+    assert_eq!(sm.state(), ExecutionState::Planning);
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    assert_eq!(counted, 1, "the refusal is counted");
+    assert_eq!(stats["grant_requests_refused"]["tool_name_too_long"], 1, "and on /stats: {stats}");
+    assert_eq!(stats["grant_requests_refused"]["store_full"], 0, "{stats}");
+}
+
+/// **At the bound, a request is written and its decision is answered, not refused `413`** (#1089). The worst case: a
+/// name of exactly [`MAX_GRANT_TOOL_NAME_BYTES`] control characters, each escaped six-fold in JSON, named by the
+/// supervisor's decision in its block and its resource. The decision route answers it, so the bound keeps every
+/// decision under the routes' body limit; the shared check lets the name through at the agent and refuses one more.
+#[tokio::test]
+async fn an_agent_grant_request_at_the_tool_name_bound_is_written_and_answerable() {
+    use crate::agent::state_machine::{grant_tool_name_too_long, MAX_GRANT_TOOL_NAME_BYTES};
+    let at = "\u{1}".repeat(MAX_GRANT_TOOL_NAME_BYTES);
+    assert!(grant_tool_name_too_long(&at).is_none() && grant_tool_name_too_long(&format!("{at}x")).is_some(), "one check, one bound");
+    let http_port = alloc_port();
+    let (a, _journal, _ran) = node(http_port).await;
+    let sm = a.agent_state_machine(AgentPolicy { require_grant_for: vec![at.clone()], ..policy(10_000) });
+    sm.transition(ExecutionState::Planning).await.unwrap();
+    let agent_principal = crate::agent::gateway_caller::node_principal(a.node_id());
+    let (sm2, at2) = (Arc::clone(&sm), at.clone());
+    let waiting = tokio::spawn(async move { sm2.transition_invoking(&at2, &serde_json::json!({})).await });
+    let prefix = format!("grant/{agent_principal}/");
+    assert!(until(|| !crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &prefix).is_empty(), Duration::from_secs(5)).await, "the request is written");
+    let recs = crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &prefix);
+    let rec: serde_json::Value = serde_json::from_slice(&recs[0].1).unwrap();
+    let request = rec["request"].as_str().unwrap().to_string();
+    let (status, body) = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_principal}/{request}"), Some(serde_json::json!({"decision": "issue", "ttl_secs": 60}))).await;
+    let answered = waiting.await.unwrap();
+    a.shutdown().await;
+    assert_eq!(rec["tool"].as_str(), Some(at.as_str()));
+    assert_ne!(status, 413, "a decision on a request at the bound fits the decision route's body limit: {body}");
+    assert_eq!(status, 200, "{body}");
+    assert!(answered.is_ok(), "the agent's wait was answered: {answered:?}");
+}
+
 /// **Silence refuses, never proceeds** — and a plain `transition` to a grant-required tool is refused outright, since
 /// it carries no arguments to bind. The request record is written under the route-owned namespace with the digest,
 /// the rendering and the expiry; the supervisor's list shows it while it stands and not after.

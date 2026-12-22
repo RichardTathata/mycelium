@@ -621,6 +621,16 @@ impl AgentStateMachine {
         if super::client_sig::holds_unsafe_integer(arguments) {
             return Err(PolicyViolation::GrantRefused(format!("{tool}: the arguments hold an integer outside +-(2^53 - 1), which a grant cannot bind exactly: send it as a string")));
         }
+        // #1089: a decision on the request names the tool twice, so a request for an over-long name could only be
+        // answered by a decision the decision routes refuse `413`, and would expire. Not written; refused at once, by
+        // name — the name itself cut, so the error does not carry it whole.
+        if let Some(detail) = grant_tool_name_too_long(tool) {
+            self.ctx.grant_request_refusals.note(GrantRequestRefusal::ToolNameTooLong);
+            return Err(PolicyViolation::GrantNotPresented(format!(
+                "{}: the grant request was not written: tool_name_too_long — {detail}",
+                bounded(tool, GRANT_TOOL_NAME_ECHO_BYTES)
+            )));
+        }
         let digest = arguments_digest(arguments);
         let digest_hex = super::action_evaluator::hex32(&digest);
         let now_ms = self.ctx.hlc.decision_now_ms();
@@ -676,6 +686,7 @@ impl AgentStateMachine {
                 // the window for it would only end in "no grant presented". Refused at once, by name.
                 if self.write_kv(&key, record.to_string().into_bytes()) == mycelium_core::receipt::LocalApplication::Refused {
                     self.ctx.grant_decisions_spent.forget_minted(&key);
+                    self.ctx.grant_request_refusals.note(GrantRequestRefusal::StoreFull);
                     return Err(PolicyViolation::GrantNotPresented(format!(
                         "{tool}: the grant request was not written: store_full — this node's store is at its live-entry cap (max_store_entries)"
                     )));
@@ -931,6 +942,92 @@ pub(crate) struct GrantRequestFacts<'a> {
     pub(crate) renderable: &'a [String],
     pub(crate) now_ms: u64,
     pub(crate) expires_at_ms: u64,
+}
+
+/// The longest tool name a grant may be asked for (#1078's review, round 2; #1089): a decision names the tool twice (its
+/// block and the resource), so a name this long keeps every legitimate decision far under the decision routes' body
+/// limit (`GRANT_DECISION_BODY_LIMIT`, 64 KiB), even with every byte JSON-escaped six-fold. One bound for both writers of
+/// a grant request — `POST /gateway/grants/request` and the agent's [`transition_invoking`](AgentStateMachine::transition_invoking)
+/// — each checked through [`grant_tool_name_too_long`]. It is what those two writers promise about their own records,
+/// not a property of every record under `grant/`: any admitted member can write one there.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) const MAX_GRANT_TOOL_NAME_BYTES: usize = 1024;
+
+/// How much of an over-long tool name the agent's refusal echoes (#1089).
+#[cfg(all(feature = "gateway", feature = "tls"))]
+const GRANT_TOOL_NAME_ECHO_BYTES: usize = 128;
+
+/// `Some(detail)` when `tool` is longer than a grant may be asked for ([`MAX_GRANT_TOOL_NAME_BYTES`]); the one check
+/// both writers of a grant request make.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) fn grant_tool_name_too_long(tool: &str) -> Option<String> {
+    (tool.len() > MAX_GRANT_TOOL_NAME_BYTES).then(|| format!("a tool name is at most {MAX_GRANT_TOOL_NAME_BYTES} bytes; this one is {}", tool.len()))
+}
+
+/// `s`, cut to at most `max` bytes on a char boundary, with `…` where it was cut.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) fn bounded(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
+}
+
+/// Why the agent did not write a grant request it would otherwise have waited on (#1089): a closed set.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GrantRequestRefusal {
+    /// The tool's name is over [`MAX_GRANT_TOOL_NAME_BYTES`].
+    ToolNameTooLong,
+    /// This node's store refused the write: it is at its live-entry cap (ER43's review, M2).
+    StoreFull,
+}
+
+#[cfg(all(feature = "gateway", feature = "tls"))]
+impl GrantRequestRefusal {
+    /// The code `/stats` and the metric name it under.
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::ToolNameTooLong => "tool_name_too_long",
+            Self::StoreFull => "store_full",
+        }
+    }
+}
+
+/// The agent's grant requests refused before they were written, by code (#1089): `GET /stats`
+/// `grant_requests_refused`; the metric `mycelium_grant_request_refusals_total{code}`. In memory, so zero again after
+/// a restart. The HTTP door's refusals are answered to its caller and not counted here.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[derive(Default)]
+pub(crate) struct GrantRequestRefusals {
+    pub(crate) tool_name_too_long: std::sync::atomic::AtomicU64,
+    pub(crate) store_full: std::sync::atomic::AtomicU64,
+}
+
+#[cfg(all(feature = "gateway", feature = "tls"))]
+impl GrantRequestRefusals {
+    /// Count one refusal.
+    pub(crate) fn note(&self, why: GrantRequestRefusal) {
+        let counter = match why {
+            GrantRequestRefusal::ToolNameTooLong => &self.tool_name_too_long,
+            GrantRequestRefusal::StoreFull => &self.store_full,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("mycelium_grant_request_refusals_total", "code" => why.code()).increment(1);
+    }
+
+    /// Every code with its count, as `/stats` serves it.
+    pub(crate) fn snapshot(&self) -> serde_json::Value {
+        serde_json::json!({
+            GrantRequestRefusal::ToolNameTooLong.code(): self.tool_name_too_long.load(Ordering::Relaxed),
+            GrantRequestRefusal::StoreFull.code(): self.store_full.load(Ordering::Relaxed),
+        })
+    }
 }
 
 /// The request record (`mycelium.grant-request/1`) a supervisor's door reads: the resource is `tool:{tool}@{node}`,
