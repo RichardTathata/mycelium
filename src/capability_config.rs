@@ -1291,8 +1291,8 @@ pub struct HostsDecl {
     /// field of the signed line. A line whose signer is bound, but not to its namespace or name, is refused
     /// `namespace_not_bound`; where two bound keys hold lines for one name, a new install takes the line of the key
     /// first in `trusted_publishers` (a held install stays). Like `trusted_publishers`, read at start: SIGHUP does not re-read it.
-    /// A trusted key it does not name may still provide any name — counted and warned in this release, refused from the
-    /// next (`deprecations.md` §240) — and reads `host.install_namespaced` *not_configured*. `validate()` refuses a key
+    /// A trusted key it does not name provides nothing: every line it signs is refused `namespace_not_bound`, counted
+    /// and warned (#1060, `deprecations.md` §243; in 2.44.0 it was admitted and counted, §240). `validate()` refuses a key
     /// that is not in `trusted_publishers`, one bound twice or to nothing, and a malformed pattern, each by name.
     #[serde(default)]
     pub publisher_namespaces: BTreeMap<String, Vec<String>>,

@@ -261,11 +261,18 @@ pub enum TrustListError {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BindingCounts {
-    /// Installs started from a line whose trusted signer no binding names (allowed this release; `deprecations.md` §240).
+    /// **Retired: always 0 from 2.45.0.** In 2.44.0, the installs started from a line whose trusted signer no binding
+    /// named (§240); from 2.45.0 such a line is refused, counted in [`unbound_refused`](Self::unbound_refused)
+    /// (`deprecations.md` §243). Kept so a reader built against 2.44.0 still compiles; removed at 3.0.
+    #[deprecated(since = "2.45.0", note = "always 0: a trusted key no binding names is refused from 2.45.0, not installed; read `unbound_refused` (deprecations.md §243)")]
     pub unbound_installs: u64,
+    /// Lines refused `namespace_not_bound` because their trusted signer is bound nowhere (#1060, §243) — a subset of
+    /// [`namespace_not_bound`](Self::namespace_not_bound), which counts every such refusal.
+    pub unbound_refused: u64,
     /// Lines not installed because a bound key earlier in the trusted list holds their name.
     pub contested: u64,
-    /// Lines refused because their signer is bound, but not to their namespace or name.
+    /// Lines refused `namespace_not_bound`: their signer is bound, but not to their namespace or name, or (from 2.45.0)
+    /// bound nowhere.
     pub namespace_not_bound: u64,
 }
 
@@ -375,10 +382,11 @@ pub struct Provisioner {
     /// a real load. Empty = no proposal is ever loadable here (it can still shadow).
     trusted_reviewers: Vec<[u8; 32]>,
     /// SR5: the namespaces (or `ns/name`s) each trusted key may provide here ([`bind_publishers`](Self::bind_publishers)).
-    /// Empty = every trusted key is unbound: it may provide any name, counted (this release; `deprecations.md` §240).
+    /// Empty = every trusted key is unbound: each provides nothing, its lines refused `namespace_not_bound` (#1060,
+    /// `deprecations.md` §243).
     publisher_bindings: PublisherBindings,
-    /// SR5's three counts ([`binding_counts`](Self::binding_counts)); their metrics are counted beside them.
-    unbound_installs: AtomicU64,
+    /// SR5's counts ([`binding_counts`](Self::binding_counts)); their metrics are counted beside them.
+    unbound_refused: AtomicU64,
     contested:        AtomicU64,
     not_bound:        AtomicU64,
     /// Skip entries whose `size_bytes` hint exceeds this (node-local install budget). `None` =
@@ -524,7 +532,7 @@ impl Provisioner {
             trusted_publishers: Vec::new(),
             trusted_reviewers: Vec::new(),
             publisher_bindings: PublisherBindings::default(),
-            unbound_installs: AtomicU64::new(0),
+            unbound_refused: AtomicU64::new(0),
             contested: AtomicU64::new(0),
             not_bound: AtomicU64::new(0),
             install_budget_bytes: None,
@@ -823,6 +831,10 @@ impl Provisioner {
     /// but not origin; with it, an unsigned or untrusted-signer artifact is refused even if its
     /// bytes hash correctly.
     ///
+    /// **A trusted key installs nothing until [`bind_publishers`](Self::bind_publishers) binds it** (#1060,
+    /// `deprecations.md` §243): a line is installed only inside its signer's binding, so a provisioner that calls this
+    /// and not `bind_publishers` installs no signed line at all.
+    ///
     /// **SR7: call it before the first [`provision_round`](Self::provision_round).** After it, the call is refused
     /// ([`TrustListError::FixedAfterFirstRound`]) and the list is unchanged: a round reads provenance only for a new
     /// install, so a narrowed list in process would leave what the old list admitted serving. A change of list —
@@ -846,17 +858,19 @@ impl Provisioner {
     /// the operator's promise about its own node, read here, never a field of the signed line. Read for a line whose
     /// provenance verified under [`require_provenance`](Self::require_provenance)'s keys:
     ///
-    /// - a line whose signer is **bound, but not to its namespace or name**, is refused at both passes,
-    ///   `namespace_not_bound` — traced (`prov.demand_response`, `prov.presence_floor`) and counted
-    ///   (`mycelium_artifact_namespace_not_bound_total{pass}`);
+    /// - a line whose signer is **bound, but not to its namespace or name**, or **bound nowhere** (a trusted key no
+    ///   binding names: it has promised no namespace here — from 2.45.0, #1060, `deprecations.md` §243), is refused at
+    ///   both passes, `namespace_not_bound` — traced (`prov.demand_response`, `prov.presence_floor`) and counted
+    ///   (`mycelium_artifact_namespace_not_bound_total{pass}`; an unbound key's also
+    ///   `mycelium_artifact_publisher_unbound_total{at=pass}`);
     /// - where **two bound keys** hold lines for one name, the line of the key that comes first in the trusted list is
     ///   the one installed, and the other key's is refused `contested`
     ///   (`mycelium_artifact_publisher_contested_total{pass}`) — decided per name, on the lines, so every node with
     ///   the same lists picks the same key's line for a new install, even one that cannot host that key's line itself. A
-    ///   trusted key with no binding loses a name a bound key holds;
-    /// - a trusted key with **no binding** may still provide any name in this release; each install it starts is
-    ///   warned and counted (`mycelium_artifact_publisher_unbound_total{at="install"}`), and from the next release it is
-    ///   refused (`deprecations.md` §240).
+    ///   trusted key with no binding provides nothing, so it holds no name.
+    ///
+    /// So a provisioner that calls [`require_provenance`](Self::require_provenance) and not this installs no signed
+    /// line: every trusted key is unbound. The first round warns once for each unbound trusted key.
     ///
     /// Like the trust lists (SR7), set it before the first [`provision_round`](Self::provision_round): after it the call
     /// is refused and the bindings are unchanged. A bound key that is not in the trusted list binds nothing; the first
@@ -876,8 +890,17 @@ impl Provisioner {
 
     /// SR5 (review round 1, L2): once, at the first round, a warning for each bound key that is not in the trusted list —
     /// it binds nothing (a binding is read only for a line whose provenance verified under that list). Not refused: an
-    /// embedder may bind before it settles its list, and the binding of an untrusted key can widen nothing.
+    /// embedder may bind before it settles its list, and the binding of an untrusted key can widen nothing. And (#1060)
+    /// one for each trusted key no binding names, whose every line is refused.
     fn warn_bindings_outside_the_trust_list(&self) {
+        // #1060: and for each trusted key no binding names — every line it signs is refused here.
+        for key in self.publisher_bindings.unbound(&self.trusted_publishers) {
+            let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+            tracing::warn!(key = %format!("ed25519:{hex}"),
+                "a trusted publisher key no binding names (Provisioner::bind_publishers, [hosts].publisher_namespaces) \
+                 provides nothing here: every line it signs is refused namespace_not_bound (deprecations.md §243) — bind \
+                 it to the namespaces it may provide");
+        }
         for (key, patterns) in self.publisher_bindings.bound() {
             if !self.trusted_publishers.contains(key) {
                 let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
@@ -889,11 +912,14 @@ impl Provisioner {
         }
     }
 
-    /// SR5: how many installs an unbound trusted key started, how many lines lost their name to a bound key that
-    /// comes first (`contested`), and how many were refused `namespace_not_bound` — events, once per line per round.
+    /// SR5: how many lines lost their name to a bound key that comes first (`contested`), how many were refused
+    /// `namespace_not_bound`, and of those how many because their key is bound nowhere (`unbound_refused`) — events,
+    /// once per line per round.
     pub fn binding_counts(&self) -> BindingCounts {
+        #[allow(deprecated)] // the retired field, kept at 0 for 2.44.0's readers
         BindingCounts {
-            unbound_installs: self.unbound_installs.load(Ordering::Relaxed),
+            unbound_installs: 0,
+            unbound_refused: self.unbound_refused.load(Ordering::Relaxed),
             contested: self.contested.load(Ordering::Relaxed),
             namespace_not_bound: self.not_bound.load(Ordering::Relaxed),
         }
@@ -906,27 +932,41 @@ impl Provisioner {
     }
 
     /// SR5: the stem's staging pulls no bytes of a line every round here refuses `namespace_not_bound` — one whose
-    /// provenance verifies (so the signer is the key, not a claim) and whose key is bound elsewhere.
+    /// provenance verifies (so the signer is the key, not a claim) and whose key is bound elsewhere or (#1060) bound
+    /// nowhere.
     pub(crate) fn refused_by_binding(&self, entry: &InstallableEntry) -> bool {
-        !self.publisher_bindings.is_empty()
-            && !self.trusted_publishers.is_empty()
+        !self.trusted_publishers.is_empty()
             && entry.verify_provenance(&self.trusted_publishers)
-            && self.standing(entry) == PublisherStanding::NotBound
+            && self.standing(entry).refuses()
     }
 
-    /// SR5: whether this provisioner binds every key the attached policy binds, to the same patterns (as sets). A key
-    /// the provisioner binds and the policy does not is stricter, not looser, and passes.
+    /// SR5: whether this provisioner's bindings are the attached policy's — the receiving operator's standing promise,
+    /// which the embedder's provisioner may not widen. Two directions:
+    /// - every key the policy binds is bound here, to the same patterns (as sets);
+    /// - **every trusted key bound here is bound by the policy** (#1060 review round 1, M1). Since #1060 an unbound key
+    ///   provides nothing, so binding a key the policy leaves unbound *widens* what installs, while
+    ///   `host.install_namespaced` reads the policy. (Before #1060 such a key could provide any name, so binding it was
+    ///   stricter; this comment said so.) A key bound here that this provisioner does not trust binds nothing and is
+    ///   not read.
     fn binds_as(&self, policy: &mycelium::HostPolicy) -> bool {
-        policy.publisher_namespaces.iter().all(|(k, patterns)| {
+        let policy_keys: Vec<[u8; 32]> =
+            policy.publisher_namespaces.keys().filter_map(|k| crate::tools::publisher_from_str(k).ok()).collect();
+        let same = policy.publisher_namespaces.iter().all(|(k, patterns)| {
             let Ok(key) = crate::tools::publisher_from_str(k) else { return false };
             let want: HashSet<mycelium::capability::NamespacePattern> =
                 patterns.iter().filter_map(|p| mycelium::capability::NamespacePattern::parse(p).ok()).collect();
             self.publisher_bindings.patterns(&key).is_some_and(|have| have.iter().cloned().collect::<HashSet<_>>() == want)
-        })
+        });
+        let no_wider = self
+            .publisher_bindings
+            .bound()
+            .filter(|(k, _)| self.trusted_publishers.contains(k))
+            .all(|(k, _)| policy_keys.contains(k));
+        same && no_wider
     }
 
     /// SR5: per capability name, the trusted-list rank of the first bound key holding a loadable line for it this round.
-    /// A name with none is absent: no bound key holds it, and unbound keys' lines compete as before.
+    /// A name with none is absent: no bound key holds it (an unbound key's line is refused before it could compete).
     fn name_holders(&self, entries: &[InstallableEntry]) -> HashMap<(Arc<str>, Arc<str>), usize> {
         if self.publisher_bindings.is_empty() {
             return HashMap::new();
@@ -949,8 +989,17 @@ impl Provisioner {
             .is_some_and(|&rank| self.standing(entry) != PublisherStanding::Bound { rank })
     }
 
+    /// #1060: whether a line of this standing is refused `namespace_not_bound` here — its signer bound elsewhere or
+    /// nowhere — **unless the line is in a substrate namespace or names a plumbing mark**, which eligibility refuses
+    /// `reserved_namespace` for every publisher (SR9): the refusal no binding could lift is the one named. (Before
+    /// #1060 an unbound key's such line reached eligibility and was named so; this keeps that name now that the key is
+    /// refused too, and gives a key bound elsewhere the same one.)
+    fn refused_by_standing(&self, standing: PublisherStanding, entry: &InstallableEntry) -> bool {
+        standing.refuses() && !mycelium::capability::is_reserved_for_the_substrate(&entry.provides.namespace, &entry.provides.name)
+    }
+
     /// SR5 at the demand pass, for a line this node would otherwise act on: `namespace_not_bound` when its signer is
-    /// bound elsewhere; `contested` when it is loadable and a bound key earlier in the trusted list holds its name (a
+    /// bound elsewhere or (#1060) bound nowhere; `contested` when it is loadable and a bound key earlier in the trusted list holds its name (a
     /// proposal holds no name and is never contested). Counted; the caller traces the reason.
     fn binding_refusal(
         &self,
@@ -960,8 +1009,8 @@ impl Provisioner {
         entry: &InstallableEntry,
         pass: &'static str,
     ) -> Option<&'static str> {
-        if standing == PublisherStanding::NotBound {
-            self.count_not_bound(pass, entry);
+        if self.refused_by_standing(standing, entry) {
+            self.count_not_bound(pass, standing, entry);
             Some("namespace_not_bound")
         } else if loadable && self.is_contested(holders, entry) {
             self.count_contested(pass, entry);
@@ -971,11 +1020,20 @@ impl Provisioner {
         }
     }
 
-    fn count_not_bound(&self, pass: &'static str, entry: &InstallableEntry) {
+    /// A `namespace_not_bound` refusal: every one counted under `namespace_not_bound`; one whose key is bound nowhere
+    /// also under `unbound_refused` and `mycelium_artifact_publisher_unbound_total{at=pass}` (#1060, §243).
+    fn count_not_bound(&self, pass: &'static str, standing: PublisherStanding, entry: &InstallableEntry) {
         self.not_bound.fetch_add(1, Ordering::Relaxed);
         metrics::counter!("mycelium_artifact_namespace_not_bound_total", "pass" => pass).increment(1);
-        tracing::debug!(pass, ns = %entry.provides.namespace, name = %entry.provides.name,
-            "a line signed by a publisher bound to other namespaces is not installed (namespace_not_bound)");
+        if standing == PublisherStanding::Unbound {
+            self.unbound_refused.fetch_add(1, Ordering::Relaxed);
+            metrics::counter!("mycelium_artifact_publisher_unbound_total", "at" => pass).increment(1);
+            tracing::debug!(pass, ns = %entry.provides.namespace, name = %entry.provides.name,
+                "a line signed by a trusted publisher no binding names is not installed (namespace_not_bound): bind the key in [hosts].publisher_namespaces");
+        } else {
+            tracing::debug!(pass, ns = %entry.provides.namespace, name = %entry.provides.name,
+                "a line signed by a publisher bound to other namespaces is not installed (namespace_not_bound)");
+        }
     }
 
     fn count_contested(&self, pass: &'static str, entry: &InstallableEntry) {
@@ -985,16 +1043,6 @@ impl Provisioner {
             "a bound publisher earlier in the trusted list holds this name: this line is not installed (contested)");
     }
 
-    /// SR5: an install an unbound trusted key started — allowed in this release, warned and counted; refused from the
-    /// next (`deprecations.md` §240).
-    fn count_unbound_install(&self, entry: &InstallableEntry) {
-        self.unbound_installs.fetch_add(1, Ordering::Relaxed);
-        metrics::counter!("mycelium_artifact_publisher_unbound_total", "at" => "install").increment(1);
-        tracing::warn!(ns = %entry.provides.namespace, name = %entry.provides.name,
-            signer = %entry.signer.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-            "installing a line whose publisher key no binding names: it may provide any name here — bind it in \
-             [hosts].publisher_namespaces; an unbound key is refused from the next release (deprecations.md §240)");
-    }
 
     /// Attach the decision trace (plan I5). Every decision `provision_round` makes is then recorded
     /// from the values it already produced — nothing is re-evaluated, no decision changes — and never
@@ -1757,14 +1805,10 @@ impl Provisioner {
                     }
                     continue;
                 }
-                let unbound = (standing == PublisherStanding::Unbound).then(|| entry.clone());
                 let outcome = self.try_start_install_as(entry, true);
                 if outcome == StartOutcome::Started {
                     metrics::counter!("mycelium_artifact_shadow_installs_total").increment(1);
                     started += 1;
-                    if let Some(e) = &unbound {
-                        self.count_unbound_install(e);
-                    }
                 }
                 self.record_start(&target, "prov.demand_response", "unmet_demand_shadow", outcome, inputs());
                 continue;
@@ -1798,13 +1842,9 @@ impl Provisioner {
                 }
                 continue;
             }
-            let unbound = (standing == PublisherStanding::Unbound).then(|| entry.clone());
             let outcome = self.try_start_install_as(entry, false);
             if outcome == StartOutcome::Started {
                 started += 1;
-                if let Some(e) = &unbound {
-                    self.count_unbound_install(e);
-                }
             }
             self.record_start(&target, "prov.demand_response", "unmet_demand_live", outcome, inputs());
         }
@@ -1876,22 +1916,22 @@ impl Provisioner {
                 }
                 continue;
             }
-            // SR5: a line whose signer is bound elsewhere is refused by name; of the rest, only the lines of the bound
+            // SR5: a line whose signer is bound elsewhere, or (#1060) bound nowhere, is refused by name; of the rest, only the lines of the bound
             // key that holds the name (first in the trusted list) are candidates — the demand pass's reading. Read
             // after the name-held check, so a node that already holds the name counts nothing (review round 1, M2): as
             // on the demand pass, counted only where the floor would otherwise act.
             candidates.retain(|e| {
-                let bound_elsewhere = self.standing(e) == PublisherStanding::NotBound;
-                if bound_elsewhere {
-                    self.count_not_bound("presence", e);
+                let refused = self.refused_by_standing(self.standing(e), e);
+                if refused {
+                    self.count_not_bound("presence", self.standing(e), e);
                 }
-                !bound_elsewhere
+                !refused
             });
             if candidates.is_empty() {
                 if let Some(t) = self.round_trace() {
                     t.record("prov.presence_floor", OutcomeKind::Refusal, "namespace_not_bound", target, inputs(), None);
                 }
-                continue; // every trusted line is signed by a key bound to other namespaces
+                continue; // every trusted line is signed by a key bound to other namespaces, or bound nowhere
             }
             candidates.retain(|e| {
                 let contested = self.is_contested(&holders, e);
@@ -1959,13 +1999,9 @@ impl Provisioner {
                 }
                 continue;
             }
-            let unbound = (self.standing(&entry) == PublisherStanding::Unbound).then(|| entry.clone());
             let outcome = self.try_start_install_as(entry, false);
             if outcome == StartOutcome::Started {
                 started += 1;
-                if let Some(e) = &unbound {
-                    self.count_unbound_install(e);
-                }
             }
             self.record_start(&target, "prov.presence_floor", "below_floor", outcome, inputs());
         }
@@ -2608,6 +2644,15 @@ mod tests {
         assert_eq!(prov.eligibility(&entry), Err("policy_provenance"), "a trusted key the policy does not list is looser");
         prov.require_provenance(vec![key]).expect("before the first round");
         assert_eq!(prov.eligibility(&entry), Ok(()), "the policy's own keys");
+        // #1060 review round 1, M1: the policy binds nothing, so its trusted key provides nothing. A provisioner that
+        // binds the key widens what installs beyond the report: `policy_binding`. Seen failing first with `binds_as`
+        // checking only the policy's keys, as it did (`Ok(())`).
+        let mut wider = PublisherBindings::new();
+        wider.bind(key, vec![mycelium::capability::NamespacePattern::parse("text").unwrap()]).unwrap();
+        prov.bind_publishers(wider).expect("before the first round");
+        assert_eq!(prov.eligibility(&entry), Err("policy_binding"), "a binding the policy does not make is looser");
+        prov.bind_publishers(PublisherBindings::new()).expect("before the first round");
+        assert_eq!(prov.eligibility(&entry), Ok(()), "unbound, as the policy is");
 
         // SR5: a policy that binds the key to namespaces, and a provisioner that does not bind it to the same ones, is
         // looser than the report (`host.install_namespaced` would read a binding nothing enforces): `policy_binding`.
@@ -2762,7 +2807,7 @@ mod tests {
                     .signed_by(&trusted),
             );
             let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-            prov.require_provenance(vec![trusted.verifying_key().to_bytes()]).expect("before the first round");
+            trust_bound(&mut prov, vec![trusted.verifying_key().to_bytes()]);
             prov.supervise(CapFilter::new("text", "echo"), 1);
             if case == "untrusted, naming a hosted artifact" {
                 // This node already holds `bad`, as something else (a reservation stands in for it).
@@ -2792,7 +2837,7 @@ mod tests {
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), bad).signed_by(&stranger));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![trusted.verifying_key().to_bytes()]).expect("before the first round");
+        trust_bound(&mut prov, vec![trusted.verifying_key().to_bytes()]);
         prov.supervise(CapFilter::new("text", "echo"), 1);
         let sink = Arc::new(mycelium::decision::DecisionSink::default());
         prov.with_decision_trace(Arc::clone(&sink));
@@ -3176,7 +3221,7 @@ mod tests {
         unsigned_cat.add(InstallableEntry::new(Capability::new("text", "echo"), id));
         let mut p1 = Provisioner::new(
             Arc::clone(&agent), Arc::clone(&host), unsigned_cat, Arc::clone(&source), 1.0).expect("provisioner");
-        p1.require_provenance(vec![trusted]).expect("before the first round");
+        trust_bound(&mut p1, vec![trusted]);
         p1.supervise(CapFilter::new("text", "echo"), 1);
         assert_eq!(p1.provision_round(), 0, "unsigned artifact refused under provenance policy");
         assert_eq!(p1.hosted_count(), 0);
@@ -3185,7 +3230,7 @@ mod tests {
         let mut signed_cat = InstallableCatalog::new();
         signed_cat.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&sk));
         let mut p2 = Provisioner::new(Arc::clone(&agent), host, signed_cat, source, 1.0).expect("provisioner");
-        p2.require_provenance(vec![trusted]).expect("before the first round");
+        trust_bound(&mut p2, vec![trusted]);
         p2.supervise(CapFilter::new("text", "echo"), 1);
         assert_eq!(p2.provision_round(), 1, "trusted-signed artifact starts installing");
         wait_live(&p2, 1).await;
@@ -3223,7 +3268,7 @@ mod tests {
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), echo).signed_by(&operator));
 
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![operator_key, author_key]).expect("before the first round");
+        trust_bound(&mut prov, vec![operator_key, author_key]);
         prov.set_fuel_policy(FuelPolicy {
             operator_publishers: vec![operator_key],
             agent_budget: Some(AGENT_BUDGET),
@@ -3291,7 +3336,7 @@ mod tests {
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "spin"), spin).signed_by(&author));
         let mut prov = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![author.verifying_key().to_bytes()]).expect("before the first round");
+        trust_bound(&mut prov, vec![author.verifying_key().to_bytes()]);
         if budget.is_some() {
             prov.set_fuel_policy(FuelPolicy { operator_publishers: vec![], agent_budget: budget, operator_budget: None });
         }
@@ -3543,7 +3588,7 @@ mod tests {
         catalog.add(proposed.clone());
 
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![author.verifying_key().to_bytes()]).expect("before the first round");
+        trust_bound(&mut prov, vec![author.verifying_key().to_bytes()]);
         prov.require_reviewers(vec![reviewer.verifying_key().to_bytes()]).expect("before the first round");
 
         let _req = agent.capabilities().declare_requirement(CapFilter::new("text", "echo"), Duration::from_secs(30));
@@ -3639,7 +3684,7 @@ mod tests {
         catalog.add(proposed.clone());
 
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![author.verifying_key().to_bytes()]).expect("before the first round");
+        trust_bound(&mut prov, vec![author.verifying_key().to_bytes()]);
         prov.require_reviewers(vec![reviewer.verifying_key().to_bytes()]).expect("before the first round");
 
         let _req = agent.capabilities().declare_requirement(CapFilter::new("tool", "echo"), Duration::from_secs(30));
@@ -5882,7 +5927,7 @@ mod tests {
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id));
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&stranger));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog.clone(), Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![trusted.verifying_key().to_bytes()]).expect("before the first round");
+        trust_bound(&mut prov, vec![trusted.verifying_key().to_bytes()]);
         let _req = declare_and_await_demand(&agent, "text", "echo").await;
         for round in 0..3 {
             assert_eq!(prov.provision_round(), 0, "round {round}: demand alone started an install");
@@ -5921,33 +5966,88 @@ mod tests {
         agent.shutdown().await;
     }
 
-    /// SR4, authorisation by namespace — **reworked by SR5, in the open.** SR4 pinned that any trusted publisher may
-    /// provide any `(ns, name)` and that between two trusted lines for one name an unsigned hint chooses. SR5 binds a
-    /// publisher to the namespaces it may provide (`bind_publishers`, a stem's `[hosts].publisher_namespaces`), and in
-    /// this release a key with **no** binding keeps the old reading — counted, refused from the next release
-    /// (`deprecations.md` §240). So this test now pins the unbound case only: two trusted keys, neither bound, each
-    /// signs a line providing `text/echo`; the second's `size_bytes` is lowered after signing (outside the signature,
-    /// so it still verifies); the presence floor installs the second publisher's bytes, as before, and the install is
-    /// counted as an unbound key's (`binding_counts().unbound_installs`, `mycelium_artifact_publisher_unbound_total`).
-    /// Once the keys are bound, the hint no longer chooses: the first key in the trusted list holds the name
-    /// (`two_bound_publishers_for_one_name_install_the_first_in_trusted_order_and_count_the_other`). The ranking half
-    /// among one key's own lines is critique plan CR7 item 2. (Was
-    /// `any_trusted_publisher_may_provide_any_name_and_an_unsigned_hint_chooses_between_them`.)
+    /// SR4, authorisation by namespace — **reworked by SR5, then flipped by #1060, in the open.** SR4 pinned that any
+    /// trusted publisher may provide any `(ns, name)`. SR5 (2.44.0) bound a publisher to the namespaces it may provide
+    /// and let a key with **no** binding keep the old reading, counted (§240); this release refuses it (§243): an
+    /// unbound key has promised no namespace here, so the node accepts its lines nowhere. Two trusted keys, neither
+    /// bound, each sign a line providing `text/echo` — **refused `namespace_not_bound` at every door**: the presence pass
+    /// and the demand pass install nothing and trace the reason, a stem's staging pulls neither line's bytes, the
+    /// gateway's publish route answers 403 by the same name and writes nothing, and the hand-wired chooser
+    /// (`resolve_bound`, and the deprecated `resolve_trusted`) chooses nothing. Counted as `namespace_not_bound` and, as
+    /// an unbound key's, `unbound_refused` (`mycelium_artifact_publisher_unbound_total{at}`). The control: the same
+    /// catalogue with the first key bound to `text` installs its line. (Was
+    /// `an_unbound_trusted_publisher_still_installs_this_release_and_is_counted`.) Seen failing first per door with
+    /// `PublisherStanding::refuses` planted to read only `NotBound` (each door then admitted the unbound key's line).
     #[tokio::test]
-    async fn an_unbound_trusted_publisher_still_installs_this_release_and_is_counted() {
+    async fn an_unbound_trusted_publisher_is_refused_at_every_door() {
         let (catalog, source, trusted, first_bytes, second_bytes, _) = sr5_two_publishers_of_one_name();
+        let source = Arc::new(source);
+        let filter = CapFilter::new("text", "echo");
+        let refused = |sink: &mycelium::decision::DecisionSink, rule: &str| {
+            sink.snapshot().iter().any(|r| r.rule == rule && r.reason == "namespace_not_bound" && r.target.as_deref() == Some("text/echo"))
+        };
+
+        // The presence pass: a floor on text/echo, no key bound.
         let agent = live_agent().await;
-        let host = Arc::new(WasmHost::new().expect("engine"));
-        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(trusted).expect("before the first round");
-        prov.supervise(CapFilter::new("text", "echo"), 1);
-        assert_eq!(prov.provision_round(), 1, "an unbound key's line still installs this release");
-        sr4_settled(&prov, 1).await;
-        assert!(prov.is_hosted(&second_bytes), "the second publisher's bytes hold text/echo");
-        assert!(!prov.is_hosted(&first_bytes), "the first publisher's line lost on an unsigned hint (unbound keys compete as before)");
-        assert_eq!(prov.binding_counts(), BindingCounts { unbound_installs: 1, contested: 0, namespace_not_bound: 0 },
-            "the install from an unbound key is counted; nothing is contested or refused");
+        let mut prov = Provisioner::new(Arc::clone(&agent), Arc::new(WasmHost::new().expect("engine")), catalog.clone(), source.clone(), 1.0).expect("provisioner");
+        let sink = Arc::new(mycelium::decision::DecisionSink::default());
+        prov.with_decision_trace(Arc::clone(&sink));
+        prov.require_provenance(trusted.clone()).expect("before the first round");
+        prov.supervise(filter.clone(), 1);
+        assert_eq!(prov.provision_round(), 0, "the presence pass installed an unbound key's line");
+        assert!(refused(&sink, "prov.presence_floor"), "traced namespace_not_bound at the presence pass");
+        assert_eq!(prov.binding_counts(), counts(2, 0, 2),
+            "both lines refused, each counted as an unbound key's");
+        // The stem's staging reads the same refusal: neither line's bytes are pulled.
+        for line in catalog.entries() {
+            assert!(prov.refused_by_binding(line), "staging would pull an unbound key's line");
+        }
+        sr4_settled(&prov, 0).await;
         agent.shutdown().await;
+
+        // The demand pass: text/echo asked for, no key bound.
+        let agent = live_agent().await;
+        let mut prov = Provisioner::new(Arc::clone(&agent), Arc::new(WasmHost::new().expect("engine")), catalog.clone(), source.clone(), 1.0).expect("provisioner");
+        let sink = Arc::new(mycelium::decision::DecisionSink::default());
+        prov.with_decision_trace(Arc::clone(&sink));
+        prov.require_provenance(trusted.clone()).expect("before the first round");
+        let _req = declare_and_await_demand(&agent, "text", "echo").await;
+        assert_eq!(prov.provision_round(), 0, "the demand pass installed an unbound key's line");
+        assert!(refused(&sink, "prov.demand_response"), "traced namespace_not_bound at the demand pass");
+        assert!(prov.binding_counts().unbound_refused >= 1, "counted: {:?}", prov.binding_counts());
+        sr4_settled(&prov, 0).await;
+        agent.shutdown().await;
+
+        // The control: the first key bound to `text` — its line installs on the same catalogue.
+        let agent = live_agent().await;
+        let mut prov = Provisioner::new(Arc::clone(&agent), Arc::new(WasmHost::new().expect("engine")), catalog.clone(), source.clone(), 1.0).expect("provisioner");
+        prov.require_provenance(trusted.clone()).expect("before the first round");
+        prov.bind_publishers(sr5_bind(&[(trusted[0], &["text"])])).expect("before the first round");
+        prov.supervise(filter.clone(), 1);
+        assert_eq!(prov.provision_round(), 1, "a bound key's line installs");
+        sr4_settled(&prov, 1).await;
+        assert!(prov.is_hosted(&first_bytes) && !prov.is_hosted(&second_bytes), "the bound key's line, not the unbound one's");
+        agent.shutdown().await;
+
+        // The hand-wired chooser: no binding chooses nothing; the deprecated no-binding chooser likewise.
+        assert_eq!(catalog.resolve_bound(&filter, &trusted, &PublisherBindings::new(), &[]), None, "resolve_bound chose an unbound key's line");
+        #[allow(deprecated)]
+        let none = catalog.resolve_trusted(&filter, &trusted, &[]);
+        assert_eq!(none, None, "resolve_trusted reads no binding, so every trusted key is unbound");
+
+        // The gateway's publish route: 403 namespace_not_bound, nothing written.
+        #[cfg(feature = "gateway")]
+        {
+            let agent = live_agent().await;
+            for line in catalog.entries() {
+                let (status, body) = crate::gateway::publish_for_test(&agent, trusted.clone(), PublisherBindings::new(), line).await;
+                assert_eq!(status.as_u16(), 403, "the route admitted an unbound key's line: {body}");
+                assert_eq!(body["error"], "namespace_not_bound", "{body}");
+                assert!(body["detail"].as_str().is_some_and(|d| d.contains("no binding")), "says the key is bound nowhere: {body}");
+                assert!(agent.kv().get(&line.kv_key()).is_none(), "nothing written");
+            }
+            agent.shutdown().await;
+        }
     }
 
     /// Two trusted keys, each signing a line for `text/echo` with different bytes and the same signed content size; the
@@ -5975,6 +6075,19 @@ mod tests {
         (catalog, source, trusted, first_bytes, second_bytes, [first, second])
     }
 
+    /// `require_provenance(keys)` and (#1060) each key bound to `text` and `tool`, the namespaces these tests' lines
+    /// provide: a trusted key no binding names provides nothing (`deprecations.md` §243).
+    fn trust_bound(prov: &mut Provisioner, keys: Vec<[u8; 32]>) {
+        let bindings = sr5_bind(&keys.iter().map(|k| (*k, &["text", "tool"][..])).collect::<Vec<_>>());
+        prov.require_provenance(keys).expect("before the first round");
+        prov.bind_publishers(bindings).expect("before the first round");
+    }
+
+    /// SR5's counts as `binding_counts` reads them, the retired `unbound_installs` at 0.
+    fn counts(unbound_refused: u64, contested: u64, namespace_not_bound: u64) -> BindingCounts {
+        BindingCounts { unbound_refused, contested, namespace_not_bound, ..BindingCounts::default() }
+    }
+
     fn sr5_bind(pairs: &[([u8; 32], &[&str])]) -> PublisherBindings {
         let mut b = PublisherBindings::new();
         for (key, patterns) in pairs {
@@ -5989,7 +6102,7 @@ mod tests {
     /// hint no longer chooses. Both keys bound to `text`; the second's line is the cheaper by its hint. Trusted
     /// `[first, second]`: the first's bytes install, at the presence pass and the demand pass alike (two nodes), and the
     /// second's line is counted contested and traced. The order is the decider: trusted `[second, first]` installs the
-    /// second's. A bound key also holds a name against an unbound one, even one earlier in the list. And the hand-wired
+    /// second's. An unbound key earlier in the list takes nothing from a bound one: its line is refused (#1060). And the hand-wired
     /// chooser agrees (`InstallableCatalog::resolve_bound`). Seen failing first with `PublisherBindings::first_bound`
     /// planted to `None` (no key holds a name): the second publisher's bytes installed on the hint.
     #[tokio::test]
@@ -6011,7 +6124,7 @@ mod tests {
         sr4_settled(&prov, 1).await;
         assert!(prov.is_hosted(&first_bytes), "the first key in the trusted list holds text/echo");
         assert!(!prov.is_hosted(&second_bytes), "the second's cheaper hint chooses nothing");
-        assert_eq!(prov.binding_counts(), BindingCounts { unbound_installs: 0, contested: 1, namespace_not_bound: 0 });
+        assert_eq!(prov.binding_counts(), counts(0, 1, 0));
         agent.shutdown().await;
 
         // The demand pass, the same lists: the same answer.
@@ -6041,7 +6154,8 @@ mod tests {
         assert!(prov.is_hosted(&second_bytes) && !prov.is_hosted(&first_bytes), "the trusted list's order, not the hint, decides");
         agent.shutdown().await;
 
-        // A bound key holds the name against an unbound one earlier in the list: only the second is bound.
+        // Only the second key bound: the first, earlier in the list but unbound, is refused `namespace_not_bound`
+        // (#1060, §243; in 2.44.0 its line was contested) and the bound key's line installs.
         let second_only = sr5_bind(&[(trusted[1], &["text"])]);
         let agent = live_agent().await;
         let mut prov = Provisioner::new(Arc::clone(&agent), Arc::new(WasmHost::new().expect("engine")), catalog.clone(), source.clone(), 1.0).expect("provisioner");
@@ -6051,14 +6165,13 @@ mod tests {
         assert_eq!(prov.provision_round(), 1);
         sr4_settled(&prov, 1).await;
         assert!(prov.is_hosted(&second_bytes), "the bound key holds the name");
-        assert_eq!(prov.binding_counts(), BindingCounts { unbound_installs: 0, contested: 1, namespace_not_bound: 0 }, "the unbound key's line is contested");
+        assert_eq!(prov.binding_counts(), counts(1, 0, 1), "the unbound key's line is refused");
         agent.shutdown().await;
 
         // The hand-wired chooser reads the same rule.
         assert_eq!(catalog.resolve_bound(&filter, &trusted, &both, &[]).map(|e| e.artifact), Some(first_bytes));
         assert_eq!(catalog.resolve_bound(&filter, &reversed, &both, &[]).map(|e| e.artifact), Some(second_bytes));
         assert_eq!(catalog.resolve_bound(&filter, &trusted, &second_only, &[]).map(|e| e.artifact), Some(second_bytes));
-        assert_eq!(catalog.resolve_trusted(&filter, &trusted, &[]).map(|e| e.artifact), Some(second_bytes), "no binding: the hint, as before");
         let _ = (first, second);
     }
 
@@ -6110,7 +6223,7 @@ mod tests {
     async fn a_node_holding_a_name_counts_no_contest_while_its_floor_is_unmet() {
         let agent = live_agent().await;
         let (prov, _, _) = sr5_held_by_the_second_key(&agent).await;
-        assert_eq!(prov.binding_counts(), BindingCounts { unbound_installs: 0, contested: 0, namespace_not_bound: 0 },
+        assert_eq!(prov.binding_counts(), counts(0, 0, 0),
             "nothing counted on a node that would not act");
         agent.shutdown().await;
     }
@@ -6247,7 +6360,7 @@ mod tests {
             demands.push(declare_and_await_demand(&agent, ns, "x").await);
         }
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog.clone(), Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![publisher.verifying_key().to_bytes()]).expect("before the first round");
+        trust_bound(&mut prov, vec![publisher.verifying_key().to_bytes()]);
         let sink = Arc::new(DecisionSink::default());
         prov.with_decision_trace(Arc::clone(&sink));
         for ns in NAMESPACES {
@@ -6325,7 +6438,7 @@ mod tests {
             demands.push(declare_and_await_demand(&agent, ns, name).await);
         }
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog.clone(), Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![publisher.verifying_key().to_bytes()]).expect("before the first round");
+        trust_bound(&mut prov, vec![publisher.verifying_key().to_bytes()]);
         let sink = Arc::new(DecisionSink::default());
         prov.with_decision_trace(Arc::clone(&sink));
         for (ns, name) in MARKS {
@@ -6368,7 +6481,7 @@ mod tests {
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id).signed_by(&publisher));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![publisher.verifying_key().to_bytes()]).expect("before the first round");
+        trust_bound(&mut prov, vec![publisher.verifying_key().to_bytes()]);
         prov.supervise(CapFilter::new("text", "echo"), 1);
         assert_eq!(prov.provision_round(), 1);
         sr4_settled(&prov, 1).await;
@@ -6506,7 +6619,7 @@ mod tests {
         let start = |agent: &Arc<GossipAgent>, trusted: [u8; 32]| {
             let mut p = Provisioner::new(Arc::clone(agent), Arc::clone(&host), catalog.clone(), Arc::clone(&source), 1.0)
                 .expect("provisioner");
-            p.require_provenance(vec![trusted]).expect("before the first round");
+            trust_bound(&mut p, vec![trusted]);
             p.supervise(CapFilter::new("text", "echo"), 1);
             p
         };
@@ -6563,7 +6676,7 @@ mod tests {
         catalog.add(InstallableEntry::new(Capability::new("text", "spin"), spin).as_proposed().signed_by(&author));
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), echo).as_proposed().signed_by(&operator));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![author.verifying_key().to_bytes(), operator.verifying_key().to_bytes()]).expect("before the first round");
+        trust_bound(&mut prov, vec![author.verifying_key().to_bytes(), operator.verifying_key().to_bytes()]);
         prov.set_fuel_policy(FuelPolicy {
             operator_publishers: vec![operator.verifying_key().to_bytes()],
             agent_budget: Some(AGENT_BUDGET),
@@ -6608,7 +6721,7 @@ mod tests {
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), incumbent).signed_by(&operator));
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), proposal).as_proposed().signed_by(&author));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        prov.require_provenance(vec![operator.verifying_key().to_bytes(), author.verifying_key().to_bytes()]).expect("before the first round");
+        trust_bound(&mut prov, vec![operator.verifying_key().to_bytes(), author.verifying_key().to_bytes()]);
         let _req = declare_and_await_demand(&agent, "text", "echo").await;
         assert_eq!(prov.provision_round(), 2, "the incumbent installs live and the proposal into the shadow lane");
         sr4_settled(&prov, 2).await;
@@ -6711,7 +6824,7 @@ mod tests {
         catalog.add(InstallableEntry::new(Capability::new("tool", "calculate"), id).signed_by(&key));
         let mut prov = Provisioner::new(Arc::clone(&agent), Arc::new(WasmHost::new().expect("engine")), catalog, Arc::new(source), 1.0)
             .expect("provisioner");
-        prov.require_provenance(vec![key.verifying_key().to_bytes()]).expect("before the first round");
+        trust_bound(&mut prov, vec![key.verifying_key().to_bytes()]);
         let _req = declare_and_await_demand(&agent, "tool", "calculate").await;
         assert_eq!(prov.provision_round(), 1, "the install starts on demand, with the name held by the native tool");
         sr4_settled(&prov, 1).await;

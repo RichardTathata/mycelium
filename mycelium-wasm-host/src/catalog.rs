@@ -697,7 +697,7 @@ impl InstallableCatalog {
     /// **It checks nothing** (SR8): not provenance, not a proposal's acceptance, not a name the provisioner refuses.
     /// The ranking hints are outside the publisher's signature and any admitted member can gossip a line, so the line it
     /// returns is whichever is cheapest, a decoy included. To choose a line to *install*, use
-    /// [`resolve_trusted`](Self::resolve_trusted), which checks before it chooses, or run a `Provisioner`. This is for
+    /// [`resolve_bound`](Self::resolve_bound), which checks before it chooses, or run a `Provisioner`. This is for
     /// asking whether the catalogue names a capability at all, and for ranking lines already checked.
     pub fn resolve_best(&self, filter: &CapFilter) -> Option<&InstallableEntry> {
         cheapest(self.resolve(filter))
@@ -727,20 +727,26 @@ impl InstallableCatalog {
     /// gossip it again with a smaller `size_bytes` (a hint outside the signature), and this may then choose it — a
     /// `Provisioner` shares that residual, which is CR7 item 3's.
     ///
-    /// It reads no publisher binding: it is [`resolve_bound`](Self::resolve_bound) with none, where every trusted key
-    /// may provide any name (SR5; `deprecations.md` §240).
+    /// It reads no publisher binding: it is [`resolve_bound`](Self::resolve_bound) with none. **From 2.45.0 a trusted
+    /// key no binding names is refused** (#1060, `deprecations.md` §243), so with no binding every trusted key is unbound
+    /// and this chooses nothing: it is deprecated for `resolve_bound` with the operator's bindings.
+    #[deprecated(
+        since = "2.45.0",
+        note = "it reads no publisher binding, and a trusted key no binding names is refused from 2.45.0 (deprecations.md §243), so it chooses nothing: call `resolve_bound(filter, trusted, &bindings, reviewers)` with the operator's `PublisherBindings`"
+    )]
     pub fn resolve_trusted(&self, filter: &CapFilter, trusted: &[[u8; 32]], reviewers: &[[u8; 32]]) -> Option<&InstallableEntry> {
         self.resolve_bound(filter, trusted, &PublisherBindings::default(), reviewers)
     }
 
-    /// [`resolve_trusted`](Self::resolve_trusted), **with the operator's publisher bindings** (SR5): a line whose signer
-    /// is bound by `bindings`, but not to the line's namespace or name, is never chosen; and where a bound key holds a
+    /// **The chooser for a hand-wired install**: the checks [`resolve_trusted`](Self::resolve_trusted) describes, **with
+    /// the operator's publisher bindings** (SR5): a line is chosen only where its signer is bound to the line's namespace
+    /// or name — a signer bound elsewhere, or **a trusted key `bindings` does not name** (refused from 2.45.0, #1060,
+    /// `deprecations.md` §243: an unbound key has promised no namespace), is never chosen; and where a bound key holds a
     /// line for the filter's `ns/name`, only the lines of the bound key that comes first in `trusted` are candidates —
     /// another key's line for the name is *contested* and not chosen, whatever its hints say. (A choice among lines: what
     /// an install already running holds is not re-decided here.) Then the cheapest, as
     /// [`resolve_best`](Self::resolve_best) ranks, which is then a choice among one publisher's lines — where critique
-    /// plan CR7's per-(publisher, name) sequence will be compared. A trusted key `bindings` does not name may provide
-    /// any name, as before, and competes as before (this release; `deprecations.md` §240). The contest is decided on
+    /// plan CR7's per-(publisher, name) sequence will be compared. The contest is decided on
     /// the lines the filter's name has, before any filter attribute: the provisioner decides it per name, so the two
     /// agree.
     pub fn resolve_bound(
@@ -756,7 +762,7 @@ impl InstallableCatalog {
                 && !mycelium::capability::is_reserved_for_the_substrate(&e.provides.namespace, &e.provides.name)
                 && e.verify_provenance(trusted)
                 && e.is_loadable(reviewers)
-                && bindings.standing(trusted, e) != PublisherStanding::NotBound
+                && !bindings.standing(trusted, e).refuses()
         };
         let named = CapFilter::new(filter.namespace.clone(), filter.name.clone());
         let winner = bindings.first_bound(trusted, self.resolve(&named).into_iter().filter(checked));
@@ -793,8 +799,9 @@ pub struct PublisherBindings {
 pub enum PublisherStanding {
     /// The signer is not a trusted key (or no key is trusted): bindings say nothing about it.
     Untrusted,
-    /// A trusted key the operator has not bound: it may provide any name — counted and warned in this release,
-    /// refused from the next (`deprecations.md` §240).
+    /// A trusted key the operator has not bound: it has promised no namespace here, so its line is refused,
+    /// `namespace_not_bound`, as a [`NotBound`](Self::NotBound) line is ([`refuses`](Self::refuses); from 2.45.0,
+    /// #1060, `deprecations.md` §243 — in 2.44.0 it was installed, counted and warned, §240).
     Unbound,
     /// A trusted key bound to this line's namespace or name; `rank` is its place in the trusted list, which decides
     /// between two bound keys' lines for one name (the first wins).
@@ -804,6 +811,17 @@ pub enum PublisherStanding {
     },
     /// A trusted key bound, but not to this line's namespace or name: refused, `namespace_not_bound`.
     NotBound,
+}
+
+impl PublisherStanding {
+    /// Whether a line of this standing is refused `namespace_not_bound` — its signer is trusted and bound elsewhere
+    /// ([`NotBound`](Self::NotBound)) or bound nowhere ([`Unbound`](Self::Unbound), from 2.45.0, `deprecations.md`
+    /// §243). The one predicate every door reads: both provisioning passes, a stem's staging, the gateway's publish
+    /// route and [`InstallableCatalog::resolve_bound`]. [`Untrusted`](Self::Untrusted) is not refused here: bindings
+    /// say nothing about a key the node does not trust (provenance decides it, before this is read).
+    pub fn refuses(self) -> bool {
+        matches!(self, Self::NotBound | Self::Unbound)
+    }
 }
 
 impl PublisherBindings {
@@ -859,7 +877,8 @@ impl PublisherBindings {
         self.bound.iter().map(|(k, p)| (k, p.as_slice()))
     }
 
-    /// The trusted keys no binding names, in trusted order — each may provide any name (this release).
+    /// The trusted keys no binding names, in trusted order — each provides nothing here: its lines are refused
+    /// `namespace_not_bound` (from 2.45.0, `deprecations.md` §243).
     pub fn unbound<'a>(&'a self, trusted: &'a [[u8; 32]]) -> impl Iterator<Item = &'a [u8; 32]> + 'a {
         trusted.iter().filter(|k| self.patterns(k).is_none())
     }
@@ -878,7 +897,8 @@ impl PublisherBindings {
     }
 
     /// Of `lines` (checked lines for one name), the rank of the first bound key holding one — the key whose line a new
-    /// install takes — or `None` when no bound key does (then every unbound key's line competes, as before SR5). It
+    /// install takes — or `None` when no bound key does (then no line for the name is chosen: an unbound key's is
+    /// refused, §243). It
     /// decides a choice, not what a node already runs: a provisioner keeps a name it holds from another key's line.
     pub fn first_bound<'a>(&self, trusted: &[[u8; 32]], lines: impl IntoIterator<Item = &'a InstallableEntry>) -> Option<usize> {
         lines
@@ -1370,6 +1390,9 @@ mod d20_tests {
         assert_eq!(bindings.standing(&trusted, &line("text", "echo", &b)), PublisherStanding::Unbound);
         assert_eq!(bindings.standing(&trusted, &line("text", "echo", &c)), PublisherStanding::Untrusted);
         assert_eq!(bindings.unbound(&trusted).collect::<Vec<_>>(), vec![&trusted[1]]);
+        // #1060: an unbound key is refused as a key bound elsewhere is; an untrusted one is provenance's to refuse.
+        assert!(PublisherStanding::Unbound.refuses() && PublisherStanding::NotBound.refuses());
+        assert!(!PublisherStanding::Bound { rank: 0 }.refuses() && !PublisherStanding::Untrusted.refuses());
     }
 
     /// SR8: the chooser checks before it chooses. Beside one line a trusted publisher signed, every cheaper line a
@@ -1378,13 +1401,23 @@ mod d20_tests {
     /// `resolve_best` over the same catalogue picks the cheapest of them (it checks nothing). A proposal a listed
     /// reviewer accepted is loadable and so may be chosen; an empty trust list chooses nothing (fail closed); a line in
     /// a name or namespace the provisioner refuses for every node (the shadow lane's, the substrate's) is never chosen.
+    /// #1060 moved it from `resolve_trusted` (deprecated: with no binding every key is unbound, so it chooses nothing,
+    /// `an_unbound_trusted_publisher_is_refused_at_every_door`) to `resolve_bound`, the publisher bound to `route`.
     #[test]
-    fn resolve_trusted_never_returns_an_unsigned_or_unaccepted_line_even_when_cheaper() {
+    fn resolve_bound_never_returns_an_unsigned_or_unaccepted_line_even_when_cheaper() {
         let publisher = SigningKey::from_bytes(&[3u8; 32]);
         let reviewer = SigningKey::from_bytes(&[4u8; 32]);
         let stranger = SigningKey::from_bytes(&[5u8; 32]);
         let trusted = [publisher.verifying_key().to_bytes()];
         let reviewers = [reviewer.verifying_key().to_bytes()];
+        let bind = |ns: &str| {
+            let mut b = PublisherBindings::new();
+            if let Ok(p) = mycelium::capability::NamespacePattern::parse(ns) {
+                b.bind(trusted[0], vec![p]).expect("bound once");
+            }
+            b
+        };
+        let bindings = bind("route");
         let line = |seed: &[u8], size: u64| {
             InstallableEntry::new(Capability::new("route", "optimize"), ArtifactId::of(seed)).with_cost(size, 1)
         };
@@ -1402,17 +1435,17 @@ mod d20_tests {
         let filter = CapFilter::new("route", "optimize");
 
         assert_eq!(cat.resolve_best(&filter).map(|e| e.size_bytes), Some(1), "resolve_best checks nothing: a decoy wins");
-        assert_eq!(cat.resolve_trusted(&filter, &trusted, &reviewers), Some(&good),
+        assert_eq!(cat.resolve_bound(&filter, &trusted, &bindings, &reviewers), Some(&good),
             "only the trusted, loadable line is chosen, though every other line is cheaper");
-        assert_eq!(cat.resolve_trusted(&filter, &trusted, &[]), Some(&good), "no reviewer listed: no proposal is loadable");
-        assert_eq!(cat.resolve_trusted(&filter, &[], &reviewers), None, "an empty trust list chooses nothing");
-        assert_eq!(cat.resolve_trusted(&CapFilter::new("route", "other"), &trusted, &reviewers), None);
+        assert_eq!(cat.resolve_bound(&filter, &trusted, &bindings, &[]), Some(&good), "no reviewer listed: no proposal is loadable");
+        assert_eq!(cat.resolve_bound(&filter, &[], &bindings, &reviewers), None, "an empty trust list chooses nothing");
+        assert_eq!(cat.resolve_bound(&CapFilter::new("route", "other"), &trusted, &bindings, &reviewers), None);
 
         // A proposal a listed reviewer accepted is loadable, and the cheapest trusted line wins as `resolve_best` ranks.
         let accepted = line(b"accepted", 10).as_proposed().signed_by(&publisher).accepted_by(&reviewer).unwrap();
         cat.add(accepted.clone());
-        assert_eq!(cat.resolve_trusted(&filter, &trusted, &reviewers), Some(&accepted));
-        assert_eq!(cat.resolve_trusted(&filter, &trusted, &[]), Some(&good), "unless its reviewer is not listed");
+        assert_eq!(cat.resolve_bound(&filter, &trusted, &bindings, &reviewers), Some(&accepted));
+        assert_eq!(cat.resolve_bound(&filter, &trusted, &bindings, &[]), Some(&good), "unless its reviewer is not listed");
 
         // Names and namespaces the provisioner refuses for every node, whoever signed the line: the shadow lane's
         // (`names_the_shadow_lane`, `in_a_shadow_namespace` — refused at `from_kv`, but a catalogue built in code
@@ -1422,7 +1455,7 @@ mod d20_tests {
             cat.add(InstallableEntry::new(Capability::new(ns, name), ArtifactId::of(name.as_bytes())).signed_by(&publisher));
             let filter = CapFilter::new(ns, name);
             assert!(cat.resolve_best(&filter).is_some());
-            assert_eq!(cat.resolve_trusted(&filter, &trusted, &reviewers), None, "{ns}/{name} is never chosen");
+            assert_eq!(cat.resolve_bound(&filter, &trusted, &bindings, &reviewers), None, "{ns}/{name} is never chosen");
         }
     }
 }

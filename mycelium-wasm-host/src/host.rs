@@ -684,7 +684,7 @@ impl WasmHost {
     /// picks the cheapest line by its unsigned hints, so the instance is whatever any member gossiped with the smallest
     /// `size_bytes` — unsigned, an untrusted signer's, or a proposal no reviewer accepted, which a `Provisioner` loads
     /// only into its shadow lane. Run a [`Provisioner`](crate::Provisioner) (`require_provenance`,
-    /// `require_reviewers`), or choose with [`InstallableCatalog::resolve_trusted`] and call
+    /// `require_reviewers`, `bind_publishers`), or choose with [`InstallableCatalog::resolve_bound`] and call
     /// [`provision`](Self::provision) on the line it returns.
     ///
     /// The deprecation is a compiler warning, so under `#![deny(deprecated)]` a call does not build:
@@ -708,7 +708,7 @@ impl WasmHost {
     /// }
     /// ```
     #[deprecated(since = "2.44.0", note = "checks nothing: it instantiates the cheapest line, signed or not, accepted or not (SR8). \
-        Run a `Provisioner`, or choose with `InstallableCatalog::resolve_trusted` (`resolve_bound` with publisher bindings) and call `WasmHost::provision` \
+        Run a `Provisioner`, or choose with `InstallableCatalog::resolve_bound` (with the operator's publisher bindings) and call `WasmHost::provision` \
         (docs/guide/deprecations.md §239); removed at 3.0.0")]
     pub fn provision_for(
         &self,
@@ -861,7 +861,7 @@ mod tests {
     /// pulled, verified (integrity holds) and instantiated, and it runs. The provisioner's checks live in
     /// `Provisioner::provision_round`, not in the host, and no code in the repository calls this method outside
     /// `tests/e2e.rs`. Pins the gap row SR8 answered by deprecating the method (§239): it still checks nothing, which
-    /// is why it is deprecated; `InstallableCatalog::resolve_trusted` is the chooser that checks.
+    /// is why it is deprecated; `InstallableCatalog::resolve_bound` is the chooser that checks.
     #[tokio::test]
     #[allow(deprecated)] // SR8: the pin of what the deprecated method does
     async fn provision_for_instantiates_an_unsigned_unaccepted_proposal_with_no_check() {

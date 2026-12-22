@@ -179,7 +179,7 @@ fn sighup_applies_a_rewritten_egress_allow_list_and_a_file_that_does_not_load_ke
     Manifest::from_entries(vec![entry]).save(&lib_dir.join(MANIFEST_FILE)).unwrap();
     let publisher: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
     let head = format!(
-        "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher}\"]\nplacement_root=\"{}\"\n",
+        "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher}\"]\npublisher_namespaces={{\"ed25519:{publisher}\"=[\"data\"]}}\nplacement_root=\"{}\"\n",
         placed.display()
     );
 

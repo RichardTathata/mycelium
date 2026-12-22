@@ -10,7 +10,17 @@ use std::time::Duration;
 
 use ed25519_dalek::SigningKey;
 use mycelium::{alloc_port, CapFilter, Capability, GatewayToken, GossipAgent, GossipConfig, NodeId};
-use mycelium_wasm_host::{artifact_router, ArtifactId, InstallableCatalog, InstallableEntry};
+use mycelium_wasm_host::{artifact_router_with_bindings, ArtifactId, InstallableCatalog, InstallableEntry, PublisherBindings};
+
+/// #1060: the route admits a trusted key only inside its binding (a key bound nowhere is refused, `deprecations.md`
+/// §243); these tests publish under `route`.
+fn bound_to_route(keys: &[[u8; 32]]) -> PublisherBindings {
+    let mut b = PublisherBindings::new();
+    for k in keys {
+        b.bind(*k, vec![mycelium::capability::NamespacePattern::parse("route").expect("a pattern")]).expect("bound once");
+    }
+    b
+}
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -32,9 +42,10 @@ async fn a_signed_entry_reaches_a_second_node_and_the_refusals_are_by_name() {
         GatewayToken { token: "kvw".into(), scopes: vec!["kv:write".into()] },
     ];
     let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", ga).unwrap(), cfg_a));
-    a.with_http_routes(artifact_router(
+    a.with_http_routes(artifact_router_with_bindings(
         Arc::clone(&a),
         vec![trusted, librarian_key.verifying_key().to_bytes()],
+        bound_to_route(&[trusted, librarian_key.verifying_key().to_bytes()]),
         Some(librarian_key.verifying_key().to_bytes()),
     ));
     a.start().await.unwrap();
@@ -124,7 +135,7 @@ async fn a_node_with_no_trusted_publishers_admits_nothing() {
     cfg.http_port = Some(h);
     cfg.gateway_scoped_tokens = vec![GatewayToken { token: "artpub".into(), scopes: vec!["artifact:publish".into()] }];
     let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", g).unwrap(), cfg));
-    a.with_http_routes(artifact_router(Arc::clone(&a), vec![], None));
+    a.with_http_routes(artifact_router_with_bindings(Arc::clone(&a), vec![], PublisherBindings::new(), None));
     a.start().await.unwrap();
     let http = reqwest::Client::new();
     for _ in 0..100 {
