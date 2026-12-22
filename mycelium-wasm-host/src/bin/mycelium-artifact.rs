@@ -296,7 +296,12 @@ fn verify(args: &[String]) -> i32 {
         eprintln!("mycelium-artifact: --unit takes the trusted publishers and reviewers from the unit's [hosts]; drop --trusted and --reviewer");
         std::process::exit(2)
     }
-    let unit = match unit.as_deref().map(UnitTrust::from_unit_file).transpose() {
+    // The tool reads the unit file here, at its own edge; the library takes the text (`UnitTrust::from_unit_str`).
+    let read_unit = |path: &std::path::Path| {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        UnitTrust::from_unit_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let unit = match unit.as_deref().map(read_unit).transpose() {
         Ok(u) => u,
         Err(e) => return fail(e),
     };

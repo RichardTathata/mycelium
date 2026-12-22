@@ -300,8 +300,8 @@ pub fn acceptance_problem(e: &InstallableEntry, reviewers: &[[u8; 32]]) -> Optio
 /// One node's trust, as its unit file's `[hosts]` states it (#1081): the trusted publishers, the trusted reviewers and
 /// the publisher bindings (SR5, `[hosts].publisher_namespaces`). `verify --unit` reads a node's own promise, the file the
 /// stem reads at start, not a list typed beside it: a library makes no promise about any node, so whether a line
-/// installs is a question about one node's unit. Built only from a unit, by [`from_unit_str`](Self::from_unit_str) or
-/// [`from_unit_file`](Self::from_unit_file), so every value is one a stem would start with: a literal could, say, leave
+/// installs is a question about one node's unit. Built only from a unit's text, by
+/// [`from_unit_str`](Self::from_unit_str) (the caller reads the file, so the library reads no file of its own), so every value is one a stem would start with: a literal could, say, leave
 /// the trusted list empty and skip provenance.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -327,12 +327,6 @@ impl UnitTrust {
             bindings:        PublisherBindings::from_hosts(h)?,
             accept_unsigned: h.accept_unsigned,
         })
-    }
-
-    /// [`from_unit_str`](Self::from_unit_str) of the file at `path`.
-    pub fn from_unit_file(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Self::from_unit_str(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// `[hosts].trusted_publishers`.
@@ -943,11 +937,6 @@ mod unit_tests {
         assert!(open.notes().iter().any(|n| n.contains("accept_unsigned")), "{:?}", open.notes());
         let lib = library("open", "route", "optimize", &a, false);
         assert!(verify_against_unit(&lib, &open, None).unwrap().problems.is_empty());
-
-        let dir = scratch("unit-file");
-        std::fs::write(dir.join("unit.toml"), "[hosts]\nkinds = [\"blob\"]\naccept_unsigned = true\n").unwrap();
-        assert!(UnitTrust::from_unit_file(&dir.join("unit.toml")).unwrap().accept_unsigned());
-        assert!(UnitTrust::from_unit_file(&dir.join("absent.toml")).unwrap_err().contains("absent.toml"));
     }
 }
 
