@@ -238,7 +238,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   below the fabricated foreign acceptance at b′ and then adopted it. P's acceptor now promises b′ to the other proposer,
   so P's own prepares at or below b′ are refused and it draws above b′. The test lowers the key on purpose after its
   wait, so it always runs that interleaving; b′ comes from P's own decided ballot; every wait and assert prints the
-  acceptor timeline. The cause is inferred from the code (the failure message was not kept). No product change.
+  acceptor timeline. The sibling f2 publishes no ballot key and asserts its outcome, `Ok(Observed)`, positively. The
+  crate docs (`src/lib.rs` namespace table, `src/consensus.rs` design notes) no longer call the key monotonic. The
+  cause is inferred from the code (the failure message was not kept). No product change.
 
 ## [2.44.0] — 2026-12-21
 

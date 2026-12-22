@@ -23,8 +23,10 @@
 //!
 //! # Design notes
 //!
-//! - **Ballot numbering** (from SCP §6.2): monotonic counter stored at
-//!   `consensus/ballot/{slot}`, kept across commits; `consensus/decided/{slot}` is the floor a commit sets.
+//! - **Ballot numbering** (from SCP §6.2): a counter stored at `consensus/ballot/{slot}`, a liveness
+//!   aid kept across commits so a proposer usually draws above the last ballot. It is last-writer-wins,
+//!   not monotonic across nodes; `consensus/decided/{slot}`, the floor a commit sets, and each acceptor's
+//!   promise keep a draw above what it has seen.
 //! - **Group-scoped votes**: votes are broadcast to the group, but only the proposer counts them and
 //!   commits; if it crashes after a quorum accepted, the next proposer's prepare phase finishes it.
 //! - **Signing**: with `tls`, every consensus payload is Ed25519-signed and a vote or proposal must be
