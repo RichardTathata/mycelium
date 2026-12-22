@@ -86,6 +86,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   changes; `AlreadyRunning` now means a running or starting agent (`docs/guide/error-handling.md`). Regression tests
   in `src/agent/start_refusal_tests.rs`, each seen failing on the unfixed code or with its fix planted off.
 
+### Documentation, tests and CI
+
+- **CI flake: six examples bound fixed default ports inside the ephemeral range** (2026-12-22, #1092). Examples only;
+  no library change. `identity_one_record` failed with `AddrInUse` on 127.0.0.1:57500 in a Test-job run: with `PORT`
+  unset it bound 57500 and 57501, inside Linux's ephemeral range (32768–60999), which the lib suites' outbound
+  connections had filled with source ports and TIME_WAIT sockets. `coordination_integrity`, `auditor_questions`,
+  `mcp_tool_authority`, `a2a_skill_authority` and `composed_commit` had the same shape. Unset, each port now comes from
+  `tests/support/ports.rs`'s `alloc_port`, one call per port; `PORT` still pins the port and the next one up. New gate
+  rule R8 in `scripts/check-port-release.py` refuses a literal in that range used as a port in an `examples/` file; the
+  demos whose port is a documented address are baselined with their reasons.
+- **The port gate reads `PORT2` and camelCase port names** (2026-12-22, #1094). CI gate only. R8 read `port` only
+  when neither side was a letter or a digit, so `PORT2`, `port2`, `gossipPort` and `httpPortBase` escaped it; R7's
+  name matcher missed camelCase `…Port` names the same way. Both now read them, and still not `report`, `REPORT`,
+  `Export`, `ports`, `maxPorts` or `portal`; a `Port` after an uppercase acronym (`HTTPPort`) is still not read, as the
+  script states. No new site on `main`. The self-test plants each escaped form, seen unnamed by the old matchers.
+
 ## [2.44.0] — 2026-12-21
 
 Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, with **source breaks** for an
