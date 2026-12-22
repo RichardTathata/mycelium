@@ -41,6 +41,17 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
 - On the fetching side, [`SignedFacts::verify`](../../mycelium-agentfacts/src/lib.rs); [`claim`](../../mycelium-agentfacts/src/knowledge.rs)
   turns a verified document into a [knowledge-layer](knowledge-layer.md) claim issued by its key.
 - `a_tampered_document_produces_no_record`, in [`mycelium-agentfacts/src/knowledge.rs`](../../mycelium-agentfacts/src/knowledge.rs).
+- **The signature's form** (#933, [deprecations §248](../guide/deprecations.md#248-agentfacts-signatures-verify-over-rfc-8785-as-well-as-the-legacy-form-counted-the-trace-anchor-hashes-rfc-8785-and-names-its-form-unreleased-933)): a document and a
+  field verify over RFC 8785 (JCS, [`canonical_json_exact`](../../src/agent/client_sig.rs)) or over serde_json's rendering, the legacy form,
+  which is what this release still signs so a reader on 2.44 verifies it. The legacy form is tried only where its bytes
+  differ (an integral or large float, members out of order) and each such verification is counted:
+  [`legacy_form_verified`](../../mycelium-agentfacts/src/lib.rs) and
+  `mycelium_agentfacts_legacy_form_verified_total{record}`. A value holding an integer literal beyond ±(2^53 − 1) has
+  no JCS form, so a JCS signature cannot be moved onto a neighbouring integer. `SignedFacts::verified_form` and
+  [`SignedField::verified_form_any`](../../mycelium-agentfacts/src/crdt.rs) name the form; `claim` files the bytes that verified. Tests:
+  `a_document_signed_over_its_jcs_form_verifies`, `a_field_signed_over_its_jcs_form_verifies`,
+  `a_jcs_signed_field_is_read_and_on_the_board`, `a_document_signed_over_the_legacy_form_still_verifies_and_is_counted`,
+  `a_jcs_signature_does_not_verify_a_swapped_unsafe_integer`.
 
 ## See it work
 
@@ -57,7 +68,7 @@ the other pulls, verifies, routes its overflow there, and a tampered copy fails.
   `ttl_secs`. On `domain.json` the `Cache-Control: max-age={ttl_secs}` bounds how long a cache keeps the board, not
   how old its fields are: a field is admitted while under `ttl_secs` old at the request, so a cached board can hold
   one nearly twice `ttl_secs` old — a puller that needs the bound reads each field's signed `issued_at_ms` (ER35,
-  R8-08).
+  R8-08). Signing the JCS form (the next release) and refusing the legacy form (the one after) (#933, §248).
 - **Evidence:** the ledger row
   [a key a node has revoked stops verifying](../operations/what-is-proven.md#key-node-has-revoked-stops-verifying),
   whose tests include the domain board's: a field signed by a key written into the raw identity record does not verify.

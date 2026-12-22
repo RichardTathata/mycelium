@@ -195,6 +195,7 @@ the notice.
 | 243 | an operator of a stem, or an embedder of a `Provisioner`, that trusts a publisher key it has not bound in `[hosts].publisher_namespaces` (`bind_publishers`); an embedder that mounts `artifact_router` or chooses with `resolve_trusted`; a dashboard or alert on `mycelium_artifact_publisher_unbound_total{at="install"}`, on an unbound key's `contested` count, or on the revisions of `prov.provenance`, `prov.demand_response`, `prov.presence_floor` or `host.install_namespaced`; code that reads `BindingCounts::unbound_installs` | unreleased (#1060, SR5's refusal half): `resolve_trusted` and `artifact_router` `#[deprecated(since = "2.45.0")]` | bind every trusted key to the namespaces it may provide before upgrading; `resolve_bound` and `artifact_router_with_bindings` with the same bindings; read `mycelium_artifact_publisher_unbound_total{at}` (`demand` · `presence` · `publish`) and `BindingCounts::unbound_refused` as refusals | **Yes** for `resolve_trusted` and `artifact_router` (`#[deprecated]`); **no** for the refusal, which happens at run time, though 2.44.0's start warning and counter named every key it refuses ([§243](#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5)) |
 | 244 | an operator or exporter reading the evidence journal or the audit chain, and a tool that counts its `grant.issue`, `grant.refuse` or `grant.revoke` records as the evaluator's decisions; a dashboard on `/stats`; a client sending a grant decision or revocation body over 64 KiB, or asking a grant for a tool name over 1 KiB | unreleased (#911) | nothing, to take the change; tell a refusal before the evaluator by its `checked` (`refused before the evaluator: {code}`); read the new `grant_decisions_refused` counter; keep a decision body under 64 KiB (`413` over it) and a tool name under 1 KiB (`400 tool_name_too_long`) | **No** — new evidence records and a new counter at run time ([§244](#244-a-grant-decision-refused-on-authority-grounds-before-the-evaluator-is-recorded-and-counted-unreleased-911)) |
 | 245 | a reader of `GET /stats` or a dashboard keyed on its fields; an operator of a node with `[persistence]` and an audit sink (a new journal file, and a start refused when it does not read); an operator who deletes kept, unverified audit records to free their slots; an `AuditSink` consumer; code reading `AuditSegments`; a tool that pins `audit.sink` rev 2 | unreleased (#995) | read `audit_held_slots`, `audit_skipped_runs_overflow` and `audit_linked_across_gap` (alert above 0) and `audit_head_journal_failed` and the `start()` logs naming held slots or a journal ahead of the stream; back up `{base_path}/{node}/audit/head.journal`; expect a deleted record's slot to stay skipped; read `linked_across_gap`; read `audit.sink` rev 3 | **No** — a behaviour change at a seal and at `start()`, four `/stats` fields and a field on a `#[non_exhaustive]` struct ([§245](#245-a-slot-of-the-audit-stream-that-holds-anything-but-this-nodes-record-is-never-sealed-at-auditsink-rev-3-promises-one-record-per-seq-unreleased-995)) |
+| 248 | a fetcher of an AgentFacts edge document or domain board that verifies with `mycelium-agentfacts`; a dashboard on the legacy-form count; a tool joining `claim` records by id; a tool that parses a `mycelium-reason` anchor's sealed detail, or anchors a run whose details hold an integer beyond 2^53 | unreleased (#933): readers accept RFC 8785 and the legacy form, counted; signers still sign legacy; **JCS signed in the next release, legacy refused in the one after** (*not built*) | nothing to take it; upgrade every AgentFacts reader before the release that signs JCS; watch `legacy_form_verified` / `mycelium_agentfacts_legacy_form_verified_total{record}` before the release that refuses; carry an id beyond 2^53 as a string; check an anchor with `verify_anchor` | **No** — additions, and a change in what verifies and in what `anchor()` seals ([§248](#248-agentfacts-signatures-verify-over-rfc-8785-as-well-as-the-legacy-form-counted-the-trace-anchor-hashes-rfc-8785-and-names-its-form-unreleased-933)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8422,6 +8423,9 @@ unchanged; no frame, KV record or consensus payload of the core is signed over a
 
 **Will the compiler tell me?** No. It is a change in the bytes produced at run time.
 
+*Since [§248](#248-agentfacts-signatures-verify-over-rfc-8785-as-well-as-the-legacy-form-counted-the-trace-anchor-hashes-rfc-8785-and-names-its-form-unreleased-933):* AgentFacts readers also verify the RFC 8785 form, which no formatter
+change moves, and the trace anchor hashes it; the signers move to it in the release after.
+
 **Migration.** Re-sign an agentfacts document, or re-anchor a reason trace, whose content holds a float of 1e16 or
 more, after upgrading. Upgrade every node of a fleet that gossips signed agentfacts fields before relying on such a
 field. Carry a number that large as a string: it is past 2^53, where JavaScript cannot tell it from its integer form
@@ -11176,3 +11180,76 @@ journal), four new `/stats` fields, a new public field on a `#[non_exhaustive]` 
   `src/agent/guarantee.rs` (`audit.sink` rev 3).
 
 Wire **v12** unchanged.
+
+## 248. AgentFacts signatures verify over RFC 8785 as well as the legacy form, counted; the trace anchor hashes RFC 8785 and names its form (unreleased, #933)
+
+**What changes.** Three things in the companions signed or hashed whatever `serde_json` writes for a JSON value and
+rebuilt it with the verifier's own `serde_json`: the AgentFacts edge document (`SignedFacts`), each gossiped AgentFacts
+field (`SignedField`), and the `mycelium-reason` trace anchor. That rendering is not a standard and changed in
+serde_json 1.0.157 (§201). RFC 8785 (JCS), the client signature's form, is a standard and now has one public
+implementation, `mycelium::canonical_json` (and `canonical_json_exact`, which refuses an integer literal outside
+±(2^53 − 1)). The two forms differ for ordinary values, not only for floats of 1e16 or more: `2.0` is `2` under JCS
+and `2.0` under serde_json, `1e15` is `1000000000000000` and `1000000000000000.0`, `1e16` is `10000000000000000`
+and `1e+16`; an integer beyond 2^53 has no JCS form that binds it exactly.
+
+- **AgentFacts readers accept both forms, in this release.** `SignedFacts::verify` (and so `claim`) and
+  `SignedField::verify` / `verify_any` (and so `read_verified_fields` and the domain board, `domain_facts`) try the JCS
+  form first and then the legacy form, but only where the legacy bytes differ: a value with one rendering (strings,
+  booleans, safe integers) is verified once. A value holding an integer literal beyond ±(2^53 − 1) has no JCS form —
+  JCS would write `9007199254740993` as `9007199254740992`, so a JCS signature over one would verify the other — and
+  only its legacy form, which binds the integer exactly, is tried. The keys are tried within each form, so a field is
+  rendered twice at most, not once per key.
+- **The legacy form is counted.** Each verification that succeeded over the legacy form only is counted:
+  `mycelium_agentfacts::legacy_form_verified()` (`document`, `field`) and
+  `mycelium_agentfacts_legacy_form_verified_total{record="document"|"field"}` on the `metrics` facade. Each such record
+  is one the refusing release will drop unless its signer re-signs it.
+- **AgentFacts signers still sign the legacy form.** `signed_agent_facts` and `publish_field` are unchanged, so a reader
+  on 2.44 verifies what this release signs.
+- **`claim`'s body is the bytes that verified** (`SignedFacts::verified_bytes`). For a legacy-signed document that is
+  today's body; a document signed over JCS where the forms differ gets its JCS bytes, and so a different record id.
+- **The trace anchor hashes RFC 8785 now** (`trace_digest`, `TraceDigestForm::Jcs`): each event as
+  `{"detail","hlc","kind","node"}` with the HLC written as its 16-digit hex string. A packed HLC is about 1.1e17, past
+  2^53, and as a JSON number JCS would round neighbouring stamps to one. The sealed audit detail gains `"form":"jcs"`.
+  A run whose details hold an integer literal beyond ±(2^53 − 1) is refused by `anchor()`, `InvalidField` with
+  `field: "detail"`.
+- **An anchor is checked in code.** `verify_anchor(agent, node, run_id)` reads the latest anchor `node` sealed for the
+  run from its audit stream, as a verified record (signed by `node`, in its hash-linked chain), rehashes the replayed
+  run in the form that record names — `jcs`, or the legacy form where it names none, as 2.44's anchors do — and
+  compares. A rewritten anchor record does not verify, so it is not read.
+
+**The plan for the next two releases (*not built*).**
+
+1. **The next release signs JCS.** `signed_agent_facts` and `publish_field` sign the JCS form. Decided before it is
+   built: what a signer does with a value that has no JCS form (an integer beyond 2^53, such as a JSON Schema bound of
+   `18446744073709551615` in a capability's `inputSchema`): refuse it with a reason that `None`/`false` does not
+   already mean, keep signing it in the legacy form, or write it as a string inside the signed document. A reader
+   older than this release does not verify a JCS-signed record whose forms differ; that includes a fetcher in another
+   domain, which its own operator upgrades or does not.
+2. **The release after refuses the legacy form.** A record that verifies only over the legacy form reads as absent, as
+   a forged one does, counted first (the §241 pattern). Before taking it, `legacy_form_verified` should be flat on every
+   reader: every signer has re-signed.
+
+**Why.** A signer can promise only its own bytes, and a reader on 2.44 promises to accept exactly one form. A signer that
+changed form before every reader accepts the new one would break a promise it had no authority to change, so the
+readers move first: this release. A record's bytes should not depend on which serde_json a verifier was built with.
+
+**Who is affected.** A fetcher of an edge document or the domain board that verifies with this crate (it now accepts a
+JCS signature too); a dashboard that wants the legacy count; a tool joining `claim` records by id across a signer's
+switch to JCS; a tool that parses an anchor's sealed detail exactly (it gains `form`); an embedder that anchors a
+run whose details carry an integer beyond 2^53 (now refused). An anchor sealed by 2.41.0 or earlier over a float of
+1e16 or more still does not reproduce (§201). Wire **v12** unchanged; the KV record at `facts/{node}/{field}` keeps its
+shape.
+
+**Will the compiler tell me?** **No.** The new items are additions (`FactsForm` and `TraceDigestForm` are
+`#[non_exhaustive]`); the changes are in what verifies and in what `anchor()` seals.
+
+**What you do.** Nothing, to take this release. Upgrade every reader of AgentFacts — every node of the domain, and ask
+the fetchers you depend on — before the release that signs JCS. Carry an id beyond 2^53 as a string in a field value
+or a trace detail. Check an anchor with `verify_anchor` rather than by hand.
+
+- ***Check:*** `cargo test -p mycelium-agentfacts --lib -- jcs legacy forged the_signed_encoding_of_a_large_float_is_pinned`;
+  `cargo test -p mycelium-reason --features compliance --lib -- trace_digest anchor`; `cargo test --lib -- canonical_json_tests`.
+- **Code:** `src/agent/client_sig.rs` (`canonical_json`, `canonical_json_exact`); `mycelium-agentfacts/src/lib.rs`
+  (`FactsForm`, `candidate_forms`, `SignedFacts::verified_bytes`, `legacy_form_verified`), `src/crdt.rs`
+  (`SignedField::verified_form_any`), `src/knowledge.rs` (`claim`); `mycelium-reason/src/trace.rs` (`trace_digest`,
+  `TraceRecorder::anchor`, `verify_anchor`).

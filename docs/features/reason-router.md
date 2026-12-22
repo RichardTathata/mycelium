@@ -40,6 +40,14 @@ adapter ([knowledge layer](knowledge-layer.md)).
   routes answer `502 no_output` (`/gateway/reason/route`'s `error`, the OpenAI façade's `error.code`), as the gateway's
   LLM doors do — never a completion with empty content (`a_reply_with_no_output_is_not_an_empty_completion`).
 - `route_and_failover_across_providers`, in [`mycelium-reason/tests/reason.rs`](../../mycelium-reason/tests/reason.rs).
+- **A trace anchor** (`compliance`): [`TraceRecorder::anchor`](../../mycelium-reason/src/trace.rs) seals the run's
+  chained SHA-256 ([`trace_digest`](../../mycelium-reason/src/trace.rs), RFC 8785 with the HLC as a hex string) into
+  the node's audit chain, naming `"form":"jcs"`, and refuses a detail holding an integer beyond ±(2^53 − 1);
+  [`verify_anchor`](../../mycelium-reason/src/trace.rs) reads the latest anchor from the node's verified audit records
+  and rehashes in the form it names — the legacy serde_json form for an anchor that names none (2.44 and earlier;
+  #933, [deprecations §248](../guide/deprecations.md#248-agentfacts-signatures-verify-over-rfc-8785-as-well-as-the-legacy-form-counted-the-trace-anchor-hashes-rfc-8785-and-names-its-form-unreleased-933)). Tests: `the_jcs_trace_digest_is_pinned`,
+  `an_anchor_verifies_from_its_sealed_record`, `a_legacy_anchor_verifies_by_the_legacy_rehash`,
+  `a_rewritten_anchor_record_is_not_read`.
 
 ## See it work
 
