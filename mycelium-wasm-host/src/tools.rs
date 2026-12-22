@@ -17,8 +17,8 @@
 //!   manifest carries for its capability (a description whose bytes changed under an unchanged
 //!   manifest is named). Given a node's unit file ([`UnitTrust`], #1081), it checks each line
 //!   against that node's `[hosts]` instead — its trusted publishers and reviewers, and the
-//!   publisher bindings (SR5) — and names each line that node would refuse or keep in the shadow
-//!   lane, by the rule the node reads.
+//!   publisher bindings (SR5) — and names each line that node would refuse, and each accepted
+//!   proposal the unit does not promote, by the rule the node reads.
 //!
 //! Keys: a publisher's signing key is a 32-byte Ed25519 seed as 64 hex characters (the form the
 //! repository's federation fixtures use); [`signing_key_from_hex`] parses it. In production the
@@ -300,17 +300,16 @@ pub fn acceptance_problem(e: &InstallableEntry, reviewers: &[[u8; 32]]) -> Optio
 /// One node's trust, as its unit file's `[hosts]` states it (#1081): the trusted publishers, the trusted reviewers and
 /// the publisher bindings (SR5, `[hosts].publisher_namespaces`). `verify --unit` reads a node's own promise, the file the
 /// stem reads at start, not a list typed beside it: a library makes no promise about any node, so whether a line
-/// installs is a question about one node's unit.
+/// installs is a question about one node's unit. Built only from a unit, by [`from_unit_str`](Self::from_unit_str) or
+/// [`from_unit_file`](Self::from_unit_file), so every value is one a stem would start with: a literal could, say, leave
+/// the trusted list empty and skip provenance.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct UnitTrust {
-    /// `[hosts].trusted_publishers`.
-    pub trusted:         Vec<[u8; 32]>,
-    /// `[hosts].trusted_reviewers` (empty: a proposal never loads for real on this node).
-    pub reviewers:       Vec<[u8; 32]>,
-    /// `[hosts].publisher_namespaces`.
-    pub bindings:        PublisherBindings,
-    /// `[hosts].accept_unsigned`: no trusted key, so neither provenance nor a binding is read.
-    pub accept_unsigned: bool,
+    trusted:         Vec<[u8; 32]>,
+    reviewers:       Vec<[u8; 32]>,
+    bindings:        PublisherBindings,
+    accept_unsigned: bool,
 }
 
 impl UnitTrust {
@@ -336,6 +335,26 @@ impl UnitTrust {
         Self::from_unit_str(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// `[hosts].trusted_publishers`.
+    pub fn trusted(&self) -> &[[u8; 32]] {
+        &self.trusted
+    }
+
+    /// `[hosts].trusted_reviewers` (empty: a proposal never loads for real on this node).
+    pub fn reviewers(&self) -> &[[u8; 32]] {
+        &self.reviewers
+    }
+
+    /// `[hosts].publisher_namespaces`.
+    pub fn bindings(&self) -> &PublisherBindings {
+        &self.bindings
+    }
+
+    /// `[hosts].accept_unsigned`: no trusted key, so neither provenance nor a binding is read.
+    pub fn accept_unsigned(&self) -> bool {
+        self.accept_unsigned
+    }
+
     /// What the unit says about every line, before any is read: an unsigned-accepting unit reads no binding, and a
     /// trusted key with no binding provides nothing (as a stem warns at start).
     pub fn notes(&self) -> Vec<String> {
@@ -348,15 +367,28 @@ impl UnitTrust {
             .collect()
     }
 
-    /// What this node does with `e` that `verify` would otherwise report `ok`: a line in a substrate namespace or naming a
-    /// plumbing mark is refused `reserved_namespace` for every publisher (SR9, ahead of the binding, as the doors order
-    /// it); a line whose provenance verified (`provenance_ok`: the signer is then the key, not a claim) and whose signer
-    /// is bound elsewhere or nowhere is refused `namespace_not_bound` ([`PublisherStanding::refuses_install`], the
-    /// provisioner's rule); and an accepted proposal no trusted reviewer of this unit promotes stays in the shadow lane
-    /// ([`InstallableEntry::is_loadable`]). A line from an untrusted key gets none of these: provenance already named it.
+    /// What this node does with `e` that `verify` would otherwise report `ok`. **Whatever the provenance result**, since
+    /// every node refuses these for every publisher, signed or not, at most one of, in the order a node reads them: a
+    /// name or a namespace ending `.shadow`, which the catalogue refuses at load (`shadow_name`, `shadow_namespace`:
+    /// `names_the_shadow_lane` and `in_a_shadow_namespace`, `InstallableCatalog::from_kv`'s reasons); a line in a
+    /// substrate namespace or naming a plumbing mark, refused `reserved_namespace` (SR9, ahead of the binding, as the doors
+    /// order it). Otherwise, only on a line whose provenance verified (`provenance_ok`: the signer is then the key, not a
+    /// claim), a signer bound elsewhere or nowhere is refused `namespace_not_bound` ([`PublisherStanding::refuses_install`],
+    /// the provisioner's rule); an untrusted line gets no binding problem, since provenance already named it. And, for any
+    /// line, an accepted proposal the unit does not promote ([`InstallableEntry::is_loadable`] under its reviewers).
     fn line_problems(&self, e: &InstallableEntry, provenance_ok: bool) -> Vec<String> {
         let mut out = Vec::new();
-        if mycelium::capability::is_reserved_for_the_substrate(&e.provides.namespace, &e.provides.name) {
+        if crate::catalog::names_the_shadow_lane(&e.provides.name) {
+            out.push(format!(
+                "{}/{} is a name ending `.shadow`, the shadow lane's: every node refuses it at catalogue load (shadow_name)",
+                e.provides.namespace, e.provides.name
+            ));
+        } else if crate::catalog::in_a_shadow_namespace(&e.provides.namespace) {
+            out.push(format!(
+                "{}/{} is in a namespace ending `.shadow`, where the shadow lane keeps its state: every node refuses it at catalogue load (shadow_namespace)",
+                e.provides.namespace, e.provides.name
+            ));
+        } else if mycelium::capability::is_reserved_for_the_substrate(&e.provides.namespace, &e.provides.name) {
             out.push(format!(
                 "{}/{} is a substrate namespace or a plumbing mark, which no publisher may provide: every node refuses it reserved_namespace (deprecations.md §235)",
                 e.provides.namespace, e.provides.name
@@ -392,7 +424,7 @@ impl UnitTrust {
             }
         }
         if e.acceptance.is_some() && acceptance_problem(e, &self.reviewers).is_none() && !e.is_loadable(&self.reviewers) {
-            out.push("accepted, but this unit names no trusted_reviewers that promote it: it stays in the shadow lane here".into());
+            out.push("an accepted proposal this unit does not promote: no key in its trusted_reviewers accepted it, so it does not load for real here".into());
         }
         out
     }
@@ -848,9 +880,30 @@ mod unit_tests {
         let a = key(47);
         let lib = library("reserved", "route", "orders.primary", &a, false);
         assert!(verify(&lib, &[a.verifying_key().to_bytes()], &[], None).unwrap().problems.is_empty());
-        let r = verify_against_unit(&lib, &unit(&[&a], &[(&a, &["route"])], &[]), None).unwrap();
+        // The signer is bound elsewhere (`text`), so the binding would refuse it too: exactly one problem, the reserved
+        // one, pins the order (review round 1, L3).
+        let r = verify_against_unit(&lib, &unit(&[&a], &[(&a, &["text"])], &[]), None).unwrap();
         assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
-        assert!(r.problems[0].contains("reserved_namespace"), "{}", r.problems[0]);
+        assert!(r.problems[0].contains("reserved_namespace") && !r.problems[0].contains("namespace_not_bound"), "{}", r.problems[0]);
+    }
+
+    /// Review round 1, M1: a line named for the shadow lane — a name or a namespace ending `.shadow` — is refused by every
+    /// node at catalogue load (`InstallableCatalog::from_kv`), whatever its bindings, so it is named by from_kv's reason,
+    /// not `ok` against a unit that binds it and not `namespace_not_bound` against one that binds it elsewhere. `publish`
+    /// accepting such a line is #1128. Seen failing first with the two shadow branches planted out: against the unit
+    /// that binds it, `route/optimize.shadow` reported no problem.
+    #[test]
+    fn a_line_named_for_the_shadow_lane_is_named_by_the_catalogues_reason() {
+        let a = key(52);
+        for (ns, name, reason) in [("route", "optimize.shadow", "shadow_name"), ("route.shadow", "optimize", "shadow_namespace")] {
+            let lib = library("shadow-name", ns, name, &a, false);
+            assert!(verify(&lib, &[a.verifying_key().to_bytes()], &[], None).unwrap().problems.is_empty());
+            for patterns in [&[ns][..], &["text"][..]] {
+                let r = verify_against_unit(&lib, &unit(&[&a], &[(&a, patterns)], &[]), None).unwrap();
+                assert_eq!(r.problems.len(), 1, "{ns}/{name} bound to {patterns:?}: {:?}", r.problems);
+                assert!(r.problems[0].contains(reason) && !r.problems[0].contains("namespace_not_bound"), "{}", r.problems[0]);
+            }
+        }
     }
 
     /// Critique amendment: a unit with no `trusted_reviewers` promotes no proposal — an accepted line stays in the shadow
@@ -865,7 +918,7 @@ mod unit_tests {
 
         let r = verify_against_unit(&lib, &unit(&[&a], &[(&a, &["route"])], &[]), None).unwrap();
         assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
-        assert!(r.problems[0].contains("shadow lane"), "{}", r.problems[0]);
+        assert!(r.problems[0].contains("does not promote"), "{}", r.problems[0]);
         let r = verify_against_unit(&lib, &unit(&[&a], &[(&a, &["route"])], &[&reviewer]), None).unwrap();
         assert!(r.problems.is_empty(), "{:?}", r.problems);
     }
@@ -893,7 +946,7 @@ mod unit_tests {
 
         let dir = scratch("unit-file");
         std::fs::write(dir.join("unit.toml"), "[hosts]\nkinds = [\"blob\"]\naccept_unsigned = true\n").unwrap();
-        assert!(UnitTrust::from_unit_file(&dir.join("unit.toml")).unwrap().accept_unsigned);
+        assert!(UnitTrust::from_unit_file(&dir.join("unit.toml")).unwrap().accept_unsigned());
         assert!(UnitTrust::from_unit_file(&dir.join("absent.toml")).unwrap_err().contains("absent.toml"));
     }
 }

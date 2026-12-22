@@ -49,6 +49,11 @@ fn mycelium_artifact_refuses_unit_beside_trusted_or_reviewer() {
         assert_eq!(o.status.code(), Some(2), "{args:?}: exit {:?}\n{err}", o.status.code());
         assert!(err.contains("drop --trusted and --reviewer"), "{args:?}:\n{err}");
     }
+    // Review round 1, L2: one run checks one node, so a second `--unit` is refused before either is read.
+    let o = Command::new(bin).args(["verify", lib, "--unit", "a.toml", "--unit", "b.toml"]).output().expect("the binary runs");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "a second --unit: exit {:?}\n{err}", o.status.code());
+    assert!(err.contains("--unit is given once"), "{err}");
     assert!(!std::path::Path::new(lib).exists(), "nothing was written");
 }
 
