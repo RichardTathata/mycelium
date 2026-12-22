@@ -515,16 +515,18 @@ async fn a_start_refused_by_an_unreadable_audit_head_journal_leaves_the_agent_as
     let e = a.start().await.expect_err("an unreadable head journal refuses the start");
     assert!(e.to_string().contains("audit head journal"), "{e}");
     assert_as_before(&a, before, "unreadable audit head journal");
-    // Since #1074 the refusal is `preflight()`'s, before the persistence directory is owned and the TLS identity loaded:
-    // the WAL and the identity's journals are never opened, so each is absent or, if a file is there, free.
-    let wal = kv_dir(&base, &id).join("wal.bin");
-    assert!(!wal.exists() || ownable(&wal), "no WAL writer owns the persistence directory");
-    let revocations = base.join("identity").join("revocations.journal");
-    assert!(!revocations.exists() || ownable(&revocations), "the identity's journals are closed, or never opened");
+    // Since #1074 the refusal is `preflight()`'s (so `mycelium doctor` names it), before the persistence directory is
+    // owned and the TLS identity loaded: neither the WAL's directory nor the identity's certificates exist.
+    assert!(!kv_dir(&base, &id).exists(), "refused before the persistence directory is taken");
+    assert!(!root.join("certs").exists(), "refused before the TLS identity is loaded");
     assert!(a.task_ctx.wal.get().is_none() && a.task_ctx.tls.get().is_none(), "nothing installed");
     assert_eq!(std::fs::read(&head).unwrap(), frame, "the journal is left as it was");
     std::fs::remove_file(&head).unwrap();
     a.start().await.expect("the retry comes up once the journal is readable");
+    // The journal is now read in `preflight()`, before the state is taken (#1074): over a running agent and its valid,
+    // live journal a second start still answers `AlreadyRunning`.
+    assert!(head.exists(), "the running node's head journal is open");
+    assert!(matches!(a.start().await, Err(crate::GossipError::AlreadyRunning)), "a second start is AlreadyRunning");
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -33,9 +33,12 @@ schema `mycelium.doctor/1`, with the logs on stderr.
   stem's own attachment from its unit): `mycelium doctor` does not read the unit, so it reads the `host.*` and
   `stem.activation_*` guarantees `not_applicable` and can say *would start* for a stem that `mycelium-stem` refuses
   under `secure-single-domain` rev 8 or `secure-multi-domain` rev 4. Two journals `start()` would refuse are
-  read without being opened for writing, so `doctor` names their refusal in `start()`'s words: `[authority]`'s epochs
-  journal, and the audit head journal (`{base_path}/{node}/audit/head.journal`, read when `[tls]` and `[persistence]`
-  are set, in a `compliance` build; stage `preflight`, field `persistence`, #1074). Other unreadable persisted state
+  checked, so `doctor` names their refusal in `start()`'s words: the audit head journal
+  (`{base_path}/{node}/audit/head.journal`, when `[tls]` and `[persistence]` are set, in a `compliance` build; stage
+  `preflight`, field `persistence`, #1074) is only read; `[authority]`'s epochs journal is read and checked for
+  writing (an existing file opened for append and closed, or a probe file created and removed beside a missing one).
+  Run `doctor` as the node's own user: a permission error on either journal reads as a refusal that `start()`, run as
+  that user, would not make. Other unreadable persisted state
   (the WAL and snapshot) is found only by opening the directory, which `doctor` does not do; that refusal stays with
   `start()`.
 
@@ -70,11 +73,11 @@ This feature is turned on in code.
   shared-responsibility matrix, which every guarantee line names; `scripts/check-pilot-kit.py` holds it equal to the
   matrix page's table.
 - [`persistence`](../reference/configuration.md#persistence) — the one field `doctor` inspects on disk, read-only.
+- `the_doctor_names_an_unreadable_audit_head_journal_and_opens_nothing` ([`src/doctor.rs`](../../src/doctor.rs)):
+  a head journal entry that does not decode is the refusal `start()` gives, through both doors (`run` and `run_attached`), and the
+  file is left as it was.
 - `doctor_names_the_refusal_start_would_give`, in [`src/doctor.rs`](../../src/doctor.rs): runs `doctor` and
   `start()` over the same configuration under `secure-single-domain` and compares the words.
-- `the_doctor_names_an_unreadable_audit_head_journal_and_opens_nothing`, in [`src/doctor.rs`](../../src/doctor.rs):
-  a head journal entry that does not decode is the refusal `start()` gives, through both doors (with and without attachments), and the
-  file is left as it was.
 
 ## See it work
 
