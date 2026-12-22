@@ -2617,7 +2617,12 @@ Rule: [testing](../wiki/dev/testing/testing.md), § Ports, *The same holds for a
   load average 4–5 (#738's review, 2026-11-08); the binary run by hand binds in 0.16–0.3 s, 15 of 15. Load-sensitive
   wall-clock bound, stdout and stderr discarded so a failure leaves no log; named in no CI step of its own.
 - `overlay_consistent::tests::distributed_lock_grants_single_holder_under_race` — 0 winners (a liveness timeout), never
-  2; failed 4 of 256 runs on `main` under 32-process load.
+  2; failed 4 of 256 runs on `main` under 32-process load (#882). Two causes read from the code, neither reproduced:
+  the pair's readiness poll (`peered`) passed while one node's writer was in its reconnect backoff after dialling the
+  other before it listened, and two proposers drawing ballots from the shared key can each pre-empt the other through
+  all three ballots. The first is closed by #882's first PR (`test_util::linked_pair`, tests only; its assertion now
+  names each door's error, the link state, both nodes' slot records and consensus signal drops). The second waits on
+  the maintainer's decision on a proposer yield (#877/#882) and is *not built*.
 - the Strands fleet demo — `IncompleteSession`: `msg/3` was missing when its count arrived, a race in the demo; passed
   on rerun.
 - `a_seat_decided_too_late_for_its_window_is_not_admitted` — failed once, under machine load.

@@ -46,6 +46,13 @@ impl GossipAgent {
         self.peer_writers.pin().iter().map(|(k, _)| k.clone()).collect()
     }
 
+    /// Whether this node's data writer to `peer` is in its reconnect backoff (`WriterEntry::backing_off`): its last
+    /// connect or write failed and it has not connected since. `false` with no writer. #882's readiness test reads it.
+    #[cfg(test)]
+    pub(crate) fn writer_backing_off(&self, peer: &crate::node_id::NodeId) -> bool {
+        self.peer_writers.pin().get(peer).is_some_and(|e| e.backing_off.load(std::sync::atomic::Ordering::Acquire))
+    }
+
     /// Pin a **direct forwarding route** to `peer`.
     ///
     /// The forwarding target set de-pins non-active peers (the seed-scalability design), so an

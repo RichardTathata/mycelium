@@ -171,17 +171,12 @@ mod tests {
     /// `lock` waits out a current holder and acquires once it frees.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn lock_blocks_then_acquires_when_freed() {
-        let p1 = alloc_port();
-        let p2 = alloc_port();
-        let a = node(p1, &[p2]).await;
-        let b = node(p2, &[p1]).await;
-        // Each holds the other (`test_util::peered`), the pair the lock's ballots cross, and the pair must form.
-        let mut linked = false;
-        for _ in 0..40 {
-            if crate::test_util::peered(&a, &b) { linked = true; break; }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert!(linked, "the pair never peered: {:?} / {:?}", a.peers(), b.peers());
+        // Linked both ways before the lock's ballots cross (`test_util::linked_pair`, #882): neither writer is in
+        // its reconnect backoff when A acquires.
+        let (a, b) = crate::test_util::linked_pair(|_| {}).await;
+        let (a, b) = (Arc::new(a), Arc::new(b));
+        std::mem::forget(a.consensus().start_consensus_listener(ConsensusConfig::default()));
+        std::mem::forget(b.consensus().start_consensus_listener(ConsensusConfig::default()));
 
         // A holds "res".
         let held = a.consensus().locks().try_lock("res", Duration::from_secs(60)).await

@@ -193,6 +193,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   two underscores (`57500__u16`, `20000__u16`). Not read, as the script states: a cast
   (`SocketAddr::new(ip, 20000 as u16)`). No new site on `main` (16 sites before and after). The self-test plants
   each escaped form, seen unnamed by the old matchers.
+- **The two-node consensus test pairs are linked both ways before a ballot crosses** (2026-12-22, #882, first PR).
+  Tests only; no library change. `distributed_lock_grants_single_holder_under_race` sometimes saw both nodes' lock
+  fail (never both succeed). The pair helpers in `overlay_consistent`, `lock_service` and `lib_tests` started A with
+  bootstrap peer B before B listened, so A's first dial could be refused and its writer left dropping frames in its
+  reconnect backoff while `peered` already held. New `test_util::linked_pair` starts A with no bootstrap peer, then B
+  with A, and returns once each holds a connected writer to the other (`test_util::linked`); a new test shows `peered`
+  holding while a refused writer backs off and `linked` waiting for it. The race test's message now names each door's
+  error, the pair's link state, both nodes' slot records and consensus signal drops. The second cause read from the
+  code, two proposers pre-empting each other through all three ballots, is not built: it waits on a decision.
 
 ## [2.44.0] — 2026-12-21
 
