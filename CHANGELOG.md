@@ -62,6 +62,29 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and the node's own stream reads it — and a record after a tail the store lost — as linked across a gap
   (`AuditSegments::linked_across_gap`, `GET /gateway/audit` `segments.linked_across_gap`). New on
   `GET /stats`: `audit_held_slots`, `audit_skipped_runs_overflow`, `audit_linked_across_gap`, `audit_head_journal_failed`; `audit.sink` moves to rev 3.
+- **Fixed: a start refused after its binds left the agent half-started** (2026-12-21, #1069; follow-up to #1062). A
+  refusal at replay, the grant journals, the startup snapshot, the TLS identity's steps (its journals, a revoked own
+  key, the CA commitment) or the bulk trust returned with the agent still `Running`, so a retry was refused as
+  `AlreadyRunning`; and, depending on where it came, with the WAL writer and the persistence directory's ownership
+  held, a journal's file lock held, the identity's records published and its watcher and maintenance task running.
+  `start()` now takes the state first, runs every step that can refuse before it spawns, installs or publishes
+  anything, and a start guard gives back what those steps took (the state and the boundary, the WAL writer spawned for
+  the startup snapshot, the journals) on every refusal — also when the start's future is dropped mid-refusal. A
+  refused start leaves the agent `Idle`, its boundary unmarked and nothing of its own running or owned, and the same
+  agent starts once the cause is fixed. A start that a `shutdown()` overtakes is answered `Shutdown` and commits
+  nothing. `shutdown()` now also waits (bounded, 5 s) for a journal append still in flight, so a new agent over the
+  same directory in the same process is not refused the journal. Visible beyond the retry: a refused start no longer
+  publishes the node's identity and certificate records; an empty grant-decision journal (a refused start's, or a
+  node's that answered nothing) no longer reads as memory, so a retry or the next process pays one start-fence window
+  instead of skipping it (#886 F1); a bad `bind_address` or a node id naming another address is refused before the
+  boundary is marked; the TLS identity's refusals now come before the startup snapshot's; and an attachment made after
+  a refused start is no longer counted late. **Outlives a refusal, by design or because it cannot be undone:** the
+  host-policy seal, the run-once call-issuer loops, `[authority]`'s attachment (a retry skips it), the replayed store
+  in memory (a retry's snapshot persists it), a key or CA that `load_or_generate` generated before a snapshot refusal,
+  the CA commitment's counters (per attempt), and — if the start's future is dropped mid-refusal or the WAL writer
+  takes over 5 s to exit — `wal.bin`'s ownership until the writer exits. No upgrade note: no configuration or API
+  changes; `AlreadyRunning` now means a running or starting agent (`docs/guide/error-handling.md`). Regression tests
+  in `src/agent/start_refusal_tests.rs`, each seen failing on the unfixed code or with its fix planted off.
 
 ## [2.44.0] — 2026-12-21
 

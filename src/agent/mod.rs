@@ -235,6 +235,8 @@ mod client_cert_tests;
 mod succession_tests;
 #[cfg(all(test, feature = "tls"))]
 mod ca_commit_tests;
+#[cfg(test)]
+mod start_refusal_tests;
 #[cfg(feature = "compliance")]
 mod knowledge_keys;
 /// Closure plan C5: applying member removals at the agent.

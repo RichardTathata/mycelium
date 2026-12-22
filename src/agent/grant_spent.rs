@@ -194,10 +194,18 @@ impl SpentDecisions {
     /// **A journal that does not exist remembers nothing** (#886's review, finding 1): it may have been deleted with
     /// the WAL kept, so the KV comes back with answers this node no longer knows it gave. The memory then remembers
     /// only from this start on, and the start fence stands — so a node's **first** start under `[persistence]` pays one
-    /// fence window too. From the next start on the file exists.
+    /// fence window too. A later start remembers once the journal holds an answer (below).
+    ///
+    /// **Nor does an empty one** (#1069's review, round 2): a file can exist with no entry in it — created by a start
+    /// that was then refused, or by a node that answered nothing — and existence alone is not memory of an earlier
+    /// process. A journal remembers only when it existed, held at least one entry, and every entry decoded; otherwise
+    /// the start pays one fence window. A node that answered nothing has nothing to remember, so the window costs it
+    /// nothing but time; a compaction that left the journal empty (every answer past its bound) pays one too, which is
+    /// the safe direction — the fence fails closed.
     pub(crate) fn open_journal(&self, path: &std::path::Path, now_ms: u64) -> std::io::Result<()> {
         let existed = path.exists();
         let existing = if existed { super::journal::read_journal(path)? } else { Vec::new() };
+        let had_entries = !existing.is_empty();
         let mut undecoded = 0;
         {
             let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
@@ -216,8 +224,20 @@ impl SpentDecisions {
         }
         self.undecoded.fetch_add(undecoded, Ordering::Relaxed);
         self.journal.store(Some(Journal::open(path, STREAM)?));
-        self.remembers.store(existed && undecoded == 0, Ordering::Release);
+        self.remembers.store(existed && had_entries && undecoded == 0, Ordering::Release);
         Ok(())
+    }
+
+    /// Test seam: write, at `path`, the journal of a node that ran before and answered once, long ago — one entry,
+    /// past its bound — so a start over it remembers (it existed, held an entry, every entry decoded) and holds nothing.
+    /// The test fleets seed it for a node that is to start as one that ran before (#1069's review, round 2: an empty
+    /// file no longer stands for that).
+    #[cfg(all(test, feature = "compliance"))]
+    pub(crate) fn seed_ran_before_for_test(path: &std::path::Path) {
+        let entry = serde_json::to_vec(&Entry::Answered { key: "grant/seed/ran-before".into(), answer: Answer::Refused, until_ms: 0, at_ms: 0 }).unwrap();
+        let mut frame = (entry.len() as u32).to_le_bytes().to_vec();
+        frame.extend_from_slice(&entry);
+        std::fs::write(path, frame).unwrap();
     }
 
     /// Test seam: a journal whose writer accepts nothing, so every append ends `DeliveryUnknown` (its one caller,
@@ -227,10 +247,12 @@ impl SpentDecisions {
         self.journal.store(Some(Journal::stalled(STREAM)));
     }
 
-    /// Release the journal (shutdown): its ownership lock goes with the last handle.
-    pub(crate) fn close_journal(&self) {
-        self.journal.store(None);
+    /// Release the journal (shutdown, or a refused start): its ownership lock goes with the last handle — returned, so
+    /// a caller can wait for an append still holding one to finish (#1069).
+    pub(crate) fn close_journal(&self) -> Option<std::sync::Arc<Journal>> {
+        let j = self.journal.swap(None);
         self.remembers.store(false, Ordering::Release);
+        j
     }
 
     /// Whether this node remembers every answer an earlier process gave (a journal that existed is open, every entry
@@ -461,6 +483,14 @@ mod tests {
         assert_eq!(j.fenced(1, 300_000), Some(400_000), "NOT EXISTED: a journal created now remembers no earlier process");
         j.close_journal();
         drop(j);
+        // #1069's review, round 2: the file exists now, empty — a refused start's, or a node's that answered nothing.
+        let empty = SpentDecisions::default();
+        empty.mark_started(100_000, 0);
+        empty.open_journal(&path, 100_000).unwrap();
+        assert_eq!(empty.fenced(1, 300_000), Some(400_000), "EMPTY: a journal with no entry remembers no earlier process");
+        empty.record("grant/a/answered", Answer::Issued, u64::MAX / 2, 100_000).await.unwrap();
+        empty.close_journal();
+        drop(empty);
         let e = SpentDecisions::default();
         e.mark_started(100_000, 0);
         e.open_journal(&path, 100_000).unwrap();

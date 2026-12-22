@@ -1087,7 +1087,11 @@ used to be discarded (`let _ =`) and is now a refusal at `start()` by name (or a
 `start()` also takes `OwnershipLock` on `wal.bin.lock` before replay and hands it to the **writer
 task** (`WalHandle::hold_ownership`), which holds it until it exits — at `shutdown()`, which now stops
 the writer last, or when the handle drops — so two agents on one `base_path`/node id cannot share a
-WAL, and a handle clone that outlives the writer cannot keep the lock. **A direct embedder of the public `replay`
+WAL, and a handle clone that outlives the writer cannot keep the lock. **A refused start gives the lock back**
+(#1069): the startup snapshot is the last step of `start_prepare` that can refuse, the writer is the guard's
+(`StartGuard`, `lifecycle.rs`) until `start_commit` installs it in its `OnceLock`, and a refusal stops it before the
+state reads `Idle` — so a retry in the same process is never refused as "one agent per persistence directory" by its
+own earlier attempt. **A direct embedder of the public `replay`
 + `spawn_wal_writer` gets none of this unless it takes the lock and calls `trigger_snapshot()` before
 its first append** — both rustdocs say so. The pin is
 `a_torn_wal_tail_is_repaired_at_start_before_the_first_acknowledged_append` (seen failing with the

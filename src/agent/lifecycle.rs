@@ -37,6 +37,174 @@ pub(crate) type BeforeSweepHook = std::sync::Arc<dyn Fn(&GossipAgent) + Send + S
 pub(crate) static TEST_BEFORE_SWEEP: std::sync::LazyLock<papaya::HashMap<String, BeforeSweepHook>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 
+/// **Test-only** hook, per node, run by `start()` right after it takes the state and before it marks the boundary —
+/// where a second, concurrent `start()` lands (#1069's review, finding 3).
+#[cfg(test)]
+pub(crate) static TEST_AFTER_STATE_TAKEN: std::sync::LazyLock<papaya::HashMap<String, BeforeSweepHook>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// **Test-only** hook, per node, run by `start()` once its prepare has passed and before it checks the state and
+/// commits — where a `shutdown()` racing the start lands (#1069's review, finding 6).
+#[cfg(test)]
+pub(crate) static TEST_BEFORE_COMMIT: std::sync::LazyLock<papaya::HashMap<String, BeforeSweepHook>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// What [`GossipAgent::start_prepare`] hands [`GossipAgent::start_commit`]: the bound ports, the WAL writer that passed
+/// its startup snapshot, the loaded identity and the bulk client — everything that could refuse, resolved.
+pub(super) struct Prepared {
+    bind_addr:        SocketAddr,
+    gossip_listeners: Vec<tokio::net::TcpListener>,
+    swim_socket:      Option<(Arc<tokio::net::UdpSocket>, SocketAddr)>,
+    #[cfg(feature = "gateway")]
+    gateway:          Option<(super::http::PreparedGateway, super::http::BuiltGateway)>,
+    wal:              Option<Arc<crate::persistence::WalHandle>>,
+    #[cfg(feature = "tls")]
+    identity:         Option<PreparedIdentity>,
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    bulk_client:      Option<reqwest::Client>,
+    /// #995's head journal, opened for the sink drain `start_commit` spawns.
+    #[cfg(feature = "compliance")]
+    audit_head_journal: Option<super::audit::HeadJournal>,
+    /// The audit sink as the prepare read it, once: the drain is spawned for this one only.
+    #[cfg(feature = "compliance")]
+    audit_sink: Option<Arc<dyn super::audit::AuditSink>>,
+}
+
+/// The TLS identity [`GossipAgent::prepare_identity`] loaded and checked, and the key history it republishes.
+#[cfg(feature = "tls")]
+pub(super) struct PreparedIdentity {
+    tls:     Arc<crate::tls::NodeTls>,
+    history: Vec<u8>,
+    proof:   Vec<u8>,
+}
+
+/// **The start guard (#1069).** Owns what [`GossipAgent::start_prepare`] took that a refusal must give back, and gives
+/// it back on every `Err` — by [`Self::undo`], awaited by [`GossipAgent::start`], or, if the start's future is dropped
+/// before it returns, by `Drop` — so a `?` anywhere in the prepare cannot skip it:
+/// - the agent's state, once this call moved it from `Idle` to `Running` (and only then: a start refused as
+///   `AlreadyRunning` leaves the running agent alone), back to `Idle`, with the boundary un-marked;
+/// - the WAL writer spawned before the startup snapshot, shut down — which releases the persistence directory's
+///   ownership lock — before the state reads `Idle`, so a retry that sees `Idle` finds the directory free;
+/// - the journals the prepare opens (grant uses, grant decisions, revocations, client certificates), closed: each
+///   holds its file's ownership lock. None is open before a start that took the state, so closing all is exact. A
+///   journal file the refused start created stays, empty — nothing is deleted, since the identity journals are shared
+///   by every node id on one `base_path` and another agent may own them — and no journal reads an empty file as memory
+///   (the grant-decision journal remembers only with an entry, #1069's review round 2).
+///
+/// Two flags, not one: `released` (what the prepare opened has been closed) and `disarmed` (the start passed). A
+/// start's future dropped while [`Self::undo`] awaits still gives the state back on `Drop`.
+///
+/// The ports, the persistence directory's lock before the writer holds it, and the gateway's listener are locals of
+/// the prepare and drop with it. One lock-free struct: `undo` takes no lock (the journals are `ArcSwap`s).
+pub(super) struct StartGuard<'a> {
+    agent:      &'a GossipAgent,
+    owns_state: bool,
+    pub(super) wal: Option<Arc<crate::persistence::WalHandle>>,
+    released:   bool,
+    disarmed:   bool,
+}
+
+impl<'a> StartGuard<'a> {
+    fn new(agent: &'a GossipAgent) -> Self {
+        Self { agent, owns_state: false, wal: None, released: false, disarmed: false }
+    }
+
+    /// This call moved the state from `Idle` to `Running`: a refusal from here gives it back.
+    fn took_state(&mut self) {
+        self.owns_state = true;
+    }
+
+    /// The start passed every refusal: nothing is given back.
+    fn disarm(mut self) {
+        self.disarmed = true;
+    }
+
+    /// Close what the prepare opened and un-mark the boundary; returns the WAL writer to stop and the journals closed
+    /// (an append the prepare started — the revocation fold journals this node's own anchor — may still hold one). The
+    /// state is set by the caller, last.
+    fn release_sync(&mut self) -> Released {
+        let mut released = Released { wal: None, journals: Vec::new() };
+        if self.released || !self.owns_state {
+            self.released = true;
+            return released;
+        }
+        let ctx = &self.agent.task_ctx;
+        #[cfg(feature = "tls")]
+        released.journals.extend([ctx.identity_ledger.close_journal(), ctx.client_certs.close_journal()].into_iter().flatten());
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        released.journals.extend([ctx.grant_uses.close_journal(), ctx.grant_decisions_spent.close_journal()].into_iter().flatten());
+        ctx.started.store(false, Ordering::Release);
+        released.wal = self.wal.take();
+        self.released = true;
+        released
+    }
+
+    /// Give back everything, awaiting (bounded) the WAL writer's exit and the last handle of each journal closed, so
+    /// every ownership lock the start took is free before the state reads `Idle`.
+    async fn undo(mut self) {
+        let Released { wal, journals } = self.release_sync();
+        if !released_within(wal, journals, "start/refused", Duration::from_secs(5)).await {
+            warn!("start: what a refused start opened (its WAL writer, a journal's last append) did not finish within 5 s; its file stays owned until it does");
+        }
+        self.give_back_state();
+    }
+
+    /// `Running` back to `Idle` — once, only if this call took it, and only from `Running`: a `shutdown()` that ran
+    /// meanwhile has moved it to `Stopped`, which stays.
+    fn give_back_state(&mut self) {
+        if std::mem::take(&mut self.owns_state) {
+            let _ = self.agent.state.compare_exchange(
+                AgentState::Running as u8, AgentState::Idle as u8, Ordering::AcqRel, Ordering::Acquire,
+            );
+        }
+    }
+}
+
+/// What [`StartGuard::release_sync`] closed and the caller waits on.
+struct Released {
+    wal:      Option<Arc<crate::persistence::WalHandle>>,
+    #[cfg_attr(not(feature = "tls"), allow(dead_code))]
+    journals: Vec<Arc<super::journal::Journal>>,
+}
+
+/// Wait — bounded by `bound` on the timer seam, so a recorded run replays it — until `wal`'s writer has exited and each of
+/// `journals` has lost its last other handle (an append task holds its own until it settles; a journal's lock goes
+/// with the last one). `false` when the bound ran out first. Shared by a refused start and `shutdown()`.
+pub(super) async fn released_within(
+    wal:      Option<Arc<crate::persistence::WalHandle>>,
+    journals: Vec<Arc<super::journal::Journal>>,
+    stream:   &'static str,
+    bound:    Duration,
+) -> bool {
+    let released = async {
+        if let Some(wal) = wal {
+            wal.shutdown().await;
+        }
+        for j in journals {
+            while Arc::strong_count(&j) > 1 {
+                mycelium_core::sim_seam::sleep_ms(stream, 1).await;
+            }
+        }
+    };
+    tokio::select! {
+        () = released => true,
+        () = mycelium_core::sim_seam::sleep_ms(stream, u64::try_from(bound.as_millis()).unwrap_or(u64::MAX)) => false,
+    }
+}
+
+impl Drop for StartGuard<'_> {
+    /// A start whose future was dropped mid-prepare — or mid-`undo`: the same release, without the wait (the WAL
+    /// writer exits once its handle is dropped here, and releases the directory when it does), and the state given
+    /// back whatever was already released.
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        drop(self.release_sync());
+        self.give_back_state();
+    }
+}
+
 
 impl GossipAgent {
     /// Everything `start()` refuses or warns about before it binds a port or touches disk, in the order
@@ -450,8 +618,79 @@ impl GossipAgent {
     }
 
     /// Binds the TCP listener(s) and launches background loops.
+    ///
+    /// **A refused start leaves the agent as it was before the call** (#1069): `Idle`, its boundary unmarked, no WAL
+    /// writer running, no journal open and no persistence-directory ownership held, no listener, socket or loop of the
+    /// node's — so a retry in the same process behaves like a first start. Every step that can refuse runs in
+    /// `start_prepare`, which spawns nothing a refusal would leave behind except what its start guard owns
+    /// (the WAL writer, before the startup snapshot); what cannot be undone — the `OnceLock`s that hold the WAL and the
+    /// TLS identity, the KV writes, every loop — happens in `start_commit`, which cannot fail. A `shutdown()` that
+    /// overtakes the prepare is answered `Shutdown`, and nothing is committed.
+    ///
+    /// **What outlives a refusal, stated:**
+    /// - the host-policy seal (SR3) and, with `gateway` + `tls`, the run-once call-issuer loops (each starts once per
+    ///   agent, so a retry starts no second one);
+    /// - with `compliance`, `[authority]`'s attachment (its evidence journal, durable epochs, evaluator and execution
+    ///   authority, set once in `OnceLock`s): a retry finds it attached and skips it, and neither of its files is read
+    ///   as memory of an earlier run the way the grant-decision journal is;
+    /// - the replayed store, in memory (its subscribers notified, the clock advanced past it): a retry replays the same
+    ///   files over it, and its startup snapshot persists the result;
+    /// - a key and certificate (and, in the development posture, a CA) that `load_or_generate` generated: it runs before
+    ///   the startup snapshot, so a refusal there leaves them on disk, and a retry loads them;
+    /// - the CA commitment's counters (an untrusted or conflicting operator's file), counted per attempt;
+    /// - if the start's future is dropped mid-refusal, or the WAL writer has not exited within 5 s, the state reads
+    ///   `Idle` while the writer may still own `wal.bin`: an immediate retry can then be refused for the directory's
+    ///   ownership until the writer exits.
     pub async fn start(&self) -> Result<(), GossipError> {
+        let mut guard = StartGuard::new(self);
+        match self.start_prepare(&mut guard).await {
+            Ok(prepared) => {
+                #[cfg(test)]
+                {
+                    let hook = TEST_BEFORE_COMMIT.pin().get(&self.node_id.to_string()).cloned();
+                    if let Some(hook) = hook {
+                        hook(self);
+                    }
+                }
+                // A `shutdown()` that ran while the prepare awaited has moved the state to `Stopped`: nothing is
+                // committed — no loop spawned behind a stopped agent — and what the prepare took is given back. On a
+                // multi-thread runtime a shutdown can still land between this check and the (synchronous) commit: at
+                // worst the identity records are published after its sweep, and the loops spawned exit at once.
+                if self.state.load(Ordering::Acquire) != AgentState::Running as u8 {
+                    drop(prepared);
+                    guard.undo().await;
+                    return Err(GossipError::Shutdown);
+                }
+                guard.disarm();
+                self.start_commit(prepared);
+                Ok(())
+            }
+            Err(e) => {
+                guard.undo().await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Every step of [`Self::start`] that can refuse, in order (#1069): nothing in here may leave behind anything the
+    /// `guard` does not own and undo. Returns what [`Self::start_commit`] needs.
+    async fn start_prepare(&self, guard: &mut StartGuard<'_>) -> Result<Prepared, GossipError> {
         self.preflight()?;
+        // The bind address and the node id, checked with the rest of the configuration — before the state or the
+        // boundary is touched (#1069's review, finding 5).
+        let bind_ip: IpAddr = self.config.bind_address.parse().map_err(|e| {
+            GossipError::InvalidField {
+                field:  "bind_address",
+                reason: format!("'{}': {}", self.config.bind_address, e),
+            }
+        })?;
+        let bind_addr = SocketAddr::new(bind_ip, self.config.bind_port);
+        if self.node_id.to_socket_addr() != bind_addr {
+            return Err(GossipError::NodeIdMismatch {
+                node_id:   self.node_id.to_string(),
+                bind_addr: bind_addr.to_string(),
+            });
+        }
         // I5: a verifying node fetches its IdP's keys now, so they are held before the first exchanged token arrives —
         // here, not in `preflight()`, which `mycelium doctor` runs without starting the node (#759's confirm round, N2).
         #[cfg(feature = "compliance")]
@@ -508,6 +747,28 @@ impl GossipAgent {
         {
             super::declared_authority::attach(self, &planned)?;
         }
+        // The state, taken before the boundary is marked (#1069's review, finding 3): a start that loses this race is
+        // refused here and never touches `started`, so it cannot un-mark the boundary of the start that won.
+        match self.state.compare_exchange(
+            AgentState::Idle as u8, AgentState::Running as u8,
+            Ordering::AcqRel, Ordering::Acquire,
+        ) {
+            // From here this call owns the transition, and its guard undoes it on any refusal (#1069).
+            Ok(_) => guard.took_state(),
+            Err(v) if v == AgentState::Running as u8 => {
+                return Err(GossipError::AlreadyRunning);
+            }
+            Err(_) => {
+                return Err(GossipError::Shutdown);
+            }
+        }
+        #[cfg(test)]
+        {
+            let hook = TEST_AFTER_STATE_TAKEN.pin().get(&self.node_id.to_string()).cloned();
+            if let Some(hook) = hook {
+                hook(self);
+            }
+        }
         // The lifecycle boundary (plan G13): every attachment is in and the configuration is what it
         // is. Resolve every registered guarantee against this node and say so, once, before traffic.
         self.task_ctx.started.store(true, std::sync::atomic::Ordering::Release);
@@ -525,37 +786,9 @@ impl GossipAgent {
         }
         let report = super::guarantee::report(&self.task_ctx);
         super::guarantee::log_report(&report);
-        // Plan G5 (`profile_check`, shared with `mycelium doctor`): a refusal here un-marks the boundary.
-        if let Err(e) = self.profile_check(&report) {
-            self.task_ctx.started.store(false, std::sync::atomic::Ordering::Release);
-            return Err(e);
-        }
-        let bind_ip: IpAddr = self.config.bind_address.parse().map_err(|e| {
-            GossipError::InvalidField {
-                field:  "bind_address",
-                reason: format!("'{}': {}", self.config.bind_address, e),
-            }
-        })?;
-        let bind_addr = SocketAddr::new(bind_ip, self.config.bind_port);
-        if self.node_id.to_socket_addr() != bind_addr {
-            return Err(GossipError::NodeIdMismatch {
-                node_id:   self.node_id.to_string(),
-                bind_addr: bind_addr.to_string(),
-            });
-        }
-
-        match self.state.compare_exchange(
-            AgentState::Idle as u8, AgentState::Running as u8,
-            Ordering::AcqRel, Ordering::Acquire,
-        ) {
-            Ok(_) => {}
-            Err(v) if v == AgentState::Running as u8 => {
-                return Err(GossipError::AlreadyRunning);
-            }
-            Err(_) => {
-                return Err(GossipError::Shutdown);
-            }
-        }
+        // Plan G5 (`profile_check`, shared with `mycelium doctor`): a refusal here un-marks the boundary — the guard's,
+        // since this call holds the state.
+        self.profile_check(&report)?;
         // The persistence directory and its ownership (realignment repairs R2: one agent per persistence directory),
         // first: a second agent on one directory would replay, snapshot and append to the same `wal.bin`, and is refused
         // for that by name — never for a port it shares with the first (#1062 moved the binds below ahead of the
@@ -578,7 +811,6 @@ impl GossipAgent {
                     // node **in memory**, so every write was lost on the next restart while the
                     // guarantee report — resolved from the configuration alone — still said
                     // `persist.configured: enforced`, and `secure-single-domain` let it start.
-                    self.state.store(AgentState::Idle as u8, Ordering::Release);
                     return Err(GossipError::InvalidField {
                         field: "persistence",
                         reason: format!("the persistence directory {} could not be prepared — a directory on its path could not be created, or its entry could not be synced: {e}; a node configured to persist does not start without it", dir.display()),
@@ -589,7 +821,6 @@ impl GossipAgent {
                 match crate::persistence::OwnershipLock::acquire(&dir.join("wal.bin")) {
                     Ok(lock) => Some((dir, lock)),
                     Err(e) => {
-                        self.state.store(AgentState::Idle as u8, Ordering::Release);
                         return Err(GossipError::InvalidField {
                             field: "persistence",
                             reason: format!("{e}; one agent per persistence directory"),
@@ -601,132 +832,170 @@ impl GossipAgent {
         };
         // #1062: every port this start binds — the gossip listener's, the SWIM socket's, the gateway's (with its TLS
         // material) — is bound here, before the store is replayed, the identity loaded or any loop spawned. A refusal
-        // returns with no listener, socket or loop of the node's held, the state `Idle` and the agent startable again
-        // (`start()` has by now marked its boundary, and with `gateway` + `tls` started the run-once call-issuer loops;
-        // neither holds a port). The bind used to come after the WAL writer, the identity watcher, the gossip listener
+        // returns with no listener, socket or loop of the node's held, and the guard gives back the state and the boundary
+        // (#1069). The bind used to come after the WAL writer, the identity watcher, the gossip listener
         // and four loops: a busy port left them running, the WAL's ownership held (a retry blamed "another" owner),
         // and a second `start()` could panic ("gossip loop started twice"). The TCP ports listen from here — on Linux a
         // bound socket that does not listen does not hold its port against another `SO_REUSEADDR` bind — so a
         // connection made during replay queues in the backlog until the accept loops are spawned below.
-        let gossip_listeners = match self.bind_gossip_listeners(bind_addr).await {
-            Ok(listeners) => listeners,
-            Err(e) => {
-                self.state.store(AgentState::Idle as u8, Ordering::Release);
-                return Err(e);
-            }
-        };
+        let gossip_listeners = self.bind_gossip_listeners(bind_addr).await?;
         #[cfg(feature = "gateway")]
         let mut gateway = match (self.config.http_port, built_gateway) {
-            (Some(port), Some(built)) => match self.bind_gateway(port) {
-                Ok(prepared) => Some((prepared, built)),
-                Err(e) => {
-                    self.state.store(AgentState::Idle as u8, Ordering::Release);
-                    return Err(e);
-                }
-            },
+            (Some(port), Some(built)) => Some((self.bind_gateway(port)?, built)),
             _ => None,
         };
         let swim_socket = if self.config.swim_failure_detector {
-            match self.bind_swim_socket(bind_addr).await {
-                Ok(bound) => Some(bound),
-                Err(e) => {
-                    self.state.store(AgentState::Idle as u8, Ordering::Release);
-                    return Err(e);
-                }
-            }
+            Some(self.bind_swim_socket(bind_addr).await?)
         } else {
             None
         };
         // Replay WAL + snapshot before any boundary/quorum warm-up reads the store.
+        let mut wal_dir: Option<(std::path::PathBuf, crate::persistence::OwnershipLock)> = None;
         if let (Some(pcfg), Some((dir, ownership))) = (self.config.persistence.as_ref(), persistence_owned) {
+            let kv_state     = Arc::clone(&self.kv_state);
+            let intern_keys  = self.config.intern_keys;
+            let intern_max   = self.config.intern_max_keys;
+
+            let apply_fn = {
+                let kv_state = Arc::clone(&kv_state);
+                move |entry: crate::framing::SyncEntry| {
+                    let key = if intern_keys {
+                        intern_key(entry.key, intern_max)
+                    } else {
+                        entry.key
+                    };
+                    let upd = GossipUpdate {
+                        nonce:        crate::framing::ANTI_ENTROPY_NONCE,
+                        sender:       0,
+                        ttl:          1,
+                        is_tombstone: entry.is_tombstone,
+                        timestamp:    entry.timestamp,
+                        key,
+                        value:        entry.value,
+                    };
+                    // Replay applies no cap (ER43's review round 2, N1): it restores what the store applied before the
+                    // crash, whatever the WAL's order; refused records were never appended.
+                    let _ = crate::store::apply_and_notify_uncapped(&kv_state, &upd);
+                }
+            };
+
+            let cipher = self.data_at_rest_cipher.get().cloned();
+
+            // The ownership lock taken above is held from here by the WAL writer.
+            match crate::persistence::replay(&dir, cipher.as_ref(), apply_fn).await {
+                Ok(max_ts) => {
+                    if max_ts > 0 { self.task_ctx.hlc.observe(max_ts); }
+                }
+                // Unreadable persisted state (`persist.replay`, plan §8): refuse by default — a
+                // node that starts over state it could not read would snapshot over it. Under
+                // `quarantine` the files are moved aside, never deleted, and the node starts empty.
+                Err(e) => match pcfg.on_unreadable {
+                    crate::config::OnUnreadable::Refuse => {
+                        return Err(GossipError::InvalidField {
+                            field: "persistence",
+                            reason: format!("{e}; set `persistence.on_unreadable = \"quarantine\"` to move the unreadable files aside and start empty (they are never deleted)"),
+                        });
+                    }
+                    crate::config::OnUnreadable::Quarantine => {
+                        let moved = crate::persistence::quarantine_unreadable(&dir);
+                        warn!("persistence: {e}; quarantined {moved:?} — starting from what was readable; the fleet re-fills the rest by anti-entropy");
+                    }
+                },
+            }
+
+            // F1 (ER11): this node's own opacity marks state what the previous process observed; clear them, and
+            // let their owners derive them again. Before the startup snapshot below, which persists the clearing.
+            let cleared = super::opacity::clear_own_replayed_marks(&self.task_ctx.core, &self.node_id);
+            if cleared > 0 {
+                tracing::info!(cleared, "persistence: cleared this node's replayed opacity marks; their owners derive them again");
+            }
+
+            // Critique plan row CR2: this node's own grant uses, read back before any door admits a call —
+            // a use made before the restart reads used whatever the gossip KV now holds at its marker. A journal
+            // opened here is closed by the guard if the start is refused below (#1069): it holds its file's lock.
+            #[cfg(all(feature = "gateway", feature = "tls"))]
             {
-                let kv_state     = Arc::clone(&self.kv_state);
-                let intern_keys  = self.config.intern_keys;
-                let intern_max   = self.config.intern_max_keys;
-                let hlc          = Arc::clone(&self.task_ctx.hlc);
-                let node_id      = self.node_id.clone();
-                let default_ttl  = self.config.default_ttl;
-                let sync_mode    = pcfg.sync_mode;
-                let threshold    = pcfg.snapshot_wal_threshold;
-                let interval     = pcfg.snapshot_interval_secs;
-
-                let apply_fn = {
-                    let kv_state = Arc::clone(&kv_state);
-                    move |entry: crate::framing::SyncEntry| {
-                        let key = if intern_keys {
-                            intern_key(entry.key, intern_max)
-                        } else {
-                            entry.key
-                        };
-                        let upd = GossipUpdate {
-                            nonce:        crate::framing::ANTI_ENTROPY_NONCE,
-                            sender:       0,
-                            ttl:          1,
-                            is_tombstone: entry.is_tombstone,
-                            timestamp:    entry.timestamp,
-                            key,
-                            value:        entry.value,
-                        };
-                        // Replay applies no cap (ER43's review round 2, N1): it restores what the store applied before the
-                        // crash, whatever the WAL's order; refused records were never appended.
-                        let _ = crate::store::apply_and_notify_uncapped(&kv_state, &upd);
-                    }
-                };
-
-                let cipher = self.data_at_rest_cipher.get().cloned();
-
-                // The ownership lock taken above is held from here by the WAL writer.
-                match crate::persistence::replay(&dir, cipher.as_ref(), apply_fn).await {
-                    Ok(max_ts) => {
-                        if max_ts > 0 { hlc.observe(max_ts); }
-                    }
-                    // Unreadable persisted state (`persist.replay`, plan §8): refuse by default — a
-                    // node that starts over state it could not read would snapshot over it. Under
-                    // `quarantine` the files are moved aside, never deleted, and the node starts empty.
-                    Err(e) => match pcfg.on_unreadable {
-                        crate::config::OnUnreadable::Refuse => {
-                            return Err(GossipError::InvalidField {
-                                field: "persistence",
-                                reason: format!("{e}; set `persistence.on_unreadable = \"quarantine\"` to move the unreadable files aside and start empty (they are never deleted)"),
-                            });
-                        }
-                        crate::config::OnUnreadable::Quarantine => {
-                            let moved = crate::persistence::quarantine_unreadable(&dir);
-                            warn!("persistence: {e}; quarantined {moved:?} — starting from what was readable; the fleet re-fills the rest by anti-entropy");
-                        }
-                    },
+                let path = pcfg.base_path.join(self.node_id.to_string()).join("grants").join("uses.journal");
+                if let Err(e) = self.task_ctx.grant_uses.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
+                    return Err(GossipError::InvalidField {
+                        field: "persistence",
+                        reason: format!("the grant-use journal {} cannot be opened: {e}", path.display()),
+                    });
                 }
-
-                // F1 (ER11): this node's own opacity marks state what the previous process observed; clear them, and
-                // let their owners derive them again. Before the startup snapshot below, which persists the clearing.
-                let cleared = super::opacity::clear_own_replayed_marks(&self.task_ctx.core, &self.node_id);
-                if cleared > 0 {
-                    tracing::info!(cleared, "persistence: cleared this node's replayed opacity marks; their owners derive them again");
+                // Identity-and-lifecycle I7-S, PR 2: the answers this node gave to grant requests, read back before
+                // any decision route serves — a request it answered before the restart stays answered whatever the
+                // gossip KV now holds at its answer's key.
+                let path = pcfg.base_path.join(self.node_id.to_string()).join("grants").join("decisions.journal");
+                if let Err(e) = self.task_ctx.grant_decisions_spent.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
+                    return Err(GossipError::InvalidField {
+                        field: "persistence",
+                        reason: format!("the grant-decision journal {} cannot be opened: {e}", path.display()),
+                    });
                 }
+            }
+            wal_dir = Some((dir, ownership));
+        }
 
-                // Critique plan row CR2: this node's own grant uses, read back before any door admits a call —
-                // a use made before the restart reads used whatever the gossip KV now holds at its marker.
-                #[cfg(all(feature = "gateway", feature = "tls"))]
-                {
-                    let path = pcfg.base_path.join(self.node_id.to_string()).join("grants").join("uses.journal");
-                    if let Err(e) = self.task_ctx.grant_uses.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
-                        return Err(GossipError::InvalidField {
+        // The TLS identity's refusals (#1069), before the WAL writer is spawned and before anything is installed or
+        // written: the identity loaded, its journals opened, a revoked own key and the CA commitment refused here. It
+        // is installed — published, set, watched — by `start_commit`.
+        #[cfg(feature = "tls")]
+        let identity = match self.config.tls {
+            Some(ref tls_cfg) => Some(self.prepare_identity(tls_cfg)?),
+            None => None,
+        };
+        // The bulk https client (R7), built over the identity just loaded: on the node-cert path it verifies a peer's
+        // gateway with the fleet's own client configuration. Installed by `start_commit`.
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        let bulk_client = super::bulk::prepare_bulk_trust(&self.config, &self.task_ctx.bulk_transport, identity.as_ref().map(|i| &*i.tls))?;
+        // A gateway that reuses the node's identity certificate takes it up now that it is loaded (#1062).
+        #[cfg(feature = "gateway")]
+        if let Some((prepared, _)) = gateway.as_mut() {
+            #[cfg(feature = "tls")]
+            let ready = prepared.ready(identity.as_ref().map(|i| &*i.tls));
+            #[cfg(not(feature = "tls"))]
+            let ready = prepared.ready();
+            ready.map_err(|e| GossipError::InvalidField { field: "gateway", reason: format!("the gateway cannot come up: {e}") })?;
+        }
+
+        // #995 (#1073's review, findings 1–3): the node-local head journal — what this node offered to the sink — is read
+        // first and resumed past, so no seq it offered is signed again whatever the store kept. An unreadable journal
+        // refuses the start: the head would be a guess. The drain writes it only with a sink and `[persistence]`. Here,
+        // with the other refusals (#1069): a journal opened and then refused below (the startup snapshot) is dropped with
+        // the prepare, and its lock with it; nothing is deleted. The journal is read only for a node with a TLS identity,
+        // as before (`restore_chain_head`, in `start_commit`, needs it installed).
+        // The sink, read once (#1082's review): the drain `start_commit` spawns is for this sink, the one the head journal
+        // below is opened for. A sink attached from another task after this read — during the startup snapshot, say —
+        // gets no drain, as a sink attached after `start()` does (`audit.sink`), and never a drain without its journal.
+        #[cfg(feature = "compliance")]
+        let audit_sink = self.task_ctx.audit_sink.get().cloned();
+        #[cfg(feature = "compliance")]
+        let audit_head_journal: Option<super::audit::HeadJournal> = match identity {
+            Some(_) => {
+                let journaled = super::audit::journaled_head(&self.task_ctx).map_err(|e| GossipError::InvalidField {
+                    field: "persistence",
+                    reason: format!("the audit head journal cannot be read: {e}"),
+                })?;
+                match (&self.config.persistence, &audit_sink) {
+                    (Some(p), Some(_)) => {
+                        let path = super::audit::head_journal_path(p, &self.node_id);
+                        Some(super::audit::HeadJournal::open(&path, journaled.map(|(seq, _)| seq)).map_err(|e| GossipError::InvalidField {
                             field: "persistence",
-                            reason: format!("the grant-use journal {} cannot be opened: {e}", path.display()),
-                        });
+                            reason: format!("the audit head journal {} cannot be opened: {e}", path.display()),
+                        })?)
                     }
-                    // Identity-and-lifecycle I7-S, PR 2: the answers this node gave to grant requests, read back before
-                    // any decision route serves — a request it answered before the restart stays answered whatever the
-                    // gossip KV now holds at its answer's key.
-                    let path = pcfg.base_path.join(self.node_id.to_string()).join("grants").join("decisions.journal");
-                    if let Err(e) = self.task_ctx.grant_decisions_spent.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
-                        return Err(GossipError::InvalidField {
-                            field: "persistence",
-                            reason: format!("the grant-decision journal {} cannot be opened: {e}", path.display()),
-                        });
-                    }
+                    _ => None,
                 }
+            }
+            None => None,
+        };
 
+        // The WAL writer, last: its startup snapshot is the one refusal that needs it running. The guard owns it until
+        // `start_commit` installs it, and shuts it down — releasing the directory's ownership — if the snapshot refuses.
+        let wal = match (self.config.persistence.as_ref(), wal_dir) {
+            (Some(pcfg), Some((dir, ownership))) => {
+                let kv_state = Arc::clone(&self.kv_state);
+                let node_id  = self.node_id.clone();
                 // Inject the Layer-II opacity check the snapshot loop uses to defer
                 // (core takes only the closure; it stays unaware of `sys/load/`).
                 let defer_snapshot: Option<crate::persistence::SnapshotDeferHook> = {
@@ -738,19 +1007,20 @@ impl GossipAgent {
                     Some(Arc::new(move || super::opacity::defer_snapshot_on_self_opacity(&kv2, &nid2, max_age_ms)))
                 };
                 let handle = crate::persistence::spawn_wal_writer(
-                    dir.clone(),
-                    sync_mode,
-                    threshold,
-                    interval,
-                    Arc::clone(&kv_state),
+                    dir,
+                    pcfg.sync_mode,
+                    pcfg.snapshot_wal_threshold,
+                    pcfg.snapshot_interval_secs,
+                    kv_state,
                     node_id,
-                    Arc::clone(&hlc),
-                    default_ttl,
-                    cipher,
+                    Arc::clone(&self.task_ctx.hlc),
+                    self.config.default_ttl,
+                    self.data_at_rest_cipher.get().cloned(),
                     defer_snapshot,
                 );
                 let handle = Arc::new(handle);
                 handle.hold_ownership(ownership);
+                guard.wal = Some(Arc::clone(&handle));
                 // The snapshot that repairs a torn WAL tail (`do_snapshot` step 4 truncates the
                 // file) and bounds the next restart's replay window. Its result used to be
                 // discarded, which started the node behind the torn frame it could not remove and
@@ -770,8 +1040,111 @@ impl GossipAgent {
                         }
                     }
                 }
-                let _ = self.task_ctx.wal.set(handle);
+                Some(handle)
             }
+            _ => None,
+        };
+
+        Ok(Prepared {
+            bind_addr,
+            gossip_listeners,
+            swim_socket,
+            #[cfg(feature = "gateway")]
+            gateway,
+            wal,
+            #[cfg(feature = "tls")]
+            identity,
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            bulk_client,
+            #[cfg(feature = "compliance")]
+            audit_head_journal,
+            #[cfg(feature = "compliance")]
+            audit_sink,
+        })
+    }
+
+    /// The TLS identity's fallible steps (#1069), in [`Self::start_prepare`]: load it, compute the history it
+    /// republishes, open its journals, refuse a key its own records show revoked and pin the CA commitment. Nothing
+    /// is published or installed here; a journal opened is closed by the start guard on a refusal.
+    #[cfg(feature = "tls")]
+    fn prepare_identity(&self, tls_cfg: &mycelium_core::config::TlsConfig) -> Result<PreparedIdentity, GossipError> {
+        let arc_tls = Arc::new(crate::tls::load_or_generate(tls_cfg, &self.node_id, std::sync::Arc::clone(&self.task_ctx.removed), std::sync::Arc::clone(&self.task_ctx.key_standing))?);
+        // Publish Ed25519 verifying key so peers can verify signed consensus
+        // messages. Preserve the FULL key history from any persisted
+        // `sys/identity/{self}` entry (WS5 multi-key archival) — `current`
+        // first, then every prior key — so records signed by an earlier key
+        // still verify after a restart, across any number of rotations.
+        let vk = arc_tls.verifying_key_bytes();
+        // Post-360 plan row Q (the confirming review's N2): the history this node
+        // republishes comes from what it can show it held — its certificate records and its
+        // own verified sealed record — never the raw `sys/identity/{self}` value, which any
+        // member can write.
+        let existing = super::revocation::own_history_at_start(&self.task_ctx, &arc_tls);
+        let history = super::helpers::encode_identity_history(vk, &existing);
+        // identity-auth Phase 2: a proof signed by the current key, so peers can
+        // authenticate the history against the CA anchor / a trusted key.
+        let proof = super::helpers::sign_identity_proof(&arc_tls, &history);
+        // Post-360 plan row Q: the journal of counted revocations, read before anything is
+        // judged, so a revocation hidden while this node was down still counts.
+        if let Some(p) = &self.config.persistence {
+            let path = p.base_path.join("identity").join("revocations.journal");
+            if let Err(e) = self.task_ctx.identity_ledger.open_journal(&path) {
+                return Err(crate::error::GossipError::InvalidField {
+                    field: "persistence",
+                    reason: format!("the revocation journal {} cannot be opened: {e}", path.display()),
+                });
+            }
+            // Identity-and-lifecycle I1: the client principals' supersession marks, read before any
+            // client key is judged, so a key superseded while this node was down stays refused.
+            let path = p.base_path.join("identity").join("client-certs.journal");
+            if let Err(e) = self.task_ctx.client_certs.open_journal(&path) {
+                return Err(crate::error::GossipError::InvalidField {
+                    field: "persistence",
+                    reason: format!("the client-certificate journal {} cannot be opened: {e}", path.display()),
+                });
+            }
+        }
+        // A node starting with a key its own records show revoked — a key file restored
+        // from a backup, or `key_pem` reloading a key a rotation retired — would re-issue a
+        // certificate for it. Refuse, loudly: the node has restored a revoked key.
+        if super::revocation::own_key_revoked(&self.task_ctx, &arc_tls) {
+            tracing::error!(
+                node = %self.node_id,
+                "refusing to start: this node's identity key is one its own records show revoked (restored from a backup, or `key_pem` names a key a rotation retired) — start it with its current key, or have the operator issue a new one"
+            );
+            return Err(crate::error::GossipError::InvalidField {
+                field: "tls",
+                reason: "this node's identity key was revoked by its own records (a key restored from a backup, or `key_pem` naming a key a rotation retired); start with the current key or issue a new one".into(),
+            });
+        }
+        // Identity-and-lifecycle I2 (PR 2b): the CA's commitment to its successor — pinned from the
+        // operator's file only, persisted, refused without `[persistence]`, a second one refused.
+        super::ca_commit::at_start(&self.task_ctx, tls_cfg, &arc_tls)?;
+        Ok(PreparedIdentity { tls: arc_tls, history, proof })
+    }
+
+    /// Everything [`Self::start`] does once [`Self::start_prepare`] has passed: it cannot fail, so nothing it does is
+    /// ever left behind by a refusal (#1069) — the WAL and the TLS identity installed, the identity published and
+    /// watched, every loop spawned.
+    fn start_commit(&self, prepared: Prepared) {
+        let Prepared {
+            bind_addr,
+            gossip_listeners,
+            swim_socket,
+            #[cfg(feature = "gateway")]
+            gateway,
+            wal,
+            #[cfg(feature = "tls")]
+            identity,
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            bulk_client,
+            #[cfg(feature = "compliance")]
+            mut audit_head_journal,
+            #[cfg(feature = "compliance")]
+            audit_sink,
+        } = prepared;
+        if let Some(handle) = wal {
+            let _ = self.task_ctx.wal.set(handle);
         }
 
         self.rehydrate_boundary_from_kv();
@@ -796,125 +1169,69 @@ impl GossipAgent {
         }
         self.prewarm_peer_localities();
 
-        // Initialise TLS context if configured.
+        // Install the TLS identity `start_prepare` loaded and checked.
         #[cfg(feature = "tls")]
-        if let Some(ref tls_cfg) = self.config.tls {
-            match crate::tls::load_or_generate(tls_cfg, &self.node_id, std::sync::Arc::clone(&self.task_ctx.removed), std::sync::Arc::clone(&self.task_ctx.key_standing)) {
-                Ok(node_tls) => {
-                    let arc_tls = Arc::new(node_tls);
-                    // Publish Ed25519 verifying key so peers can verify signed consensus
-                    // messages. Preserve the FULL key history from any persisted
-                    // `sys/identity/{self}` entry (WS5 multi-key archival) — `current`
-                    // first, then every prior key — so records signed by an earlier key
-                    // still verify after a restart, across any number of rotations.
-                    let vk = arc_tls.verifying_key_bytes();
-                    let id_key = format!("sys/identity/{}", self.node_id);
-                    // Post-360 plan row Q (the confirming review's N2): the history this node
-                    // republishes comes from what it can show it held — its certificate records and its
-                    // own verified sealed record — never the raw `sys/identity/{self}` value, which any
-                    // member can write.
-                    let existing = super::revocation::own_history_at_start(&self.task_ctx, &arc_tls);
-                    let history = super::helpers::encode_identity_history(vk, &existing);
-                    // identity-auth Phase 2: a proof signed by the current key, so peers can
-                    // authenticate the history against the CA anchor / a trusted key.
-                    let proof = super::helpers::sign_identity_proof(&arc_tls, &history);
-                    // Phase 3b: the keys and the proof **sealed into one record**, which cannot arrive
-                    // half-way. Published FIRST and UNSIGNED (the TLS identity is not installed yet):
-                    // it is one of the two unsigned frames a TLS node accepts (the other a CA-verified
-                    // certificate record), because it authenticates itself (#611's second review,
-                    // `connection::self_authenticating_identity`), and a signed identity frame would be
-                    // dropped as from an unknown signer by every peer that does not hold the key yet.
-                    // First contact rests on this record.
-                    let sealed = super::helpers::encode_sealed_identity(&history, &proof);
-                    let sealed_key = format!("{}{}", kv_ns::IDENTITY_SIGNED, self.node_id);
-                    let _ = kv_set(&self.task_ctx, Arc::from(sealed_key.as_str()), Bytes::from(sealed));
-                    // Post-360 plan row Q: this node's certificate record — the only source of its keys'
-                    // standing. Also published unsigned, before the identity is installed: it proves
-                    // itself (the CA signed it), so it is exempt like the sealed record. In the
-                    // development posture `load_or_generate` re-issued the certificate for the current key
-                    // just now, with the URI SAN — the node re-anchors itself at every start.
-                    // Post-360 plan row Q: the journal of counted revocations, read before anything is
-                    // judged, so a revocation hidden while this node was down still counts.
-                    if let Some(p) = &self.config.persistence {
-                        let path = p.base_path.join("identity").join("revocations.journal");
-                        if let Err(e) = self.task_ctx.identity_ledger.open_journal(&path) {
-                            return Err(crate::error::GossipError::InvalidField {
-                                field: "persistence",
-                                reason: format!("the revocation journal {} cannot be opened: {e}", path.display()),
-                            });
-                        }
-                        // Identity-and-lifecycle I1: the client principals' supersession marks, read before any
-                        // client key is judged, so a key superseded while this node was down stays refused.
-                        let path = p.base_path.join("identity").join("client-certs.journal");
-                        if let Err(e) = self.task_ctx.client_certs.open_journal(&path) {
-                            return Err(crate::error::GossipError::InvalidField {
-                                field: "persistence",
-                                reason: format!("the client-certificate journal {} cannot be opened: {e}", path.display()),
-                            });
-                        }
-                    }
-                    // A node starting with a key its own records show revoked — a key file restored
-                    // from a backup, or `key_pem` reloading a key a rotation retired — would re-issue a
-                    // certificate for it. Refuse, loudly: the node has restored a revoked key.
-                    if super::revocation::own_key_revoked(&self.task_ctx, &arc_tls) {
-                        tracing::error!(
-                            node = %self.node_id,
-                            "refusing to start: this node's identity key is one its own records show revoked (restored from a backup, or `key_pem` names a key a rotation retired) — start it with its current key, or have the operator issue a new one"
-                        );
-                        return Err(crate::error::GossipError::InvalidField {
-                            field: "tls",
-                            reason: "this node's identity key was revoked by its own records (a key restored from a backup, or `key_pem` naming a key a rotation retired); start with the current key or issue a new one".into(),
-                        });
-                    }
-                    super::revocation::publish_own_certificate(&self.task_ctx, &arc_tls);
-                    // Identity-and-lifecycle I2 (PR 2b): the CA's commitment to its successor — pinned from the
-                    // operator's file only, persisted, refused without `[persistence]`, a second one refused.
-                    super::ca_commit::at_start(&self.task_ctx, tls_cfg, &arc_tls)?;
-                    let _ = self.task_ctx.tls.set(Arc::clone(&arc_tls));
-                    super::ca_commit::publish(&self.task_ctx);
-                    // The legacy pair (what a node older than Phase 3b reads), published SIGNED now that
-                    // the identity is installed: a bare `sys/identity/` or proof is not
-                    // self-authenticating, so a node requiring signed frames refuses it unsigned. A peer
-                    // that learned the key from the sealed record verifies these; one that has not yet
-                    // drops them as from an unknown signer and takes them from anti-entropy.
-                    let _ = kv_set(&self.task_ctx, Arc::from(id_key.as_str()),
-                                   Bytes::from(history.clone()));
-                    let proof_key = format!("{}{}", kv_ns::IDENTITY_PROOF, self.node_id);
-                    let _ = kv_set(&self.task_ctx, Arc::from(proof_key.as_str()),
-                                   Bytes::from(proof));
-                    // identity-auth Phase 1b: install the anchor sink so the outbound writer
-                    // records each directly-connected peer's CA-validated key into the anchor
-                    // maps + peer_keys. Installed before any writer spawns.
-                    {
-                        let peer_keys = Arc::clone(&self.task_ctx.peer_keys);
-                        let anchor_keys = Arc::clone(&self.task_ctx.peer_anchor_keys);
-                        let sink: mycelium_core::tls::AnchorSink =
-                            Arc::new(move |peer: &crate::node_id::NodeId, key: [u8; 32]| {
-                                super::helpers::record_peer_anchor(&anchor_keys, &peer_keys, peer, key);
-                            });
-                        if let Some(t) = self.task_ctx.tls.get() {
-                            t.set_anchor_sink(sink);
-                        }
-                    }
-                    // Seed peer_keys from any sys/identity/ entries already in the local store.
-                    self.prewarm_peer_keys();
-                    // Row Q: take up this node's own revocations (re-issuing v1 ones under its anchored
-                    // key), then fold again.
-                    super::revocation::adopt_own_revocations(&self.task_ctx);
-                    super::revocation::refresh(&self.task_ctx);
-                    // Identity-and-lifecycle I1: fold the client certificate records already in the store.
-                    super::client_cert::refresh(&self.task_ctx);
-                    // Watch for future identity publications from peers.
-                    self.start_identity_watcher();
-                    self.start_identity_maintenance();
+        if let Some(PreparedIdentity { tls: arc_tls, history, proof }) = identity {
+            let id_key = format!("sys/identity/{}", self.node_id);
+            // Phase 3b: the keys and the proof **sealed into one record**, which cannot arrive
+            // half-way. Published FIRST and UNSIGNED (the TLS identity is not installed yet):
+            // it is one of the two unsigned frames a TLS node accepts (the other a CA-verified
+            // certificate record), because it authenticates itself (#611's second review,
+            // `connection::self_authenticating_identity`), and a signed identity frame would be
+            // dropped as from an unknown signer by every peer that does not hold the key yet.
+            // First contact rests on this record.
+            let sealed = super::helpers::encode_sealed_identity(&history, &proof);
+            let sealed_key = format!("{}{}", kv_ns::IDENTITY_SIGNED, self.node_id);
+            let _ = kv_set(&self.task_ctx, Arc::from(sealed_key.as_str()), Bytes::from(sealed));
+            // Post-360 plan row Q: this node's certificate record — the only source of its keys'
+            // standing. Also published unsigned, before the identity is installed: it proves
+            // itself (the CA signed it), so it is exempt like the sealed record. In the
+            // development posture `load_or_generate` re-issued the certificate for the current key
+            // just now, with the URI SAN — the node re-anchors itself at every start. (The journal of
+            // counted revocations, the client-certificate journal, the revoked-key refusal and the CA
+            // commitment's pin ran in `prepare_identity`, before anything was published.)
+            super::revocation::publish_own_certificate(&self.task_ctx, &arc_tls);
+            let _ = self.task_ctx.tls.set(Arc::clone(&arc_tls));
+            super::ca_commit::publish(&self.task_ctx);
+            // The legacy pair (what a node older than Phase 3b reads), published SIGNED now that
+            // the identity is installed: a bare `sys/identity/` or proof is not
+            // self-authenticating, so a node requiring signed frames refuses it unsigned. A peer
+            // that learned the key from the sealed record verifies these; one that has not yet
+            // drops them as from an unknown signer and takes them from anti-entropy.
+            let _ = kv_set(&self.task_ctx, Arc::from(id_key.as_str()),
+                           Bytes::from(history.clone()));
+            let proof_key = format!("{}{}", kv_ns::IDENTITY_PROOF, self.node_id);
+            let _ = kv_set(&self.task_ctx, Arc::from(proof_key.as_str()),
+                           Bytes::from(proof));
+            // identity-auth Phase 1b: install the anchor sink so the outbound writer
+            // records each directly-connected peer's CA-validated key into the anchor
+            // maps + peer_keys. Installed before any writer spawns.
+            {
+                let peer_keys = Arc::clone(&self.task_ctx.peer_keys);
+                let anchor_keys = Arc::clone(&self.task_ctx.peer_anchor_keys);
+                let sink: mycelium_core::tls::AnchorSink =
+                    Arc::new(move |peer: &crate::node_id::NodeId, key: [u8; 32]| {
+                        super::helpers::record_peer_anchor(&anchor_keys, &peer_keys, peer, key);
+                    });
+                if let Some(t) = self.task_ctx.tls.get() {
+                    t.set_anchor_sink(sink);
                 }
-                Err(e) => return Err(e),
             }
+            // Seed peer_keys from any sys/identity/ entries already in the local store.
+            self.prewarm_peer_keys();
+            // Row Q: take up this node's own revocations (re-issuing v1 ones under its anchored
+            // key), then fold again.
+            super::revocation::adopt_own_revocations(&self.task_ctx);
+            super::revocation::refresh(&self.task_ctx);
+            // Identity-and-lifecycle I1: fold the client certificate records already in the store.
+            super::client_cert::refresh(&self.task_ctx);
+            // Watch for future identity publications from peers.
+            self.start_identity_watcher();
+            self.start_identity_maintenance();
         }
-        // The bulk https client (R7), once the identity is: on the node-cert path it verifies a peer's
-        // gateway with the fleet's own client configuration.
+        // The bulk https client (R7), built by `start_prepare` once the identity was loaded.
         #[cfg(all(feature = "gateway", feature = "tls"))]
-        super::bulk::install_bulk_trust(&self.task_ctx, &self.config)?;
+        super::bulk::install_bulk_trust(&self.task_ctx, bulk_client);
         // After the TLS identity is installed (#624's review, finding 1): a write before it leaves
         // unsigned, and every TLS peer refuses an unsigned frame since row F2 — the locality entry then
         // arrived by anti-entropy only. The only writes above are the two self-authenticating records
@@ -925,33 +1242,9 @@ impl GossipAgent {
         // can seal — after the identity is loaded (the records are verified under its keys) and the
         // persisted state replayed. Without this a restarted node sealed seq 0 again and LWW
         // overwrote its own genesis record (see `audit::restore_chain_head`).
-        // #995 (#1073's review, findings 1–3): the node-local head journal — what this node offered to the sink — is read
-        // first and resumed past, so no seq it offered is signed again whatever the store kept. An unreadable journal
-        // refuses the start: the head would be a guess. The drain writes it only with a sink and `[persistence]`.
-        #[cfg(feature = "compliance")]
-        let mut audit_head_journal: Option<super::audit::HeadJournal> = None;
+        // (#995's head journal was read, and opened for a sink, by `start_prepare`, #1069.)
         #[cfg(feature = "compliance")]
         if self.task_ctx.tls.get().is_some() {
-            let journaled = match super::audit::journaled_head(&self.task_ctx) {
-                Ok(j) => j,
-                Err(e) => {
-                    self.state.store(AgentState::Idle as u8, Ordering::Release);
-                    return Err(GossipError::InvalidField { field: "persistence", reason: format!("the audit head journal cannot be read: {e}") });
-                }
-            };
-            if let (Some(p), Some(_)) = (&self.config.persistence, self.task_ctx.audit_sink.get()) {
-                let path = super::audit::head_journal_path(p, &self.node_id);
-                match super::audit::HeadJournal::open(&path, journaled.map(|(seq, _)| seq)) {
-                    Ok(j) => audit_head_journal = Some(j),
-                    Err(e) => {
-                        self.state.store(AgentState::Idle as u8, Ordering::Release);
-                        return Err(GossipError::InvalidField {
-                            field: "persistence",
-                            reason: format!("the audit head journal {} cannot be opened: {e}", path.display()),
-                        });
-                    }
-                }
-            }
             super::audit::restore_chain_head(&self.task_ctx);
         }
 
@@ -962,14 +1255,6 @@ impl GossipAgent {
         // Adopter-surface Y5: this node's exposure summary re-asserted the same way, for the same reason.
         #[cfg(all(feature = "gateway", feature = "tls"))]
         super::exposure::reassert_own(&self.task_ctx);
-        // A gateway that reuses the node's identity certificate takes it up now that it is loaded (#1062).
-        #[cfg(feature = "gateway")]
-        if let Some((prepared, _)) = gateway.as_mut()
-            && let Err(e) = prepared.ready(&self.task_ctx)
-        {
-            self.state.store(AgentState::Idle as u8, Ordering::Release);
-            return Err(GossipError::InvalidField { field: "gateway", reason: format!("the gateway cannot come up: {e}") });
-        }
         self.start_listener(gossip_listeners, bind_addr);
         self.start_gossip_loop();
         self.start_health_monitor();
@@ -994,7 +1279,7 @@ impl GossipAgent {
         // seal_and_write mirrors into, and drain it to the sink on a dedicated task (off the write
         // path). The hash-chain stays authoritative; the sink is a SIEM/WORM mirror.
         #[cfg(feature = "compliance")]
-        if let Some(sink) = self.task_ctx.audit_sink.get().cloned() {
+        if let Some(sink) = audit_sink {
             let (tx, mut rx) =
                 tokio::sync::mpsc::channel::<super::audit::SignedAuditRecord>(4096);
             let _ = self.task_ctx.audit_sink_tx.set(tx);
@@ -1161,7 +1446,6 @@ impl GossipAgent {
         #[cfg(feature = "gateway")]
         super::mcp_declared::start(&self.task_ctx);
         info!("Gossip agent started: {}", self.node_id);
-        Ok(())
     }
 
     /// Spawns the background task that keeps this node's `grp/` membership in
@@ -1804,16 +2088,20 @@ impl GossipAgent {
         }
         // Post-360 plan row Q: release the revocation journal, so an agent restarted over the same
         // directory in this process can own it.
+        #[cfg_attr(not(feature = "tls"), allow(unused_mut))]
+        let mut journals: Vec<Arc<super::journal::Journal>> = Vec::new();
         #[cfg(feature = "tls")]
-        self.task_ctx.identity_ledger.close_journal();
-        #[cfg(feature = "tls")]
-        self.task_ctx.client_certs.close_journal();
-        // Critique plan row CR2: and the grant-use journal.
+        journals.extend([self.task_ctx.identity_ledger.close_journal(), self.task_ctx.client_certs.close_journal()].into_iter().flatten());
+        // Critique plan row CR2: and the grant-use journal; identity-and-lifecycle I7-S, PR 2: and the grant-decision
+        // journal.
         #[cfg(all(feature = "gateway", feature = "tls"))]
-        self.task_ctx.grant_uses.close_journal();
-        // Identity-and-lifecycle I7-S, PR 2: and the grant-decision journal.
-        #[cfg(all(feature = "gateway", feature = "tls"))]
-        self.task_ctx.grant_decisions_spent.close_journal();
+        journals.extend([self.task_ctx.grant_uses.close_journal(), self.task_ctx.grant_decisions_spent.close_journal()].into_iter().flatten());
+        // #1069: an append still in flight (the revocation fold's anchor appends, a client certificate's publish) holds
+        // its own handle, and the journal's lock goes only with the last one — waited for, bounded, so a new agent
+        // over the same directory in this process is not refused the journal.
+        if !journals.is_empty() && !released_within(None, journals, "shutdown/journal-release", timeout.min(Duration::from_secs(5))).await {
+            warn!("shutdown: a journal append still in flight did not settle within {:?}; its file stays owned until it does", timeout.min(Duration::from_secs(5)));
+        }
     }
 
     /// Signals all background tasks to stop and waits for them to exit.

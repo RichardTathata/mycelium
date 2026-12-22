@@ -718,9 +718,10 @@ impl IdentityLedger {
         Ok(())
     }
 
-    /// Release the journal (shutdown): its ownership lock goes with the last handle.
-    pub(crate) fn close_journal(&self) {
-        self.journal.store(None);
+    /// Release the journal (shutdown, or a refused start): its ownership lock goes with the last handle — returned, so
+    /// a caller can wait for an append still holding one to finish (#1069).
+    pub(crate) fn close_journal(&self) -> Option<Arc<super::journal::Journal>> {
+        self.journal.swap(None)
     }
 
     /// Take a journaled kept certificate back at start, **unjudged**: the first fold judges it against the roots this
@@ -978,6 +979,18 @@ impl IdentityLedger {
     #[cfg(test)]
     pub(super) fn release_held_for_test(&self) {
         self.anchor_tally.gate.notify_waiters();
+    }
+
+    /// Whether the journal is open (the shutdown release test, #1069).
+    #[cfg(test)]
+    pub(super) fn journal_open_for_test(&self) -> bool {
+        self.journal.load().is_some()
+    }
+
+    /// How many anchor appends have been started (the shutdown release test, #1069).
+    #[cfg(test)]
+    pub(super) fn appends_started_for_test(&self) -> u64 {
+        self.anchor_tally.next.load(Ordering::Acquire)
     }
 
     /// Whether `node`'s certificate `der` is journaled durably (I2's tests).
