@@ -144,6 +144,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   route runs and arrives as `http-413`; they name `401 authentication required` too. A new `mycelium-py` test reads
   `gw_publish`'s refusals from the route's source and fails when either SDK's module doc leaves one out (seen
   failing on the old docs, naming the two kinds); each SDK's refusal test pins both kinds, their 403 and `detail`.
+- **The fleet-history tests' evidence journal is in memory, so their verdicts no longer depend on fsync latency**
+  (#926). Test builds only; no runtime change. A history-limited verdict is decided on the journal's acknowledged
+  records, so on a real file it depended on `sync_data` finishing inside the journal's 5 s acknowledgement wait under
+  either profile, on multi-thread runtimes. `node_with`, the MCP door test's nodes and the k2-bounds node in
+  `src/agent/fleet_history_tests.rs` now open `EvidenceJournal::in_memory_for_test(Strict)` (over a test-only
+  `Journal::in_memory`), which acknowledges each append at once and in order and keeps the `Strict` profile; the two
+  tests that read the records do so through `records_for_test`. Durability stays tested on real files in
+  `src/agent/journal.rs` and with `EvidenceJournal::stalled`. Under a planted 6 s stall before each journal's first
+  append, 31 of the module's 54 tests failed before and all pass after (six runs). The sooner answer exposed a race in
+  `a_forged_time_in_a_live_members_entry_is_scrubbed_by_its_owner` (1 of 4 module runs): a forgery written before the
+  owner's entry reached the forger could carry the earlier stamp and lose to it; the test now waits for that entry
+  first.
 
 ## [2.44.0] — 2026-12-21
 

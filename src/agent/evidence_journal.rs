@@ -178,6 +178,25 @@ impl EvidenceJournal {
     }
 }
 
+// Test-only, in its own top-level block (the forbidden-call check's rule, `journal.rs`), and gated as its one caller is
+// (`fleet_history`'s tests, which need `consensus` inside this module's `gateway` + `tls`).
+#[cfg(all(test, feature = "consensus"))]
+impl EvidenceJournal {
+    /// An evidence journal in memory (#926: [`Journal::in_memory`]): every append acknowledged at once, in order, under
+    /// `profile`. For tests whose verdict is decided on the journal's acknowledged records but whose subject is not
+    /// durability — a real file makes such a verdict depend on fsync finishing inside the journal's 5 s, under either
+    /// profile. Durability and the `Strict` refusal are tested on real files and with [`EvidenceJournal::stalled`].
+    pub(crate) fn in_memory_for_test(profile: EvidenceProfile) -> Arc<Self> {
+        Arc::new(Self { inner: Journal::in_memory(STREAM), profile })
+    }
+
+    /// The records an [`in_memory_for_test`](Self::in_memory_for_test) journal has acknowledged, in order — what
+    /// [`read_evidence_journal`] returns for a journal on disk. Panics for a journal on disk: read its path instead.
+    pub(crate) fn records_for_test(&self) -> Vec<Vec<u8>> {
+        self.inner.in_memory_records().expect("records_for_test reads an in-memory journal; read a file journal at its path")
+    }
+}
+
 /// Read a bounded page of the evidence journal from `cursor` — the exporter's shape, over the crate-private
 /// `agent::journal::read_journal_from`.
 pub fn read_evidence_journal_from(
