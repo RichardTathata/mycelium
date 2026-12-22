@@ -8,6 +8,18 @@ All notable changes to this crate. It versions **independently** of the Mycelium
 
 ## [Unreleased]
 
+Requires the `mycelium` release that exports `canonical_json` (#933).
+
+- **The trace anchor hashes RFC 8785 (JCS) and names its form; `verify_anchor` checks it** (mycelium #933,
+  `deprecations.md` §248). `TraceRecorder::anchor` hashed `serde_json`'s rendering of each event, which changed in
+  serde_json 1.0.157 (§201). It now hashes `trace_digest(events, TraceDigestForm::Jcs)` — RFC 8785 through
+  `mycelium::canonical_json_exact`, the HLC as its 16-digit hex string (a packed HLC is past 2^53, where a JSON number
+  would merge neighbouring stamps) — and seals `"form":"jcs"` in the audit detail. A run whose details hold an integer
+  literal beyond ±(2^53 − 1) is refused, `InvalidField` (`field: "detail"`). New `verify_anchor(agent, node, run_id)`
+  (`compliance`) reads the anchor from the node's **verified** audit records and rehashes in the form it names, the
+  legacy form for an anchor that names none (2.44's), so a rewritten record is not read. *Check:* `cargo test -p
+  mycelium-reason --features compliance --lib -- trace_digest anchor`.
+
 ## [0.12.2] — 2026-12-15
 
 On mycelium v2.43.0. A PATCH: no public API change. Requires `mycelium` 2.41.0 or later, as 0.12.0 did. Small fixes
