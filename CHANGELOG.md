@@ -94,13 +94,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   connections had filled with source ports and TIME_WAIT sockets. `coordination_integrity`, `auditor_questions`,
   `mcp_tool_authority`, `a2a_skill_authority` and `composed_commit` had the same shape. Unset, each port now comes from
   `tests/support/ports.rs`'s `alloc_port`, one call per port; `PORT` still pins the port (and, in the two-port
-  examples, the next one up). New gate
-  rule R8 in `scripts/check-port-release.py` refuses a literal in that range used as a port in an `examples/` file; the
-  demos whose port is a documented address are baselined with their reasons.
+  examples, the next one up). New gate rule R8 in `scripts/check-port-release.py` refuses a literal in that range
+  used as a port in an `examples/` file; the demos whose port is a documented address are baselined with their
+  reasons.
 - **The port gate reads `PORT2`, camelCase port names and more example defaults** (2026-12-22, #1094). CI gate only.
   R8 read `port` only when neither side was a letter or a digit, so `PORT2`, `port2`, `gossipPort` and `httpPortBase`
   escaped it; it now reads them, and still not `report`, `REPORT`, `Export`, `ports`, `maxPorts` or `portal`. R8 also
-  reads a typed `let gossip_port: u16 = N`, `unwrap_or(Nu16)`, `unwrap_or_else(|| N)` and
+  reads a typed `let gossip_port: u16 = N`, `unwrap_or(Nu16)`, `unwrap_or(N_u16)`, `unwrap_or_else(|| N)` and
   `unwrap_or_else(|_| "N".into())`. R7's name matcher missed camelCase `…Port` names the same way and now reads them;
   R7, as before, reads any name in which `port` starts the name or follows `_`, whatever follows (`ports`, `portal`),
   and its camelCase reading is as wide (`maxPorts`). Neither reads a `Port` after an uppercase acronym (`HTTPPort`) or
