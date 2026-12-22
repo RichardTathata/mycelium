@@ -14,6 +14,7 @@
   keys. wire-check also counts no placeholder binding or reviewer in a `Unit` built in code (`admits_publisher_for`,
   `names_a_reviewer`, `src/wire_check.rs`).
 - **Not done here:** `PublisherKey::parse` (`src/agent/host_policy.rs`) delegating to the strict parser, and the stem's
-  and `mycelium-artifact`'s own parsers, which byte-slice the hex (a multi-byte character in 64 bytes panics).
+  and `mycelium-artifact`'s own parsers, which still accept `+f` and byte-slice the hex (a multi-byte character in 64
+  bytes panics) — #1130.
 - Pages: `docs/guide/deprecations.md` §252; `docs/features/unit-files-and-wire-check.md` and its registry entry
   (`links = ["unit:[hosts]"]`); `docs/reference/unit-file.md` § `[hosts]`.

@@ -63,7 +63,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `docs/guide/deprecations.md` §252). A placeholder such as `ed25519:coop-ci`, white space around a key or an
   `ED25519:` prefix, in `trusted_publishers`, `operator_publishers`, `trusted_reviewers` or a `publisher_namespaces`
   key, is refused naming the field, in the stem's words. Before, wire-check read a placeholder bound to an identical
-  placeholder as a host, and a stem refused the same file at start. Now `wire-check`, `test --faults`, `mycelium
+  placeholder as a host, and a stem refused the same file at start (apart from a `+` sign before a digit, which the
+  stem's parser took and every loader now refuses: `+f` = `0f`). Now `wire-check`, `test --faults`, `mycelium
   declare`, `POST /gateway/units/declare` (400 `invalid unit file`, was 422 `hosting sections`) and a stem's SIGHUP
   reload (which now applies nothing) refuse it too. Relaxed beside it: an operator key is compared with the trusted
   keys as a key, so two spellings of one key load. wire-check counts no placeholder host or reviewer in a `Unit`

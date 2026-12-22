@@ -11225,6 +11225,7 @@ only the contents of `required` and `revision` change), no wire change, and no n
   `src/agent/host_policy.rs` (`install_namespaced`, `install_signed`, `unattached_refusal`).
 
 Wire **v12** unchanged.
+
 ## 252. A `[hosts]` key that is not an Ed25519 key is refused at load, by every reader (unreleased, #1086)
 
 **What changes.** Every entry of `[hosts].trusted_publishers`, `operator_publishers` and `trusted_reviewers`, and
@@ -11250,7 +11251,8 @@ non-key as an unparsed string, and two equal strings compared equal, so `trusted
 beside a binding of `"ed25519:coop-ci"` validated and wire-check counted the unit as a host, while a stem refused the
 same file at start. A string that is not a key promises nothing, and the loader refuses what a reader would ignore
 (ER37, [§219](#219-every-unit-file-section-refuses-an-unknown-key-in-wire-check-a-proposal-no-host-can-accept-binds-nothing-2430-engineering-review-er37-follow-up)). No counted window: no stem could
-start with such a key, so no running deployment depends on it.
+start with such a key, apart from a `+` sign before a digit, which the stem's parser took and every loader now refuses
+(one key spelled two ways, `+f` = `0f`), so no running deployment depends on it.
 
 **Who is affected.**
 
@@ -11262,7 +11264,9 @@ start with such a key, so no running deployment depends on it.
 
 **Not covered.** `PublisherKey::parse`, which the loaded keys are compared with afterwards, is still lenient (it trims,
 and takes a `+` sign before a hex digit); every key reaching it from a file has passed the strict parser, and making
-it delegate is a follow-up. The stem's and `mycelium-artifact`'s own key parsers are unchanged.
+it delegate is a follow-up. The stem's and `mycelium-artifact`'s own key parsers are unchanged: both still accept `+f`,
+and both slice the hex by bytes, so a 64-byte value holding a multi-byte character panics instead of being refused
+([#1130](https://github.com/RichardTathata/mycelium/issues/1130)).
 
 **Will the compiler tell me?** **No.** A refusal at load; source-compatible.
 
