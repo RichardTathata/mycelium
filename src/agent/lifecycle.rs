@@ -1319,9 +1319,13 @@ impl GossipAgent {
                                 ctx.audit_sink_unmirrored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 if super::audit::HeadJournalError::of(&e).stops_mirroring() {
                                     // A poisoned or lost writer: every later record is refused too. Said once,
-                                    // loudly, and flagged on `/stats`.
+                                    // loudly, and flagged on `/stats`. It supersedes a stall: a refusal is the
+                                    // writer answering, so the disk is not hung, and no later `Ok` would clear it.
+                                    unacked = 0;
                                     let first = {
                                         let mut g = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
+                                        g.head_journal_unacked_streak = 0;
+                                        g.head_journal_stalled = false;
                                         !std::mem::replace(&mut g.head_journal_failed, true)
                                     };
                                     if first {

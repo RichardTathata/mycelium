@@ -92,12 +92,14 @@ pub(crate) struct AuditChainState {
     /// `audit_head_journal_failed`.
     pub(crate) head_journal_failed: bool,
     /// Records in a row the head journal did not acknowledge for a transient reason ([`HeadJournalError::Transient`]),
-    /// since its last acknowledgement; back to 0 on the next `Ok` (#1088). A poisoned or lost writer leaves it as it is.
+    /// since its last acknowledgement; back to 0 on the next `Ok` (#1088), or when the writer is found poisoned or gone
+    /// (`head_journal_failed` supersedes it).
     /// `GET /stats` `audit_head_journal_unacknowledged_streak`.
     pub(crate) head_journal_unacked_streak: u64,
     /// The streak reached [`HEAD_JOURNAL_STALLED_AFTER`]: the journal's disk may be hung — every append times out and
     /// then the queue fills, so each error alone reads transient — and nothing is mirrored while it lasts. Said once
-    /// at `error` per stall; cleared by the next acknowledged append. `GET /stats` `audit_head_journal_stalled`.
+    /// at `error` per stall; cleared by the next acknowledged append, or superseded by `head_journal_failed` when the
+    /// writer refuses (a refusal is an answer: the disk is not hung). `GET /stats` `audit_head_journal_stalled`.
     pub(crate) head_journal_stalled: bool,
 }
 

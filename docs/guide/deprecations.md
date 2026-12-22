@@ -11119,7 +11119,7 @@ decode), a record naming another seq or node, or a tombstone. A held slot is nev
   answers nothing, so every error alone reads transient: the records in a row not acknowledged since the last
   acknowledgement are on `/stats` as `audit_head_journal_unacknowledged_streak`, and at 3 `audit_head_journal_stalled`
   is set, said once at `error` ("its disk may be hung; mirroring is withheld"), and cleared with the streak by the
-  next acknowledged record. Recovery resumes past the highest `seq` the
+  next acknowledged record — or by a refused append, which sets `audit_head_journal_failed` in their place. Recovery resumes past the highest `seq` the
   journal holds and links to that record, so no `seq` the node offered is signed again whatever the store kept. A
   journal entry that does not decode **refuses `start()`** by name. The journal is compacted to its highest entry
   every 4 096 records.

@@ -24834,6 +24834,56 @@ async fn a_head_journal_that_stops_acknowledging_is_reported_stalled_until_it_ac
     assert_eq!(seqs, vec![0, 4], "the stalled records were withheld and the next one mirrored");
 }
 
+/// **#1088 (E): a refused append after a stall supersedes it.** Three records are not acknowledged
+/// (`HEAD_JOURNAL_STALL`, so `audit_head_journal_stalled` is set) and the fourth append fails part-way
+/// (`HEAD_JOURNAL_FAULT`, set together with the stall: the stall is checked first, so the fault waits for the fourth).
+/// The refusal is the writer answering — the disk is not hung — and no later append would be acknowledged to clear the
+/// stall, so the streak and the stall are cleared and `audit_head_journal_failed` is set in their place. Seen failing
+/// first with the drain leaving them as they were: (3, true, true).
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_refused_append_after_a_stall_clears_it_and_flags_the_journal_failed() {
+    use crate::{AuditAction, AuditOutcome};
+    let (id, cfg, base, http_port) = audit_test_node("q1088-stall-then-fail");
+    let path = crate::agent::audit::head_journal_path(cfg.persistence.as_ref().unwrap(), &id);
+    let key = path.display().to_string();
+    let stall = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_STALL.pin().insert(key.clone(), Arc::clone(&stall));
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().insert(key.clone(), Arc::clone(&fault));
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let a = sink_node(&cfg, &id, &got).await;
+    let state = |a: &GossipAgent| {
+        let g = a.task_ctx.audit_chain.lock().unwrap();
+        (g.head_journal_unacked_streak, g.head_journal_stalled, g.head_journal_failed)
+    };
+    a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap();
+    poll_until(|| !got.lock().unwrap().is_empty(), 5_000).await;
+    stall.store(3, Ordering::SeqCst);
+    fault.store(true, Ordering::SeqCst);
+    let unmirrored = |a: &GossipAgent| a.task_ctx.audit_sink_unmirrored.load(Ordering::Relaxed);
+    for t in 1..=3 {
+        a.audit(AuditAction::Invoke, "p", format!("t{t}"), AuditOutcome::Success, None).unwrap();
+    }
+    poll_until(|| unmirrored(&a) >= 3, 5_000).await;
+    let stalled = state(&a);
+    a.audit(AuditAction::Invoke, "p", "t4", AuditOutcome::Success, None).unwrap();
+    poll_until(|| unmirrored(&a) >= 4, 5_000).await;
+    let refused = state(&a);
+    let s: serde_json::Value = reqwest::get(format!("http://127.0.0.1:{http_port}/stats")).await.unwrap().json().await.unwrap();
+    let on_stats = (s["audit_head_journal_unacknowledged_streak"].clone(), s["audit_head_journal_stalled"].clone(), s["audit_head_journal_failed"].clone());
+    let seqs: Vec<u64> = got.lock().unwrap().iter().map(|r| r.record.seq).collect();
+    a.shutdown().await;
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_STALL.pin().remove(&key);
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&key);
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(stalled, (3, true, false), "three not acknowledged: stalled");
+    assert!(!fault.load(Ordering::SeqCst), "the fault waited for the fourth append and was taken there");
+    assert_eq!(refused, (0, false, true), "the refusal clears the streak and the stall and flags the journal failed");
+    assert_eq!(on_stats, (serde_json::json!(0), serde_json::json!(false), serde_json::json!(true)), "on /stats");
+    assert_eq!(seqs, vec![0], "nothing after the stall was offered");
+}
+
 /// **#1073's review round 2, N2 (c): a head journal that does not read refuses `start()`, as field `persistence`.** Seen
 /// failing first with the start ignoring the read error: the node started.
 #[cfg(all(feature = "compliance", unix))]
