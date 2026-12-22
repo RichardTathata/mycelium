@@ -31,8 +31,7 @@ The publisher marks the description `proposed = true`; each host lists its revie
   `unacceptable proposal` ([unit files and wire-check](unit-files-and-wire-check.md), §219).
 - `mycelium-artifact accept <library> <ns/name> --key <seed-file>` (or `--key-env <VAR>`) co-signs a proposal, and
   `mycelium-artifact verify --reviewer` names a forged or unlisted acceptance (`verify --unit` reads the unit's
-  `trusted_reviewers` instead, and names an accepted line no reviewer of it promotes: it stays in the shadow lane
-  there), in
+  `trusted_reviewers` instead, and names an accepted proposal the unit does not promote), in
   [`mycelium-wasm-host/src/bin/mycelium-artifact.rs`](../../mycelium-wasm-host/src/bin/mycelium-artifact.rs).
 - [`is_loadable`](../../mycelium-wasm-host/src/catalog.rs), [`shadow_name`](../../mycelium-wasm-host/src/provisioner.rs)
   and `shadow_namespace` (the namespace a shadow keeps its state in) for code that decides, calls or reads the lane
