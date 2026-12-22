@@ -4833,11 +4833,18 @@ Items found while building a row that the row does not own. Each names its home,
        closed, never a silent drop. **A leave is always recorded** (the lead's decision of 2026-12-22): it replaces the
        group's entry, and compaction keeps one per group, so it never needs budget room; a joined entry left standing
        would let a forged roster entry conscript the node. **A leave whose journal write fails** (the lead's decision
-       of 2026-12-22, review round 2): (a) `leave_group` returns an error, so the caller knows the withdrawal did not
-       persist and can retry — a public signature change today's `()` return does not have, named in §230 and by the
-       compiler; the gateway's leave routes answer it as a failure; (b) until a later journal write by this node
-       succeeds, the node votes **no on every genesis**, held in memory — fails closed (counted `unrecorded`, open item
-       5); (c) **the residual, stated:** if the process restarts before any write succeeds, the journal still says
+       of 2026-12-22, review round 2): (a) **no source break** (the lead's decision, review round 3): `MeshHandle::leave_group`
+       keeps returning `()` — it is the plain signal-mesh call, used by nodes with no consent journal — and a new,
+       additive `MeshHandle::try_leave_group(&self, group) -> Result<(), …>` reports an unrecorded leave, so a caller
+       that needs to know the withdrawal did not persist can retry; `leave_group` becomes `try_leave_group` with the
+       error logged and counted. With no consent journal (no `[persistence]`, or no electorate role) `try_leave_group`
+       returns `Ok`. The core-crate method reaches the agent's journal through **a consent-journal hook on `CoreCtx`
+       that the agent installs at start**, on the `InboundObserver` pattern (`mycelium-core/src/context.rs:101`,
+       installed by `acceptor_guard::install`, `src/agent/acceptor_guard.rs:349`); its field name and type are open
+       item 7. The gateway's leave routes (`govern.rs:454`, `:702`) call `try_leave_group` and answer an unrecorded
+       leave **`503 leave_not_recorded`**. `deprecations.md` §230 notes the additive `try_leave_group` only; (b) either
+       way, until a later journal write by this node succeeds, the node votes **no on every genesis**, held in memory,
+       so `leave_group` stays fail-closed (counted `unrecorded`, open item 5); (c) **the residual, stated:** if the process restarts before any write succeeds, the journal still says
        joined, and the caller was told the leave failed.
     5. **A signed copy is published at `sys/grp-consent/{self}/{g}`** (the name decided by open item 4): a live value,
        never a tombstone, `{group, node, joined, stamp}` signed under this node's current key, the body's stamp equal to
@@ -4880,9 +4887,11 @@ Items found while building a row that the row does not own. Each names its home,
       — `revoke_identity_key`, `rotate_identity_on_compromise`, `POST /gateway/identity/revoke` — with a record forged
       under the revoked key not re-signed (plant: re-sign from the KV); `a_leave_past_the_budget_still_withdraws_consent`
       (M2: a full journal, a leave, then a forged roster entry and a genesis: refused; plant: a leave takes budget
-      room); `a_leave_whose_journal_write_fails_returns_an_error_and_refuses_every_genesis` (a failing journal writer:
-      `leave_group` returns the error, and every genesis is refused and counted `unrecorded` until a later write
-      succeeds, then answered again; plants: the error swallowed, the in-memory hold skipped); `a_join_past_the_budget_records_no_consent_and_is_counted` (refused, counted, the boundary still joined;
+      room); `an_unrecorded_leave_is_reported_by_try_leave_group_and_refuses_every_genesis` (a failing journal writer:
+      `try_leave_group` returns the error and both gateway leave routes answer `503 leave_not_recorded`; after a plain
+      `leave_group` too, every genesis is refused and counted `unrecorded` until a later write succeeds, then answered
+      again; with no consent journal `try_leave_group` returns `Ok`; plants: `try_leave_group` swallows the error, a
+      route answers success, the in-memory hold skipped after `leave_group`); `a_join_past_the_budget_records_no_consent_and_is_counted` (refused, counted, the boundary still joined;
       plant: the overflow records consent); `a_foreign_write_to_a_nodes_consent_record_is_counted_by_its_tripwire`
       (plant: the prefix left out of `SELF_OWNED_SYS_PREFIXES`); `without_tls_the_journal_gate_applies_and_nothing_is_published`
       (plant: the gate skipped without `[tls]`).
@@ -4928,7 +4937,7 @@ Items found while building a row that the row does not own. Each names its home,
       `a_forged_grp_tombstone_still_excludes_a_member_until_it_rewrites_its_entry`, a test of the limit as stated),
       `a_missing_consent_record_is_counted_for_a_release`.
   - **Open items inside the row** (items 2–5 are the 2026-12-22 note's sub-questions 2–5, each with a recommendation;
-    item 6 is from round 2 of #1126's review; the note's
+    items 6 and 7 are from rounds 2 and 3 of #1126's review; the note's
     sub-question 1 is the decision above, and its sub-question 6, consent across a restart without `[persistence]`, is
     dropped: answering a genesis already requires `[persistence]`):
     1. *(Reserved: the note's sub-question 1, answered — consent moves off `grp/{g}/{self}`, above.)*
@@ -4967,6 +4976,9 @@ Items found while building a row that the row does not own. Each names its home,
        tombstones only `grp/` and never touches the journal or the consent record (N6), so under it a node the governor
        drained would still count as a member at other readers. The trade-off is to be weighed before step 2 is
        buildable.
+    7. **The consent-journal seam's name and type** (round 3 of #1126's review; for step 1's PR). The shape is decided
+       (promise 4 (a): a hook on `CoreCtx` the agent installs at start, on the `InboundObserver` pattern); the field
+       name, its signature and its `try_leave_group` error type are named in step 1's PR.
   - **Superseded: step 1 as decided on 2026-12-17** (kept as history, in summary — git keeps the verbatim text,
     e.g. `git show 4deb0379:docs/plans/identity-and-lifecycle.md`; replaced by the decision of 2026-12-22 above).
     Step 1 then made the node's own `grp/{g}/{self}` entry the consent record: (1) on every explicit join or leave the
@@ -4990,8 +5002,13 @@ Items found while building a row that the row does not own. Each names its home,
     `grp/`'s shapes or any `grp/` reader in step 1, or
     [the self-certified genesis](../operations/what-is-proven.md#electorate-genesis-needs-more-than-its-own-members)
     (a record naming only its author), which is a different gap. **Pages that change with it:**
-    `docs/features/consensus-electorates.md`, the owner-signed-records `grp/` row and a new `sys/grp-consent/` row,
-    and `src/lib.rs`'s KV-namespace table. **Home:** this item.
+    `docs/features/consensus-electorates.md`; `docs/features/signal-mesh.md:28` (rule 5: `try_leave_group` beside
+    `leave_group`); the owner-signed-records `grp/` row and a new `sys/grp-consent/` row; `src/lib.rs`'s KV-namespace
+    table; `docs/guide/error-handling.md` (`503 leave_not_recorded` from the gateway's leave routes, beside the
+    group-join guidance under `ConsistencyError`); and each page that shows `leave_group`, pointed at
+    `try_leave_group` where a caller needs to know the leave was recorded — `docs/guide/03-signals.md:208`,
+    `docs/guide/04-consensus.md:71`, `docs/guide/cookbook.md:130`, `ROADMAP.md:434` and the
+    `mycelium-guardrails/src/apply.rs:51` doc comment. **Home:** this item.
 - **O17 · A cancel's answer is bounded; past the bound it is `DeliveryUnknown`** *(**buildable** — the maintainer's
   decision of 2026-12-17; the wire shape, the bound's span, the doors and the apply test by **the lead's decision of
   2026-12-17, delegated, checked against Promise Theory** (#1025's review, H1, M3, M4, L1, L2); from O10's and O12's
