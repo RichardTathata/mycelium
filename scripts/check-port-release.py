@@ -38,9 +38,11 @@ Shapes named. Each bind is read with the next six lines joined, so a rustfmt cha
       capital (`GossipPort`). Also: a `u16` binding (`let base: u16 = N + pid % 400`); a line deriving it from
       `process::id()`; an address `127.0.0.1:N` / `localhost:N` in a string, or a literal formatted into
       `"…127.0.0.1:{}"`; an env default `("PORT_BASE", N)`; a tuple `("127.0.0.1", N)` or `(Ipv4Addr::…, N)`;
-      `--port N`. Underscored literals (`20_000`) count. A port a test listens on comes from
-      `alloc_port`; a ghost it dials from `test_util::refusing_port` (15700..15799); a `NodeId` that is only an
-      identifier takes a literal in that refusing band, so a dial to it, should one ever happen, is refused.
+      `--port N`. Underscored literals (`20_000`) count, and so does a type suffix, attached or separated
+      (`20000u16`, `20000_u16`; in `SocketAddr::new(ip, N)` a `u16` one; #1096), but not more digits after a `_`
+      (`20000_000`, `20_000_000` are not band numbers). A port a test listens on comes from `alloc_port`; a ghost
+      it dials from `test_util::refusing_port` (15700..15799); a `NodeId` that is only an identifier takes a literal
+      in that refusing band, so a dial to it, should one ever happen, is refused.
   R8  A literal in Linux's ephemeral range, 32768..60999, used as a port in a `.rs` file under an `examples/`
       directory (#1092): a default on a line that names a port (`env::var("PORT")…unwrap_or(57500)`, also
       `unwrap_or(57500u16)`, `unwrap_or(57500_u16)`, `unwrap_or_else(|| 57500)` and
@@ -74,7 +76,8 @@ literals in any file but `.sh`, `.yml`, `.yaml` (R6) and `.rs` (R7) — a Python
 not read; and comments. R7 reads one line at a time (two calls excepted, above), so in Rust it misses: a band number
 given as a bare argument (`start_node(20000)`), in an array (`[20000, 20001]`) or a range (`for p in 20000..20010`);
 one held in a name with no `port` in it and no `u16` on its line; a `port:` field split from its value over lines;
-and a port computed at run time. Review covers those.
+a port computed at run time; a cast (`SocketAddr::new(ip, 20000 as u16)`); and a suffix after two underscores
+(`20000__u16`). Review covers those.
 
 A site that holds or releases its socket deliberately is listed in `scripts/port-release-baseline.txt` as
 `path:symbol:rule xN  # reason`: its enclosing function, the rule that names it and how many sites that key covers.
@@ -109,7 +112,7 @@ JS_LISTEN0 = re.compile(r"\.listen\(\s*0\b")
 # A compose port mapping, the host port before the colon: `"18500:8080"`, `- 18500:8080`.
 COMPOSE = re.compile(r"(?:^|[\s\"'\[,])(1[6-9]\d{3}|2\d{4}|3[01]\d{3}):\d{1,5}(?!\d)")
 # R7: a literal in 16000..32000 (underscores allowed) in a Rust port context.
-BAND = r"(?<![\w.])(1[6-9]_?\d{3}|2\d_?\d{3}|3[01]_?\d{3})(?![\d_])"
+BAND = r"(?<![\w.])(1[6-9]_?\d{3}|2\d_?\d{3}|3[01]_?\d{3})(?!\d|_\d)"  # a type suffix may follow: `20000_u16`
 ADDR = r"(?:127\.0\.0\.1|0\.0\.0\.0|localhost|\[::1?\])"
 # A name with `port` as a word in it (`port`, `bind_port`, `PORT_BASE`, `PORT2`, camelCase `gossipPort`; not `report`
 # or `reportInterval`).
@@ -119,7 +122,7 @@ PORT_NAME = r"\b(?:\w*_|[a-z]\w*(?=Port))?(?i:port)\w*"
 RS_JOIN = 4
 RS_PORT_JOINED = [re.compile(p) for p in (
     r"NodeId::new\(\s*(?:\"[^\"]*\"|[^,()\"]*(?:\([^()]*\))?[^,()\"]*)\s*,\s*" + BAND,
-    r"SocketAddr(?:V4|V6)?::new\(\s*(?:[^;()]|\([^;()]*\))*?,\s*" + BAND + r"\s*,?\s*\)",
+    r"SocketAddr(?:V4|V6)?::new\(\s*(?:[^;()]|\([^;()]*\))*?,\s*" + BAND + r"(?:_?u16)?\s*,?\s*\)",
 )]
 RS_PORT = [re.compile(p) for p in (
     PORT_NAME + r"\s*(?:(?::\s*[\w:<>]+\s*)?=|:)\s*(?:Some\(\s*)?" + BAND,
@@ -502,6 +505,10 @@ PLANTS = {
     "examples/r8_unwrap_or_else_str.rs": ('fn main() {\n    let p: String = env::var("PORT").unwrap_or_else(|_| "57500".into());\n}\n', "R8"),
     # #1094: R7's sibling matcher missed a camelCase `…Port` name too
     "r7_camel_port.rs": ('fn f() {\n    let gossipPort = 20000;\n}\n', "R7"),
+    # #1096: a separated type suffix escaped every R7 pattern, and any suffix escaped `SocketAddr::new(ip, N)`
+    "src/r7_suffix_underscore.rs": ('fn f() {\n    cfg.bind_port = 20000_u16;\n}\n', "R7"),
+    "r7_socketaddr_suffix.rs": ('fn f() {\n    let a = SocketAddr::new(ip, 20000u16);\n}\n', "R7"),
+    "r7_socketaddr_underscore_suffix.rs": ('fn f() {\n    let a = SocketAddr::new(ip, 20_000_u16);\n}\n', "R7"),
     "rv2_attr_fn.rs": ('#[tokio::test] async fn x() {\n    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();\n    l.local_addr().unwrap().port()\n}\n', "R2"),
 }
 # Attribution: (file, body, expected symbol of its one site).
@@ -547,6 +554,9 @@ CLEAN = {
                                       '    cfg.maxPorts = 40000;\n}\n'),
     # #1094: R7's camelCase reading does not take `port` inside another word
     "rs_not_camel_ports.rs": ('fn f() {\n    cfg.reportInterval = 20000;\n    cfg.exportLimit = 20000;\n}\n'),
+    # #1096: a suffix may follow a band number, more digits may not (`_` then a digit continues the number)
+    "src/rs_not_band_numbers.rs": ('fn f() {\n    cfg.bind_port = 20000_000;\n    cfg.bind_port = 1_000_000;\n'
+                                   '    cfg.bind_port = 20_000_000;\n    let a = SocketAddr::new(ip, 20000_000);\n}\n'),
     "src/r8_not_an_example.rs": ('fn f() {\n    let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(57500);\n}\n'),
     "low.sh": ('PORT=15400\nGATEWAY="http://localhost:9050"\n# alloc_port uses 16000..32000\n'),
 }
