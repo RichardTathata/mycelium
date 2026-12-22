@@ -11339,6 +11339,11 @@ costs a wait, never a wrong admission.
 
 **Will the compiler tell me?** **No.** A refusal lifted at run time, a longer request id and three new `/stats` fields.
 
+**A recording made before this change does not replay.** A node with `gateway` and `tls` now records one more choice at
+`start()`: the start tag's draw, an input (`grant/start-tag`, `os_random_u64`). A replay bundle recorded by an earlier
+build diverges there (`replayed: … input grant/start-tag os_random_u64`) and must be recorded again under this build. The
+checked-in corpora were re-recorded with this change.
+
 **What you do.** Nothing, to take the change. Read a request id as opaque. Watch `fence_lifted_minted_here` beside
 `before_start`; `minted_unrecorded` above 0 means more than 4 096 requests stood unexpired at once.
 
