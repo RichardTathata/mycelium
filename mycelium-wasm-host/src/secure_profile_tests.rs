@@ -1,6 +1,7 @@
 //! SR3's profile revision at the stem's start path (`docs/plans/external-security-review-2026-12-17.md` §SR3, point 4):
 //! `secure-single-domain` rev 7 requires `host.component_bounded`, `host.component_no_ambient`, `host.install_signed`
-//! and the two `stem.activation_*` ids. A node that provides every other requirement is built here as the stem binary
+//! and the two `stem.activation_*` ids; rev 8 (#1076, `deprecations.md` §246) adds `host.install_namespaced`, which
+//! resolves as `host.install_signed` does. A node that provides every other requirement is built here as the stem binary
 //! builds one — its configuration loaded from a file (`GossipConfig::load_from_file`, as `mycelium-stem -c` does), the
 //! unit's `[hosts]` attached by [`crate::attach_before_start`] before `start()` — so a refusal is the profile's, not a
 //! gap in the setup.
@@ -99,7 +100,9 @@ async fn a_stem_without_agent_fuel_is_refused_under_secure_single_domain() {
     // Control: the same stem, with fuel for its agent publisher, provides every requirement and starts.
     let (agent, started, root) = stem_start(&hosts("fuel_per_call = 1000000\n"), "fuel").await;
     started.expect("the stem with fuel_per_call starts under secure-single-domain");
-    for id in ["host.component_bounded", "host.component_no_ambient", "host.install_signed"] {
+    // #1076: its trusted key is bound to nothing, and `host.install_namespaced` reads enforced (an unbound key
+    // provides nothing, §243), so rev 8 starts the stem rev 7 started.
+    for id in ["host.component_bounded", "host.component_no_ambient", "host.install_signed", "host.install_namespaced"] {
         assert_eq!(state(&agent, id), "enforced", "{id}");
     }
     for id in mycelium::STEM_ACTIVATION_GUARANTEE_IDS {
@@ -112,7 +115,7 @@ async fn a_stem_without_agent_fuel_is_refused_under_secure_single_domain() {
     // Control: a stem with no `[hosts]` attaches no host policy and starts.
     let (agent, started, root) = stem_start(&NodeCapabilityConfig::default(), "no-hosts").await;
     started.expect("a stem with no [hosts] starts under secure-single-domain");
-    for id in ["host.component_bounded", "host.component_no_ambient", "host.install_signed"] {
+    for id in ["host.component_bounded", "host.component_no_ambient", "host.install_signed", "host.install_namespaced"] {
         assert_eq!(state(&agent, id), "not_applicable", "{id}");
     }
     agent.shutdown().await;
@@ -121,10 +124,13 @@ async fn a_stem_without_agent_fuel_is_refused_under_secure_single_domain() {
     // The case: no fuel_per_call while a non-operator publisher is trusted.
     let (agent, started, root) = stem_start(&hosts(""), "no-fuel").await;
     let err = started.expect_err("refused: host.component_bounded is not enforced").to_string();
-    for needle in ["profile `secure-single-domain` rev 7", "host.component_bounded", "hosts.fuel_per_call"] {
+    for needle in ["profile `secure-single-domain` rev 8", "host.component_bounded", "hosts.fuel_per_call"] {
         assert!(err.contains(needle), "{needle}: {err}");
     }
-    assert!(!err.contains("host.install_signed") && !err.contains("host.component_no_ambient"), "only the unmet id: {err}");
+    assert!(
+        !err.contains("host.install_signed") && !err.contains("host.install_namespaced") && !err.contains("host.component_no_ambient"),
+        "only the unmet id: {err}"
+    );
     drop(agent);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -148,7 +154,14 @@ async fn a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids() 
         .err()
         .expect("refused: the node would host while its report read not_applicable")
         .to_string();
-    for needle in ["Provisioner::new", "profile `secure-single-domain` rev 7", "host.component_bounded", "host.install_signed", "attach_host_policy"] {
+    for needle in [
+        "Provisioner::new",
+        "profile `secure-single-domain` rev 8",
+        "host.component_bounded",
+        "host.install_signed",
+        "host.install_namespaced",
+        "attach_host_policy",
+    ] {
         assert!(err.contains(needle), "{needle}: {err}");
     }
     assert_eq!(agent.late_attachments(), 0, "a refusal is not a late attachment");
@@ -171,7 +184,9 @@ async fn a_stem_accepting_unsigned_entries_is_refused_under_secure_single_domain
     .unwrap();
     let (agent, started, root) = stem_start(&units, "unsigned").await;
     let err = started.expect_err("refused: host.install_signed is not enforced").to_string();
-    for needle in ["profile `secure-single-domain` rev 7", "host.install_signed", "hosts.accept_unsigned"] {
+    // #1076: rev 8 names `host.install_namespaced` beside `host.install_signed` — an entry with no provenance has no
+    // publisher to bind. Seen failing first under rev 7, which named only `host.install_signed`.
+    for needle in ["profile `secure-single-domain` rev 8", "host.install_signed", "host.install_namespaced", "hosts.accept_unsigned"] {
         assert!(err.contains(needle), "{needle}: {err}");
     }
     assert!(!err.contains("host.component_bounded") && !err.contains("host.component_no_ambient"), "only the unmet id: {err}");
