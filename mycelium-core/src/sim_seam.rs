@@ -2024,10 +2024,28 @@ mod tests {
     /// choice (4,096 rounds with a 1 ms paused sleep every 64: about 64 sleeps, which measured over 83 ms of paused
     /// time here). Then the stop, and the stopper's first recorded choice. `other` adds a seamed [`OTHER_MS`] wait
     /// in a third task.
+    ///
+    /// **The recording reaches its case every run** (#913's review: two plants missed it under load). A loaded
+    /// runner can wake the stopper's [`ONE_MS`] wait in the same turn as the loop's wait 10 ms before it, and the
+    /// hold then runs before the loop took that wait; with `Skip` the loop's next deadline moves past the hold and
+    /// no tie is left. So the recording's stopper waits, unrecorded, until the loop has taken every wait due by
+    /// [`ONE_MS`], and, where the case needs it, until the loop has taken its overdue wait in the poll or the other
+    /// task has recorded its wait in the hop. Each wait stands for what the runner does in that turn, and only the
+    /// recording takes it; [`record_and_replay_a_loop_and_its_stopper`] checks the trace for the case.
     async fn a_loop_and_its_stopper(ticker: bool, form: StopForm, first: First, poll_before_ask: bool, other: bool) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        /// The recording's turn until `reached`: unrecorded 1 ms waits, which only the recording takes.
+        async fn until(reached: impl Fn() -> bool) {
+            while !reached() {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        }
         let replaying = is_replaying();
+        let waits = std::sync::Arc::new(AtomicUsize::new(0));
+        let other_done = std::sync::Arc::new(AtomicBool::new(false));
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let (decided_tx, mut decided_rx) = tokio::sync::watch::channel(false);
+        let loop_waits = waits.clone();
         let the_loop = tokio::spawn(async move {
             let mut grid = sleep_grid_ms("loop", LOOP_MS);
             let mut tick = interval_ms("loop", LOOP_MS, tokio::time::MissedTickBehavior::Skip);
@@ -2046,17 +2064,27 @@ mod tests {
                 if waited == Waited::Stopped {
                     break;
                 }
+                loop_waits.fetch_add(1, Ordering::SeqCst);
             }
             // The loop's exit answers too, as the heartbeat's drop guard does.
             decided_tx.send_replace(true);
         });
-        let other = other.then(|| tokio::spawn(async { sleep_ms("other", OTHER_MS).await }));
+        let other_recorded = other_done.clone();
+        let other = other.then(|| tokio::spawn(async move {
+            sleep_ms("other", OTHER_MS).await;
+            other_recorded.store(true, Ordering::SeqCst);
+        }));
         sleep_ms("one", ONE_MS).await;
+        let due = loop_waits_due_by(ticker, ONE_MS);
         if !replaying {
+            until(|| waits.load(Ordering::SeqCst) >= due).await;
             std::thread::sleep(std::time::Duration::from_millis(HOLD_MS));
         }
         if poll_before_ask {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            if !replaying {
+                until(|| waits.load(Ordering::SeqCst) > due).await;
+            }
         }
         let first_choice = || async move {
             match first {
@@ -2081,6 +2109,9 @@ mod tests {
             StopForm::WaitedEverywhere => {
                 stop_tx.send_replace(true);
                 tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                if !replaying && other.is_some() {
+                    until(|| other_done.load(Ordering::SeqCst)).await;
+                }
                 let _ = decided_rx.wait_for(|d| *d).await;
                 stop_point("loop");
                 first_choice().await;
@@ -2093,11 +2124,30 @@ mod tests {
         }
     }
 
-    /// Record [`a_loop_and_its_stopper`], replay it on the paused clock, and require the whole trace consumed.
+    /// How many of the loop's waits fall due by `ms`: a grid's first is one period in, a ticker's is immediate.
+    fn loop_waits_due_by(ticker: bool, ms: u64) -> usize {
+        (ms / LOOP_MS) as usize + usize::from(ticker)
+    }
+
+    /// Record [`a_loop_and_its_stopper`], check the recording reached its case, replay it on the paused clock, and
+    /// require the whole trace consumed. The case: with `poll_before_ask` the loop took the wait that ties with the
+    /// stop (one more than were due by [`ONE_MS`]); with `WaitedEverywhere` and `other`, the other task's wait sits
+    /// before the stop point. A plant that missed its case would pass for the wrong reason, or fail to fail.
     async fn record_and_replay_a_loop_and_its_stopper(ticker: bool, form: StopForm, first: First, poll_before_ask: bool, other: bool) {
         install_recording();
         a_loop_and_its_stopper(ticker, form, first, poll_before_ask, other).await;
         let trace = installed::take().expect("installed").kernel.trace().clone();
+        let text = trace.to_text();
+        let lines: Vec<&str> = text.lines().collect();
+        let at = |stream: &str, op: &str| lines.iter().position(|l| l.contains(&format!("\t{stream}\t{op}(")));
+        if poll_before_ask {
+            let loop_waits = lines.iter().filter(|l| l.contains("\tloop\t") && !l.contains("\tstop(")).count();
+            assert_eq!(loop_waits, loop_waits_due_by(ticker, ONE_MS) + 1, "the recording's loop took the wait that ties with the stop:\n{text}");
+        }
+        if form == StopForm::WaitedEverywhere && other {
+            let (other_at, stop_at) = (at("other", "sleep"), at("loop", "stop"));
+            assert!(other_at.is_some() && other_at < stop_at, "the other task's wait was recorded inside the stopper's section:\n{text}");
+        }
         install_replaying_trace(trace.clone());
         pause_clock_for_replay();
         a_loop_and_its_stopper(ticker, form, first, poll_before_ask, other).await;
