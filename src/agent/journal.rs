@@ -223,7 +223,7 @@ impl Journal {
         stream: &'static str,
         hooks: Hooks,
     ) -> Result<Arc<Self>, std::io::Error> {
-        let Hooks { fault, trace, crash } = hooks;
+        let Hooks { fault, stall, trace, crash } = hooks;
         let path = path.to_path_buf();
         // Every directory this creates has its entry synced in the one above it, and once the file
         // exists the directory naming it is synced — on every open, before the writer is spawned, so
@@ -293,6 +293,15 @@ impl Journal {
                         continue;
                     }
                 };
+                // A test's stall (#1088): the append is dropped unanswered and nothing is written, so the caller reads
+                // `DeliveryUnknown` at once and the writer stays healthy. Checked first, so a stalled append neither
+                // consumes a set `fault` nor reaches the poisoned refusal below.
+                if stall.as_deref().is_some_and(|s| {
+                    s.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
+                }) {
+                    drop(ack);
+                    continue;
+                }
                 if let Some(why) = &poisoned {
                     let _ = ack.send(Err(format!(
                         "the journal is poisoned by an earlier failed append and refuses until it is reopened and repaired: {why}"
@@ -527,7 +536,22 @@ impl Journal {
         stream: &'static str,
         fault: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<Arc<Self>, std::io::Error> {
-        Self::open_inner(path.as_ref(), stream, Hooks { fault: Some(fault), trace: None, crash: None })
+        Self::open_inner(path.as_ref(), stream, Hooks { fault: Some(fault), stall: None, trace: None, crash: None })
+    }
+
+    /// A real journal with both append hooks (#1088): `fault` as [`open_with_fault`](Self::open_with_fault), and
+    /// `stall`, a count of appends the writer drops unanswered without writing — each ends as
+    /// [`DeliveryUnknown`](JournalError::DeliveryUnknown) at once, and the next append is written as usual. Unlike
+    /// [`stalled`](Self::stalled), the writer recovers. **Precedence when both are set:** the stall is checked first,
+    /// so a stalled append writes nothing and leaves `fault` set for the next append that is not stalled.
+    #[cfg_attr(not(feature = "compliance"), allow(dead_code))] // its caller, the audit head journal, is under `compliance`
+    pub(crate) fn open_with_hooks(
+        path: impl AsRef<Path>,
+        stream: &'static str,
+        fault: Option<Arc<std::sync::atomic::AtomicBool>>,
+        stall: Option<Arc<std::sync::atomic::AtomicU32>>,
+    ) -> Result<Arc<Self>, std::io::Error> {
+        Self::open_inner(path.as_ref(), stream, Hooks { fault, stall, trace: None, crash: None })
     }
 
     /// A real journal that reports the storage steps it takes, in order, on `trace`: `dir.sync`
@@ -539,7 +563,7 @@ impl Journal {
         stream: &'static str,
         trace: Trace,
     ) -> Result<Arc<Self>, std::io::Error> {
-        Self::open_inner(path.as_ref(), stream, Hooks { fault: None, trace: Some(trace), crash: None })
+        Self::open_inner(path.as_ref(), stream, Hooks { fault: None, stall: None, trace: Some(trace), crash: None })
     }
 
     /// A real journal whose next rewrite stops where `crash` says ([`CrashAt`]), reporting its storage steps on
@@ -550,7 +574,7 @@ impl Journal {
         crash: Arc<CrashAt>,
         trace: Option<Trace>,
     ) -> Result<Arc<Self>, std::io::Error> {
-        Self::open_inner(path.as_ref(), stream, Hooks { fault: None, trace, crash: Some(crash) })
+        Self::open_inner(path.as_ref(), stream, Hooks { fault: None, stall: None, trace, crash: Some(crash) })
     }
 
     /// The replay-seam stream this journal records under. Production never asks a journal its
@@ -560,11 +584,14 @@ impl Journal {
     }
 }
 
-/// What a test can attach to a real journal: a fault for the next append, and a channel the
-/// storage steps are reported on in order. Production attaches neither.
+/// What a test can attach to a real journal: a fault for the next append, a count of appends to drop
+/// unanswered, and a channel the storage steps are reported on in order. Production attaches none.
 #[derive(Default)]
 struct Hooks {
     fault: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Appends the writer drops unanswered, writing nothing, while it is above 0 (each decrements it): a lost
+    /// acknowledgement from a writer that is not poisoned (#1088).
+    stall: Option<Arc<std::sync::atomic::AtomicU32>>,
     trace: Option<Trace>,
     /// Where a rewrite stops as a crash would ([`CrashAt`]).
     crash: Option<Arc<CrashAt>>,

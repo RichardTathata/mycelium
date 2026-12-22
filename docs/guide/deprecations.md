@@ -11111,8 +11111,10 @@ decode), a record naming another seq or node, or a tombstone. A held slot is nev
   below its checkpoint — on `GET /stats` as **`audit_held_slots`** (new), named in an `error` log.
 - **The head journal.** With `[persistence]` and a sink attached, the drain appends each record's `seq` and content
   hash to `{base_path}/{node}/audit/head.journal`, fsynced, **before** it offers the record to the sink; a record the
-  journal does not take is not offered (counted `audit_sink_unmirrored`); a failed append poisons the journal, so
-  mirroring stops until a restart, said once at `error` and flagged on `/stats` as `audit_head_journal_failed`. Recovery resumes past the highest `seq` the
+  journal does not take is not offered (counted `audit_sink_unmirrored`). A failed append poisons the journal (as does
+  its writer being gone), so mirroring stops until a restart, said once at `error` and flagged on `/stats` as
+  `audit_head_journal_failed`; a full queue or a lost acknowledgement leaves the writer running, so only that record is
+  withheld, counted and warned, and mirroring continues without the flag ([#1088](https://github.com/RichardTathata/mycelium/issues/1088)). Recovery resumes past the highest `seq` the
   journal holds and links to that record, so no `seq` the node offered is signed again whatever the store kept. A
   journal entry that does not decode **refuses `start()`** by name. The journal is compacted to its highest entry
   every 4 096 records.
@@ -11141,7 +11143,8 @@ disk — hence the journal, fsynced before the offer.
 **Who is affected.**
 - A dashboard or alert on `/stats`: four new fields, `audit_held_slots`, `audit_skipped_runs_overflow`,
   `audit_linked_across_gap` (as last computed: at start and at each segment-by-segment read of the stream) and
-  `audit_head_journal_failed` (a refused append stops mirroring until a restart).
+  `audit_head_journal_failed` (only a failed append, or the journal's writer gone, stops mirroring until a restart; a
+  lost acknowledgement or a full queue is counted in `audit_sink_unmirrored`, warned, and mirroring continues).
 - An operator of a node with `[persistence]` and a sink: a new file under `{base_path}/{node}/audit/`; back it up with
   the rest of the node's data. A damaged one refuses the start.
 - An operator who deletes kept, unverified records (`docs/operations/audit.md` §10): the delete still clears the

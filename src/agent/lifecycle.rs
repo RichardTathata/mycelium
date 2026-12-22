@@ -1300,21 +1300,29 @@ impl GossipAgent {
                             Ok(()) => sink.export(&r),
                             Err(e) => {
                                 ctx.audit_sink_unmirrored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                // The failed append poisoned the journal's writer: every later record is refused
-                                // too. Said once, loudly, and flagged on `/stats`.
-                                let first = {
-                                    let mut g = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
-                                    !std::mem::replace(&mut g.head_journal_failed, true)
-                                };
-                                if first {
-                                    tracing::error!(seq = r.record.seq, error = %e,
-                                        "audit export: the head journal refused an append, so mirroring to the sink is stopped — \
-                                         no record is offered that the journal does not hold. Fix the disk, then restart the node \
-                                         (the journal is reopened and repaired at start) and re-export the missing seqs from \
-                                         sys/audit/ (audit_head_journal_failed on /stats)");
+                                if super::audit::HeadJournalError::of(&e).stops_mirroring() {
+                                    // A poisoned or lost writer: every later record is refused too. Said once,
+                                    // loudly, and flagged on `/stats`.
+                                    let first = {
+                                        let mut g = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
+                                        !std::mem::replace(&mut g.head_journal_failed, true)
+                                    };
+                                    if first {
+                                        tracing::error!(seq = r.record.seq, error = %e,
+                                            "audit export: the head journal refused an append, so mirroring to the sink is stopped — \
+                                             no record is offered that the journal does not hold. Fix the disk, then restart the node \
+                                             (the journal is reopened and repaired at start) and re-export the missing seqs from \
+                                             sys/audit/ (audit_head_journal_failed on /stats)");
+                                    }
+                                    tracing::warn!(seq = r.record.seq, error = %e,
+                                        "audit export: the head journal did not take the record, so it was not offered (counted in audit_sink_unmirrored)");
+                                } else {
+                                    // #1088: a full queue or a lost acknowledgement leaves the writer running, so
+                                    // only this record is withheld; the flag stays as it was.
+                                    tracing::warn!(seq = r.record.seq, error = %e,
+                                        "audit export: the head journal did not acknowledge the record (transient), so it was not \
+                                         offered; mirroring continues with the next record (counted in audit_sink_unmirrored)");
                                 }
-                                tracing::warn!(seq = r.record.seq, error = %e,
-                                    "audit export: the head journal did not take the record, so it was not offered (counted in audit_sink_unmirrored)");
                             }
                         },
                         None => sink.export(&r),

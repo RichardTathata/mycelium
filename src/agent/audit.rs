@@ -85,8 +85,11 @@ pub(crate) struct AuditChainState {
     /// `audit_prune_to_checkpoint`, `GET /gateway/audit`); not at each seal, which would cost the stream. `GET /stats`
     /// `audit_linked_across_gap`.
     pub(crate) linked_across_gap: u64,
-    /// The head journal refused an append: its writer is poisoned, nothing more is mirrored until a restart reopens
-    /// it. `GET /stats` `audit_head_journal_failed`.
+    /// The head journal can take no more appends: its writer is poisoned by a failed append or is gone
+    /// ([`HeadJournalError::Poisoned`] or [`HeadJournalError::Closed`]), so nothing more is mirrored until a restart
+    /// reopens it. A full queue or a lost acknowledgement does not set it (#1088): that record is not offered and is
+    /// counted, and mirroring continues. Sticky: nothing reopens the journal while the node runs. `GET /stats`
+    /// `audit_head_journal_failed`.
     pub(crate) head_journal_failed: bool,
 }
 
@@ -595,8 +598,14 @@ pub(crate) mod test_hooks {
     pub(crate) static PLANT_BEFORE_WRITE: std::sync::LazyLock<papaya::HashMap<String, ()>> = std::sync::LazyLock::new(papaya::HashMap::new);
 
     /// Per head-journal path (#1073's review round 2, N2): the journal is opened with this fault, so the next append
-    /// fails when the test sets it (`Journal::open_with_fault`).
+    /// fails when the test sets it (`Journal::open_with_hooks`).
     pub(crate) static HEAD_JOURNAL_FAULT: std::sync::LazyLock<papaya::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+        std::sync::LazyLock::new(papaya::HashMap::new);
+
+    /// Per head-journal path (#1088): the journal is opened with this stall, so while the test holds it above 0 each
+    /// append is dropped unanswered (`DeliveryUnknown`) and the writer stays healthy (`Journal::open_with_hooks`). With
+    /// a fault set for the same path too, the stall is checked first: a stalled append leaves the fault set.
+    pub(crate) static HEAD_JOURNAL_STALL: std::sync::LazyLock<papaya::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicU32>>> =
         std::sync::LazyLock::new(papaya::HashMap::new);
 
     pub(super) fn plant_before_write(ctx: &super::TaskCtx, key: &str) {
@@ -683,6 +692,42 @@ pub(crate) fn journaled_head(ctx: &TaskCtx) -> Result<Option<(u64, [u8; 32])>, S
     }
 }
 
+/// What an `Err` from [`HeadJournal::record`] says about the journal (#1088). The record is not offered whichever it
+/// is; what differs is whether the next append can succeed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeadJournalError {
+    /// The writer refused: a failed append (or a compaction failing after its rename) poisoned it, and it refuses every
+    /// later append until the journal is reopened and repaired. Permanent while the node runs. `Failed` also carries two
+    /// refusals that poison nothing — an entry that does not serialize, an entry over `u32::MAX` bytes — neither
+    /// reachable for a fixed-size [`HeadEntry`].
+    Poisoned,
+    /// The writer task is gone. Permanent while this `HeadJournal` holds the journal.
+    Closed,
+    /// The queue was full, or the acknowledgement did not arrive (the record may be on disk). The writer is as it was,
+    /// so the next append can succeed.
+    Transient,
+}
+
+impl HeadJournalError {
+    /// Classify `e`. Exhaustive, with no catch-all: a new `JournalError` variant has to be placed here.
+    pub(crate) fn of(e: &super::journal::JournalError) -> Self {
+        use super::journal::JournalError;
+        match e {
+            JournalError::Failed(_) => Self::Poisoned,
+            JournalError::Closed => Self::Closed,
+            JournalError::Saturated | JournalError::DeliveryUnknown => Self::Transient,
+        }
+    }
+
+    /// Whether mirroring stops until a restart: the journal can take no more appends.
+    pub(crate) fn stops_mirroring(self) -> bool {
+        match self {
+            Self::Poisoned | Self::Closed => true,
+            Self::Transient => false,
+        }
+    }
+}
+
 /// The head journal the sink drain writes, one entry per record before it is offered.
 pub(crate) struct HeadJournal {
     journal: std::sync::Arc<super::journal::Journal>,
@@ -694,15 +739,21 @@ impl HeadJournal {
     /// Open (or create) the journal at `path`; the caller has already read it (`read_head_journal`).
     pub(crate) fn open(path: &std::path::Path, highest: Option<u64>) -> std::io::Result<Self> {
         #[cfg(test)]
-        if let Some(fault) = test_hooks::HEAD_JOURNAL_FAULT.pin().get(&path.display().to_string()) {
-            let journal = super::journal::Journal::open_with_fault(path, HEAD_STREAM, std::sync::Arc::clone(fault))?;
-            return Ok(Self { journal, highest: highest.unwrap_or(0), since_compact: 0 });
+        {
+            let key = path.display().to_string();
+            let fault = test_hooks::HEAD_JOURNAL_FAULT.pin().get(&key).cloned();
+            let stall = test_hooks::HEAD_JOURNAL_STALL.pin().get(&key).cloned();
+            if fault.is_some() || stall.is_some() {
+                let journal = super::journal::Journal::open_with_hooks(path, HEAD_STREAM, fault, stall)?;
+                return Ok(Self { journal, highest: highest.unwrap_or(0), since_compact: 0 });
+            }
         }
         Ok(Self { journal: super::journal::Journal::open(path, HEAD_STREAM)?, highest: highest.unwrap_or(0), since_compact: 0 })
     }
 
     /// Record `signed`'s seq and hash, fsynced, and raise `ctx`'s journaled high-water. `Err`: the record must not be
-    /// offered. A failed append poisons the journal, so every later record is refused too until a restart reopens it.
+    /// offered. [`HeadJournalError::of`] says whether the journal can go on: a failed append poisons it, so every later
+    /// record is refused too until a restart reopens it; a full queue or a lost acknowledgement leaves it running.
     pub(crate) async fn record(&mut self, ctx: &TaskCtx, signed: &SignedAuditRecord) -> Result<(), super::journal::JournalError> {
         let entry = HeadEntry { v: HEAD_ENTRY_VERSION, seq: signed.record.seq, hash: signed.record.content_hash() };
         let bytes = serde_json::to_vec(&entry).map_err(|e| super::journal::JournalError::Failed(e.to_string()))?;

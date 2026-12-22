@@ -24620,7 +24620,7 @@ impl crate::AuditSink for JournalFirstSink {
 
 /// **#1073's review round 2, N2 (a) and (b): the journal is written before the sink sees a record, and a record the
 /// journal refuses is not offered.** (a) A sink that reads the head journal as each record arrives finds its seq
-/// already there. (b) With the journal's next append made to fail (`Journal::open_with_fault`), the record is not
+/// already there. (b) With the journal's next append made to fail (`Journal::open_with_hooks`), the record is not
 /// offered and is counted in `audit_sink_unmirrored`; the failed append poisons the journal, so the next is refused
 /// too. Seen failing first: (a) with the drain exporting before it journals, a record arrived before its seq was
 /// journalled; (b) with the drain exporting on a journal error, the sink received seq 1.
@@ -24665,6 +24665,110 @@ async fn the_head_journal_is_written_before_the_sink_and_a_refused_record_is_not
     let _ = std::fs::remove_dir_all(&base);
     assert_eq!((seqs, count), (vec![0], 2), "(b) the refused record and the one after it were not offered, and both are counted");
     assert!(failed, "(b) the failed journal is flagged (`/stats` `audit_head_journal_failed`)");
+}
+
+/// **#1088 (B): only a poisoned or lost writer stops mirroring.** `JournalError::Failed` is the poisoned writer — the
+/// variant a reopen in place would be gated on — and `Closed` the lost one; a full queue and a lost acknowledgement are
+/// transient. Seen failing first with `stops_mirroring` planted to answer `true` for every class, the drain's behaviour
+/// before #1088.
+#[cfg(feature = "compliance")]
+#[test]
+fn only_a_poisoned_or_lost_head_journal_stops_mirroring() {
+    use crate::agent::audit::HeadJournalError;
+    use crate::agent::journal::JournalError;
+    let classes = [JournalError::Failed("x".into()), JournalError::Closed, JournalError::Saturated, JournalError::DeliveryUnknown]
+        .iter()
+        .map(|e| { let c = HeadJournalError::of(e); (c, c.stops_mirroring()) })
+        .collect::<Vec<_>>();
+    assert_eq!(classes, vec![
+        (HeadJournalError::Poisoned, true),
+        (HeadJournalError::Closed, true),
+        (HeadJournalError::Transient, false),
+        (HeadJournalError::Transient, false),
+    ]);
+}
+
+/// **#1088 (A): a transient head-journal error does not stop mirroring.** The journal drops one append unanswered
+/// (`HEAD_JOURNAL_STALL`, a lost acknowledgement from a writer that is not poisoned): that record is not offered and is
+/// counted, the flag stays false, and the next record is journalled and offered. Seen failing first: the drain set
+/// `head_journal_failed` on every error, so the flag was true. The withheld record, the count and the next record
+/// mirrored held on the unfixed drain too — it never stopped the loop; only the flag and its "restart" error were wrong.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn a_transient_head_journal_error_does_not_stop_mirroring() {
+    use crate::{AuditAction, AuditOutcome};
+    let (id, cfg, base, _http) = audit_test_node("q1088-transient");
+    let path = crate::agent::audit::head_journal_path(cfg.persistence.as_ref().unwrap(), &id);
+    let stall = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_STALL.pin().insert(path.display().to_string(), Arc::clone(&stall));
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let a = sink_node(&cfg, &id, &got).await;
+    a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap();
+    poll_until(|| !got.lock().unwrap().is_empty(), 5_000).await;
+    stall.store(1, Ordering::SeqCst);
+    a.audit(AuditAction::Invoke, "p", "t1", AuditOutcome::Success, None).unwrap();
+    let unmirrored = || a.task_ctx.audit_sink_unmirrored.load(Ordering::Relaxed);
+    poll_until(|| unmirrored() >= 1, 5_000).await;
+    a.audit(AuditAction::Invoke, "p", "t2", AuditOutcome::Success, None).unwrap();
+    poll_until(|| got.lock().unwrap().len() >= 2, 5_000).await;
+    let (count, seqs) = (unmirrored(), got.lock().unwrap().iter().map(|r| r.record.seq).collect::<Vec<_>>());
+    let failed = a.task_ctx.audit_chain.lock().unwrap().head_journal_failed;
+    a.shutdown().await;
+    drop(a);
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_STALL.pin().remove(&path.display().to_string());
+    let journaled = crate::agent::audit::read_head_journal(&path).map(|h| h.map(|(seq, _)| seq));
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!((seqs, count), (vec![0, 2], 1), "the stalled record was withheld and counted, and the next one mirrored");
+    assert!(!failed, "a lost acknowledgement does not flag the journal as failed");
+    assert_eq!(journaled, Ok(Some(2)), "the journal took the record after the stall");
+}
+
+/// **#1088 (C): after a failed head journal, a restart resumes mirroring.** The journal's append fails part-way (a
+/// torn frame on disk) and the flag is raised; the node is stopped, its store removed, and started again: the start
+/// repairs the journal and recovery resumes past it, so the next record is journalled before the sink sees it, at a seq
+/// past every one offered before. This fills a gap (`what-is-proven.md` credited it to #1088 as untested) and is not a
+/// regression test: it passes on the unfixed drain. Seen failing against two planted faults: with the torn-tail
+/// truncation skipped in `Journal::open_inner`, the new entry landed behind the torn frame and arrived as (1, false);
+/// with recovery ignoring the journaled head, the seal took seq 0 again.
+#[cfg(all(feature = "compliance", unix))]
+#[tokio::test]
+async fn mirroring_resumes_after_a_restart_repairs_a_failed_head_journal() {
+    use crate::{AuditAction, AuditOutcome};
+    let (id, cfg, base, _http) = audit_test_node("q1088-restart");
+    let path = crate::agent::audit::head_journal_path(cfg.persistence.as_ref().unwrap(), &id);
+    let fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().insert(path.display().to_string(), Arc::clone(&fault));
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let a = sink_node(&cfg, &id, &got).await;
+    a.audit(AuditAction::Invoke, "p", "t0", AuditOutcome::Success, None).unwrap();
+    poll_until(|| !got.lock().unwrap().is_empty(), 5_000).await;
+    fault.store(true, Ordering::SeqCst);
+    a.audit(AuditAction::Invoke, "p", "t1", AuditOutcome::Success, None).unwrap();
+    poll_until(|| a.task_ctx.audit_sink_unmirrored.load(Ordering::Relaxed) >= 1, 5_000).await;
+    let failed_before = a.task_ctx.audit_chain.lock().unwrap().head_journal_failed;
+    a.shutdown().await;
+    drop(a);
+    crate::agent::audit::test_hooks::HEAD_JOURNAL_FAULT.pin().remove(&path.display().to_string());
+    let offered: Vec<u64> = got.lock().unwrap().iter().map(|r| r.record.seq).collect();
+    std::fs::remove_dir_all(base.join("data").join(id.to_string()).join("kv")).unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let b = GossipAgent::new(id.clone(), cfg.clone());
+    b.with_audit_sink(Arc::new(JournalFirstSink(path.clone(), Arc::clone(&seen))));
+    let started = b.start().await;
+    let sealed = b.audit(AuditAction::Invoke, "p", "after-restart", AuditOutcome::Success, None);
+    poll_until(|| !seen.lock().unwrap().is_empty(), 5_000).await;
+    let failed_after = b.task_ctx.audit_chain.lock().unwrap().head_journal_failed;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(started.is_ok() && sealed.is_ok(), "{started:?} {sealed:?}");
+    assert!(failed_before, "the failed append flagged the journal");
+    assert_eq!(offered, vec![0], "only the record before the failure was offered");
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let (seq, held) = seen[0];
+    assert!(held, "seq {seq} was in the repaired journal before the sink saw it");
+    assert!(offered.iter().all(|&o| seq > o), "seq {seq} is past every seq offered before the restart ({offered:?})");
+    assert!(!failed_after, "the restarted node mirrors with the flag clear");
 }
 
 /// **#1073's review round 2, N2 (c): a head journal that does not read refuses `start()`, as field `persistence`.** Seen
