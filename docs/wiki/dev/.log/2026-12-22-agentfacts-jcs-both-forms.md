@@ -1,28 +1,29 @@
-## [2026-12-22] ingest | AgentFacts signatures verify over RFC 8785 as well as the legacy form; the trace anchor hashes RFC 8785
+## [2026-12-22] ingest | AgentFacts signatures verify over RFC 8785 as well as the legacy form; the trace anchor hashes its records as stored
 
 **What (#933, `deprecations.md` §248):** the AgentFacts edge document, each gossiped AgentFacts field and the
 `mycelium-reason` trace anchor signed or hashed `serde_json`'s rendering and re-rendered it to verify. The root crate
 now exports its one RFC 8785 implementation (`mycelium::canonical_json`, `canonical_json_exact`). AgentFacts readers
-verify JCS first and the legacy form only where its bytes differ, counting legacy-only verifications
-(`legacy_form_verified`); signers still sign legacy. The trace anchor hashes JCS with the HLC as a hex string, names
-`"form":"jcs"` in its sealed detail, and `verify_anchor` checks a run against the latest verified anchor record.
-Pages touched: `owner-signed-records.md` (the `facts/` row).
+verify JCS first and the legacy form only where its bytes differ, return the value parsed from the bytes that
+verified, and count legacy-form verifications by why (`legacy_signed`, `no_jcs_form`); signers still sign legacy
+(#1104 tracks the switch and the refusal). The trace anchor hashes each record's key and value bytes as stored,
+names `"form":"raw"`, and `verify_anchor` checks a run against the latest verified anchor record. Pages touched:
+`owner-signed-records.md` (the `facts/` row).
 
 **Durable knowledge:**
 - **Readers move before signers.** A signer can promise only its own bytes; a reader on the older release accepts one
   form. Changing the signed form is three releases: readers accept both (legacy counted), signers switch, legacy
-  refused (counted first) — the §241 pattern. Signing the new form first breaks every older reader, including
-  fetchers in other domains no operator here upgrades.
-- **RFC 8785 is not injective on integers beyond 2^53.** It writes `9007199254740993` as `9007199254740992`, so bytes
-  that bind a value a reader acts on must refuse such an integer literal (`canonical_json_exact`), or a value can be
-  swapped under a signature that still verifies. A float is written distinctly whatever its magnitude, so the exact
-  form refuses integer literals only (unlike `holds_unsafe_integer`, the SDKs' line, which also refuses integral
-  floats ≥ 2^53).
-- **A packed HLC is past 2^53** (about 1.1e17): hashed as a JSON number under JCS, neighbouring stamps collide. Write
-  it as its 16-digit hex string, the log key's form.
-- **JCS and `serde_json` differ for ordinary values**, not only large floats: `2.0` → `2` / `2.0`, `1e15` →
-  `1000000000000000` / `1000000000000000.0`. A legacy count therefore counts real traffic (any integral float).
-- **Try the cheap form once.** Rendering both forms and verifying once where the bytes agree keeps the board's read
-  path at one Ed25519 check per key for most fields; forms are the outer loop, keys the inner.
-- **A form named in a sealed record is read from the verified record**, never from a caller's string: a rewritten
-  anchor record fails its signature and is not read.
+  refused (counted first) — the §241 pattern.
+- **A canonical form identifies values a typed reader does not.** RFC 8785 writes `2` and `2.0` alike, `0` and
+  `-0.0`; `serde_json::Value` and `as_u64` tell them apart. So a member can rewrite a signed record into a different
+  typed value under a signature that still verifies. **A reader acts on the value parsed from the bytes that
+  verified**, never on the value presented beside the signature.
+- **RFC 8785 is not injective on integers beyond 2^53.** Bytes that bind a value must refuse such an integer literal
+  (`canonical_json_exact`); a float is written distinctly whatever its magnitude, so only integer literals are refused.
+  A JCS number beyond 2^53 read back from verified bytes is therefore a double.
+- **Where no counterparty re-renders, hash the bytes as stored.** The KV keeps a value's bytes as written and gossip
+  replicates them, so a self-sealed digest over key + value bytes needs no canonical form: nothing is refused (an
+  unowned run cannot be made un-anchorable by one writer's value), and no rewrite collides.
+- **A counter that waits to go flat must count only what re-signing fixes.** A value with no JCS form is counted
+  apart (`no_jcs_form`); the counters count verifications, a rate, not records.
+- **A form named in a sealed record is read from the verified record**, never from a caller's string, and from one
+  read of the stream: the latest record that *is* an anchor, so a look-alike at the same target does not hide it.
