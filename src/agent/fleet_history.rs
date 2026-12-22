@@ -873,48 +873,130 @@ pub(crate) fn depart(ctx: &TaskCtx) {
     }
 }
 
+/// The grace's stream: the heartbeat's waits until it has a peer.
+const GRACE_STREAM: &str = "ae/tally-heartbeat-grace";
+/// The ticker's stream: the heartbeat's waits after the grace.
+const TICK_STREAM: &str = "ae/tally-heartbeat";
+
+/// **The heartbeat's stop** (#913). Two promises, one each. **Shutdown records the ask:** `stop(0ms)` on the stream the
+/// heartbeat is waiting on (`sim_seam::stop_point`), at the ask, in shutdown's synchronous section, so it falls at one
+/// place in the trace. **The heartbeat promises to take no wait after it:** suspended at its wait then, it races the
+/// ask first; the waits it took before the ask are its own recorded choices, and it never records the stop itself. A replay's heartbeat reads which of the two its stream
+/// holds next (`SleepGrid::step_or_stop`, `Ticker::tick_or_stop`), and a replay's shutdown waits until the heartbeat
+/// has *decided* — taken every wait its recording took — before its stop point. So whether the grace took one more
+/// step before shutdown is a fact of the trace, not of the paused clock's geometry. While recording, and in a build
+/// without `sim`, shutdown asks and goes on: an await there would open shutdown's synchronous section to every other
+/// task's overdue choice.
+pub(crate) struct HeartbeatStop {
+    /// Set by shutdown.
+    asked: tokio::sync::watch::Sender<bool>,
+    /// True while no heartbeat runs, and once the running one has decided to take no more waits.
+    decided: tokio::sync::watch::Sender<bool>,
+    /// Which wait the heartbeat is in: [`Self::NONE`], [`Self::GRACE`] or [`Self::TICKING`].
+    phase: std::sync::atomic::AtomicU8,
+}
+
+impl Default for HeartbeatStop {
+    fn default() -> Self {
+        Self {
+            asked: tokio::sync::watch::channel(false).0,
+            decided: tokio::sync::watch::channel(true).0,
+            phase: std::sync::atomic::AtomicU8::new(Self::NONE),
+        }
+    }
+}
+
+impl HeartbeatStop {
+    const NONE: u8 = 0;
+    const GRACE: u8 = 1;
+    const TICKING: u8 = 2;
+
+    /// Stop the heartbeat, before the caller's first recorded choice. In a replay, first wait until the heartbeat has
+    /// taken the waits its recording took (it answers on every exit, panic and abort included); then, with no await,
+    /// the stop point on the stream it waits on, and the ask. Nothing is recorded when no heartbeat runs, and only the
+    /// first of two shutdowns records one: the phase is taken, not read (#913's review, L7).
+    pub(crate) async fn stop(&self) {
+        if mycelium_core::sim_seam::is_replaying() {
+            let mut rx = self.decided.subscribe();
+            let _ = rx.wait_for(|d| *d).await;
+        }
+        match self.phase.swap(Self::NONE, std::sync::atomic::Ordering::AcqRel) {
+            Self::GRACE => mycelium_core::sim_seam::stop_point(GRACE_STREAM),
+            Self::TICKING => mycelium_core::sim_seam::stop_point(TICK_STREAM),
+            _ => {}
+        }
+        self.asked.send_replace(true);
+    }
+}
+
+/// Ends the heartbeat's phase and answers "decided" when its task ends, however it ends — built before the task is
+/// spawned and moved into it, so a task dropped before its first poll answers too.
+struct Ended(Arc<TaskCtx>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let stop = &self.0.ae_tally_heartbeat_stop;
+        stop.phase.store(HeartbeatStop::NONE, std::sync::atomic::Ordering::Release);
+        stop.decided.send_replace(true);
+    }
+}
+
+/// The heartbeat's stop: shutdown's ask, or the shutdown signal (the agent's `Drop` sends only that, unrecorded).
+async fn stop_asked(mut asked: tokio::sync::watch::Receiver<bool>, mut srx: tokio::sync::watch::Receiver<bool>) {
+    tokio::select! { biased;
+        _ = asked.wait_for(|v| *v) => {}
+        _ = srx.wait_for(|v| *v) => {}
+    }
+}
+
 /// **The heartbeat**, from `start()` on every node built with `gateway` and `tls` (review finding 3): re-asserted every
 /// third of `control_max_staleness_ms` (between 250 ms and 10 s) through the timer seam until shutdown, so a node
 /// with nothing new to report — or one just restarted — is read as current rather than stale; each tick also
 /// withdraws aged tally entries. The first write waits for a peer (or five seconds), as the caller-context marker
 /// does: a write fanned out to a bootstrap peer not yet listening puts the writer into backoff. Writes go through
-/// the soft-state gate, so none overtakes the shutdown sweep.
+/// the soft-state gate, so none overtakes the shutdown sweep. Shutdown records its stop where it asks; the heartbeat
+/// takes no wait after the ask ([`HeartbeatStop`], #913).
 pub(crate) fn start_heartbeat(ctx: &Arc<TaskCtx>) {
     if ctx.ae_tally_heartbeat.swap(true, std::sync::atomic::Ordering::AcqRel) {
         return;
     }
     let period = (ctx.config.control_max_staleness_ms / 3).clamp(250, 10_000);
     let task_ctx = Arc::clone(ctx);
-    let mut srx = ctx.shutdown_tx.subscribe();
+    let srx = ctx.shutdown_tx.subscribe();
+    let asked = ctx.ae_tally_heartbeat_stop.asked.subscribe();
+    // In the grace and undecided before the task is spawned, so a shutdown before its first poll stops the grace.
+    ctx.ae_tally_heartbeat_stop.phase.store(HeartbeatStop::GRACE, std::sync::atomic::Ordering::Release);
+    ctx.ae_tally_heartbeat_stop.decided.send_replace(false);
+    let ended = Ended(Arc::clone(ctx));
     ctx.spawn_task(async move {
+        let _ended = ended;
+        let stop = || stop_asked(asked.clone(), srx.clone());
+        let decided = || { task_ctx.ae_tally_heartbeat_stop.decided.send_replace(true); };
         let mut waited = 0u64;
         // The grace's steps on a grid anchored here, not chained one after another (#892): a chained step counted
         // from wherever the last one ended, so a recording's chain drifted later than its replay's by every step's
         // lateness, and the replay took a step the recording had not reached yet.
-        let mut grace = mycelium_core::sim_seam::sleep_grid_ms("ae/tally-heartbeat-grace", 100);
+        let mut grace = mycelium_core::sim_seam::sleep_grid_ms(GRACE_STREAM, 100);
         while task_ctx.peers.pin().is_empty() && waited < 5_000 {
-            tokio::select! { biased;
-                _ = srx.wait_for(|v| *v) => return,
-                _ = grace.step() => {}
+            if grace.step_or_stop(stop(), decided).await == mycelium_core::sim_seam::Waited::Stopped {
+                return;
             }
             waited += 100;
         }
-        let mut ticker = mycelium_core::sim_seam::interval_ms(
-            "ae/tally-heartbeat", period, tokio::time::MissedTickBehavior::Skip,
-        );
+        let mut ticker = mycelium_core::sim_seam::interval_ms(TICK_STREAM, period, tokio::time::MissedTickBehavior::Skip);
+        // Synchronous with the grace's end, so a stop point reads the wait the heartbeat is in.
+        task_ctx.ae_tally_heartbeat_stop.phase.store(HeartbeatStop::TICKING, std::sync::atomic::Ordering::Release);
         loop {
-            tokio::select! { biased;
-                _ = srx.wait_for(|v| *v) => return,
-                _ = ticker.tick() => {
-                    write_heartbeat(&task_ctx);
-                    let now = task_ctx.hlc.decision_now_ms();
-                    // Adopter-surface Y5: the exposure summary rides the same tick and the same staleness bound.
-                    crate::agent::exposure::publish_summary(&task_ctx, now);
-                    crate::agent::exposure::collect_summaries(&task_ctx, now);
-                    withdraw_aged_entries(&task_ctx, now);
-                    collect_residue(&task_ctx, now);
-                }
+            if ticker.tick_or_stop(stop(), decided).await == mycelium_core::sim_seam::Waited::Stopped {
+                return;
             }
+            write_heartbeat(&task_ctx);
+            let now = task_ctx.hlc.decision_now_ms();
+            // Adopter-surface Y5: the exposure summary rides the same tick and the same staleness bound.
+            crate::agent::exposure::publish_summary(&task_ctx, now);
+            crate::agent::exposure::collect_summaries(&task_ctx, now);
+            withdraw_aged_entries(&task_ctx, now);
+            collect_residue(&task_ctx, now);
         }
     });
 }
