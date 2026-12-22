@@ -617,19 +617,19 @@ impl AgentStateMachine {
         use crate::mandate::grant::{possession_message, SignedMandateGrant};
         let window_ms = self.policy.read().grant_window.unwrap_or(Duration::from_secs(30)).as_millis() as u64;
         let agent = super::gateway_caller::node_principal(&self.ctx.node_id);
-        // Identity-and-lifecycle I3 (§9 O1): the grant's digest is RFC 8785, which cannot bind such an integer exactly.
-        if super::client_sig::holds_unsafe_integer(arguments) {
-            return Err(PolicyViolation::GrantRefused(format!("{tool}: the arguments hold an integer outside +-(2^53 - 1), which a grant cannot bind exactly: send it as a string")));
-        }
         // #1089: a decision on the request names the tool twice, so a request for an over-long name could only be
         // answered by a decision the decision routes refuse `413`, and would expire. Not written; refused at once, by
-        // name — the name itself cut, so the error does not carry it whole.
+        // name, the name itself cut. First, before any check whose refusal would echo the name whole (#1089's review, L1).
         if let Some(detail) = grant_tool_name_too_long(tool) {
             self.ctx.grant_request_refusals.note(GrantRequestRefusal::ToolNameTooLong);
             return Err(PolicyViolation::GrantNotPresented(format!(
                 "{}: the grant request was not written: tool_name_too_long — {detail}",
                 bounded(tool, GRANT_TOOL_NAME_ECHO_BYTES)
             )));
+        }
+        // Identity-and-lifecycle I3 (§9 O1): the grant's digest is RFC 8785, which cannot bind such an integer exactly.
+        if super::client_sig::holds_unsafe_integer(arguments) {
+            return Err(PolicyViolation::GrantRefused(format!("{tool}: the arguments hold an integer outside +-(2^53 - 1), which a grant cannot bind exactly: send it as a string")));
         }
         let digest = arguments_digest(arguments);
         let digest_hex = super::action_evaluator::hex32(&digest);
@@ -1206,6 +1206,40 @@ fn scan_agent_states(kv: &crate::store::KvState) -> Vec<(NodeId, ExecutionState)
 
 #[cfg(test)]
 mod tests {
+    /// **The agent's unwritten grant requests reach the metric by code** (#1089's review, L2): `note` increments
+    /// `mycelium_grant_request_refusals_total{code}`, not only the atomic `/stats` reads. Seen failing with the
+    /// `counter!` line removed.
+    #[cfg(all(feature = "gateway", feature = "tls", feature = "metrics"))]
+    #[test]
+    fn a_grant_request_refusal_is_emitted_on_the_metric_by_code() {
+        use super::{GrantRequestRefusal, GrantRequestRefusals};
+        use std::sync::{Arc, Mutex};
+        #[derive(Default, Clone)]
+        struct Codes(Arc<Mutex<Vec<String>>>);
+        impl metrics::Recorder for Codes {
+            fn describe_counter(&self, _: metrics::KeyName, _: Option<metrics::Unit>, _: metrics::SharedString) {}
+            fn describe_gauge(&self, _: metrics::KeyName, _: Option<metrics::Unit>, _: metrics::SharedString) {}
+            fn describe_histogram(&self, _: metrics::KeyName, _: Option<metrics::Unit>, _: metrics::SharedString) {}
+            fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+                if key.name() == "mycelium_grant_request_refusals_total" {
+                    let code = key.labels().find(|l| l.key() == "code").map(|l| l.value().to_string());
+                    self.0.lock().unwrap().push(code.unwrap_or_default());
+                }
+                metrics::Counter::noop()
+            }
+            fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge { metrics::Gauge::noop() }
+            fn register_histogram(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Histogram { metrics::Histogram::noop() }
+        }
+        let rec = Codes::default();
+        let refusals = GrantRequestRefusals::default();
+        metrics::with_local_recorder(&rec, || {
+            refusals.note(GrantRequestRefusal::ToolNameTooLong);
+            refusals.note(GrantRequestRefusal::StoreFull);
+        });
+        assert_eq!(*rec.0.lock().unwrap(), vec!["tool_name_too_long".to_string(), "store_full".to_string()], "METRIC: a refusal was not emitted by its code");
+        assert_eq!(refusals.snapshot(), serde_json::json!({"tool_name_too_long": 1, "store_full": 1}));
+    }
+
     use super::*;
 
     #[test]

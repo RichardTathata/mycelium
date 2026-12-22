@@ -559,7 +559,9 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   - **The agent's own requests it did not write** are counted by code: `/stats` `grant_requests_refused`
     (`tool_name_too_long`, `store_full`) and `mycelium_grant_request_refusals_total{code}` (#1089). The door's refusals
     are answered to its caller and not counted there. Tests: `an_agent_grant_request_for_an_over_long_tool_name_is_refused_at_once_naming_it`,
-    `an_agent_grant_request_at_the_tool_name_bound_is_written_and_answerable`.
+    `an_agent_grant_request_at_the_tool_name_bound_is_written_and_answerable`,
+    `an_over_long_tool_name_is_refused_before_any_check_that_would_echo_it`,
+    `a_grant_request_refusal_is_emitted_on_the_metric_by_code`.
   - **Not bounded:** nothing limits how many such records a caller can cause — each costs one appended evidence record
     (and, under `compliance`, a chained reference), as any evaluator refusal at `/mcp` or `/a2a` does (the general gap:
     #1079). Under `compliance` the routes admit only a bearer holding `grant:issue` or `grant:relay`, and the record

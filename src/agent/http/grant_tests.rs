@@ -249,6 +249,23 @@ async fn an_agent_grant_request_for_an_over_long_tool_name_is_refused_at_once_na
     assert_eq!(stats["grant_requests_refused"]["store_full"], 0, "{stats}");
 }
 
+/// **The name check comes first** (#1089's review, L1): an over-long name with arguments holding an integer a grant
+/// cannot bind is refused `tool_name_too_long`, the name cut — not the unsafe-integer refusal echoing the name whole.
+/// Seen failing first with the name check below the integer check: a `GrantRefused` of over 32 KiB.
+#[tokio::test]
+async fn an_over_long_tool_name_is_refused_before_any_check_that_would_echo_it() {
+    let http_port = alloc_port();
+    let (a, _journal, _ran) = node(http_port).await;
+    let long = "t".repeat(32 * 1024);
+    let sm = a.agent_state_machine(AgentPolicy { require_grant_for: vec![long.clone()], ..policy(3_000) });
+    sm.transition(ExecutionState::Planning).await.unwrap();
+    let err = sm.transition_invoking(&long, &serde_json::json!({"n": 9_007_199_254_740_993u64})).await.unwrap_err();
+    a.shutdown().await;
+    let m = err.to_string();
+    assert!(matches!(&err, PolicyViolation::GrantNotPresented(m) if m.contains("tool_name_too_long")), "the name check first: {} bytes", m.len());
+    assert!(m.len() < 512, "the name is cut, not echoed whole: {} bytes", m.len());
+}
+
 /// **At the bound, a request is written and its decision is answered, not refused `413`** (#1089). The worst case: a
 /// name of exactly [`MAX_GRANT_TOOL_NAME_BYTES`] control characters, each escaped six-fold in JSON, named by the
 /// supervisor's decision in its block and its resource. The decision route answers it, so the bound keeps every

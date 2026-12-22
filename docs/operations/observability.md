@@ -110,6 +110,19 @@ curl -s http://node:8080/stats | jq
   key that is not its own; `release_elsewhere` is ordinary when a client retries a refused call at another
   gateway than the one that released it; `legacy` is expected only while doors older than 2.41 run. With
   `metrics`: `mycelium_grant_use_reads_total{reading}`. See [deprecations §106](../guide/deprecations.md).
+- `grant_decisions_refused` — grant decisions the decision and revoke routes (`POST /gateway/grants/{agent}/{request}`,
+  `…/revoke`) refused on authority grounds before the evaluator ran, by refusal code (`not_the_decider`,
+  `decision_predates_start`, `decision_names_nothing`, `already_answered`, …; the closed set is in
+  [grants](../features/grants.md)). Each is also an evidence record where an action evaluator is attached, except
+  `not_a_member`. In memory; zero after a restart. A rising `not_the_decider` or `decision_predates_start` is forged or
+  replayed decisions — the records name the bearer. With `metrics`: `mycelium_grant_decision_refusals_total{code}`.
+  See [deprecations §244](../guide/deprecations.md).
+- `grant_requests_refused` — grant requests this node's agent (`transition_invoking`) refused at once instead of
+  writing them, by code: `tool_name_too_long` (a tool name over 1 KiB, which no decision could answer under the
+  decision routes' 64 KiB body limit) and `store_full` (the store at `max_store_entries`). In memory; zero after a
+  restart. Non-zero `tool_name_too_long`: the operator's `require_grant_for` names a tool longer than a grant may be
+  asked for. The HTTP door's refusals are answered to its caller and not counted here. With `metrics`:
+  `mycelium_grant_request_refusals_total{code}`. See [deprecations §247](../guide/deprecations.md).
 - `kv_future_stamps` — inbound KV entries whose stamp was **beyond this node's drift bound**: physical
   time past this node's wall clock plus `max_clock_drift_ms` (300 s by default). **Counted and still
   applied**: under last-writer-wins such an entry holds its key until the wall clock passes its stamp, and
