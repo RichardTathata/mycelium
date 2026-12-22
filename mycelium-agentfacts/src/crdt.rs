@@ -19,7 +19,7 @@ use mycelium::GossipAgent;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::{candidate_forms, count_legacy, legacy_canonical, FactsForm};
+use crate::{candidate_forms, first_verified, legacy_canonical, FactsForm};
 
 /// KV prefix owned by the per-field AgentFacts CRDT layer: `facts/{node}/{field}`.
 pub const FACTS_PREFIX: &str = "facts/";
@@ -79,19 +79,29 @@ impl SignedField {
     /// per form, each form tried against every key before the next; a legacy-form verification is counted once
     /// ([`legacy_form_verified`](crate::legacy_form_verified)).
     pub fn verified_form_any(&self, pubkeys: &[[u8; 32]]) -> Option<FactsForm> {
+        self.verified_bytes_any(pubkeys).map(|(form, _)| form)
+    }
+
+    /// The form the signature verified over under some key of `pubkeys` **and the value parsed from the bytes it
+    /// covers** (#933's review): what a reader acts on, and what [`read_verified_fields`] and [`domain_facts`] return.
+    /// It equals `value` except where two values share the form's bytes — a signed `2` presented as `2.0` comes back
+    /// `2`. `None` if the signature verifies over neither form.
+    pub fn verified_value(&self, pubkeys: &[[u8; 32]]) -> Option<(FactsForm, Value)> {
+        let (form, bytes) = self.verified_bytes_any(pubkeys)?;
+        let mut tuple = crate::parse_verified(form, &bytes)?;
+        Some((form, tuple.get_mut("v")?.take()))
+    }
+
+    fn verified_bytes_any(&self, pubkeys: &[[u8; 32]]) -> Option<(FactsForm, Vec<u8>)> {
         use ed25519_dalek::{Signature, Verifier, VerifyingKey};
         let sig = Signature::from_bytes(&<[u8; 64]>::try_from(self.signature.as_slice()).ok()?);
         let keys: Vec<VerifyingKey> = pubkeys.iter().filter_map(|pk| VerifyingKey::from_bytes(pk).ok()).collect();
         if keys.is_empty() {
             return None;
         }
-        let (form, _) = Self::candidate_forms(&self.field, &self.value, self.issued_at_ms)
-            .into_iter()
-            .find(|(_, bytes)| keys.iter().any(|vk| vk.verify(bytes, &sig).is_ok()))?;
-        if form == FactsForm::Legacy {
-            count_legacy("field");
-        }
-        Some(form)
+        first_verified(Self::candidate_forms(&self.field, &self.value, self.issued_at_ms), "field", |bytes| {
+            keys.iter().any(|vk| vk.verify(bytes, &sig).is_ok())
+        })
     }
 
     fn encode(&self) -> Vec<u8> {
@@ -146,8 +156,9 @@ pub fn read_verified_fields(agent: &GossipAgent, node: &str, ttl_ms: u64) -> BTr
         if now.saturating_sub(sf.issued_at_ms) > ttl_ms {
             continue; // stale
         }
-        if sf.verify_any(&keys) {
-            out.insert(sf.field.clone(), sf.value);
+        // The value parsed from the bytes that verified, not the value as stored (#933's review).
+        if let Some((_, value)) = sf.verified_value(&keys) {
+            out.insert(sf.field, value);
         }
     }
     out
@@ -192,7 +203,11 @@ pub fn domain_facts(agent: &GossipAgent, ttl_ms: u64) -> Vec<NodeFacts> {
             .filter(|k| keys.contains(k));
         let own = (agent.node_id().to_string() == node).then(|| agent.identity_public_key()).flatten();
         let Some(current) = history_first.or(own).or_else(|| keys.first().copied()) else { continue };
-        let verified: Vec<SignedField> = fields.into_iter().filter(|sf| sf.verify_any(&keys)).collect();
+        // Each served with the value parsed from the bytes that verified (#933's review), which the signature covers.
+        let verified: Vec<SignedField> = fields
+            .into_iter()
+            .filter_map(|sf| sf.verified_value(&keys).map(|(_, value)| SignedField { value, ..sf }))
+            .collect();
         if verified.is_empty() {
             continue;
         }
@@ -280,9 +295,9 @@ mod tests {
         let legacy = SignedField::canonical_legacy("load", &divergent_value(), 7);
         assert_ne!(legacy, DIVERGENT_FIELD_JCS.as_bytes());
         let f = field_signed_over(&sk, divergent_value(), 7, &legacy);
-        let before = crate::legacy_form_verified().field;
+        let before = crate::thread_legacy_counts();
         assert_eq!(f.verified_form_any(&[[9u8; 32], pk]), Some(FactsForm::Legacy), "a legacy-signed field did not verify");
-        assert_eq!(crate::legacy_form_verified().field, before + 1, "counted once, not once per key tried");
+        assert_eq!(crate::thread_legacy_counts()[2], before[2] + 1, "counted once, not once per key tried");
         let jcs = field_signed_over(&sk, divergent_value(), 7, DIVERGENT_FIELD_JCS.as_bytes());
         assert_eq!(jcs.verified_form_any(&[pk]), Some(FactsForm::Jcs));
     }
@@ -300,6 +315,34 @@ mod tests {
         assert_eq!(jcs.verified_form_any(&[]), None, "an empty key set verifies nothing");
         let swapped = field_signed_over(&sk, json!(9007199254740993u64), 7, br#"{"f":"load","t":7,"v":9007199254740992}"#);
         assert!(!swapped.verify(&sk.verifying_key().to_bytes()), "a JCS signature verified a swapped integer");
+    }
+
+    /// **A signed integer rewritten as a float is read as the integer that was signed** (#933's review, M1). RFC 8785
+    /// writes `2` and `2.0` alike, so a member that rewrites a field the owner signed as `2` to `2.0`, keeping the
+    /// signature, still verifies over JCS; a reader that handed back the value as presented gave `2.0`, where `as_u64`
+    /// is `None`. The reader acts on the bytes that verified. Seen failing first on 27eb7fb3: read `2.0`.
+    #[tokio::test]
+    async fn a_signed_integer_rewritten_as_a_float_is_read_as_the_integer() {
+        let cert_dir = std::env::temp_dir().join(format!("myc-crdt-m1-{}", alloc_port()));
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let (agent, _p) = tls_agent(None, &cert_dir).await;
+        let me = agent.node_id().to_string();
+        wait_identity(&agent, &me).await;
+        let issued_at_ms = now_ms();
+        let signed = format!(r#"{{"f":"slots","t":{issued_at_ms},"v":{{"n":2,"zero":0}}}}"#);
+        let sig = agent.sign_with_identity(signed.as_bytes()).expect("a tls identity");
+        let rewritten = SignedField { field: "slots".into(), value: json!({"n": 2.0, "zero": -0.0}), issued_at_ms, signature: sig.to_vec() };
+        let _ = agent.kv().set(field_key(&me, "slots"), rewritten.encode());
+        let read = read_verified_fields(&agent, &me, 60_000).get("slots").cloned();
+        let board = domain_facts(&agent, 60_000);
+        let served = board.iter().find(|n| n.node == me).and_then(|n| n.fields.iter().find(|f| f.field == "slots").map(|f| f.value.clone()));
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let read = read.expect("the field verifies");
+        assert_eq!(read["n"].as_u64(), Some(2), "read the rewritten float, not the signed integer: {read}");
+        assert_eq!(read["zero"].as_u64(), Some(0), "read the rewritten -0.0: {read}");
+        let served = served.expect("on the board");
+        assert_eq!(served["n"].as_u64(), Some(2), "the board served the rewritten float: {served}");
     }
 
     /// **A JCS-signed field is read and served** (#933): `read_verified_fields` and the domain board (`domain_facts`)
@@ -321,7 +364,8 @@ mod tests {
         let on_board = board.iter().find(|n| n.node == me).is_some_and(|n| n.fields.iter().any(|f| f.field == "load"));
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(&cert_dir);
-        assert_eq!(read, Some(divergent_value()), "read_verified_fields dropped a JCS-signed field");
+        // Read as the JCS bytes say (#933's review): the integral floats as the integers JCS wrote, 1e16 as its double.
+        assert_eq!(read, Some(json!({"a": 2, "b": 1e16, "c": 1_000_000_000_000_000u64})), "read_verified_fields dropped a JCS-signed field");
         assert!(on_board, "the domain board dropped a JCS-signed field");
     }
 

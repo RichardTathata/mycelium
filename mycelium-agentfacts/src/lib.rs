@@ -220,9 +220,13 @@ pub(crate) fn legacy_canonical(value: &Value) -> Vec<u8> {
 }
 
 /// The forms a verifier tries, in order, with their bytes: JCS, then the legacy form **only where its bytes differ**
-/// — a value without an integral or large float (strings, booleans, safe integers, sorted members) has one rendering,
-/// so it is verified once and is not counted as legacy. A value holding an integer literal JCS would round has no JCS
-/// form: only the legacy form, which binds the integer exactly.
+/// — a value without an integral or large float (strings, booleans, safe integers) has one rendering, so it is verified
+/// once and is not counted as legacy. A value holding an integer literal JCS would round has no JCS form: only the
+/// legacy form, which binds the integer exactly.
+///
+/// Two values can share a form's bytes (JCS writes `2` and `2.0` alike), so whoever reads a verified record acts on the
+/// value **parsed from the bytes that verified** ([`SignedFacts::verified_document`],
+/// [`SignedField::verified_value`]), never on the value presented beside the signature.
 pub(crate) fn candidate_forms(value: &Value) -> Vec<(FactsForm, Vec<u8>)> {
     let legacy = legacy_canonical(value);
     match mycelium::canonical_json_exact(value) {
@@ -232,39 +236,107 @@ pub(crate) fn candidate_forms(value: &Value) -> Vec<(FactsForm, Vec<u8>)> {
     }
 }
 
-static LEGACY_DOCUMENTS: AtomicU64 = AtomicU64::new(0);
-static LEGACY_FIELDS: AtomicU64 = AtomicU64::new(0);
+/// `[document legacy_signed, document no_jcs_form, field legacy_signed, field no_jcs_form]`.
+static LEGACY: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 
-/// How many signatures this process verified over the **legacy form only** — a record whose legacy bytes differ from
-/// its RFC 8785 bytes and that verified over the legacy ones (#933). Each is a record the release that refuses the
-/// legacy form (§248, *not built*) will read as absent unless its signer re-signs it. Process-wide, since start.
+#[cfg(test)]
+thread_local! {
+    /// The same counts, for this thread only: a test asserts a delta no other test can cause.
+    static THREAD_LEGACY: std::cell::Cell<[u64; 4]> = const { std::cell::Cell::new([0; 4]) };
+}
+
+#[cfg(test)]
+pub(crate) fn thread_legacy_counts() -> [u64; 4] {
+    THREAD_LEGACY.with(|c| c.get())
+}
+
+/// How many **verifications** this process made over the legacy form, by record and by why (#933). A rate, not a
+/// number of records: a record read ten times counts ten. Process-wide, since start.
+///
+/// - `legacy_signed` (`document`, `field`): the record's legacy bytes differ from its RFC 8785 bytes and it verified
+///   over the legacy ones — its signer signed the legacy form. Every signer does in this release, so this is non-zero
+///   wherever a value holds an integral or large float; what matters is its reading after the release that signs JCS
+///   (#1104), which must go flat before the release that refuses the legacy form.
+/// - `no_jcs_form` (`document_no_jcs_form`, `field_no_jcs_form`): the value holds an integer literal beyond
+///   ±(2^53 − 1), which has no JCS form, so only its exact legacy form was tried. No re-signing moves this count: what a
+///   signer does with such a value is the next release's decision (#1104).
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LegacyFormVerified {
-    /// Edge documents ([`SignedFacts::verify`], [`claim`]).
+    /// Edge documents ([`SignedFacts::verify`], [`claim`]) whose signer signed the legacy form.
     pub document: u64,
-    /// CRDT fields ([`SignedField::verify`], [`read_verified_fields`], [`domain_facts`]).
+    /// CRDT fields ([`SignedField::verify`], [`read_verified_fields`], [`domain_facts`]) whose signer signed the legacy
+    /// form.
     pub field: u64,
+    /// Edge documents holding a value with no JCS form.
+    pub document_no_jcs_form: u64,
+    /// CRDT fields holding a value with no JCS form.
+    pub field_no_jcs_form: u64,
 }
 
 /// The legacy-form counters ([`LegacyFormVerified`]); also on the `metrics` facade as
-/// `mycelium_agentfacts_legacy_form_verified_total{record="document"|"field"}`.
+/// `mycelium_agentfacts_legacy_form_verified_total{record="document"|"field", reason="legacy_signed"|"no_jcs_form"}`.
 pub fn legacy_form_verified() -> LegacyFormVerified {
-    LegacyFormVerified { document: LEGACY_DOCUMENTS.load(Ordering::Relaxed), field: LEGACY_FIELDS.load(Ordering::Relaxed) }
+    let n = |i: usize| LEGACY[i].load(Ordering::Relaxed);
+    LegacyFormVerified { document: n(0), document_no_jcs_form: n(1), field: n(2), field_no_jcs_form: n(3) }
 }
 
-/// Count one legacy-form verification of a `"document"` or a `"field"`.
-pub(crate) fn count_legacy(record: &'static str) {
-    match record {
-        "document" => LEGACY_DOCUMENTS.fetch_add(1, Ordering::Relaxed),
-        _ => LEGACY_FIELDS.fetch_add(1, Ordering::Relaxed),
-    };
-    metrics::counter!("mycelium_agentfacts_legacy_form_verified_total", "record" => record).increment(1);
+/// Count one legacy-form verification of a `"document"` or a `"field"`; `no_jcs_form` when the legacy form was the only
+/// one tried ([`candidate_forms`]).
+pub(crate) fn count_legacy(record: &'static str, no_jcs_form: bool) {
+    let i = if record == "document" { 0 } else { 2 } + usize::from(no_jcs_form);
+    LEGACY[i].fetch_add(1, Ordering::Relaxed);
+    #[cfg(test)]
+    THREAD_LEGACY.with(|c| {
+        let mut v = c.get();
+        v[i] += 1;
+        c.set(v);
+    });
+    let reason = if no_jcs_form { "no_jcs_form" } else { "legacy_signed" };
+    metrics::counter!("mycelium_agentfacts_legacy_form_verified_total", "record" => record, "reason" => reason).increment(1);
+}
+
+/// The value a form's verified bytes say. A JCS number beyond ±(2^53 − 1) is read back as the double it is: the exact
+/// form refuses an integer literal there, so every such number in JCS bytes was a float (`1e16` is written
+/// `10000000000000000`). Read as an integer it would have no JCS form of its own, and a puller re-verifying what the
+/// board serves would not reproduce the bytes.
+pub(crate) fn parse_verified(form: FactsForm, bytes: &[u8]) -> Option<Value> {
+    fn as_doubles(v: &mut Value) {
+        match v {
+            Value::Number(n) if n.as_u64().is_some_and(|u| u > (1 << 53) - 1) || n.as_i64().is_some_and(|i| i.unsigned_abs() > (1 << 53) - 1) => {
+                if let Some(x) = n.as_f64().and_then(serde_json::Number::from_f64) {
+                    *n = x;
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(as_doubles),
+            Value::Object(map) => map.values_mut().for_each(as_doubles),
+            _ => {}
+        }
+    }
+    let mut value: Value = serde_json::from_slice(bytes).ok()?;
+    if form == FactsForm::Jcs {
+        as_doubles(&mut value);
+    }
+    Some(value)
+}
+
+/// The first of `forms` whose bytes `verifies`, counting a legacy-form verification of `record`.
+pub(crate) fn first_verified(forms: Vec<(FactsForm, Vec<u8>)>, record: &'static str, verifies: impl Fn(&[u8]) -> bool) -> Option<(FactsForm, Vec<u8>)> {
+    let only = forms.len() == 1;
+    let (form, bytes) = forms.into_iter().find(|(_, bytes)| verifies(bytes))?;
+    if form == FactsForm::Legacy {
+        count_legacy(record, only);
+    }
+    Some((form, bytes))
 }
 
 impl SignedFacts {
     /// Verify the self-signature: the signature is a valid Ed25519 signature over the document's canonical bytes,
     /// in either form ([`FactsForm`]), by the embedded public key. (Whether to *trust* that key is the caller's.)
+    ///
+    /// `true` says the bytes verified, not that `document` is them: JCS writes `2` and `2.0` alike, so a document
+    /// rewritten from `2` to `2.0` still verifies. Act on [`verified_document`](Self::verified_document), the document
+    /// parsed from the bytes that verified.
     pub fn verify(&self) -> bool {
         self.verified_form().is_some()
     }
@@ -284,11 +356,15 @@ impl SignedFacts {
         let pk = <[u8; 32]>::try_from(pk.as_slice()).ok()?;
         let sig = Signature::from_bytes(&<[u8; 64]>::try_from(sig.as_slice()).ok()?);
         let vk = VerifyingKey::from_bytes(&pk).ok()?;
-        let (form, bytes) = candidate_forms(&self.document).into_iter().find(|(_, bytes)| vk.verify(bytes, &sig).is_ok())?;
-        if form == FactsForm::Legacy {
-            count_legacy("document");
-        }
-        Some((form, bytes))
+        first_verified(candidate_forms(&self.document), "document", |bytes| vk.verify(bytes, &sig).is_ok())
+    }
+
+    /// The form the self-signature verified over **and the document parsed from the bytes it covers** (#933's review):
+    /// what a reader acts on. It equals `document` except where two values share the form's bytes — a signed `2`
+    /// presented as `2.0` comes back `2`. `None` if the signature verifies over neither form.
+    pub fn verified_document(&self) -> Option<(FactsForm, Value)> {
+        let (form, bytes) = self.verified_bytes()?;
+        Some((form, parse_verified(form, &bytes)?))
     }
 
     /// The document serialised as a JSON string (what an edge endpoint serves).
@@ -353,8 +429,9 @@ mod tests {
         assert_eq!(candidate_forms(&serde_json::json!(9007199254740993u64)), vec![(FactsForm::Legacy, b"9007199254740993".to_vec())]);
     }
 
-    /// The document of #933's tests: an integral float (`2.0`, `1e15`), a large one (`1e16`, `1e21`) and nested members
-    /// out of order, where RFC 8785 and `serde_json` write different bytes.
+    /// The document of #933's tests: an integral float (`2.0`, `1e15`) and a large one (`1e16`, `1e21`), nested, where
+    /// RFC 8785 and `serde_json` write different bytes. (Member order is no source of difference: `serde_json`'s map is
+    /// sorted, and the two orders differ only for a key outside the BMP against one in U+E000–U+FFFF.)
     pub(crate) fn divergent_document() -> Value {
         json!({"n": {"y": [1e21, "s"], "x": 2.0}, "mid": 1e15, "big": 1e16, "a": 2.0})
     }
@@ -395,17 +472,41 @@ mod tests {
     fn a_document_signed_over_the_legacy_form_still_verifies_and_is_counted() {
         let doc = divergent_document();
         let legacy = serde_json::to_vec(&doc).unwrap();
-        let before = legacy_form_verified().document;
+        let before = thread_legacy_counts();
         let facts = signed_over(0x07, doc.clone(), &legacy);
         assert_eq!(facts.verified_form(), Some(FactsForm::Legacy), "a legacy-signed document did not verify");
-        assert!(legacy_form_verified().document > before, "a legacy-form verification was not counted");
+        assert_eq!(thread_legacy_counts()[0], before[0] + 1, "a legacy-form verification was not counted as legacy_signed");
         assert_eq!(facts.verified_bytes().map(|(_, b)| b), Some(legacy), "the bytes it verified over");
         let jcs = signed_over(0x07, doc, DIVERGENT_DOCUMENT_JCS.as_bytes());
+        let before = thread_legacy_counts();
         assert_eq!(jcs.verified_form(), Some(FactsForm::Jcs));
-        // A schema bound beyond 2^53 has no JCS form here; the legacy form binds it exactly.
+        assert_eq!(thread_legacy_counts(), before, "a JCS verification was counted as legacy");
+        // A schema bound beyond 2^53 has no JCS form here; the legacy form binds it exactly, counted under its own label
+        // (#933's review, L1): no re-signing moves it.
         let bound = json!({"capabilities": [{"inputSchema": {"maximum": u64::MAX}}], "rate": 2.0});
         let facts = signed_over(0x07, bound.clone(), &serde_json::to_vec(&bound).unwrap());
         assert_eq!(facts.verified_form(), Some(FactsForm::Legacy), "a u64::MAX schema bound did not verify");
+        let after = thread_legacy_counts();
+        assert_eq!((after[0], after[1]), (before[0], before[1] + 1), "counted as no_jcs_form, not legacy_signed");
+    }
+
+    /// **A signed integer rewritten as a float is read as the integer that was signed** (#933's review, M1). JCS writes
+    /// `2` and `2.0` alike, so a document the owner signed as `{"slots":2}` and a member rewrote to `{"slots":2.0}`
+    /// still verifies; the reader acts on the document parsed from the bytes that verified. A JCS-signed large float
+    /// comes back the double it was, so a puller re-verifying it reproduces the bytes. Seen failing with
+    /// `verified_document` planted to return `document` as presented.
+    #[test]
+    fn a_rewritten_document_is_read_as_the_bytes_that_verified() {
+        let signed = signed_over(0x07, json!({"slots": 2.0, "zero": -0.0}), br#"{"slots":2,"zero":0}"#);
+        assert!(signed.verify(), "the rewritten document verifies over the bytes the owner signed");
+        let (form, doc) = signed.verified_document().expect("verifies");
+        assert_eq!(form, FactsForm::Jcs);
+        assert_eq!((doc["slots"].as_u64(), doc["zero"].as_u64()), (Some(2), Some(0)), "read the rewritten floats: {doc}");
+        let jcs = signed_over(0x07, divergent_document(), DIVERGENT_DOCUMENT_JCS.as_bytes());
+        let (_, doc) = jcs.verified_document().expect("verifies");
+        assert_eq!(doc["big"], json!(1e16), "a JCS large float came back an integer");
+        let served = SignedFacts { document: doc, ..jcs };
+        assert_eq!(served.verified_form(), Some(FactsForm::Jcs), "what a reader got does not re-verify");
     }
 
     /// **A forged document fails under both forms** (#933): signed by another key, or over other bytes.
