@@ -78,8 +78,12 @@ def test_a_refusal_keeps_the_gateway_s_name_for_it(port):
     assert e.value.detail == "artifact:publish"
 
     # ER12: the other 409, told apart by kind; the 503 for a line refused before anything was applied;
-    # and (ER43) the 507 for a store at its live-entry cap.
+    # (ER43) the 507 for a store at its live-entry cap; and (#1080) SR9's and SR5's 403s, snake_case as sent.
     for status, kind, detail in [
+        (403, "reserved_namespace", "artifact/x is a substrate namespace or a plumbing mark, which no publisher may "
+                                    "provide (deprecations.md §235)"),
+        (403, "namespace_not_bound", "ed25519:cd has no binding on this node ([hosts].publisher_namespaces), so it may "
+                                     "provide no namespace here, not route/x (deprecations.md §243)"),
         (409, "superseded", "a newer value already holds this key, and last-writer-wins kept it; read it before publishing again"),
         (503, "not written", "the KV write was refused before anything was applied: write rejected: key + value exceeds "
                              "MAX_KV_WRITE_BYTES (10420224 bytes)"),

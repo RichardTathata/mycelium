@@ -106,6 +106,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and its camelCase reading is as wide (`maxPorts`). Neither reads a `Port` after an uppercase acronym (`HTTPPort`) or
   `httpPORT`, as the script states. No new site on `main`. The self-test plants each escaped form, seen unnamed by
   the old matchers.
+- **The SDKs' artifact docs name the publish route's two namespace refusals** (2026-12-22, #1080). Docs and tests
+  only, `mycelium-py` and `mycelium-ts`; no version bump and no behaviour change (both SDKs already pass the gateway's
+  `error` through as `ArtifactError.kind`). The module docs of `mycelium.artifacts` and `mycelium/artifacts` listed
+  the 403s of `POST /gateway/artifacts/publish` without `reserved_namespace` (SR9, deprecations §235) and
+  `namespace_not_bound` (SR5, §240 and §243); the Python doc also lacked `insufficient scope`, which the TypeScript
+  doc named. Both now name all three and say the name depends on the node's version: `reserved_namespace`, and
+  `namespace_not_bound` for a key bound nowhere, are answered from 2.45.0 (§243); a 2.44.0 node writes a line from a
+  key bound nowhere, or one naming a plumbing mark inside its signer's own namespace, and names a reserved line from
+  a key bound elsewhere `namespace_not_bound`. Each SDK's refusal test pins both kinds and their 403.
 
 ## [2.44.0] — 2026-12-21
 

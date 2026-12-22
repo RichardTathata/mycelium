@@ -8,13 +8,25 @@ node's trusted publishers, and writes it into the gossiped ``installable/`` cata
 publisher's key never reaches a gateway, and the bytes never ride the request: they live at the
 library the librarians mirror. Scope family: ``artifact:publish``.
 
-Refusals are by name (``ArtifactError.kind``): ``unsigned entry``, ``untrusted publisher``,
-``provenance does not verify``, ``no trusted publishers configured`` (all 403),
+Refusals are by name (``ArtifactError.kind``, the gateway's own string, spaced or snake_case as it
+sends it): ``unsigned entry``, ``untrusted publisher``, ``provenance does not verify``, ``no trusted
+publishers configured``, ``reserved_namespace`` (the line provides a capability in a substrate
+namespace or names a plumbing mark, which no publisher may provide; checked ahead of the binding,
+deprecations §235 and §243), ``namespace_not_bound`` (the verified signer is bound on this node, in
+``[hosts].publisher_namespaces``, to other namespaces, or bound nowhere; the node's provisioner would
+refuse the line too, §240 and §243), ``insufficient scope`` (from the auth layer; ``detail`` carries
+``required_scope``) (all 403),
 ``librarian-managed signer`` (409 — a librarian's manifest is the truth for its key and would
 tombstone the line), ``superseded`` (409 — a newer value already holds the line's key; read it
 before publishing again, since a retry would overwrite it), ``store_full`` (507 — the node's store
 is at its live-entry cap, ``max_store_entries``; nothing was applied), ``not written`` (503 — refused
 before anything was applied, an oversized line), ``malformed entry`` (400). The two 409s are told apart by ``kind``, never by the status.
+
+The name a line gets depends on the node's version. ``reserved_namespace`` and the bound-nowhere
+``namespace_not_bound`` are answered from 2.45.0 (§243). A 2.44.0 node writes a line from a key
+bound nowhere (it only counts it), writes a line naming a plumbing mark inside the signer's own
+bound namespace, and answers ``namespace_not_bound`` for a reserved line whose signer is bound
+elsewhere; its provisioner never installs a reserved line either way (§235).
 
 A ``200``'s receipt carries the line (``key``, ``artifact``, ``signer``, ``kind``, ``provides``)
 and the write's local rungs: ``operation_id``, ``application`` (``applied`` or
