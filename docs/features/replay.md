@@ -48,6 +48,12 @@ build caught at its first departure. CI runs it, and CI also records the co-op f
   anchored at its creation and, after a late tick, moves its deadline by its missed-tick behaviour (`Burst`, `Delay`,
   `Skip`) as `tokio::time::Interval` does — `a_replayed_ticker_keeps_tokios_next_deadline_rules`, in
   [`mycelium-core/src/sim_seam.rs`](../../mycelium-core/src/sim_seam.rs).
+- **A loop's last wait before its stop replays as recorded** (#913): the stopper records a `stop(0ms)` where it asks
+  (`sim_seam::stop_point`), and a replayed `SleepGrid::step_or_stop` or `Ticker::tick_or_stop` takes a wait only when its
+  stream's next recorded choice is one. The tally heartbeat's grace is stopped this way at shutdown —
+  `a_wait_and_a_stop_that_tie_replay_as_recorded`, in the same file. A recording made before #913 of a node with
+  `gateway` and `tls` diverges at that stop: re-record it. **Not built:** the other recorded loops that race shutdown
+  ([inventory §3.1.6](../design/replay-nondeterminism-inventory.md), #1107).
 - **Not built:** under the core adapter a named random stream yields one value per seed — every draw of a stream in a
   recording is its first (engineering review R10-06). Making draws differ needs the streams split per caller, which
   changes the paused-clock timer interleaving the `replay` fault class reproduces; the co-op fixture's replay then

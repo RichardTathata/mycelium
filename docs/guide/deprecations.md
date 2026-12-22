@@ -200,6 +200,7 @@ the notice.
 | 252 | an operator or embedder whose unit file's `[hosts]` holds, in `trusted_publishers`, `operator_publishers`, `trusted_reviewers` or a `publisher_namespaces` key, a string that is not `ed25519:<64 hex>` (a placeholder, white space around a key, `ED25519:`), read by `mycelium wire-check`, `mycelium test --faults`, `mycelium declare`, `POST /gateway/units/declare` or a stem's SIGHUP reload; an operator whose `operator_publishers` spells a trusted key in the other case | unreleased (#1086) | write every key as `ed25519:<64 hex>` (the public half of the signing key, as `mycelium-artifact` reports a line's signer) | **No** — a refusal at load, naming the field; and two spellings of one operator key now load ([§252](#252-a-hosts-key-that-is-not-an-ed25519-key-is-refused-at-load-by-every-reader-unreleased-1086)) |
 | 249 | a supervisor, `mycelium dev consent approve` or an SDK `grantDecide` / `grant_decide` with a `signer`, deciding at a gateway that cannot remember an earlier process (no `[persistence]`, or a first start); a tool or test that parses or pins the shape of a grant request id; a dashboard on `/stats` `grant_decision_memory` | unreleased (#1068, PR 1) | nothing, to take the change; treat a request id as opaque (it now ends with `-{start tag}`); read `fence_lifted_minted_here`, `minted_unrecorded` and `minted` | **No** — a fence refusal lifted at run time, a longer request id and three `/stats` fields ([§249](#249-the-start-fence-is-lifted-for-a-grant-request-this-process-created-its-id-ends-with-the-starts-tag-unreleased-1068)) |
 | 256 | a caller of `distributed_lock`, `LockService::try_lock` or `LockService::lock`, or a client of `POST /gateway/overlay/lock/acquire`, that reads a failed acquire as "not held"; a dashboard or test timing an acquire that times out | unreleased (#1116) | treat a granted guard as any other (hold it, fence with its token, release it); expect an acquire that accepted its own envelope and then timed out with no decision to answer up to a second later; re-record replays of such runs | **No** — a behaviour change: an acquire that answered `Err` (`504` / `409` at the gateway) now answers the guard when its own envelope was committed ([§256](#256-a-lock-acquire-whose-own-envelope-a-rival-committed-is-granted-not-reported-failed-unreleased-1116)) |
+| 255 | anyone holding a replay bundle (`GOSSIP_RECORD_BUNDLE_DIR`) recorded before this change from a node built with `gateway` and `tls`; a tool that reads a bundle's `choices.trace` stream by stream | unreleased (#913) | re-record the bundle with the new build; expect `stop(0ms)` on `ae/tally-heartbeat-grace` (or `ae/tally-heartbeat`) in a new trace | **No** — an old bundle diverges at run time, at the stop point, and does not replay wrongly ([§255](#255-shutdown-records-the-tally-heartbeats-stop-a-replay-bundle-of-a-gateway-and-tls-node-recorded-before-it-is-re-recorded-unreleased-913)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -11545,3 +11546,47 @@ None of these changes here.
 - `the_lock_route_grants_a_lock_whose_own_envelope_a_rival_committed` (`src/agent/http/http_tests.rs`).
 
 Wire **v12** unchanged.
+
+## 255. Shutdown records the tally heartbeat's stop; a replay bundle of a gateway and tls node recorded before it is re-recorded (unreleased, #913)
+
+A recorded run replays: that is the promise of the replay feature ([feature page](../features/replay.md)). The tally
+heartbeat (`ae/tally-heartbeat-grace`, then `ae/tally-heartbeat`, started only in a build with `gateway` and `tls`) raced
+shutdown in a `biased` select, so whether it took one more step before it stopped was a wall-time fact no recording kept,
+and a run replayed only by luck (#913, #892's remaining symptom).
+
+**What changes.**
+- **Shutdown records the stop.** `shutdown_with_timeout` stops the heartbeat first, before `soft_state_gate.close()`,
+  and at that ask records `stop(0ms)` on the stream the heartbeat is waiting on (`sim_seam::stop_point`). When such a node is
+  shut down (not cut or dropped), its recording holds one stop, the last of the heartbeat's entries. Shutdown records
+  the ask; the heartbeat promises to take no wait after it.
+- **A replay follows the trace.** The heartbeat waits through `SleepGrid::step_or_stop` / `Ticker::tick_or_stop`; in a
+  replay it takes a wait only when its stream's next recorded choice is one, and only a replay's shutdown waits for it to
+  decide. A shipped build (no `sim`) records nothing and its shutdown gains no await.
+- **Unchanged:** a node built without `gateway` or without `tls`, whose trace has no heartbeat stream; the bundle's
+  layout and every other stream.
+
+**Who is affected.** Anyone holding a replay bundle recorded before this change from a node built with `gateway` and
+`tls`, and a tool that reads a bundle's `choices.trace` stream by stream. Nothing else: the trace is written only by a
+build with `sim`, which no release ships.
+
+**What you see.** Such a bundle replayed by the new build diverges at the stop point: the replay's strict read at
+shutdown expects `stop(0ms)` and the old trace holds the next recorded choice instead, so the replay reports a
+divergence there. It fails cleanly; it does not replay wrongly.
+
+**A limit, new bundles too.** The stop point is a strict check. In a replay, `stop_point` must be the next recorded
+choice. When another loop's recorded wait sits just ahead of the stop in the trace but falls due on the replay's paused
+clock later than the arbiter holds a choice, the replay diverges *at the heartbeat's stop point*: seen when the run's
+own unrecorded wait before shutdown is longer than about 600 ms (`health/tick tick(1000ms)` recorded, `stop(0ms)`
+replayed). The heartbeat is where it is reported, not its cause: a build before #913 diverges on the same run too. The
+cure is the other loops' recorded stops (#1107).
+
+**Will the compiler tell me?** **No.** A run-time divergence in a replay; no API changes.
+
+**What you do.** Re-record the bundle with the new build. The checked-in y2 corpus (`tests/replay-corpus/y2-schedule-run`)
+is re-recorded in this change.
+
+- ***Check:*** `cargo test --features sim,test-util --test schedule_replay -- shutdown_records_the_tally_heartbeats_stop_once_and_last`;
+  `cargo test --features sim,test-util --test faults_replay` (the replay class's recording, a stop in the ticker's
+  phase, two shutdowns at once).
+- **Code:** `mycelium-core/src/sim_seam.rs` (`stop_point`, `SleepGrid::step_or_stop`, `Ticker::tick_or_stop`),
+  `src/agent/fleet_history.rs` (`HeartbeatStop`, `start_heartbeat`), `src/agent/lifecycle.rs` (`shutdown_with_timeout`).

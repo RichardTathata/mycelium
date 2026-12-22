@@ -217,7 +217,7 @@ site sends to each live slot in turn, and whether either reader kept up decides 
 | `src/init.rs` `write` — `std::env::current_dir` and `std::fs::canonicalize` (the destination must not be the current directory), `read_dir` of the destination (empty or absent, never overwritten), `create_dir_all` and `write` of the template's files (2026-10-23, adopter-surface X2; the two reads added by #666's review) | nothing recorded: `mycelium init` runs no node; it copies an embedded template into a new directory and exits | none needed: outside every recording, as `wire_check_cli` and `doctor` are |
 | `src/declare.rs` — `std::fs::read_dir`, `metadata` (modification time and size, the change fingerprint) and `read_to_string` of a project's `units/` and `skills/`; `tokio::time::sleep` as the watch's poll (2026-10-23, adopter-surface X10) | nothing recorded: `mycelium declare` runs no node; it reads files and talks to a gateway over HTTP, and a watched session is not a thing it records — the plan's *Input*-class seam for a filesystem event source is not built, a poll needs none | none needed: outside every recording, as `wire_check_cli`, `doctor` and `init` are |
 | `src/closure.rs` — `std::fs::read` of the evidence journals and decision traces handed to `mycelium explain --correlation` / `--closure`, and of a `decisions.stats.json` beside a trace (2026-10-23, adopter-surface X4); `std::fs::File::open` in `find_in_trace`, the declared trace the by-hash read route reads (2026-10-27, Y4) | nothing recorded: the reader runs no node; it reads files an operator names, after the fact, and renders them — the records it reads were written under their own seams. The route's read changes no decision: it answers a holder and nothing on the node reads its result | none needed: outside every recording, as `wire_check_cli`, `doctor`, `init` and `declare` are |
-| `src/faults.rs` — `std::fs::create_dir_all` and `remove_dir_all` of the run's own temporary directory (one per class), `read_dir` of a units directory (`load_units` — which `[authority]` also calls inside a node's `start()`, the row below), `OpenOptions::append` of one fleet node's WAL (the `restart` class plants a record that does not decode), `read_dir` of that node's directory (the quarantined file), `std::fs::read_dir` and `read_to_string` in `test_cli` (`src/main.rs`: the units, `--against`, `--library`, `--schemas`) (2026-10-24, adopter-surface X6) | the command's own housekeeping around the fleets it builds; the fleet's nodes run under the seams as any node does, and the `replay` class records each node on a kernel of its own — the housekeeping happens before `install` and after `take`, so no recording holds it; the other classes record nothing | none needed: the tool's reads and writes sit outside every recording, as `doctor`, `init`, `declare` and `closure` do; a replayed node's persistence directory is the class's own (`persist-record`, `persist-replay`), never the recording's |
+| `src/faults.rs` — `std::fs::create_dir_all` and `remove_dir_all` of the run's own temporary directory (one per class), `read_dir` of a units directory (`load_units` — which `[authority]` also calls inside a node's `start()`, the row below), `OpenOptions::append` of one fleet node's WAL (the `restart` class plants a record that does not decode), `read_dir` of that node's directory (the quarantined file), `std::fs::write` of each `replay` recording's trace into the class's directory (`node-<i>.choices.trace`, after `take`; #913's review, so a kept run holds it and `tests/faults_replay.rs` pins its shape), `std::fs::read_dir` and `read_to_string` in `test_cli` (`src/main.rs`: the units, `--against`, `--library`, `--schemas`) (2026-10-24, adopter-surface X6) | the command's own housekeeping around the fleets it builds; the fleet's nodes run under the seams as any node does, and the `replay` class records each node on a kernel of its own — the housekeeping happens before `install` and after `take`, so no recording holds it; the other classes record nothing | none needed: the tool's reads and writes sit outside every recording, as `doctor`, `init`, `declare` and `closure` do; a replayed node's persistence directory is the class's own (`persist-record`, `persist-replay`), never the recording's |
 | `src/agent/declared_authority.rs` — `plan` (identity-and-lifecycle I0, 2026-11-07): `faults::load_units` (`read_dir` and each unit file's read) of `[authority].declarations`, and `check_writable`'s `symlink_metadata`, `OpenOptions::append` of an existing journal or epochs file (opened and closed, never written) and, for a missing one, a probe file created and removed in its nearest existing directory; `DurableEpochs::check` reads the epochs journal | **start-up configuration input** read by `preflight()`, before the lifecycle boundary and before any traffic: which rules this node enforces, and whether its journal and epochs can be opened. `mycelium doctor` runs the same `preflight()` over a node it never starts | recorded **external inputs** (bundle §5), as `lifecycle.rs`'s start-up I/O is: a recording that starts a node with `[authority]` reads the declaration and probes the paths before `install` has anything to order; a replay reads the same files. Not a fault surface: a failing probe refuses the start by name |
 | `src/faults/recovery.rs` — `std::fs::write` of `closure.txt`, the `recovery` class's rendering of `mycelium explain --closure` over the run's three journals, beside the run (2026-10-25, adopter-surface X9) | the report's artefact for a kept run (`--keep`); nothing reads it back — the checks read the rendering from memory | none needed: the write is the class's housekeeping, made after the recovery phases' kernel is taken and outside every recording; the recovery's own decisions go through the `Input`, clock and channel seams (the row above on `Reconciler`) and are what the corpus bundle `tests/replay-corpus/x9-selective-recovery/` holds |
 | `mycelium-core/src/persistence.rs` `quarantine_unreadable` — `std::fs::rename` of `snapshot.bin` / `wal.bin` to `*.unreadable-N` (2026-10-03) | nothing recorded: startup-only, runs inside `start()` before the writer exists and only under `on_unreadable = "quarantine"` after replay refused the files; a recording of such a start begins from what was readable | admitted deliberately — a design-time tool that reads the declarations it checks; there is no run to replay. The baseline row for `src/main.rs` rises to 3 for these, and to 4 with `--schemas` (a `read_dir` walk of the schema directory, 2026-09-30) |
@@ -488,10 +488,66 @@ Not chained (one wait, or a step derived from a deadline each pass): the debounc
 expiry sleeps, the cancel-forward and grant waits (`left`/`remaining` from a deadline), the doubling backoffs. **What the
 grid does not remove:** the recording's own wall order near a tie. In #892's second symptom, one `y2-schedule-run`
 re-record in three took one more grace step before `shutdown-flush`. Whether a step ends before shutdown is still a
-wall-time race in the recording, now within one step's lateness rather than the chain's. Not tested: on the replay side,
-a grace step can be inside `wait_turn` on the paused clock when shutdown fires, and the grace's `biased` select then
-drops a step the recording kept. Both are open as #913 (split from #892): stop the grace at shutdown through the seam.
-The grid also tolerates a step's lateness only up to the arbiter's patience, about 64 ms of paused time.
+wall-time race in the recording, now within one step's lateness rather than the chain's; on the replay side a grace
+step could be inside `wait_turn` on the paused clock when shutdown fired, and the grace's `biased` select dropped a
+step the recording kept. Both were #913 (split from #892), closed by §3.1.6. The grid also tolerates a step's lateness
+only up to the arbiter's patience, about 64 ms of paused time.
+
+### 3.1.6 A loop's last wait raced its stop, unrecorded (2026-12-22, #913)
+
+**What it was.** The tally heartbeat waited `select! { biased; shutdown, grace.step() }`. Whether it took one more
+step before shutdown was decided by which was ready when it was polled, on the recording's wall, and only a step that
+won left an entry. The replay ran the same race on the paused clock, a different timeline, and lost it three ways: a
+step recorded at shutdown's first await was dropped by the replay's stop (trace not exhausted); a step recorded before
+`shutdown-flush` was due more than the arbiter's patience after the replay's flush asked (a divergence at the flush);
+a step recorded before the sweep met the sweep's strict wall reads (a divergence at once). With the recording's thread
+held 150 ms and then given one unrecorded 5 ms wait just before shutdown (a plant, not committed), the replay class of
+`mycelium test --faults` diverged 10 runs in 10 at `ae/tally-heartbeat-grace sleep(100ms)` against the sweep's
+`wall now_ms()`.
+
+**The rule now: a loop's stop is a recorded choice, recorded where it is asked.** Two promises, one each: the stopper
+records the ask; the loop takes no wait after it, and never records the stop itself.
+- The stopper calls `sim_seam::stop_point(stream)` at its ask, with no await between them. While recording that writes
+  `stop(0ms)` on the loop's stream; in a replay it is checked strictly. The loop is suspended at its wait at that
+  instant (one thread per node), and `SleepGrid::step_or_stop` / `Ticker::tick_or_stop` race the stop first, so no wait
+  is taken after the point and every wait taken before it is already recorded.
+- A replay does not race. The loop asks the trace what its stream holds next (`Kernel::next_own`, past other streams'
+  choices). A wait is taken whatever the stop says, because the recording took it. A stop, or nothing (a recording cut
+  off before the loop was stopped), means no more waits: the loop calls `decided` and awaits its stop, consuming nothing.
+- **Only a replay's stopper waits**, for `decided`, before its stop point. It records nothing, and when the loop
+  decided at its previous wait (the usual case) it is ready at once and does not yield. While recording and in a
+  shipped build the stopper asks and goes on. An await there would open the stopper's synchronous section to every
+  other task's overdue choice (`sim_seam::tests::a_stopper_that_waits_while_recording_opens_its_section_to_other_tasks`).
+- **Not recorded by the loop.** The first form had the loop record its own stop when next polled after the ask. That put
+  the entry among whatever other tasks ran in the same scheduler hop: the replay class recorded `swim/probe` tick, the
+  stop, then a wall read, and the replay's wall read came before the stop, which was waiting its turn.
+
+In the heartbeat: `fleet_history::HeartbeatStop`, asked by `shutdown_with_timeout` before `soft_state_gate.close()`. Its
+phase says which stream the stop point is on (grace or ticker), and a drop guard answers `decided` on every exit. Pinned
+by `sim_seam::tests::a_wait_and_a_stop_that_tie_replay_as_recorded` (grid and ticker; a flush, a strict read or nothing
+after the stop) with its `before_913_*` plants, which fail. Also pinned by `…a_loop_cut_off_before_its_stop_replays_without_a_stop`,
+`tests/schedule_replay.rs`'s `shutdown_records_the_tally_heartbeats_stop_once_and_last` on the re-recorded y2 corpus, and
+`tests/faults_replay.rs` on a fresh recording each run: the replay class's node records the stop once, last of the
+heartbeat's choices, with no wait before the sweep's first send and before `shutdown-flush`
+(`the_replay_class_records_each_nodes_heartbeat_stop_once_last_and_at_the_head_of_shutdown`); a node run past the grace
+stops in the ticker's phase and replays (`a_heartbeat_stopped_in_its_ticker_phase_records_the_stop_there_and_replays`);
+two shutdowns at once record one stop (`two_shutdowns_at_once_record_one_heartbeat_stop`). No checked-in corpus reaches
+the ticker's phase.
+
+**Limit: the stop point is a strict check.** In a replay, `stop_point` must be the next recorded choice. When another
+loop's recorded wait sits just ahead of the stop in the trace but falls due on the replay's paused clock later than the
+arbiter holds a choice, the replay diverges *at the heartbeat's stop point*. Seen in review when the run's own
+unrecorded wait before shutdown was longer than about 600 ms: `health/tick tick(1000ms)` recorded, `stop(0ms)` replayed.
+The heartbeat is where it is reported, not its cause: a build before #913 diverges on the same run too. The cure is the
+other loops' recorded stops (#1107).
+
+**A recording made before #913** of a node built with `gateway` and `tls` has no stop point. Its replay diverges at the
+heartbeat's `stop(0ms)` in shutdown; re-record it. The y2 corpus was re-recorded.
+
+**Not built:** the other recorded loops that select a seamed wait against shutdown or a stop watch still race it
+unrecorded (`swim/probe`, `gc/tick`, the governor, the emergent debounce, `kv-persist/*`, `sched/close` among those on
+the corpus's recorded path). A general recorded stop fence for every task at shutdown is a follow-up design question (#1107).
+The agent's `Drop` (no shutdown) still stops the heartbeat by the unrecorded shutdown signal.
 
 ## 4. Sleeps whose duration is a correctness assumption
 

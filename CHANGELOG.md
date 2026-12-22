@@ -117,6 +117,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - Check: latency. Only an acquire whose own envelope was accepted locally and that then did not commit waits, for up
     to 1 s, for the slot. `try_lock` against a lock this node sees held is still immediate. Recordings of runs that hit
     this path do not replay.
+- **Fixed: whether the tally heartbeat took one more step before shutdown was a wall-time race no recording kept**
+  (#913, #892's remaining symptom; the first was fixed by #910). The heartbeat's grace and ticker raced shutdown in a
+  `biased` select, so a recorded run replayed only by luck. Shutdown now records a stop point (`stop(0ms)` on the
+  heartbeat's stream, `sim_seam::stop_point`) where it asks the heartbeat to stop, before its first recorded choice and
+  with no await. The heartbeat waits through `SleepGrid::step_or_stop` / `Ticker::tick_or_stop`, and a replay takes a
+  wait only when the trace says its stream waited next (`Kernel::next_own`). Only a replay's shutdown waits for the
+  heartbeat to decide; a shipped build's shutdown has no new await. **A replay bundle recorded before this by a node
+  built with `gateway` and `tls` diverges at that stop point: re-record it** (`docs/guide/deprecations.md` §255). The y2 corpus is re-recorded. *Check:*
+  `cargo test -p mycelium-core --features sim --lib -- sim_seam::tests::a_wait_and_a_stop_that_tie_replay_as_recorded`.
 - **Fixed: a grant decision refused on authority grounds before the evaluator wrote no evidence record** (2026-12-21,
   #911, #1078; `deprecations.md` §244). The grant decision and revoke routes refused a forged, stale, retargeted, replayed or
   unnamed decision, a decider without the scope, an answered or revoked request and a record that does not check before
