@@ -198,7 +198,8 @@ so the unit directory stays safe to commit (`reference/unit-file.md` § `[[serve
 
 **Its limits, on the tin** (`docs/plans/design-time-tooling.md` §13): only WASM components and
 blobs load dynamically (a `blob` runtime needs its native consumer on the node); the catalogue is the
-supply chain, so the publisher keys in `[hosts].trusted_publishers` are the posture to review; and
+supply chain, so the publisher keys in `[hosts].trusted_publishers` and the namespaces `[hosts].publisher_namespaces`
+binds each to are the posture to review; and
 which host installs a given artifact is decided at runtime — the offline check says a host *exists*,
 never which. The in-process fleet test `the_stem_fleet_fills_a_presence_floor_and_reheals` (three
 stems, one librarian, a floor of two, a kill and a re-heal, and the checker's declaration compared with
