@@ -385,11 +385,13 @@ mod tests {
     }
 
     /// **#882: `peered` holds while a writer drops every frame; `linked` waits for the writer.** The consensus pairs'
-    /// old order, made deterministic: A starts with B as its bootstrap peer before B listens, so A's first dial is
+    /// old order, made deterministic (the old helpers reached it only when B started more than about 5 s after A, the
+    /// first dial waiting out the marker grace in `src/agent/lifecycle.rs`): A starts with B as its bootstrap peer before B listens, so A's first dial is
     /// refused and its writer to B backs off (a long backoff here, so the state outlasts the test's checks). B then
-    /// starts with A, and B's inbound connection makes the pair `peered` — the old helpers' gate, which returned here
+    /// starts with A, and B's SWIM ping or connection makes the pair `peered` — the old helpers' gate, which returned here
     /// with A's writer still dropping what it is handed. `linked` does not hold, and `until_linked` does not return
-    /// `Ok`, until A's writer is connected. Seen failing first with `linked` reduced to `peered`: the assertion that
+    /// `Ok`, until A's writer is connected (the one-second `until_linked` check is illustrative: the backoff outlasts it
+    /// by far). Seen failing first with `linked` reduced to `peered`: the assertion that
     /// the pair is not linked failed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn peered_holds_while_a_writer_backs_off_and_linked_waits_for_it() {
@@ -419,7 +421,7 @@ mod tests {
         let b = mk(pb, id(pa));
         b.start().await.unwrap();
         assert!(poll(Duration::from_secs(10), || super::peered(&a, &b)).await,
-            "B's connection to A makes the pair peered: {}", super::link_state(&a, &b));
+            "B's SWIM ping or connection makes the pair peered: {}", super::link_state(&a, &b));
         // The old gate has returned; A's writer to B still drops every frame.
         assert!(a.writer_backing_off(b.node_id()), "A's writer is still in its backoff: {}", super::link_state(&a, &b));
         assert!(!super::linked(&a, &b), "peered, but A's writer to B backs off, so the pair is not linked: {}",
