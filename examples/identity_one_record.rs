@@ -53,7 +53,7 @@ fn note(s: impl AsRef<str>) { println!("   {}", s.as_ref()); }
 async fn main() {
     // `PORT` pins node A's port and B takes the next one up; unset, each is allocated on its own.
     let (pa, pb) = match std::env::var("PORT").ok().and_then(|p| p.parse::<u16>().ok()) {
-        Some(base) => (base, base + 1),
+        Some(base) => (base, base.checked_add(1).expect("PORT must be below 65535")),
         None => (ports::alloc_port(), ports::alloc_port()),
     };
     let node_a = NodeId::new("127.0.0.1", pa).expect("node id");

@@ -8,3 +8,20 @@
 mycelium-wasm-host/src/activation.rs:a_proxy_that_cannot_start_refuses_the_activation:R2 x1  # the proxy is pointed at the held socket's address: a busy port is the plant
 mycelium-wasm-host/src/stem.rs:a_misconfigured_activation_egress_refuses_the_start_and_a_reload_applies_hosts:R2 x1  # the stem's proxies are started on the held socket's address: a busy port is the plant
 src/lib_tests.rs:a_gateway_that_cannot_come_up_fails_the_start:R2 x1  # the gateway is given the held socket's port: a busy port is the plant
+#
+# R8 rows (#1092): an example's port in the ephemeral range, kept because the number is a documented address. None
+# runs in a CI step on a shared host (each runs alone in its own container's network namespace, or by an operator by
+# hand); a collision there is the operator's to resolve with the demo's port variable or a free host.
+examples/coop/src/bin/stem_driver.rs:port:57000:R8 x1  # the stem suite's units bootstrap to the driver at -r 172.40.0.x:57000 (docker-compose.stem-examples.yml), one container each; STEM_PORT moves it
+examples/confined_fleet_node.rs:port:57000:R8 x1  # the confined-fleet container image's gossip port, the address its peers and manifests name
+examples/three_node_demo.rs:port:57000:R8 x1  # the Docker and operator demo's gossip default, which the compose peer lists name; MYCELIUM_PORT moves it
+examples/federation_node.rs:port:57999:R8 x1  # run_pki's one-shot CA issuer, in its own pki-* container (docker-compose.federation.yml); it never joins a mesh
+examples/llm_agent.rs:port:56000:R8 x1  # the browser demo's n-0, which its UI labels by port (port_to_node_label); run by hand or in its own container (make test-llm-agent)
+examples/llm_agent.rs:port:56001:R8 x1  # the browser demo's n-1, as above
+examples/llm_agent.rs:port:56002:R8 x1  # the browser demo's n-2, as above
+examples/llm_agent.rs:port:56003:R8 x1  # the browser demo's spare 0, as above
+examples/llm_agent.rs:port:56004:R8 x1  # the browser demo's spare 1, as above
+examples/llm_agent.rs:port:56005:R8 x1  # the browser demo's spare 2, as above
+examples/coordination_viz.rs:port:57600:R8 x1  # the browser demo's in-process node base, run by hand; its page is a documented URL
+examples/conway.rs:port:40000:R8 x1  # the browser demo's 256 in-process agents, 40000.., run by hand; its page is a documented URL
+examples/conway-gpu/src/main.rs:port:52100:R8 x1  # the GPU browser demo's in-process agents, run by hand; its page is a documented URL

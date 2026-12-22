@@ -61,7 +61,8 @@ impl FencedResource {
 
 #[tokio::main]
 async fn main() {
-    // A fixed port: this example is a narrative, not a cluster — one node is the whole electorate.
+    // One port (pinned by `PORT`, otherwise allocated): this example is a narrative, not a cluster — one node is the
+    // whole electorate.
     let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse::<u16>().ok()).unwrap_or_else(ports::alloc_port);
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;

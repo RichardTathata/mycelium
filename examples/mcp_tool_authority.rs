@@ -133,7 +133,7 @@ fn note(s: impl AsRef<str>) { println!("   {}", s.as_ref()); }
 async fn main() {
     // `PORT` pins the gossip port and HTTP takes the next one up; unset, each is allocated on its own.
     let (gossip, http) = match std::env::var("PORT").ok().and_then(|p| p.parse::<u16>().ok()) {
-        Some(base) => (base, base + 1),
+        Some(base) => (base, base.checked_add(1).expect("PORT must be below 65535")),
         None => (ports::alloc_port(), ports::alloc_port()),
     };
     let id = NodeId::new("127.0.0.1", gossip).expect("node id");

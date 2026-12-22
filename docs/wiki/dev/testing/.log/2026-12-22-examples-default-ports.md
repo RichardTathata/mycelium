@@ -14,6 +14,12 @@ PR #1075's CI (run 50853947656, attempt 3, the Test job) failed `cargo run --exa
   six exited 0 with the same listeners held (and with 57501 held too).
 - **Left as they are:** ports that are documented addresses: `stem_driver`'s 57000 (the stem suite's units bootstrap
   to `-r 172.40.0.x:57000`, one container each), `confined_fleet_node`, `three_node_demo` and `chat`'s peer lists,
-  and the browser demos' URLs. None runs in the Test job.
+  `federation_node`'s one-shot CA issuer (57999, its own `pki-*` container), `llm_agent`'s 56000..56005 and the
+  browser demos' URLs. No CI step runs them on a shared host.
+- **Gate (review round 1):** `scripts/check-port-release.py` R8 refuses a literal in 32768..60999 used as a port
+  (`unwrap_or(N)` on a port line, `const …PORT…: u16 = N`, a `…port…` name given N) in any `.rs` under an
+  `examples/` directory; the kept ones are baselined with their reasons. It named the six on `main` and found
+  `federation_node` and `llm_agent`, which the first greps missed. Fail-first: its self-test fails with R8 planted off
+  (the four R8 plants not named), and the gate fails on `main`'s tree, naming `identity_one_record.rs:54`.
 
 Pages: `dev/testing/testing.md` (§ Ports, *The same holds for an example's default port*).

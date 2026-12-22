@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""No port picked by binding to port 0 and releasing it, and no hard-coded harness port in 16000..32000 (#897).
+"""No port picked by binding to port 0 and releasing it, no hard-coded harness port in 16000..32000 (#897), and no
+example defaulting to a port in the OS ephemeral range (#1092).
 
 The idiom binds `127.0.0.1:0`, reads the port the OS chose, releases the socket and has a node bind that number. The
 number comes from the OS ephemeral range. Every other `bind(:0)` on the host is served from that range, and on Linux
@@ -35,6 +36,13 @@ Shapes named. Each bind is read with the next six lines joined, so a rustfmt cha
       `--port N`. Underscored literals (`20_000`) count. A port a test listens on comes from
       `alloc_port`; a ghost it dials from `test_util::refusing_port` (15700..15799); a `NodeId` that is only an
       identifier takes a literal in that refusing band, so a dial to it, should one ever happen, is refused.
+  R8  A literal in Linux's ephemeral range, 32768..60999, used as a port in a `.rs` file under an `examples/`
+      directory (#1092): `unwrap_or(N)` on a line that names a port (`env::var("PORT")…unwrap_or(57500)`),
+      `const …PORT…: u16 = N`, or a `…port…` name given it (`bind_port = N`, `bind_port: N`, `http_port: Some(N)`).
+      An example CI runs after the lib suites finds that range full of their source ports and TIME_WAIT sockets,
+      so its start fails with `AddrInUse`. Unset, an example's port comes from `tests/support/ports.rs`. A demo
+      whose port is a documented address (a container's seed, a peer list, a browser URL) is baselined with that
+      reason. Not read: a shell, compose or Python example (`examples/chat/*.sh`), and a literal in any other shape.
 Bind-to-port-0 forms: the strings `"127.0.0.1:0"`, `"0.0.0.0:0"`, `"localhost:0"`, `"[::1]:0"`, `"[::]:0"`, `":0"`;
 the tuples `("127.0.0.1", 0)` and likewise, `(Ipv4Addr::…, 0)`; `SocketAddr::from(([…], 0))`.
 
@@ -102,6 +110,14 @@ RS_PORT = [re.compile(p) for p in (
     PORT_NAME + r"\"\s*,\s*" + BAND,
     r"\(\s*(?:\"" + HOSTS + r"\"|(?:std::net::)?(?:Ipv4Addr|Ipv6Addr|IpAddr)::\w+)\s*,\s*" + BAND,
     r"--port(?:[= ]|\"\s*,\s*\")" + BAND,
+)]
+# R8: a 5-digit literal (the range is checked numerically) in an example's port context.
+EPH = r"(?<![\w.])(\d{2}_?\d{3})(?![\d_])"
+EPH_LO, EPH_HI = 32768, 60999
+RS_EPH = [re.compile(p) for p in (
+    r"(?i:port)[^;]*?\.unwrap_or\(\s*" + EPH + r"\s*\)",
+    r"\b(?:const|static)\s+\w*(?i:port)\w*\s*:\s*u16\s*=\s*" + EPH,
+    PORT_NAME + r"\s*(?:=|:)\s*(?:Some\(\s*)?" + EPH,
 )]
 FIXED = re.compile(r"(?:(?i:port)\w*[\"']?\s*[=:]\s*[\"']?(?:\$\{\w+:-)?|--port[= ]|\s-p\s+|:)"
                    r"(1[6-9]\d{3}|2\d{4}|3[01]\d{3})(?!\d)")
@@ -275,12 +291,33 @@ def scan_rust_fixed(path, lines):
     return found
 
 
+def is_example(path):
+    return path.startswith("examples/") or "/examples/" in path
+
+
+def scan_example_ports(path, lines):
+    found = []
+    for i, line in enumerate(lines):
+        code = code_part(line)
+        ports = []
+        for rx in RS_EPH:
+            for m in rx.finditer(code):
+                n = m.group(m.lastindex).replace("_", "")
+                if EPH_LO <= int(n) <= EPH_HI and n not in ports:
+                    ports.append(n)
+        for port in ports:
+            found.append((path, i + 1, "R8", "port:" + port, line.strip()))
+    return found
+
+
 def scan_text(path, text):
     lines = text.splitlines()
     found = []
     if path.endswith(".rs"):
         found += scan_rust(path, lines)
         found += scan_rust_fixed(path, lines)
+        if is_example(path):
+            found += scan_example_ports(path, lines)
     if path.endswith((".py", ".sh")):
         found += scan_python(path, lines)
     if path.endswith((".ts", ".mjs", ".js")):
@@ -413,6 +450,11 @@ PLANTS = {
     "r7_u16_only.rs": ('fn f() {\n    let p: u16 = foo(20000);\n}\n', "R7"),
     "r7_band_then_pid.rs": ('fn f() {\n    let p = 21400 + std::process::id() as u16 % 400;\n}\n', "R7"),
     "r7_env_only.rs": ('fn f() {\n    let b = env_or("PORT_BASE", 29400);\n}\n', "R7"),
+    # #1092: an example's default port in the ephemeral range (the first is identity_one_record's on main)
+    "examples/r8_unwrap_or.rs": ('fn main() {\n    let base: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(57500);\n}\n', "R8"),
+    "examples/r8_const.rs": ('const BASE_PORT: u16 = 57_600;\nfn main() {}\n', "R8"),
+    "examples/r8_bind_port.rs": ('fn main() {\n    cfg.bind_port = 40000;\n}\n', "R8"),
+    "coop/examples/r8_http_port.rs": ('fn main() {\n    let c = Cfg { http_port: Some(60999), ..Default::default() };\n}\n', "R8"),
     "rv2_attr_fn.rs": ('#[tokio::test] async fn x() {\n    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();\n    l.local_addr().unwrap().port()\n}\n', "R2"),
 }
 # Attribution: (file, body, expected symbol of its one site).
@@ -440,12 +482,18 @@ CLEAN = {
                         'fn g(port: u16, http_port: Option<u16>) {}\n'),
     # #914's review: a joined read must stop at the call's closing paren
     "rs_socketaddr_then_call.rs": ('fn f() {\n    let v = vec![\n        SocketAddr::new(ip, p),\n        wait(x, 20_000),\n    ];\n}\n'),
+    # #1092: the plant above with its literal removed; numbers that are not ports, or outside the range; not an example
+    "examples/r8_clean.rs": ('fn main() {\n    let base: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or_else(ports::alloc_port);\n'
+                             '    let t = timeout_ms.unwrap_or(40000);\n    const HTTP_PORT: u16 = 8090;\n    cfg.bind_port = 32767;\n'
+                             '    let p = env_port.unwrap_or(61000);\n    // unwrap_or(57500) on PORT, in a comment\n}\n'),
+    "src/r8_not_an_example.rs": ('fn f() {\n    let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(57500);\n}\n'),
     "low.sh": ('PORT=15400\nGATEWAY="http://localhost:9050"\n# alloc_port uses 16000..32000\n'),
 }
 
 
 def write_tree(d, files):
     for name, body in files.items():
+        os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
         with open(os.path.join(d, name), "w") as f:
             f.write(body)
 
@@ -501,12 +549,14 @@ def main():
     new, held, problems = judge(scan(ROOT, tracked(ROOT)), baseline)
     rc = 0
     if new:
-        print(f"check-port-release: {len(new)} site(s) release a port picked by binding to 0, or hard-code one in 16000..32000 (#897):")
+        print(f"check-port-release: {len(new)} site(s) release a port picked by binding to 0, hard-code one in 16000..32000 (#897),\n"
+              f"or default an example's port into the ephemeral range 32768..60999 (#1092):")
         for path, line, rule, sym, text in new:
             print(f"  {path}:{line} [{rule}] ({path}:{sym}:{rule}) {text}")
         print("Use test_util::alloc_port (tests/support/ports.rs without test-util), keep the bound socket, or move a\n"
               "hard-coded port below 16000: a ghost a test dials comes from test_util::refusing_port, and a NodeId that is\n"
-              "only an identifier takes a number in the refusing band 15700..15799. A deliberate site goes in\n"
+              "only an identifier takes a number in the refusing band 15700..15799. An example's default port comes from\n"
+              "tests/support/ports.rs when its port variable is unset. A deliberate site goes in\n"
               "scripts/port-release-baseline.txt with its reason.")
         rc = 1
     if problems:
