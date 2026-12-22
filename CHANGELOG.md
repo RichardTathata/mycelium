@@ -262,7 +262,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   first heartbeat replaced the tombstone at the collector, and passed with `reassert_own` disabled. The collector now
   keeps its tombstone, the node's heartbeat task is held, and the node waits on a WAL post-apply pause for the record
   before it asserts, with no sleep; each assertion was seen failing with its fault planted. The test now needs
-  `test-frame-filter`; its single-store half is a separate test that does not.
+  `test-frame-filter` and runs strict, by name, in its own CI step; its single-store half is a separate test that does
+  not.
 
 ## [2.44.0] — 2026-12-21
 

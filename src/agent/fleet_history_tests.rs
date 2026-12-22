@@ -36,8 +36,16 @@ fn posts(limit: u32, window_ms: u64, scope: HistoryScope) -> ReferenceEvaluator 
         .allow(Rule::new(crate::PRINCIPAL_ANONYMOUS, "tools/call", "tool:post").at_most(limit, window_ms).scoped(scope, "c-posts"))
 }
 
-/// A node at `p` dialling `peers`, with a strict evidence journal in memory and `policy`.
+/// A node at `p` dialling `peers`, with a strict evidence journal in memory and `policy`, started.
 async fn node_with(p: u16, peers: &[u16], policy: ReferenceEvaluator, tune: impl FnOnce(&mut GossipConfig)) -> Arc<GossipAgent> {
+    let agent = unstarted_with(p, peers, policy, tune);
+    agent.start().await.unwrap();
+    agent
+}
+
+/// [`node_with`]'s node, **built and not started**: the one builder, for a test that must set something on the node
+/// before its connections come up.
+fn unstarted_with(p: u16, peers: &[u16], policy: ReferenceEvaluator, tune: impl FnOnce(&mut GossipConfig)) -> Arc<GossipAgent> {
     let mut cfg = GossipConfig::default();
     cfg.bind_address = "127.0.0.1".parse().unwrap();
     cfg.bind_port = p;
@@ -53,7 +61,6 @@ async fn node_with(p: u16, peers: &[u16], policy: ReferenceEvaluator, tune: impl
     // `EvidenceJournal::records_for_test`.
     agent.with_evidence_journal(EvidenceJournal::in_memory_for_test(EvidenceProfile::Strict));
     agent.with_action_evaluator(Arc::new(policy));
-    agent.start().await.unwrap();
     agent
 }
 
@@ -1616,23 +1623,6 @@ async fn an_entry_outliving_its_collected_heartbeat_is_collected() {
     b.shutdown().await;
 }
 
-/// A node at `p` dialling `peers`, with a strict evidence journal and `policy`, **built and not started** — what
-/// [`node_with`] does up to `start()`, for a test that must set something on the node before its connections come up.
-#[cfg(feature = "test-frame-filter")]
-fn unstarted_with(p: u16, peers: &[u16], policy: ReferenceEvaluator, tune: impl FnOnce(&mut GossipConfig)) -> Arc<GossipAgent> {
-    let mut cfg = GossipConfig::default();
-    cfg.bind_address = "127.0.0.1".parse().unwrap();
-    cfg.bind_port = p;
-    cfg.bootstrap_peers = peers.iter().map(|q| NodeId::new("127.0.0.1", *q).unwrap()).collect();
-    tune(&mut cfg);
-    let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", p).unwrap(), cfg));
-    let dir = std::env::temp_dir().join(format!("k2-fleet-{p}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    agent.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Strict).unwrap());
-    agent.with_action_evaluator(Arc::new(policy));
-    agent
-}
-
 /// Structural: every node's peer map holds every other node. [`ready`] without its heartbeat condition, for a test that
 /// holds a node's heartbeat.
 #[cfg(feature = "test-frame-filter")]
@@ -1645,8 +1635,9 @@ async fn peered(nodes: &[&Arc<GossipAgent>]) {
 }
 
 /// `from` asks `peer` for anti-entropy now — the `StateRequest` its health tick sends, built the same way (as
-/// `call_cancel_tests::synced_from` does). Here the reason is not a lost reply (#746): the test's own gate dropped
-/// `peer`'s answer to the request sent at start, and the next tick is ten seconds away.
+/// `call_cancel_tests::synced_from` does). Here the reason is not a lost reply (#746): the returning node asks because
+/// the test's own gate dropped the answer to its request at start, and the collector asks as its next health tick
+/// would; that tick is up to ten seconds away.
 #[cfg(feature = "test-frame-filter")]
 fn ask_state(from: &GossipAgent, peer: &NodeId) {
     mycelium_core::writer::request_state(
@@ -1684,10 +1675,14 @@ impl Drop for Released {
 /// send; and if it did arrive late, `a`'s heartbeat tick had re-stamped the key already, so a missing re-assert would
 /// pass. So `b` drops `a`'s heartbeat frames and keeps its tombstone; `a`'s heartbeat task is held (its once-guard is
 /// taken before `start()`), so the key holds only what `reassert_own` wrote; `a` drops inbound copies of the key until
-/// a WAL pause is set on it (the WAL exists only once `start()` has run); then `a` asks `b` for anti-entropy until the
-/// pause fires. It fires after `a` has applied `b`'s record and the tripwire has judged it, whatever LWW made of it —
+/// a WAL pause is set on it (the WAL exists only once `start()` has run); then each asks the other for anti-entropy until
+/// the pause fires. It fires after `a` has applied `b`'s record and the tripwire has judged it, whatever LWW made of it —
 /// and with `b`'s filter in place the first inbound record for the key can only be `b`'s tombstone. The assertions at
 /// `a` read the state then; the heartbeat is released and `b` then holds `a`'s current heartbeat.
+///
+/// **Not checked here:** that `reassert_own` runs before the connections come up (the gate at `a` holds the key back
+/// until the pause is set, so this test would pass if it ran just after); and the sibling key `sys/ae-exposure/{node}`
+/// (`exposure::reassert_own`): one inbound pause per WAL handle, and it is set on the heartbeat.
 #[cfg(feature = "test-frame-filter")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_returning_nodes_newer_records_survive_a_collector() {
@@ -1771,12 +1766,21 @@ async fn a_returning_nodes_newer_records_survive_a_collector() {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let mut arrived = false;
     while !arrived && std::time::Instant::now() < deadline {
+        // `b` pulls `a`'s state too, as its health tick would: without the filter at `b`, `a`'s newer heartbeat would
+        // replace the tombstone there and the record `a` judges would be its own coming back.
+        ask_state(&b, a.node_id());
         ask_state(&a, b.node_id());
         arrived = tokio::time::timeout(Duration::from_secs(2), seen.0.reached()).await.is_ok();
     }
     assert!(arrived, "b's collection of a's heartbeat reached a and was applied");
 
-    // `b`'s tombstone has been applied at `a` and judged by its tripwire; the reader waits before the WAL append.
+    // `b`'s tombstone has been applied at `a` and judged by its tripwire; the reader waits before the WAL append. `b`
+    // still holds it — the filter at `b` kept `a`'s newer copy out, so the record `a` judged can only have been it.
+    assert_eq!(
+        bctx.kv_state.store.pin().get(hb.as_str()).map(|e| (e.data.is_none(), e.timestamp)),
+        Some((true, tombstone_ts)),
+        "b still holds its tombstone for a's heartbeat"
+    );
     let v = mycelium_core::ops::kv_get(&actx, &hb).expect("a's heartbeat is current at a");
     assert!(!departed(&v), "a's newer heartbeat at a");
     assert_eq!(stamp(&actx), Some(reasserted), "still the re-asserted record: nothing else wrote a's heartbeat");
@@ -1811,6 +1815,12 @@ async fn a_tombstone_at_an_old_stamp_never_removes_a_newer_write() {
     let _ = mycelium_core::ops::kv_set(&bctx, Arc::clone(&key), bytes::Bytes::from_static(b"new"));
     assert!(!mycelium_core::ops::kv_delete_held(&bctx, Arc::clone(&key), old), "the held record is not the observed one");
     assert_eq!(mycelium_core::ops::kv_get(&bctx, &key).as_deref(), Some(&b"new"[..]));
+    // A collector elsewhere that held the old record tombstones it at its stamp; arriving here, it loses to the newer write.
+    let collector = NodeId::new("127.0.0.1", port()).unwrap();
+    let tomb = mycelium_core::framing::make_gossip_update_stamped(&collector, 4, Arc::clone(&key), bytes::Bytes::new(), true, old);
+    let applied = mycelium_core::store::apply_and_notify_reporting(&bctx.kv_state, &tomb);
+    assert!(!matches!(applied, mycelium_core::receipt::LocalApplication::Applied), "an old-stamped tombstone does not apply ({applied:?})");
+    assert_eq!(mycelium_core::ops::kv_get(&bctx, &key).as_deref(), Some(&b"new"[..]), "the newer write stands");
     b.shutdown().await;
 }
 

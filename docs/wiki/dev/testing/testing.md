@@ -643,9 +643,12 @@ collector's tombstone at the collector, which then had nothing to send, and the 
 anyway, so a missing `reassert_own` passed it. The form now: the sender drops the receiver's newer copy (a frame
 filter), so it still holds the record under test; the receiver's own writers of the key are held; the receiver waits
 on `WalHandle::pause_inbound_after_apply(key)`, which fires after the apply and the tripwire's judgement whatever LWW
-made of it (every outcome but `Refused`), and asks for anti-entropy until it fires, bounded past the sender's 9 s
-per-connection cooldown. The WAL exists only once `start()` has run, so a filter at the receiver drops the key until
-the pause is set. Each assertion was then shown to fail with its fault planted.
+made of it (every outcome but `Refused`), and the two ask each other for anti-entropy until it fires, bounded past the
+sender's 9 s per-connection cooldown (the sender's pull is what makes its filter load-bearing: without it the pause
+never fires). The WAL exists only once `start()` has run, so a filter at the receiver drops the key until
+the pause is set; at the pause the sender must still hold its record, which checks the filter's premise. Each
+assertion was then shown to fail with its fault planted. The test needs `test-frame-filter`, so it runs strict by name
+in its own CI step (a pass on retry fails it), beside the flake-tier run on the full lib line.
 
 The dual of that rule: **verify a new concurrency regression test against the broken code
 before trusting it.** A timing-shaped test can pass on the bug it was written to catch — the
