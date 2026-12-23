@@ -6907,6 +6907,11 @@ async fn test_individual_signal_reaches_unpeered_target_via_relay() {
         // UDP and dissolve the controlled mesh, so pin the legacy TCP-forwarding path the
         // gate is written for. (RPC over SWIM partial meshes is covered by the G3 scale test.)
         cfg.swim_failure_detector = false;
+        // With SWIM off a link forms only when the dialler's health monitor sends its first Ping, and that waits out
+        // the start-up jitter first: by default `[0, health_check_interval_secs × 500)` ms, up to 5 s — the whole
+        // budget of the peer-ready poll below, so a draw near the top failed the poll (#1135). Capped here, the line
+        // forms within the cap plus a round trip.
+        cfg.health_check_max_jitter_ms = 50;
         GossipAgent::new(id(port), cfg)
     };
 

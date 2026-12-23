@@ -229,6 +229,9 @@ async fn a_request_with_no_direct_writer_is_relayed_through_the_shard_counted() 
         c.max_active_connections = max_active;
         c.max_peers = max_peers;
         c.swim_failure_detector = false;
+        // SWIM off: a link forms only at the dialler's first health-monitor Ping, after the start-up jitter (by default
+        // up to 5 s, a third of this poll's budget). Capped, as in `lib_tests::test_individual_signal_reaches_unpeered_target_via_relay` (#1135).
+        c.health_check_max_jitter_ms = 50;
         Arc::new(GossipAgent::new(id(port), c))
     };
     let unbounded = GossipConfig::default().max_peers;

@@ -661,6 +661,9 @@ async fn a_relay_never_puts_a_received_frame_on_a_lane() {
         c.reconnect_backoff_secs = 1;
         c.max_active_connections = max_active;
         c.swim_failure_detector = false;
+        // SWIM off: a link forms only at the dialler's first health-monitor Ping, after the start-up jitter (by default
+        // up to 5 s, half this poll's budget). Capped, as in `lib_tests::test_individual_signal_reaches_unpeered_target_via_relay` (#1135).
+        c.health_check_max_jitter_ms = 50;
         GossipAgent::new(id(port), c)
     };
     let p = mk(pp, vec![], 0);
