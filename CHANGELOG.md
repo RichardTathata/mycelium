@@ -205,8 +205,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **One canonical list of principles** (2026-12-23, #1144). Docs only. `docs/philosophy.md` § Principles (`#principles`)
   gathers the seven principles that code, pages and reviews are checked against: Promise Theory, no coordinator,
   library not platform, detection not prevention at Layer I, owner-signed records, unconditional Individual-scope
-  forwarding and constructive example domains. Each points to the page or code that states it in full. Five wiki
-  pages that restated one now link to the section, and the wiki schema says to link rather than restate.
+  forwarding and constructive example domains. Each has its own anchor (`#principle-…`) and points to the page or
+  code that states it in full; that page keeps its full statement. The litmus tests, Property 9 and the hot
+  invariants apply beside the list. Three wiki pages that restated a principle now link to it, and the wiki schema
+  says to link rather than restate, except on the page a principle points to.
 - **CI flake: the relay test's line waited out a start-up jitter as long as its poll** (2026-12-23, #1135). Test
   only; no library change. `lib_tests::test_individual_signal_reaches_unpeered_target_via_relay` timed out in its
   peer-ready poll (5 s) on the strict compliance line. With SWIM off a link forms only when the dialler's health

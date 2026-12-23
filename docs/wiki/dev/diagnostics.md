@@ -23,7 +23,7 @@ tool; an on-call engineer would have seen node-count flapping with no signal *wh
   node telling you its view is partial (it may be the partitioned one). Emitted as the
   `mycelium_emergent_peers_heard`/`_peers_known`/`_max_staleness_ms` gauges so an operator alert
   can *qualify* a diagnostic by the observer's own view health.
-- **Detection, not prevention** ([principles](../../philosophy.md#principles)). A detector *names* a pathology (a `/stats` gauge); it never
+- **Detection, not prevention.** A detector *names* a pathology (a `/stats` gauge); it never
   corrects it, emits a signal, or mutates another layer.
 - **Zero overhead when off.** The whole loop is spawned only under
   `GossipConfig::emergent_detectors_enabled` (`GOSSIP_EMERGENT_DETECTORS`), off by default.

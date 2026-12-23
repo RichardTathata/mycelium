@@ -402,7 +402,8 @@ restarted over its WAL (ledger and journal re-opened from disk), node 2 dark; th
 
 ## Framing discipline
 
-Mycelium is a library, not a platform, and a cluster is emergent ([principles](../../philosophy.md#principles));
+Mycelium is a library, not a platform, and a cluster is emergent ([principle 3](../../philosophy.md#principle-library);
+[principle 2](../../philosophy.md#principle-no-coordinator));
 fleet observability is the operator's stack aggregating
 per-node `/metrics` ([deployment-framing](../domain/strategy/deployment-framing.md)).
 
