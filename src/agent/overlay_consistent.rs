@@ -271,20 +271,12 @@ mod tests {
 
     async fn consensus_pair() -> ConsensusPair {
         use crate::consensus::ConsensusConfig;
-        let p1 = alloc_port();
-        let p2 = alloc_port();
-        let a = make_agent(p1, &[p2]).await;
-        let b = make_agent(p2, &[p1]).await;
+        // Linked both ways before a ballot crosses (`test_util::linked_pair`, #882): no node dials the other before
+        // it listens, so neither writer is in its reconnect backoff when the race starts, and the pair must form,
+        // or a test below fails later on a timeout that names nothing.
+        let (a, b) = crate::test_util::linked_pair(|_| {}).await;
         let _la = a.consensus().start_consensus_listener(ConsensusConfig::default());
         let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
-        // Each holds the other (`test_util::peered`), the pair the ballots cross; and the pair must form, or a test
-        // below fails later on a timeout that names nothing.
-        let mut linked = false;
-        for _ in 0..40 {
-            if crate::test_util::peered(&a, &b) { linked = true; break; }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        assert!(linked, "the consensus pair never peered: {:?} / {:?}", a.peers(), b.peers());
         ConsensusPair { a, b, _la, _lb }
     }
 
@@ -334,17 +326,33 @@ mod tests {
 
     /// #164 bug A regression gate: two nodes racing for the same lock must yield exactly one
     /// holder. Pre-fix this observed `winners == 2` (no mutual exclusion — both got a guard).
+    ///
+    /// #882: it has also seen `winners == 0` (both doors `Err`, liveness, never safety). The failure message names
+    /// the mechanism: each door's error (`Timeout { ballots_tried }` against `Superseded`), the pair's link state at
+    /// the race's start and now (a writer in its backoff drops frames), each node's decision record for the slot
+    /// (nothing decided against decided but not claimed in the guard's converge budget) and each node's consensus
+    /// signal drops.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn distributed_lock_grants_single_holder_under_race() {
         let pair = consensus_pair().await;
+        let at_start = crate::test_util::link_state(&pair.a, &pair.b);
         let (ca, cb) = (pair.a.consensus(), pair.b.consensus());
         let ta = tokio::spawn(async move { ca.distributed_lock("x", std::time::Duration::from_secs(60)).await });
         let tb = tokio::spawn(async move { cb.distributed_lock("x", std::time::Duration::from_secs(60)).await });
         let (ra, rb) = (ta.await.unwrap(), tb.await.unwrap());
         let winners = [ra.is_ok(), rb.is_ok()].iter().filter(|x| **x).count();
+        let slot = |n: &GossipAgent| crate::consensus_life::read_slot(
+            &n.task_ctx.kv_state, "lock/x", mycelium_core::sim_seam::wall_now_ms());
+        let why = format!(
+            "A {:?}, B {:?}; at the race's start {at_start}; now {}; slot lock/x at A {:?}, at B {:?}; \
+             consensus_signal_drops A {:?}, B {:?}",
+            ra.as_ref().err(), rb.as_ref().err(), crate::test_util::link_state(&pair.a, &pair.b),
+            slot(&pair.a), slot(&pair.b),
+            pair.a.system_stats().consensus_signal_drops, pair.b.system_stats().consensus_signal_drops,
+        );
         std::mem::forget(ra);
         std::mem::forget(rb);
-        assert_eq!(winners, 1, "lock granted to {winners} holders concurrently — not mutually exclusive");
+        assert_eq!(winners, 1, "lock granted to {winners} holders concurrently (exactly one must hold it): {why}");
         pair.a.shutdown().await;
         pair.b.shutdown().await;
     }

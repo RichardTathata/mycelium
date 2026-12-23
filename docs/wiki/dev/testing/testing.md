@@ -556,6 +556,21 @@ exchange (`consensus_votes_to_proposer_tests`' `markers`).
 nodes that have never met while each has a peer); it does not guard the call sites, and a site reverted to the any-peer
 form would stay green.
 
+**Before a two-node consensus race, prove the transport too** (2026-12-22, #882). A node that dials its peer before
+the peer listens has its writer refused and put into the reconnect backoff (half to one and a half of
+`reconnect_backoff_secs`, 2.5–7.5 s by default), where it drops every frame it is handed (`mycelium-core/src/writer.rs`).
+The peer's SWIM ping or connection makes the pair `peered` meanwhile, and with two nodes there is no other route, so a
+ballot started then loses its prepares and promises to a phase-1 timeout. `test_util::linked(x, y)` is `peered` plus a
+connected writer each way (`connected_peers()`: a connected writer is not backing off), and `test_util::linked_pair`
+builds a pair that never dials an unbound port (A starts with no bootstrap peer, then B with A) and returns once it
+is linked. The consensus pair helpers in `overlay_consistent`, `lock_service` and `lib_tests` use it;
+`test_util::tests::peered_holds_while_a_writer_backs_off_and_linked_waits_for_it` pins the gap with a refused first
+dial. The gap was latent in those helpers, not a shown cause of #882's flake: since the 2026-09-13 marker grace
+(`src/agent/lifecycle.rs`) a node's first dial comes about 5 s after its start, so the old order refused it only
+when B lagged A by more than that. `linked_pair` makes it structural. Other two-node pairs built in the old order
+(each bootstrapping the other, started in turn) remain outside consensus races; `lock_lifecycle*`'s meshes already
+dial only nodes started before them.
+
 **A cap on what a node dials is not a cap on what it answers** (2026-12-16). `max_active_connections` (and the auto
 fan-out) bounds the peers a node forwards gossip to (and, with SWIM off, pings); a peer that dials it is still answered
 on the node's own writer to that peer — the ping-back and pull to a new sender, or with SWIM off the ping-back to a

@@ -167,6 +167,68 @@ pub fn peered(x: &crate::GossipAgent, y: &crate::GossipAgent) -> bool {
     x.peers().contains(y.node_id()) && y.peers().contains(x.node_id())
 }
 
+// ── A two-node pair linked before it is handed out (#882) ───────────────────────────────────────
+
+/// `x` and `y` are [`peered`] **and** each holds a connected data writer to the other
+/// (`GossipAgent::connected_peers`, the transport's record): frames flow both ways now.
+///
+/// [`peered`] alone is not enough before a consensus race between two nodes. A node that dialled the other before it
+/// listened has its writer in the reconnect backoff (`reconnect_backoff_secs`, jittered to half to one and a half of
+/// it), dropping every frame it is handed (`mycelium-core/src/writer.rs`), while the other's SWIM ping or connection
+/// has already put it in the peers table. With two nodes there is no other route, so a ballot started then loses its
+/// prepares and promises and waits out its phase-1 timeout. A connected writer is not backing off: a successful
+/// connect is what ends the backoff.
+pub fn linked(x: &crate::GossipAgent, y: &crate::GossipAgent) -> bool {
+    peered(x, y) && x.connected_peers().contains(y.node_id()) && y.connected_peers().contains(x.node_id())
+}
+
+/// One line naming what each node of a pair holds of the other — for a failure message, so a test that fails on a
+/// pair names whether membership, the transport or dropped frames was the gap.
+pub fn link_state(x: &crate::GossipAgent, y: &crate::GossipAgent) -> String {
+    let one = |n: &crate::GossipAgent| {
+        format!("{}: peers {:?}, connected {:?}, dropped_frames {}",
+            n.node_id(), n.peers(), n.connected_peers(), n.system_stats().dropped_frames)
+    };
+    format!("{} | {}", one(x), one(y))
+}
+
+/// Poll [`linked`] until it holds, for at most `bound`; `Err` carries [`link_state`] when it never did.
+pub async fn until_linked(
+    x: &crate::GossipAgent,
+    y: &crate::GossipAgent,
+    bound: std::time::Duration,
+) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + bound;
+    loop {
+        if linked(x, y) { return Ok(()); }
+        if tokio::time::Instant::now() >= deadline { return Err(link_state(x, y)); }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// Two started loopback nodes, handed out only once they are [`linked`] — the pair a two-node consensus test races
+/// on (#882). No node dials a port that is not bound yet: A starts with no bootstrap peer, then B starts with A, which
+/// already listens. `tune` edits both configurations first; the bind address, port and bootstrap peers are the
+/// helper's. Panics with [`link_state`] if the pair does not link within ten seconds.
+pub async fn linked_pair(tune: impl Fn(&mut crate::GossipConfig)) -> (crate::GossipAgent, crate::GossipAgent) {
+    let mk = |port: u16, boot: Vec<crate::NodeId>| {
+        let mut cfg = crate::GossipConfig::default();
+        tune(&mut cfg);
+        cfg.bind_address = "127.0.0.1".into();
+        cfg.bind_port = port;
+        cfg.bootstrap_peers = boot;
+        crate::GossipAgent::new(crate::NodeId::new("127.0.0.1", port).expect("a loopback node id"), cfg)
+    };
+    let a = mk(alloc_port(), Vec::new());
+    a.start().await.expect("A starts");
+    let b = mk(alloc_port(), vec![a.node_id().clone()]);
+    b.start().await.expect("B starts");
+    if let Err(state) = until_linked(&a, &b, std::time::Duration::from_secs(10)).await {
+        panic!("the pair never linked both ways: {state}");
+    }
+    (a, b)
+}
+
 // ── A restart that keeps only the WAL (external review 2026-10-31, R2) ──────────────────────────
 
 /// Where a node's `kv/wal.bin` lives under a persistence base: `<base>/<node>/kv/`. Walked rather than spelt out so
@@ -324,5 +386,65 @@ mod tests {
         let e = node.start().await.expect_err("a port another socket listens on cannot be bound");
         assert!(format!("{e:?}").contains("AddrInUse"), "the start failed for another reason: {e:?}");
         node.shutdown().await;
+    }
+
+    /// **#882: `peered` holds while a writer drops every frame; `linked` waits for the writer.** The consensus pairs'
+    /// old order, made deterministic (the old helpers reached it only when B started more than about 5 s after A, the
+    /// first dial waiting out the marker grace in `src/agent/lifecycle.rs`): A starts with B as its bootstrap peer
+    /// before B listens, so A's first dial is refused and its writer to B backs off (a long backoff here, so the state
+    /// outlasts the test's checks). B then starts with A, and B's SWIM ping or connection makes the pair `peered` — the
+    /// old helpers' gate, which returned here with A's writer still dropping what it is handed. `linked` does not hold,
+    /// and `until_linked` does not return `Ok`, until A's writer is connected (the one-second `until_linked` check is
+    /// illustrative: the backoff outlasts it by far). Seen failing first with `linked` reduced to `peered`: the
+    /// assertion that the pair is not linked failed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn peered_holds_while_a_writer_backs_off_and_linked_waits_for_it() {
+        use std::time::Duration;
+        let (pa, pb) = (alloc_port(), alloc_port());
+        let id = |p: u16| crate::NodeId::new("127.0.0.1", p).unwrap();
+        let mk = |port: u16, boot: crate::NodeId| {
+            let mut cfg = crate::GossipConfig::default();
+            cfg.bind_port = port;
+            cfg.bootstrap_peers = vec![boot];
+            cfg.reconnect_backoff_secs = 120;
+            crate::GossipAgent::new(id(port), cfg)
+        };
+        async fn poll(bound: Duration, cond: impl Fn() -> bool) -> bool {
+            let deadline = tokio::time::Instant::now() + bound;
+            while !cond() {
+                if tokio::time::Instant::now() >= deadline { return false; }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            true
+        }
+        let a = mk(pa, id(pb));
+        a.start().await.unwrap();
+        // Nothing listens on B's port yet, so A's first dial to it is refused and its writer backs off.
+        assert!(poll(Duration::from_secs(10), || a.writer_backing_off(&id(pb))).await,
+            "precondition: A's writer to the unbound port backs off: {:?}", a.writer_peers());
+        let b = mk(pb, id(pa));
+        b.start().await.unwrap();
+        assert!(poll(Duration::from_secs(10), || super::peered(&a, &b)).await,
+            "B's SWIM ping or connection makes the pair peered: {}", super::link_state(&a, &b));
+        // The old gate has returned; A's writer to B still drops every frame.
+        assert!(a.writer_backing_off(b.node_id()), "A's writer is still in its backoff: {}", super::link_state(&a, &b));
+        assert!(!super::linked(&a, &b), "peered, but A's writer to B backs off, so the pair is not linked: {}",
+            super::link_state(&a, &b));
+        assert!(super::until_linked(&a, &b, Duration::from_secs(1)).await.is_err(),
+            "the readiness poll must not return while A's writer backs off: {}", super::link_state(&a, &b));
+        a.shutdown().await;
+        b.shutdown().await;
+    }
+
+    /// The helper's pair is linked when it is handed out: each node holds a connected writer to the other, and neither
+    /// writer is backing off (#882).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn linked_pair_is_connected_both_ways_when_handed_out() {
+        let (a, b) = super::linked_pair(|_| {}).await;
+        assert!(super::linked(&a, &b), "{}", super::link_state(&a, &b));
+        assert!(!a.writer_backing_off(b.node_id()) && !b.writer_backing_off(a.node_id()),
+            "neither writer backs off: {}", super::link_state(&a, &b));
+        a.shutdown().await;
+        b.shutdown().await;
     }
 }

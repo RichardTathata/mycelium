@@ -476,27 +476,13 @@ struct ConsensusPair {
 
 #[cfg(feature = "consensus")]
 async fn consensus_pair() -> ConsensusPair {
-    let port_a = alloc_port();
-    let port_b = alloc_port();
-    let id_a = NodeId::new("127.0.0.1", port_a).unwrap();
-    let id_b = NodeId::new("127.0.0.1", port_b).unwrap();
-    let mut cfg_a = GossipConfig::default();
-    cfg_a.bind_port                  = port_a;
-    cfg_a.bootstrap_peers            = vec![id_b.clone()];
-    cfg_a.health_check_max_jitter_ms = 50;   // cap initial ping delay so poll converges fast
-    let mut cfg_b = GossipConfig::default();
-    cfg_b.bind_port                  = port_b;
-    cfg_b.bootstrap_peers            = vec![id_a.clone()];
-    cfg_b.health_check_max_jitter_ms = 50;
-    let a = GossipAgent::new(id_a, cfg_a);
-    let b = GossipAgent::new(id_b, cfg_b);
-    a.start().await.unwrap();
-    b.start().await.unwrap();
+    // Structural poll on the pair the ballots cross, each holding the other (`test_util::peered`), not "each has a
+    // peer", and each holding a connected writer to the other (`test_util::linked_pair`, #882): no node dials the
+    // other before it listens, so neither writer is in its reconnect backoff when a ballot starts. Fails
+    // deterministically if the pair does not form.
+    let (a, b) = crate::test_util::linked_pair(|c| c.health_check_max_jitter_ms = 50).await;
     let _la = a.consensus().start_consensus_listener(ConsensusConfig::default());
     let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
-    // Structural poll on the pair the ballots cross, each holding the other (`test_util::peered`), not "each has a
-    // peer" — fails deterministically if the pair does not form.
-    poll_until(|| crate::test_util::peered(&a, &b), 2_000).await;
     ConsensusPair { a, b, _la, _lb }
 }
 

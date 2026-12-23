@@ -2617,7 +2617,17 @@ Rule: [testing](../wiki/dev/testing/testing.md), § Ports, *The same holds for a
   load average 4–5 (#738's review, 2026-11-08); the binary run by hand binds in 0.16–0.3 s, 15 of 15. Load-sensitive
   wall-clock bound, stdout and stderr discarded so a failure leaves no log; named in no CI step of its own.
 - `overlay_consistent::tests::distributed_lock_grants_single_holder_under_race` — 0 winners (a liveness timeout), never
-  2; failed 4 of 256 runs on `main` under 32-process load.
+  2; failed 4 of 256 runs on `main` under 32-process load (#882). Two causes read from the code. The first, the pair's
+  readiness poll (`peered`) passing while one node's writer was in its reconnect backoff after dialling the other before
+  it listened, was latent and not shown to contribute: a node's first dial comes about 5 s after its start (the
+  2026-09-13 marker grace), so it needed B to lag A by more than that. #882's first PR makes it structural
+  (`test_util::linked_pair`, tests only) and its assertion now names each door's error, the link state, both nodes'
+  slot records and consensus signal drops. With the new helper the race still fails about 1 in 84 under parallel load
+  (2 in 168), fully linked with zero drops, and the diagnostics tell its two shapes apart: (a) one node returns
+  `Timeout` while the other commits the first node's own envelope, so nobody holds the lock for its TTL (#1116, a
+  product defect, built separately); (b) both return `Timeout` with no record for the slot, two proposers drawing
+  ballots from the shared key and pre-empting each other through all three ballots, which waits on the maintainer's
+  decision on a proposer yield (#877/#882) and is *not built*.
 - the Strands fleet demo — `IncompleteSession`: `msg/3` was missing when its count arrived, a race in the demo; passed
   on rerun.
 - `a_seat_decided_too_late_for_its_window_is_not_admitted` — failed once, under machine load.
