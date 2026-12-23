@@ -26,6 +26,7 @@ Read `CLAUDE.md` first; it applies to every agent. Some of this repository's rul
 - **Query the wiki first:** [`docs/wiki/wiki.md`](docs/wiki/wiki.md) (`CLAUDE.md`, the wiki workflow).
 - **Enumerate before fixing:** every entry point, with the grep, each tested (`CLAUDE.md`, verification rule 1).
 - **A feature's page changes with the feature:** `docs/features/` and its registry (`CLAUDE.md`, rule 5).
+- **Reader pages carry no history:** no PR numbers, dates or plan rows (`CLAUDE.md`, reader pages).
 - **Fail-first:** the test that failed before the fix, and its output (`.github/pull_request_template.md`).
 - **Gate before pushing:** `make check` (`CLAUDE.md`, build and test gates).
 - **No direct clock, RNG or filesystem access** in the scanned crates: use `mycelium_core::sim_seam` (`CLAUDE.md`,

@@ -8,7 +8,7 @@ ledger (step 0).
 **What it never edits.** Reader pages — `docs/guide/`, `docs/operations/`, `docs/features/`, the front doors
 (`README.md`, `docs/guide/building-on-mycelium.md`, `docs/guide/faq.md`), `examples/README.md`, the decks and
 papers. Their owners: `/doc-coverage` (reader pages and examples against the code), `scripts/check-no-history.py`
-and `scripts/check-links.py` (when they land), `/publication-lint` (the persuasion surface) and the release's
+and `scripts/check-links.py` (when it lands), `/publication-lint` (the persuasion surface) and the release's
 docs housekeeping pass. A drift this pass sees on a reader page is reported for its owner, not fixed here. A fix
 never adds history to a reader page ("shipped in 2.x", a date, a PR or plan id); history goes to
 [`dev/history.md`](../../docs/wiki/dev/history.md) or a `.log/` entry. `docs/plans/` and `docs/design/` are
@@ -143,7 +143,8 @@ not exempt.
   New mechanisms from the plans in flight (identity and lifecycle, the security, critique and engineering
   reviews, post-quantum, runtime gaps; `docs/plans/README.md`) are where this most often lapses.
 - **Shipped work described as pending.** A wiki page that calls built and released work planned, pending or
-  unreleased is a finding (`git tag --contains <merge sha>`). Sweep every "unreleased" marker:
+  unreleased is a finding (`git tag --contains <merge sha>`). A reader page carries no "unreleased" marker at all:
+  `scripts/check-no-history.py` fails a new one, and the CHANGELOG and the ledger carry it. Sweep every "unreleased" marker:
   `grep -rn -i "unreleased" docs/wiki docs/design docs/plans --include='*.md'`, minus `.log/` and
   `dev/history.md`'s dated headings, which are records. Check each against the PR it names. A wiki hit is fixed
   here; a `docs/plans/` or `docs/design/` hit is reported only.

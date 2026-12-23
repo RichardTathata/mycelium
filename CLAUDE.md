@@ -69,7 +69,19 @@ the evidence).
    that predates F3's close (`docs/plans/feature-pages.md`) needs only its entry — after F3, a new feature lands with
    its page. `scripts/check-feature-pages.py` (in `make check`) sees only its seven id sources (glossary, guarantee
    and rule catalogues, unit-file keys, Cargo features, companion guarantees, crates); for a configuration field, a
-   route or an SDK verb the reviewer is the only check.
+   route or an SDK verb the reviewer is the only check. The page describes what the feature does now; the evidence
+   for the change (issue, review, fail-first run) goes in the PR body, not on the page.
+
+## Reader pages carry no history (adopted 2026-12-23)
+
+A reader page (the scope is `kind()` in `scripts/check-no-history.py`) says what the library does **now**: no PR or
+issue numbers, dates, plan-row ids, version stamps, review narrative or "used to / previously / renamed". Three version
+forms stay: a **compatibility requirement** ("requires Node.js 18", "refuses any other version"), a
+`> **Scheduled change (X.Y):**` box, and an **install command**. **The evidence goes** in the PR body, `CHANGELOG.md`
+(what changed, upgrade notes, security fixes), `docs/design/`, `docs/plans/` and the wiki; a new reader line never
+carries `(unreleased; …)`. The script fails on history in the lines a change adds or edits (`make check`, CI): existing
+text fails only on the lines you edit, and an edited line is read whole, so you remove the history in a line you touch.
+Its docstring holds the rules, the exemptions and the escape.
 
 ## Where to read what
 

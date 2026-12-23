@@ -30,10 +30,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2   # HEAD^1: a pull request's merge commit's base, or main's previous tip, for the no-history diff
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
       - run: ./scripts/check-positioning.sh
+      # A reader page carries no history (CLAUDE.md): the lines this change adds, against HEAD^1
+      - run: python3 scripts/check-no-history.py --base HEAD^1
+      - run: python3 scripts/test-check-no-history.py
       - run: python3 scripts/test-check-materials.py
       - run: python3 scripts/test-check-front-doors.py
       - run: python3 scripts/test-check-feature-pages.py
@@ -1514,6 +1519,7 @@ jobs:
           python3 scripts/test-check-materials.py --list
           python3 scripts/test-check-front-doors.py --list
           python3 scripts/test-check-feature-pages.py --list
+          python3 scripts/test-check-no-history.py --list
           python3 scripts/test-ci-test-coverage.py --list
           ./scripts/with-pyyaml.sh scripts/test-check-test-inventory.py --list
           bash scripts/test-ci-retest.sh --list
