@@ -61,6 +61,24 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   fenced, unnamed signed decisions and requests created on another node included (*not built*). `/stats`
   `grant_decision_memory` gains `fence_lifted_minted_here`, `minted_unrecorded` and `minted`. *Check:* `cargo test
   --lib --features compliance -- grant_spent`.
+- **A node that holds two live decisions for one consensus slot counts it and keeps both records** (#1133 step 1,
+  detection only; `docs/guide/deprecations.md` §257). `consensus/life/` records are unsigned, so a member can plant one
+  above the winner's; until now every reader took the top record and the collector erased the lower one within a
+  minute. The check sits where a record arrives: this node's own commit, a verified COMMIT, a signed or unsigned gossip
+  frame and an anti-entropy entry (through the existing inbound observer, Layer I unchanged), and the record collector,
+  which judges a slot before it tombstones anything. Kinds: `above_live` (another value above a lower record no marker
+  ends, still live by this node's own arrival time plus `max_clock_drift_ms`, confirmed only after a grace so a marker
+  in flight resolves it), `same_ballot` and `against_own_acceptance` (on an electorate's slot, at once), and
+  `outside_safety_profile` (those two elsewhere, where a healed partition produces them honestly). New `SystemStats`
+  `consensus_split_decisions`, `consensus_split_decisions_pending` and `consensus_split_same_value_other_identity`;
+  `/stats` adds `consensus_split_decisions_by_kind`, `consensus_split_undeterminable` and
+  `consensus_split_evidence_dropped`; metric `mycelium_consensus_split_decisions_total{kind}`; a `warn!` and an
+  emergent `split_decision` event per confirmed row. The evidence (both records with the value stripped, the ballots,
+  the door each arrived by, the last signed COMMIT, the quorum basis, the drift bound) is held in memory, bounded.
+  **It names a door, never an author**: a signed copy names the first node seen to hold the record, since every
+  learner re-gossips it under its own key. Nothing is refused and `commit_conflicts` keeps its meaning. Not yet built:
+  the evidence route, the model property and the wiki ingest (#1133's later PRs). *Check:* `cargo test --lib
+  --features tls -- split_decision_tests consensus_life::tests`.
 
 ### Added
 

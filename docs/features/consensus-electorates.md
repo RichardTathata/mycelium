@@ -97,6 +97,15 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   node is not this acquire's. Decision records are unsigned and the value is broadcast, so a member can still forge a
   matching record for an acquire that accepted its envelope
   ([deprecations §256](../guide/deprecations.md#256-a-lock-acquire-whose-own-envelope-a-rival-committed-is-granted-not-reported-failed-unreleased-1116)).
+- **Two live decisions for one slot are detected, not prevented** (#1133 step 1). A node that holds a decision record
+  of another value above a live one, two decisions at one ballot, or a record at a ballot its own acceptor accepted
+  another envelope at, counts it (`consensus_split_decisions`, by kind) and keeps both records with the door each
+  arrived by. It looks where a record arrives (its own commit, a verified COMMIT, a gossip frame, an anti-entropy entry)
+  and in the collector before it tombstones anything. Nothing is refused, and the evidence names doors, not authors.
+  Same-ballot splits count as their own kind only on an electorate's slot; elsewhere they are `outside_safety_profile`,
+  which a healed partition produces honestly
+  ([diagnostics](../operations/diagnostics.md#consensus-split-decision);
+  [deprecations §257](../guide/deprecations.md#257-a-split-decision-under-consensuslife-is-detected-counted-and-kept-unreleased-1133)).
 
 - **Guarantee:** [`cons.safety_profile`](../reference/guarantee-catalogue.md#cons.safety_profile) — an exclusive
   outcome is decided only by an electorate group.

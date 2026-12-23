@@ -138,6 +138,137 @@ impl Envelope {
     pub(crate) fn expires_at_ms(&self) -> Option<u64> {
         match self.term { Term::Lease { expires_at_ms, .. } => Some(expires_at_ms), Term::Permanent => None }
     }
+
+    /// Whether `other` is the same decision: every field but the `value` bytes, which a stored record moves out when
+    /// they are over the cap ([`stored`](Self::stored)) — so a record and its inline copy are one decision (#1133).
+    pub(crate) fn same_decision(&self, other: &Envelope) -> bool {
+        self.slot == other.slot && self.term == other.term && self.lineage == other.lineage
+            && self.proposer == other.proposer && self.token == other.token && self.value_digest == other.value_digest
+    }
+
+    /// SHA-256 of the envelope encoded **without** its value: one digest for a record whether its value is inline or
+    /// content-addressed — what the split detector remembers of a record's first copy (#1133).
+    pub(crate) fn decision_digest(&self) -> [u8; 32] {
+        let stripped = Envelope { value: None, ..self.clone() };
+        crate::consensus::value_digest(&stripped.encode())
+    }
+
+    /// This envelope with its value moved out — the form evidence keeps, so a kept record costs its fields, not its value.
+    pub(crate) fn without_value(&self) -> Envelope {
+        Envelope { value: None, ..self.clone() }
+    }
+}
+
+/// What [`split_against`] finds between two decision records of one slot (#1133, step 1: detection only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PairVerdict {
+    /// One ballot, two decisions: the records differ in some field other than the value's bytes.
+    SameBallot,
+    /// A record of another value above a lower one that is still live by this node's own arrival-time rule and that
+    /// no release marker ends.
+    AboveLive,
+    /// The same value under another identity (proposer or lineage) above a lower record that is still live: not a
+    /// split of the value, but the lower holder's release cannot end the higher record.
+    SameValueOtherIdentity,
+}
+
+/// **The split predicate** (#1133 step 1), pure: whether two records of one slot, `lo` at or below `hi`, are two live
+/// decisions. `lo_released` is whether this node holds (or has seen) a release marker for `lo`'s identity;
+/// `t_hi_wall_ms` is this node's wall clock at the **first arrival** of `hi` here (its own observation, which a writer
+/// cannot move — never a stamp the record carries); `drift_ms` is `max_clock_drift_ms`.
+///
+/// - Equal ballots: [`SameBallot`](PairVerdict::SameBallot) unless they are [the same decision](Envelope::same_decision).
+/// - A renewal or an adoption keeps the identity, so nothing.
+/// - A released `lo`, or a lease `lo` that had lapsed by `t_hi + drift` — an honest successor decides only after its own
+///   clock passes the expiry, it reaches this node after it decides, and this node's clock is at most `drift` behind
+///   it — is nothing.
+/// - Otherwise the value digests decide: different, [`AboveLive`](PairVerdict::AboveLive); equal,
+///   [`SameValueOtherIdentity`](PairVerdict::SameValueOtherIdentity).
+///
+/// The drift argument holds only while `max_clock_drift_ms` bounds every pair of clocks; nothing enforces it, so a node
+/// whose clock lags by more counts an honest lease handoff here (an expected trip, named in the evidence).
+pub(crate) fn split_against(
+    lo: (u64, &Envelope), hi: (u64, &Envelope), lo_released: bool, t_hi_wall_ms: u64, drift_ms: u64,
+) -> Option<PairVerdict> {
+    let ((b_lo, e_lo), (b_hi, e_hi)) = (lo, hi);
+    if b_lo == b_hi {
+        return (!e_lo.same_decision(e_hi)).then_some(PairVerdict::SameBallot);
+    }
+    if b_lo > b_hi || e_lo.identity() == e_hi.identity() || lo_released {
+        return None;
+    }
+    let live_at_arrival = e_lo.expires_at_ms().is_none_or(|exp| t_hi_wall_ms.saturating_add(drift_ms) < exp);
+    if !live_at_arrival {
+        return None;
+    }
+    Some(if e_lo.value_digest == e_hi.value_digest { PairVerdict::SameValueOtherIdentity } else { PairVerdict::AboveLive })
+}
+
+/// What a `consensus/life/` key names, for the split detector's inbound door.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LifeKey {
+    /// A decision record: `{slot}/{ballot:016x}`.
+    Record { slot: String, ballot: u64 },
+    /// A release marker: `{slot}/end/…`.
+    Marker { slot: String },
+    /// The sentinel, a content-addressed value, or anything else under the prefix: no decision.
+    Other,
+}
+
+/// Parses a key under [`LIFE_PREFIX`]; `None` for a key outside it or whose slot does not unescape.
+pub(crate) fn parse_life_key(key: &str) -> Option<LifeKey> {
+    let rest = key.strip_prefix(LIFE_PREFIX)?;
+    let (esc, rem) = rest.split_once('/')?;
+    let slot = unescape_slot(esc)?;
+    if let Some(ballot) = parse_hex_u64(rem) {
+        return Some(LifeKey::Record { slot, ballot });
+    }
+    if rem.starts_with("end/") {
+        return Some(LifeKey::Marker { slot });
+    }
+    Some(LifeKey::Other)
+}
+
+/// A slot's decision records and the identities its release markers end, for the split detector: the
+/// `cap` **highest** records (`(ballot, envelope)`, value as stored), and how many below them were left out.
+pub(crate) struct SlotRecords {
+    pub(crate) records:    Vec<(u64, Envelope)>,
+    pub(crate) marker_ids: Vec<[u8; 32]>,
+    pub(crate) truncated:  usize,
+}
+
+/// One scan of `slot` (the cost `read_slot` already pays), keeping the `cap` highest records.
+pub(crate) fn slot_records(kv: &KvState, slot: &str, cap: usize) -> SlotRecords {
+    let mut records = Vec::new();
+    let mut marker_ids = Vec::new();
+    for (rem, bytes) in scan(kv, slot) {
+        if let Some(ballot) = parse_hex_u64(&rem) {
+            if let Some(env) = Envelope::decode(&bytes)
+                && env.slot == slot {
+                    records.push((ballot, env));
+                }
+        } else if rem.starts_with("end/")
+            && let Some((id, _)) = decode_marker(&bytes) {
+                marker_ids.push(id);
+            }
+    }
+    records.sort_by_key(|r| std::cmp::Reverse(r.0));
+    let truncated = records.len().saturating_sub(cap);
+    records.truncate(cap);
+    SlotRecords { records, marker_ids, truncated }
+}
+
+/// The record held under `slot`'s key for `ballot`, decoded — `None` for a tombstone, a missing key or bytes that are not
+/// an envelope of this slot.
+pub(crate) fn held_record(kv: &KvState, slot: &str, ballot: u64) -> Option<Envelope> {
+    let bytes = kv.store.pin().get(record_key(slot, ballot).as_str()).and_then(|e| e.data.clone())?;
+    Envelope::decode(&bytes).filter(|e| e.slot == slot)
+}
+
+/// The value of `slot` content-addressed under `digest`, when held and matching.
+pub(crate) fn held_value(kv: &KvState, slot: &str, digest: &[u8; 32]) -> Option<Bytes> {
+    kv.store.pin().get(value_key(slot, digest).as_str()).and_then(|e| e.data.clone())
+        .filter(|v| crate::consensus::value_digest(v) == *digest)
 }
 
 /// `slot` with `%` and `/` percent-encoded, so the escaped form contains no `/` and the record prefix
@@ -394,6 +525,66 @@ mod tests {
         assert_eq!(decode_marker(&encode_marker(&e)), Some((e.identity(), None)));
         let l = Envelope::new("s", Bytes::from_static(b"v"), Term::Lease { ms: 1, expires_at_ms: 77 }, 1, nid(1), 1);
         assert_eq!(decode_marker(&encode_marker(&l)), Some((l.identity(), Some(77))));
+    }
+
+    fn lease(exp: u64) -> Term { Term::Lease { ms: 1_000, expires_at_ms: exp } }
+
+    /// #1133: the split predicate. Seen failing first against a stub returning `None` (every `Some` assertion).
+    #[test]
+    fn split_against_finds_a_live_record_of_another_value_below_and_nothing_honest() {
+        let x = Envelope::new("s", Bytes::from_static(b"x"), Term::Permanent, 1, nid(1), 1);
+        let y = Envelope::new("s", Bytes::from_static(b"y"), Term::Permanent, 2, nid(2), 2);
+        assert_eq!(split_against((1, &x), (2, &y), false, 0, 0), Some(PairVerdict::AboveLive));
+        assert_eq!(split_against((1, &x), (2, &y), true, 0, 0), None, "a released lower record");
+        assert_eq!(split_against((2, &y), (1, &x), false, 0, 0), None, "the pair is ordered by the caller");
+        // A renewal (same identity, new token and window) and an adoption (the same envelope) are one decision.
+        let renewal = Envelope { token: 9, term: lease(50), ..x.clone() };
+        assert_eq!(split_against((1, &x), (2, &renewal), false, 0, 0), None);
+        assert_eq!(split_against((1, &x), (5, &x), false, 0, 0), None);
+        // The same value under another proposer and lineage (a legacy wrap by another carrier) is not a split.
+        let wrapped = Envelope::wrap_legacy("s", Bytes::from_static(b"x"), Term::Permanent, nid(3), 4, 3);
+        assert_eq!(split_against((1, &x), (3, &wrapped), false, 0, 0), Some(PairVerdict::SameValueOtherIdentity));
+        // Equal ballots: another envelope is a split; the same decision is not.
+        assert_eq!(split_against((4, &x), (4, &y), false, 0, 0), Some(PairVerdict::SameBallot));
+        assert_eq!(split_against((4, &x), (4, &x.without_value()), false, 0, 0), None);
+    }
+
+    /// N5: the lease-lapse boundary, on this node's arrival time. `exp_lo = t_hi + drift` is an honest handoff;
+    /// `exp_lo = t_hi + drift + 1` is a split — or, where the pair is honest, a clock that lags by more than the drift
+    /// bound: the clock assumption broken, not a lie (the expected trip the evidence names). Seen failing first with
+    /// the predicate planted without the lapse rule (`t_hi + drift < exp` dropped): the honest boundary counted.
+    #[test]
+    fn the_lease_lapse_boundary_is_this_nodes_arrival_time_plus_the_drift_bound() {
+        let (t_hi, drift) = (10_000u64, 500u64);
+        let y = Envelope::new("s", Bytes::from_static(b"y"), Term::Permanent, 2, nid(2), 2);
+        let at = |exp| Envelope::new("s", Bytes::from_static(b"x"), lease(exp), 1, nid(1), 1);
+        assert_eq!(split_against((1, &at(t_hi + drift)), (2, &y), false, t_hi, drift), None, "honest: lapsed by t_hi + drift");
+        assert_eq!(split_against((1, &at(t_hi + drift - 1)), (2, &y), false, t_hi, drift), None);
+        assert_eq!(split_against((1, &at(t_hi + drift + 1)), (2, &y), false, t_hi, drift), Some(PairVerdict::AboveLive),
+            "live at arrival: a split, or this node's clock lagging past the bound");
+        // A leader re-elected after its own lease lapsed: same value, a fresh lineage, the lower record lapsed.
+        let reelected = Envelope::new("s", Bytes::from_static(b"x"), lease(t_hi + 60_000), 2, nid(1), 2);
+        assert_eq!(split_against((1, &at(t_hi)), (2, &reelected), false, t_hi, drift), None);
+    }
+
+    /// N8: a content-addressed record and its inline copy are one envelope — one decision digest, the same decision.
+    #[test]
+    fn a_content_addressed_record_and_its_inline_copy_are_one_envelope() {
+        let big = Envelope::new("s", Bytes::from(vec![3u8; LIFE_VALUE_CAP + 1]), Term::Permanent, 1, nid(1), 1);
+        let (stored, _) = big.stored();
+        let stripped = Envelope::decode(&stored).expect("the stored form decodes");
+        assert!(stripped.value.is_none());
+        assert!(stripped.same_decision(&big));
+        assert_eq!(stripped.decision_digest(), big.decision_digest());
+        assert_eq!(split_against((1, &stripped), (1, &big), false, 0, 0), None);
+    }
+
+    #[test]
+    fn a_life_key_parses_to_its_slot_and_kind() {
+        assert_eq!(parse_life_key(&record_key("lock/a", 7)), Some(LifeKey::Record { slot: "lock/a".into(), ballot: 7 }));
+        assert_eq!(parse_life_key(&marker_key("lock/a", 7, &nid(1))), Some(LifeKey::Marker { slot: "lock/a".into() }));
+        assert_eq!(parse_life_key(&sentinel_key("lock/a")), Some(LifeKey::Other));
+        assert_eq!(parse_life_key("consensus/other"), None);
     }
 
     #[test]

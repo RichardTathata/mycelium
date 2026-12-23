@@ -227,6 +227,42 @@ alertable scalar, the snapshot field is the relational detail, and the diagnosis
   On a node older than 2.30.0 a conflict can also come from two concurrent proposers on a stable roster (no
   prepare phase); upgrade.
 
+### Consensus split decision
+
+- **Means:** this node holds two live decided values for one `consensus/life/` slot (#1133 step 1). The node does not
+  say who lied. Read the kind and the cause hint first:
+  - `above_live`: a record of another value above a lower record that no release marker ends and that was still live
+    when the higher one arrived here (by this node's clock plus `max_clock_drift_ms`). It is confirmed only after a
+    grace, the anti-entropy resync window plus the drift bound and at least 60 s, so a marker in flight resolves it.
+  - `same_ballot` and `against_own_acceptance`: one ballot, two decisions, on an electorate's slot. No marker makes
+    these honest, so they confirm at once.
+  - `outside_safety_profile`: the same on a slot that is not an electorate's. A healed partition or two views of a
+    changing roster produce it with no member lying.
+- **Expected trips that are not lies:** a carry conflict (also on `commit_conflicts`), CR30's carry gap with
+  `consensus_record_acceptance_group` off, a forced drop racing a retirement, two merged defaults, a partition longer
+  than the grace (the row notes the marker if it comes later; the count stands), and this node's clock lagging its
+  peers by more than `max_clock_drift_ms`. Each `above_live` row carries the drift bound and this node's
+  `kv_future_stamps`.
+- **Read:** `/stats` `consensus_split_decisions`, `consensus_split_decisions_by_kind` and
+  `consensus_split_decisions_pending`; the metric `mycelium_consensus_split_decisions_total{kind}`; the `warn!` naming
+  the slot, both ballots, the door each record came through and the quorum basis. `consensus_split_undeterminable`
+  counts pairs this node could not judge: a lower lease past its expiry plus the drift bound with no marker seen, or an
+  acceptance known only by digest. `consensus_split_same_value_other_identity` counts the same value under another
+  proposer or lineage above a live record. It is not a split, but the lower holder's release cannot end it.
+  `consensus_split_evidence_dropped` means a bound left detection incomplete.
+- **What the doors in the `warn!` mean:** `Proposed` (this node committed it), `Committed` (a COMMIT this node
+  verified, kept verbatim; it proves its signer committed that envelope once, not that it lied), `SignedCopy` (the
+  node that signed that gossip copy, which is the first holder seen and never the author), `AntiEntropy` (no writer),
+  `Unsigned` (the sender a frame without `[tls]` claims), `Restored` (a local write or WAL replay, seen by the
+  collector). The
+  evidence is in memory, bounded, and lost at a restart; the collector finds a split again while both records
+  survive. This release has no route to read it.
+- **Do:** compare across nodes. The counter is per node and partial: the collector tombstones the lower record within
+  a minute, so only a node that held both records, or accepted at that ballot, counts it. Check whether the slot's
+  roster changed or the cluster recently healed, check `kv_future_stamps` for clock skew, and confirm the work the
+  slot guards is fenced on its token. Do not quarantine a member on this count alone: attributing the record is
+  #1133's step 2.
+
 ### Consensus stalled — quorum unavailable
 
 - **Means:** proposals are timing out without committing — fewer than `⌊n/2⌋+1` voters of the
@@ -396,6 +432,15 @@ groups:
     annotations:
       summary: "Consensus timing out on {{ $labels.cluster }} (reason={{ $labels.reason }})"
       runbook: "docs/operations/diagnostics.md#consensus-stalled--quorum-unavailable"
+
+  # Two live decisions for one slot (#1133 step 1): a counter, by kind. Read the kind before acting.
+  - alert: MyceliumConsensusSplitDecision
+    expr: increase(mycelium_consensus_split_decisions_total[10m]) > 0
+    for: 1m
+    labels: { severity: warning }
+    annotations:
+      summary: "Split consensus decision on {{ $labels.instance }} (kind={{ $labels.kind }})"
+      runbook: "docs/operations/diagnostics.md#consensus-split-decision"
 
   # Split-brain double-commit (healed partition). Gauge mirrors the /stats scalar → alert on delta.
   - alert: MyceliumCommitConflict

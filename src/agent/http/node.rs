@@ -308,6 +308,17 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     #[cfg(feature = "consensus")]
     {
         body["consensus_messages_refused"] = ctx.agent_ctx.consensus_refused.to_json();
+        // #1133 step 1: split decisions this node confirmed (the total and by kind), the rows pending now, the
+        // same-value rows, the pairs it could not judge, and detection a bound left incomplete.
+        let s = &ctx.agent_ctx.split_decisions;
+        body["consensus_split_decisions"] = json!(s.confirmed_total());
+        body["consensus_split_decisions_by_kind"] = crate::agent::split_decision::SplitKind::SPLITS.iter()
+            .map(|k| (k.name().to_string(), json!(s.confirmed_of(*k))))
+            .collect::<serde_json::Map<String, serde_json::Value>>().into();
+        body["consensus_split_decisions_pending"] = json!(s.pending());
+        body["consensus_split_same_value_other_identity"] = json!(s.same_value_other_identity());
+        body["consensus_split_undeterminable"] = json!(s.undeterminable());
+        body["consensus_split_evidence_dropped"] = json!(s.dropped());
     }
     // Post-360 row E: signed caller envelopes accepted without an id (a pre-row-E gateway's — the
     // one-release window; `deprecations.md` §45), and envelopes dropped as replays.

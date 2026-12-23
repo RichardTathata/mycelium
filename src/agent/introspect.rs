@@ -218,6 +218,18 @@ impl GossipAgent {
                 self.task_ctx.decided_floor_anomaly_slots.pin().len() as u64
                     + self.task_ctx.decided_floor_anomalies_unrecorded.load(Ordering::Relaxed),
             consensus_ballot_space_exhausted: self.task_ctx.ballot_space_exhausted.load(Ordering::Relaxed),
+            #[cfg(feature = "consensus")]
+            consensus_split_decisions: self.task_ctx.split_decisions.confirmed_total(),
+            #[cfg(not(feature = "consensus"))]
+            consensus_split_decisions: 0,
+            #[cfg(feature = "consensus")]
+            consensus_split_decisions_pending: self.task_ctx.split_decisions.pending(),
+            #[cfg(not(feature = "consensus"))]
+            consensus_split_decisions_pending: 0,
+            #[cfg(feature = "consensus")]
+            consensus_split_same_value_other_identity: self.task_ctx.split_decisions.same_value_other_identity(),
+            #[cfg(not(feature = "consensus"))]
+            consensus_split_same_value_other_identity: 0,
             sys_namespace_violations:
                 self.task_ctx.sys_namespace_violations.load(Ordering::Relaxed),
             kv_future_stamps: self.task_ctx.transport_bounds.kv_future_stamps(),
