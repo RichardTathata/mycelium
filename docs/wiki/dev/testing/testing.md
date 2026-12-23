@@ -494,6 +494,18 @@ node forces the vote-first order (`…_whose_own_refusal_is_late_…`). Dropping
 proposer (a frame filter on `VoteForValue`, `VoteWithLocality` and `Vote`, letting its promises through) forces the
 refusal-first order (`…_whose_own_refusal_is_first_…`). Forcing only one order leaves the other unpinned.
 
+### The ballot key is an LWW liveness aid, not a max-register (#876, 2026-12-22)
+
+`consensus/ballot/{slot}` is written by the proposer's `raise_ballot` (higher-only, against its local copy) and by every
+voter after its acceptor fsync, unconditionally (`src/consensus.rs`, the listener's `kv_set_returning` of
+`consensus_ns::BALLOT`). Last writer wins, so a late vote from an earlier election can lower the key after a test has
+seen it high. A test premise such as "the next draw is above b′" that rests on writing the key and seeing it once is a
+flake. Put the premise in node-local state instead: the proposer's own acceptor promising b′ to another proposer
+(`prepare_slot`) refuses every own prepare at or below b′, so the draw goes above b′ whatever the key says.
+`d1_a_renewal_never_adopts_a_lower_value_over_its_own` (`src/agent/lock_lifecycle_review_tests.rs`) does this, and
+lowers the key on purpose after its wait, so it always runs the interleaving that failed. A higher-only check in the
+voter would narrow the window but not close it: no node can promise that a shared LWW key is monotonic.
+
 ## A local emit is not a delivery (2026-10-08, #568)
 
 `mesh().emit(…, SignalScope::Cluster | Group, …)` delivers to this node's own handlers through the same probabilistic
