@@ -238,3 +238,29 @@ fn a_proposed_artifact_would_bind_after_acceptance_not_by_provisioning() {
     let accepted = serde_json::to_string(&coop()).unwrap();
     assert!(!accepted.contains("proposed"), "{accepted}");
 }
+
+/// #1086 (`docs/guide/deprecations.md` §252): the co-op fixture as it stood before, with the placeholder keys
+/// `ed25519:coop-ci` and `ed25519:coop-reviewer`, is refused by the loader wire-check and `test --faults` share, naming the
+/// field — as a stem refuses it at start. The checked-in fixture carries real keys and loads. Seen failing first: the
+/// placeholder directory loaded, and wire-check counted its depots as hosts.
+#[test]
+fn the_coop_fixture_with_placeholder_keys_is_refused_by_the_loader() {
+    let real = Path::new("tests/fixtures/units/coop");
+    mycelium::faults::load_units(real).expect("the checked-in fixture carries real keys");
+    let dir = std::env::temp_dir().join(format!("mycelium-placeholder-keys-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for e in std::fs::read_dir(real).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "toml") {
+            let text = std::fs::read_to_string(&p)
+                .unwrap()
+                .replace("ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12", "ed25519:coop-ci")
+                .replace("ed25519:d759793bbc13a2819a827c76adb6fba8a49aee007f49f2d0992d99b825ad2c48", "ed25519:coop-reviewer");
+            std::fs::write(dir.join(p.file_name().unwrap()), text).unwrap();
+        }
+    }
+    let loaded = mycelium::faults::load_units(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let Err(e) = loaded else { panic!("a placeholder key is refused at load") };
+    assert!(e.contains("hosts.trusted_publishers") && e.contains("\"ed25519:coop-ci\""), "{e}");
+}

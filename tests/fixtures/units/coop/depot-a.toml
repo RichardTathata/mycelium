@@ -13,12 +13,14 @@ ttl_secs = 30
 kinds                = ["wasm-component", "blob"]
 install_budget_bytes = 8589934592
 headroom             = 0.8
-trusted_publishers   = ["ed25519:coop-ci"]
+# #1086: real keys, as every loader requires — the public halves of the suite's fixed test seeds (the publisher
+# is seed 42…42, `make stem-keys`; the reviewer is the one examples/units/provisioning names). Fixtures, not secrets.
+trusted_publishers   = ["ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12"]
 # #1060: a trusted key provides only what it is bound to; the co-op's publisher provides the route optimizer.
-publisher_namespaces = { "ed25519:coop-ci" = ["route/optimize"] }
+publisher_namespaces = { "ed25519:2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12" = ["route/optimize"] }
 # D20: a proposed entry this depot may accept; without a reviewer a proposal never loads for real here, and
 # wire-check counts this depot for a proposal only because it names one.
-trusted_reviewers    = ["ed25519:coop-reviewer"]
+trusted_reviewers    = ["ed25519:d759793bbc13a2819a827c76adb6fba8a49aee007f49f2d0992d99b825ad2c48"]
 placement_root       = "/var/lib/mycelium/artifacts"
 
 # Keep at least one optimizer alive fleet-wide, at most two — independent of demand.

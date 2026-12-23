@@ -196,6 +196,7 @@ the notice.
 | 244 | an operator or exporter reading the evidence journal or the audit chain, and a tool that counts its `grant.issue`, `grant.refuse` or `grant.revoke` records as the evaluator's decisions; a dashboard on `/stats`; a client sending a grant decision or revocation body over 64 KiB, or asking a grant for a tool name over 1 KiB | unreleased (#911) | nothing, to take the change; tell a refusal before the evaluator by its `checked` (`refused before the evaluator: {code}`); read the new `grant_decisions_refused` counter; keep a decision body under 64 KiB (`413` over it) and a tool name under 1 KiB (`400 tool_name_too_long`) | **No** — new evidence records and a new counter at run time ([§244](#244-a-grant-decision-refused-on-authority-grounds-before-the-evaluator-is-recorded-and-counted-unreleased-911)) |
 | 245 | a reader of `GET /stats` or a dashboard keyed on its fields; an operator of a node with `[persistence]` and an audit sink (a new journal file, and a start refused when it does not read); an operator who deletes kept, unverified audit records to free their slots; an `AuditSink` consumer; code reading `AuditSegments`; a tool that pins `audit.sink` rev 2 | unreleased (#995) | read `audit_held_slots`, `audit_skipped_runs_overflow` and `audit_linked_across_gap` (alert above 0) and `audit_head_journal_failed` and `audit_head_journal_stalled` and the `start()` logs naming held slots or a journal ahead of the stream; back up `{base_path}/{node}/audit/head.journal`; expect a deleted record's slot to stay skipped; read `linked_across_gap`; read `audit.sink` rev 3 | **No** — a behaviour change at a seal and at `start()`, six `/stats` fields and a field on a `#[non_exhaustive]` struct ([§245](#245-a-slot-of-the-audit-stream-that-holds-anything-but-this-nodes-record-is-never-sealed-at-auditsink-rev-3-promises-one-record-per-seq-unreleased-995)) |
 | 246 | a dashboard, alert or tool that pins `secure-single-domain` rev 7, `secure-multi-domain` rev 3 or either profile's size (26 and 33); a test or runbook that quotes a profile refusal's full text | unreleased (#1076) | move a pinned revision to rev 8 / rev 4 and a pinned size to 27 / 34; an operator under either profile does nothing: `host.install_namespaced` resolves as `host.install_signed` does, which both profiles already required | **No** — a profile revision that refuses no node the old one admitted; a refusal that already named `host.install_signed` names `host.install_namespaced` beside it ([§246](#246-the-production-profiles-require-hostinstall_namespaced-unreleased-1076)) |
+| 252 | an operator or embedder whose unit file's `[hosts]` holds, in `trusted_publishers`, `operator_publishers`, `trusted_reviewers` or a `publisher_namespaces` key, a string that is not `ed25519:<64 hex>` (a placeholder, white space around a key, `ED25519:`), read by `mycelium wire-check`, `mycelium test --faults`, `mycelium declare`, `POST /gateway/units/declare` or a stem's SIGHUP reload; an operator whose `operator_publishers` spells a trusted key in the other case | unreleased (#1086) | write every key as `ed25519:<64 hex>` (the public half of the signing key, as `mycelium-artifact` reports a line's signer) | **No** — a refusal at load, naming the field; and two spellings of one operator key now load ([§252](#252-a-hosts-key-that-is-not-an-ed25519-key-is-refused-at-load-by-every-reader-unreleased-1086)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -11235,3 +11236,54 @@ only the contents of `required` and `revision` change), no wire change, and no n
   `src/agent/host_policy.rs` (`install_namespaced`, `install_signed`, `unattached_refusal`).
 
 Wire **v12** unchanged.
+
+## 252. A `[hosts]` key that is not an Ed25519 key is refused at load, by every reader (unreleased, #1086)
+
+**What changes.** Every entry of `[hosts].trusted_publishers`, `operator_publishers` and `trusted_reviewers`, and
+every key of `[hosts].publisher_namespaces`, must be `ed25519:<64 hex>`: the lower-case prefix, no white space, then
+64 hex digits (either case). Anything else is refused by `NodeCapabilityConfig::validate`, naming the field and the key,
+in the words a stem uses (`must be ed25519:<64 hex>`, `must carry 64 hex characters`, `is not hex`). So a unit file
+that loaded before is now refused by:
+
+- `mycelium wire-check` (exit 2, as for any file that does not load) and `mycelium test --faults`;
+- `mycelium declare` and `POST /gateway/units/declare`, which answers **400 `invalid unit file`** where it answered
+  422 `hosting sections`;
+- a stem's SIGHUP reload: a key edited into a non-key after start is refused, and the reload applies nothing (the
+  egress allow-lists stay as they were); a stem already refused such a key at start.
+
+Beside the refusal, **one check is relaxed**: `operator_publishers` is compared with `trusted_publishers` as keys,
+not as strings, so `ed25519:AB…` in one and `ed25519:ab…` in the other — one key, as the stem and
+`HostsDecl::admits_non_operator` read it — now load, where before they were refused `not in
+hosts.trusted_publishers`. No authority moves: it is one key. And wire-check counts no binding and no reviewer whose
+key is not a key, even in a `Unit` built in code and never validated.
+
+**Why.** wire-check and a stem are two readers of one promise, the unit file, and read it two ways: the loader kept a
+non-key as an unparsed string, and two equal strings compared equal, so `trusted_publishers = ["ed25519:coop-ci"]`
+beside a binding of `"ed25519:coop-ci"` validated and wire-check counted the unit as a host, while a stem refused the
+same file at start. A string that is not a key promises nothing, and the loader refuses what a reader would ignore
+(ER37, [§219](#219-every-unit-file-section-refuses-an-unknown-key-in-wire-check-a-proposal-no-host-can-accept-binds-nothing-2430-engineering-review-er37-follow-up)). No counted window: no stem could
+start with such a key, apart from a `+` sign before a digit, which the stem's parser took and every loader now refuses
+(one key spelled two ways, `+f` = `0f`), so no running deployment depends on it.
+
+**Who is affected.**
+
+- A unit file with a placeholder key, read by any of the readers above — CI's own co-op fixture
+  (`tests/fixtures/units/coop/depot-{a,b}.toml`) was one and now carries real test keys.
+- An embedded, non-stem node or an SDK agent whose unit file carries a `[hosts]` table with such a key (the
+  declare route refused `[hosts]` anyway, now with a different status).
+- An operator whose `operator_publishers` spells a trusted key in the other case: it now loads.
+
+**Not covered.** `PublisherKey::parse`, which the loaded keys are compared with afterwards, is still lenient (it trims,
+and takes a `+` sign before a hex digit); every key reaching it from a file has passed the strict parser, and making
+it delegate is a follow-up. The stem's and `mycelium-artifact`'s own key parsers are unchanged: both still accept `+f`,
+and both slice the hex by bytes, so a 64-byte value holding a multi-byte character panics instead of being refused
+([#1130](https://github.com/RichardTathata/mycelium/issues/1130)).
+
+**Will the compiler tell me?** **No.** A refusal at load; source-compatible.
+
+- ***Check:*** `cargo test --lib -- a_hosts_key_that_is_not_an_ed25519_key_is_refused_by_name
+  an_operator_key_spelled_in_the_other_case_is_the_trusted_key the_load_time_key_parser_agrees_with_publisher_key_parse
+  a_placeholder_key_in_an_unvalidated_unit_hosts_and_accepts_nothing test_gateway_units_declare_one_handle_for_a_whole_unit`
+  and `cargo test --test wire_check_fixtures`.
+- **Code:** `src/capability_config.rs` (`parse_publisher_key`, `validate`, `validate_publisher_namespaces`),
+  `src/wire_check.rs` (`admits_publisher_for`, `names_a_reviewer`).

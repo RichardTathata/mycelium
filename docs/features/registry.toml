@@ -490,6 +490,8 @@ example = "compare_stem_observations"
 # agent reports them in `not_enforced` (unit-file.md § Who reads which section). The page says so.
 ids = ["concept:unit-file", "concept:wire-check", "concept:wiring-report", "concept:lane", "unit:[[lane]]",
        "unit:[[mandate]]", "unit:[[rule]]"]
+# #1086: the loader refuses a `[hosts]` key that is not `ed25519:<64 hex>`; `[hosts]` is demand provisioning's.
+links = ["unit:[hosts]"]
 
 # Reasoning and companions
 
