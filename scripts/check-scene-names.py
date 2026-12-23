@@ -7,12 +7,17 @@ leaves the code, not when the tree changes, so this check greps for each one:
 
   * every **rule id** — an event's ``rule``, and any ``<ns>.<name>`` token in a step's text or a label whose
     namespace is a rule namespace — is an id in ``docs/reference/rule-catalogue.json``;
-  * every **reason** (an event's ``reason``) appears as a quoted string literal in one of the scene's ``anchors``;
+  * every **reason** (an event's ``reason``) comes with the event's ``rule``, is one of that rule's reasons in the
+    catalogue, and appears as a quoted string literal in a **library** anchor;
   * every **key path** (a label or a step's text that starts with ``<prefix>/`` and has a ``{placeholder}`` or
-    more than one segment): its first segment and ``/`` appear in an anchor, each ``{placeholder}`` appears in an
-    anchor, and each other literal segment appears in an anchor;
-  * every **capability** a chip or a floor names (``ns/name``) appears in an anchor;
-  * every **anchor** path exists.
+    more than one segment): its first segment and ``/``, and each ``{placeholder}``, appear in a library anchor;
+    each other literal segment (the example's own names, such as ``demo``) appears in any anchor;
+  * every **capability** a chip or a floor names (``ns/name``) appears in an anchor: it is the example's own name;
+  * every **anchor** path exists, and at least one is a library file.
+
+A **library** anchor is one outside an ``examples/`` directory. The example itself is an anchor only for its own
+names: a recorder that copies a library name into the example (as ``first_stem_fleet --record`` does) must not
+let the scene pass after that name leaves the library.
 
 Usage: check-scene-names.py [scene.jsonl ...]   (default: every scene under docs/examples/scenes/)
        check-scene-names.py --root DIR [...]    (resolve paths against DIR; the test uses it)
@@ -47,16 +52,22 @@ def check(scene, root):
     catalogue = json.loads((root / "docs/reference/rule-catalogue.json").read_text(encoding="utf-8"))
     rule_ids = {r["id"] for r in catalogue["rules"]}
     rule_ns = {i.split(".", 1)[0] for i in rule_ids}
+    reasons_of = {r["id"]: {x for o in r.get("outcomes", []) for x in o.get("reasons", [])} for r in catalogue["rules"]}
     anchors = header.get("anchors") or []
     if not anchors:
         problems.append(f"{scene}: line 1: the header names no anchors to check names against")
-    text = ""
+    text = library = ""
     for a in anchors:
         p = root / a
         if not p.is_file():
             problems.append(f"{scene}: line 1: anchor {a} does not exist")
-        else:
-            text += p.read_text(encoding="utf-8") + "\n"
+            continue
+        body = p.read_text(encoding="utf-8") + "\n"
+        text += body
+        if "examples" not in Path(a).parts:
+            library += body
+    if anchors and not any("examples" not in Path(a).parts for a in anchors):
+        problems.append(f"{scene}: line 1: no anchor is a library file, so no library name can be checked")
 
     def where(line):
         return f"{scene}: line {line}"
@@ -74,12 +85,12 @@ def check(scene, root):
             segments = rest.split("/")
             if len(segments) < 2 and not PLACEHOLDER.search(rest):
                 continue  # a capability (ns/name), checked as one when a chip or floor names it
-            if f"{first}/" not in text:
-                problems.append(f"{where(line)}: key path {m.group(0)}: the prefix {first}/ is in no anchor")
+            if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(first)}/", library):
+                problems.append(f"{where(line)}: key path {m.group(0)}: the prefix {first}/ is in no library anchor")
             for seg in segments:
                 for ph in PLACEHOLDER.findall(seg):
-                    if ph not in text:
-                        problems.append(f"{where(line)}: key path {m.group(0)}: the placeholder {ph} is in no anchor")
+                    if ph not in library:
+                        problems.append(f"{where(line)}: key path {m.group(0)}: the placeholder {ph} is in no library anchor")
                 lit = PLACEHOLDER.sub("", seg)
                 if lit and not re.search(rf"\b{re.escape(lit)}\b", text):
                     problems.append(f"{where(line)}: key path {m.group(0)}: the segment {lit} is in no anchor")
@@ -100,8 +111,14 @@ def check(scene, root):
             rule(line, e["rule"])
         if isinstance((e.get("set") or {}).get("rule"), str):
             rule(line, e["set"]["rule"])
-        if isinstance(e.get("reason"), str) and f'"{e["reason"]}"' not in text:
-            problems.append(f"{where(line)}: reason {e['reason']} is not a string literal in any anchor")
+        if isinstance(e.get("reason"), str):
+            reason, rid = e["reason"], e.get("rule") or (e.get("set") or {}).get("rule")
+            if not isinstance(rid, str):
+                problems.append(f"{where(line)}: reason {reason} has no rule to belong to")
+            elif rid in reasons_of and reason not in reasons_of[rid]:
+                problems.append(f"{where(line)}: reason {reason} is not one of {rid}'s reasons in the catalogue")
+            if f'"{reason}"' not in library:
+                problems.append(f"{where(line)}: reason {reason} is not a string literal in any library anchor")
         for k in ("label", "text"):
             if isinstance(e.get(k), str):
                 prose(line, e[k])

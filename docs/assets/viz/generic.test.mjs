@@ -140,6 +140,9 @@ for (const [what, mutate, msg] of [
   ['an unknown glyph kind', (s) => { s.header.components[0].kind = 'robot'; }, /not a glyph kind/],
   ['a step with no alt', (s) => { s.header.steps[0].alt = ' '; }, /no alt text/],
   ['time going backwards in seq order', (s) => { s.events[1].t = -1; }, /no time|backwards/],
+  ['a keyframe that is not the fold of the events before it', (s) => {
+    s.events.push({ t: 20, seq: 3, ev: 'keyframe', state: { comps: { a: { visible: true }, b: { visible: false } }, decos: {}, step: 1, labels: {}, note: null } });
+  }, /keyframe at seq 3 is not the fold/],
   ['thirteen glyphs at once', (s) => { for (let i = 0; i < 11; i++) s.header.components.push({ id: `n${i}`, kind: 'node', x: 0.5, y: 0.5 }); }, /cap is 12/],
 ]) {
   test(`refused: ${what}`, () => {
@@ -148,6 +151,11 @@ for (const [what, mutate, msg] of [
   });
 }
 test('accepted: the base scene', () => { R.prepare(base()); });
+test('accepted: a keyframe that is the fold of the events before it', () => {
+  const s = base();
+  s.events.push({ t: 20, seq: 3, ev: 'keyframe', state: { comps: { a: { visible: true }, b: { visible: true } }, decos: {}, step: 1, labels: {}, note: null } });
+  R.prepare(s);
+});
 
 if (failures) { console.log(`${failures} failed`); process.exit(1); }
 console.log('generic renderer: all passed');

@@ -534,6 +534,8 @@ jobs:
       # The object-store adapter against that bucket, plus clippy with every feature.
       - run: cargo test -p mycelium-wasm-host --features object_store,stem object_store_source -- --nocapture
       - run: cargo clippy -p mycelium-wasm-host --all-targets --features object_store,stem -- -D warnings
+      # The recorder's checks, fed runs that go wrong (no node starts); the run below then records for real.
+      - run: cargo test -p mycelium-wasm-host --examples
       - name: Beginner stem fleet and declaration consumer
         run: |
           export_dir="$RUNNER_TEMP/first-stem-fleet"

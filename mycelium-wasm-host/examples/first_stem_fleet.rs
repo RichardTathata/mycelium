@@ -219,7 +219,10 @@ name = "echo"
     // --8<-- [start:call]
     let provider = settled[0].clone();
     if let Some(r) = &recorder {
-        r.lock().unwrap().push(flow::Obs::Call(provider.clone()));
+        // Take every decision made so far first, so none made before the call is stamped after it.
+        let mut r = r.lock().unwrap();
+        r.observe(&seed, &filter);
+        r.push(flow::Obs::Call(provider.clone()));
     }
     let reply = seed
         .service()
@@ -298,7 +301,10 @@ name = "echo"
     let (dead_agent, dead_stem) = fleet.remove(victim);
     let removed = dead_agent.node_id().clone();
     if let Some(r) = &recorder {
-        r.lock().unwrap().push(flow::Obs::Stopped(removed.clone()));
+        // Take every decision made before the stop first, so none can be read as the standby's answer to it.
+        let mut r = r.lock().unwrap();
+        r.observe(&seed, &filter);
+        r.push(flow::Obs::Stopped(removed.clone()));
     }
     dead_stem.stop().await;
     dead_agent.shutdown().await;
@@ -465,144 +471,25 @@ mod flow {
             }
         }
 
-        /// Lay the observations out as a trace, check it shows what the page claims, and write it to `path`.
+        /// Lay the observations out as a trace, check it shows what the page claims, and write it to `path`, through
+        /// a temporary file renamed into place only once every check has passed.
         pub fn finish(&self, path: &Path) -> Result<String, String> {
-            let victim = self
-                .obs
-                .iter()
-                .find_map(|(_, o)| if let Obs::Stopped(n) = o { self.index(n) } else { None })
-                .ok_or("no stem was stopped")?;
+            let ids: Vec<NodeId> = self.stems.iter().map(|(n, _)| n.clone()).collect();
+            let run = compose(&self.obs, &ids)?;
             let scene = std::fs::read_to_string(SCENE).map_err(|e| format!("{SCENE}: {e}"))?;
             let mut header: Value = serde_json::from_str(scene.lines().next().unwrap_or("")).map_err(|e| format!("{SCENE}: line 1: {e}"))?;
-            let names: Vec<String> = (0..self.stems.len()).map(|i| format!("stem-{i}")).collect();
-            let id = |i: usize| format!("s{i}");
 
-            let mut lay = Lay::default();
-            let mut step = 1u32;
-            let mut steps: Vec<(u32, u64, String)> = vec![(1, 0, "cat".into())];
-            lay.push(0, json!({"ev": "step", "n": 1}), 0);
-            let (mut elected, mut providers, mut floor_met_before_stop, mut stopped) = (vec![false; self.stems.len()], Vec::<usize>::new(), false, false);
-            let (mut saw_catalogue, mut lowest_after_stop, mut reheal_by) = (Vec::new(), None::<usize>, None::<usize>);
-            let mut rules = BTreeSet::new();
-            let (mut first_elected, mut start_rule, mut reheal_rule) = (String::new(), String::new(), String::new());
-            for (ms, o) in &self.obs {
-                let ms = *ms;
-                // A step begins at the first observation of what it shows, in order; one out of order ends no step,
-                // so a run that skips a step fails the check below.
-                let next = match o {
-                    Obs::Decision { rule, reason, .. } if step == 1 && rule == "prov.self_election" && reason == "elected" => Some(2),
-                    Obs::Decision { rule, reason, .. } if step == 2 && is_start(rule, reason) => Some(3),
-                    Obs::Decision { rule, reason, .. } if step == 3 && rule == "prov.install" && reason == "completed" => Some(4),
-                    Obs::Stopped(_) if step == 4 => Some(5),
-                    Obs::Decision { stem, rule, reason } if step == 5 && *stem != victim && rule == "prov.self_election" && reason == "elected" => Some(6),
-                    _ => None,
-                };
-                if let Some(n) = next {
-                    let at = match o { Obs::Decision { stem, .. } => id(*stem), Obs::Stopped(_) => id(victim), _ => "seed".into() };
-                    let t = lay.begin_step();
-                    lay.push(t, json!({"ev": "step", "n": n}), ms);
-                    steps.push((n, t, at));
-                    step = n;
-                }
-                match o {
-                    Obs::Catalogue(i) => {
-                        if step == 1 { saw_catalogue.push(names[*i].clone()); }
-                        lay.msg("gossip", "cat", &id(*i), json!({"label": CATALOGUE_KEY}), ms);
-                    }
-                    Obs::Decision { stem, rule, reason } => {
-                        rules.insert(rule.clone());
-                        let on = id(*stem);
-                        if rule == "prov.self_election" {
-                            if elected[*stem] { continue; }
-                            elected[*stem] = true;
-                            if first_elected.is_empty() { first_elected = names[*stem].clone(); }
-                            lay.state(&on, json!({"set": {"elected": true}, "rule": rule, "reason": reason}), ms);
-                        } else if is_start(rule, reason) {
-                            if step == 3 && start_rule.is_empty() { start_rule = format!("{rule}: {reason}"); }
-                            if step == 6 && reheal_rule.is_empty() { reheal_rule = format!("{rule}: {reason}"); }
-                            let t = lay.msg("install", "cat", &on, json!({"label": "demo/echo", "rule": rule, "reason": reason}), ms);
-                            lay.push(t + GLIDE_MS, json!({"ev": "state", "on": on, "deco": "chip", "set": {"fill": "installing"}}), ms);
-                        } else if rule == "prov.install" {
-                            let fill = if reason == "completed" { "filled" } else { "none" };
-                            if stopped && reason == "completed" && *stem != victim { reheal_by.get_or_insert(*stem); }
-                            lay.state(&on, json!({"deco": "chip", "set": {"fill": fill}, "rule": rule, "reason": reason}), ms);
-                        } else if rule == "prov.shed" {
-                            elected[*stem] = false;
-                            lay.state(&on, json!({"set": {"elected": false}, "rule": rule, "reason": reason}), ms);
-                            lay.state(&on, json!({"deco": "chip", "set": {"fill": "none"}}), ms);
-                        } else {
-                            lay.state(&on, json!({"rule": rule, "reason": reason}), ms);
-                        }
-                    }
-                    Obs::Providers(now) => {
-                        let mut last = None;
-                        for j in now.iter().filter(|j| !providers.contains(j)) {
-                            last = Some(lay.msg("gossip", &id(*j), "seed", json!({"label": ADVERT_KEY}), ms));
-                        }
-                        let t = last.map_or_else(|| lay.cursor(), |t| t + GLIDE_MS);
-                        lay.push(t, json!({"ev": "state", "on": "stems", "deco": "floor", "set": {"count": now.len()}}), ms);
-                        providers = now.clone();
-                        if !stopped && providers.len() >= 2 { floor_met_before_stop = true; }
-                        if stopped { lowest_after_stop = Some(lowest_after_stop.map_or(providers.len(), |l: usize| l.min(providers.len()))); }
-                    }
-                    Obs::Call(n) => {
-                        let to = self.index(n).map(id).ok_or("the called node is not a stem")?;
-                        lay.msg("call", "seed", &to, json!({"label": "hello stem"}), ms);
-                    }
-                    Obs::Reply(n) => {
-                        let from = self.index(n).map(id).ok_or("the called node is not a stem")?;
-                        lay.msg("receipt", &from, "seed", json!({"label": "hello stem"}), ms);
-                    }
-                    Obs::Stopped(_) => {
-                        stopped = true;
-                        elected[victim] = false;
-                        lay.state(&id(victim), json!({"set": {"dead": true, "elected": false}}), ms);
-                        lay.push(lay.cursor(), json!({"ev": "state", "on": id(victim), "deco": "chip", "set": {"fill": "none"}}), ms);
-                    }
-                }
-            }
-
-            // ── what the page claims, checked against what was seen ──
-            if step != 6 {
-                return Err(format!("the run reached step {step} of 6 in order ({} observations)", self.obs.len()));
-            }
-            if !floor_met_before_stop {
-                return Err("the seed never resolved two providers before a stem stopped".into());
-            }
-            let Some(standby) = reheal_by else {
-                return Err("after the stop, no other stem completed an install".into());
-            };
-            if providers.len() != 2 || providers.contains(&victim) {
-                return Err(format!("at the end the seed resolves {providers:?}, not two providers without the stopped stem"));
-            }
-            for r in &rules {
-                if !mycelium_wasm_host::rules::RULES.iter().any(|d| d.id == r) {
-                    return Err(format!("{r} is not in the wasm host's rule table"));
-                }
-            }
-
-            // ── the header: the authored scene's layout, this run's steps and provenance ──
-            let gap = match lowest_after_stop {
-                Some(n) if n < 2 => format!("the seed's view dropped to {n} provider{}", if n == 1 { "" } else { "s" }),
-                _ => "the standby recovered between the recorder's looks, so no gap was seen".into(),
-            };
-            let alts = [
-                format!("The seed's librarian publishes the signed demo/echo entry; {} saw it in their KV as {CATALOGUE_KEY} during this step.", list(&saw_catalogue)),
-                format!("No provider is live, so the fleet is below its floor of two; {first_elected} elects itself first (prov.self_election: elected)."),
-                format!("An elected stem starts installing demo/echo from the signed catalogue ({start_rule}). The chip is dashed while it installs."),
-                "An install completes (prov.install: completed), its advertisement reaches the seed, and the seed calls demo/echo by discovery and gets hello stem back. The seed resolved two providers before the next step.".to_string(),
-                format!("The example stops {}; {gap}.", names[victim]),
-                format!("{} elects itself and installs the same signed entry ({reheal_rule}); the seed resolves two providers again, neither of them {}.", names[standby], names[victim]),
-            ];
+            let (steps, alts) = (&run.steps, &run.alts);
             let authored = header["steps"].as_array().cloned().unwrap_or_default();
             let label = |n: u32| authored.get(n as usize - 1).and_then(|s| s["label"].as_str()).unwrap_or("step").to_string();
             header["steps"] = Value::Array(steps.iter().map(|(n, t, at)| json!({"n": n, "label": label(*n), "t": t, "at": at, "alt": alts[*n as usize - 1]})).collect());
             header["source"] = json!("recorded");
             header["title"] = json!("A stem fleet grows the capability it lacks, and re-heals it (one recorded run)");
             header["build"] = json!({
-                "commit": std::env::var("MYCELIUM_TRACE_GIT_SHA").ok(),
+                "commit": sha_env("MYCELIUM_TRACE_GIT_SHA").or_else(|| sha_env("GITHUB_SHA")),
+                "pr_head": sha_env("MYCELIUM_TRACE_PR_HEAD_SHA"),
                 "version": env!("CARGO_PKG_VERSION"),
-                "features": [],
+                "features": features(),
                 "target": format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
                 "rustc": Value::Null,
             });
@@ -612,21 +499,197 @@ mod flow {
                 "time": "observation order, laid out at the vocabulary's timings; obs_ms is the recorder's elapsed ms at each observation",
             });
             header["run"] = json!(format!("cargo run -p mycelium-wasm-host --example first_stem_fleet -- --record {}", path.display()));
-            let events = lay.finish();
+            let events = &run.events;
             let duration = events.last().map_or(0, |e| e["t"].as_u64().unwrap_or(0)) + GLIDE_MS + HOLD_MS;
             header["duration_ms"] = json!(duration);
             let mut out = serde_json::to_string(&header).map_err(|e| e.to_string())?;
             out.push('\n');
-            for e in &events {
+            for e in events {
                 out.push_str(&serde_json::to_string(e).map_err(|e| e.to_string())?);
                 out.push('\n');
             }
-            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            }
-            std::fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))?;
+            write_atomically(path, &out)?;
             Ok(format!("{} events over {:.1} s of scene time, from {} observations and {} decisions", events.len(), duration as f64 / 1000.0, self.obs.len(), self.decisions_seen))
         }
+    }
+
+    /// What one run of observations shows, laid out as events, with the page's claims checked. Pure: the tests
+    /// below feed it runs that go wrong.
+    #[derive(Debug)]
+    pub struct Run {
+        pub steps: Vec<(u32, u64, String)>,
+        pub alts: Vec<String>,
+        pub events: Vec<Value>,
+    }
+
+    pub fn compose(obs: &[(u64, Obs)], stems: &[NodeId]) -> Result<Run, String> {
+        let index = |n: &NodeId| stems.iter().position(|s| s == n);
+        let victim = obs
+            .iter()
+            .find_map(|(_, o)| if let Obs::Stopped(n) = o { index(n) } else { None })
+            .ok_or("no stem was stopped")?;
+        let names: Vec<String> = (0..stems.len()).map(|i| format!("stem-{i}")).collect();
+        let id = |i: usize| format!("s{i}");
+
+        let mut lay = Lay::default();
+        let mut step = 1u32;
+        let mut steps: Vec<(u32, u64, String)> = vec![(1, 0, "cat".into())];
+        lay.push(0, json!({"ev": "step", "n": 1}), 0);
+        let (mut elected, mut providers, mut floor_met_before_stop, mut stopped) = (vec![false; stems.len()], Vec::<usize>::new(), false, false);
+        let (mut saw_catalogue, mut lowest_after_stop, mut reheal_by) = (Vec::new(), None::<usize>, None::<usize>);
+        let mut rules = BTreeSet::new();
+        let (mut first_elected, mut start_rule, mut reheal_rule) = (String::new(), String::new(), String::new());
+        let mut reheal_elected = victim;
+        for (ms, o) in obs {
+            let ms = *ms;
+            // A step begins at the first observation of what it shows, in order; one out of order ends no step,
+            // so a run that skips a step fails the check below.
+            let next = match o {
+                Obs::Decision { rule, reason, .. } if step == 1 && rule == "prov.self_election" && reason == "elected" => Some(2),
+                Obs::Decision { rule, reason, .. } if step == 2 && is_start(rule, reason) => Some(3),
+                Obs::Decision { rule, reason, .. } if step == 3 && rule == "prov.install" && reason == "completed" => Some(4),
+                Obs::Stopped(_) if step == 4 => Some(5),
+                Obs::Decision { stem, rule, reason } if step == 5 && *stem != victim && rule == "prov.self_election" && reason == "elected" => Some(6),
+                _ => None,
+            };
+            if let (Some(6), Obs::Decision { stem, .. }) = (next, o) {
+                reheal_elected = *stem;
+            }
+            if let Some(n) = next {
+                let at = match o { Obs::Decision { stem, .. } => id(*stem), Obs::Stopped(_) => id(victim), _ => "seed".into() };
+                let t = lay.begin_step();
+                lay.push(t, json!({"ev": "step", "n": n}), ms);
+                steps.push((n, t, at));
+                step = n;
+            }
+            match o {
+                Obs::Catalogue(i) => {
+                    if step == 1 { saw_catalogue.push(names[*i].clone()); }
+                    lay.msg("gossip", "cat", &id(*i), json!({"label": CATALOGUE_KEY}), ms);
+                }
+                Obs::Decision { stem, rule, reason } => {
+                    rules.insert(rule.clone());
+                    let on = id(*stem);
+                    if rule == "prov.self_election" {
+                        if elected[*stem] { continue; }
+                        elected[*stem] = true;
+                        if first_elected.is_empty() { first_elected = names[*stem].clone(); }
+                        lay.state(&on, json!({"set": {"elected": true}, "rule": rule, "reason": reason}), ms);
+                    } else if is_start(rule, reason) {
+                        if step == 3 && start_rule.is_empty() { start_rule = format!("{rule}: {reason}"); }
+                        if step == 6 && reheal_rule.is_empty() { reheal_rule = format!("{rule}: {reason}"); }
+                        let t = lay.msg("install", "cat", &on, json!({"label": "demo/echo", "rule": rule, "reason": reason}), ms);
+                        lay.push(t + GLIDE_MS, json!({"ev": "state", "on": on, "deco": "chip", "set": {"fill": "installing"}}), ms);
+                    } else if rule == "prov.install" {
+                        let fill = if reason == "completed" { "filled" } else { "none" };
+                        if stopped && reason == "completed" && *stem != victim { reheal_by.get_or_insert(*stem); }
+                        lay.state(&on, json!({"deco": "chip", "set": {"fill": fill}, "rule": rule, "reason": reason}), ms);
+                    } else if rule == "prov.shed" {
+                        elected[*stem] = false;
+                        lay.state(&on, json!({"set": {"elected": false}, "rule": rule, "reason": reason}), ms);
+                        lay.state(&on, json!({"deco": "chip", "set": {"fill": "none"}}), ms);
+                    } else {
+                        lay.state(&on, json!({"rule": rule, "reason": reason}), ms);
+                    }
+                }
+                Obs::Providers(now) => {
+                    let mut last = None;
+                    for j in now.iter().filter(|j| !providers.contains(j)) {
+                        last = Some(lay.msg("gossip", &id(*j), "seed", json!({"label": ADVERT_KEY}), ms));
+                    }
+                    let t = last.map_or_else(|| lay.cursor(), |t| t + GLIDE_MS);
+                    lay.push(t, json!({"ev": "state", "on": "stems", "deco": "floor", "set": {"count": now.len()}}), ms);
+                    providers = now.clone();
+                    if !stopped && providers.len() >= 2 { floor_met_before_stop = true; }
+                    if stopped { lowest_after_stop = Some(lowest_after_stop.map_or(providers.len(), |l: usize| l.min(providers.len()))); }
+                }
+                Obs::Call(n) => {
+                    let to = index(n).map(id).ok_or("the called node is not a stem")?;
+                    lay.msg("call", "seed", &to, json!({"label": "hello stem"}), ms);
+                }
+                Obs::Reply(n) => {
+                    let from = index(n).map(id).ok_or("the called node is not a stem")?;
+                    lay.msg("receipt", &from, "seed", json!({"label": "hello stem"}), ms);
+                }
+                Obs::Stopped(_) => {
+                    stopped = true;
+                    elected[victim] = false;
+                    lay.state(&id(victim), json!({"set": {"dead": true, "elected": false}}), ms);
+                    lay.push(lay.cursor(), json!({"ev": "state", "on": id(victim), "deco": "chip", "set": {"fill": "none"}}), ms);
+                }
+            }
+        }
+
+        // ── what the page claims, checked against what was seen ──
+        if step != 6 {
+            return Err(format!("the run reached step {step} of 6 in order ({} observations)", obs.len()));
+        }
+        if !floor_met_before_stop {
+            return Err("the seed never resolved two providers before a stem stopped".into());
+        }
+        let Some(standby) = reheal_by else {
+            return Err("after the stop, no other stem completed an install".into());
+        };
+        if providers.len() != 2 || providers.contains(&victim) {
+            return Err(format!("at the end the seed resolves {providers:?}, not two providers without the stopped stem"));
+        }
+        for r in &rules {
+            if !mycelium_wasm_host::rules::RULES.iter().any(|d| d.id == r) {
+                return Err(format!("{r} is not in the wasm host's rule table"));
+            }
+        }
+
+        // ── each step's text, from what this run showed ──
+        let gap = match lowest_after_stop {
+            Some(n) if n < 2 => format!("the seed's view dropped to {n} provider{}", if n == 1 { "" } else { "s" }),
+            _ => "the standby recovered between the recorder's looks, so no gap was seen".into(),
+        };
+        let alts = [
+            format!("The seed's librarian publishes the signed demo/echo entry, and it reached the KV of {} as {CATALOGUE_KEY} during this step.", list(&saw_catalogue)),
+            format!("No provider is live, so the fleet is below its floor of two; {first_elected} elects itself first (prov.self_election: elected)."),
+            format!("An elected stem starts installing demo/echo from the signed catalogue ({start_rule}). The unit file declares a requirement for demo/echo as well as the floor, so either pass may start it: the demand pass (prov.demand_response) while no provider is live, the floor pass (prov.presence_floor) while fewer than two are. The chip is dashed while it installs."),
+            "An install completes (prov.install: completed), its advertisement reaches the seed, and the seed calls demo/echo by discovery and gets hello stem back. The seed resolved two providers before the next step.".to_string(),
+            format!("The example stops {}; {gap}.", names[victim]),
+            if reheal_elected == standby {
+                format!("{} elects itself and installs the same signed entry ({reheal_rule}); the seed resolves two providers again, neither of them {}.", names[standby], names[victim])
+            } else {
+                format!("{} elects itself, and {} completes an install of the same signed entry ({reheal_rule}); the seed resolves two providers again, neither of them {}.", names[reheal_elected], names[standby], names[victim])
+            },
+        ];
+        Ok(Run { steps, alts: alts.to_vec(), events: lay.finish() })
+    }
+
+    /// A commit id from the environment, if it is set and looks like one.
+    fn sha_env(name: &str) -> Option<String> {
+        std::env::var(name).ok().filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+
+    /// The crate features this example was built with (the ones the wasm host declares).
+    fn features() -> Vec<&'static str> {
+        [
+            ("stem", cfg!(feature = "stem")),
+            ("gateway", cfg!(feature = "gateway")),
+            ("llm", cfg!(feature = "llm")),
+            ("object_store", cfg!(feature = "object_store")),
+            ("compliance", cfg!(feature = "compliance")),
+        ]
+        .into_iter()
+        .filter_map(|(f, on)| on.then_some(f))
+        .collect()
+    }
+
+    /// Write `path` through a temporary file beside it, renamed into place; a failure leaves nothing at `path`.
+    pub fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        let name = path.file_name().ok_or("--record needs a file name")?.to_string_lossy();
+        let tmp = path.with_file_name(format!(".{name}.tmp"));
+        std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("{}: {e}", path.display())
+        })
     }
 
     fn list(names: &[String]) -> String {
@@ -708,5 +771,119 @@ mod flow {
             self.events.sort_by_key(|(t, n, _)| (*t, *n));
             self.events.into_iter().enumerate().map(|(i, (_, _, mut e))| { e["seq"] = json!(i + 1); e }).collect()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The recorder's checks, fed runs that go wrong (`cargo test -p mycelium-wasm-host --examples`; no node
+    //! starts). Each would let a broken run through if its check were missing.
+    use super::flow::{Obs, compose, write_atomically};
+    use mycelium::NodeId;
+
+    fn stems() -> Vec<NodeId> {
+        (0..3).map(|i| NodeId::new("127.0.0.1", 9100 + i).unwrap()).collect()
+    }
+    fn d(stem: usize, rule: &str, reason: &str) -> Obs {
+        Obs::Decision { stem, rule: rule.into(), reason: reason.into() }
+    }
+    /// A run that shows what the page claims: stem-0 and stem-1 install, stem-0 stops, stem-2 restores the floor.
+    fn good() -> Vec<Obs> {
+        let n = stems();
+        vec![
+            Obs::Catalogue(0), Obs::Catalogue(1), Obs::Catalogue(2),
+            d(0, "prov.self_election", "elected"), d(0, "prov.demand_response", "unmet_demand_live"),
+            d(1, "prov.self_election", "elected"), d(1, "prov.demand_response", "unmet_demand_live"),
+            d(0, "prov.install", "completed"), d(1, "prov.install", "completed"),
+            Obs::Providers(vec![0, 1]), Obs::Call(n[0].clone()), Obs::Reply(n[0].clone()),
+            Obs::Stopped(n[0].clone()), Obs::Providers(vec![1]),
+            d(2, "prov.self_election", "elected"), d(2, "prov.presence_floor", "below_floor"),
+            d(2, "prov.install", "completed"), Obs::Providers(vec![1, 2]),
+        ]
+    }
+    fn run(obs: Vec<Obs>) -> Result<super::flow::Run, String> {
+        let timed: Vec<(u64, Obs)> = obs.into_iter().enumerate().map(|(i, o)| (i as u64 * 100, o)).collect();
+        compose(&timed, &stems())
+    }
+
+    #[test]
+    fn a_run_that_shows_every_step_passes() {
+        let r = run(good()).unwrap();
+        assert_eq!(r.steps.iter().map(|s| s.0).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6]);
+        assert!(r.alts[2].contains("prov.demand_response: unmet_demand_live"), "{}", r.alts[2]);
+        assert!(r.alts[5].contains("prov.presence_floor: below_floor"), "{}", r.alts[5]);
+    }
+
+    #[test]
+    fn a_run_with_no_stop_fails() {
+        let obs: Vec<Obs> = good().into_iter().filter(|o| !matches!(o, Obs::Stopped(_))).collect();
+        assert!(run(obs).unwrap_err().contains("no stem was stopped"));
+    }
+
+    #[test]
+    fn a_run_where_no_other_stem_reinstalls_fails() {
+        let mut obs = good();
+        obs.truncate(obs.len() - 2); // stem-2 elects and starts, but never completes
+        obs.push(Obs::Providers(vec![1, 2]));
+        assert!(run(obs).unwrap_err().contains("no other stem completed an install"));
+    }
+
+    #[test]
+    fn a_run_whose_steps_come_out_of_order_fails() {
+        // The stop is seen before any install completes: step 5 would come before step 4.
+        let mut obs = good();
+        let stop = obs.iter().position(|o| matches!(o, Obs::Stopped(_))).unwrap();
+        let stopped = obs.remove(stop);
+        obs.insert(7, stopped);
+        assert!(run(obs).unwrap_err().contains("reached step 4 of 6"));
+    }
+
+    #[test]
+    fn a_run_that_ends_with_the_stopped_stem_still_resolved_fails() {
+        let mut obs = good();
+        *obs.last_mut().unwrap() = Obs::Providers(vec![0, 2]);
+        assert!(run(obs).unwrap_err().contains("not two providers without the stopped stem"));
+    }
+
+    #[test]
+    fn a_run_that_never_met_the_floor_before_the_stop_fails() {
+        let obs: Vec<Obs> = good().into_iter().map(|o| match o {
+            Obs::Providers(p) if p == [0, 1] => Obs::Providers(vec![0]),
+            o => o,
+        }).collect();
+        assert!(run(obs).unwrap_err().contains("never resolved two providers before a stem stopped"));
+    }
+
+    #[test]
+    fn an_election_before_the_stop_is_not_the_re_heal() {
+        // stem-2 elects before the stop and never again: step 6 must not be reached by it.
+        let mut obs = good();
+        let stop = obs.iter().position(|o| matches!(o, Obs::Stopped(_))).unwrap();
+        let late: Vec<Obs> = obs.drain(stop + 2..).collect();
+        obs.insert(stop, late[0].clone());
+        obs.push(Obs::Providers(vec![1, 2]));
+        assert!(run(obs).unwrap_err().contains("reached step 5"));
+    }
+
+    #[test]
+    fn a_rule_the_wasm_host_does_not_have_fails() {
+        let mut obs = good();
+        obs.insert(3, d(1, "prov.no_such_rule", "made_up"));
+        assert!(run(obs).unwrap_err().contains("prov.no_such_rule is not in the wasm host's rule table"));
+    }
+
+    #[test]
+    fn a_trace_is_written_whole_or_not_at_all() {
+        let dir = std::env::temp_dir().join(format!("first-stem-fleet-test-{}", std::process::id()));
+        let path = dir.join("trace.jsonl");
+        write_atomically(&path, "one\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\n");
+        // A path that cannot be written: nothing is left behind, not even the temporary file.
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(blocked.join("x")).unwrap();
+        assert!(write_atomically(&blocked, "two\n").is_err());
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left.len(), 2, "only the trace and the blocking directory remain: {left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

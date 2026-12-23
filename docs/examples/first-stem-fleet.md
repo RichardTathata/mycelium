@@ -94,8 +94,11 @@ echoes `hello stem`; `wire-check` says the three declarations can host the floor
 to a unit that declares WASM hosting; and, after one hosting stem stops, the seed again resolves two providers,
 none of them the stopped one, and both remaining stems host. With `--record`, the recorder also checks that the
 six walkthrough steps were seen in order, that the seed resolved two providers before the stop, and that a stem
-other than the stopped one completed an install after it; it exits non-zero otherwise. What it prints beyond
-those lines (the declaration, the export path) is not checked.
+other than the stopped one completed an install after it; it exits non-zero otherwise, and leaves no trace. The
+example's tests feed those checks runs that go wrong, so each is shown to fail. Recording only reads: each stem's
+decisions go to a sink the recorder taps, and a decision sink never changes a decision, so `--record` runs the
+same fleet as the plain command. What it prints beyond those lines (the declaration, the export path) is not
+checked.
 
 **What is a stand-in.** Everything runs in one process on loopback: four nodes (the seed and three stems) share
 one runtime, so no message crosses a machine boundary. The component is a checked-in echo fixture, signed with a
@@ -144,13 +147,17 @@ ceiling of two:
 
 1. `[[presence]]` is the band: `min_providers` is the floor, `max_providers` the ceiling.
 2. `publisher_namespaces` limits what the trusted key may provide; an entry it signs for another name is refused.
+3. `[[requirement]]` says the fleet itself wants `demo/echo`. Each provisioning round runs two passes: the demand
+   pass answers a requirement no live provider meets (`prov.demand_response`), and the floor pass keeps the band's
+   floor (`prov.presence_floor`). Declaring both is what makes step 3 start on demand and step 6 on the floor.
 
 ### ② Stems see the gap and elect themselves {#step-2}
 
 <a class="flow-step" href="#fleet-flow" data-flow-step="2">▶ Show this step</a>
 
-Each stem runs a provisioning round on its own tick. With no provider live, the fleet is below its floor, so the
-round asks `prov.self_election`; here it always elects. The chevron marks a stem that took the job.
+Each stem runs a provisioning round on its own tick. With no provider live, the requirement is unmet and the fleet
+is below its floor, so the round asks `prov.self_election`; here it always elects. The chevron marks a stem that
+took the job.
 
 ```rust title="mycelium-wasm-host/examples/first_stem_fleet.rs"
 --8<-- "mycelium-wasm-host/examples/first_stem_fleet.rs:stems"
@@ -164,8 +171,9 @@ round asks `prov.self_election`; here it always elects. The chevron marks a stem
 <a class="flow-step" href="#fleet-flow" data-flow-step="3">▶ Show this step</a>
 
 The elected stem resolves the catalogue entry, checks that a trusted publisher bound to `demo/echo` signed it,
-and starts installing it (`prov.presence_floor`, reason `below_floor`). The chip is dashed while the install
-runs and the component's probe has not yet passed.
+and starts installing it. No provider is live, so the requirement is unmet, and the demand pass, which runs
+before the floor pass in each round, starts the install (`prov.demand_response`, reason `unmet_demand_live`).
+The chip is dashed while the install runs and the component's probe has not yet passed.
 
 ### ④ Serve: advertise, discover, call {#step-4}
 
@@ -202,8 +210,10 @@ fleet is below its floor again.
 
 <a class="flow-step" href="#fleet-flow" data-flow-step="6">▶ Show this step</a>
 
-The standby stem's next round sees one provider against a floor of two, elects itself, and installs the same
-signed entry; the seed resolves two providers again. The example only waits for it.
+The standby stem's next round sees one provider against a floor of two. The requirement is met (one provider is
+live), so this time the floor pass starts the install (`prov.presence_floor`, reason `below_floor`): the standby
+elects itself and installs the same signed entry, and the seed resolves two providers again. The example only
+waits for it.
 
 ```rust title="mycelium-wasm-host/examples/first_stem_fleet.rs"
 --8<-- "mycelium-wasm-host/examples/first_stem_fleet.rs:reheal"
@@ -228,7 +238,8 @@ signed entry; the seed resolves two providers again. The example only waits for 
 
 ## Tested by
 
-- The CI job **wasm-host** runs this example on every change, with `--record`, and then
-  `scripts/check-stem-observations.py` against its export (✓).
-- The `docs-prototype` workflow records the diagram at the top of this page from this example, runs the
-  renderer's seek test over the recording and the authored scene, and checks the scene's names against the code.
+- The CI job **wasm-host** runs the recorder's tests (`cargo test -p mycelium-wasm-host --examples`), then this
+  example on every change, with `--record`, and then `scripts/check-stem-observations.py` against its export (✓).
+- The `docs-prototype` workflow records the diagram at the top of this page from this example, checks the trace
+  names the commit built, runs the renderer's seek test over the recording and the authored scene, and checks the
+  scene's names against the library code.

@@ -91,7 +91,7 @@ Every line is a JSON object. Line 1 is the header; every later line is an **even
 | `patterns` | array of strings | The vocabulary's pattern ids the scene draws (`"P12"`). |
 | `concepts` | array | Optional `{tag, name, gloss}`, as an example's concepts box. |
 | `anchors` | array of paths | Authored: the source files whose names the scene uses; `scripts/check-scene-names.py` greps them. |
-| `build` | object | Recorded: `commit` (or null), `version`, `features`, `target`, `rustc` (or null). A label only; nothing reads it to judge freshness. |
+| `build` | object | Recorded: `commit`, the commit built (as version 1's `git_sha`: `MYCELIUM_TRACE_GIT_SHA`, else `GITHUB_SHA`, so the merge commit on a pull request; null only outside CI with neither set), `pr_head` (the pull request's head, or null), `version`, `features` (the crate features the example was built with), `target`, `rustc` (null). A label only; nothing reads it to judge freshness. |
 | `config` | object | Recorded: string → string, what fixed the run. |
 | `run` | string | The command that produced it. |
 | `duration_ms` | number | The scene's length. |
@@ -112,7 +112,7 @@ keeps `obs_ms`, the recorder's own elapsed ms when it saw the event).
 | `state` | `on`, `set`, `deco?`, `rule?`, `reason?` | Without `deco`: glyph properties `value`, `held`, `suspect`, `dead`, `ttl_ms`, `elected`. With `deco`: that decoration's properties. A `rule` is shown beside `on` until the step ends. |
 | `add`, `remove` | `on` | A component appears or leaves. |
 | `step` | `n` | Step `n` begins; its `t` equals the header's. |
-| `keyframe` | `state` | Optional: the folded state so far, so a seek need not fold from 0. |
+| `keyframe` | `state` | Optional: the folded state so far, so a seek need not fold from 0. The renderer refuses a keyframe whose state is not the fold of the events before it. |
 | `note` | `text` | Overrides the caption until the step ends. |
 
 Decorations (`deco`) and their properties: `chip` (`name`, `fill`: `none`, `hollow`, `installing`, `filled`),
@@ -129,9 +129,11 @@ frame drawn from 0, at every step start, event, glide midpoint, keyframe and 50 
 
 ### What `first_stem_fleet --record` checks
 
-It exits non-zero unless the six walkthrough steps are seen in order (the catalogue reaches the stems; a stem
+It exits non-zero, and leaves no trace at the path, unless the six walkthrough steps are seen in order (the catalogue reaches the stems; a stem
 elects itself; an install starts; an install completes; a stem is stopped; another stem elects itself), the seed
 resolves two providers before the stop, a stem other than the stopped one completes an install after it, the
 seed ends with two providers and neither is the stopped one, and every rule the trace names is in the wasm
-host's rule table. Its components, positions and step labels come from the authored scene, so the two share a
-picture.
+host's rule table. Before it notes the call and the stop, it takes every decision the stems have made so far, so
+a decision made before the stop cannot be read as an answer to it. Its tests feed these checks runs that go wrong
+(`cargo test -p mycelium-wasm-host --examples`). Its components, positions and step labels come from the authored
+scene, so the two share a picture.

@@ -122,9 +122,27 @@ export function prepare(trace) {
   });
   const duration = Math.max(header.duration_ms || 0, lastT === -Infinity ? 0 : lastT + GLIDE_MS);
   const model = { header, comps, groups, steps, events, keyframes, duration, msgs: events.filter((e) => e.ev === 'msg') };
+  // A keyframe supplied in the file must be what a seek from 0 would fold, or seeking to it draws a different frame.
+  for (const k of keyframes) {
+    const st = initialState(model);
+    for (const e of events) {
+      if (e.seq >= k.seq) break;
+      if (e.ev !== 'keyframe') apply(st, e);
+    }
+    if (!same(st, k.state)) fail(`the keyframe at seq ${k.seq} is not the fold of the events before it`);
+  }
   const peak = peakGlyphs(model);
   if (peak > MAX_GLYPHS) fail(`up to ${peak} glyphs are on stage at once; the cap is ${MAX_GLYPHS}`);
   return model;
+}
+
+/** Deep equality of two JSON values, ignoring key order. */
+function same(a, b) {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && same(a[k], b[k]));
 }
 
 function checkDeco(name, props, where) {

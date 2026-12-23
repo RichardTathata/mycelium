@@ -87,6 +87,7 @@ jobs:
       - name: Test the generic renderer on the recording, and show its steps
         run: |
           node docs/assets/viz/generic.test.mjs docs/examples/traces/first-stem-fleet.jsonl
+          head -1 docs/examples/traces/first-stem-fleet.jsonl | python3 -c 'import json,subprocess,sys; h=json.load(sys.stdin); built=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(); sys.exit(0 if h["build"]["commit"]==built else "the trace names commit %s; the commit built is %s" % (h["build"]["commit"], built))'
           wc -l docs/examples/traces/first-stem-fleet.jsonl
           head -1 docs/examples/traces/first-stem-fleet.jsonl | python3 -c 'import json,sys; h=json.load(sys.stdin); [print(s["n"], s["t"], s["alt"]) for s in h["steps"]]; print(h["config"])'
       - name: Install the pinned docs tools
