@@ -195,7 +195,7 @@ list for the plan being released — v2.21.0 moved the line and left the paragra
 (the install snippet's `tag = "…"` pins), `docs/guide/installation.md` (`MYCELIUM_RELEASE_TAG`) and `docs/guide/tutorials/07-the-first-hour.md` (`TAG=`)** — an integrator copies that block, and it was one release
 behind within hours of v2.15.1 because nothing in this step named it; wiki-lint 2026-09-26). Keep
 the *wire version* claim honest (state whether it changed — a wrong wire-compat note misleads
-upgraders). **Also:** `docs/operations/what-is-proven.md` (re-date the header and each table's *State on* column; replace every
+upgraders). **Also:** `docs/operations/what-is-proven.md` (re-date the header and the gap table's *State on* header; replace every
 `Unreleased` on the page with the version being cut; move any line whose
 gate now runs in CI from the third table to the first, and add a row for anything new that is
 claimed but not gated) · the GitHub description — the hero sentence and the one description's first sentence, set at v2.37.0 and re-set only when `docs/positioning.md` changes (the full sentence from `sed -n '/<!-- sentence -->/{n;p;}' docs/positioning.md` is 324 characters, under GitHub's 350, but the hero is what the page leads with)
@@ -205,33 +205,40 @@ names them by the tag, and `docs/guide/installation.md`'s download block reads `
 list.
 
 **The reader pages gain no version history at a release** (`CLAUDE.md` § Reader pages carry no history). What changed
-in this release goes in `CHANGELOG.md`; what an operator must do, and in what order, in `docs/upgrading/` and the
-deprecations ledger. A reader page changes at a release only where the release changes what is true now: an install
-pin above, a *Scheduled change* box whose refusal this release enforces (the box goes; the page states the refusal), an
-"Available from 2.x" cell on a new reference row. (`what-is-proven.md` is the evidence record, not a reader page: its
-dates are re-set above.) No "in this release", "since 2.x" or "previously" text is added. `scripts/check-no-history.py --base <the previous tag>` reads what
-the release branch added to the reader pages.
+in this release, its upgrade notes and *Check:* lines, and its security fixes go in its `CHANGELOG.md` entry. A reader
+page changes at a release only where the release changes what is true now: the install pins above (in code blocks, so
+the lint does not read them), a *Scheduled change* box whose refusal this release enforces (the box goes; the page
+states the refusal), and a compatibility requirement that moves. `what-is-proven.md` is the evidence record, exempt
+from the lint, and is re-dated above. No "in this release", "since 2.x" or "previously" text is added;
+`python3 scripts/check-no-history.py --base <the previous tag>` reads what the release branch added to the reader
+pages, and fails on it.
 
 ## 6b. Docs housekeeping (every major and minor release)
 
-From the first release after 3.0.0, every major and minor release runs these five checks before the tag. A patch
-release runs only the per-PR checks (`make check` and CI).
+From 3.1 on, every major and minor release runs these five checks before the tag, on the release candidate's commit (a
+minor uses a Release dry run's artifacts, or a candidate where it ships release artifacts). A patch release runs only
+the per-PR checks (`make check` and CI).
 
-1. **Fresh-reader run.** An agent with no prior context follows chapter 1 (the simple start) and every chapter whose
-   examples changed since the last release. It runs each command literally and records every place it got stuck as a
-   defect against the page. Each defect is fixed or answered before the tag.
-2. **Capability-map check.** Every capability added since the last release (a registry feature, an HTTP route, an SDK
-   verb, a CLI subcommand, a Cargo feature) has an example and a place in the journey. Compare the capability map with
-   the previous tag's. If one is missing, the release waits.
-3. **Full history sweep.** `python3 scripts/check-no-history.py --all` reports zero strict findings on the reader
-   pages, not only on the lines added since the last release.
-4. **Visual check.** Every example page whose example or animation changed is viewed at 360, 768 and 1280 CSS px, in
-   light and dark.
-5. **Story check.** Read the journey's chapters in order: each builds on the one before and ends at its "what you just
-   saw" and its next step.
+1. **A fresh-reader run** of the whole journey: an agent with no prior context runs each command literally and records
+   every place it got stuck as a defect against the page. Each defect is fixed or stated before the tag, and the
+   transcript is kept with the release's evidence.
+2. **The capability-map check:** `scripts/check-capabilities.py` and the example-page gate's coverage check are green,
+   and every capability added since the last release (a registry feature, an HTTP route, an SDK verb, a CLI subcommand,
+   a Cargo feature) is carried by an example page or a stated fallback. If one is missing, the release waits.
+3. **A full history sweep:** `python3 scripts/check-no-history.py --all` reports zero strict and zero held report-only
+   findings over the coverage map's scope; each allowance it lists is re-read and still justified; and the release's
+   upgrade notes are only in its CHANGELOG entry.
+4. **The three-width visual check:** the screenshot pass is green at 360, 768 and 1280 CSS px in light and dark, and a
+   person looks at its artifact for the pages the release changed.
+5. **A story check:** the journey still reads in order with the release's new and changed examples in their chapters;
+   the chapter pages, Start here and the four hubs name them; nothing new is reachable only from Features A–Z.
 
-Items 1, 2, 4 and 5 use the capability map, the journey chapters, the animated flows and the page gate's screenshots,
-which the docs refresh adds; until it lands, run them by hand against the current pages.
+**Not built yet, each added by the docs refresh:** the journey chapters, Start here, the four hubs and Features A–Z (items
+1 and 5); release-candidate support for a minor (the run's commit); `scripts/check-capabilities.py` and the example-page
+gate, `scripts/check-example-pages.py` (item 2); the coverage map, `docs/coverage-map.toml` with
+`scripts/check-coverage-map.py` (item 3: until it lands the sweep covers `kind()` in the script, which does not read
+library rustdoc); and the screenshot pass (item 4). Until each lands, its item runs by hand against the current pages,
+and the release notes say which items ran by hand.
 
 ## 7. Commit, tag, push
 

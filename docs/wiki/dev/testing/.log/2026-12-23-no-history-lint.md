@@ -1,24 +1,25 @@
 ## [2026-12-23] ingest | Reader pages carry no history: the rule and `scripts/check-no-history.py` (#1137)
 
 The examples-first documentation proposal's Phase 0 authoring rule. A reader page says what the library does now; the
-evidence goes in the PR body, `CHANGELOG.md`, `docs/upgrading/`, the ledger, design records, plans and this wiki.
+evidence goes in the PR body, `CHANGELOG.md`, design records, plans and this wiki.
 
-- **The rule's homes:** `CLAUDE.md` (§ Reader pages carry no history, and one sentence in rule 5),
-  `.claude/commands/adversarial-review.md` check 10, `RELEASING.md` § 6, one line in the root `AGENTS.md` (1 840 of
-  its 2 048 bytes, `agent_guide::tests::the_sizes_are_bounded`).
-- **The gate:** diff mode only fails a change on its own added lines; CI diffs against `HEAD^1` (the merge commit's
-  base on a pull request), so the documentation job's checkout is two commits deep. `--all` at introduction: 377
-  strict, 812 reported, 265 reader files.
-- **Carve-outs, from an outside review the maintainer shared:** `what-is-proven.md` is exempt (the evidence record);
-  `docs/features/` is report-only until the feature-page contract PR (the template still asks for plan rows; the
-  contract change was kept out of this PR to keep it one surface); a compatibility statement is not a version stamp.
-- **Choices the proposal left open:** version stamps, ledger refs and plan links are reported, not enforced (a release
-  PR replaces `Unreleased` with the version on `what-is-proven.md`, and the feature-page template still asks for plan
-  links until its own rewrite); the plan-row window is 60 characters; the generated catalogues are exempt.
-- **Fail-first:** the suite (71 cases then, 70 after the carve-outs) ran with no script (every case failing), then 17 faults planted in the script
-  one at a time (code spans, fences, comments, diff reading every line, no untracked files, no rename detection, the
-  evidence columns, the boxes, the exemptions, the plan-word window, the escape, a narrative word made strict, `--all`
-  failing, an example's code read; then compatibility skipping removed, a "since" stamp read as compatibility,
-  the feature pages made strict, `what-is-proven.md` not exempt) — each failed the suite.
+- **The rule's homes:** `CLAUDE.md` (§ Reader pages carry no history, kept to the rule, the three allowed forms, the
+  evidence homes and a pointer; one sentence in rule 5), `.claude/commands/adversarial-review.md` check 10,
+  `RELEASING.md` § 6 and § 6b (docs housekeeping from 3.1), one line in the root `AGENTS.md`
+  (`agent_guide::tests::the_sizes_are_bounded` holds it to 2 048 bytes).
+- **The scope is defined once,** in the script's `kind()`; the other homes point there rather than copy it (the first
+  round had five copies that already disagreed).
+- **The round-1 review** (an independent agent) found the first version followed an older plan revision: it allowed
+  "Available from 2.x" and a security-notice box and named a `docs/upgrading/` that does not exist, kept version stamps,
+  ledger refs and plan links report-only, let a `git mv` from the wiki into the guide pass with no added lines, knew
+  only `2.x` versions, and let a compatibility word 50 characters back excuse any stamp. All fixed: the allowed forms
+  are a compatibility requirement, a *Scheduled change* box and an install command; the three are strict off
+  `docs/features/`; a rename into scope counts whole; any major; the compatibility clause breaks at punctuation and
+  narrative markers.
+- **Fail-first:** the 123-case suite ran case by case against the first version (55 cases failed), and 24 faults were
+  planted one at a time in a copy of the new script. 22 failed it at once. The install-command fault survived, because
+  the case's sentence began "Pin", a compatibility word, so the case was rewritten and then failed. A `+++`-header
+  fault was equivalent: hunks are read from `@@` lines in a per-file diff, so a `+++` content line cannot reset
+  anything. The first version fails `plus-plus-content-line`.
 
 Pages: `dev/testing/verification-policy.md` (§ Beside the rules: a reader page carries no history).

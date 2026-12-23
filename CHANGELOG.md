@@ -175,21 +175,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Documentation, tests and CI
 
 - **Reader pages carry no history: the rule and its lint** (2026-12-23, #1137; the examples-first documentation
-  proposal's Phase 0). Docs and tooling only; no library change. A reader page (`docs/guide/` but the deprecations
-  ledger, `docs/operations/`, `docs/features/`, `docs/reference/`, `docs/examples/`, `docs/themes/`,
-  `docs/threat-model.md`, `README.md`, the SDK and example READMEs, example `//!` headers) says what the library does
-  now: no PR or issue numbers, dates, plan-row ids or review narrative. Three version forms are allowed ("Available
-  from 2.x" on a reference row, a *Scheduled change* box, a security notice), and present-tense limits and
-  compatibility statements ("requires X 1.2.3") stay. `docs/operations/what-is-proven.md`, the evidence record, is
-  exempt; on `docs/features/` the lint only reports until the feature-page contract stops asking for plan rows. The rule
-  is in `CLAUDE.md`, `/adversarial-review` (check 10), `RELEASING.md` § 6 and `AGENTS.md`. New
-  `scripts/check-no-history.py`, in `make check` and the `documentation` CI job: it fails only on lines added since
-  the merge base (`--base HEAD^1` in CI), so the existing text cannot fail a change; `--all` counts it per file without
-  failing. Strict: issue and PR numbers, ISO dates, a plan-row id beside plan vocabulary, "review round", "seen failing
-  first"; reported only: history words, version stamps, ledger refs outside a ledger link, links into the plans. Code
-  spans, fences, HTML comments and link targets are never read; `<!-- history-ok: reason -->` allows a line, counted.
-  Its mutation suite, `scripts/test-check-no-history.py` (70 cases), ran against no script first (every case failing),
-  then each of 17 planted faults in the script failed it.
+  proposal's Phase 0). Docs and tooling only; no library change. A reader page says what the library does now: no PR or
+  issue numbers, dates, plan-row ids, version stamps, ledger `§` refs, plan links or review narrative. Three version
+  forms stay: a compatibility requirement, a *Scheduled change* box and an install command. What changed, upgrade
+  notes and security fixes go in this file. The rule is in `CLAUDE.md`, `/adversarial-review` (check 10) and
+  `RELEASING.md` § 6, with a new § 6b (docs housekeeping at every major and minor release from 3.1), and one line in
+  `AGENTS.md`. New `scripts/check-no-history.py`, in `make check` and the `documentation` CI job (`--base HEAD^1`): it
+  fails only on lines added since the merge base, so existing text cannot fail a change, and a file renamed into the
+  scope from outside it counts whole; `--all` counts the backlog per file and lists each `<!-- history-ok: reason -->`
+  allowance without failing. The scope is defined once, in its `kind()`: `docs/*.md`, the guide (not the deprecations
+  ledger), operations (not `what-is-proven.md`, the evidence record), reference (not the generated catalogues),
+  features, `SECURITY.md`, `CONTRIBUTING.md`, `AGENTS.md`, the root, SDK, companion, template, deploy and example
+  READMEs, reader `.html` and example `//!` headers. On `docs/features/` every rule reports and none fails until the
+  feature-page contract stops asking for plan rows. Its mutation suite, `scripts/test-check-no-history.py` (123
+  cases), failed first against no script and then against each planted fault.
 - **CI flake: the relay test's line waited out a start-up jitter as long as its poll** (2026-12-23, #1135). Test
   only; no library change. `lib_tests::test_individual_signal_reaches_unpeered_target_via_relay` timed out in its
   peer-ready poll (5 s) on the strict compliance line. With SWIM off a link forms only when the dialler's health

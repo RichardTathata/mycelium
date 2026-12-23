@@ -83,18 +83,18 @@ it reads the diff and the code. Tell it its final message *is* the report.
    agent does when it cannot assess it. An imposition is not made acceptable by being detected; detection is how
    a kept promise is checked, not a substitute for one.
 
-10. **History on a reader page** (`CLAUDE.md` § Reader pages carry no history). For every line the diff adds to a
-   reader page — `docs/guide/` (not `deprecations.md`), `docs/operations/` (not `what-is-proven.md`), `docs/features/`, `docs/reference/`,
-   `docs/examples/`, `docs/themes/`, `docs/threat-model.md`, `README.md`, an SDK or example README, an example's `//!`
-   header — check it says what the library does now. A finding: a PR or issue number, a date, a plan-row id, review
-   narrative ("review round", "seen failing first"), or "used to / previously / renamed / no longer / before the fix"
-   text describing a past state. Not a finding: "Available from 2.x" on a reference row, a *Scheduled change* box, a
-   security notice, a present-tense limit (*not built*, a known gap, an upgrade order) and a compatibility statement
-   (the exact version a component requires or refuses). Run `python3 scripts/check-no-history.py --base origin/main`:
-   it fails on the mechanical patterns and prints its history words as notes (on `docs/features/`, every pattern is
-   a note until the feature-page contract changes: judge those as findings too) — you judge each note, and each `<!-- history-ok: reason -->` allowance the diff adds. Say
-   where the evidence the line carried belongs instead (the PR body, `CHANGELOG.md`, `docs/upgrading/`, a design
-   record, the plan, the wiki).
+10. **History on a reader page** (`CLAUDE.md` § Reader pages carry no history; the scope is `kind()` in
+   `scripts/check-no-history.py`). For every line the diff adds to a reader page, check it says what the library does
+   now. A finding: a PR or issue number, a date, a plan-row id, a version that dates a change ("since 2.32", "fixed in
+   v2.44.0"), a ledger `§` ref outside a link to the ledger, a link into the plans, review narrative ("review round",
+   "seen failing first"), or "used to / previously / renamed / no longer / before the fix" text describing a past
+   state. Not a finding: a compatibility requirement (the version a component requires, pins or refuses), a
+   *Scheduled change* box, an install command, and a present-tense limit (*not built*, a known gap). Run
+   `python3 scripts/check-no-history.py --base origin/main`: it fails on the mechanical patterns and prints its history
+   words as notes (on `docs/features/`, every pattern is a note until the feature-page contract changes: judge those
+   as findings too). Judge each note, and each `<!-- history-ok: reason -->` allowance the diff adds: the reason must
+   say why the line is true now. Say where the evidence the line carried belongs instead (the PR body,
+   `CHANGELOG.md`, a design record, the plan, the wiki).
 
 ## The report and what to do with it
 

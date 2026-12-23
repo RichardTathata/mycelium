@@ -1,30 +1,36 @@
 #!/usr/bin/env python3
 """A reader page carries no history: it says what the library does now (`CLAUDE.md` § Reader pages carry no history).
+This file is where the reader-page scope is defined (`kind()`); the rule's other homes point here.
 
 Usage:
-  check-no-history.py [--base REF]   diff mode (the default): read only the lines added since the merge base of HEAD
-                                     with REF (default origin/main) — committed, staged, unstaged and untracked — and
-                                     fail on any strict finding. It cannot fail a change for text it did not touch.
-  check-no-history.py --all [-v]     full mode: count the findings per file over every tracked reader page; never
-                                     fails. -v lists each line.
+  check-no-history.py [--base REF] [--include-untracked]
+      Diff mode (the default): read only the lines added since the merge base of HEAD with REF (default origin/main),
+      committed, staged or unstaged, and fail on any strict finding, so the text a change did not touch cannot fail
+      it. A file renamed into a reader page from outside the scope (or from a page held to less) counts whole; a
+      rename within the scope does not. Untracked files are read only with --include-untracked.
+  check-no-history.py --all [-v]
+      Full mode: count the findings per file over every tracked reader page, and list each allowance with its reason.
+      Never fails. -v lists each finding.
 
-Reader pages: docs/guide (but the deprecations ledger), docs/operations (but what-is-proven.md, the evidence record),
-docs/features (reported only, never failing, until the feature-page contract stops asking for plan rows),
-docs/reference (but the generated catalogues), docs/examples, docs/themes, docs/threat-model.md, README.md, the SDK and wasm-host READMEs,
-every README.md under an examples/ directory, and the `//!` header of every example source. The evidence homes are
-never read: CHANGELOG.md, ROADMAP.md, docs/guide/deprecations.md, docs/plans/, docs/design/, docs/wiki/,
-docs/analysis/, docs/upgrading/, docs/publications/.
-
-Strict (fails in diff mode): an issue or PR number (`#753`, `PR 2`, a GitHub issues/pull URL), an ISO date, a plan-row
-id beside plan vocabulary (row, plan, wave, review, §9), "review round", "seen failing first".
+Strict (fails in diff mode): an issue or PR number (`#753`, `PR 2`, `issue 753`, `pull request 9`, a GitHub
+issues/pull URL); a date (ISO, or a month with its year); a plan-row id beside plan vocabulary (row, plan, wave,
+review, §9; a "table row" is not plan vocabulary); "review round"; "seen failing first"; a version stamp in prose
+(`since 2.32`, `in v3.1`, `Fixed in 0.2.10`); a ledger ref (`§240`) outside a link to the ledger; a link into
+docs/plans/ or the wiki's history. On docs/features/ every rule only reports (`REPORT_ONLY_PREFIXES`).
 Reported, never failing: history words (used to, previously, formerly, renamed, no longer, before the fix,
-superseded, review found), version stamps in prose (`since 2.32`), ledger refs (`§240`) outside a link to the ledger,
-links into docs/plans/ or the wiki's history. A version beside a compatibility word (requires, pins, refuses, supports,
-at least, any other version) before it, or "or later" after it, is a present-tense statement, not a stamp, and is not reported.
+superseded, review found), which present-tense alias facts also use.
 
-Never history: code spans, fenced blocks, HTML comments, link targets (a date in a file name), and the three allowed
-version forms: "Available from 2.x" in a table row, a `> **Scheduled change (2.x):**` box, a `> **Security notice:**`
-box. A line ending `<!-- history-ok: reason -->` is allowed and counted.
+Not history, and kept: present-tense limits (*not built*, a known gap, what an operator must do now).
+Never read: code spans, fences, HTML comments, link targets, the script and style of a reader .html, and the
+three allowed version forms: a compatibility requirement (a `> **Requires:**` or `> **Compatibility:**` block, a table
+whose header names requirements or compatibility, or a version a compatibility word governs in the same clause:
+"requires Node.js 18", "refuses a gateway before 2.44.0", "2.44.0 or later"); a `> **Scheduled change (X.Y):**` box;
+and an install command (`pip install …`, `cargo install …`, `npm install …`). A line ending
+`<!-- history-ok: reason -->` (a reason of at least 12 characters) is allowed, counted and listed by --all; it covers
+that line only.
+
+Not built here: the "Last updated" banner, strike-through and dated or versioned heading-slug rules, and the library
+rustdoc of src/, mycelium-core/src/ and the companion crates (each crate joins with its own refresh).
 """
 from __future__ import annotations
 
@@ -34,74 +40,122 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-EXEMPT_PREFIXES = ('docs/plans/', 'docs/design/', 'docs/wiki/', 'docs/analysis/', 'docs/upgrading/',
-                   'docs/publications/')
-EXEMPT_FILES = {'CHANGELOG.md', 'ROADMAP.md', 'docs/guide/deprecations.md',
-                # the evidence record: its As of header, measurement dates and references scope each claim, and
-                # RELEASING.md § 6 re-dates it at every release
-                'docs/operations/what-is-proven.md',
-                # generated from code; the generator, not the page, is where a fix goes
-                'docs/reference/guarantee-catalogue.md', 'docs/reference/rule-catalogue.md',
-                'docs/reference/adapter-contract.md'}
+# --- the scope, defined once ---------------------------------------------------------------------------------------
+# Not reader pages, each with its reason. Anything matching no SCOPE entry below is out of scope too.
+EXEMPT = {
+    'CHANGELOG.md': 'what changed in each release, with its upgrade notes and security fixes: history\'s home',
+    'ROADMAP.md': 'forward intent, not a description of the library',
+    'docs/guide/deprecations.md': 'the deprecations ledger, cited by the binary and the SDKs until it is retired',
+    'docs/operations/what-is-proven.md': 'the evidence record: its dates and references scope each claim, and '
+                                         'RELEASING.md § 6 re-dates it at every release',
+    'docs/reference/guarantee-catalogue.md': 'generated from code; the generator is where a fix goes',
+    'docs/reference/rule-catalogue.md': 'generated from code; the generator is where a fix goes',
+    'docs/reference/adapter-contract.md': 'generated from code; the generator is where a fix goes',
+    'CLAUDE.md': 'the maintainers\' and agents\' on-ramp: it carries the current release by design',
+    'RELEASING.md': 'the maintainers\' release procedure',
+}
+EXEMPT_PREFIXES = {
+    'docs/plans/': 'plan rows and their status',
+    'docs/design/': 'design records: why a design was chosen',
+    'docs/wiki/': 'the maintainers\' and agents\' notebook',
+    'docs/analysis/': 'self-audits, dated by nature',
+    'docs/publications/': 'papers (all but the research guide, which is in scope)',
+    '.claude/': 'agent commands',
+}
+EXEMPT_DIRS = {  # top-level directories whose READMEs are not reader pages
+    'mycelium-gateway-free-tests': 'a test-only crate', 'mycelium-tls-free-tests': 'a test-only crate',
+    'mycelium-model': 'the acceptor model, a CI-only crate', 'loom-spike': 'a concurrency spike',
+    'fuzz': 'fuzz targets', 'benches': 'benchmarks', 'docker': 'test images', 'dashboards': 'Grafana JSON',
+}
 SCOPE_PREFIXES = ('docs/guide/', 'docs/operations/', 'docs/features/', 'docs/reference/', 'docs/examples/',
                   'docs/themes/')
-SCOPE_FILES = {'README.md', 'docs/threat-model.md', 'mycelium-py/README.md', 'mycelium-ts/README.md',
-               'mycelium-wasm-host/README.md'}
+SCOPE_FILES = {'README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'AGENTS.md', 'templates/README.md',
+               'docs/publications/research-guide.md'}
+COMPANION_READMES = {'langgraph-checkpoint-mycelium', 'strands-session-mycelium'}  # plus every mycelium-*/
 # TODO(D10, the feature-page contract PR): docs/features/_template.md still asks a page to name plan rows, so on the
-# feature pages every pattern is reported, none fails. The contract PR rewrites the template (a limit links a
+# feature pages every rule is reported, none fails. The contract PR rewrites the template (a limit links a
 # what-is-proven anchor) and removes this line.
 REPORT_ONLY_PREFIXES = ('docs/features/',)
 
 
 def kind(path: str) -> str | None:
-    """'md' for a reader page, 'rs' for an example source (its `//!` header is read), None otherwise."""
-    if path in EXEMPT_FILES or path.startswith(EXEMPT_PREFIXES):
+    """'md' for a Markdown reader page, 'html' for a reader .html, 'rs' for an example source (its `//!` header is
+    read), None for anything else."""
+    if path in SCOPE_FILES:
+        return 'md'
+    if path in EXEMPT or path.startswith(tuple(EXEMPT_PREFIXES)) or path.split('/')[0] in EXEMPT_DIRS:
         return None
     parts = path.split('/')
     if path.endswith('.rs'):
         return 'rs' if 'examples' in parts[:-1] else None
+    if path.endswith('.html'):
+        return 'html' if path.startswith('docs/reference/') or 'examples' in parts[:-1] else None
     if not path.endswith('.md'):
         return None
-    if path in SCOPE_FILES or path.startswith(SCOPE_PREFIXES):
+    if path.startswith(SCOPE_PREFIXES):
         return 'md'
-    if parts[-1] == 'README.md' and 'examples' in parts[:-1]:
+    if len(parts) == 2 and parts[0] == 'docs':
+        return 'md'  # the top-level reader pages: philosophy, positioning, threat model, capabilities, the docs map
+    if parts[-1] == 'README.md' and (
+            'examples' in parts[:-1]
+            or (len(parts) == 3 and parts[0] in ('templates', 'deploy'))
+            or (len(parts) == 2 and (parts[0].startswith('mycelium-') or parts[0] in COMPANION_READMES))):
         return 'md'
     return None
 
 
+def report_only(path: str) -> bool:
+    return path.startswith(REPORT_ONLY_PREFIXES)
+
+
 # --- the patterns --------------------------------------------------------------------------------------------------
-ISSUE = [re.compile(r'(?<![\w&/#\]])#\d+\b'), re.compile(r'\bPRs?\s+#?\d+\b'),
-         re.compile(r'github\.com/[^\s)]+/(?:issues|pull)/\d+')]
+MONTH = (r'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|'
+         r'Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)')
+# A numbering, not an issue: "invariants #1 and #2", "step #3".
+NUMBERING = re.compile(r'\b(?:invariants?|steps?|items?|rules?|cases?|points?|options?|checks?|questions?|findings?|'
+                       r'phases?|tiers?|levels?|no\.)\s+#\d+(?:\s*(?:,|and|or|to|–|-)\s*#\d+)*', re.I)
+ISSUE = [re.compile(r'(?<![\w&/#\]])#\d+\b'),
+         re.compile(r'\b(?:PRs?|pull requests?|issues?)\s+#?\d+\b', re.I)]
+ISSUE_URL = re.compile(r'github\.com/[^\s)]+/(?:issues|pull)/\d+')
 DATE = re.compile(r'\b(?:19|20)\d\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])\b')
-ROW_ID = re.compile(r'(?<![\w-])[A-Z]{1,3}\d{1,2}[a-z]?(?:-[A-Z])?(?![\w-])')
-NOT_ROWS = {'UTF8', 'UTF16', 'SHA1', 'SHA2', 'SHA3', 'MD5', 'EC2', 'S3', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
-            'TLS12', 'TLS13', 'L1', 'L2'}
-PLAN_WORD = re.compile(r'\b(?:rows?|plans?|waves?|reviews?)\b|§\s*9(?!\d)', re.I)
+MONTH_DATE = re.compile(rf'\b(?:\d{{1,2}}\s+{MONTH}\.?,?\s+|{MONTH}\.?\s+(?:\d{{1,2}},?\s+)?)(?:19|20)\d\d\b')
+ROW_ID = re.compile(r'(?<![\w-])[A-Z]{1,3}\d{1,2}[a-d]?(?:-[A-Z])?(?![\w-])')
+NOT_ROWS = {'UTF8', 'UTF16', 'SHA1', 'SHA2', 'SHA3', 'MD5', 'EC2', 'S3', 'TLS12', 'TLS13', 'L1', 'L2'}
+PLAN_WORD = re.compile(r'(?<!table )\b(?:rows?|plans?|waves?|reviews?)\b|§\s*9(?!\d)', re.I)
 ROW_WINDOW = 60  # characters either side of the id
 REVIEW_ROUND = re.compile(r'\breview rounds?\b', re.I)
 FAILING_FIRST = re.compile(r'\bseen (?:failing|to fail|fail) first\b', re.I)
 NARRATIVE = re.compile(r'\b(?:used to|previously|formerly|renamed|no longer|before the fix|superseded|review found)\b',
                        re.I)
 USED_TO_PRESENT = re.compile(r'\b(?:is|are|be|been|being|get|gets|got|can be|may be)\s+$', re.I)
-VERSION = re.compile(r'\b(?:since|from|in|as of|until|before|after|by)\s+v?2\.\d+(?:\.\d+)?\b', re.I)
-AVAILABLE_FROM = re.compile(r'\bavailable\s+$', re.I)
-# a present-tense compatibility statement: the version a component requires, pins or refuses
-# a present-tense compatibility statement: the version a component requires, pins or refuses. The word governs the
-# version, so it comes before it ("refuses a gateway before 2.44.0") or is "or later" right after it; a "since"
-# stamp is always history ("since 2.32 the gateway refuses it").
+# A version stamp: a preposition and a version, any major. A quantity is not a version: "in 1.5 s", "after 2.5x".
+VERSION = re.compile(r'\b(?:since|from|in|as of|until|before|after|by)\s+(v?)(\d+\.\d+(?:\.\d+)?)\b(?!\.\d)', re.I)
+UNIT = re.compile(r'^\s*(?:s|ms|µs|us|ns|seconds?|secs?|minutes?|mins?|hours?|h|days?|%|x|×|[kKMGT]i?B|bytes?|'
+                  r'GHz|MHz|percent|times|ratio)\b|^%|^×', re.I)
+# A compatibility statement: the version a component requires, pins or refuses. The word governs the version in the
+# same clause: punctuation or a narrative marker between them breaks it ("supports batching, added in 2.30"), and a
+# "since" or "as of" stamp is never one.
 COMPAT_BEFORE = re.compile(r'\b(?:requires?|required|needs?|refuses?|refused|rejects?|supports?|supported|compatible|'
                            r'pins?|pinned|minimum|at least|any other version)\b', re.I)
 COMPAT_AFTER = re.compile(r'^\s*(?:or|and) (?:later|newer|above)\b', re.I)
+CLAUSE_BREAK = re.compile(r'[.;:,()—–!?]|\b(?:added|landed|introduced|fixed|shipped|changed|released|arrived|'
+                          r'removed|deprecated|since|as of)\b', re.I)
 COMPAT_WINDOW = 50
+COMPAT_BLOCK = re.compile(r'^\s{0,3}>\s*\*\*(?:Requires|Compatibility)\b', re.I)
+COMPAT_HEADER = re.compile(r'\b(?:requires?|requirements?|compatib\w*|minimum|supported)\b', re.I)
+INSTALL = re.compile(r'\b(?:pip3?|uv|cargo|npm|pnpm|yarn|gem|go|brew)\s+(?:install|add|get)\b', re.I)
 LEDGER = re.compile(r'§\s?\d{2,3}\b')
-BOX = re.compile(r'^\s{0,3}>\s*\*\*(?:Scheduled change\b[^*]*|Security notice)[:*]', re.I)
-ALLOW = re.compile(r'<!--\s*history-ok:\s*(\S[^>]*?)\s*-->')
+SCHEDULED = re.compile(r'^\s{0,3}>\s*\*\*Scheduled change\b', re.I)
+ALLOW = re.compile(r'<!--\s*history-ok:\s*(\S[^>]{10,}\S)\s*-->\s*$')
 FENCE = re.compile(r'^\s{0,3}(`{3,}|~{3,})')
 LINK = re.compile(r'(\[[^\]]*\])\(([^)\s]*)(?:\s+"[^"]*")?\)')
 COMMENT = re.compile(r'<!--.*?-->')
+HTML_SKIP_OPEN = re.compile(r'<(script|style|pre|code)\b', re.I)
+TAG = re.compile(r'<[^>]*>')
 
-STRICT = ('issue-ref', 'iso-date', 'plan-row', 'review-round', 'seen-failing-first')
-REPORTED = ('narrative', 'version-stamp', 'ledger-ref', 'plan-link')
+STRICT = ('issue-ref', 'date', 'plan-row', 'review-round', 'seen-failing-first', 'version-stamp', 'ledger-ref',
+          'plan-link')
+REPORTED = ('narrative',)
 
 
 def strip_code_spans(text: str) -> str:
@@ -128,14 +182,28 @@ def strip_code_spans(text: str) -> str:
     return ''.join(out)
 
 
-def findings(prose: str, links: list[tuple[str, str]], *, in_box=False, table_row=False):
-    """(rule, matched text) for one segment of prose with its link (text, target) pairs already lifted out."""
+def compatibility(prose: str, m: re.Match) -> bool:
+    """Whether the version stamp `m` is a compatibility statement: a compatibility word governs it in its clause."""
+    if m.group().lower().startswith(('since', 'as of')):
+        return False
+    if COMPAT_AFTER.match(prose[m.end():]):
+        return True
+    before = prose[max(0, m.start() - COMPAT_WINDOW):m.start()]
+    breaks = list(CLAUSE_BREAK.finditer(before))
+    clause = before[breaks[-1].end():] if breaks else before
+    return bool(COMPAT_BEFORE.search(clause))
+
+
+def findings(prose: str, links: list[tuple[str, str]], *, versions_allowed=False):
+    """(rule, matched text) for one line of prose, its link (text, target) pairs already lifted out."""
     found = []
-    for pattern in ISSUE[:2]:
-        found += [('issue-ref', m.group()) for m in pattern.finditer(prose)]
-    found += [('issue-ref', m.group()) for _, target in links for m in ISSUE[2].finditer(target)]
-    found += [('issue-ref', m.group()) for m in ISSUE[2].finditer(prose)]
-    found += [('iso-date', m.group()) for m in DATE.finditer(prose)]
+    numbered = NUMBERING.sub(lambda m: ' ' * len(m.group()), prose)
+    for pattern in ISSUE:
+        found += [('issue-ref', m.group()) for m in pattern.finditer(numbered)]
+    found += [('issue-ref', m.group()) for _, target in links for m in ISSUE_URL.finditer(target)]
+    found += [('issue-ref', m.group()) for m in ISSUE_URL.finditer(prose)]
+    found += [('date', m.group()) for m in DATE.finditer(prose)]
+    found += [('date', m.group()) for m in MONTH_DATE.finditer(prose)]
     for m in ROW_ID.finditer(prose):
         if m.group() in NOT_ROWS:
             continue
@@ -148,40 +216,44 @@ def findings(prose: str, links: list[tuple[str, str]], *, in_box=False, table_ro
         if m.group().lower() == 'used to' and USED_TO_PRESENT.search(prose[:m.start()]):
             continue
         found.append(('narrative', m.group()))
-    if not in_box:
+    if not versions_allowed and not INSTALL.search(prose):
         for m in VERSION.finditer(prose):
-            if table_row and m.group().lower().startswith('from') and AVAILABLE_FROM.search(prose[:m.start()]):
+            if not m.group(1) and UNIT.match(prose[m.end():]):
                 continue
-            if not m.group().lower().startswith('since') and (
-                    COMPAT_BEFORE.search(prose[max(0, m.start() - COMPAT_WINDOW):m.start()])
-                    or COMPAT_AFTER.match(prose[m.end():])):
+            if re.search(r'\bCC\s+$', prose[:m.start()]):
+                continue  # a licence, CC BY 4.0
+            if compatibility(prose, m):
                 continue
             found.append(('version-stamp', m.group()))
     found += [('ledger-ref', m.group()) for m in LEDGER.finditer(prose)]
     found += [('plan-link', target) for _, target in links
-              if 'plans/' in target or 'wiki/dev/history.md' in target]
+              if re.search(r'(?:^|/)plans/', target) or 'wiki/dev/history.md' in target]
     return found
 
 
 def lift_links(text: str):
-    """The text with each link's target removed (a link into the ledger removed whole), and the (text, target) pairs."""
+    """The text with each link's target blanked (a link into the ledger blanked whole), and the (text, target) pairs."""
     links = []
 
     def keep(m):
         links.append((m.group(1), m.group(2)))
-        return ' ' * len(m.group()) if 'deprecations.md' in m.group(2) else m.group(1) + ' ' * (len(m.group()) - len(m.group(1)))
+        if 'deprecations.md' in m.group(2):
+            return ' ' * len(m.group())
+        return m.group(1) + ' ' * (len(m.group()) - len(m.group(1)))
     return LINK.sub(keep, text), links
 
 
 def scan(path: str, text: str):
     """{line number: [(rule, match)]} and {line number: reason} over every reader line of the file."""
-    rs = path.endswith('.rs')
+    k = kind(path)
     out, allowed = {}, {}
     fence = None
-    box = False
+    box = False  # inside a Scheduled-change or Requires/Compatibility blockquote
+    in_table = compat_table = False
+    html_skip = None
     for n, raw in enumerate(text.split('\n'), 1):
         line = raw
-        if rs:
+        if k == 'rs':
             stripped = raw.lstrip()
             if not stripped.startswith('//!'):
                 fence, box = None, False
@@ -189,26 +261,48 @@ def scan(path: str, text: str):
             line = stripped[3:]
             if line.startswith(' '):
                 line = line[1:]
-        m = FENCE.match(line)
-        if fence:
-            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not line.strip()[len(m.group(1)):].strip():
-                fence = None
-            continue
-        if m:
-            fence = m.group(1)
-            continue
+        if k == 'html':
+            if html_skip:
+                if re.search(rf'</{html_skip}\s*>', line, re.I):
+                    html_skip = None
+                continue
+            opened = HTML_SKIP_OPEN.search(line)
+            if opened and not re.search(rf'</{opened.group(1)}\s*>', line[opened.end():], re.I):
+                html_skip = opened.group(1)
+                line = line[:opened.start()]
+            line = re.sub(r'<(script|style|pre|code)\b.*?</\1\s*>', ' ', line, flags=re.I)
+        else:
+            m = FENCE.match(line)
+            if fence:
+                rest = line.strip()[len(m.group(1)):].strip() if m else None
+                if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not rest:
+                    fence = None
+                continue
+            if m:
+                fence = m.group(1)
+                continue
         allow = ALLOW.search(line)
         if allow:
             allowed[n] = allow.group(1)
             continue
-        if BOX.match(line):
+        if SCHEDULED.match(line) or COMPAT_BLOCK.match(line):
             box = True
         elif not line.lstrip().startswith('>'):
             box = False
         unlinked = COMMENT.sub(lambda c: ' ' * len(c.group()), strip_code_spans(line))
-        table_row = unlinked.lstrip().startswith('|')
+        if k == 'html':
+            unlinked = TAG.sub(lambda t: ' ' * len(t.group()), unlinked)
+        stripped = unlinked.strip()
+        if stripped.startswith('|'):
+            if re.fullmatch(r'\|?[\s:|-]+\|?', stripped):
+                continue  # the separator row
+            if not in_table:  # the header row: a requirements or compatibility table allows its versions
+                compat_table = bool(COMPAT_HEADER.search(stripped))
+            in_table = True
+        else:
+            in_table = compat_table = False
         prose, links = lift_links(unlinked)
-        found = findings(prose, links, in_box=box, table_row=table_row)
+        found = findings(prose, links, versions_allowed=box or compat_table)
         if found:
             out[n] = found
     return out, allowed
@@ -222,39 +316,57 @@ def git(root: Path, *args: str) -> str:
     return p.stdout
 
 
-def added_lines(root: Path, base: str) -> dict[str, set[int]]:
-    """Each reader page's line numbers (in the working tree) added since `base`, untracked files whole."""
+def line_count(root: Path, path: str) -> int:
+    return len((root / path).read_text(encoding='utf-8', errors='replace').split('\n'))
+
+
+def added_lines(root: Path, base: str, untracked: bool) -> dict[str, set[int]]:
+    """Each reader page's line numbers (in the working tree) added since `base`."""
     added: dict[str, set[int]] = {}
-    current = None
-    for line in git(root, 'diff', '-M', '--unified=0', '--no-color', '--no-ext-diff', base, '--').split('\n'):
-        if line.startswith('+++ '):
-            target = line[4:]
-            current = target[2:] if target.startswith('b/') else None
-        elif line.startswith('@@') and current:
-            m = re.match(r'@@ -\S+ \+(\d+)(?:,(\d+))? @@', line)
-            start, count = int(m.group(1)), int(m.group(2) or 1)
-            added.setdefault(current, set()).update(range(start, start + count))
-    for path in git(root, 'ls-files', '--others', '--exclude-standard').split('\n'):
-        if path and (root / path).is_file():
-            n = len((root / path).read_text(encoding='utf-8', errors='replace').split('\n'))
-            added[path] = set(range(1, n + 1))
-    return {p: lines for p, lines in added.items() if kind(p)}
+    fields = git(root, 'diff', '-M', '--name-status', '-z', base, '--').split('\0')
+    i = 0
+    while i < len(fields) and fields[i]:
+        status = fields[i]
+        if status[0] in 'RC':
+            old, new, i = fields[i + 1], fields[i + 2], i + 3
+        else:
+            old = new = fields[i + 1]
+            i += 2
+        if status[0] == 'D' or not kind(new) or not (root / new).is_file():
+            continue
+        held_less = not kind(old) or (report_only(old) and not report_only(new))
+        if status[0] == 'A' or (status[0] in 'RC' and held_less):
+            added[new] = set(range(1, line_count(root, new) + 1))
+            continue
+        patch = git(root, 'diff', '-M', '--unified=0', '--no-color', '--no-ext-diff', base, '--', old, new)
+        in_hunks = False
+        for line in patch.split('\n'):
+            if line.startswith('@@'):
+                in_hunks = True
+                m = re.match(r'@@ -\S+ \+(\d+)(?:,(\d+))? @@', line)
+                start, count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+                added.setdefault(new, set()).update(range(start, start + count))
+            elif not in_hunks:
+                continue  # the file header; after the first hunk a '+++' line is content, never a header
+    if untracked:
+        for path in git(root, 'ls-files', '-z', '--others', '--exclude-standard').split('\0'):
+            if path and kind(path) and (root / path).is_file():
+                added[path] = set(range(1, line_count(root, path) + 1))
+    return added
 
 
 def read(root: Path, path: str) -> str:
     return (root / path).read_text(encoding='utf-8', errors='replace')
 
 
-def diff_mode(root: Path, base_ref: str) -> int:
+def diff_mode(root: Path, base_ref: str, untracked: bool) -> int:
     try:
         base = git(root, 'merge-base', 'HEAD', base_ref).strip()
     except RuntimeError as e:
         print(f'check-no-history: no merge base with {base_ref} ({e}); pass --base REF', file=sys.stderr)
         return 2
     strict, notes, allowances, read_lines = [], [], [], 0
-    for path, lines in sorted(added_lines(root, base).items()):
-        if not (root / path).is_file():
-            continue
+    for path, lines in sorted(added_lines(root, base, untracked).items()):
         text = read(root, path)
         found, allowed = scan(path, text)
         source = text.split('\n')
@@ -264,8 +376,7 @@ def diff_mode(root: Path, base_ref: str) -> int:
                 allowances.append(f'allowance: {path}:{n}: {allowed[n]}')
             for rule, match in found.get(n, []):
                 entry = f'{path}:{n}: [{rule}] {match!r} in: {source[n - 1].strip()[:160]}'
-                enforced = rule in STRICT and not path.startswith(REPORT_ONLY_PREFIXES)
-                (strict if enforced else notes).append(entry)
+                (strict if rule in STRICT and not report_only(path) else notes).append(entry)
     for entry in strict:
         print(entry)
     for entry in notes:
@@ -275,8 +386,8 @@ def diff_mode(root: Path, base_ref: str) -> int:
     if strict:
         print(f'check-no-history: {len(strict)} finding(s) of history on reader pages, in lines added since '
               f'{base[:10]}. A reader page says what the library does now; the evidence goes in the PR body, '
-              f'CHANGELOG.md, docs/upgrading/, a design record, the plan or the wiki (CLAUDE.md, reader pages). '
-              f'A justified line ends with <!-- history-ok: reason -->.')
+              f'CHANGELOG.md, a design record, the plan or the wiki (CLAUDE.md, reader pages). A justified line '
+              f'ends with <!-- history-ok: reason -->.')
         return 1
     print(f'check-no-history: no history added to reader pages ({read_lines} added lines read since {base[:10]}; '
           f'{len(notes)} note(s), {len(allowances)} allowance(s))')
@@ -284,29 +395,34 @@ def diff_mode(root: Path, base_ref: str) -> int:
 
 
 def all_mode(root: Path, verbose: bool) -> int:
-    totals, allowances, files, strict_total, reported_total = Counter(), 0, 0, 0, 0
+    totals, files, strict_total, held_total, reported_total = Counter(), 0, 0, 0, 0
+    allowances = []
     for path in sorted(p for p in git(root, 'ls-files').split('\n') if p and kind(p)):
         if not (root / path).is_file():
             continue
         files += 1
         found, allowed = scan(path, read(root, path))
-        allowances += len(allowed)
+        allowances += [f'allowance: {path}:{n}: {reason}' for n, reason in sorted(allowed.items())]
         counts = Counter(rule for entries in found.values() for rule, _ in entries)
         totals.update(counts)
         strict, reported = sum(counts[r] for r in STRICT), sum(counts[r] for r in REPORTED)
-        if path.startswith(REPORT_ONLY_PREFIXES):
-            strict, reported = 0, strict + reported
+        held = 0
+        if report_only(path):
+            held, strict = strict, 0
         strict_total += strict
+        held_total += held
         reported_total += reported
-        if strict or reported:
-            print(f'{path}: {strict} strict, {reported} reported')
+        if strict or held or reported:
+            print(f'{path}: {strict} strict, {held} held report-only, {reported} reported')
             if verbose:
                 for n, entries in sorted(found.items()):
                     for rule, match in entries:
                         print(f'    {n}: {rule} {match!r}')
+    for entry in allowances:
+        print(entry)
     by_rule = ', '.join(f'{r} {totals[r]}' for r in STRICT + REPORTED)
-    print(f'total: {strict_total} strict, {reported_total} reported over {files} reader files '
-          f'(docs/features/ reported only until the feature-page contract changes); {allowances} allowance(s); '
+    print(f'total: {strict_total} strict, {held_total} held report-only (docs/features/, until the feature-page '
+          f'contract changes), {reported_total} reported, over {files} reader files; {len(allowances)} allowance(s); '
           f'matches by rule: {by_rule}')
     return 0
 
@@ -322,7 +438,7 @@ def main(argv: list[str]) -> int:
             print('check-no-history: --base needs a ref', file=sys.stderr)
             return 2
         base = argv[i + 1]
-    return diff_mode(root, base)
+    return diff_mode(root, base, '--include-untracked' in argv)
 
 
 if __name__ == '__main__':
