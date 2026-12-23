@@ -45,15 +45,17 @@ rather than a stock grey. Every token is prefixed `--brand-`.
 | `ink` | `#191b16` | `#e3e6dc` | Text, the mark, primary buttons |
 | `muted` | `#53584c` | `#9da394` | Secondary text |
 | `thread` | `#8a9080` | `#5e6556` | Link underlines and the hero thread's quiet strokes; never text |
-| `accent` | `#5f5e28` | `#bcbc83` | The four uses below |
+| `accent` | `#7f7e3b` | `#bcbc83` | The four uses below; never text |
 | `on-ink` | `#f4f5f0` | `#11130f` | Text on an ink fill |
 | `focus` | = `accent` | = `accent` | The 2 px focus ring |
 
 ### The accent
 
-The accent is olive, OKLCH L 0.47 / C 0.075 / h 108° (dark: L 0.78, same chroma and hue): a dull khaki, not a lime.
-It sits 33° from the diagrams' Layer II amber in light mode (28° in dark) and 40° from Layer III green, at about half
-their chroma, so it never reads as a layer. It has four uses and no others:
+The accent is olive, OKLCH L 0.58 / C 0.09 / h 108° in light mode and L 0.78 / C 0.075 / h 108° in dark: a dull
+khaki, not a lime. Light enough in light mode to read apart from ink at a glance (4.1:1 against ink), it still meets
+the 3:1 floor for a graphical element on every light neutral. It sits 33° from the diagrams' Layer II amber in light
+mode (28° in dark) and 40° from Layer III green, at about half their chroma, so it never reads as a layer. It is never
+used for text. It has four uses and no others:
 
 1. the mark's growing tip;
 2. the hero thread's tip;
@@ -72,12 +74,14 @@ WCAG 2 contrast ratios, computed from the hex values above:
 | `ink` on `surface` | 14.4:1 | 13.5:1 |
 | `muted` on `paper` | 6.7:1 | 7.2:1 |
 | `muted` on `surface` | 6.1:1 | 6.6:1 |
-| `accent` on `paper` | 6.2:1 | 9.5:1 |
+| `accent` on `paper` | 3.9:1 | 9.5:1 |
+| `accent` on `surface` | 3.5:1 | 8.7:1 |
+| `accent` against `ink` | 4.1:1 | 1.6:1 |
 | `on-ink` on `ink` | 15.8:1 | 14.8:1 |
 | `thread` on `paper` | 3.0:1 | 3.1:1 |
 | `line` on `paper` | 1.4:1 | 1.4:1 |
 
-`thread` meets the 3:1 floor for non-text marks and is never used for text. `line` is a hairline that separates;
+`accent` and `thread` are graphical: each meets the 3:1 floor for non-text marks, and neither is used for text. `line` is a hairline that separates;
 nothing depends on seeing it.
 
 ## The diagram colours stay out of the chrome
@@ -119,5 +123,5 @@ Every other rule, divider and border is a straight hairline in `line`.
 
 - Test the longest real page titles at 360 px. If third-level headings wrap badly in Martian Mono, set them in the
   body face.
-- Check the olive tip's visibility in light mode on real screens.
+- Check the olive tip's visibility in light mode on real screens, at its lightened value.
 - Refine the mark's curves in a later pass.

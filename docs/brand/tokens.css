@@ -1,5 +1,6 @@
 /* Mycelium brand tokens: the chrome's colours and type (docs/brand/README.md has the rules).
    Ink on olive-biased neutrals (OKLCH h 116-129deg, chroma <= 0.025) and one accent, olive at OKLCH h 108deg.
+   The accent is a graphical colour, never text: it meets 3:1 against every light neutral and stays distinct from ink.
    The accent has four uses only: the mark's growing tip, the hero thread's tip, the current-nav marker, the focus ring.
    Every name is prefixed --brand- so that it never collides with a diagram's tokens: the diagram colours are defined
    with the diagrams, and the chrome never reads them.
@@ -13,7 +14,7 @@
   --brand-ink: #191b16;      /* text, the mark, primary buttons */
   --brand-muted: #53584c;    /* secondary text */
   --brand-thread: #8a9080;   /* link underlines and the hero thread's quiet strokes; never text */
-  --brand-accent: #5f5e28;   /* OKLCH L 0.47 / C 0.075 / h 108 */
+  --brand-accent: #7f7e3b;   /* OKLCH L 0.58 / C 0.09 / h 108 */
   --brand-on-ink: #f4f5f0;   /* text on an ink fill */
   --brand-focus: var(--brand-accent);
 
