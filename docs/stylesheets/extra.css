@@ -18,7 +18,8 @@
   --md-code-font: "IBM Plex Mono";
 }
 
-/* Narrow screens (below 560 px): the display face sets semi-condensed, the same family at its 87.5% width. */
+/* Narrow screens: the display face sets semi-condensed, the same family at its 87.5% width. 34.99em is 560 px at the
+   default 16 px font size. */
 @media (max-width: 34.99em) {
   :root { --brand-display-width: 87.5%; }
 }
@@ -26,7 +27,7 @@
 /* ── Brand tokens: light ────────────────────────────────── */
 [data-md-color-scheme="default"] {
   --brand-paper: #f4f5f0; --brand-surface: #e9ebe3; --brand-raised: #fafbf7; --brand-line: #cdd1c4;
-  --brand-ink: #191b16; --brand-muted: #53584c; --brand-thread: #8a9080; --brand-accent: #7f7e3b;
+  --brand-ink: #191b16; --brand-muted: #53584c; --brand-link-rule: #828778; --brand-accent: #7f7e3b;
   --brand-on-ink: #f4f5f0; --brand-focus: #7f7e3b;
   color-scheme: light;
 }
@@ -34,8 +35,8 @@
 /* ── Brand tokens: dark ─────────────────────────────────── */
 [data-md-color-scheme="slate"] {
   --brand-paper: #11130f; --brand-surface: #1a1d17; --brand-raised: #171a13; --brand-line: #2e3329;
-  --brand-ink: #e3e6dc; --brand-muted: #9da394; --brand-thread: #5e6556; --brand-accent: #bcbc83;
-  --brand-on-ink: #11130f; --brand-focus: #bcbc83;
+  --brand-ink: #e3e6dc; --brand-muted: #9da394; --brand-link-rule: #646a5b; --brand-accent: #9c9c65;
+  --brand-on-ink: #11130f; --brand-focus: #9c9c65;
   color-scheme: dark;
 }
 
@@ -46,7 +47,7 @@
   --md-default-bg-color: var(--brand-paper);
   --md-default-fg-color: var(--brand-ink);
   --md-default-fg-color--light: var(--brand-muted);
-  --md-default-fg-color--lighter: var(--brand-thread);
+  --md-default-fg-color--lighter: var(--brand-link-rule);
   --md-default-fg-color--lightest: var(--brand-line);
   --md-primary-fg-color: var(--brand-paper);
   --md-primary-fg-color--light: var(--brand-surface);
@@ -163,12 +164,12 @@
 .md-typeset a {
   color: var(--brand-ink);
   text-decoration: underline;
-  text-decoration-color: var(--brand-thread);
+  text-decoration-color: var(--brand-link-rule);
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
 .md-typeset a:hover, .md-typeset a:focus { color: var(--brand-ink); text-decoration-color: var(--brand-ink); }
-.md-typeset .headerlink { text-decoration: none; color: var(--brand-thread); }
+.md-typeset .headerlink { text-decoration: none; color: var(--brand-link-rule); }
 .md-typeset .headerlink:hover, .md-typeset .headerlink:focus { color: var(--brand-ink); }
 
 /* ── The focus ring: the accent ─────────────────────────── */

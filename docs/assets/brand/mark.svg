@@ -4,7 +4,7 @@
     .tip { fill: none; stroke: #7f7e3b; stroke-linecap: round; }
     @media (prefers-color-scheme: dark) {
       .ink { stroke: #e3e6dc; }
-      .tip { stroke: #bcbc83; }
+      .tip { stroke: #9c9c65; }
     }
   </style>
   <path class="ink" stroke-width="3" d="M6 42C12 37 18 32 21 25C23.25 19 27.19 13.56 34.08 9.95M20 27.04C27 26 34 28 41 33M26.2 16.1C25 12 22 8 17 6.5"/>
