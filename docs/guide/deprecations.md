@@ -201,6 +201,7 @@ the notice.
 | 249 | a supervisor, `mycelium dev consent approve` or an SDK `grantDecide` / `grant_decide` with a `signer`, deciding at a gateway that cannot remember an earlier process (no `[persistence]`, or a first start); a tool or test that parses or pins the shape of a grant request id; a dashboard on `/stats` `grant_decision_memory` | unreleased (#1068, PR 1) | nothing, to take the change; treat a request id as opaque (it now ends with `-{start tag}`); read `fence_lifted_minted_here`, `minted_unrecorded` and `minted` | **No** — a fence refusal lifted at run time, a longer request id and three `/stats` fields ([§249](#249-the-start-fence-is-lifted-for-a-grant-request-this-process-created-its-id-ends-with-the-starts-tag-unreleased-1068)) |
 | 256 | a caller of `distributed_lock`, `LockService::try_lock` or `LockService::lock`, or a client of `POST /gateway/overlay/lock/acquire`, that reads a failed acquire as "not held"; a dashboard or test timing an acquire that times out | unreleased (#1116) | treat a granted guard as any other (hold it, fence with its token, release it); expect an acquire that accepted its own envelope and then timed out with no decision to answer up to a second later; re-record replays of such runs | **No** — a behaviour change: an acquire that answered `Err` (`504` / `409` at the gateway) now answers the guard when its own envelope was committed ([§256](#256-a-lock-acquire-whose-own-envelope-a-rival-committed-is-granted-not-reported-failed-unreleased-1116)) |
 | 255 | anyone holding a replay bundle (`GOSSIP_RECORD_BUNDLE_DIR`) recorded before this change from a node built with `gateway` and `tls`; a tool that reads a bundle's `choices.trace` stream by stream | unreleased (#913) | re-record the bundle with the new build; expect `stop(0ms)` on `ae/tally-heartbeat-grace` (or `ae/tally-heartbeat`) in a new trace | **No** — an old bundle diverges at run time, at the stop point, and does not replay wrongly ([§255](#255-shutdown-records-the-tally-heartbeats-stop-a-replay-bundle-of-a-gateway-and-tls-node-recorded-before-it-is-re-recorded-unreleased-913)) |
+| 251 | an operator who runs `mycelium doctor`, `mycelium-stem --doctor` or `doctor::run_attached` over a node with `[tls]` and `[persistence]`; a tool that reads `mycelium.doctor/1`'s `refusal`; a test or tool that asserts which of two refusals `start()` reports first | unreleased (#1074) | nothing, to take the change; read a doctor `refusal` at stage `preflight`, field `persistence`, `the audit head journal cannot be read: …` as the refusal `start()` would give, and treat the file as audit.md's troubleshooting row says | **No** — a new doctor finding, and a refusal `start()` already gave now given earlier ([§251](#251-mycelium-doctor-names-an-unreadable-audit-head-journal-and-start-refuses-it-at-preflight-unreleased-1074)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -11241,6 +11242,42 @@ only the contents of `required` and `revision` change), no wire change, and no n
   a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids`.
 - **Code:** `src/agent/guarantee.rs` (`SECURE_SINGLE_DOMAIN` rev 8, `SECURE_MULTI_DOMAIN` rev 4),
   `src/agent/host_policy.rs` (`install_namespaced`, `install_signed`, `unattached_refusal`).
+
+Wire **v12** unchanged.
+
+## 251. `mycelium doctor` names an unreadable audit head journal, and `start()` refuses it at preflight (unreleased, #1074)
+
+**What changes.** The audit head journal (`{base_path}/{node}/audit/head.journal`, [§245](#245-a-slot-of-the-audit-stream-that-holds-anything-but-this-nodes-record-is-never-sealed-at-auditsink-rev-3-promises-one-record-per-seq-unreleased-995))
+is now read in `preflight()`, the chain of refusals `start()` and `mycelium doctor` share, gated as `start()` reads
+it: in a `compliance` build, for a node with `[tls]` and `[persistence]`, whatever the sink. A journal entry that does
+not decode is therefore:
+
+- **a doctor finding**: `mycelium doctor`, `mycelium-stem --doctor` (`stem_doctor`) and `doctor::run_attached` report
+  the refusal at stage `preflight`, field `persistence`, reason `the audit head journal cannot be read: {path}: entry
+  {i}: …` — the words `start()` gives, from one function (`head_journal_unreadable`). The doctor reads the file; it
+  never opens it for writing, and a torn tail is tolerated, so it may run beside a running node.
+- **refused earlier by `start()`**: at preflight, before the TLS identity is loaded and the gateway prepared, rather
+  than after them. The field and the words are unchanged; nothing of the start is left either way (#1069). Where two
+  faults coexist — a bad certificate and a corrupt journal, say — the journal's refusal may now be the one reported.
+  A second `start()` on a running agent reads the journal before it answers `AlreadyRunning`; a journal that became
+  unreadable while the node ran is reported instead.
+
+**Why.** An operator found a corrupt head journal only when a start was refused. The doctor promises what `start()`
+would say, in its words, by calling the same functions; a refusal outside `preflight()` and the profile check was
+invisible to it. Reading the journal in the shared chain keeps one promiser, so the two cannot disagree.
+
+**Who is affected.** An operator who runs the doctor over such a node (a new refusal where it said *would start*); a
+tool reading `mycelium.doctor/1`'s `refusal` (no new stage value); a test or tool asserting which refusal `start()`
+reports first.
+
+**Not covered.** The head journal's open for writing (`cannot be opened`), which happens only with an audit sink
+attached in code, stays with `start()`; so do the WAL and snapshot.
+
+**Will the compiler tell me?** **No.** A new doctor finding, and an existing refusal raised earlier.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- the_doctor_names_an_unreadable_audit_head_journal_and_opens_nothing
+  an_unreadable_head_journal_refuses_the_start a_start_refused_by_an_unreadable_audit_head_journal_leaves_the_agent_as_it_was`.
+- **Code:** `src/agent/lifecycle.rs` (`preflight`), `src/agent/audit.rs` (`head_journal_unreadable`), `src/doctor.rs`.
 
 Wire **v12** unchanged.
 
