@@ -185,6 +185,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `a_forged_time_in_a_live_members_entry_is_scrubbed_by_its_owner` (1 of 4 module runs): a forgery written before the
   owner's entry reached the forger could carry the earlier stamp and lose to it; the test now waits for that entry
   first.
+- **The port gate reads a band port with a type suffix** (2026-12-22, #1096). CI gate only. R7's band number refused
+  any `_` after its digits, so a separated suffix (`cfg.bind_port = 20000_u16;`) escaped every R7 pattern, and
+  `SocketAddr::new(ip, N)` wanted the call's `)` straight after the digits, so `20000u16` escaped it too. R7 now
+  takes a suffix, attached or separated, as R8 does since #1094, and still refuses more digits after a `_`
+  (`20000_000`, `1_000_000`). R8's `unwrap_or(N)` default, and R7's `SocketAddr::new`, also read a suffix after
+  two underscores (`57500__u16`, `20000__u16`). Not read, as the script states: a cast
+  (`SocketAddr::new(ip, 20000 as u16)`). No new site on `main` (16 sites before and after). The self-test plants
+  each escaped form, seen unnamed by the old matchers.
 
 ## [2.44.0] — 2026-12-21
 
