@@ -218,14 +218,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   invariants apply beside the list. Three wiki pages that restated a principle now link to it, and the wiki schema
   says to link rather than restate, except on the page a principle points to.
 - **The decks link to `what-is-proven.md` instead of a dated copy of it; `/publication-lint` reads that page and
-  never writes it** (2026-12-23, #1146). Docs, tooling and one gate line; no library change. Both decks' proof slides
-  carried the page's three lists "as of" v2.40.0 while the page was at v2.44.0; each slide now links the page with no
-  date, and `scripts/check-materials.py`'s `STALE` list refuses the two dated phrasings (seen failing on both decks
-  before the fix). `.claude/commands/publication-lint.md` gains a boundary line and the full target list, takes
-  `what-is-proven.md` as its read-only status source, checks claims against `docs/philosophy.md#principles`, allows
-  "linearizable" for the commitment award, scopes "guarantee" to the guarantee catalogue and detection-not-prevention
-  to Layer I, and cites the Byzantine ceiling at `src/consensus.rs` and `philosophy.md`. The overclaim ledger's reused
-  run numbers 3–6 are renumbered 17–20.
+  never writes it** (2026-12-23, #1146). Docs, tooling and one gate; no library change. Both decks' proof slides
+  carried the page's three lists "as of" v2.40.0 while the page was at v2.44.0; each slide now links the page, in the
+  repository and online, with no date. `scripts/check-materials.py` refuses the two dated phrasings and any "as of
+  <date>" in a deck, however worded or wrapped (seen failing on both decks before the fix, and a new
+  `test-check-materials.py` case seen failing before the pattern). `.claude/commands/publication-lint.md` gains a
+  boundary line and the full target list, takes `what-is-proven.md` as its read-only status source, checks claims
+  against every entry of `docs/philosophy.md#principles`, allows "linearizable" for the commitment award, scopes
+  "guarantee" to the guarantee catalogue and detection-not-prevention to Layer I, states each build feature as its
+  feature page does, cites the Byzantine ceiling at `src/consensus.rs` and `philosophy.md`, and checks by hand the
+  links and figures of the targets the gate does not scan. The overclaim ledger's reused run numbers 3–6 are
+  renumbered 17–20, and the plans and paper 2a's data README that cited them follow.
 - **CI flake: the relay test's line waited out a start-up jitter as long as its poll** (2026-12-23, #1135). Test
   only; no library change. `lib_tests::test_individual_signal_reaches_unpeered_target_via_relay` timed out in its
   peer-ready poll (5 s) on the strict compliance line. With SWIM off a link forms only when the dialler's health

@@ -27,6 +27,8 @@ STALE = ['Every action runs under explicit authority and leaves a record you can
          'two published crates', 'loopback (~1 ms overhead)', 'Zero — no processes',
          # A deck links to what-is-proven.md; a dated copy of it on a slide drifts from the page.
          'This slide is the page as of', 'this slide is its summary as of']
+# The same rule for any wording: a deck carries no "as of <date>", however phrased or wrapped across source lines.
+DATED_COPY = re.compile(r'\bas\s+of\s+\d{4}-\d{2}-\d{2}\b', re.I)
 LINK = re.compile(r'\]\(([^\s)]+)(?:\s+"[^"]*")?\)|(?:href|src)=["\']([^"\']+)["\']|^\s*\[[^\]]+\]:\s*(\S+)', re.M)
 
 
@@ -91,6 +93,8 @@ def check(root):
     for deck in ('customer-pitch', 'presentation'):
         name = f'docs/publications/{deck}.html'
         text = (root / name).read_text()
+        for match in DATED_COPY.finditer(text):
+            errors.append(f'{name}: dated copy of what-is-proven.md: {" ".join(match.group().split())}')
         for marker in ('aria-label="Previous slide"', 'aria-label="Next slide"', 'aria-live="polite"', 'slide.inert', 'prefers-reduced-motion', '@media print', 'body.reading', "setAttribute('role', 'heading')"):
             if marker not in text:
                 errors.append(f'{name}: missing accessibility support: {marker}')

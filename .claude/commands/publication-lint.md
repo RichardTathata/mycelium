@@ -17,7 +17,9 @@ list. Read it there; do not restate it here.
 ## 0. Preconditions (gated, not re-checked by hand)
 
 `python3 scripts/check-materials.py` and `./scripts/check-positioning.sh` exit 0 before a run starts. Titles, the
-hero, the sentence, the front-door routes and the deck links are theirs; this lint does not redo them.
+hero, the sentence, the front-door routes, the links of the files `check-materials.py` scans (its `scoped()`: the
+README, `docs/positioning.md`, both decks, the research guide) and a deck's "as of <date>" are theirs; this lint does
+not redo them. The links of every other target are checked by hand in §6.
 
 ## Targets
 
@@ -39,7 +41,8 @@ Lint the source; rendered PDFs are derived.
   `CHANGELOG.md` entry; a "roadmap" or "next" claim names its open plan row. Overclaim is Critical (a buyer acts on
   it); undersell is Major.
 - **No dated copy of the page.** A deck links to `what-is-proven.md`; it does not summarise it under a date. A
-  slide or paragraph that restates the page's lists "as of" a release is a finding.
+  slide or paragraph that restates the page's lists "as of" a release is a finding. The gate refuses only a deck's
+  literal "as of <date>"; a copy dated any other way ("at v2.44.0", "this release") rests on this check.
 - **Capability and API claims** exist in the code canon (grep `src/`, `mycelium-core/src/`, `mycelium-*/src/`). An
   API a slide describes that is not public is a finding.
 - **Numbers** ("100 nodes", "N ms", "X×") trace to a bench (`benches/`), a committed data file or a
@@ -61,8 +64,9 @@ Every target stays inside `philosophy.md` § What This Architecture Is Not.
   `core_guarantees()` in `src/agent/guarantee.rs`; companion guarantees are registered in their crates) and keeps its
   resolution: a node reports *node requirements satisfied*, never *deployment verified*. A "guarantee" with no entry
   is a finding.
-- **"Linearizable"** is allowed for the commitment award only: `commit_award_linearizable` and `AwardedLinearizable`
-  in `mycelium-commitment/src/lib.rs`, a consensus round on the award slot. Anywhere else (Layer III in general, KV
+- **"Linearizable"** is allowed for the commitment award only: `commit_award_linearizable`,
+  `commit_award_linearizable_verified` and `AwardedLinearizable` in `mycelium-commitment/src/lib.rs`, a consensus round
+  on the award slot. Anywhere else (Layer III in general, KV
   reads, the papers' consensus layer) the word is a finding; the accurate word is *quorum-agreed*.
 - **Consensus is safe on a fixed electorate.** A change of electorate is a migration
   (`docs/design/consensus-electorate.md`). A claim of safety across membership change is Critical.
@@ -72,7 +76,9 @@ Every target stays inside `philosophy.md` § What This Architecture Is Not.
 - **Unearned absolutes:** "never fails", "zero-config", "zero infrastructure", "infinitely scalable". Each gets an
   evidenced qualifier or a cut.
 - **Qualifiers that must travel with the claim:**
-  - the `compliance` feature, for the gateway enforcement point, evidence journal, scoped RBAC and OIDC;
+  - the build features, as each feature page under `docs/features/` states them: scoped RBAC and OIDC need
+    `compliance`; the gateway's action evaluator and the evidence journal need `gateway` and `tls`, and `compliance`
+    adds only the journal's audit-chain reference;
   - the development-posture default (`docs/positioning.md` § The sentence): a default node gossips in plaintext and
     trusts every peer;
   - counted versus refused: a window that only counts is not a refusal; name the release that refuses
@@ -86,23 +92,31 @@ Every target stays inside `philosophy.md` § What This Architecture Is Not.
 
 ## 3. Principles
 
-Check every target against [`philosophy.md#principles`](../../docs/philosophy.md#principles). Each needs
-judgement on every run:
-- **Promise Theory.** A document promises only the library's own behaviour, never an operator's, an adopter's or a
-  fleet's as a whole. *No deck promises what no single agent can keep*: "audit-ready", "compliant", "always
-  available" describe a deployment the library cannot keep alone. Rewrite to what the library does and what the
-  operator must do.
-- **Library, not platform.** "Platform", "daemon", "control plane", "cluster manager", "orchestrator" describing
+Check every target against every entry of [`philosophy.md#principles`](../../docs/philosophy.md#principles), each
+by judgement on every run. How each one reads on the persuasion surface:
+- **Promise Theory (1).** This lint's reading: a document promises only the library's own behaviour, never an
+  operator's, an adopter's or a fleet's as a whole, so no deck promises what no single agent can keep. "Audit-ready",
+  "compliant", "always available" describe a deployment the library cannot keep alone. Rewrite to what the library
+  does and what the operator must do.
+- **No coordinator (2).** A claim that a node, leader or service assigns roles, membership or work, or that
+  `cluster_name` defines a cluster, is a finding. An emergent, per-decision consensus coalition is not a coordinator.
+- **Library, not platform (3).** "Platform", "daemon", "control plane", "cluster manager", "orchestrator" describing
   Mycelium is a finding. The words in the negative ("no separate control-plane service") or describing what
   Mycelium is not are fine.
-- **Constructive example domains.** Eco- or social-constructive (microgrids, food redistribution, co-ops); never
+- **Detection at Layer I (4) and owner-signed records (5)** are read through §2's rules and qualifiers.
+- **Unconditional Individual-scope forwarding (6).** A claim that a signal reaches only its addressee, or that a
+  boundary keeps a signal confidential, is a finding: a relaying node can read what it forwards, and a boundary
+  decides who acts.
+- **Constructive example domains (7).** Eco- or social-constructive (microgrids, food redistribution, co-ops); never
   war-room, crisis, military or surveillance framing, however well it sells.
 
 ## 4. Labels, consistency, whole arguments
 
 - Every forward-looking claim is labelled **shipped**, **roadmap** or **research**. An unlabelled mix is a finding.
-- The decks, papers, philosophy and positioning agree on the layer model, the scopes, the coordinator-free thesis
-  and each number. A disagreement is fixed in both, to the code's value.
+- The decks, papers, philosophy and positioning agree on the layer model, the scopes, the coordinator-free thesis,
+  the argument that coordination emerging at scale is a prediction of the coordinator-free substrate and not an
+  embarrassment to it (`philosophy.md`), and each number. A disagreement is fixed in both, to the code's value. A
+  target that disagrees with the wiki is fixed to the code; the wiki page, if wrong, is reported for `/wiki-lint`.
 - **Check whole arguments, not only sentences.** Several lines that each read as rhetoric can make one falsifiable
   claim together; read each slide as one claim.
 - **Grep for a claim class; do not fix it name by name.** A fixed phrase is fixed everywhere it occurs, and the
@@ -113,6 +127,13 @@ judgement on every run:
 `docs/publications/` may carry version labels. `philosophy.md`, `positioning.md` and the README stay in the present
 tense, and their limits link to `what-is-proven.md`. A paper frozen at a DOI is not edited in place: it gets an
 erratum or a new Zenodo version, and the author decides.
+
+## 6. Links and figures outside the gate
+
+For each target `check-materials.py` does not scan (`philosophy.md`, the papers and `substrate_convergence.html`, the
+LinkedIn post): resolve every relative link and `src`; check that each referenced figure, data file or demo exists
+and still shows what its caption claims. A dead link is fixed; a figure that no longer matches its caption is a
+finding on the caption or the figure.
 
 ## Output and process
 

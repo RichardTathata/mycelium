@@ -12,7 +12,7 @@ two is a finding.
 **History.** The table published in the first version of Paper 2a rested on a sweep whose CSVs were never
 committed (15.7–27.9 µs gossip means, broker means to 10.9 ms, a timeout-dominated p99); the data
 committed beside it from 2026-06-11 was a different run (46.9–39.8 µs; no broker N=40 row). Publication-
-lint run 5 (2026-10-03, `docs/publications/overclaim-ledger.md`) found the mismatch; this sweep replaces
+lint run 19 (2026-10-03, `docs/publications/overclaim-ledger.md`) found the mismatch; this sweep replaces
 both, and every number in §8 now reads from this directory. No decision in it reached the 500 ms RPC
 timeout. A header-only `gossip_n80.csv` from a sweep that never ran was removed.
 
