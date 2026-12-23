@@ -1,8 +1,9 @@
 """Tests for the outlinks extension. Run from the repository root: python3 -m pytest docs/ext -v
 
 The unit tests give the page path through the extension's `page` setting. The two build tests run each generator
-strictly on a small repository whose docs/guide/README.md links the root README the way the guide does
-(`../../README.md`); they need both generators installed (docs/requirements-docs.txt pins them).
+strictly on a small repository (docs/README.md excluded, as on the real site): GitHub URLs at main and a
+page-relative `../../src/lib.rs` pass and reach GitHub at the ref, a GitHub URL to a missing file fails the build, and
+a relative `.md` link that climbs out of docs/ fails under Zensical. They need both generators installed (docs/requirements-docs.txt).
 """
 import os
 import shutil
@@ -99,6 +100,30 @@ def test_images_point_at_raw_and_raw_html_is_rewritten(repo):
     assert f'href="{BLOB}REF/README.md"' in html
 
 
+def test_a_github_url_at_main_is_checked_and_pinned(repo):
+    assert href(repo, 'themes/audit.md', BLOB + 'main/README.md') == BLOB + 'REF/README.md'
+    assert href(repo, 'themes/audit.md', BLOB + 'main/examples/README.md?plain=1#run') == \
+        BLOB + 'REF/examples/README.md?plain=1#run'
+    assert href(repo, 'themes/audit.md', BLOB + 'main/src') == BLOB + 'REF/src'
+    assert f'src="{RAW}REF/logo.png"' in render(repo, 'themes/audit.md', f'![logo]({RAW}main/logo.png)')
+    assert f'href="{BLOB}REF/README.md"' in render(repo, 'themes/audit.md', f'<a href="{BLOB}main/README.md">r</a>')
+    # Another ref, or another repository, is left as written.
+    assert href(repo, 'themes/audit.md', BLOB + 'v2.44.0/README.md') == BLOB + 'v2.44.0/README.md'
+    assert href(repo, 'themes/audit.md', 'https://example.org/blob/main/README.md') == \
+        'https://example.org/blob/main/README.md'
+
+
+@pytest.mark.parametrize('path', ['no-such-file.md', '../outside.txt', '', '#x'])
+def test_a_github_url_at_main_that_names_no_repository_file_fails(repo, path):
+    with pytest.raises(outlinks.OutLinkError):
+        render(repo, 'themes/audit.md', f'[x]({BLOB}main/{path})')
+
+
+def test_a_github_url_needs_no_page_path(repo):
+    ext = outlinks.makeExtension(base_url=BLOB, ref='REF', root=str(repo))
+    assert BLOB + 'REF/README.md' in markdown.markdown(f'[x]({BLOB}main/README.md)', extensions=[ext])
+
+
 def test_with_no_page_path_nothing_is_rewritten(repo):
     ext = outlinks.makeExtension(base_url=BLOB, root=str(repo))
     assert '../../src/lib.rs' in markdown.markdown('[x](../../src/lib.rs)', extensions=[ext])
@@ -115,22 +140,24 @@ def test_the_ref_comes_from_the_environment_then_main(repo, monkeypatch):
     assert plain('themes/audit.md', '../../src/lib.rs') == BLOB + 'abc123/src/lib.rs'
 
 
-def build(repo, tool):
-    """Build `repo` strictly with `tool`; return the guide page's HTML."""
-    (repo / 'docs' / 'guide' / 'README.md').write_text(textwrap.dedent('''\
-        # Guide
+def build(repo, tool, body):
+    """Build `repo` strictly with `tool`, its guide page holding `body`; return (exit code, output, guide HTML).
 
-        [the root README](../../README.md), [the library](../../src/lib.rs), [the docs map](../README.md).
-        '''))
-    (repo / 'docs' / 'README.md').write_text('# Docs\n')
+    docs/README.md exists but is excluded from the site, as the real mkdocs.yml excludes it: a relative link that
+    climbs out of docs/ to the root README cannot then pass by matching a same-named page under docs/."""
+    exe = shutil.which(tool) or os.path.join(os.path.dirname(sys.executable), tool)
+    assert os.path.exists(exe), f'{tool} is not installed: pip install -r docs/requirements-docs.txt'
+    (repo / 'docs' / 'guide' / 'README.md').write_text('# Guide\n\n' + body + '\n')
+    (repo / 'docs' / 'guide' / 'other.md').write_text('# Other\n')
     (repo / 'mkdocs.yml').write_text(textwrap.dedent('''\
         site_name: probe
         docs_dir: docs
         site_dir: site
         nav:
-          - Docs: README.md
           - Guide: guide/README.md
+          - Other: guide/other.md
         exclude_docs: |
+          /README.md
           /examples/
           /themes/
           /assets/
@@ -142,17 +169,33 @@ def build(repo, tool):
               ref: REF
         '''))
     env = dict(os.environ, PYTHONPATH=HERE, NO_MKDOCS_2_WARNING='1')
-    cmd = [tool, 'build', '--strict'] + (['-f', 'mkdocs.yml'] if tool == 'zensical' else [])
+    cmd = [exe, 'build', '--strict'] + (['-f', 'mkdocs.yml'] if tool == 'zensical' else [])
     r = subprocess.run(cmd, cwd=repo, env=env, capture_output=True, text=True)
-    assert r.returncode == 0, r.stdout + r.stderr
-    return (repo / 'site' / 'guide' / 'index.html').read_text()
+    page = repo / 'site' / 'guide' / 'index.html'
+    return r.returncode, r.stdout + r.stderr, page.read_text() if r.returncode == 0 else ''
 
 
 @pytest.mark.parametrize('tool', ['mkdocs', 'zensical'])
-def test_both_generators_send_the_guides_root_readme_link_to_github(repo, tool):
-    exe = shutil.which(tool) or os.path.join(os.path.dirname(sys.executable), tool)
-    assert os.path.exists(exe), f'{tool} is not installed: pip install -r docs/requirements-docs.txt'
-    html = build(repo, exe)
+def test_both_generators_pin_github_urls_and_rewrite_relative_files(repo, tool):
+    code, out, html = build(repo, tool, '[the root README](https://example.test/blob/main/README.md), '
+                                        '[run one](https://example.test/blob/main/examples/README.md#run), '
+                                        '[the library](../../src/lib.rs), [another page](other.md).')
+    assert code == 0, out
     assert 'href="https://example.test/blob/REF/README.md"' in html
+    assert 'href="https://example.test/blob/REF/examples/README.md#run"' in html
     assert 'href="https://example.test/blob/REF/src/lib.rs"' in html
-    assert 'https://example.test/blob/REF/docs' not in html  # ../README.md stays a page link
+    assert 'href="other/"' in html  # a page link stays the generator's
+
+
+@pytest.mark.parametrize('tool', ['mkdocs', 'zensical'])
+def test_a_github_url_to_a_missing_file_fails_the_build(repo, tool):
+    code, out, _ = build(repo, tool, '[nothing](https://example.test/blob/main/no-such-file.md)')
+    assert code != 0, out
+    assert 'no-such-file.md' in out
+
+
+def test_a_relative_md_link_out_of_docs_fails_under_zensical(repo):
+    # The documented limit: Zensical checks the Markdown source before any extension runs, clamps the ../ at docs/,
+    # and finds no docs/README.md page. Repository Markdown outside docs/ is linked by its GitHub URL instead.
+    code, out, _ = build(repo, 'zensical', '[the root README](../../README.md)')
+    assert code != 0, out

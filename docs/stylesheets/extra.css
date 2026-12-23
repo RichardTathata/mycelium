@@ -133,8 +133,13 @@
 .brand-mark { width: 1.5rem; height: 1.5rem; display: block; overflow: visible; }
 .brand-mark__ink { fill: none; stroke: var(--brand-ink); stroke-linecap: round; stroke-linejoin: round; }
 .brand-mark__tip { fill: none; stroke: var(--brand-accent); stroke-linecap: round; }
-.md-header__button.md-logo { padding: 0.3rem; margin: 0.2rem 0.2rem 0.2rem 0.4rem; }
-.md-header__button.md-logo .brand-mark { width: 1.2rem; height: 1.2rem; }
+/* The header lockup (docs/brand/README.md): a 24 px mark, the floor for its accent tip, 6 px (a third of the 18 px
+   wordmark's em) from the word. The logo shows in the header only on wide screens. */
+.md-header__button.md-logo { padding: 0.3rem 0 0.3rem 0.3rem; margin: 0.2rem 0 0.2rem 0.4rem; }
+.md-header__button.md-logo .brand-mark { width: 24px; height: 24px; }
+@media screen and (min-width: 76.25em) {
+  .md-header__button.md-logo ~ .md-header__title { margin-left: 6px; }
+}
 .md-nav__button.md-logo .brand-mark { width: 2.4rem; height: 2.4rem; }
 .md-nav--primary .md-nav__title { background-color: var(--brand-paper); color: var(--brand-ink); }
 .md-nav--primary .md-nav__title[for="__drawer"] { font-family: var(--brand-font-display); font-stretch: var(--brand-display-width); font-weight: 500; text-transform: lowercase; }

@@ -7,9 +7,11 @@
 //   - every page: no horizontal overflow, and no visible text under 11 px (SVG text scaled by its transform);
 //   - first-stem-fleet, motion allowed: exactly one diagram visible (the player has drawn; the Mermaid figure is
 //     clipped to 1 px), and the "Text description" disclosure is closed;
-//   - first-stem-fleet, reduced motion: the Mermaid figure is visible and the disclosure is open.
-// --self-test also serves the site with a fault planted in the generic renderer (toSVG throws), and asserts the
-// Mermaid figure is visible: a player that fails before its first frame must not hide the fallback.
+//   - first-stem-fleet, reduced motion: the Mermaid figure is visible and the disclosure is open;
+//   - microgrid (the canvas player), motion allowed: it paints, and its Mermaid figure is clipped.
+// --self-test also serves the site with a fault planted in each renderer (generic.js's toSVG, microgrid.js's render
+// throws), and asserts each page's Mermaid figure is visible: a player that fails before its first frame must not
+// hide the fallback.
 // Chrome: $CHROME, else google-chrome / chromium on PATH, else the macOS application.
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -22,7 +24,8 @@ if (!siteArg) { console.error('usage: check-docs-site.mjs <site-dir> [--self-tes
 const SITE = resolve(siteArg);
 const SELF_TEST = flags.includes('--self-test');
 const PAGES = ['site-index/', 'examples/first-stem-fleet/', 'examples/microgrid/'];
-const PLAYER_PAGE = 'examples/first-stem-fleet/';
+const PLAYER_PAGE = 'examples/first-stem-fleet/';   // the scene player (an SVG stage)
+const CANVAS_PAGE = 'examples/microgrid/';         // the recorded-trace player (a canvas)
 const WIDTH = 360;
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
   '.svg': 'image/svg+xml', '.json': 'application/json', '.jsonl': 'application/json', '.png': 'image/png',
@@ -97,8 +100,10 @@ const DIAGRAMS = `(async () => {
   await new Promise((r) => setTimeout(r, 600));
   const m = document.querySelector('.mermaid'); const mr = m.getBoundingClientRect();
   const svg = document.querySelector('.flow-player__svg'); const d = document.querySelector('details.flow-player__text');
+  const canvas = document.querySelector('canvas.flow-player__canvas');
   return { painted: !!document.querySelector('.flow-player--painted'), stageDrawn: !!(svg && svg.childElementCount),
-    stageWidth: svg ? Math.round(svg.getBoundingClientRect().width) : 0, mermaid: [Math.round(mr.width), Math.round(mr.height)],
+    stageWidth: svg ? Math.round(svg.getBoundingClientRect().width) : 0,
+    canvasWidth: canvas ? Math.round(canvas.getBoundingClientRect().width) : 0, mermaid: [Math.round(mr.width), Math.round(mr.height)],
     details: d ? d.open : null, caption: (document.querySelector('.flow-player__caption') || {}).textContent || null };
 })()`;
 
@@ -135,15 +140,23 @@ try {
   d = await b.evaluate(DIAGRAMS);
   check(d.mermaid[0] > 100, 'reduced motion: the Mermaid figure is visible', d.mermaid);
   check(d.details === true, 'reduced motion: the text description is open', d.details);
+  await open(b, origin, CANVAS_PAGE, 'no-preference');
+  d = await b.evaluate(DIAGRAMS);
+  check(d.painted && d.canvasWidth > 100 && d.mermaid[0] <= 1, 'microgrid, motion allowed: the canvas player paints and is the one diagram', d);
 
   if (SELF_TEST) {
-    // The planted fault: generic.js's toSVG throws, as a renderer bug would, after the player has started.
-    await b.send('Fetch.enable', { patterns: [{ urlPattern: '*viz/generic.js*', requestStage: 'Response' }] });
+    // The planted faults: each renderer's draw throws (generic.js's toSVG, microgrid.js's render), as a renderer bug
+    // would, after the player has started.
+    await b.send('Fetch.enable', { patterns: [{ urlPattern: '*viz/generic.js*', requestStage: 'Response' },
+      { urlPattern: '*viz/microgrid.js*', requestStage: 'Response' }] });
     b.on(async (e) => {
       if (e.method !== 'Fetch.requestPaused') return;
       const body = await b.send('Fetch.getResponseBody', { requestId: e.params.requestId });
       const src = body.result.base64Encoded ? Buffer.from(body.result.body, 'base64').toString() : body.result.body;
-      const planted = src.replace('export function toSVG(', "export function toSVG() { throw new Error('planted renderer fault'); }\nfunction toSVGUnused(");
+      const planted = src
+        .replace('export function toSVG(', "export function toSVG() { throw new Error('planted renderer fault'); }\nfunction toSVGUnused(")
+        .replace('export function render(', "export function render() { throw new Error('planted renderer fault'); }\nfunction renderUnused(");
+      if (planted === src) throw new Error(`no renderer entry point to plant a fault in: ${e.params.request.url}`);
       await b.send('Fetch.fulfillRequest', { requestId: e.params.requestId, responseCode: 200,
         responseHeaders: [{ name: 'content-type', value: 'text/javascript' }], body: Buffer.from(planted).toString('base64') });
     });
@@ -151,6 +164,10 @@ try {
     d = await b.evaluate(DIAGRAMS);
     check(!d.stageDrawn, 'self-test: the planted fault stops the player drawing', d);
     check(d.mermaid[0] > 100, 'self-test: with the player failed, the Mermaid figure is visible', d.mermaid);
+    await open(b, origin, CANVAS_PAGE, 'no-preference');
+    d = await b.evaluate(DIAGRAMS);
+    check(!d.painted, 'self-test: the planted fault stops the microgrid player painting', d);
+    check(d.mermaid[0] > 100, 'self-test: with the microgrid player failed, its Mermaid figure is visible', d.mermaid);
     await b.send('Fetch.disable');
   }
 } finally {
