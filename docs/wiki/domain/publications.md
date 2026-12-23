@@ -111,5 +111,11 @@ transparency — the article is the monetary instance of the Coordinator-Trap ar
 **2026-09-26 — customer-materials review.** The buyer deck's overstated argument (six lines: "holds
 only what is relevant", "nothing to fail", "nothing to subpoena", "anti-fragile", "mixing them is
 free", "a moat that can't be copied") was rewritten in one pass and the undersell fixed alongside;
-the overclaim ledger in `docs/publications/README.md` carries the detail and the lesson for
+the [overclaim ledger](../../publications/overclaim-ledger.md) carries the detail and the lesson for
 `/publication-lint`. Log: [dev/.log/2026-09-26-customer-materials.md](../dev/.log/2026-09-26-customer-materials.md).
+
+**The lint's sources.** `/publication-lint` reads `docs/operations/what-is-proven.md` as its status source and never
+writes it (the release process does); it checks claims against the canonical list at
+[`philosophy.md#principles`](../../philosophy.md#principles). The decks link to `what-is-proven.md` instead of
+carrying a dated copy of it, and `scripts/check-materials.py` refuses the dated-copy phrasing. Ledger runs are one
+sequence that never restarts. Log: [.log/2026-12-23-publication-lint.md](.log/2026-12-23-publication-lint.md).

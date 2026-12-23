@@ -24,7 +24,9 @@ ROUTES['docs/capabilities.md'] = [f'guide/{chapter}.md' for chapter in CHAPTERS]
 ROUTES['mycelium-wasm-host/README.md'] = ['../docs/guide/tutorials/01-first-stem-fleet.md']
 STALE = ['Every action runs under explicit authority and leaves a record you can replay.',
          'Every coordination system before Mycelium', 'always has an up-to-date view, on every node',
-         'two published crates', 'loopback (~1 ms overhead)', 'Zero — no processes']
+         'two published crates', 'loopback (~1 ms overhead)', 'Zero — no processes',
+         # A deck links to what-is-proven.md; a dated copy of it on a slide drifts from the page.
+         'This slide is the page as of', 'this slide is its summary as of']
 LINK = re.compile(r'\]\(([^\s)]+)(?:\s+"[^"]*")?\)|(?:href|src)=["\']([^"\']+)["\']|^\s*\[[^\]]+\]:\s*(\S+)', re.M)
 
 

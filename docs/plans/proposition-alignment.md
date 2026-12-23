@@ -111,7 +111,7 @@ its evidence and its date, nothing paraphrased:
 
 The page is the single place `CLAUDE.md` §Active work, the axis plan §10, `ratings.md` and the
 publications ledger link for *the gaps*; they keep their own detail and stop restating the list. It is
-refreshed at every release (a `RELEASING.md` step) and by `/publication-lint`.
+refreshed at every release (a `RELEASING.md` step); `/publication-lint` reads it and never writes it.
 
 ---
 
