@@ -174,9 +174,24 @@ deadline from the replay's paused `now` (`next_deadline`), so a recording whose 
 more than 5 ms. `Skip`: late by a whole period or more (130 ms held per 100 ms tick diverged under both, and passed
 under `Burst`). Either form tolerates a step's lateness only up to the
 arbiter's ~64 ms stall window. The inventory's §3.1.5 lists the chains still left; the one on a recorded path,
-`shutdown-flush`, steps 2 ms at a time. The grace racing shutdown is #913. To reproduce
+`shutdown-flush`, steps 2 ms at a time. To reproduce
 such a drift, hold the thread for a fraction of a step after each step, in both runs. The plant moves only the
 recording's wall.
+
+**A loop's stop is a recorded choice, recorded where it is asked (2026-12-22, #913).** A loop that waits `select! {
+biased; stop, wait }` decides "one more wait, or stop" by a race on the recording's wall that nothing recorded, and a
+replay on the paused clock runs that race on another timeline. The tally heartbeat's grace against shutdown was the case.
+The rule: **the stopper calls `sim_seam::stop_point(stream)` at its ask, with no await between them, and the loop waits
+with `SleepGrid::step_or_stop` or `Ticker::tick_or_stop`**. A replay's loop takes a wait when the trace says its stream
+waited next, and stops otherwise. A replay's stopper, and only a replay's, waits for the loop's `decided` before the
+point. Shutdown records the ask; the loop promises to take no wait after it. Two forms were wrong: a stopper that waits
+while recording too lets other tasks' overdue choices into its section (a failing unit test beside the rule's), and a loop
+that records its own stop when next polled lands it among other tasks' strict reads (it failed the faults replay class
+unplanted; no committed test). **The stop point is a strict check:** when another loop's recorded wait sits just ahead of
+it and falls due on the paused clock later than the arbiter holds a choice (a driver's unrecorded wait of more than about
+600 ms before shutdown), the replay diverges *at the heartbeat's stop*, though the heartbeat is not the cause; a build
+before #913 diverges on the same run too (#1107). The inventory's §3.1.6 lists the loops still racing their stop. To reproduce the heartbeat's
+race, hold the recording's thread ~150 ms just before shutdown, then give it one unrecorded few-ms wait (a plant).
 
 ## The decision trace as a bundle attachment (guarantees plan I4–I6, 2026-10-03)
 
