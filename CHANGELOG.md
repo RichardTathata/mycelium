@@ -218,7 +218,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   invariants apply beside the list. Three wiki pages that restated a principle now link to it, and the wiki schema
   says to link rather than restate, except on the page a principle points to.
 - **The decks link to `what-is-proven.md` instead of a dated copy of it; `/publication-lint` reads that page and
-  never writes it** (2026-12-23, #PRNUM). Docs, tooling and one gate line; no library change. Both decks' proof slides
+  never writes it** (2026-12-23, #1146). Docs, tooling and one gate line; no library change. Both decks' proof slides
   carried the page's three lists "as of" v2.40.0 while the page was at v2.44.0; each slide now links the page with no
   date, and `scripts/check-materials.py`'s `STALE` list refuses the two dated phrasings (seen failing on both decks
   before the fix). `.claude/commands/publication-lint.md` gains a boundary line and the full target list, takes
