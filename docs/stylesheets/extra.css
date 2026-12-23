@@ -122,7 +122,7 @@
 .md-tabs__link { opacity: 1; color: var(--brand-muted); }
 .md-tabs__link:hover { color: var(--brand-ink); }
 .md-tabs__item--active .md-tabs__link { color: var(--brand-ink); }
-.md-tabs__item--active { box-shadow: inset 0 -2px 0 var(--brand-accent); }
+.md-tabs__item--active { box-shadow: inset 0 -2px 0 var(--brand-ink); }
 .md-search__form { background-color: var(--brand-surface); }
 .md-search__form:hover { background-color: var(--brand-raised); }
 .md-search__input { color: var(--brand-ink); }
@@ -134,7 +134,7 @@
 .brand-mark__ink { fill: none; stroke: var(--brand-ink); stroke-linecap: round; stroke-linejoin: round; }
 .brand-mark__tip { fill: none; stroke: var(--brand-accent); stroke-linecap: round; }
 .md-header__button.md-logo { padding: 0.3rem; margin: 0.2rem 0.2rem 0.2rem 0.4rem; }
-.md-header__button.md-logo .brand-mark { width: 1.6rem; height: 1.6rem; }
+.md-header__button.md-logo .brand-mark { width: 1.2rem; height: 1.2rem; }
 .md-nav__button.md-logo .brand-mark { width: 2.4rem; height: 2.4rem; }
 .md-nav--primary .md-nav__title { background-color: var(--brand-paper); color: var(--brand-ink); }
 .md-nav--primary .md-nav__title[for="__drawer"] { font-family: var(--brand-font-display); font-stretch: var(--brand-display-width); font-weight: 500; text-transform: lowercase; }
@@ -210,7 +210,7 @@
 .brand-thread { display: block; width: 100%; height: auto; margin: 0.8rem 0; overflow: visible; }
 .brand-thread--wide { aspect-ratio: 1000 / 110; }
 .brand-thread--narrow { aspect-ratio: 400 / 110; display: none; }
-@media (max-width: 35em) { .brand-thread--wide { display: none; } .brand-thread--narrow { display: block; } }
+@media (max-width: 34.99em) { .brand-thread--wide { display: none; } .brand-thread--narrow { display: block; } }
 .brand-thread path { fill: none; stroke: var(--brand-ink); stroke-width: 1.4; stroke-linecap: round; }
 .brand-thread path.brand-thread__tip { stroke: var(--brand-accent); stroke-width: 2.4; }
 @media (prefers-reduced-motion: no-preference) {
@@ -310,12 +310,12 @@
 .md-typeset details.flow-player__text > summary:hover::after { color: var(--brand-ink); background-color: var(--brand-ink); }
 .md-typeset details.flow-player__text > summary:hover { background: none; }
 
-/* The Mermaid figure is the fallback: for GitHub, reduced motion and screen readers. While a player is mounted and
-   motion is allowed, it is hidden visually and kept for assistive technology; it shows when the player fails to
-   mount (no --ready class) and under reduced motion. */
+/* The Mermaid figure is the fallback: for GitHub, reduced motion and screen readers. Once the player has drawn its
+   first frame (flow-player--painted) and while motion is allowed, it is hidden visually and kept for assistive
+   technology; it shows when the player fails to mount or to draw, and under reduced motion. */
 @media (prefers-reduced-motion: no-preference) {
-  .flow-player--ready + .mermaid,
-  .flow-player--ready + .flow-honesty + .mermaid {
+  .flow-player--painted + .mermaid,
+  .flow-player--painted + .flow-honesty + .mermaid {
     position: absolute !important;
     width: 1px !important;
     height: 1px !important;
