@@ -27,7 +27,9 @@ Sign entries where the key is, with the `mycelium-artifact` binary, and list the
   without its value exits 2 naming it — a trailing `verify <lib> --descriptions` once verified without the
   descriptions ([deprecations § 172](../guide/deprecations.md#172-an-option-that-takes-a-value-and-has-none-is-a-usage-error-2410-engineering-review-er47);
   `mycelium-wasm-host/tests/cli_option_values.rs`); `verify` and `list` of a library with no manifest — a directory or a store
-  URL — are refused rather than read as a library of zero lines.
+  URL — are refused rather than read as a library of zero lines. `verify --unit <unit.toml>` checks each line against one
+  node's `[hosts]`, its publisher bindings included, and names each line that node refuses `namespace_not_bound`
+  (#1081; [the artifact library](artifact-library.md)).
 - `[hosts].trusted_publishers` ([unit-file § hosts](../reference/unit-file.md#hosts)), `ed25519:<hex>` keys, each bound
   in `[hosts].publisher_namespaces` (below: a key with no binding provides nothing); in code,
   [`require_provenance`](../../mycelium-wasm-host/src/provisioner.rs) — without it a provisioner checks only that the

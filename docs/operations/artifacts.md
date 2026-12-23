@@ -251,6 +251,7 @@ mem_bytes  = 67108864
 mycelium-artifact publish artifacts/route-optimizer.toml --library /srv/mycelium-library --key-env PUBLISHER_SEED
 mycelium-artifact list   /srv/mycelium-library                       # the manifest, in the description shape
 mycelium-artifact verify /srv/mycelium-library --trusted ed25519:<hex> --descriptions artifacts/
+mycelium-artifact verify /srv/mycelium-library --unit deploy/units/host.toml       # what a node with this unit refuses
 ```
 
 `publish` stores the bytes content-addressed, builds and signs the entry, and appends the manifest
@@ -265,7 +266,13 @@ quoted where TOML needs it, strings escaped as TOML spells them). `verify` exits
 problem: a signer outside the trusted keys, bytes missing from the library or not hashing to their
 address, and — with `--descriptions` — a description whose bytes differ from the **newest** row of its capability (the one published last: a
 republished row moves to the end of the manifest, so a rollback to an earlier version reads as the newest),
-which is the check a CI job runs so the reviewable file and the signed truth cannot drift. The tool is
+which is the check a CI job runs so the reviewable file and the signed truth cannot drift. `--trusted` checks only who
+signed a line, not whether a node takes it: `verify --unit <unit.toml>` reads one node's `[hosts]` instead — its
+trusted publishers and reviewers and its `publisher_namespaces` bindings — and names each line that node refuses
+(`namespace_not_bound`, `reserved_namespace`, `shadow_name`, `shadow_namespace`) and each accepted proposal the unit
+does not promote, by the rule the provisioner reads (#1081). It does not report `contested` or what eligibility refuses
+(`kind_not_declared`, footprint, memory cap). `--unit` with `--trusted` or `--reviewer`, or given twice, exits 2;
+without `--unit`, a note on stderr says no node's bindings were read. The tool is
 the `mycelium-artifact` binary of `mycelium-wasm-host` (feature `stem`). The same in code, for a
 pipeline that already has the types: store the bytes in the library, describe them, sign, append:
 
