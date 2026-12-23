@@ -84,7 +84,9 @@ examples). Within a section, create areas/sub-areas freely.
      open questions.
    - **Each section keeps a `.log/`** at its root holding ingest history: **one dated file per
      ingest** (`YYYY-MM-DD-<slug>.md` — `## [YYYY-MM-DD] ingest | <topic>` + a few lines), never
-     an append. `.log/log.md` carries the local how-to. Dot-prefixed so Obsidian ignores it.
+     an append. `.log/log.md` carries the local how-to. Dot-prefixed so Obsidian ignores it. A
+     large area may keep its own `.log/` beside the section's (`dev/testing/.log/`), with its own
+     `log.md` saying which ingests go there; every other ingest goes to the section root's.
 3. **The schema** (this file).
 
 ## Workflows
