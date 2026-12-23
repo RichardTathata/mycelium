@@ -67,18 +67,28 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   minute. The check sits where a record arrives: this node's own commit, a verified COMMIT, a signed or unsigned gossip
   frame and an anti-entropy entry (through the existing inbound observer, Layer I unchanged), and the record collector,
   which judges a slot before it tombstones anything. Kinds: `above_live` (another value above a lower record no marker
-  ends, still live by this node's own arrival time plus `max_clock_drift_ms`, confirmed only after a grace so a marker
-  in flight resolves it), `same_ballot` and `against_own_acceptance` (on an electorate's slot, at once), and
-  `outside_safety_profile` (those two elsewhere, where a healed partition produces them honestly). New `SystemStats`
-  `consensus_split_decisions`, `consensus_split_decisions_pending` and `consensus_split_same_value_other_identity`;
-  `/stats` adds `consensus_split_decisions_by_kind`, `consensus_split_undeterminable` and
-  `consensus_split_evidence_dropped`; metric `mycelium_consensus_split_decisions_total{kind}`; a `warn!` and an
-  emergent `split_decision` event per confirmed row. The evidence (both records with the value stripped, the ballots,
-  the door each arrived by, the last signed COMMIT, the quorum basis, the drift bound) is held in memory, bounded.
-  **It names a door, never an author**: a signed copy names the first node seen to hold the record, since every
-  learner re-gossips it under its own key. Nothing is refused and `commit_conflicts` keeps its meaning. Not yet built:
-  the evidence route, the model property and the wiki ingest (#1133's later PRs). *Check:* `cargo test --lib
-  --features tls -- split_decision_tests consensus_life::tests`.
+  ends and that was live at the higher record's arrival here: permanent, or a lease with more than
+  `max_clock_drift_ms` left; confirmed only after a grace, so a marker in flight resolves it), `same_ballot` and
+  `against_own_acceptance` (on an electorate's slot, at once), and `outside_safety_profile` (those two elsewhere, where
+  a healed partition produces them honestly). **A lease with less than the drift bound left at the arrival is
+  undeterminable, never confirmed and never silent**: with the default 300 s bound that is every plant over a 30 s
+  leadership lease or a short lock, and every honest failover after a holder died without releasing
+  (`consensus_split_undeterminable`, counted once per pair, the evidence kept; a replay of a record this node already
+  collected, and an acceptance known only by digest, count there too). New `SystemStats`
+  `consensus_split_decisions`, `consensus_split_decisions_pending` and `consensus_same_value_other_identity` (the same
+  value under another identity: not a split, outside the split count and alert); `/stats` adds
+  `consensus_split_decisions_by_kind`, `consensus_split_undeterminable`, `consensus_split_evidence_dropped` (and
+  `_by_bound`) and `consensus_split_commits_evicted`; gauges `mycelium_consensus_split_decisions{kind}` (each at 0 from
+  the listener's start, so an alert on its `delta` sees the first split), `mycelium_consensus_same_value_other_identity`,
+  `mycelium_consensus_split_undeterminable` and `mycelium_consensus_split_decisions_pending`; a `warn!` and an emergent
+  `split_decision` event per confirmed row. The evidence (both records with the value stripped, the ballots, the door
+  each arrived by, the last signed COMMIT, the quorum basis, the drift bound) is held in memory, at most about 66 MiB
+  whatever the key lengths. **It names a door, never an author**: a signed copy names the first node seen to hold the
+  record, since every learner re-gossips it under its own key. A carry conflict counts only where this node holds both
+  records; one whose other value was only accepted (a forced drop racing a retirement) is on `commit_conflicts` alone.
+  Nothing is refused and `commit_conflicts` keeps its meaning. Not yet built: the evidence route and
+  `ConsensusHandle::split_evidence`, the model property and the wiki ingest (#1133's later PRs). *Check:* `cargo test
+  --lib --features tls,metrics -- split_decision_tests consensus_life::tests`.
 
 ### Added
 

@@ -737,26 +737,29 @@ pub struct SystemStats {
 
     /// **Split decisions this node confirmed** (#1133 step 1): it held two live decided values for one
     /// `consensus/life/` slot. Four kinds, on `GET /stats` `consensus_split_decisions_by_kind` and the `kind` label of
-    /// `mycelium_consensus_split_decisions_total`: `above_live` (a record of another value above a lower one that no
-    /// release marker ends and that was still live, by this node's own arrival-time rule, when the higher one arrived —
-    /// confirmed only after a grace, so a marker in flight resolves it), `same_ballot` and `against_own_acceptance` (one
-    /// ballot, two decisions, on an electorate's slot — confirmed at once), and `outside_safety_profile` (either of those
-    /// on a slot this node does not know to be an electorate's, where a partition can produce it honestly).
+    /// the gauge `mycelium_consensus_split_decisions`: `above_live` (a record of another value above a lower one that no
+    /// release marker ends and that was live when the higher one arrived here — permanent, or a lease with more than
+    /// `max_clock_drift_ms` left — confirmed only after a grace, so a marker in flight resolves it), `same_ballot` and
+    /// `against_own_acceptance` (one ballot, two decisions, on an electorate's slot — confirmed at once), and
+    /// `outside_safety_profile` (either of those on a slot this node does not know to be an electorate's, where a
+    /// partition can produce it honestly). A lower lease within the drift bound of the arrival is counted on `/stats`
+    /// `consensus_split_undeterminable` instead, never here.
     ///
     /// **Detection, not prevention**: nothing is refused, rewritten or reordered, and readers still take the top
-    /// record. **Evidence of two decisions, not of who lied**: a carry conflict, CR30's carry gap with its switch off, a
-    /// forced drop racing a retirement, two merged defaults, and a clock lagging past `max_clock_drift_ms` count here
-    /// too. Both records and their arrivals are kept, bounded, in memory (`docs/operations/diagnostics.md`). A pending
-    /// row confirms on the record collector's tick, which runs beside `start_consensus_listener`: a node without a
-    /// listener keeps its `above_live` rows pending. `0` without the `consensus` feature.
+    /// record. **Evidence of two decisions, not of who lied**: two merged defaults, a 2.32.0 member, CR30's carry gap
+    /// with its switch off and a clock lagging past `max_clock_drift_ms` count here too, wherever this node holds both
+    /// records. Both records and their arrivals are kept, bounded, in memory (`docs/operations/diagnostics.md`). A
+    /// pending row confirms on the record collector's tick, which runs beside `start_consensus_listener`: a node without
+    /// a listener keeps its `above_live` rows pending. `0` without the `consensus` feature.
     pub consensus_split_decisions: u64,
     /// `above_live` rows waiting out their grace now — a gauge: a release marker in flight resolves one, the grace's end
     /// confirms it. `0` without the `consensus` feature.
     pub consensus_split_decisions_pending: u64,
-    /// The same value under another proposer or lineage above a live record of this slot (#1133): not a split of the
-    /// value — harmless for exclusivity — but the lower holder's release cannot end it. Confirmed after the same grace
-    /// as `above_live`. `0` without the `consensus` feature.
-    pub consensus_split_same_value_other_identity: u64,
+    /// The same value under another proposer or lineage above a live record of this slot (#1133): **not a split** —
+    /// harmless for exclusivity, kept off the split count, gauge and alert — but the lower holder's release cannot end
+    /// it. Confirmed after the same grace as `above_live`; reachable honestly only in a mixed fleet (a carry wrapping a
+    /// pre-row-A acceptance of a value a live record holds). `0` without the `consensus` feature.
+    pub consensus_same_value_other_identity: u64,
 
     /// Cumulative count of inbound (remote) writes to a `sys/` key this node
     /// owns — `sys/identity/{self}`, `sys/identity-signed/{self}`, `sys/identity-proof/{self}`,

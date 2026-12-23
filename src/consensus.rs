@@ -5840,6 +5840,8 @@ pub(crate) async fn run_acceptor_collector(
     // The interval's first tick is immediate; the first pass runs one interval after the listener
     // starts, so a just-started node is not collecting while it is still catching up.
     collect.tick().await;
+    // #1133: every split gauge exists at 0 before the first split, so an alert on its `delta` sees the first one.
+    ctx.task_ctx.split_decisions.publish_metrics();
     loop {
         tokio::select! { biased;
             _ = &mut cancel => break,
@@ -6179,11 +6181,9 @@ pub(crate) async fn run_consensus_listener(
                     let verified = signer.is_some();
                     let signed = (commit_payload.len() <= crate::agent::split_decision::MAX_COMMIT_BYTES)
                         .then(|| commit_payload.clone());
-                    ctx.task_ctx.split_decisions.note_commit(&slot, crate::agent::split_decision::CommitProof {
-                        ballot, signer: signer.clone(), signed, verified,
-                    });
-                    let door = crate::agent::split_decision::Door::Committed { signer, claimed_sender: commit_sender };
                     let wall = mycelium_core::sim_seam::wall_now_ms();
+                    ctx.task_ctx.split_decisions.note_commit(&slot, ballot, signer.clone(), signed, verified, wall);
+                    let door = crate::agent::split_decision::Door::Committed { signer, claimed_sender: commit_sender };
                     ctx.task_ctx.split_decisions.before_write(&ctx.task_ctx, &slot, ballot, &env, door.clone(), wall);
                     (wall, door)
                 };

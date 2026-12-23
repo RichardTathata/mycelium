@@ -231,31 +231,49 @@ alertable scalar, the snapshot field is the relational detail, and the diagnosis
 
 - **Means:** this node holds two live decided values for one `consensus/life/` slot (#1133 step 1). The node does not
   say who lied. Read the kind and the cause hint first:
-  - `above_live`: a record of another value above a lower record that no release marker ends and that was still live
-    when the higher one arrived here (by this node's clock plus `max_clock_drift_ms`). It is confirmed only after a
-    grace, the anti-entropy resync window plus the drift bound and at least 60 s, so a marker in flight resolves it.
+  - `above_live`: a record of another value above a lower record that no release marker ends and that was live when
+    the higher one arrived here. Live means permanent, or a lease with more than `max_clock_drift_ms` left by this
+    node's clock. It is confirmed only after a grace, the anti-entropy resync window plus the drift bound and at least
+    60 s, so a marker in flight resolves it.
   - `same_ballot` and `against_own_acceptance`: one ballot, two decisions, on an electorate's slot. No marker makes
     these honest, so they confirm at once.
   - `outside_safety_profile`: the same on a slot that is not an electorate's. A healed partition or two views of a
     changing roster produce it with no member lying.
-- **Expected trips that are not lies:** a carry conflict (also on `commit_conflicts`), CR30's carry gap with
-  `consensus_record_acceptance_group` off, a forced drop racing a retirement, two merged defaults, a partition longer
-  than the grace (the row notes the marker if it comes later; the count stands), and this node's clock lagging its
-  peers by more than `max_clock_drift_ms`. Each `above_live` row carries the drift bound and this node's
-  `kv_future_stamps`.
-- **Read:** `/stats` `consensus_split_decisions`, `consensus_split_decisions_by_kind` and
-  `consensus_split_decisions_pending`; the metric `mycelium_consensus_split_decisions_total{kind}`; the `warn!` naming
-  the slot, both ballots, the door each record came through and the quorum basis. `consensus_split_undeterminable`
-  counts pairs this node could not judge: a lower lease past its expiry plus the drift bound with no marker seen, or an
-  acceptance known only by digest. `consensus_split_same_value_other_identity` counts the same value under another
-  proposer or lineage above a live record. It is not a split, but the lower holder's release cannot end it.
-  `consensus_split_evidence_dropped` means a bound left detection incomplete.
-- **What the doors in the `warn!` mean:** `Proposed` (this node committed it), `Committed` (a COMMIT this node
-  verified, kept verbatim; it proves its signer committed that envelope once, not that it lied), `SignedCopy` (the
-  node that signed that gossip copy, which is the first holder seen and never the author), `AntiEntropy` (no writer),
-  `Unsigned` (the sender a frame without `[tls]` claims), `Restored` (a local write or WAL replay, seen by the
-  collector). The
-  evidence is in memory, bounded, and lost at a restart; the collector finds a split again while both records
+- **The lease window, stated plainly.** A lower lease whose expiry lies within the drift bound of the higher record's
+  arrival is **undeterminable**, never confirmed: an honest handoff and a plant look alike there. With the default
+  300 s bound that is every plant over a 30 s leadership lease or a lock with under five minutes left. It is reported
+  on `consensus_split_undeterminable`, counted once, with the evidence kept, and is **not** on the split gauge or its
+  alert. Honest failovers after a holder died without releasing land there too, so read that counter as a report.
+  A smaller `max_clock_drift_ms` narrows the window.
+- **Expected trips that are not lies:**
+  - two merged defaults, a 2.32.0 member, and CR30's carry gap with `consensus_record_acceptance_group` off, wherever
+    this node holds both records;
+  - a partition longer than the grace (the row notes the marker if it comes later; the count stands);
+  - this node's clock lagging its peers by more than `max_clock_drift_ms`. Each row carries the drift bound and this
+    node's `kv_future_stamps`.
+
+  A carry conflict whose other value was only accepted in the predecessor, never recorded (a forced drop racing a
+  retirement), leaves no second record: it shows on `commit_conflicts` and not here.
+- **Read:**
+  - `/stats` `consensus_split_decisions`, `consensus_split_decisions_by_kind` and `consensus_split_decisions_pending`;
+  - the gauge `mycelium_consensus_split_decisions{kind}`;
+  - the `warn!` naming the slot, both ballots, the door each record came through and the quorum basis;
+  - `consensus_split_undeterminable`, the rows this node could not judge (above; a replay of a record its own
+    collector already collected, and an acceptance known only by digest, count there too);
+  - `consensus_same_value_other_identity`, the same value under another proposer or lineage above a live record. It is
+    not a split and has its own gauge outside the alert, but the lower holder's release cannot end it;
+  - `consensus_split_evidence_dropped` and `_by_bound`, which mean a bound left detection incomplete. `deferred` is a
+    slot over 256 keys, judged by the collector's pass rather than on every arriving copy.
+- **What the doors in the `warn!` mean:**
+  - `Proposed`: this node committed it.
+  - `Committed`: a COMMIT this node verified, kept verbatim. It proves its signer committed that envelope once, not
+    that it lied.
+  - `SignedCopy`: the node that signed that gossip copy, which is the first holder seen and never the author.
+  - `AntiEntropy`: no writer.
+  - `Unsigned`: the sender a frame without `[tls]` claims.
+  - `Restored`: a local write or WAL replay, seen by the collector.
+
+  The evidence is in memory, bounded, and lost at a restart; the collector finds a split again while both records
   survive. This release has no route to read it.
 - **Do:** compare across nodes. The counter is per node and partial: the collector tombstones the lower record within
   a minute, so only a node that held both records, or accepted at that ballot, counts it. Check whether the slot's
@@ -433,9 +451,10 @@ groups:
       summary: "Consensus timing out on {{ $labels.cluster }} (reason={{ $labels.reason }})"
       runbook: "docs/operations/diagnostics.md#consensus-stalled--quorum-unavailable"
 
-  # Two live decisions for one slot (#1133 step 1): a counter, by kind. Read the kind before acting.
+  # Two live decisions for one slot (#1133 step 1): a gauge per split kind, at 0 from the listener's start, so the
+  # first split is seen. Same-value and undeterminable rows have their own gauges, outside this alert.
   - alert: MyceliumConsensusSplitDecision
-    expr: increase(mycelium_consensus_split_decisions_total[10m]) > 0
+    expr: delta(mycelium_consensus_split_decisions[10m]) > 0
     for: 1m
     labels: { severity: warning }
     annotations:

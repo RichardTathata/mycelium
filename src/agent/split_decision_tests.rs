@@ -9,7 +9,7 @@
 //! Most tests drive the detector with an explicit wall time (`sweep`, `note_record`) rather than waiting out its
 //! grace — the grace is at least one collector interval (60 s) — so nothing here sleeps on a timer it judges.
 
-use crate::agent::split_decision::{grace_ms, Door, EvidenceState, Resolution, SplitDetector, SplitEvidence, SplitKind};
+use crate::agent::split_decision::{grace_ms, Bound, Door, EvidenceState, Resolution, SplitDetector, SplitEvidence, SplitKind, Undeterminable};
 use crate::consensus::{consensus_kind, encode_consensus_msg, Accepted, AcceptorSlot, ConsensusConfig, ConsensusMsg, MadeIn};
 use crate::consensus_life::{self as life, Envelope, Term};
 use crate::signal::SignalScope;
@@ -428,7 +428,18 @@ async fn a_marker_arriving_after_the_newer_record_resolves_the_pending_split() {
     inbound(&a, &life::marker_key(slot, 1, &other(2)), Bytes::new(), 14, peer, true, stamp(&a));
     det(&a).sweep(&a.task_ctx, only_row(&a, slot).confirm_after_wall_ms);
     assert!(matches!(only_row(&a, slot).state, EvidenceState::Resolved { how: Resolution::MarkerCollected, .. }));
-    no_split(&a);
+    // L2 (#1138 round 1): for a **permanent** lower record a bare tombstone of its marker key resolves nothing — a
+    // permanent marker is never collected, and any member can tombstone a key that never held one. Seen failing first
+    // with round 0's `released`, which resolved it `MarkerCollected`.
+    let slot = "n4/tomb-permanent";
+    plant(&a, slot, 1, &env(slot, b"x", Term::Permanent, 1, other(2), 1));
+    deliver(&a, &commit(slot, 2, &env(slot, b"z", Term::Permanent, 2, other(3), 2)), "probe/n4f").await;
+    inbound(&a, &life::marker_key(slot, 1, &other(2)), Bytes::new(), 15, peer, true, stamp(&a));
+    let confirm_at = only_row(&a, slot).confirm_after_wall_ms;
+    det(&a).sweep(&a.task_ctx, confirm_at);
+    assert_eq!(only_row(&a, slot).state, EvidenceState::Confirmed { resolved_late: None }, "a bare tombstone hid a permanent split");
+    assert_eq!(det(&a).confirmed_total(), 1, "only the permanent record under a bare tombstone confirms: {:?}", rows(&a));
+    assert_eq!(det(&a).pending(), 0);
     a.shutdown().await;
 }
 
@@ -452,7 +463,7 @@ async fn a_lease_past_its_expiry_and_drift_with_no_marker_is_undeterminable_not_
     assert!(exp + drift(&a) < row.confirm_after_wall_ms, "the lease lapses inside the grace");
     let before = det(&a).undeterminable();
     det(&a).sweep(&a.task_ctx, exp + drift(&a) + 1);
-    assert!(matches!(only_row(&a, slot).state, EvidenceState::Resolved { how: Resolution::MarkerCollectable, .. }),
+    assert!(matches!(only_row(&a, slot).state, EvidenceState::Undeterminable { why: Undeterminable::MarkerCollectable, .. }),
         "{:?}", only_row(&a, slot));
     assert_eq!(det(&a).undeterminable(), before + 1);
     det(&a).sweep(&a.task_ctx, row.confirm_after_wall_ms);
@@ -460,10 +471,12 @@ async fn a_lease_past_its_expiry_and_drift_with_no_marker_is_undeterminable_not_
     a.shutdown().await;
 }
 
-/// **N6: a legacy re-carry wrapped by another carrier** keeps the value: never a split. The same value under another
-/// identity above a live record is counted on its own after the grace (`consensus_split_same_value_other_identity`).
+/// **N6: a legacy re-carry wrapped by another carrier** keeps the value: never a split, and never on the split counter or
+/// gauge. The same value under another identity above a live record is counted on its own after the grace
+/// (`consensus_same_value_other_identity`, its own gauge, outside the alert). Reachable honestly only in a mixed fleet:
+/// a carry wrapping a pre-row-A acceptance of a value a live row-A record already holds (`migration.rs`, `wrap_legacy`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_re_carry_by_another_carrier_never_counts() {
+async fn a_re_carry_by_another_carrier_is_never_a_split() {
     let (a, _l) = solo().await;
     let slot = "n6/slot";
     plant(&a, slot, 1, &env(slot, b"x", Term::Permanent, 1, other(2), 1));
@@ -473,7 +486,7 @@ async fn a_re_carry_by_another_carrier_never_counts() {
     assert_eq!(row.kind, SplitKind::SameValueOtherIdentity);
     det(&a).sweep(&a.task_ctx, row.confirm_after_wall_ms);
     no_split(&a);
-    assert_eq!(a.system_stats().consensus_split_same_value_other_identity, 1);
+    assert_eq!(a.system_stats().consensus_same_value_other_identity, 1);
     a.shutdown().await;
 }
 
@@ -532,9 +545,12 @@ async fn a_resurrected_lower_record_past_its_lease_is_undeterminable() {
     deliver(&a, &commit(slot, 2, &env(slot, b"z", Term::Permanent, 2, other(3), 2)), "probe/r4").await;
     plant(&a, slot, 1, &env(slot, b"x", Term::Lease { ms: 1, expires_at_ms: exp }, 1, other(2), 1));
     let before = det(&a).undeterminable();
-    det(&a).note_record(&a.task_ctx, slot, 1, Door::AntiEntropy, exp + drift(&a) + 1);
-    assert!(rows(&a).iter().all(|r| &*r.slot != slot), "{:?}", rows(&a));
-    assert_eq!(det(&a).undeterminable(), before + 1);
+    for _ in 0..3 { det(&a).note_record(&a.task_ctx, slot, 1, Door::AntiEntropy, exp + drift(&a) + 1); }
+    let row = only_row(&a, slot);
+    assert!(matches!(row.state, EvidenceState::Undeterminable { why: Undeterminable::MarkerCollectable, .. }), "{row:?}");
+    assert_eq!(det(&a).undeterminable(), before + 1, "counted once, not per judgement (L1)");
+    det(&a).sweep(&a.task_ctx, row.confirm_after_wall_ms);
+    assert_eq!(det(&a).confirmed_total(), 0);
     a.shutdown().await;
 }
 
@@ -549,9 +565,17 @@ async fn a_restarted_acceptors_digest_only_acceptance_is_undeterminable() {
         groups: vec![Arc::from("g")], made_in: MadeIn::Unknown,
     });
     let before = det(&a).undeterminable();
-    deliver(&a, &commit(slot, 4, &env(slot, b"y", Term::Permanent, 4, other(3), 4)), "probe/r8").await;
-    assert!(rows(&a).iter().all(|r| &*r.slot != slot), "{:?}", rows(&a));
-    assert!(det(&a).undeterminable() > before);
+    let y = env(slot, b"y", Term::Permanent, 4, other(3), 4);
+    deliver(&a, &commit(slot, 4, &y), "probe/r8").await;
+    let row = only_row(&a, slot);
+    assert!(matches!(row.state, EvidenceState::Undeterminable { why: Undeterminable::AcceptanceDigest, .. }), "{row:?}");
+    assert_eq!(det(&a).confirmed_total(), 0);
+    // L1 (#1138 round 1): more copies of the record — another gossip copy, an anti-entropy round, a collector pass — do
+    // not count it again. Seen failing first with round 0's counter, which moved on every judgement.
+    let me = a.node_id().id_hash();
+    for n in 0..3 { inbound(&a, &life::record_key(slot, 4), y.encode(), 40 + n, other(9).id_hash(), false, stamp(&a)); }
+    inbound(&a, &life::record_key(slot, 4), y.encode(), crate::framing::ANTI_ENTROPY_NONCE, me, false, stamp(&a));
+    assert_eq!(det(&a).undeterminable(), before + 1, "counted once, not per copy");
     // The digest of the record's inline encoding is the same acceptance: nothing.
     let slot = "r8/same";
     let y = env(slot, b"y", Term::Permanent, 4, other(3), 4);
@@ -562,4 +586,278 @@ async fn a_restarted_acceptors_digest_only_acceptance_is_undeterminable() {
     deliver(&a, &commit(slot, 4, &y), "probe/r8s").await;
     assert!(rows(&a).iter().all(|r| &*r.slot != slot), "{:?}", rows(&a));
     a.shutdown().await;
+}
+
+// ── #1138 round 1 ───────────────────────────────────────────────────────────────────────────────
+
+/// **M6: a plant over a lease with less than the drift bound left is reported, never confirmed and never silent.** The
+/// default bound is 300 s, so this is every plant over a 30 s leadership lease or a short lock: the row is kept, waits
+/// out the grace (a marker would still resolve it), then turns undeterminable, counted once. Seen failing first against
+/// round 0's two-way rule, under which the pair raised no row at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plant_over_a_short_lease_is_undeterminable_not_silent_and_never_confirmed() {
+    let (a, _l) = solo().await;
+    let slot = "leader/m6";
+    let short = Term::Lease { ms: 30_000, expires_at_ms: wall() + 30_000 };
+    plant(&a, slot, 1, &env(slot, b"holder", short, 1, other(2), 1));
+    deliver(&a, &commit(slot, 2, &env(slot, b"forged", Term::Permanent, 2, other(9), 2)), "probe/m6").await;
+    let row = only_row(&a, slot);
+    assert_eq!((row.kind, row.state, row.lapse_window), (SplitKind::AboveLive, EvidenceState::Pending, true), "{row:?}");
+    assert_eq!(det(&a).pending(), 0, "a lapse-window row is not a split that can confirm");
+    let before = det(&a).undeterminable();
+    det(&a).sweep(&a.task_ctx, row.confirm_after_wall_ms);
+    assert!(matches!(only_row(&a, slot).state, EvidenceState::Undeterminable { .. }), "{:?}", only_row(&a, slot));
+    assert_eq!(det(&a).undeterminable(), before + 1);
+    det(&a).sweep(&a.task_ctx, row.confirm_after_wall_ms + 1);
+    assert_eq!(det(&a).undeterminable(), before + 1, "once");
+    no_split(&a);
+    a.shutdown().await;
+}
+
+/// **M1: more honest slots than the COMMIT bound keep the newest COMMIT and drop nothing.** Every verified COMMIT is
+/// noted, renewals included; 1124 slots, each decided once, against a bound of 1024: the oldest are evicted (counted
+/// apart), nothing is dropped, and the newest slot's COMMIT is held. Past the grace plus drift the sweep frees them all.
+/// Driven through the detector's door directly (the listener's call is E2's test). Seen failing first against round 0's
+/// map, which stopped keeping COMMITs at the bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn more_honest_slots_than_the_commit_bound_keep_the_newest_commit_and_drop_nothing() {
+    let (a, _l) = solo().await;
+    let w0 = wall();
+    let n = crate::agent::split_decision::MAX_COMMITS + 100;
+    for i in 0..n {
+        det(&a).note_commit(&format!("m1/{i}"), 1, None, Some(Bytes::from_static(b"signed")), false, w0 + i as u64);
+    }
+    assert_eq!(det(&a).dropped(), 0, "a healthy fleet filled the COMMIT map");
+    assert!(det(&a).commit_for(&format!("m1/{}", n - 1)).is_some(), "the newest slot's COMMIT is kept");
+    assert!(det(&a).commit_for("m1/0").is_none(), "the oldest was evicted");
+    assert_eq!(det(&a).commits_evicted(), 100);
+    det(&a).sweep(&a.task_ctx, w0 + n as u64 + grace(&a) + drift(&a) + 1);
+    assert!(det(&a).commit_for(&format!("m1/{}", n - 1)).is_none(), "aged out past the grace plus drift");
+    a.shutdown().await;
+}
+
+/// **M2: first arrivals age out, and a full map is counted.** Honest per-resource locks put one first arrival per
+/// record; each is dropped once it is older than the grace plus the drift bound, so the map does not fill for good.
+/// When it is full, the arrival not kept is counted (`Bound::Arrivals`): that record's overwrite check and its arrival
+/// time degrade visibly. The bound is lowered to 8 for the test. Seen failing first against round 0, which pruned an
+/// arrival only when its record was tombstoned — the top never is, so the second batch was dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_arrivals_age_out_and_a_full_map_is_counted() {
+    let (a, _l) = solo().await;
+    det(&a).set_caps_for_test((4096, 8, 65_536, 1024, 65_536));
+    let w0 = wall();
+    let note = |i: usize, at: u64| {
+        let slot = format!("lock/m2-{i}");
+        plant(&a, &slot, 1, &env("x", b"v", Term::Permanent, 1, other(2), 1).pipe_slot(&slot));
+        det(&a).note_record(&a.task_ctx, &slot, 1, Door::AntiEntropy, at);
+    };
+    for i in 0..8 { note(i, w0); }
+    assert_eq!(det(&a).arrivals_len(), 8);
+    det(&a).sweep(&a.task_ctx, w0 + grace(&a) + drift(&a) + 1);
+    assert_eq!(det(&a).arrivals_len(), 0, "aged out");
+    for i in 8..16 { note(i, w0 + grace(&a) + drift(&a) + 2); }
+    assert_eq!(det(&a).dropped_at(Bound::Arrivals), 0, "honest locks never filled the map");
+    note(16, w0 + grace(&a) + drift(&a) + 2);
+    assert_eq!(det(&a).dropped_at(Bound::Arrivals), 1, "a full map is counted, not silent");
+    a.shutdown().await;
+}
+
+/// **M3: a carry conflict that leaves two records counts a split beside `commit_conflicts`.** *Simulated*, not a
+/// migration: the state two chosen values leave on an electorate's slot — the predecessor's live record of one value,
+/// then the successor's verified COMMIT of another above it (two merged defaults, a 2.32.0 member). A real carry
+/// conflict whose other value was only *accepted* in the predecessor leaves no second record, and the detector does not
+/// see it: `a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_retirement_is_a_detected_conflict`
+/// (`src/lib_tests.rs`) pins that. Seen failing first with E2's hooks planted out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carry_conflict_counts_a_split_beside_commit_conflicts() {
+    let (a, _l) = solo().await;
+    let slot = "work/m3";
+    tag_electorate(&a, slot);
+    plant(&a, slot, 5, &env(slot, b"chosen-in-predecessor", Term::Permanent, 5, other(2), 5));
+    let conflicts = a.system_stats().commit_conflicts;
+    deliver(&a, &commit(slot, 7, &env(slot, b"decided-in-successor", Term::Permanent, 7, other(3), 7)), "probe/m3").await;
+    let row = only_row(&a, slot);
+    assert_eq!((row.kind, row.basis), (SplitKind::AboveLive, crate::agent::split_decision::QuorumBasis::Electorate));
+    det(&a).sweep(&a.task_ctx, row.confirm_after_wall_ms);
+    assert_eq!(det(&a).confirmed_of(SplitKind::AboveLive), 1);
+    assert_eq!(a.system_stats().commit_conflicts, conflicts + 1, "beside the commit-conflict tripwire");
+    a.shutdown().await;
+}
+
+/// **M4: every split gauge exists at 0 before the first split**, so `delta(mycelium_consensus_split_decisions[10m]) > 0`
+/// sees the first one; and the same-value count has a gauge of its own, never a `kind` of the split gauge. Seen failing
+/// first against round 0's lazily created counter, which also took `kind="same_value_other_identity"`.
+#[cfg(feature = "metrics")]
+#[test]
+fn the_split_gauges_start_at_zero_and_same_value_is_its_own_series() {
+    use metrics::{Counter, Gauge, GaugeFn, Histogram, Key, KeyName, Metadata, Recorder, SharedString, Unit};
+    #[derive(Clone, Default)]
+    struct Gauges(Arc<papaya::HashMap<String, u64>>);
+    struct One(String, Gauges);
+    impl GaugeFn for One {
+        fn increment(&self, _: f64) {}
+        fn decrement(&self, _: f64) {}
+        fn set(&self, v: f64) { self.1.0.pin().insert(self.0.clone(), v.to_bits()); }
+    }
+    impl Recorder for Gauges {
+        fn describe_counter(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+        fn describe_gauge(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+        fn describe_histogram(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+        fn register_counter(&self, _: &Key, _: &Metadata<'_>) -> Counter { Counter::noop() }
+        fn register_gauge(&self, key: &Key, _: &Metadata<'_>) -> Gauge {
+            let labels: Vec<String> = key.labels().map(|l| format!("{}={}", l.key(), l.value())).collect();
+            Gauge::from_arc(Arc::new(One(format!("{}{{{}}}", key.name(), labels.join(",")), self.clone())))
+        }
+        fn register_histogram(&self, _: &Key, _: &Metadata<'_>) -> Histogram { Histogram::noop() }
+    }
+    let rec = Gauges::default();
+    let d = SplitDetector::default();
+    metrics::with_local_recorder(&rec, || d.publish_metrics());
+    let read = |name: &str| rec.0.pin().get(name).map(|b| f64::from_bits(*b));
+    for k in SplitKind::SPLITS {
+        assert_eq!(read(&format!("mycelium_consensus_split_decisions{{kind={}}}", k.name())), Some(0.0), "{k:?} at 0 before any split");
+    }
+    assert_eq!(read("mycelium_consensus_split_decisions{kind=same_value_other_identity}"), None, "not a split");
+    assert_eq!(read("mycelium_consensus_same_value_other_identity{}"), Some(0.0));
+    assert_eq!(read("mycelium_consensus_split_undeterminable{}"), Some(0.0));
+}
+
+/// **M5: a record this node collected and then sees again is a replay, never `above_live`** (critique finding 12). A
+/// permanent decision `X` ended without a marker here: its adoption `X'` sat above it, the collector tombstoned `X@1`.
+/// Another value `Y@3` then arrives above `X'` — a genuine split row (2, 3). A replay of `X@1` is told from a first
+/// arrival by this node's collected watermark: undeterminable, and only the genuine row confirms. Seen failing first
+/// against round 0, which forgot the key at collection and confirmed (1, 3) as `above_live` too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_collected_record_replayed_is_undeterminable_never_above_live() {
+    let (a, _l) = solo().await;
+    let slot = "m5/slot";
+    let x = env(slot, b"x", Term::Permanent, 1, other(2), 1);
+    plant(&a, slot, 1, &x);
+    plant(&a, slot, 2, &x); // the same decision re-committed above it (an adoption): one decision, no row
+    let engine = super::helpers::make_consensus_engine_ctx(&a.task_ctx, false, false, 0, None);
+    engine.collect_records().await;
+    assert!(a.task_ctx.kv_state.store.pin().get(life::record_key(slot, 1).as_str()).is_some_and(|e| e.data.is_none()));
+    assert!(rows(&a).is_empty(), "{:?}", rows(&a));
+    deliver(&a, &commit(slot, 3, &env(slot, b"y", Term::Permanent, 3, other(3), 3)), "probe/m5").await;
+    // The replay of the collected record, by gossip.
+    inbound(&a, &life::record_key(slot, 1), x.encode(), 51, other(9).id_hash(), false, stamp(&a));
+    let replay = rows(&a).into_iter().find(|r| r.lo_ballot == 1).expect("the replay is kept as evidence");
+    assert!(matches!(replay.state, EvidenceState::Undeterminable { why: Undeterminable::Resurrected, .. }), "{replay:?}");
+    let genuine = rows(&a).into_iter().find(|r| r.lo_ballot == 2).expect("the genuine split");
+    det(&a).sweep(&a.task_ctx, genuine.confirm_after_wall_ms);
+    assert_eq!(det(&a).confirmed_of(SplitKind::AboveLive), 1, "only the genuine split confirms: {:?}", rows(&a));
+    a.shutdown().await;
+}
+
+/// **L3: a slot whose name is over the byte bound is not judged, and is counted** — so every bound is in bytes.
+/// Seen failing first against round 0, which kept such a name four times per row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slot_name_over_the_byte_bound_is_counted_not_judged() {
+    let (a, _l) = solo().await;
+    let slot = "s".repeat(crate::agent::split_decision::MAX_SLOT_BYTES + 1);
+    plant(&a, &slot, 1, &env("x", b"x", Term::Permanent, 1, other(2), 1).pipe_slot(&slot));
+    plant(&a, &slot, 2, &env("x", b"y", Term::Permanent, 2, other(3), 2).pipe_slot(&slot));
+    det(&a).note_record(&a.task_ctx, &slot, 2, Door::AntiEntropy, wall());
+    assert!(rows(&a).is_empty());
+    assert_eq!(det(&a).dropped_at(Bound::SlotName), 1);
+    a.shutdown().await;
+}
+
+/// **L5: E4 through the real anti-entropy door.** B holds a record A never got by gossip (applied to B's store alone,
+/// not dispatched); A's anti-entropy round pulls it from B as a `StateResponse` entry, and A's evidence names the door
+/// `AntiEntropy`. A short health-check interval drives the rounds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_record_pulled_by_anti_entropy_is_judged_at_its_door() {
+    let (a, b) = crate::test_util::linked_pair(|c| { c.health_check_max_jitter_ms = 50; c.health_check_interval_secs = 1; }).await;
+    let slot = "l5/ae";
+    plant(&a, slot, 1, &env(slot, b"x", Term::Permanent, 1, other(2), 1));
+    let y = env(slot, b"y", Term::Permanent, 2, other(3), 2);
+    let upd = crate::framing::GossipUpdate {
+        nonce: 77, sender: b.node_id().id_hash(), ttl: 1, is_tombstone: false, timestamp: b.task_ctx.hlc.tick(),
+        key: Arc::from(life::record_key(slot, 2).as_str()), value: y.encode(),
+    };
+    mycelium_core::store::apply_and_notify(&b.task_ctx.kv_state, &upd);
+    assert!(until(|| !rows(&a).is_empty(), 30_000).await, "A never pulled the record by anti-entropy");
+    let row = only_row(&a, slot);
+    assert_eq!(row.hi_arrival.as_ref().map(|r| r.door.clone()), Some(Door::AntiEntropy), "{row:?}");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **L5: a relayed COMMIT names its committer only where it was verified, and a copier elsewhere** (review finding 2).
+/// Three TLS nodes. A signs a COMMIT and emits it; only B runs a listener, so B verifies it and writes the record,
+/// re-gossiping it under B's own key. C never sees the COMMIT processed: its first copy is B's. B's evidence names A as
+/// the verified signer; C's names B as a copier and carries no author.
+#[cfg(feature = "tls")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relayed_commit_names_its_signer_where_verified_and_a_copier_elsewhere() {
+    let (pa, pb, pc) = (port(), port(), port());
+    let dir = std::env::temp_dir().join(format!("myc-split-l5-{pa}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mk = |p: u16, peers: &[u16]| {
+        let mut c = cfg(p, peers);
+        c.reconnect_backoff_secs = 1;
+        c.tls = Some({ let mut t = crate::config::TlsConfig::default(); t.auto_cert_dir = dir.clone(); t });
+        c
+    };
+    // B first: it generates the fleet CA the others share. Each later node dials only nodes already listening.
+    let b = GossipAgent::new(other(pb), mk(pb, &[]));
+    b.start().await.unwrap();
+    let a = GossipAgent::new(other(pa), mk(pa, &[pb]));
+    a.start().await.unwrap();
+    let c = GossipAgent::new(other(pc), mk(pc, &[pb, pa]));
+    c.start().await.unwrap();
+    for (x, y) in [(&a, &b), (&b, &c), (&a, &c)] {
+        crate::test_util::until_linked(x, y, Duration::from_secs(20)).await.expect("the TLS trio never linked");
+    }
+    let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
+    let slot = "l5/relay";
+    plant(&c, slot, 1, &env(slot, b"x", Term::Permanent, 1, other(2), 1));
+    assert!(until(|| life::held_record(&b.task_ctx.kv_state, slot, 1).is_some(), 15_000).await, "B never held the live record");
+    let forged = env(slot, b"forged", Term::Permanent, 2, a.node_id().clone(), 2);
+    let engine = super::helpers::make_consensus_engine_ctx(&a.task_ctx, false, false, 0, None);
+    let signed = engine.sign_payload(encode_consensus_msg(&commit(slot, 2, &forged)));
+    let has_row = |n: &GossipAgent| rows(n).iter().any(|r| &*r.slot == slot);
+    for _ in 0..200 {
+        let _ = a.mesh().emit(consensus_kind::COMMIT, SignalScope::Cluster, signed.clone());
+        if has_row(&b) && has_row(&c) { break; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let at_b = only_row(&b, slot);
+    assert!(matches!(at_b.hi_arrival.as_ref().map(|r| &r.door), Some(Door::Committed { signer: Some(s), .. }) if s == a.node_id()), "{at_b:?}");
+    assert!(at_b.commit.as_ref().is_some_and(|p| p.verified && p.signer.as_ref() == Some(a.node_id())));
+    let at_c = only_row(&c, slot);
+    assert_eq!(at_c.hi_arrival.as_ref().map(|r| r.door.clone()), Some(Door::SignedCopy { copier: b.node_id().id_hash() }), "{at_c:?}");
+    assert!(at_c.commit.is_none(), "a KV copy carries no author");
+    for n in [&a, &b, &c] { n.shutdown().await; }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **The inline doors do not scan a slot a member has grown** (#1138 round 1: the CI investigation, and L4). A slot of
+/// more than `MAX_INLINE_SLOT_KEYS` keys is not judged where a copy arrives: the copy costs an O(1) size check, is
+/// counted `deferred`, and the collector's pass judges the slot once, off the connection reader. Before this, every
+/// copy re-scanned the whole slot on the reader: a 3000-record flood of one slot took about 28 s to cross one
+/// connection, against 1.7 s with the detector's door planted out (timed in-process; the numbers are in the PR thread).
+/// Seen failing first without the size check: the copy was judged inline and raised its row at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grown_slot_is_judged_by_the_collector_not_on_every_copy() {
+    let (a, _l) = solo().await;
+    let slot = "grown/slot";
+    let n = crate::agent::split_decision::MAX_INLINE_SLOT_KEYS as u64 + 10;
+    let x = env(slot, b"x", Term::Permanent, 1, other(2), 1);
+    for b in 1..=n { plant(&a, slot, b, &Envelope { lineage: 1, ..x.clone() }); } // one decision, re-committed: no split
+    let forged = env(slot, b"forged", Term::Permanent, n + 1, other(9), n + 1);
+    inbound(&a, &life::record_key(slot, n + 1), forged.encode(), 61, other(9).id_hash(), false, stamp(&a));
+    assert!(rows(&a).is_empty(), "judged inline: {:?}", rows(&a).len());
+    assert_eq!(det(&a).dropped_at(Bound::Deferred), 1, "deferred, counted");
+    let engine = super::helpers::make_consensus_engine_ctx(&a.task_ctx, false, false, 0, None);
+    engine.collect_records().await;
+    assert!(rows(&a).iter().any(|r| r.hi_ballot == n + 1 && r.kind == SplitKind::AboveLive), "the collector judged the slot");
+    a.shutdown().await;
+}
+
+trait PipeSlot { fn pipe_slot(self, slot: &str) -> Envelope; }
+impl PipeSlot for Envelope {
+    /// The same envelope for another slot (its digest unchanged: the slot is not in the value).
+    fn pipe_slot(self, slot: &str) -> Envelope { Envelope { slot: slot.to_string(), ..self } }
 }

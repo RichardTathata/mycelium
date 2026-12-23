@@ -227,9 +227,9 @@ impl GossipAgent {
             #[cfg(not(feature = "consensus"))]
             consensus_split_decisions_pending: 0,
             #[cfg(feature = "consensus")]
-            consensus_split_same_value_other_identity: self.task_ctx.split_decisions.same_value_other_identity(),
+            consensus_same_value_other_identity: self.task_ctx.split_decisions.same_value_other_identity(),
             #[cfg(not(feature = "consensus"))]
-            consensus_split_same_value_other_identity: 0,
+            consensus_same_value_other_identity: 0,
             sys_namespace_violations:
                 self.task_ctx.sys_namespace_violations.load(Ordering::Relaxed),
             kv_future_stamps: self.task_ctx.transport_bounds.kv_future_stamps(),
