@@ -41,13 +41,13 @@ gw_kv_del() {   # gw_kv_del BASE_URL KEY
 }
 
 gw_kv_count() {   # gw_kv_count BASE_URL PREFIX → integer
-    curl -sf --max-time 5 \
+    curl_timed -sf --max-time 5 \
         "$1/gateway/kv/keys?prefix=$(urlencode "$2")" 2>/dev/null \
         | jq '.keys | length' 2>/dev/null || echo 0
 }
 
 gw_cap_count() {   # gw_cap_count BASE_URL NS NAME → integer
-    curl -sf --max-time 5 \
+    curl_timed -sf --max-time 5 \
         "$1/gateway/capability/resolve?ns=$2&name=$3" 2>/dev/null \
         | jq '.providers | length' 2>/dev/null || echo 0
 }

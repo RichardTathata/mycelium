@@ -657,6 +657,37 @@ pub async fn kv_set_async(ctx: &CoreCtx, key: Arc<str>, value: Bytes) -> bool {
     ).await
 }
 
+/// How long one of a receipt write's waits may take before it is logged at `warn` (#1149): the WAL's acknowledgement
+/// of the append (`WalHandle::append_acked`, which under `Flush` includes the `fdatasync`; `append_sync` on the
+/// required-sync path) and room in the gossip shard's queue (`dispatch_gossip_send`). None of them has a time bound
+/// (#1152 is the work that gives them one); this line is the evidence that one of them, and which, held a write up.
+/// Diagnostics only: the write and its receipt are unchanged.
+pub const SLOW_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// **Test-only:** the waits [`note_write_wait`] logged, as `"{wait}|{key}"`, so a test can tell that the warn fired.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub static SLOW_WRITE_WAITS_SEEN: std::sync::LazyLock<papaya::HashSet<String>> =
+    std::sync::LazyLock::new(papaya::HashSet::new);
+
+/// Log one of a receipt write's waits at `warn` if it took longer than [`SLOW_WRITE_WAIT`]: `wait` names it
+/// (`wal_ack`, `wal_sync` or `shard_room`), `started_ns` is the seam's monotonic reading taken before it. Returns
+/// whether it logged. Timed through the clock seam (`sim_seam::mono_now_ns`), so a recorded run replays the decision.
+fn note_write_wait(wait: &'static str, key: &str, started_ns: u64) -> bool {
+    let waited = crate::sim_seam::mono_since(started_ns);
+    if waited <= SLOW_WRITE_WAIT {
+        return false;
+    }
+    tracing::warn!(
+        wait, key, waited_ms = waited.as_millis() as u64,
+        "a receipt write waited {waited:?} at {wait} (over {SLOW_WRITE_WAIT:?}: `wal_ack`/`wal_sync` is the WAL \
+         writer's acknowledgement, `shard_room` room in the gossip shard's queue; #1149)"
+    );
+    #[cfg(any(test, feature = "test-support"))]
+    SLOW_WRITE_WAITS_SEEN.pin().insert(format!("{wait}|{key}"));
+    true
+}
+
 /// Write `value` under `key` **and return what it established** — the contracts axis' write path
 /// (item 1 PR 2; `docs/design/contracts-receipts.md`).
 ///
@@ -711,13 +742,18 @@ pub async fn kv_set_with_receipt(
     // mode, which is what separates `OnDisk` from `Buffered`.
     let local_durability = match ctx.wal.get() {
         None => LocalDurability::NotConfigured,
-        Some(wal) => match wal.append_acked(sync_entry_from(&update)).await {
-            Ok(()) => match ctx.config.persistence.as_ref().map(|p| p.sync_mode) {
-                Some(crate::config::SyncMode::Flush) => LocalDurability::OnDisk,
-                _ => LocalDurability::Buffered,
-            },
-            Err(e) => LocalDurability::Failed(e.to_string()),
-        },
+        Some(wal) => {
+            let started = crate::sim_seam::mono_now_ns();
+            let acked = wal.append_acked(sync_entry_from(&update)).await;
+            note_write_wait("wal_ack", &key, started);
+            match acked {
+                Ok(()) => match ctx.config.persistence.as_ref().map(|p| p.sync_mode) {
+                    Some(crate::config::SyncMode::Flush) => LocalDurability::OnDisk,
+                    _ => LocalDurability::Buffered,
+                },
+                Err(e) => LocalDurability::Failed(e.to_string()),
+            }
+        }
     };
 
     #[cfg(feature = "metrics")]
@@ -732,7 +768,9 @@ pub async fn kv_set_with_receipt(
         .increment(1);
     let tls = ctx.tls.get().map(Arc::as_ref);
     let msg = make_kv_wire_msg(update, ctx.node_id.id_hash(), tls);
+    let started = crate::sim_seam::mono_now_ns();
     let queued = dispatch_gossip_send(&ctx.gossip_txs, msg, ctx.node_id.id_hash(), ForwardHint::All).await;
+    note_write_wait("shard_room", &key, started);
 
     Ok(WriteReceipt::new(op, attempt, key, hash, ts, application)
         .with_local_durability(local_durability)
@@ -814,7 +852,10 @@ pub async fn kv_set_requiring_sync(
     };
 
     // 1. Durable first. Nothing is visible yet: no store entry, no notification, no frame.
-    if let Err(e) = wal.append_sync(sync_entry_from(&update)).await {
+    let started = crate::sim_seam::mono_now_ns();
+    let synced = wal.append_sync(sync_entry_from(&update)).await;
+    note_write_wait("wal_sync", &key, started);
+    if let Err(e) = synced {
         return Err(ReceiptError::DurabilityNotEstablished {
             persistence_configured: true,
             reason: e.to_string(),
@@ -846,7 +887,9 @@ pub async fn kv_set_requiring_sync(
         .increment(1);
     let tls = ctx.tls.get().map(Arc::as_ref);
     let msg = make_kv_wire_msg(update, ctx.node_id.id_hash(), tls);
+    let started = crate::sim_seam::mono_now_ns();
     let queued = dispatch_gossip_send(&ctx.gossip_txs, msg, ctx.node_id.id_hash(), ForwardHint::All).await;
+    note_write_wait("shard_room", &key, started);
 
     Ok(WriteReceipt::new(op, attempt, key, hash, ts, application)
         .with_local_durability(LocalDurability::OnDisk)

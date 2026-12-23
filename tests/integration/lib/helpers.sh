@@ -10,7 +10,35 @@
 # scenario helper (e.g. gw_kv_set) dies silently, which is exactly what made the one AFN
 # hosted failure (run ead3f6d, 2026-07-10) undiagnosable: ~5s in, empty stderr, no ERR line.
 set -o errtrace
-trap 'echo "ERR ${0##*/}:${LINENO}: \`${BASH_COMMAND}\` exited $?" >&2' ERR
+trap '_on_err "$?" "$BASH_COMMAND" "$LINENO"' ERR
+
+# The ERR trap's line. A failing `curl_timed` fires the trap at its `return "$rc"` (in its caller's frame), so the
+# line names the call instead: `curl_timed`, the first line outside this file, and that its timing line is just
+# above (#1155's review, nit 5). `curl_timed` raises `_CURL_TIMED_FAILED` just before that return.
+_on_err() {
+    local rc="$1" cmd="$2" at="${0##*/}:$3"
+    # Both: a guarded failure (`|| true`) leaves the flag raised, and a later, unrelated failure is not its return.
+    if [ "${_CURL_TIMED_FAILED:-0}" = 1 ] && [ "$cmd" = 'return "$rc"' ]; then
+        _CURL_TIMED_FAILED=0
+        cmd="curl_timed (its timing line is above)"
+        at="$(_caller_outside_helpers)"
+    fi
+    echo "ERR ${at}: \`${cmd}\` exited ${rc}" >&2
+}
+
+# The first caller on the stack that is not this file, as `file:line` (`?` when there is none: a `bash -c` caller
+# or a sourced top level has no calling file, and `set -u` must not turn that into an abort; #1155's review).
+_caller_outside_helpers() {
+    local i=1 n="${#BASH_SOURCE[@]}"
+    while [ "$i" -lt "$n" ]; do
+        if [ "${BASH_SOURCE[$i]##*/}" != helpers.sh ]; then
+            printf '%s:%s' "${BASH_SOURCE[$i]##*/}" "${BASH_LINENO[$((i - 1))]:-?}"
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    printf '?'
+}
 
 # wait_for_health HOST HTTP_PORT [TIMEOUT_SECS]
 wait_for_health() {
@@ -29,38 +57,62 @@ wait_for_health() {
 }
 
 # poll_until TIMEOUT_SECS COMMAND [ARGS…]
-# Returns 0 if COMMAND succeeds within TIMEOUT_SECS attempts (1 s apart).
+# Returns 0 if COMMAND succeeds within TIMEOUT_SECS attempts (1 s apart). On a timeout it also prints the timing
+# lines of the last attempt's `curl_timed` calls, failed or not (#1149): a poll that ran out says whether its last
+# call was slow, refused or answered without what the poll wanted.
 poll_until() {
     local timeout="$1"; shift
-    local i=0
+    local i=0 last
+    last=$(mktemp)
     while [ "$i" -lt "$timeout" ]; do
-        if "$@" > /dev/null 2>&1; then
+        : > "$last"
+        if CURL_TIMED_LAST="$last" "$@" > /dev/null 2>&1; then
+            rm -f "$last"
             return 0
         fi
         sleep 1
         i=$((i + 1))
     done
     echo "TIMEOUT: '$*' did not succeed within ${timeout}s" >&2
+    if [ -s "$last" ]; then
+        sed 's/^/  last attempt: /' "$last" >&2
+    fi
+    rm -f "$last"
     return 1
 }
 
-# curl_timed CURL_ARGS… — curl, and when it fails, one stderr line saying where its time went (#1149).
-# A gateway write that ran past `--max-time` (exit 28) used to say only that it timed out. This line
-# separates a slow name lookup or connect (the runner's side) from a request that reached the node and
-# waited for its answer: namelookup and connect are cumulative from the start, starttransfer is the first
-# response byte (0 when none came), total is the whole call. On success it prints nothing.
+# curl_timed [--code] CURL_ARGS… — curl, and when it fails, one stderr line saying where its time went (#1149).
+# A gateway call that ran past `--max-time` (exit 28) used to say only that it timed out. This line separates a
+# slow name lookup or connect (the runner's side) from a request that reached the node and waited for its answer:
+# namelookup and connect are cumulative from the start, starttransfer is the first response byte (0 when none
+# came), total is the whole call.
+# - On success it prints nothing to stderr — curl's own stderr included (with `-s`, curl writes none).
+# - `--code` prints the HTTP status to stdout, as `-w '%{http_code}'` would: curl keeps only the last `-w`, so a
+#   caller must not pass its own (#1155's review, finding 3).
+# - Inside `poll_until` (which sets CURL_TIMED_LAST) every call's timing line is also kept, failed or not, for
+#   the poll's timeout message.
 curl_timed() {
-    local timing rc=0
+    local timing rc=0 fmt
+    fmt='%{stderr}curl timings: namelookup=%{time_namelookup}s connect=%{time_connect}s starttransfer=%{time_starttransfer}s total=%{time_total}s http=%{http_code} exit=%{exitcode} url=%{url}\n'
+    if [ "${1:-}" = --code ]; then
+        shift
+        fmt="${fmt}%{stdout}%{http_code}"
+    fi
     timing=$(mktemp)
-    curl -w '%{stderr}curl timings: namelookup=%{time_namelookup}s connect=%{time_connect}s starttransfer=%{time_starttransfer}s total=%{time_total}s http=%{http_code} exit=%{exitcode} url=%{url}\n' \
-        "$@" 2>"$timing" || rc=$?
+    curl -w "$fmt" "$@" 2>"$timing" || rc=$?
+    if [ -n "${CURL_TIMED_LAST:-}" ]; then
+        grep '^curl timings:' "$timing" >> "$CURL_TIMED_LAST" 2>/dev/null || true
+    fi
     if [ "$rc" -ne 0 ]; then
-        # The ERR trap that follows names this function's `return`, not the call: say where it was called from.
-        printf '%s (called at %s:%s, ended %s UTC)\n' "$(cat "$timing")" "${BASH_SOURCE[1]##*/}" "${BASH_LINENO[0]}" \
+        printf '%s (called at %s, ended %s UTC)\n' "$(cat "$timing")" "$(_caller_outside_helpers)" \
             "$(date -u +%H:%M:%S)" >&2
     fi
     rm -f "$timing"
-    return "$rc"
+    if [ "$rc" -ne 0 ]; then
+        _CURL_TIMED_FAILED=1
+        return "$rc"
+    fi
+    _CURL_TIMED_FAILED=0
 }
 
 # kv_get HOST KEY → raw response body, empty string on 404 / error

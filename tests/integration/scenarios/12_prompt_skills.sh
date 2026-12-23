@@ -27,7 +27,7 @@ curl_timed -sf --max-time 5 -X PUT \
 
 template_visible_on_b() {
     local status
-    status=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 \
+    status=$(curl_timed --code -s -o /dev/null --max-time 5 \
         "${H_B}/gateway/prompts/demo/${PFX}" 2>/dev/null || echo 0)
     [ "$status" = "200" ]
 }
