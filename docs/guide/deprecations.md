@@ -197,6 +197,7 @@ the notice.
 | 245 | a reader of `GET /stats` or a dashboard keyed on its fields; an operator of a node with `[persistence]` and an audit sink (a new journal file, and a start refused when it does not read); an operator who deletes kept, unverified audit records to free their slots; an `AuditSink` consumer; code reading `AuditSegments`; a tool that pins `audit.sink` rev 2 | unreleased (#995) | read `audit_held_slots`, `audit_skipped_runs_overflow` and `audit_linked_across_gap` (alert above 0) and `audit_head_journal_failed` and `audit_head_journal_stalled` and the `start()` logs naming held slots or a journal ahead of the stream; back up `{base_path}/{node}/audit/head.journal`; expect a deleted record's slot to stay skipped; read `linked_across_gap`; read `audit.sink` rev 3 | **No** — a behaviour change at a seal and at `start()`, six `/stats` fields and a field on a `#[non_exhaustive]` struct ([§245](#245-a-slot-of-the-audit-stream-that-holds-anything-but-this-nodes-record-is-never-sealed-at-auditsink-rev-3-promises-one-record-per-seq-unreleased-995)) |
 | 246 | a dashboard, alert or tool that pins `secure-single-domain` rev 7, `secure-multi-domain` rev 3 or either profile's size (26 and 33); a test or runbook that quotes a profile refusal's full text | unreleased (#1076) | move a pinned revision to rev 8 / rev 4 and a pinned size to 27 / 34; an operator under either profile does nothing: `host.install_namespaced` resolves as `host.install_signed` does, which both profiles already required | **No** — a profile revision that refuses no node the old one admitted; a refusal that already named `host.install_signed` names `host.install_namespaced` beside it ([§246](#246-the-production-profiles-require-hostinstall_namespaced-unreleased-1076)) |
 | 252 | an operator or embedder whose unit file's `[hosts]` holds, in `trusted_publishers`, `operator_publishers`, `trusted_reviewers` or a `publisher_namespaces` key, a string that is not `ed25519:<64 hex>` (a placeholder, white space around a key, `ED25519:`), read by `mycelium wire-check`, `mycelium test --faults`, `mycelium declare`, `POST /gateway/units/declare` or a stem's SIGHUP reload; an operator whose `operator_publishers` spells a trusted key in the other case | unreleased (#1086) | write every key as `ed25519:<64 hex>` (the public half of the signing key, as `mycelium-artifact` reports a line's signer) | **No** — a refusal at load, naming the field; and two spellings of one operator key now load ([§252](#252-a-hosts-key-that-is-not-an-ed25519-key-is-refused-at-load-by-every-reader-unreleased-1086)) |
+| 249 | a supervisor, `mycelium dev consent approve` or an SDK `grantDecide` / `grant_decide` with a `signer`, deciding at a gateway that cannot remember an earlier process (no `[persistence]`, or a first start); a tool or test that parses or pins the shape of a grant request id; a dashboard on `/stats` `grant_decision_memory` | unreleased (#1068, PR 1) | nothing, to take the change; treat a request id as opaque (it now ends with `-{start tag}`); read `fence_lifted_minted_here`, `minted_unrecorded` and `minted` | **No** — a fence refusal lifted at run time, a longer request id and three `/stats` fields ([§249](#249-the-start-fence-is-lifted-for-a-grant-request-this-process-created-its-id-ends-with-the-starts-tag-unreleased-1068)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -11287,3 +11288,72 @@ and both slice the hex by bytes, so a 64-byte value holding a multi-byte charact
   and `cargo test --test wire_check_fixtures`.
 - **Code:** `src/capability_config.rs` (`parse_publisher_key`, `validate`, `validate_publisher_namespaces`),
   `src/wire_check.rs` (`admits_publisher_for`, `names_a_reviewer`).
+
+## 249. The start fence is lifted for a grant request this process created; its id ends with the start's tag (unreleased, #1068)
+
+The start fence (identity-and-lifecycle I7-S, PR 2; `docs/features/grants.md`) refuses a signed **issue** signed before a gateway's start
+plus the drift bound ahead, `409 decision_predates_start`, on a gateway that cannot remember what an earlier process
+answered: no `[persistence]`, a journal that did not exist or held nothing before this start, or one with an entry that
+did not decode. It refused even a request the gateway itself created after it started, which no earlier process can
+have answered. That made every signed decision wait up to `max_clock_drift_ms` (300 s at the default) after such a
+start, and stood in the way of refusing unsigned decisions (identity-and-lifecycle §9 O6, #1068).
+
+**What changes.**
+- **The fence is lifted for a request this process minted.** A signed issue is admitted past the fence when all of
+  these hold: the request id ends with **this start's tag**; this process recorded the request when it minted it, at
+  `POST /gateway/grants/request` or at a node agent's grant-required call (in memory only, never the KV, so a member's
+  write cannot add one); the decision's signed `shown` block names exactly what was minted (tool, resource, arguments
+  digest, expiry: compared with the minted copy, not the KV record a member can rewrite); and the decision was signed
+  no earlier than the mint less the drift bound ahead. Counted `/stats` `grant_decision_memory.fence_lifted_minted_here`.
+- **Everything else stays fenced**, as before: a request another node created (an agent on a member, decided at this
+  gateway), one created by an earlier process, a record a member wrote at a key this process did not mint, a minted
+  request a member rewrote, an unnamed signed decision (admitted under `gateway_accept_unnamed_decisions`: it names
+  nothing to compare), and a decision signed earlier than the mint less the drift bound.
+- **A grant request id ends with its start's tag.** `{tick:016x}-{node}-{tag}` at `POST /gateway/grants/request` (it was
+  `{tick:016x}-{node}`), `{tick:016x}-{tag}` at a node agent's door (it was `{tick:016x}`). The tag is the start's node
+  time in hex followed by sixteen hex digits drawn at the start from the operating system's cryptographic source
+  (`sim_seam::os_random_u64`, recorded as the `grant/start-tag` input so a replay supplies it; if the source fails,
+  nothing is lifted for that start). The HLC
+  is held in memory only, and a peer's stamp can push it ahead by up to the drift bound, so a restarted gateway can
+  tick again to an id an earlier process minted, with the same expiry — and the earlier process's signed issue on it
+  would then name this process's request exactly. The tag makes that id one no earlier process minted, and one no member
+  could have written for an earlier process to answer, since the draw did not exist then.
+- **The memory of minted requests is bounded**: 4 096 entries. Past that, after the expired are pruned, a request is
+  not recorded and stays fenced, counted `minted_unrecorded`. It is cleared at every start, and a request whose write
+  failed is removed from it. `/stats` `grant_decision_memory.minted` is its size.
+
+**Who is affected.** A supervisor deciding at a gateway without `[persistence]`, or at its first start with it: a
+signed issue on a request that gateway created is answered at once, where it was `409 decision_predates_start` for up
+to the drift bound. So is `mycelium dev consent approve` on such a request. A tool or test that parsed a request id or
+pinned its length: the SDKs and `dev` treat it as opaque. A dashboard on `/stats`: three new fields.
+
+**Not built.** A request created on **another** node — a node agent on a member, decided at a gateway elsewhere —
+stays fenced for the drift bound after each start of a gateway without `[persistence]`, and after a first start with
+it: the gateway did not mint it, and nothing it holds says no earlier process of its own answered it. Its cost: those
+supervisors wait up to `max_clock_drift_ms` after the gateway starts, or the gateway runs with `[persistence]` and a
+journal that remembers. Closing it needs the requesting node to sign the request (its time and content), which is not
+built. A request is recorded only after this start's mark: one minted by a `start()` that was then refused and retried
+is fenced. A request **reused** from an earlier process — `POST /gateway/grants/request` or an agent's call for the same
+tool and arguments answers the standing request rather than mint one — keeps that process's tag and stays fenced: it
+costs a wait, never a wrong admission.
+
+**Will the compiler tell me?** **No.** A refusal lifted at run time, a longer request id and three new `/stats` fields.
+
+**A recording made before this change does not replay.** A node with `gateway` and `tls` now records one more choice at
+`start()`: the start tag's draw, an input (`grant/start-tag`, `os_random_u64`). A replay bundle recorded by an earlier
+build diverges there (`replayed: … input grant/start-tag os_random_u64`) and must be recorded again under this build. The
+checked-in corpora were re-recorded with this change.
+
+**What you do.** Nothing, to take the change. Read a request id as opaque. Watch `fence_lifted_minted_here` beside
+`before_start`; `minted_unrecorded` above 0 means more than 4 096 requests stood unexpired at once.
+
+- ***Check:*** `cargo test --lib --features compliance -- grant_spent`
+  (`a_gateways_first_start_lifts_the_fence_only_for_a_request_it_created`,
+  `a_request_the_agents_door_created_after_the_start_is_not_fenced`,
+  `an_earlier_processs_request_under_an_id_minted_again_is_not_lifted`,
+  `the_fence_is_lifted_only_for_a_request_this_start_minted`).
+- **Code:** `src/agent/grant_spent.rs` (`start_tag`, `note_minted`, `lifted_minted_here`, `MINTED_CAP`),
+  `src/agent/http/grants.rs` (`fence`, `gw_grant_request`), `src/agent/state_machine.rs` (`await_grant`),
+  `src/agent/http/node.rs` (`/stats`).
+
+Wire **v12** unchanged.

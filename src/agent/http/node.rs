@@ -422,6 +422,11 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
                 "revocation_journal_failures": n(&m.revocation_journal_failures),
                 "remembers": m.remembers(),
                 "held": m.len(),
+                // #1068, PR 1: signed issues the start fence let through because this process minted their request,
+                // requests minted past the memory's bound (fenced as any other), and the requests it remembers minting.
+                "fence_lifted_minted_here": n(&m.fence_lifted_minted_here),
+                "minted_unrecorded": n(&m.minted_unrecorded),
+                "minted": m.minted_len(),
             });
         }
         // Identity-and-lifecycle I4: copies of a `call:` checkpoint read from the KV and treated as absent — unparsed,

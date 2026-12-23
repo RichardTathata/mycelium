@@ -395,7 +395,8 @@ The node a decision is addressed to answers from **its own journal of the answer
 I7-S), not only from the KV: an issue or refusal of a request it answered is `409 already_answered` whatever the KV
 holds; a signed **issue** at a node that cannot vouch for an earlier process's answers (no `[persistence]`, a journal
 created at this start, or one it could not read) is `409 decision_predates_start` until `max_clock_drift_ms` after its
-start; an answer the WAL or the journal will not take is `503 not_durable`. A revocation is never fenced, and one whose
+start — unless the request is one that node created after its start and the decision's signed `shown` names exactly
+what it created (`deprecations.md` §249); an answer the WAL or the journal will not take is `503 not_durable`. A revocation is never fenced, and one whose
 `…/revoked` was removed is written again ([grants](../features/grants.md)).
 
 `shown` is what the decider read of the request — its record's `tool`, `resource`, `arguments_digest` and

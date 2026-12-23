@@ -508,10 +508,20 @@ fn write_absent(e: &ReceiptError) -> bool {
 /// did not decode), is refused `409 decision_predates_start`, counted. A bearer's unsigned decision carries no
 /// signature to replay; a refusal and a revocation are not fenced — replaying either is idempotent or on the denial
 /// side (#886's review, D-b).
-fn fence(ctx: &TaskCtx, relayed: Option<&Relayed>) -> Result<(), GrantRefusal> {
+///
+/// **Lifted for a request this process minted** (#1068, PR 1; `deprecations.md` §249): a signed issue whose `shown`
+/// block names exactly what this process minted at `key` after its start, under this start's tag, signed no earlier
+/// than the mint less the drift bound ahead (`SpentDecisions::lifted_minted_here`) — no earlier process can have
+/// answered it. Counted. An unnamed signed decision names nothing to compare, and stays fenced.
+fn fence(ctx: &TaskCtx, relayed: Option<&Relayed>, key: &str) -> Result<(), GrantRefusal> {
     let Some(r) = relayed else { return Ok(()) };
     let (_, ahead) = gateway_caller::client_issue_time_window(ctx);
     let Some(from) = ctx.grant_decisions_spent.fenced(r.signed.t, ahead) else { return Ok(()) };
+    if let Some(shown) = r.signed.shown.as_ref()
+        && ctx.grant_decisions_spent.lifted_minted_here(key, shown, r.signed.t, ahead)
+    {
+        return Ok(());
+    }
     ctx.grant_decisions_spent.count(crate::agent::grant_spent::Refusal::BeforeStart);
     // `Indeterminate` (#911): whether an earlier process answered it is what this node cannot establish.
     Err(GrantRefusal::authority(
@@ -865,7 +875,7 @@ async fn decide_grant_checked(
             ctx.unsigned_actions.note_issue_arguments_unverified();
             return Err(GrantRefusal::authority(StatusCode::CONFLICT, "arguments_unverified", format!("{key}: the arguments it records hash to no RFC 8785 digest it names (a request recorded under the pre-I3 digest is refused since identity-and-lifecycle §9 O5); ask again for a new request"), super::action_evaluator::Verdict::Indeterminate).on_resource(resource));
         }
-        fence(ctx, relayed).map_err(|r| r.on_resource(resource))?;
+        fence(ctx, relayed, &key).map_err(|r| r.on_resource(resource))?;
     }
 
     // Issuing — and refusing, which stops an agent's work just as surely — is an action: the evaluator decides with
@@ -1222,7 +1232,8 @@ pub(super) async fn gw_grant_request(
     };
     let window_ms = body.window_secs.unwrap_or(60).clamp(1, 600) * 1_000;
     // The id names the writer: two gateways serving one client tick their own clocks, and the key does not name them.
-    let request = format!("{:016x}-{}", tc.hlc.tick(), tc.node_id);
+    // It ends with this start's tag (#1068, PR 1): an id no earlier process minted, nor had a decision signed for.
+    let request = format!("{:016x}-{}-{}", tc.hlc.tick(), tc.node_id, tc.grant_decisions_spent.start_tag());
     let key = format!("{prefix}{request}");
     let record = super::super::state_machine::grant_request_record(tc, &super::super::state_machine::GrantRequestFacts {
         request: &request,
@@ -1236,13 +1247,21 @@ pub(super) async fn gw_grant_request(
         now_ms,
         expires_at_ms: now_ms + window_ms,
     });
+    // Remembered before the write (#1068, PR 1), so a decision racing the write's answer finds it; forgotten if the
+    // write fails.
+    if let Some(shown) = crate::agent::grant_decision::Shown::from_record(&record) {
+        tc.grant_decisions_spent.note_minted(&key, shown, now_ms);
+    }
     match write_record_durable(tc, key.clone(), record.to_string().into_bytes()).await {
         Ok(_) => {
             super::super::state_machine::count_grant_requested(tc, now_ms);
             audit_request(tc, &principal, &key, &record);
             Json(json!({ "ok": true, "reused": false, "request": request, "key": key, "resource": record["resource"], "arguments_digest": digest, "expires_at_ms": now_ms + window_ms })).into_response()
         }
-        Err(e) => refused(not_written(&e).0, not_written(&e).1, format!("the request was not recorded durably: {e}")),
+        Err(e) => {
+            tc.grant_decisions_spent.forget_minted(&key);
+            refused(not_written(&e).0, not_written(&e).1, format!("the request was not recorded durably: {e}"))
+        }
     }
 }
 
