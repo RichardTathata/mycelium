@@ -36,7 +36,7 @@ fn posts(limit: u32, window_ms: u64, scope: HistoryScope) -> ReferenceEvaluator 
         .allow(Rule::new(crate::PRINCIPAL_ANONYMOUS, "tools/call", "tool:post").at_most(limit, window_ms).scoped(scope, "c-posts"))
 }
 
-/// A node at `p` dialling `peers`, with a strict evidence journal and `policy`.
+/// A node at `p` dialling `peers`, with a strict evidence journal in memory and `policy`.
 async fn node_with(p: u16, peers: &[u16], policy: ReferenceEvaluator, tune: impl FnOnce(&mut GossipConfig)) -> Arc<GossipAgent> {
     let mut cfg = GossipConfig::default();
     cfg.bind_address = "127.0.0.1".parse().unwrap();
@@ -44,13 +44,14 @@ async fn node_with(p: u16, peers: &[u16], policy: ReferenceEvaluator, tune: impl
     cfg.bootstrap_peers = peers.iter().map(|q| NodeId::new("127.0.0.1", *q).unwrap()).collect();
     tune(&mut cfg);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", p).unwrap(), cfg));
-    let dir = std::env::temp_dir().join(format!("k2-fleet-{p}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    // **Stays `Strict`, and so depends on the disk** (#926): the history a limited rule decides on is the journal's
-    // acknowledged records. Under `Lenient` an append whose acknowledgement misses the journal's 5 s marks the history
-    // lost through that instant, so the next limited call decides `Indeterminate` and is refused anyway
-    // (`HistoryIndex::note_lost`): neither profile takes the disk out of a history-limited verdict.
-    agent.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Strict).unwrap());
+    // **In memory, and `Strict`** (#926): the history a limited rule decides on is the journal's acknowledged records,
+    // so with a file the verdict depends on fsync finishing inside the journal's 5 s under either profile (under
+    // `Lenient` a lost acknowledgement marks the history lost, `HistoryIndex::note_lost`, and the next limited call is
+    // refused anyway). The subject here is fleet counting, not durability: the journal keeps ordered acknowledgements and
+    // the `Strict` profile's handling of each answer, and durability is tested where it is promised (`journal.rs`,
+    // `evidence_journal.rs`, and `EvidenceJournal::stalled` for the `Strict` refusal). Records are read with
+    // `EvidenceJournal::records_for_test`.
+    agent.with_evidence_journal(EvidenceJournal::in_memory_for_test(EvidenceProfile::Strict));
     agent.with_action_evaluator(Arc::new(policy));
     agent.start().await.unwrap();
     agent
@@ -374,10 +375,8 @@ async fn the_mcp_door_counts_into_the_fleet_counter() {
         cfg.http_port = http_port;
         cfg.bootstrap_peers = peers.iter().map(|q| NodeId::new("127.0.0.1", *q).unwrap()).collect();
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", p).unwrap(), cfg));
-        let dir = std::env::temp_dir().join(format!("k2-door-{p}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        // Stays `Strict`, as in `node_with` (#926): a history-limited verdict depends on the journal under either profile.
-        agent.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Strict).unwrap());
+        // In memory and `Strict`, as in `node_with` (#926).
+        agent.with_evidence_journal(EvidenceJournal::in_memory_for_test(EvidenceProfile::Strict));
         agent.with_action_evaluator(Arc::new(any_post(HistoryScope::FleetConsensus)));
         agent.start().await.unwrap();
         agent
@@ -1336,9 +1335,8 @@ async fn an_abandoned_check_records_nothing_and_counts_nothing() {
     assert!(String::from_utf8_lossy(&body).contains("authority_not_established"));
     // Past the claim's own bound (2 s × 4 ballots): a check still running would have recorded its refusal by now.
     tokio::time::sleep(Duration::from_secs(10)).await;
-    let journal = std::env::temp_dir().join(format!("k2-fleet-{}", a_id.to_string().rsplit(':').next().unwrap())).join("evidence.log");
-    let alice_records = super::super::evidence_journal::read_evidence_journal(&journal)
-        .unwrap()
+    let alice_records = a.task_ctx.evidence_journal.get().unwrap()
+        .records_for_test()
         .iter()
         .filter_map(|b| serde_json::from_slice::<AeEvidence>(b).ok())
         .filter(|e| e.subject == ALICE)
@@ -1731,10 +1729,10 @@ async fn an_abort_after_the_record_keeps_the_permit_counted() {
         .insert(b.node_id().to_string(), (super::SEAT_SLOT_PREFIX.to_string(), Arc::clone(&lost)));
     let (from, to) = (Arc::clone(&a), a_id.clone());
     let hers = tokio::spawn(async move { alice_calls(&from, &to, "mcp.invoke", None, slow_call(), Duration::from_secs(40)).await });
-    let journal = std::env::temp_dir().join(format!("k2-fleet-{p1}")).join("evidence.log");
+    let journal = Arc::clone(a.task_ctx.evidence_journal.get().unwrap());
     let recorded = || {
-        super::super::evidence_journal::read_evidence_journal(&journal)
-            .unwrap_or_default()
+        journal
+            .records_for_test()
             .iter()
             .filter_map(|b| serde_json::from_slice::<AeEvidence>(b).ok())
             .any(|e| e.subject == ALICE)
@@ -1743,8 +1741,8 @@ async fn an_abort_after_the_record_keeps_the_permit_counted() {
     crate::consensus::TEST_SWALLOW_PREPARES.pin().remove(&b.node_id().to_string());
     assert_eq!(lost.load(std::sync::atomic::Ordering::SeqCst), 0, "b left alice's first prepare unanswered");
     // The record must be a permit — a refused claim records a decision too, and this test is about a permit.
-    let decided: Vec<AeEvidence> = super::super::evidence_journal::read_evidence_journal(&journal)
-        .unwrap_or_default()
+    let decided: Vec<AeEvidence> = journal
+        .records_for_test()
         .iter()
         .filter_map(|b| serde_json::from_slice::<AeEvidence>(b).ok())
         .filter(|e| e.subject == ALICE)
@@ -1765,8 +1763,8 @@ async fn an_abort_after_the_record_keeps_the_permit_counted() {
         panic!("a view")
     };
     // What alice's records say, so a failure names its cause: a refused claim records a decision too.
-    let records: Vec<String> = super::super::evidence_journal::read_evidence_journal(&journal)
-        .unwrap_or_default()
+    let records: Vec<String> = journal
+        .records_for_test()
         .iter()
         .filter_map(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
         .filter(|v| v["subject"] == ALICE)
@@ -2144,6 +2142,11 @@ async fn a_forged_time_in_a_live_members_entry_is_scrubbed_by_its_owner() {
     // slowed by 3 s). Seen failing first, every time, with the poll slowed to 600 ms: "the forged entry reaches its
     // owner".
     let before = times(&a.task_ctx).expect("the owner's entry, after its permit");
+    // The forger holds the owner's entry before it forges (#926's in-memory journal, which returns the post sooner): a
+    // forgery written before the owner's entry arrives can lose LWW to it at both nodes, so the owner never sees it (seen
+    // once in four module runs: both nodes ended holding the owner's entry). Once the entry is here, its stamp is
+    // observed and the forgery's is later. A state that stays: only the forgery below replaces it.
+    assert!(until(|| times(&bctx).as_ref() == Some(&before), Duration::from_secs(8)).await, "the owner's entry reaches the forger");
     let mut mark = bctx.hlc.decision_now_ms();
     while before.contains(&mark) {
         mark -= 1;
@@ -2268,11 +2271,8 @@ async fn a_fleet_counter_past_the_bounds_is_not_established_at_the_enforcement_p
     cfg.bind_port = p1;
     cfg.bootstrap_peers = Vec::new();
     let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", p1).unwrap(), cfg));
-    let dir = std::env::temp_dir().join(format!("k2-bounds-{p1}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    // Stays `Strict`, as in `node_with` (#926): it ends in a permit decided on a history-limited rule, which depends on
-    // the journal under either profile.
-    a.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Strict).unwrap());
+    // In memory and `Strict`, as in `node_with` (#926): it ends in a permit decided on a history-limited rule.
+    a.with_evidence_journal(EvidenceJournal::in_memory_for_test(EvidenceProfile::Strict));
     let naming = Arc::new(Naming(
         posts(3, TEN_MIN, HistoryScope::FleetConsensus),
         std::sync::Mutex::new(FleetCounter::new(HistoryScope::FleetConsensus, "c-posts", CAP + 1, TEN_MIN)),

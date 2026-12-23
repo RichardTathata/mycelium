@@ -86,7 +86,9 @@ provenance and pulls it over the mesh. CI runs it.
 - **Guarantee:** [`host.install_namespaced`](../reference/guarantee-catalogue.md#host.install_namespaced) (rev 2) reads
   *enforced* on every signed host — an unbound key is refused, so no key provides a name outside a binding — and
   *not_configured* for `accept_unsigned` or an empty list, as `host.install_signed` does (rev 1 read *not_configured*
-  while any key was unbound).
+  while any key was unbound). **Both production profiles require it** — `secure-single-domain` rev 8 and
+  `secure-multi-domain` rev 4 ([deprecations §246](../guide/deprecations.md#246-the-production-profiles-require-hostinstall_namespaced-unreleased-1076)); since it resolves as `host.install_signed` does, which both already
+  required, the revision refuses no node the previous one admitted.
 - **Not built:** signing proves who published an entry, not that the component is safe — the publisher keys are the
   posture to review; there is no revocation of a published entry beyond removing it from the manifest; a gateway
   publish is refused when the signer is a key a librarian on that node manages (409).

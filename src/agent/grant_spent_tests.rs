@@ -366,32 +366,193 @@ async fn a_revocation_the_journal_will_not_take_is_written_all_the_same() {
     assert_eq!(memory(&stats, "revocation_journal_failures"), Some(1), "COUNTED: {stats}");
 }
 
-/// **A gateway's first start under `[persistence]` fences signed issues** (#886's review, finding 1; confirm round,
-/// item 3). The test fleet seeds a journal for a fresh node directory (`config()`, one past-bound entry, standing for a
-/// node that ran before); this node starts without one, as a newly created gateway does. A signed issue right
-/// after its start is refused `409 decision_predates_start`. Seen failing first with `remembers` set for a journal
-/// created at this start (the issue was answered `200`).
-#[tokio::test]
-async fn a_gateways_first_start_fences_signed_issues() {
-    let dir = scratch("spent-first-start");
-    let http_port = alloc_port();
+/// A node on its **first** start under `[persistence]` (the seeded journal removed: it remembers no earlier process),
+/// serving the tool, its forecaster's and treasurer's certificates published.
+async fn first_start(dir: &Path, http_port: u16, accept_unnamed: bool) -> (Arc<GossipAgent>, ed25519_dalek::SigningKey) {
     let node_cfg = Node { certs: dir.join("tls"), bootstrap: vec![], authority: true, port: None };
-    let (id, cfg) = config(&dir, http_port, &node_cfg);
+    let (id, mut cfg) = config(dir, http_port, &node_cfg);
+    cfg.gateway_accept_unnamed_decisions = accept_unnamed;
     let seeded = dir.join("persist").join(id.to_string()).join("grants").join("decisions.journal");
     std::fs::remove_file(&seeded).expect("config() seeded the journal; a first start has none");
     let a = Arc::new(GossipAgent::new(id, cfg));
     a.start().await.expect("starts");
     std::mem::forget(a.mcp().register_mcp_tool(TOOL, serde_json::json!({"type": "object"}), move |_| async move { Ok(serde_json::json!("sunny")) }));
-    let _ = forecaster_key(&a, &dir);
+    let _ = forecaster_key(&a, dir);
     let treasurer = client_key_in(&a, &dir.join("tls"), &dir.join("client-treasurer"), "treasurer");
-    let (status, asked) = http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": {"city": "Sète"}}))).await;
-    assert_eq!(status, 200, "{asked}");
-    let request = asked["request"].as_str().unwrap().to_string();
+    (a, treasurer)
+}
+
+/// The treasurer's signed issue of the forecaster's request `request` at `t`, naming `shown`.
+fn issue_naming(key: &ed25519_dalek::SigningKey, node: &str, request: &str, shown: &crate::Shown, t: u64) -> serde_json::Value {
+    serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision_naming(key, DECIDER, node, FORECASTER, request, "issue", Some(600), None, t, shown)})
+}
+
+fn record_at(a: &GossipAgent, key: &str) -> serde_json::Value {
+    serde_json::from_slice(&mycelium_core::ops::kv_get(&a.task_ctx, key).expect("the request record")).unwrap()
+}
+
+/// **A gateway's first start lifts the fence for a request it created, and only for one** (#1068, PR 1; the fence
+/// itself: #886's review, finding 1; confirm round, item 3). A newly created gateway (`[persistence]`, no journal yet)
+/// cannot remember an earlier process, so it fences signed issues for the drift bound — but no earlier process can have
+/// answered a request this one created. Five requests through `/gateway/grants/request`, after the start:
+/// - **(a)** a signed issue naming the block the door answered, signed at once: `200`, counted
+///   `fence_lifted_minted_here`;
+/// - **(c)** a record a member wrote at a key this process did not mint — request 1's record under another id that
+///   carries this start's tag (visible in every id it mints): fenced;
+/// - **(d)** request 2's record rewritten by a member (a later expiry), the decision naming the rewrite: the KV agrees
+///   with the decision, the memory of what was minted does not — fenced;
+/// - **(e)** request 3, signed earlier than its mint less the drift bound ahead: fenced;
+/// - **(f)** request 4, signed but naming nothing, admitted under `gateway_accept_unnamed_decisions`: fenced.
+///
+/// Each fenced one is `409 decision_predates_start`, counted `before_start`. Seen failing first: on the unfixed fence
+/// (a) was `409 decision_predates_start`; and, one build per plant, each control was answered `200` — (c) with the
+/// lift reading no memory (any tagged key), (d) with the minted block not compared, (e) with the `t` bound dropped, (f)
+/// with an unnamed decision lifted.
+#[tokio::test]
+async fn a_gateways_first_start_lifts_the_fence_only_for_a_request_it_created() {
+    let dir = scratch("spent-first-start");
+    let http_port = alloc_port();
+    let (a, treasurer) = first_start(&dir, http_port, true).await;
+    let mut requests = Vec::new();
+    for i in 0..5 {
+        let (status, asked) = http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": {"city": "Sète", "n": i}}))).await;
+        assert_eq!(status, 200, "{asked}");
+        requests.push(asked["request"].as_str().unwrap().to_string());
+    }
     let node = a.node_id().to_string();
-    let answer = post_decision(http_port, "relay-secret", &request, serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": signed_at(&treasurer, &node, &request, "issue", Some(600), None, mycelium_core::sim_seam::wall_now_ms())})).await;
+    let ahead = a.task_ctx.config.max_clock_drift_ms;
+    let now = mycelium_core::sim_seam::wall_now_ms();
+    let block = |request: &str| crate::Shown::from_record(&record_at(&a, &key_of(request))).unwrap();
+
+    // (a) This process minted it.
+    let lifted = post_decision(http_port, "relay-secret", &requests[0], issue_naming(&treasurer, &node, &requests[0], &block(&requests[0]), now)).await;
+    // (c) A member's record at a key this process did not mint, under an id carrying this start's tag.
+    let forged = format!("{:016x}{}", u64::MAX, &requests[1][16..]);
+    let mut rec = record_at(&a, &key_of(&requests[1]));
+    rec["request"] = serde_json::json!(forged);
+    assert!(a.kv().set(key_of(&forged), rec.to_string().into_bytes()), "a member's write");
+    let not_minted = post_decision(http_port, "relay-secret", &forged, issue_naming(&treasurer, &node, &forged, &crate::Shown::from_record(&rec).unwrap(), now)).await;
+    // (d) A member's rewrite of a minted request; the decision names the rewrite.
+    let mut rec = record_at(&a, &key_of(&requests[2]));
+    rec["expires_at_ms"] = serde_json::json!(rec["expires_at_ms"].as_u64().unwrap() + 1_000);
+    assert!(a.kv().set(key_of(&requests[2]), rec.to_string().into_bytes()), "a member's rewrite");
+    let rewritten = post_decision(http_port, "relay-secret", &requests[2], issue_naming(&treasurer, &node, &requests[2], &crate::Shown::from_record(&rec).unwrap(), now)).await;
+    // (e) Signed before the mint less the drift bound ahead (the request's window is the default 60 s).
+    let shown_3 = block(&requests[3]);
+    let early_t = (shown_3.request_expires_at_ms - 60_000).saturating_sub(ahead).saturating_sub(1);
+    let early = post_decision(http_port, "relay-secret", &requests[3], issue_naming(&treasurer, &node, &requests[3], &shown_3, early_t)).await;
+    // (f) Signed, naming nothing.
+    let unnamed = post_decision(http_port, "relay-secret", &requests[4], serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision(&treasurer, DECIDER, &node, FORECASTER, &requests[4], "issue", Some(600), None, now)})).await;
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(code(&answer), (409, Some("decision_predates_start".into())), "FIRST START: {}", answer.1);
-    assert_eq!(stats["grant_decision_memory"]["remembers"].as_bool(), Some(false), "{stats}");
+
+    assert_eq!(lifted.0, 200, "MINTED HERE: a signed issue on a request this process created was fenced: {}", lifted.1);
+    for (what, answer) in [("NOT MINTED", &not_minted), ("REWRITTEN", &rewritten), ("EARLY", &early), ("UNNAMED", &unnamed)] {
+        assert_eq!(code(answer), (409, Some("decision_predates_start".into())), "{what}: the fence was lifted: {}", answer.1);
+    }
+    assert_eq!(
+        (memory(&stats, "fence_lifted_minted_here"), memory(&stats, "before_start"), memory(&stats, "minted"), stats["grant_decision_memory"]["remembers"].as_bool()),
+        (Some(1), Some(4), Some(5), Some(false)),
+        "{stats}"
+    );
+}
+
+/// **A request the agent's own door created after the start is not fenced** (#1068, PR 1, fail-first (b)). On a first
+/// start under `[persistence]`, a node agent's grant-required call writes its request (`state_machine.rs`, the
+/// door that mints `{tick}-{tag}`); the treasurer's signed issue, naming the record's block, signed at once, is
+/// answered `200` and the agent's wait takes the grant. Seen failing first on the unfixed fence: `409
+/// decision_predates_start`.
+#[tokio::test]
+async fn a_request_the_agents_door_created_after_the_start_is_not_fenced() {
+    use crate::agent::state_machine::{AgentPolicy, ExecutionState};
+    let dir = scratch("spent-agent-door");
+    let http_port = alloc_port();
+    let (a, treasurer) = first_start(&dir, http_port, false).await;
+    let sm = a.agent_state_machine(AgentPolicy { require_grant_for: vec![TOOL.into()], grant_window: Some(Duration::from_secs(30)), ..AgentPolicy::default() });
+    sm.transition(ExecutionState::Planning).await.unwrap();
+    let args = serde_json::json!({"city": "Agde"});
+    let (sm2, args2) = (Arc::clone(&sm), args.clone());
+    let waiting = tokio::spawn(async move { sm2.transition_invoking(TOOL, &args2).await });
+    let agent = crate::agent::gateway_caller::node_principal(a.node_id());
+    let prefix = format!("grant/{agent}/");
+    assert!(until(|| !crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &prefix).is_empty(), Duration::from_secs(5)).await, "the agent wrote its request");
+    let (key, bytes) = crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &prefix).remove(0);
+    let rec: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let request = rec["request"].as_str().unwrap().to_string();
+    let node = a.node_id().to_string();
+    let signed = crate::sign_grant_decision_naming(&treasurer, DECIDER, &node, &agent, &request, "issue", Some(600), None, mycelium_core::sim_seam::wall_now_ms(), &crate::Shown::from_record(&rec).unwrap());
+    let answer = http(http_port, "relay-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/{}", segment(&agent), segment(&request)), Some(serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": signed}))).await;
+    let took = tokio::time::timeout(Duration::from_secs(10), waiting).await;
+    let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
+    let tag = a.task_ctx.grant_decisions_spent.start_tag();
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(key.ends_with(&format!("-{tag}")), "the agent's id carries this start's tag: {key}");
+    assert_eq!(answer.0, 200, "AGENT'S DOOR: a signed issue on a request this process created was fenced: {}", answer.1);
+    assert!(matches!(took, Ok(Ok(Ok(_)))), "the agent's wait took the grant: {took:?}");
+    assert_eq!((memory(&stats, "fence_lifted_minted_here"), memory(&stats, "before_start")), (Some(1), Some(0)), "{stats}");
+}
+
+/// **An earlier process's request, under an id this start mints again, is not lifted** (#1068, PR 1; the scoping
+/// critic's finding: the HLC is in memory only, so an id of `{tick}` alone can recur after a restart). In its first
+/// process, P1, a gateway's clock is pushed ahead (as a peer's stamp may push it, within the drift bound) and the
+/// forecaster asks for a grant; the treasurer signs an issue naming the block, and P1 issues it. The gateway stops, its
+/// decision journal is lost with the WAL kept (so it cannot remember, and fences), and it starts as P2. Its clock is
+/// pushed to just before P1's tick and the forecaster asks the same — so P2 mints at P1's tick, with P1's block
+/// (asserted: a clock tick between the push and the door's would fail the test, never pass it). A member tombstones
+/// P1's answer, and P1's signed issue is replayed: `409 decision_predates_start`, since P2's ids carry P2's start tag
+/// and P1's does not. Seen failing first with the start tag left out of the ids and of the lift's check: P2 minted P1's
+/// id again and the replay was answered `200` — a second grant from one signature.
+#[tokio::test]
+async fn an_earlier_processs_request_under_an_id_minted_again_is_not_lifted() {
+    let dir = scratch("spent-minted-again");
+    let (http_port, port) = (alloc_port(), alloc_port());
+    let node_cfg = Node { certs: dir.join("tls"), bootstrap: vec![], authority: true, port: Some(port) };
+    let start = || async {
+        let (id, cfg) = config(&dir, http_port, &node_cfg);
+        let a = Arc::new(GossipAgent::new(id, cfg));
+        a.start().await.expect("starts");
+        std::mem::forget(a.mcp().register_mcp_tool(TOOL, serde_json::json!({"type": "object"}), move |_| async move { Ok(serde_json::json!("sunny")) }));
+        let _ = forecaster_key(&a, &dir);
+        a
+    };
+    let ask = |a: Arc<GossipAgent>| async move {
+        let (status, asked) = http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": {"city": "Sète"}, "window_secs": 600}))).await;
+        assert_eq!(status, 200, "{asked}");
+        let request = asked["request"].as_str().unwrap().to_string();
+        (request.clone(), record_at(&a, &key_of(&request)))
+    };
+    let p1 = start().await;
+    let treasurer = client_key_in(&p1, &dir.join("tls"), &dir.join("client-treasurer"), "treasurer");
+    p1.task_ctx.hlc.force_state_for_tests(mycelium_core::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + 30_000, 5));
+    let (request_1, record_1) = ask(Arc::clone(&p1)).await;
+    let node = p1.node_id().to_string();
+    let issue = issue_naming(&treasurer, &node, &request_1, &crate::Shown::from_record(&record_1).unwrap(), mycelium_core::sim_seam::wall_now_ms());
+    let first = post_decision(http_port, "relay-secret", &request_1, issue.clone()).await;
+    stopped(p1).await;
+    let journal_path = dir.join("persist").join(&node).join("grants").join("decisions.journal");
+    let deleted = std::fs::remove_file(&journal_path).is_ok();
+
+    let p2 = start().await;
+    // Just before P1's tick, so P2's door ticks to it (the same physical millisecond, so the same expiry). P1's request
+    // is answered (its `…/issued` is back from the WAL), so the door mints rather than reuse it.
+    p2.task_ctx.hlc.force_state_for_tests(u64::from_str_radix(&request_1[..16], 16).unwrap() - 1);
+    let (request_2, _) = ask(Arc::clone(&p2)).await;
+    // Past P1's writes, so the tombstone is the later one.
+    p2.task_ctx.hlc.force_state_for_tests(mycelium_core::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + 60_000, 0));
+    let issued = format!("{}/issued", key_of(&request_1));
+    assert!(p2.kv().delete(issued.as_str()), "a member's tombstone");
+    let tombstoned = mycelium_core::ops::kv_get(&p2.task_ctx, &issued).is_none();
+    let replay = post_decision(http_port, "relay-secret", &request_1, issue).await;
+    let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
+    p2.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(first.0, 200, "{}", first.1);
+    assert!(deleted && tombstoned, "the journal deleted, the WAL kept; P1's answer tombstoned");
+    assert_eq!(request_2[..16], request_1[..16], "P2 minted at P1's tick (the clock was pushed to the same state)");
+    assert_eq!(code(&replay), (409, Some("decision_predates_start".into())), "MINTED AGAIN: an earlier process's signed issue was lifted: {}", replay.1);
+    assert_eq!((memory(&stats, "fence_lifted_minted_here"), memory(&stats, "before_start"), stats["grant_decision_memory"]["remembers"].as_bool()), (Some(0), Some(1), Some(false)), "{stats}");
 }

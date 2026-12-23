@@ -422,6 +422,11 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
                 "revocation_journal_failures": n(&m.revocation_journal_failures),
                 "remembers": m.remembers(),
                 "held": m.len(),
+                // #1068, PR 1: signed issues the start fence let through because this process minted their request,
+                // requests minted past the memory's bound (fenced as any other), and the requests it remembers minting.
+                "fence_lifted_minted_here": n(&m.fence_lifted_minted_here),
+                "minted_unrecorded": n(&m.minted_unrecorded),
+                "minted": m.minted_len(),
             });
         }
         // Identity-and-lifecycle I4: copies of a `call:` checkpoint read from the KV and treated as absent — unparsed,
@@ -558,9 +563,10 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         // sealed over).
         #[cfg(feature = "compliance")]
         {
-            let (unverified, count, malformed, held, overflow, across, journal_failed) = {
+            let (unverified, count, malformed, held, overflow, across, journal_failed, journal_unacked, journal_stalled) = {
                 let g = ctx.agent_ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
-                (g.unverified, g.unverified_count, g.malformed, g.held_count, g.runs_overflow, g.linked_across_gap, g.head_journal_failed)
+                (g.unverified, g.unverified_count, g.malformed, g.held_count, g.runs_overflow, g.linked_across_gap, g.head_journal_failed,
+                 g.head_journal_unacked_streak, g.head_journal_stalled)
             };
             body["audit_unverified_records"] = json!(count);
             body["audit_unverified_from_seq"] = json!(unverified.map(|(a, _)| a));
@@ -571,9 +577,14 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             // Skipped runs counted but not kept in the bounded run lists (an interleaved plant fills them).
             body["audit_skipped_runs_overflow"] = json!(overflow);
             // Records linked across a gap, as last computed (at start, and at each segment-by-segment read of the
-            // stream); the head journal refused an append and mirroring is stopped until a restart.
+            // stream).
             body["audit_linked_across_gap"] = json!(across);
+            // The head journal's writer is poisoned or gone, and mirroring is stopped until a restart (sticky).
             body["audit_head_journal_failed"] = json!(journal_failed);
+            // #1088: records in a row the head journal did not acknowledge (a full queue, a lost ack), 0 after the
+            // next acknowledged one; at 3 it is reported stalled — its disk may be hung — until it acknowledges again.
+            body["audit_head_journal_unacknowledged_streak"] = json!(journal_unacked);
+            body["audit_head_journal_stalled"] = json!(journal_stalled);
             // #989: sealed records the attached sink never received (channel full or closed, or queued at shutdown).
             body["audit_sink_unmirrored"] = json!(ctx.agent_ctx.audit_sink_unmirrored.load(std::sync::atomic::Ordering::Relaxed));
         }

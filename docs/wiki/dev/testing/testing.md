@@ -567,6 +567,16 @@ shared neighbour's `known_peers` and its next health tick (every 10 s by default
 (`max_peers = 1`) and asserts P never learns A; before that it failed whenever its line took past P's second tick to
 link (CI, PR #1006's run).
 
+**With SWIM off, a link waits out the start-up jitter** (2026-12-23, #1135). No peer learns another before the health
+monitor's first Ping (`src/agent/tasks.rs`, `run_health_monitor`: the `health/jitter` wait, then the hello and the
+start-up pull), so neither membership nor a link forms before it — a KV write's fan-out can open a TCP connection
+earlier (`src/agent/lifecycle.rs`), but peers are learnt only from a Ping. That wait is `[0, health_check_interval_secs × 500)` ms unless
+`health_check_max_jitter_ms` caps it: up to 5 s at the default 10 s interval. A peer-ready poll whose budget is not
+well above that races the draw. `test_individual_signal_reaches_unpeered_target_via_relay` polled its A → B → C line
+for 5 s with the default and failed on a loaded CI run; with the jitter planted at the top of the range it failed every
+time. SWIM-off multi-node tests cap it (50 ms is the convention; `consensus_votes_to_proposer_tests::Nodes::start`
+does it for every node). Under SWIM the UDP prober forms membership on its own interval and the wait does not gate it.
+
 **Poll the predicate you actually depend on.** A structural poll is only as good as what it
 proves, and the easy mistake is gating on the readiest signal rather than the needed one. CI's
 reason-node job waited for `/health` and then dispatched through the gateway: `/health` proves the
@@ -1165,18 +1175,35 @@ because the harness passes with the barrier removed and the plant in. The `Stric
 (`a_shadow_door_refuses_what_a_strict_journal_cannot_record`, `src/agent/exposure_tests.rs`). A test that asserts
 only an *empty* journal does not depend on the disk and may stay `Strict`.
 
-**The rule, and its three answers** (#926: all but the `fleet_history` history-limited tests, 2026-12-13). A test that opens a real-disk journal
-and asserts that permitted work proceeds takes one of three shapes. (1) Its subject is not evidence durability: open
+**The rule, and its four answers** (#926: the first three 2026-12-13, the fourth 2026-12-22 for the
+`fleet_history` history-limited tests). A test that opens a real-disk journal and asserts that permitted work proceeds
+takes one of four shapes. (1) Its subject is not evidence durability: open
 the journal `Lenient` and read records behind a barrier — `EvidenceJournal::settled_for_test` in `src/`, the
 `settled_records` helper in `mycelium-reason/tests/gateway.rs`, `Node::records` in `tests/exposure_doors.rs` — which
 appends a `barrier` record and waits for its ack, so every record queued before it is on disk; readers skip the barrier
 as a record that is not evidence. (2) The journal must stay `Strict` (a guide's snippet, a declared authority, which
 `declared_authority::attach` always opens `Strict`): run on one thread. (3) A history-limited verdict: the history is
 the journal's acknowledged records, and `Lenient` turns a lost ack into a history lost through that instant
-(`HistoryIndex::note_lost`), so the call decides `Indeterminate` — neither profile takes the disk out. The
-`fleet_history_tests` nodes (`node_with`, the door test's `start`, `k2-bounds`) stay `Strict` on multi-thread runtimes and
-say so; they are the sites still exposed. Current-thread tests (`a2a.rs`'s, the C7 matrix and the profile tests in
-`lib_tests.rs`) were never exposed, and passed under the plant below unchanged. A scratch journal no test appends to
+(`HistoryIndex::note_lost`), so the call decides `Indeterminate` — neither profile takes the disk out. (4) Such a
+verdict whose subject is not durability takes the journal off disk: `EvidenceJournal::in_memory_for_test`
+(`src/agent/evidence_journal.rs`, over `Journal::in_memory` in `src/agent/journal.rs`) acknowledges each append at once,
+in order, keeps the profile — `Strict` still refuses whatever answer is not an `Ok` — and reads its records back with
+`records_for_test`. The `fleet_history_tests` nodes (`node_with`, the door test's `start`, `k2-bounds`) use it, and the
+two tests that read `node_with`'s records (`an_abandoned_check_…`, `an_abort_after_the_record_…`) read them there. Its
+`OnDisk` acknowledgement is a stand-in: never use it where durability, on-disk order or a lost acknowledgement is the
+subject — those stay on real files in `journal.rs`'s tests and with `EvidenceJournal::stalled`. What is left on disk in
+that file is not this race: the KV WAL of the `persist`/`SyncMode::Flush` tests (a different invariant), `stalled`, the
+`Lenient` wrapper test that asserts a refusal, and a scratch journal never appended to. Under a 6 s stall planted
+before each real journal's first append, 31 of the module's 54 tests failed before and all passed after, in six runs;
+the two record readers still fail on their own subjects (the abort test with the permit disarmed after the record
+instead of before it, the abandoned-check test with `DeferredChecks::abandon` detaching its checks instead of aborting
+them). The sooner answer exposed one ordering race in a test:
+`a_forged_time_in_a_live_members_entry_…` forged before the owner's entry had reached the forger, so the forgery
+could lose LWW to it at both nodes — both ended holding the owner's entry, never the forgery (1 of 4 module runs; the
+inferred mechanism: a forger that has not yet observed the owner's stamp can stamp its write no later than it); it now waits for the owner's entry at the forger, a state only the forgery replaces. Current-thread tests (`a2a.rs`'s, the C7 matrix and the profile tests in
+`lib_tests.rs`) were never exposed, and passed under the plant below unchanged — **they rely on the writer running its
+blocking `sync_data` on an async worker** (`tokio::spawn` in `Journal::open_inner`): moving the sync to `spawn_blocking`
+or a thread of its own would expose every one of them, and answer (2) with it. A scratch journal no test appends to
 (`a_claim_waiting_on_a_quorum_…`) is empty and may stay `Strict`.
 
 **The plant** (temporary, never committed): in `journal.rs`'s writer, `std::thread::sleep` for 6 s before a stream's

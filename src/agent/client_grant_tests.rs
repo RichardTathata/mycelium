@@ -304,7 +304,7 @@ async fn a_grant_held_by_a_client_principal_is_requested_issued_presented_and_re
     assert_eq!(status, 200, "{asked}");
     let request = asked["request"].as_str().unwrap().to_string();
     assert_eq!(asked["key"], format!("grant/{}/{request}", crate::agent::gateway_authority::grant_holder_segment(FORECASTER)), "the key names the client in hex: {asked}");
-    assert!(request.ends_with(&format!("-{}", a.node_id())), "the request id names the gateway that wrote it: {request}");
+    assert!(request.ends_with(&format!("-{}-{}", a.node_id(), a.task_ctx.grant_decisions_spent.start_tag())), "the request id names the gateway that wrote it, then its start's tag (#1068): {request}");
     let (_, pending) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/gateway/grants/pending", None).await;
     let row = pending["pending"].as_array().unwrap().iter().find(|r| r["request"] == request.as_str()).cloned();
     assert!(row.is_some(), "the supervisor sees it: {pending}");

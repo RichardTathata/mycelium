@@ -749,9 +749,20 @@ fn admits_publisher_for(h: &crate::capability_config::HostsDecl, a: &ArtifactDes
     }
     let trusted: Vec<PublisherKey> = h.trusted_publishers.iter().map(|k| PublisherKey::parse(k)).collect();
     h.publisher_namespaces.iter().any(|(k, patterns)| {
-        trusted.contains(&PublisherKey::parse(k))
+        // #1086: only a binding that is a key counts. A `Unit` built in code is never validated, and two equal non-keys
+        // compare equal as `PublisherKey::Unparsed`; the stem would refuse such a unit at start, so it hosts nothing.
+        let key = PublisherKey::parse(k);
+        matches!(key, PublisherKey::Ed25519(_))
+            && trusted.contains(&key)
             && patterns.iter().filter_map(|p| crate::capability::NamespacePattern::parse(p).ok()).any(|p| p.covers(&a.provides.ns, &a.provides.name))
     })
+}
+
+/// D20: whether a host names a `trusted_reviewers` key that is a key (#1086: a non-key, in a `Unit` built in code and
+/// never validated, is one no stem would start with, so it accepts nothing).
+fn names_a_reviewer(h: &crate::capability_config::HostsDecl) -> bool {
+    use crate::agent::host_policy::PublisherKey;
+    h.trusted_reviewers.iter().any(|k| matches!(PublisherKey::parse(k), PublisherKey::Ed25519(_)))
 }
 
 /// Everything one resolution needs to see.
@@ -784,7 +795,7 @@ impl Resolver<'_> {
                 u.config.hosts.as_ref().is_some_and(|h| {
                     h.can_host(&a.kind, a.footprint_bytes())
                         && admits_publisher_for(h, a)
-                        && (!a.proposed || !h.trusted_reviewers.is_empty())
+                        && (!a.proposed || names_a_reviewer(h))
                 })
             })
             .map(|u| u.name.clone())
@@ -1910,6 +1921,42 @@ mod tests {
             r.edges[0].providers
         );
         assert_eq!(r.exit_code(), 0, "{}", r.render_text());
+    }
+
+    /// #1086 (§252): a `Unit` built in code is never validated, so its `[hosts]` may hold a placeholder. **A placeholder
+    /// binding hosts nothing and a placeholder reviewer accepts nothing** — a stem refuses such a unit at start — although
+    /// two equal non-keys compare equal as `PublisherKey::Unparsed`. With real keys the same units host and accept. Seen
+    /// failing first: the placeholder host read `would bind by provisioning`, the placeholder reviewer `would bind after
+    /// acceptance`.
+    #[test]
+    fn a_placeholder_key_in_an_unvalidated_unit_hosts_and_accepts_nothing() {
+        use crate::capability_config::HostsDecl;
+        let worker = unit("worker", "[[requirement]]\nns=\"route\"\nname=\"optimize\"\n");
+        let host = |name: &str, publisher: &str, reviewer: &str| {
+            let hosts = HostsDecl {
+                kinds: vec!["wasm-component".into()],
+                trusted_publishers: vec![publisher.into()],
+                publisher_namespaces: [(publisher.to_string(), vec!["route".to_string()])].into_iter().collect(),
+                trusted_reviewers: vec![reviewer.into()],
+                ..HostsDecl::default()
+            };
+            Unit { name: name.into(), config: NodeCapabilityConfig { hosts: Some(hosts), ..NodeCapabilityConfig::default() } }
+        };
+        let real = format!("ed25519:{}", "ab".repeat(32));
+        let accepted = ("v1".to_string(), ArtifactDescription::from_toml_str("kind=\"wasm-component\"\n[provides]\nns=\"route\"\nname=\"optimize\"\n").unwrap());
+        let proposed = ("v2".to_string(), ArtifactDescription::from_toml_str("kind=\"wasm-component\"\nproposed=true\n[provides]\nns=\"route\"\nname=\"optimize\"\n").unwrap());
+
+        let r = check(&[worker.clone(), host("placeholder", "ed25519:x", &real)], std::slice::from_ref(&accepted), &CheckOptions::default());
+        assert!(kinds(&r).contains(&("unhostable entry", Severity::Error)), "{}", r.render_text());
+        assert!(!kinds(&r).iter().any(|(k, _)| *k == "would bind by provisioning"), "{}", r.render_text());
+        let r = check(&[worker.clone(), host("real", &real, &real)], std::slice::from_ref(&accepted), &CheckOptions::default());
+        assert!(kinds(&r).iter().any(|(k, _)| *k == "would bind by provisioning"), "{}", r.render_text());
+
+        let r = check(&[worker.clone(), host("placeholder", &real, "ed25519:y")], std::slice::from_ref(&proposed), &CheckOptions::default());
+        assert!(kinds(&r).contains(&("unacceptable proposal", Severity::Error)), "{}", r.render_text());
+        assert!(!kinds(&r).iter().any(|(k, _)| *k == "would bind after acceptance"), "{}", r.render_text());
+        let r = check(&[worker, host("real", &real, &real)], std::slice::from_ref(&proposed), &CheckOptions::default());
+        assert!(kinds(&r).iter().any(|(k, _)| *k == "would bind after acceptance"), "{}", r.render_text());
     }
 
     /// #976's review, item 1: **an artifact that cannot bind says nothing when another artifact binds the edge** — as

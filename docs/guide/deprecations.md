@@ -194,7 +194,11 @@ the notice.
 | 242 | a service whose principal has a client certificate on record and that calls `/mcp` `tools/call` or `/a2a` without its signer (`cs`/`cn`); an embedder sending `mcp.invoke` or `skill.invoke` through `gateway_rpc_call` as such a principal; a dashboard or alert on `/stats` `gateway_actions_unsigned`, `provider_actions_unsigned` or their `_total` metrics | 2.44.0 (identity-and-lifecycle §9 O3): §87's window closes | before upgrading, check `gateway_actions_unsigned` and `provider_actions_unsigned` are not rising while services call; give each such service its client certificate's signer (`McpClient` / `A2aClient` `signer`); read the refusals on `gateway_actions_unsigned_refused` and `provider_actions_unsigned_refused` (the window's keys read 0) | **No** — a refusal at run time, `client_signature_required`, at the gateway door and at the provider ([§242](#242-an-unsigned-call-from-a-principal-with-a-client-certificate-on-record-is-refused-client_signature_required-87s-window-closes-2440-identity-and-lifecycle-9-o3)) |
 | 243 | an operator of a stem, or an embedder of a `Provisioner`, that trusts a publisher key it has not bound in `[hosts].publisher_namespaces` (`bind_publishers`); an embedder that mounts `artifact_router` or chooses with `resolve_trusted`; a dashboard or alert on `mycelium_artifact_publisher_unbound_total{at="install"}`, on an unbound key's `contested` count, or on the revisions of `prov.provenance`, `prov.demand_response`, `prov.presence_floor` or `host.install_namespaced`; code that reads `BindingCounts::unbound_installs` | unreleased (#1060, SR5's refusal half): `resolve_trusted` and `artifact_router` `#[deprecated(since = "2.45.0")]` | bind every trusted key to the namespaces it may provide before upgrading; `resolve_bound` and `artifact_router_with_bindings` with the same bindings; read `mycelium_artifact_publisher_unbound_total{at}` (`demand` · `presence` · `publish`) and `BindingCounts::unbound_refused` as refusals | **Yes** for `resolve_trusted` and `artifact_router` (`#[deprecated]`); **no** for the refusal, which happens at run time, though 2.44.0's start warning and counter named every key it refuses ([§243](#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5)) |
 | 244 | an operator or exporter reading the evidence journal or the audit chain, and a tool that counts its `grant.issue`, `grant.refuse` or `grant.revoke` records as the evaluator's decisions; a dashboard on `/stats`; a client sending a grant decision or revocation body over 64 KiB, or asking a grant for a tool name over 1 KiB | unreleased (#911) | nothing, to take the change; tell a refusal before the evaluator by its `checked` (`refused before the evaluator: {code}`); read the new `grant_decisions_refused` counter; keep a decision body under 64 KiB (`413` over it) and a tool name under 1 KiB (`400 tool_name_too_long`) | **No** — new evidence records and a new counter at run time ([§244](#244-a-grant-decision-refused-on-authority-grounds-before-the-evaluator-is-recorded-and-counted-unreleased-911)) |
-| 245 | a reader of `GET /stats` or a dashboard keyed on its fields; an operator of a node with `[persistence]` and an audit sink (a new journal file, and a start refused when it does not read); an operator who deletes kept, unverified audit records to free their slots; an `AuditSink` consumer; code reading `AuditSegments`; a tool that pins `audit.sink` rev 2 | unreleased (#995) | read `audit_held_slots`, `audit_skipped_runs_overflow` and `audit_linked_across_gap` (alert above 0) and `audit_head_journal_failed` and the `start()` logs naming held slots or a journal ahead of the stream; back up `{base_path}/{node}/audit/head.journal`; expect a deleted record's slot to stay skipped; read `linked_across_gap`; read `audit.sink` rev 3 | **No** — a behaviour change at a seal and at `start()`, four `/stats` fields and a field on a `#[non_exhaustive]` struct ([§245](#245-a-slot-of-the-audit-stream-that-holds-anything-but-this-nodes-record-is-never-sealed-at-auditsink-rev-3-promises-one-record-per-seq-unreleased-995)) |
+| 245 | a reader of `GET /stats` or a dashboard keyed on its fields; an operator of a node with `[persistence]` and an audit sink (a new journal file, and a start refused when it does not read); an operator who deletes kept, unverified audit records to free their slots; an `AuditSink` consumer; code reading `AuditSegments`; a tool that pins `audit.sink` rev 2 | unreleased (#995) | read `audit_held_slots`, `audit_skipped_runs_overflow` and `audit_linked_across_gap` (alert above 0) and `audit_head_journal_failed` and `audit_head_journal_stalled` and the `start()` logs naming held slots or a journal ahead of the stream; back up `{base_path}/{node}/audit/head.journal`; expect a deleted record's slot to stay skipped; read `linked_across_gap`; read `audit.sink` rev 3 | **No** — a behaviour change at a seal and at `start()`, six `/stats` fields and a field on a `#[non_exhaustive]` struct ([§245](#245-a-slot-of-the-audit-stream-that-holds-anything-but-this-nodes-record-is-never-sealed-at-auditsink-rev-3-promises-one-record-per-seq-unreleased-995)) |
+| 246 | a dashboard, alert or tool that pins `secure-single-domain` rev 7, `secure-multi-domain` rev 3 or either profile's size (26 and 33); a test or runbook that quotes a profile refusal's full text | unreleased (#1076) | move a pinned revision to rev 8 / rev 4 and a pinned size to 27 / 34; an operator under either profile does nothing: `host.install_namespaced` resolves as `host.install_signed` does, which both profiles already required | **No** — a profile revision that refuses no node the old one admitted; a refusal that already named `host.install_signed` names `host.install_namespaced` beside it ([§246](#246-the-production-profiles-require-hostinstall_namespaced-unreleased-1076)) |
+| 248 | a fetcher of an AgentFacts edge document or domain board that verifies with `mycelium-agentfacts`; a reader that acts on `document` or a field value as presented; a dashboard on the legacy-form count; a tool joining `claim` records by id; a tool that parses a `mycelium-reason` anchor's sealed detail, or a hand-rolled anchor verifier | unreleased (#933): readers accept RFC 8785 and the legacy form, counted, and return the value the verified bytes say; signers still sign legacy; the anchor hashes its records as stored; **JCS signed in the next release, legacy refused in the one after** (#1104, *not built*) | nothing to take it; read through `read_verified_fields`, `domain_facts`, `verified_value` or `verified_document`; upgrade every AgentFacts reader before the release that signs JCS; watch the `legacy_signed` rate go flat after it (not `no_jcs_form`); check an anchor with `verify_anchor` | **No** — additions, and a change in what verifies, what a reader returns and what `anchor()` seals ([§248](#248-agentfacts-signatures-verify-over-rfc-8785-as-well-as-the-legacy-form-counted-the-trace-anchor-hashes-its-records-as-stored-and-names-its-form-unreleased-933)) |
+| 252 | an operator or embedder whose unit file's `[hosts]` holds, in `trusted_publishers`, `operator_publishers`, `trusted_reviewers` or a `publisher_namespaces` key, a string that is not `ed25519:<64 hex>` (a placeholder, white space around a key, `ED25519:`), read by `mycelium wire-check`, `mycelium test --faults`, `mycelium declare`, `POST /gateway/units/declare` or a stem's SIGHUP reload; an operator whose `operator_publishers` spells a trusted key in the other case | unreleased (#1086) | write every key as `ed25519:<64 hex>` (the public half of the signing key, as `mycelium-artifact` reports a line's signer) | **No** — a refusal at load, naming the field; and two spellings of one operator key now load ([§252](#252-a-hosts-key-that-is-not-an-ed25519-key-is-refused-at-load-by-every-reader-unreleased-1086)) |
+| 249 | a supervisor, `mycelium dev consent approve` or an SDK `grantDecide` / `grant_decide` with a `signer`, deciding at a gateway that cannot remember an earlier process (no `[persistence]`, or a first start); a tool or test that parses or pins the shape of a grant request id; a dashboard on `/stats` `grant_decision_memory` | unreleased (#1068, PR 1) | nothing, to take the change; treat a request id as opaque (it now ends with `-{start tag}`); read `fence_lifted_minted_here`, `minted_unrecorded` and `minted` | **No** — a fence refusal lifted at run time, a longer request id and three `/stats` fields ([§249](#249-the-start-fence-is-lifted-for-a-grant-request-this-process-created-its-id-ends-with-the-starts-tag-unreleased-1068)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8422,6 +8426,9 @@ unchanged; no frame, KV record or consensus payload of the core is signed over a
 
 **Will the compiler tell me?** No. It is a change in the bytes produced at run time.
 
+*Since [§248](#248-agentfacts-signatures-verify-over-rfc-8785-as-well-as-the-legacy-form-counted-the-trace-anchor-hashes-its-records-as-stored-and-names-its-form-unreleased-933):* AgentFacts readers also verify the RFC 8785 form, which no formatter
+change moves, and the signers move to it in the release after; the trace anchor hashes its records as stored.
+
 **Migration.** Re-sign an agentfacts document, or re-anchor a reason trace, whose content holds a float of 1e16 or
 more, after upgrading. Upgrade every node of a fleet that gossips signed agentfacts fields before relying on such a
 field. Carry a number that large as a string: it is past 2^53, where JavaScript cannot tell it from its integer form
@@ -10982,9 +10989,8 @@ the 2.44.0 route, though the provisioner refused it anyway. It is now refused 40
   guarantee now resolves exactly as `host.install_signed` does: *not_configured* for `accept_unsigned` or an empty
   list, and *not_applicable* with no host attached. Requiring it in a production profile therefore cannot refuse a node
   that profile admits today. Both production profiles already require `host.install_signed`, and a node that attaches
-  no host policy (one that installs nothing) reads *not_applicable*. **No profile requires it yet.** Adding
-  `host.install_namespaced` to `secure-single-domain` and `secure-multi-domain` is a profile revision of its own,
-  planned for after this change (#1076).
+  no host policy (one that installs nothing) reads *not_applicable*. This change alone made no profile require it; [§246](#246-the-production-profiles-require-hostinstall_namespaced-unreleased-1076),
+  in the same release, does (`secure-single-domain` rev 8, `secure-multi-domain` rev 4; #1076).
 - **Deprecated, with `#[deprecated(since = "2.45.0")]`:** `InstallableCatalog::resolve_trusted`, `artifact_router` and the
   field `BindingCounts::unbound_installs` (read `unbound_refused`). The two functions read no binding, so with no binding every trusted key is unbound: `resolve_trusted` now chooses nothing, and
   `artifact_router` refuses every signed line 403. Replace them with `resolve_bound(filter, trusted, &bindings,
@@ -11111,8 +11117,15 @@ decode), a record naming another seq or node, or a tombstone. A held slot is nev
   below its checkpoint — on `GET /stats` as **`audit_held_slots`** (new), named in an `error` log.
 - **The head journal.** With `[persistence]` and a sink attached, the drain appends each record's `seq` and content
   hash to `{base_path}/{node}/audit/head.journal`, fsynced, **before** it offers the record to the sink; a record the
-  journal does not take is not offered (counted `audit_sink_unmirrored`); a failed append poisons the journal, so
-  mirroring stops until a restart, said once at `error` and flagged on `/stats` as `audit_head_journal_failed`. Recovery resumes past the highest `seq` the
+  journal does not take is not offered (counted `audit_sink_unmirrored`). A failed append poisons the journal (as does
+  its writer being gone), so mirroring stops until a restart, said once at `error` and flagged on `/stats` as
+  `audit_head_journal_failed`; a full queue or a lost acknowledgement leaves the writer running, so only that record is
+  withheld, counted and warned, and mirroring continues without the flag ([#1088](https://github.com/RichardTathata/mycelium/issues/1088)). A lost
+  acknowledgement can hide a poisoning on the same append; the next record's refusal raises the flag. A hung disk
+  answers nothing, so every error alone reads transient: the records in a row not acknowledged since the last
+  acknowledgement are on `/stats` as `audit_head_journal_unacknowledged_streak`, and at 3 `audit_head_journal_stalled`
+  is set, said once at `error` ("its disk may be hung; mirroring is withheld"), and cleared with the streak by the
+  next acknowledged record — or by a refused append, which sets `audit_head_journal_failed` in their place. Recovery resumes past the highest `seq` the
   journal holds and links to that record, so no `seq` the node offered is signed again whatever the store kept. A
   journal entry that does not decode **refuses `start()`** by name. The journal is compacted to its highest entry
   every 4 096 records.
@@ -11139,9 +11152,12 @@ gossip store, which any member can write and tombstone, and whose write for a se
 disk — hence the journal, fsynced before the offer.
 
 **Who is affected.**
-- A dashboard or alert on `/stats`: four new fields, `audit_held_slots`, `audit_skipped_runs_overflow`,
-  `audit_linked_across_gap` (as last computed: at start and at each segment-by-segment read of the stream) and
-  `audit_head_journal_failed` (a refused append stops mirroring until a restart).
+- A dashboard or alert on `/stats`: six new fields, `audit_held_slots`, `audit_skipped_runs_overflow`,
+  `audit_linked_across_gap` (as last computed: at start and at each segment-by-segment read of the stream),
+  `audit_head_journal_failed` (only a failed append, or the journal's writer gone, stops mirroring until a restart; a
+  lost acknowledgement or a full queue is counted in `audit_sink_unmirrored`, warned, and mirroring continues),
+  `audit_head_journal_unacknowledged_streak` and `audit_head_journal_stalled` (3 records in a row not acknowledged: the
+  disk may be hung; cleared by the next acknowledged record). Alert on both booleans.
 - An operator of a node with `[persistence]` and a sink: a new file under `{base_path}/{node}/audit/`; back it up with
   the rest of the node's data. A damaged one refuses the start.
 - An operator who deletes kept, unverified records (`docs/operations/audit.md` §10): the delete still clears the
@@ -11161,7 +11177,7 @@ node's data forgets what was offered, and restoring it from an older backup roll
 record, one at a time, so a burst faster than the disk's fsync rate raises `audit_sink_unmirrored`.
 
 **Will the compiler tell me?** **No.** A behaviour change at a seal and at `start()` (a new refusal for an unreadable
-journal), four new `/stats` fields, a new public field on a `#[non_exhaustive]` struct and a guarantee revision.
+journal), six new `/stats` fields, a new public field on a `#[non_exhaustive]` struct and a guarantee revision.
 
 - ***Check:*** `cargo test --lib --features compliance,a2a -- a_superseded_slot_is_not_reused_after_a_restart
   recovery_treats_every_slot_not_holding_a_record_of_this_node_as_held
@@ -11169,10 +11185,283 @@ journal), four new `/stats` fields, a new public field on a `#[non_exhaustive]` 
   a_seq_is_not_reused_after_its_record_tombstone_and_checkpoint_are_gone
   a_superseded_slot_leaves_one_linear_chain_without_a_restart held_slots_below_the_head_are_counted_at_recovery
   an_interleaved_plant_keeps_the_run_lists_bounded a_planted_run_of_any_length_leaves_the_node_sealing_and_is_reported
-  recover_chain_head_anchors_at_a_checkpoint_or_reports_the_gap a_superseded_seal_still_reaches_the_sink`.
+  recover_chain_head_anchors_at_a_checkpoint_or_reports_the_gap a_superseded_seal_still_reaches_the_sink`;
+  `cargo test --lib --features compliance,a2a -- head_journal mirroring_resumes_after_a_restart` (#1088).
 - **Code:** `src/agent/audit.rs` (`Slot`, `first_free`, `HeadJournal`, `walk`, `recover_chain_head`),
   `src/agent/lifecycle.rs` (the journal opened at `start()`, the drain), `src/agent/http/node.rs` (`/stats`),
   `src/agent/http/compliance.rs` (`GET /gateway/audit`),
   `src/agent/guarantee.rs` (`audit.sink` rev 3).
+
+Wire **v12** unchanged.
+
+## 246. The production profiles require `host.install_namespaced` (unreleased, #1076)
+
+**What changes.**
+
+- **`secure-single-domain` moves to rev 8 and `secure-multi-domain` to rev 4.** Each now requires
+  `host.install_namespaced`, listed after `host.install_signed` (27 and 34 ids). Nothing else in either set changes.
+- **No node is newly refused.** Since #1060 (§243) `host.install_namespaced` rev 2 resolves on exactly what
+  `host.install_signed` does: *enforced* on a signed host (a non-empty `[hosts].trusted_publishers`, without
+  `accept_unsigned`), bound or not; *not_configured* for `accept_unsigned` or an empty list; *not_applicable* with no
+  host policy attached (an embedded node, the `mycelium` binary, a stem with no `[hosts]`). Both profiles already
+  required `host.install_signed` (rev 7 / rev 3, §234), so every node the old revisions admitted, the new ones admit.
+- **A refusal names one more id.** A stem with `accept_unsigned` under either profile, or an embedder's attached host
+  policy with no trusted key, was refused naming `host.install_signed`; it is now refused naming
+  `host.install_namespaced` beside it. (A stem's `[hosts]` with an empty `trusted_publishers` and no `accept_unsigned`
+  never reaches the profile: `NodeCapabilityConfig::validate` refuses it by name first, `src/capability_config.rs`.) `Provisioner::new` on a
+  node with no host policy attached lists `host.install_namespaced` among the ids the profile requires. `doctor` prints
+  the new revision.
+
+**Why.** The binding is the receiving operator's own promise about its node: whom it accepts for which namespace
+(`[hosts].publisher_namespaces`). The publisher's signature stays the publisher's promise about its bytes. Since §243 a
+key no binding names provides nothing, so the binding holds wherever installs are signed. Requiring the guarantee by
+name makes the profile's report say so: a signed install under a production profile is also a namespaced one. It adds
+no promise about another agent. G12 lets a MINOR add a requirement a deployment meets by configuration, and here none
+is needed beyond what rev 7 / rev 3 asked for.
+
+**Not covered.** The claim that no node is newly refused rests on the two resolvers staying the same. A later revision
+of `host.install_namespaced` that reads more (bindings again, as rev 1 did) would refuse nodes these revisions admit;
+`the_production_profiles_require_install_namespaced_and_refuse_no_node_rev7_admitted` fails first if one does.
+
+**Who is affected.** A dashboard, alert or tool that pins `secure-single-domain` rev 7, `secure-multi-domain` rev 3, or
+either profile's size (26 and 33); a test or runbook that quotes a profile refusal's full text. An operator under either
+profile: nothing to do.
+
+**Will the compiler tell me?** **No**, and nothing needs it to: no source change (`Profile` is a struct of constants;
+only the contents of `required` and `revision` change), no wire change, and no new refusal at `start()`.
+
+**What you do.** Move a pinned revision to rev 8 / rev 4 and a pinned size to 27 / 34.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- the_secure_profiles_required_set_is_pinned
+  the_production_profiles_require_install_namespaced_and_refuse_no_node_rev7_admitted
+  a_node_without_a_stem_reads_the_activation_ids_not_applicable`; `cargo test -p mycelium-wasm-host --lib --
+  a_stem_accepting_unsigned_entries_is_refused_under_secure_single_domain
+  a_late_provisioner_is_refused_under_a_profile_requiring_the_host_ids`.
+- **Code:** `src/agent/guarantee.rs` (`SECURE_SINGLE_DOMAIN` rev 8, `SECURE_MULTI_DOMAIN` rev 4),
+  `src/agent/host_policy.rs` (`install_namespaced`, `install_signed`, `unattached_refusal`).
+
+Wire **v12** unchanged.
+
+## 248. AgentFacts signatures verify over RFC 8785 as well as the legacy form, counted; the trace anchor hashes its records as stored and names its form (unreleased, #933)
+
+**What changes.** Three things in the companions signed or hashed whatever `serde_json` writes for a JSON value and
+rebuilt it with the verifier's own `serde_json`: the AgentFacts edge document (`SignedFacts`), each gossiped AgentFacts
+field (`SignedField`), and the `mycelium-reason` trace anchor. That rendering is not a standard and changed in
+serde_json 1.0.157 (§201). RFC 8785 (JCS), the client signature's form, is a standard and now has one public
+implementation, `mycelium::canonical_json` (and `canonical_json_exact`, which refuses an integer literal outside
+±(2^53 − 1)). The two forms differ for ordinary values, not only for floats of 1e16 or more: `2.0` is `2` under JCS
+and `2.0` under serde_json, `1e15` is `1000000000000000` and `1000000000000000.0`, `1e16` is `10000000000000000`
+and `1e+16`; an integer beyond 2^53 has no JCS form that binds it exactly. (Member order is not a difference:
+serde_json's map is sorted, and the two orders disagree only for a key outside the BMP against one in U+E000–U+FFFF.)
+
+- **AgentFacts readers accept both forms, in this release.** `SignedFacts::verify` (and so `claim`) and
+  `SignedField::verify` / `verify_any` (and so `read_verified_fields` and the domain board, `domain_facts`) try the JCS
+  form first and then the legacy form, but only where the legacy bytes differ: a value with one rendering (strings,
+  booleans, safe integers) is verified once. A value holding an integer literal beyond ±(2^53 − 1) has no JCS form —
+  JCS would write `9007199254740993` as `9007199254740992`, so a JCS signature over one would verify the other — and
+  only its legacy form, which binds the integer exactly, is tried. The keys are tried within each form, so a field is
+  rendered twice at most, not once per key.
+- **A reader acts on the bytes that verified.** JCS writes `2` and `2.0` alike, and `0` and `-0.0`, so a member that
+  rewrites `facts/{owner}/{field}` from a signed `2` to `2.0`, keeping the signature, still verifies over JCS — but a
+  typed reader tells them apart (`as_u64` answers only the first; a rotation check comparing with `==` sees a change).
+  `read_verified_fields` and `domain_facts` therefore return the value parsed from the bytes that verified
+  (`SignedField::verified_value`), and `SignedFacts::verified_document` the document; `verify()` alone says only that
+  some bytes verified. The verified bytes are parsed as they are: a number beyond 2^53 written as an integer reads
+  back as that integer (an owner's legacy-signed `10000000000000000000` presented as `1e19` comes back the u64), the
+  only reading a legacy signer can have meant and the one a 2.44 puller verifies. The JCS reading of a bare large
+  integer (it could be a float's) is revisited with the release that refuses the legacy form (#1104).
+- **The legacy form is counted, by why.** Each verification over the legacy form is counted —
+  `mycelium_agentfacts::legacy_form_verified()` and
+  `mycelium_agentfacts_legacy_form_verified_total{record="document"|"field", reason}`. It is a **rate of
+  verifications**, not a number of records: a field read ten times counts ten. `reason="legacy_signed"` (`document`,
+  `field`): the signer signed the legacy form. `reason="no_jcs_form"` (`document_no_jcs_form`, `field_no_jcs_form`):
+  the value holds an integer beyond 2^53, so the legacy form was the only one; no re-signing moves it.
+- **AgentFacts signers still sign the legacy form.** `signed_agent_facts` and `publish_field` are unchanged, so a reader
+  on 2.44 verifies what this release signs. **Expect a non-zero `legacy_signed` reading this release** wherever a value
+  holds an integral or large float: every signer still signs legacy. The reading that matters is the one after the
+  release that signs JCS.
+- **`claim`'s body is the bytes that verified** (`SignedFacts::verified_bytes`). For a legacy-signed document that is
+  today's body; a document signed over JCS where the forms differ gets its JCS bytes, and so a different record id.
+- **The trace anchor hashes its records as stored** (`trace_digest(agent, run_id, TraceDigestForm::Raw)`): each
+  replayed record's KV key (run, writer, HLC, salt) and its value bytes as written and replicated, length-prefixed.
+  No canonical form, so no formatter change moves it, no value is refused — a run is unowned, and one event holding an
+  integer beyond 2^53 that any writer appends must not make it un-anchorable — and a record rewritten in any byte
+  (`2` as `2.0`, which JCS would have hashed alike) no longer matches. The sealed audit detail gains `"form":"raw"`.
+- **An anchor is checked in code.** `verify_anchor(agent, node, run_id)` reads `node`'s audit stream once and takes
+  the latest record there that is the node's own — checked by its own signature, which covers its seq and detail, under
+  the keys this node trusts for `node`; the chain link is not needed for this decision, so a lost or tombstoned earlier
+  slot does not hide it — and is an anchor — `mycelium-reason`, `reason/{run_id}`, `Invoke`, `Success`, an anchor's detail; a look-alike (a denial
+  `mycelium-guardrails` seals at that target, an application's record) is skipped. It rehashes the replayed run in the
+  form that record names — `raw`, or the legacy form where it names none, as an anchor sealed by mycelium-reason 0.12.x
+  and earlier does — and compares. A rewritten anchor record does not verify, so it is not read. `Ok` is a
+  `VerifiedAnchor` naming the anchor that matched (its seq, HLC and event count): **a deleted newer anchor falls back
+  to the latest remaining one**, so a member that tombstones the newest anchor and the events after the one before it
+  leaves a shortened run that verifies against that older anchor (the audit chain's truncation is not detected:
+  [what-is-proven](../operations/what-is-proven.md#audit-chain-truncation-is-detected)). Compare the matched anchor
+  with the one you expect.
+
+**The plan for the next two releases (*not built*; tracked in #1104).**
+
+1. **The next release signs JCS.** `signed_agent_facts` and `publish_field` sign the JCS form. Decided before it is
+   built: what a signer does with a value that has no JCS form (an integer beyond 2^53, such as a JSON Schema bound of
+   `18446744073709551615` in a capability's `inputSchema`): refuse it with a reason that `None`/`false` does not
+   already mean, keep signing it in the legacy form, or write it as a string inside the signed document. A reader
+   older than this release does not verify a JCS-signed record whose forms differ; that includes a fetcher in another
+   domain, which its own operator upgrades or does not. Also open there: signing both forms for one release (a
+   second signature beside the first) for those fetchers.
+2. **The release after refuses the legacy form.** A record that verifies only over the legacy form reads as absent, as
+   a forged one does, counted first (the §241 pattern). Before taking it, the `legacy_signed` reading should be flat on
+   every reader: every signer has re-signed. The `no_jcs_form` reading does not go flat by re-signing; it is step 1's
+   decision.
+
+**Why.** A signer can promise only its own bytes, and a reader on 2.44 promises to accept exactly one form. A signer that
+changed form before every reader accepts the new one would break a promise it had no authority to change, so the
+readers move first: this release. A record's bytes should not depend on which serde_json a verifier was built with.
+The trace anchor's only verifier is a later rehash of records the anchoring node sealed itself, so it changes form now.
+
+**Who is affected.** A fetcher of an edge document or the domain board that verifies with this crate (it now accepts a
+JCS signature too, and should read `verified_document` / the served value rather than the document as presented); a
+dashboard that wants the legacy count; a tool joining `claim` records by id across a signer's switch to JCS; a tool
+that parses an anchor's sealed detail exactly (it gains `form`); **a hand-rolled anchor verifier that follows
+mycelium-reason 0.12.x's "rehash over each event's canonical bytes" recipe**, which fails on every new anchor — use
+`verify_anchor`. An anchor sealed under serde_json older than 1.0.157 over a float of 1e16 or more still does not
+reproduce (§201). Wire **v12** unchanged; the KV record at `facts/{node}/{field}` keeps its shape.
+
+**Will the compiler tell me?** **No.** The new items are additions (`FactsForm`, `TraceDigestForm` and
+`LegacyFormVerified` are `#[non_exhaustive]`); the changes are in what verifies, what a reader returns, and what
+`anchor()` seals.
+
+**What you do.** Nothing, to take this release. Read a verified field or document through `read_verified_fields`,
+`domain_facts`, `verified_value` or `verified_document`. Upgrade every reader of AgentFacts — every node of the domain,
+and ask the fetchers you depend on — before the release that signs JCS. Carry an id beyond 2^53 as a string in a field
+value. Check an anchor with `verify_anchor` rather than by hand.
+
+- ***Check:*** `cargo test -p mycelium-agentfacts --lib -- jcs legacy forged rewritten the_signed_encoding_of_a_large_float_is_pinned`;
+  `cargo test -p mycelium-reason --features compliance --lib -- trace_digest anchor`; `cargo test --lib -- canonical_json_tests`.
+- **Code:** `src/agent/client_sig.rs` (`canonical_json`, `canonical_json_exact`); `mycelium-agentfacts/src/lib.rs`
+  (`FactsForm`, `candidate_forms`, `parse_verified`, `SignedFacts::verified_bytes`, `verified_document`,
+  `legacy_form_verified`), `src/crdt.rs` (`SignedField::verified_value`, `read_verified_fields`, `domain_facts`),
+  `src/knowledge.rs` (`claim`); `mycelium-reason/src/trace.rs` (`trace_digest`, `TraceRecorder::anchor`,
+  `verify_anchor`).
+
+Wire **v12** unchanged.
+
+## 252. A `[hosts]` key that is not an Ed25519 key is refused at load, by every reader (unreleased, #1086)
+
+**What changes.** Every entry of `[hosts].trusted_publishers`, `operator_publishers` and `trusted_reviewers`, and
+every key of `[hosts].publisher_namespaces`, must be `ed25519:<64 hex>`: the lower-case prefix, no white space, then
+64 hex digits (either case). Anything else is refused by `NodeCapabilityConfig::validate`, naming the field and the key,
+in the words a stem uses (`must be ed25519:<64 hex>`, `must carry 64 hex characters`, `is not hex`). So a unit file
+that loaded before is now refused by:
+
+- `mycelium wire-check` (exit 2, as for any file that does not load) and `mycelium test --faults`;
+- `mycelium declare` and `POST /gateway/units/declare`, which answers **400 `invalid unit file`** where it answered
+  422 `hosting sections`;
+- a stem's SIGHUP reload: a key edited into a non-key after start is refused, and the reload applies nothing (the
+  egress allow-lists stay as they were); a stem already refused such a key at start.
+
+Beside the refusal, **one check is relaxed**: `operator_publishers` is compared with `trusted_publishers` as keys,
+not as strings, so `ed25519:AB…` in one and `ed25519:ab…` in the other — one key, as the stem and
+`HostsDecl::admits_non_operator` read it — now load, where before they were refused `not in
+hosts.trusted_publishers`. No authority moves: it is one key. And wire-check counts no binding and no reviewer whose
+key is not a key, even in a `Unit` built in code and never validated.
+
+**Why.** wire-check and a stem are two readers of one promise, the unit file, and read it two ways: the loader kept a
+non-key as an unparsed string, and two equal strings compared equal, so `trusted_publishers = ["ed25519:coop-ci"]`
+beside a binding of `"ed25519:coop-ci"` validated and wire-check counted the unit as a host, while a stem refused the
+same file at start. A string that is not a key promises nothing, and the loader refuses what a reader would ignore
+(ER37, [§219](#219-every-unit-file-section-refuses-an-unknown-key-in-wire-check-a-proposal-no-host-can-accept-binds-nothing-2430-engineering-review-er37-follow-up)). No counted window: no stem could
+start with such a key, apart from a `+` sign before a digit, which the stem's parser took and every loader now refuses
+(one key spelled two ways, `+f` = `0f`), so no running deployment depends on it.
+
+**Who is affected.**
+
+- A unit file with a placeholder key, read by any of the readers above — CI's own co-op fixture
+  (`tests/fixtures/units/coop/depot-{a,b}.toml`) was one and now carries real test keys.
+- An embedded, non-stem node or an SDK agent whose unit file carries a `[hosts]` table with such a key (the
+  declare route refused `[hosts]` anyway, now with a different status).
+- An operator whose `operator_publishers` spells a trusted key in the other case: it now loads.
+
+**Not covered.** `PublisherKey::parse`, which the loaded keys are compared with afterwards, is still lenient (it trims,
+and takes a `+` sign before a hex digit); every key reaching it from a file has passed the strict parser, and making
+it delegate is a follow-up. The stem's and `mycelium-artifact`'s own key parsers are unchanged: both still accept `+f`,
+and both slice the hex by bytes, so a 64-byte value holding a multi-byte character panics instead of being refused
+([#1130](https://github.com/RichardTathata/mycelium/issues/1130)).
+
+**Will the compiler tell me?** **No.** A refusal at load; source-compatible.
+
+- ***Check:*** `cargo test --lib -- a_hosts_key_that_is_not_an_ed25519_key_is_refused_by_name
+  an_operator_key_spelled_in_the_other_case_is_the_trusted_key the_load_time_key_parser_agrees_with_publisher_key_parse
+  a_placeholder_key_in_an_unvalidated_unit_hosts_and_accepts_nothing test_gateway_units_declare_one_handle_for_a_whole_unit`
+  and `cargo test --test wire_check_fixtures`.
+- **Code:** `src/capability_config.rs` (`parse_publisher_key`, `validate`, `validate_publisher_namespaces`),
+  `src/wire_check.rs` (`admits_publisher_for`, `names_a_reviewer`).
+
+## 249. The start fence is lifted for a grant request this process created; its id ends with the start's tag (unreleased, #1068)
+
+The start fence (identity-and-lifecycle I7-S, PR 2; `docs/features/grants.md`) refuses a signed **issue** signed before a gateway's start
+plus the drift bound ahead, `409 decision_predates_start`, on a gateway that cannot remember what an earlier process
+answered: no `[persistence]`, a journal that did not exist or held nothing before this start, or one with an entry that
+did not decode. It refused even a request the gateway itself created after it started, which no earlier process can
+have answered. That made every signed decision wait up to `max_clock_drift_ms` (300 s at the default) after such a
+start, and stood in the way of refusing unsigned decisions (identity-and-lifecycle §9 O6, #1068).
+
+**What changes.**
+- **The fence is lifted for a request this process minted.** A signed issue is admitted past the fence when all of
+  these hold: the request id ends with **this start's tag**; this process recorded the request when it minted it, at
+  `POST /gateway/grants/request` or at a node agent's grant-required call (in memory only, never the KV, so a member's
+  write cannot add one); the decision's signed `shown` block names exactly what was minted (tool, resource, arguments
+  digest, expiry: compared with the minted copy, not the KV record a member can rewrite); and the decision was signed
+  no earlier than the mint less the drift bound ahead. Counted `/stats` `grant_decision_memory.fence_lifted_minted_here`.
+- **Everything else stays fenced**, as before: a request another node created (an agent on a member, decided at this
+  gateway), one created by an earlier process, a record a member wrote at a key this process did not mint, a minted
+  request a member rewrote, an unnamed signed decision (admitted under `gateway_accept_unnamed_decisions`: it names
+  nothing to compare), and a decision signed earlier than the mint less the drift bound.
+- **A grant request id ends with its start's tag.** `{tick:016x}-{node}-{tag}` at `POST /gateway/grants/request` (it was
+  `{tick:016x}-{node}`), `{tick:016x}-{tag}` at a node agent's door (it was `{tick:016x}`). The tag is the start's node
+  time in hex followed by sixteen hex digits drawn at the start from the operating system's cryptographic source
+  (`sim_seam::os_random_u64`, recorded as the `grant/start-tag` input so a replay supplies it; if the source fails,
+  nothing is lifted for that start). The HLC
+  is held in memory only, and a peer's stamp can push it ahead by up to the drift bound, so a restarted gateway can
+  tick again to an id an earlier process minted, with the same expiry — and the earlier process's signed issue on it
+  would then name this process's request exactly. The tag makes that id one no earlier process minted, and one no member
+  could have written for an earlier process to answer, since the draw did not exist then.
+- **The memory of minted requests is bounded**: 4 096 entries. Past that, after the expired are pruned, a request is
+  not recorded and stays fenced, counted `minted_unrecorded`. It is cleared at every start, and a request whose write
+  failed is removed from it. `/stats` `grant_decision_memory.minted` is its size.
+
+**Who is affected.** A supervisor deciding at a gateway without `[persistence]`, or at its first start with it: a
+signed issue on a request that gateway created is answered at once, where it was `409 decision_predates_start` for up
+to the drift bound. So is `mycelium dev consent approve` on such a request. A tool or test that parsed a request id or
+pinned its length: the SDKs and `dev` treat it as opaque. A dashboard on `/stats`: three new fields.
+
+**Not built.** A request created on **another** node — a node agent on a member, decided at a gateway elsewhere —
+stays fenced for the drift bound after each start of a gateway without `[persistence]`, and after a first start with
+it: the gateway did not mint it, and nothing it holds says no earlier process of its own answered it. Its cost: those
+supervisors wait up to `max_clock_drift_ms` after the gateway starts, or the gateway runs with `[persistence]` and a
+journal that remembers. Closing it needs the requesting node to sign the request (its time and content), which is not
+built. A request is recorded only after this start's mark: one minted by a `start()` that was then refused and retried
+is fenced. A request **reused** from an earlier process — `POST /gateway/grants/request` or an agent's call for the same
+tool and arguments answers the standing request rather than mint one — keeps that process's tag and stays fenced: it
+costs a wait, never a wrong admission.
+
+**Will the compiler tell me?** **No.** A refusal lifted at run time, a longer request id and three new `/stats` fields.
+
+**A recording made before this change does not replay.** A node with `gateway` and `tls` now records one more choice at
+`start()`: the start tag's draw, an input (`grant/start-tag`, `os_random_u64`). A replay bundle recorded by an earlier
+build diverges there (`replayed: … input grant/start-tag os_random_u64`) and must be recorded again under this build. The
+checked-in corpora were re-recorded with this change.
+
+**What you do.** Nothing, to take the change. Read a request id as opaque. Watch `fence_lifted_minted_here` beside
+`before_start`; `minted_unrecorded` above 0 means more than 4 096 requests stood unexpired at once.
+
+- ***Check:*** `cargo test --lib --features compliance -- grant_spent`
+  (`a_gateways_first_start_lifts_the_fence_only_for_a_request_it_created`,
+  `a_request_the_agents_door_created_after_the_start_is_not_fenced`,
+  `an_earlier_processs_request_under_an_id_minted_again_is_not_lifted`,
+  `the_fence_is_lifted_only_for_a_request_this_start_minted`).
+- **Code:** `src/agent/grant_spent.rs` (`start_tag`, `note_minted`, `lifted_minted_here`, `MINTED_CAP`),
+  `src/agent/http/grants.rs` (`fence`, `gw_grant_request`), `src/agent/state_machine.rs` (`await_grant`),
+  `src/agent/http/node.rs` (`/stats`).
 
 Wire **v12** unchanged.

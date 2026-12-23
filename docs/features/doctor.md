@@ -32,7 +32,7 @@ schema `mycelium.doctor/1`, with the logs on stderr.
   or reads its own `guarantee_report()` after attaching. **A stem** runs `mycelium-stem --doctor` (`stem_doctor`, the
   stem's own attachment from its unit): `mycelium doctor` does not read the unit, so it reads the `host.*` and
   `stem.activation_*` guarantees `not_applicable` and can say *would start* for a stem that `mycelium-stem` refuses
-  under `secure-single-domain` rev 7 or `secure-multi-domain` rev 3. Unreadable
+  under `secure-single-domain` rev 8 or `secure-multi-domain` rev 4. Unreadable
   persisted state is found only by opening the directory, which `doctor` does not do; that refusal stays with
   `start()`.
 
