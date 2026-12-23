@@ -8,6 +8,21 @@ ci: "✓"
 
 # A microgrid shares its surplus with no dispatcher
 
+## In brief
+
+A neighbourhood energy co-op keeps one shared pool of facts about surplus solar power, and nobody hands
+out the work. Anyone may read the whole pool as often as they like, and reading removes nothing. Using a
+unit of surplus is different: the storage agents race to claim it, the board gives each unit to exactly
+one of them, and an ack records that it was used. The pattern fits any finite resource that many parties
+watch and few may take, such as donated food, spare charging slots or volunteer shifts.
+
+In this example you will:
+
+- post surplus facts to a blackboard that every agent shares;
+- see two readers observe the same pool at once without changing it;
+- see two executors compete for each fact, with one winner per fact;
+- check that every fact was consumed exactly once.
+
 <div class="flow-player" id="microgrid-flow"
      data-flow-trace="examples/traces/microgrid.jsonl"
      data-flow-renderer="microgrid"
@@ -30,21 +45,6 @@ flowchart LR
   B -->|"④ ack"| DONE(("⑤ each fact consumed once"))
   C -->|"④ ack"| DONE
 ```
-
-## In brief
-
-A neighbourhood energy co-op keeps one shared pool of facts about surplus solar power, and nobody hands
-out the work. Anyone may read the whole pool as often as they like, and reading removes nothing. Using a
-unit of surplus is different: the storage agents race to claim it, the board gives each unit to exactly
-one of them, and an ack records that it was used. The pattern fits any finite resource that many parties
-watch and few may take, such as donated food, spare charging slots or volunteer shifts.
-
-In this example you will:
-
-- post surplus facts to a blackboard that every agent shares;
-- see two readers observe the same pool at once without changing it;
-- see two executors compete for each fact, with one winner per fact;
-- check that every fact was consumed exactly once.
 
 ## Run it
 
