@@ -77,6 +77,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   deprecation section. Not reported: `contested`, and what a node's eligibility refuses (`kind_not_declared`, the
   footprint, the memory cap).
   *Check:* `cargo test -p mycelium-wasm-host --lib unit_tests`.
+- **`mycelium doctor` names an unreadable audit head journal** (#1074, `docs/guide/deprecations.md` §251). Before, an
+  operator found a corrupt `{base_path}/{node}/audit/head.journal` (#995) only when `start()` refused. The journal is
+  now read in `preflight()`, the chain `start()` and the doctor share, gated as `start()` reads it (`[tls]` and
+  `[persistence]`, a `compliance` build). `mycelium doctor`, `mycelium-stem --doctor` and `doctor::run_attached`
+  report the refusal `start()` gives, at stage `preflight`, field `persistence`, in the same words. The doctor reads
+  the file and never opens it for writing. `start()` raises the same refusal earlier, before the TLS identity is loaded.
+  *Check:* `cargo test --lib --features compliance,a2a --
+  the_doctor_names_an_unreadable_audit_head_journal_and_opens_nothing`.
 
 ### Changed
 
@@ -208,6 +216,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   READMEs, reader `.html` and example `//!` headers. On `docs/features/` every rule reports and none fails until the
   feature-page contract stops asking for plan rows. Its mutation suite, `scripts/test-check-no-history.py` (141
   cases), failed first against no script and then against each planted fault.
+- **One canonical list of principles** (2026-12-23). Docs only. `docs/philosophy.md` § Principles (`#principles`)
+- **One canonical list of principles** (2026-12-23, #1144). Docs only. `docs/philosophy.md` § Principles (`#principles`)
+  gathers the seven principles that code, pages and reviews are checked against: Promise Theory, no coordinator,
+  library not platform, detection not prevention at Layer I, owner-signed records, unconditional Individual-scope
+  forwarding and constructive example domains. Each has its own anchor (`#principle-…`) and points to the page or
+  code that states it in full; that page keeps its full statement. The litmus tests, Property 9 and the hot
+  invariants apply beside the list. Three wiki pages that restated a principle now link to it, and the wiki schema
+  says to link rather than restate, except on the page a principle points to.
 - **CI flake: the relay test's line waited out a start-up jitter as long as its poll** (2026-12-23, #1135). Test
   only; no library change. `lib_tests::test_individual_signal_reaches_unpeered_target_via_relay` timed out in its
   peer-ready poll (5 s) on the strict compliance line. With SWIM off a link forms only when the dialler's health

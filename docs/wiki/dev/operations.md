@@ -402,8 +402,9 @@ restarted over its WAL (ledger and journal re-opened from disk), node 2 dark; th
 
 ## Framing discipline
 
-Mycelium is a **library, not a platform** — no daemon, no control plane; a cluster is
-emergent from network reachability; fleet observability is the operator's stack aggregating
+Mycelium is a library, not a platform, and a cluster is emergent ([principle 3](../../philosophy.md#principle-library);
+[principle 2](../../philosophy.md#principle-no-coordinator));
+fleet observability is the operator's stack aggregating
 per-node `/metrics` ([deployment-framing](../domain/strategy/deployment-framing.md)).
 
 ## The documentation and examples pass (adopter-surface X11, 2026-10-25)

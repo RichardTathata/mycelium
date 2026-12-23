@@ -15,7 +15,7 @@ is **Partly** or **Does not hold**.
 ## Why
 
 The posture is **detection, not prevention** ([runtime-invariants](architecture/runtime-invariants.md) § *Layer III
-posture: detection, not prevention*; `CLAUDE.md`'s hot invariant *never teach Layer I a higher-layer law*): any
+posture: detection, not prevention*; [principle 4](../../philosophy.md#principle-detection)): any
 admitted fleet member can write any key, a tombstone included, and LWW accepts it. That is kept deliberately
 (`src/lib.rs` — *"Ownership is promise-strength, not mechanism-strength"*). Four facts of the transport follow, and
 every row below depends on them:

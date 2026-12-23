@@ -122,7 +122,7 @@ Layer explainers: gossip-KV [ch01](../../guide/01-gossip-kv.md) · signal-mesh
   the smoke). Per-demo docs: `examples/coop/README.md`; plan:
   `docs/plans/example-suite.md`. **The suite anchors the developer docs** (guide 00 /
   14-patterns / cookbook). Domain preference: constructive framings (microgrids, food
-  redistribution), never war-room/crisis.
+  redistribution), never war-room/crisis ([principle 7](../../philosophy.md#principle-constructive-domains)).
 - **Visual showcases** (the `/state`-JSON + polling-canvas pattern `examples/conway.rs` established):
   browser-animated demos for pitch/booth/onboarding, run **continuously** (Ctrl-C to stop; **not** in
   any CI smoke). All browser examples follow the [UI-example contract](ui-example-contract.md):
