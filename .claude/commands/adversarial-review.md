@@ -86,7 +86,7 @@ it reads the diff and the code. Tell it its final message *is* the report.
 10. **History on a reader page** (`CLAUDE.md` § Reader pages carry no history; the scope is `kind()` in
    `scripts/check-no-history.py`). For every line the diff adds to a reader page, check it says what the library does
    now; an edited line is read whole, so the history already on it is a finding too. A finding: a PR or issue number, a date, a plan-row id, a version that dates a change ("since 2.32", "fixed in
-   v2.44.0", "(2.45.0)", "(unreleased; …)"), a ledger `§` ref outside a link to the ledger, a link into the plans, review narrative ("review round",
+   v2.44.0", "(2.45.0)", "(unreleased; …)"), a ledger `§` ref (bare, or as a link's text, even a link to the ledger; a ledger link named another way, such as "upgrade note", is fine), a link into the plans, review narrative ("review round",
    "seen failing first"), or "used to / previously / renamed / no longer / before the fix" text describing a past
    state. Not a finding: a compatibility requirement (the version a component requires, pins or refuses), a
    *Scheduled change* box, an install command, and a present-tense limit (*not built*, a known gap). Run
