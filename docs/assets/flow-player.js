@@ -58,6 +58,16 @@ export function parseTrace(text) {
   for (let i = 1; i < frames.length; i++) {
     if (frames[i].t < frames[i - 1].t) throw new TraceError(`line ${i + 2}: "t" goes backwards`);
   }
+  // Steps are marked once each, in order from 1, and the header says how many (FORMAT.md).
+  let marked = 0;
+  frames.forEach((f, i) => {
+    if (f.step === undefined) return;
+    if (f.step !== marked + 1) throw new TraceError(`line ${i + 2}: step ${f.step} marked where step ${marked + 1} was due`);
+    marked = f.step;
+  });
+  if (typeof header.steps === 'number' && header.steps !== marked) {
+    throw new TraceError(`the header names ${header.steps} steps; ${marked} are marked`);
+  }
   return { header, frames };
 }
 
@@ -365,7 +375,12 @@ function mountAll() {
  * rewrites an in-content `href="#id"` into an absolute URL, so the attribute is not read as written.
  */
 export function stepLinkTarget(href, base) {
-  try { return decodeURIComponent(new URL(href, base).hash.slice(1)); } catch (e) { return ''; }
+  try {
+    const to = new URL(href, base), here = new URL(base);
+    // A link to another page is left to navigate: only a link to this page names a player here.
+    if (to.origin !== here.origin || to.pathname !== here.pathname) return '';
+    return decodeURIComponent(to.hash.slice(1));
+  } catch (e) { return ''; }
 }
 
 // One delegated handler for every "▶ show this step" link, so it survives instant navigation.

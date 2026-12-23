@@ -50,11 +50,9 @@ jobs:
           echo "MYCELIUM_TRACE_GIT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "MYCELIUM_TRACE_PR_HEAD_SHA=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_ENV"
           echo "MYCELIUM_TRACE_CARGO_LOCK_SHA256=$(sha256sum Cargo.lock | cut -d' ' -f1)" >> "$GITHUB_ENV"
-      # Re-recorded on every run: the recorder's assertions (steps in order, reads remove nothing, no fact
-      # claimed twice, consumed equals posted) run against this commit's library, config and dependencies.
-      # The player's seeks reproduce playback, and it refuses unknown trace formats (node, no framework).
-      - name: Test the flow player
-        run: node docs/assets/flow-player.test.mjs
+      # Re-recorded on every run: the recorder's assertions (steps in order, reads remove nothing, a claimed fact
+      # leaves the readable pool, no fact handed out twice, consumed equals posted) run against this commit's
+      # library, config and dependencies.
       - name: Record the microgrid trace
         run: scripts/example-case.sh cargo run -p mycelium-blackboard --example microgrid_viz -- --record docs/examples/traces/microgrid.jsonl --ticks 120
       - name: Show the trace's walkthrough steps
@@ -62,6 +60,9 @@ jobs:
           wc -l docs/examples/traces/microgrid.jsonl
           head -1 docs/examples/traces/microgrid.jsonl
           grep -o '"step":[0-9],"note":"[^"]*"' docs/examples/traces/microgrid.jsonl
+      # The player's tests, and its seek checks over the trace just recorded (not only a synthetic one).
+      - name: Test the flow player on the recorded trace
+        run: node docs/assets/flow-player.test.mjs docs/examples/traces/microgrid.jsonl
       - name: Check the trace names the commit that was built
         run: |
           head -1 docs/examples/traces/microgrid.jsonl | python3 -c 'import json,subprocess,sys; h=json.load(sys.stdin); built=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(); sys.exit(0 if h["git_sha"]==built else "the trace names commit %s; the commit built is %s" % (h["git_sha"], built))'

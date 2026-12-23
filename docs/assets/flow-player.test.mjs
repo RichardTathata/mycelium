@@ -1,9 +1,11 @@
-// node docs/assets/flow-player.test.mjs — no framework, no DOM. Exits non-zero on the first failure.
+// node docs/assets/flow-player.test.mjs [recorded-trace.jsonl] — no framework, no DOM. Exits non-zero on a failure.
+// With a path, the seek checks also run over that recorded trace (CI passes the one it just recorded).
 //
 // Seeking is reproducible: for every walkthrough step k, seek(k) (from a fresh timeline, and from the end of
 // the run) leaves the same scene and draws the same frame, call for call, as stepping forward from the start
 // to k. Also: the player refuses a trace of an unknown format or version, and reads the current one.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import * as R from './viz/microgrid.js';
 import { Timeline, parseTrace, TraceError, provenanceLabel, stepLinkTarget } from './flow-player.js';
 
@@ -77,8 +79,11 @@ test('the synthetic trace marks steps 1 to 5', () => {
   assert.deepEqual([...tl.steps.keys()], [1, 2, 3, 4, 5]);
 });
 
-for (const k of [1, 2, 3, 4, 5]) {
-  test(`seek to step ${k} equals playing forward to it`, () => {
+// The seek check, for every step of a trace: from a fresh timeline and from the end, seek(k) leaves the scene
+// and draws the frame that stepping forward from the start draws.
+function seekChecks(name, trace) {
+  const steps = [...new Timeline(trace.frames, R).steps.keys()];
+  for (const k of steps) test(`${name}: seek to step ${k} equals playing forward to it`, () => {
     const played = new Timeline(trace.frames, R);
     const idx = played.steps.get(k);
     for (let i = 1; i <= idx; i++) played.advanceTo(i);
@@ -98,6 +103,26 @@ for (const k of [1, 2, 3, 4, 5]) {
     }
   });
 }
+seekChecks('synthetic', trace);
+if (process.argv[2]) {
+  const recorded = parseTrace(readFileSync(process.argv[2], 'utf8'));
+  test(`${process.argv[2]}: a recorded trace with every step`, () => {
+    assert.equal(recorded.header.source, 'recorded');
+    assert.ok(recorded.frames.length > 10, 'more than a handful of snapshots');
+  });
+  seekChecks(process.argv[2], recorded);
+}
+
+test('a claim pulls its packet when the fact is first held, not when it is acked', () => {
+  const base = { posted_total: 1, pool: [], recent: [], holding: [], exactly_once_ok: true };
+  const scene = R.createScene(R.WIDTH, { random: () => 0.5 });
+  R.ingest(scene, { ...base, t: 0, pool: [{ id: 7, kwh: 2 }] }, { animate: true, at: 0 });
+  R.ingest(scene, { ...base, t: 200, holding: [{ id: 7, kwh: 2, by: 'ev-charger' }] }, { animate: true, at: 200 });
+  assert.equal(scene.pulls.length, 1, 'the claim (fact held) starts the pull');
+  assert.equal(scene.pulls[0].start, 200);
+  R.ingest(scene, { ...base, t: 400, recent: [{ id: 7, kwh: 2, by: 'ev-charger' }] }, { animate: true, at: 400 });
+  assert.equal(scene.pulls.filter((p) => p.start === 400).length, 0, 'the ack starts no second pull');
+});
 
 test('a frame with transients in flight draws them (the comparison is not vacuous)', () => {
   const tl = new Timeline(trace.frames, R);
@@ -134,8 +159,8 @@ test('time going backwards is refused', () => {
 });
 
 test('the label names the commit', () => {
-  assert.equal(provenanceLabel(trace.header), 'Recorded illustration of one run (commit abcdef1)');
-  assert.equal(provenanceLabel({}), 'Recorded illustration of one run (commit unknown)');
+  assert.equal(provenanceLabel(trace.header), 'Recorded illustration of one run; not a replay. (commit abcdef1)');
+  assert.equal(provenanceLabel({}), 'Recorded illustration of one run; not a replay. (commit unknown)');
 });
 
 test('a step link finds its player by the fragment, whether its href is relative or absolute', () => {
@@ -144,6 +169,17 @@ test('a step link finds its player by the fragment, whether its href is relative
   // What the theme leaves in the DOM under instant navigation: the same link, made absolute.
   assert.equal(stepLinkTarget('https://example.org/mycelium/examples/microgrid/#microgrid-flow', page), 'microgrid-flow');
   assert.equal(stepLinkTarget('https://example.org/mycelium/examples/microgrid/', page), '');
+  // A step link to another page navigates there; it does not jump this page's player of the same id.
+  assert.equal(stepLinkTarget('../other/#microgrid-flow', page), '');
+  assert.equal(stepLinkTarget('https://elsewhere.org/mycelium/examples/microgrid/#microgrid-flow', page), '');
+});
+
+test('step marks out of order, repeated, or not what the header says are refused', () => {
+  const h = '{"format":"mycelium-flow-trace","version":1,"steps":2}\n';
+  assert.throws(() => parseTrace(h + '{"t":0,"step":2}\n{"t":1,"step":1}\n'), /step 2 marked where step 1 was due/);
+  assert.throws(() => parseTrace(h + '{"t":0,"step":1}\n{"t":1,"step":1}\n{"t":2,"step":2}\n'), /step 1 marked where step 2 was due/);
+  assert.throws(() => parseTrace(h + '{"t":0,"step":1}\n'), /names 2 steps; 1 are marked/);
+  assert.equal(parseTrace(h + '{"t":0,"step":1}\n{"t":1}\n{"t":2,"step":2}\n').frames.length, 3);
 });
 
 if (failures) { console.log(`${failures} failed`); process.exit(1); }
