@@ -1,5 +1,8 @@
 # Documentation site: PROTOTYPE. Two example pages, each opening on an animated diagram drawn from a trace (one by its own renderer, one by the generic renderer), and four theme hubs.
-# Build: pip install -r docs/requirements-docs.txt && mkdocs build --strict (CI: .github/workflows/docs-prototype.yml).
+# Build: pip install -r docs/requirements-docs.txt, then, from the repository root, with docs/ext on PYTHONPATH (the
+# outlinks extension lives there): PYTHONPATH=docs/ext zensical build --strict. Zensical is the record; MkDocs with
+# Material builds the same file as the fallback: PYTHONPATH=docs/ext mkdocs build --strict.
+# CI runs both: .github/workflows/docs-prototype.yml.
 # Only the pages in `nav` are built; every other file under docs/ is excluded until it joins the site.
 site_name: Mycelium
 # Needed for instant navigation (Material turns it off without one). The repository's GitHub Pages address;
@@ -40,7 +43,13 @@ nav:
 
 theme:
   name: material
+  variant: classic
+  # The brand (docs/brand/): the mark inlined as the logo, so that it follows the scheme toggle.
+  custom_dir: docs/overrides
+  logo: assets/brand/mark.svg
+  favicon: assets/brand/favicon.svg
   language: en
+  # The brand's fonts load from docs/stylesheets/extra.css.
   font: false
   icon:
     repo: fontawesome/brands/github
@@ -100,3 +109,5 @@ markdown_extensions:
         - name: mermaid
           class: mermaid
           format: !!python/name:pymdownx.superfences.fence_code_format
+  # A relative link that leaves docs/ points at the file on GitHub (docs/ext/outlinks.py).
+  - outlinks

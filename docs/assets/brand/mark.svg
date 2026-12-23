@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="Mycelium">
+  <style>
+    .ink { fill: none; stroke: #191b16; stroke-linecap: round; stroke-linejoin: round; }
+    .tip { fill: none; stroke: #5f5e28; stroke-linecap: round; }
+    @media (prefers-color-scheme: dark) {
+      .ink { stroke: #e3e6dc; }
+      .tip { stroke: #bcbc83; }
+    }
+  </style>
+  <path class="ink" stroke-width="3" d="M6 42C12 37 18 32 21 25C23.25 19 27.19 13.56 34.08 9.95M20 27.04C27 26 34 28 41 33M26.2 16.1C25 12 22 8 17 6.5"/>
+  <path class="tip" stroke-width="3" d="M34.08 9.95C36.38 8.75 39 7.75 42 7"/>
+</svg>

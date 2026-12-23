@@ -1,5 +1,7 @@
 # The documentation site's build tools, every version pinned (direct and transitive).
-# pip install -r docs/requirements-docs.txt && mkdocs build --strict
+# Zensical builds the site (the record); MkDocs with Material builds the same mkdocs.yml as the fallback.
+# pip install -r docs/requirements-docs.txt, then PYTHONPATH=docs/ext zensical build --strict
+# (and PYTHONPATH=docs/ext mkdocs build --strict for the fallback).
 babel==2.19.0
 backrefs==8.3.3
 certifi==2026.11.20
@@ -26,6 +28,9 @@ python-dateutil==4.0.0
 PyYAML==6.0.5
 pyyaml_env_tag==1.1
 requests==2.34.2
+tomli==2.5.0
 tzdata==2026.6
 urllib3==2.8.1
 watchdog==7.1.1
+zensical==0.1.7
+zensical-ui==0.0.46
