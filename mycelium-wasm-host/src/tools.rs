@@ -15,7 +15,10 @@
 //!   bytes present in the library and hashing to the entry's address, and — given the
 //!   descriptions directory — that each description's bytes still hash to the address the
 //!   manifest carries for its capability (a description whose bytes changed under an unchanged
-//!   manifest is named).
+//!   manifest is named). Given a node's unit file ([`UnitTrust`], #1081), it checks each line
+//!   against that node's `[hosts]` instead — its trusted publishers and reviewers, and the
+//!   publisher bindings (SR5) — and names each line that node would refuse, and each accepted
+//!   proposal the unit does not promote, by the rule the node reads.
 //!
 //! Keys: a publisher's signing key is a 32-byte Ed25519 seed as 64 hex characters (the form the
 //! repository's federation fixtures use); [`signing_key_from_hex`] parses it. In production the
@@ -28,7 +31,7 @@ use mycelium::wire_check::ArtifactDescription;
 use mycelium::{CapValue, Capability};
 
 use crate::artifact::{verify_artifact, ArtifactId, ArtifactKind, ArtifactSource, FsLibrarySource};
-use crate::catalog::{InstallableEntry, Manifest, MANIFEST_FILE};
+use crate::catalog::{InstallableEntry, Manifest, PublisherBindings, PublisherStanding, MANIFEST_FILE};
 
 /// The artifact kinds by the names a description uses.
 pub fn kind_from_name(name: &str) -> Option<ArtifactKind> {
@@ -294,15 +297,182 @@ pub fn acceptance_problem(e: &InstallableEntry, reviewers: &[[u8; 32]]) -> Optio
     None
 }
 
+/// One node's trust, as its unit file's `[hosts]` states it (#1081): the trusted publishers, the trusted reviewers and
+/// the publisher bindings (SR5, `[hosts].publisher_namespaces`). `verify --unit` reads a node's own promise, the file the
+/// stem reads at start, not a list typed beside it: a library makes no promise about any node, so whether a line
+/// installs is a question about one node's unit. Built only from a unit's text, by
+/// [`from_unit_str`](Self::from_unit_str) (the caller reads the file, so the library reads no file of its own), so every value is one a stem would start with: a literal could, say, leave
+/// the trusted list empty and skip provenance.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct UnitTrust {
+    trusted:         Vec<[u8; 32]>,
+    reviewers:       Vec<[u8; 32]>,
+    bindings:        PublisherBindings,
+    accept_unsigned: bool,
+}
+
+impl UnitTrust {
+    /// Read a unit file's text through `NodeCapabilityConfig::from_toml_str` — so it is validated as a stem validates it
+    /// at start — and take its `[hosts]`. A unit with no `[hosts]` is refused: it hosts nothing, so no line installs.
+    pub fn from_unit_str(text: &str) -> Result<Self, String> {
+        let cfg = mycelium::NodeCapabilityConfig::from_toml_str(text).map_err(|e| e.to_string())?;
+        let h = cfg.hosts.as_ref().ok_or("the unit has no [hosts] table: it hosts no artifact, so verify has no node to check against")?;
+        let keys = |field: &str, list: &[String]| {
+            list.iter().map(|s| publisher_from_str(s).map_err(|e| format!("hosts.{field}: {e}"))).collect::<Result<Vec<_>, _>>()
+        };
+        Ok(Self {
+            trusted:         keys("trusted_publishers", &h.trusted_publishers)?,
+            reviewers:       keys("trusted_reviewers", &h.trusted_reviewers)?,
+            bindings:        PublisherBindings::from_hosts(h)?,
+            accept_unsigned: h.accept_unsigned,
+        })
+    }
+
+    /// `[hosts].trusted_publishers`.
+    pub fn trusted(&self) -> &[[u8; 32]] {
+        &self.trusted
+    }
+
+    /// `[hosts].trusted_reviewers` (empty: a proposal never loads for real on this node).
+    pub fn reviewers(&self) -> &[[u8; 32]] {
+        &self.reviewers
+    }
+
+    /// `[hosts].publisher_namespaces`.
+    pub fn bindings(&self) -> &PublisherBindings {
+        &self.bindings
+    }
+
+    /// `[hosts].accept_unsigned`: no trusted key, so neither provenance nor a binding is read.
+    pub fn accept_unsigned(&self) -> bool {
+        self.accept_unsigned
+    }
+
+    /// What the unit says about every line, before any is read: an unsigned-accepting unit reads no binding, and a
+    /// trusted key with no binding provides nothing (as a stem warns at start).
+    pub fn notes(&self) -> Vec<String> {
+        if self.trusted.is_empty() && self.accept_unsigned {
+            return vec!["this unit sets accept_unsigned: it installs unsigned lines, so neither provenance nor a publisher binding is read".into()];
+        }
+        self.bindings
+            .unbound(&self.trusted)
+            .map(|k| format!("ed25519:{} is trusted with no [hosts].publisher_namespaces binding: every line it signs is refused namespace_not_bound here (deprecations.md §243)", hex(k)))
+            .collect()
+    }
+
+    /// What this node does with `e` that `verify` would otherwise report `ok`. **Whatever the provenance result**, since
+    /// every node refuses these for every publisher, signed or not, at most one of, in the order a node reads them: a
+    /// name or a namespace ending `.shadow`, which the catalogue refuses at load (`shadow_name`, `shadow_namespace`:
+    /// `names_the_shadow_lane` and `in_a_shadow_namespace`, `InstallableCatalog::from_kv`'s reasons); a line in a
+    /// substrate namespace or naming a plumbing mark, refused `reserved_namespace` (SR9, ahead of the binding, as the doors
+    /// order it). Otherwise, only on a line whose provenance verified (`provenance_ok`: the signer is then the key, not a
+    /// claim), a signer bound elsewhere or nowhere is refused `namespace_not_bound` ([`PublisherStanding::refuses_install`],
+    /// the provisioner's rule); an untrusted line gets no binding problem, since provenance already named it. And, for any
+    /// line, an accepted proposal the unit does not promote ([`InstallableEntry::is_loadable`] under its reviewers).
+    fn line_problems(&self, e: &InstallableEntry, provenance_ok: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        if crate::catalog::names_the_shadow_lane(&e.provides.name) {
+            out.push(format!(
+                "{}/{} is a name ending `.shadow`, the shadow lane's: every node refuses it at catalogue load (shadow_name)",
+                e.provides.namespace, e.provides.name
+            ));
+        } else if crate::catalog::in_a_shadow_namespace(&e.provides.namespace) {
+            out.push(format!(
+                "{}/{} is in a namespace ending `.shadow`, where the shadow lane keeps its state: every node refuses it at catalogue load (shadow_namespace)",
+                e.provides.namespace, e.provides.name
+            ));
+        } else if mycelium::capability::is_reserved_for_the_substrate(&e.provides.namespace, &e.provides.name) {
+            out.push(format!(
+                "{}/{} is a substrate namespace or a plumbing mark, which no publisher may provide: every node refuses it reserved_namespace (deprecations.md §235)",
+                e.provides.namespace, e.provides.name
+            ));
+        } else if provenance_ok && !self.trusted.is_empty() {
+            let standing = self.bindings.standing(&self.trusted, e);
+            if standing.refuses_install(e) {
+                let key = format!("ed25519:{}", hex(&e.signer));
+                out.push(match standing {
+                    PublisherStanding::NotBound => {
+                        let bound: Vec<String> = e
+                            .signer
+                            .as_slice()
+                            .try_into()
+                            .ok()
+                            .and_then(|k: [u8; 32]| self.bindings.patterns(&k))
+                            .unwrap_or_default()
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect();
+                        format!(
+                            "{key} is bound by this unit to {} ([hosts].publisher_namespaces), not to {}/{}: refused namespace_not_bound",
+                            bound.join(", "),
+                            e.provides.namespace,
+                            e.provides.name
+                        )
+                    }
+                    _ => format!(
+                        "{key} has no binding in this unit's [hosts].publisher_namespaces, so it may provide no namespace there, not {}/{}: refused namespace_not_bound (deprecations.md §243)",
+                        e.provides.namespace, e.provides.name
+                    ),
+                });
+            }
+        }
+        if e.acceptance.is_some() && acceptance_problem(e, &self.reviewers).is_none() && !e.is_loadable(&self.reviewers) {
+            out.push("an accepted proposal this unit does not promote: no key in its trusted_reviewers accepted it, so it does not load for real here".into());
+        }
+        out
+    }
+}
+
+/// The problems of one manifest line that are not about its bytes, shared by the directory and store verifiers:
+/// provenance against `trusted` (when given), the acceptance against `reviewers`, and — given a unit — what that node
+/// refuses ([`UnitTrust`]; its own trusted keys and reviewers are then the ones read).
+pub(crate) fn line_problems(e: &InstallableEntry, trusted: &[[u8; 32]], reviewers: &[[u8; 32]], unit: Option<&UnitTrust>) -> Vec<String> {
+    let (trusted, reviewers) = match unit {
+        Some(u) => (u.trusted.as_slice(), u.reviewers.as_slice()),
+        None => (trusted, reviewers),
+    };
+    let mut out = Vec::new();
+    let provenance_ok = trusted.is_empty() || e.verify_provenance(trusted);
+    if !provenance_ok {
+        out.push("provenance does not verify against any trusted publisher".to_string());
+    }
+    if let Some(p) = acceptance_problem(e, reviewers) {
+        out.push(p);
+    }
+    if let Some(u) = unit {
+        out.extend(u.line_problems(e, provenance_ok));
+    }
+    out
+}
+
 /// Check every manifest line: provenance against `trusted` (when given), bytes present and
 /// hashing to the address, a forged acceptance always and an unlisted reviewer against
 /// `reviewers` (when given); and, given `descriptions`, that each description's bytes still hash
 /// to the address the manifest carries for its capability. A path with no manifest is refused, not reported as a
-/// library of zero lines, and nothing is created there.
+/// library of zero lines, and nothing is created there. It reads no node's publisher bindings: [`verify_against_unit`]
+/// does.
 pub fn verify(
     library: &Path,
     trusted: &[[u8; 32]],
     reviewers: &[[u8; 32]],
+    descriptions: Option<&Path>,
+) -> Result<VerifyReport, String> {
+    verify_lines(library, trusted, reviewers, None, descriptions)
+}
+
+/// [`verify`] against one node's unit (#1081): the trusted keys and reviewers are the unit's, and each line the node
+/// would refuse — `reserved_namespace`, `namespace_not_bound` under its publisher bindings — or keep in the shadow lane
+/// is named as a problem ([`UnitTrust`]).
+pub fn verify_against_unit(library: &Path, unit: &UnitTrust, descriptions: Option<&Path>) -> Result<VerifyReport, String> {
+    verify_lines(library, &[], &[], Some(unit), descriptions)
+}
+
+fn verify_lines(
+    library: &Path,
+    trusted: &[[u8; 32]],
+    reviewers: &[[u8; 32]],
+    unit: Option<&UnitTrust>,
     descriptions: Option<&Path>,
 ) -> Result<VerifyReport, String> {
     // A path with no manifest holds no library: refused by name, before `FsLibrarySource::open` (which creates the
@@ -316,12 +486,7 @@ pub fn verify(
     for (i, e) in m.entries().iter().enumerate() {
         r.checked += 1;
         let who = format!("line {} ({}/{}, {})", i + 1, e.provides.namespace, e.provides.name, &e.artifact.to_hex()[..12]);
-        if !trusted.is_empty() && !e.verify_provenance(trusted) {
-            r.problems.push(format!("{who}: provenance does not verify against any trusted publisher"));
-        }
-        if let Some(p) = acceptance_problem(e, reviewers) {
-            r.problems.push(format!("{who}: {p}"));
-        }
+        r.problems.extend(line_problems(e, trusted, reviewers, unit).into_iter().map(|p| format!("{who}: {p}")));
         match lib.fetch(&e.artifact) {
             None => r.problems.push(format!("{who}: bytes are not in the library")),
             Some(bytes) => {
@@ -573,6 +738,205 @@ mem_bytes = 67108864
         assert_eq!(kind_from_name("blob"), Some(ArtifactKind::Blob));
         assert_eq!(kind_from_name("native"), None);
         assert_eq!(kind_name(ArtifactKind::WasmComponent), "wasm-component");
+    }
+}
+
+/// #1081: `verify` against a node's unit reads that node's `[hosts]` — its publisher bindings (SR5) first of all — and
+/// names each line the node refuses, by the rule the node reads.
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let d = std::env::temp_dir().join(format!(
+            "mycelium-tools-unit-{tag}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn key(seed: u8) -> SigningKey {
+        SigningKey::from_bytes(&[seed; 32])
+    }
+
+    fn named(k: &SigningKey) -> String {
+        format!("ed25519:{}", hex(&k.verifying_key().to_bytes()))
+    }
+
+    /// A unit trusting `trusted`, binding each of `bound` to its patterns, with `reviewers`.
+    fn unit(trusted: &[&SigningKey], bound: &[(&SigningKey, &[&str])], reviewers: &[&SigningKey]) -> UnitTrust {
+        let list = |ks: &[&SigningKey]| ks.iter().map(|k| format!("\"{}\"", named(k))).collect::<Vec<_>>().join(", ");
+        let mut text = format!(
+            "[hosts]\nkinds = [\"wasm-component\"]\ntrusted_publishers = [{}]\ntrusted_reviewers = [{}]\n[hosts.publisher_namespaces]\n",
+            list(trusted),
+            list(reviewers)
+        );
+        for (k, patterns) in bound {
+            let p = patterns.iter().map(|p| format!("\"{p}\"")).collect::<Vec<_>>().join(", ");
+            text.push_str(&format!("\"{}\" = [{p}]\n", named(k)));
+        }
+        UnitTrust::from_unit_str(&text).unwrap_or_else(|e| panic!("{e}\n{text}"))
+    }
+
+    /// A library of one line providing `ns/name`, signed by `publisher` (a proposal when `proposed`).
+    fn library(tag: &str, ns: &str, name: &str, publisher: &SigningKey, proposed: bool) -> std::path::PathBuf {
+        let dir = scratch(tag);
+        std::fs::write(dir.join("c.wasm"), format!("bytes of {ns}/{name}")).unwrap();
+        std::fs::write(
+            dir.join("c.toml"),
+            format!("kind = \"wasm-component\"\nproposed = {proposed}\nbytes = \"c.wasm\"\n[provides]\nns = \"{ns}\"\nname = \"{name}\"\n"),
+        )
+        .unwrap();
+        let lib = dir.join("library");
+        publish(&dir.join("c.toml"), &lib, publisher).unwrap();
+        lib
+    }
+
+    /// The fail-first case of #1081: a line signed by a trusted key the unit binds to other namespaces is `ok` to
+    /// `verify` (provenance only) and refused `namespace_not_bound` by a node with the unit. Seen failing first: with
+    /// `UnitTrust::line_problems`' binding branch planted out (`if false`), `verify_against_unit` reported no problem.
+    #[test]
+    fn a_line_its_signer_is_not_bound_to_is_named_namespace_not_bound() {
+        let a = key(41);
+        let lib = library("not-bound", "route", "optimize", &a, false);
+        let r = verify(&lib, &[a.verifying_key().to_bytes()], &[], None).unwrap();
+        assert!(r.problems.is_empty(), "provenance alone verifies: {:?}", r.problems);
+
+        let r = verify_against_unit(&lib, &unit(&[&a], &[(&a, &["text"])], &[]), None).unwrap();
+        assert_eq!(r.checked, 1);
+        assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+        let p = &r.problems[0];
+        assert!(p.contains("namespace_not_bound") && p.contains("bound by this unit to text") && p.contains("route/optimize"), "{p}");
+    }
+
+    /// #1060's half: a trusted key the unit binds nowhere provides nothing — its line is named, and the unit's notes name
+    /// the key. Seen failing first with the same plant: no problem.
+    #[test]
+    fn a_line_of_a_trusted_key_bound_nowhere_is_named_namespace_not_bound() {
+        let (a, b) = (key(42), key(43));
+        let lib = library("unbound", "route", "optimize", &a, false);
+        let u = unit(&[&a, &b], &[(&b, &["route"])], &[]);
+        let r = verify_against_unit(&lib, &u, None).unwrap();
+        assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+        assert!(r.problems[0].contains("has no binding") && r.problems[0].contains("§243"), "{}", r.problems[0]);
+        let notes = u.notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains(&named(&a)), "{notes:?}");
+    }
+
+    /// Control: a line bound at either grain — its namespace, or its `ns/name` — is `ok`. Seen failing first against a
+    /// plant that names every trusted line refused (`if standing.refuses_install(e) || true`).
+    #[test]
+    fn a_fully_bound_line_is_ok() {
+        let a = key(44);
+        let lib = library("bound", "route", "optimize", &a, false);
+        for patterns in [&["route"][..], &["text", "route/optimize"][..]] {
+            let u = unit(&[&a], &[(&a, patterns)], &[]);
+            let r = verify_against_unit(&lib, &u, None).unwrap();
+            assert!(r.problems.is_empty(), "{patterns:?}: {:?}", r.problems);
+            assert!(u.notes().is_empty(), "{:?}", u.notes());
+        }
+    }
+
+    /// Control: the binding is read only on a line whose provenance verified — on an untrusted line, or one whose signer
+    /// field claims a trusted key its signature does not verify under, the signer is a claim, and provenance is the one
+    /// problem named. Seen failing first against a plant that passes `provenance_ok = true`: the forged line got a second
+    /// problem, `namespace_not_bound`, under the key it only claimed.
+    #[test]
+    fn an_unverified_line_gets_the_provenance_problem_only() {
+        let (a, b) = (key(45), key(46));
+        let lib = library("untrusted", "route", "optimize", &a, false);
+        let r = verify_against_unit(&lib, &unit(&[&b], &[(&b, &["route"])], &[]), None).unwrap();
+        assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+        assert!(r.problems[0].contains("provenance does not verify"), "{}", r.problems[0]);
+
+        let path = lib.join(MANIFEST_FILE);
+        let mut m = Manifest::load(&path).unwrap();
+        let mut e = m.entries()[0].clone();
+        e.signature = vec![9u8; 64];
+        m.upsert(e);
+        m.save(&path).unwrap();
+        let r = verify_against_unit(&lib, &unit(&[&a], &[(&a, &["text"])], &[]), None).unwrap();
+        assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+        assert!(r.problems[0].contains("provenance does not verify"), "{}", r.problems[0]);
+    }
+
+    /// SR9 under `--unit`: a line naming a plumbing mark is refused `reserved_namespace` by every node, whatever its
+    /// bindings — the refusal named ahead of the binding, as the doors order it. Without a unit, `verify` keeps its
+    /// meaning (no exit-code change). Seen failing first with the reserved branch planted out: no problem.
+    #[test]
+    fn a_reserved_line_is_named_reserved_namespace_under_a_unit() {
+        let a = key(47);
+        let lib = library("reserved", "route", "orders.primary", &a, false);
+        assert!(verify(&lib, &[a.verifying_key().to_bytes()], &[], None).unwrap().problems.is_empty());
+        // The signer is bound elsewhere (`text`), so the binding would refuse it too: exactly one problem, the reserved
+        // one, pins the order (review round 1, L3).
+        let r = verify_against_unit(&lib, &unit(&[&a], &[(&a, &["text"])], &[]), None).unwrap();
+        assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+        assert!(r.problems[0].contains("reserved_namespace") && !r.problems[0].contains("namespace_not_bound"), "{}", r.problems[0]);
+    }
+
+    /// Review round 1, M1: a line named for the shadow lane — a name or a namespace ending `.shadow` — is refused by every
+    /// node at catalogue load (`InstallableCatalog::from_kv`), whatever its bindings, so it is named by from_kv's reason,
+    /// not `ok` against a unit that binds it and not `namespace_not_bound` against one that binds it elsewhere. `publish`
+    /// accepting such a line is #1128. Seen failing first with the two shadow branches planted out: against the unit
+    /// that binds it, `route/optimize.shadow` reported no problem.
+    #[test]
+    fn a_line_named_for_the_shadow_lane_is_named_by_the_catalogues_reason() {
+        let a = key(52);
+        for (ns, name, reason) in [("route", "optimize.shadow", "shadow_name"), ("route.shadow", "optimize", "shadow_namespace")] {
+            let lib = library("shadow-name", ns, name, &a, false);
+            assert!(verify(&lib, &[a.verifying_key().to_bytes()], &[], None).unwrap().problems.is_empty());
+            for patterns in [&[ns][..], &["text"][..]] {
+                let r = verify_against_unit(&lib, &unit(&[&a], &[(&a, patterns)], &[]), None).unwrap();
+                assert_eq!(r.problems.len(), 1, "{ns}/{name} bound to {patterns:?}: {:?}", r.problems);
+                assert!(r.problems[0].contains(reason) && !r.problems[0].contains("namespace_not_bound"), "{}", r.problems[0]);
+            }
+        }
+    }
+
+    /// Critique amendment: a unit with no `trusted_reviewers` promotes no proposal — an accepted line stays in the shadow
+    /// lane there, where `verify` with no `--reviewer` reads an empty list as "any reviewer". Seen failing first with
+    /// the shadow-lane check planted out: no problem.
+    #[test]
+    fn an_accepted_proposal_no_unit_reviewer_promotes_is_named() {
+        let (a, reviewer) = (key(48), key(49));
+        let lib = library("shadow", "route", "optimize", &a, true);
+        accept(&lib, "route/optimize", &reviewer).unwrap();
+        assert!(verify(&lib, &[a.verifying_key().to_bytes()], &[], None).unwrap().problems.is_empty());
+
+        let r = verify_against_unit(&lib, &unit(&[&a], &[(&a, &["route"])], &[]), None).unwrap();
+        assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+        assert!(r.problems[0].contains("does not promote"), "{}", r.problems[0]);
+        let r = verify_against_unit(&lib, &unit(&[&a], &[(&a, &["route"])], &[&reviewer]), None).unwrap();
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+    }
+
+    /// The unit is read through `NodeCapabilityConfig::from_toml_str`, so it is validated as a stem validates it: a
+    /// binding for a key outside `trusted_publishers` is refused, and so is a unit with no `[hosts]`. An unsigned-accepting
+    /// unit reads no binding, and says so.
+    #[test]
+    fn the_unit_is_read_as_a_stem_reads_it() {
+        let (a, b) = (key(50), key(51));
+        let text = format!(
+            "[hosts]\nkinds = [\"wasm-component\"]\ntrusted_publishers = [\"{}\"]\n[hosts.publisher_namespaces]\n\"{}\" = [\"text\"]\n",
+            named(&a),
+            named(&b)
+        );
+        let e = UnitTrust::from_unit_str(&text).unwrap_err();
+        assert!(e.contains("not in hosts.trusted_publishers"), "{e}");
+        let e = UnitTrust::from_unit_str("[[capability]]\nns = \"text\"\nname = \"echo\"\n").unwrap_err();
+        assert!(e.contains("no [hosts]"), "{e}");
+
+        let open = UnitTrust::from_unit_str("[hosts]\nkinds = [\"wasm-component\"]\naccept_unsigned = true\n").unwrap();
+        assert!(open.notes().iter().any(|n| n.contains("accept_unsigned")), "{:?}", open.notes());
+        let lib = library("open", "route", "optimize", &a, false);
+        assert!(verify_against_unit(&lib, &open, None).unwrap().problems.is_empty());
     }
 }
 
