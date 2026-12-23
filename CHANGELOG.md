@@ -119,6 +119,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Documentation, tests and CI
 
+- **CI flake: the relay test's line waited out a start-up jitter as long as its poll** (2026-12-23, #1135). Test
+  only; no library change. `lib_tests::test_individual_signal_reaches_unpeered_target_via_relay` timed out in its
+  peer-ready poll (5 s) on the strict compliance line. With SWIM off a link forms only when the dialler's health
+  monitor sends its first Ping, which waits out the start-up jitter, `[0, health_check_interval_secs × 500)` ms by
+  default: up to 5 s, the poll's whole budget. The test now caps the jitter at 50 ms
+  (`health_check_max_jitter_ms`), as the other SWIM-off multi-node tests do. Seen failing first with the jitter
+  planted at the top of its default range (6 of 6 runs), and passing with the cap under the same plant.
 - **CI flake: six examples bound fixed default ports inside the ephemeral range** (2026-12-22, #1092). Examples only;
   no library change. `identity_one_record` failed with `AddrInUse` on 127.0.0.1:57500 in a Test-job run: with `PORT`
   unset it bound 57500 and 57501, inside Linux's ephemeral range (32768–60999), which the lib suites' outbound
