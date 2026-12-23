@@ -184,6 +184,42 @@ review: an id quoted in an assertion, an `-rA` summary, a skip reason holding a 
 - `make check-full` is a local subset of CI, not a mirror; CI's coverage is what the inventory proves.
 - `.claude/commands/adversarial-review.md` — rule 4's procedure.
 
+## Beside the rules: a reader page carries no history (2026-12-23, #1137)
+
+Rule 5's page, and every other reader page, says what the library does now; the evidence a change carries (its issue,
+its review rounds, its fail-first run, its dates, plan rows and versions) goes in the PR body, `CHANGELOG.md` (with the
+upgrade notes and security fixes), a design record, the plan or this wiki. The gate is `scripts/check-no-history.py`,
+whose `kind()` is the one definition of the reader-page scope and whose docstring holds the rules; it runs in
+`make check` and the `documentation` CI job (`--base HEAD^1`, with a checkout two commits deep).
+
+- **Diff mode** reads only the lines a change adds or edits, an edited line whole (since the merge base; committed, staged or not; untracked only with
+  `--include-untracked`, so a shared checkout's drafts do not fail `make check`). Existing text fails only on the lines
+  a change edits: the author, or the release lead, removes the history in a line they touch. Run on the last three
+  release merges, it would have failed each (5–8 findings: the old `#N`, `§N` and `(2.41.0;` on the lines each release
+  rewrote), which is now intended: a release removes a stamp rather than swapping `(unreleased; …)` for a version. A rename within the scope adds no
+  lines; one into it from outside (or from `docs/features/`, held to less) counts whole, or a `git mv` from the wiki
+  would launder history onto a guide page. File names come from `--name-status -z`, hunks from a per-file diff read
+  only after its first `@@`, so a C-quoted path or an added line starting `++ ` cannot drop a file.
+- **`--all`** counts the backlog per file and lists every allowance; it never fails. At its introduction: 1 159
+  strict findings, 582 held report-only on `docs/features/`, 136 reported, over 302 files.
+- **Strict:** issue and PR numbers (`#N`, `PR N`, `issue N`, `pull request N`, GitHub URLs; a numbering such as
+  "invariants #1 and #2" is not one), dates (ISO, month and year), plan-row ids within 60 characters of plan
+  vocabulary ("table row" is not plan vocabulary), a letter row ("row S") or a plan named by its file
+  ("adopter-surface X3"), "review round", "seen failing first", version stamps of any major — after a preposition, in
+  parentheses (`(2.45.0)`), as a subject (`2.45.0 adds`) or `unreleased`; a two-part number needs a `v`, a temporal
+  preposition or a version word, so "from 0.5 to 1.0" is a quantity — ledger `§` refs (bare 2–3 digits, or in a link
+  to the ledger; not `§164.312(b)`, not another document's `README.md § 13`), and relative links or code-span paths
+  into the plans or the history page (an external URL is never one). **Reported:** history words.
+- **Allowed version forms:** a compatibility requirement (a `> **Requires:**` / `> **Compatibility:**` block, a table
+  whose header names requirements, or a version a compatibility word governs within its clause: punctuation or
+  "added / landed / since / as of" breaks the clause, so "supports batching, added in 2.30" is a stamp), a
+  *Scheduled change* box, an install command. `<!-- history-ok: reason -->` at a line's end, with a reason of 12
+  characters or more, allows that line only.
+- **Carve-outs:** `what-is-proven.md` is exempt (the evidence record); on `docs/features/` every rule only reports until
+  the feature-page contract PR rewrites the template, which still asks for plan rows (`REPORT_ONLY_PREFIXES`).
+- **Not built:** the "Last updated", strike-through and dated-slug rules; library rustdoc (each crate joins with its
+  refresh); the `what-is-proven.md` ledger check.
+
 ## What it does not promise
 
 That nothing is missed: an enumeration is only as complete as the grep behind it, which is why rule 1 asks for
