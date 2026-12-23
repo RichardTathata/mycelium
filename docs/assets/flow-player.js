@@ -360,12 +360,20 @@ function mountAll() {
   for (const root of document.querySelectorAll('[data-flow-trace]')) mount(root);
 }
 
+/**
+ * The player id a step link points at: the fragment of its resolved href. With instant navigation the theme
+ * rewrites an in-content `href="#id"` into an absolute URL, so the attribute is not read as written.
+ */
+export function stepLinkTarget(href, base) {
+  try { return decodeURIComponent(new URL(href, base).hash.slice(1)); } catch (e) { return ''; }
+}
+
 // One delegated handler for every "▶ show this step" link, so it survives instant navigation.
 // (Guarded so the module also loads in node, for flow-player.test.mjs.)
 if (typeof document !== 'undefined') document.addEventListener('click', (e) => {
   const a = e.target.closest && e.target.closest('a[data-flow-step]');
   if (!a) return;
-  const id = (a.getAttribute('href') || '').replace(/^#/, '');
+  const id = stepLinkTarget(a.href || a.getAttribute('href') || '', location.href);
   if (jumpTo(Number(a.dataset.flowStep), id)) e.preventDefault();
 });
 
