@@ -201,6 +201,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   READMEs, reader `.html` and example `//!` headers. On `docs/features/` every rule reports and none fails until the
   feature-page contract stops asking for plan rows. Its mutation suite, `scripts/test-check-no-history.py` (141
   cases), failed first against no script and then against each planted fault.
+- **One canonical list of principles** (2026-12-23). Docs only. `docs/philosophy.md` § Principles (`#principles`)
+  gathers the seven principles that code, pages and reviews are checked against: Promise Theory, no coordinator,
+  library not platform, detection not prevention at Layer I, owner-signed records, unconditional Individual-scope
+  forwarding and constructive example domains. Each points to the page or code that states it in full. Five wiki
+  pages that restated one now link to the section, and the wiki schema says to link rather than restate.
 - **CI flake: the relay test's line waited out a start-up jitter as long as its poll** (2026-12-23, #1135). Test
   only; no library change. `lib_tests::test_individual_signal_reaches_unpeered_target_via_relay` timed out in its
   peer-ready poll (5 s) on the strict compliance line. With SWIM off a link forms only when the dialler's health

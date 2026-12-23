@@ -2,6 +2,18 @@
 
 The conceptual foundations behind Mycelium's design — and the litmus tests for evaluating changes against them. This is the reference document for maintaining coherence over time.
 
+## Principles
+
+The one list of principles that code, pages and reviews are checked against. Each is stated in full where it points; other pages link to this section rather than restating it.
+
+1. **Promise Theory.** An agent promises only its own behaviour, never another's, and whoever relies on a promise assesses it rather than assuming it was kept. Owning a key is a promise, not a mechanism ([The Promise Theory Convergence](#the-promise-theory-convergence); the `src/lib.rs` crate doc, *Ownership is promise-strength, not mechanism-strength*).
+2. **No coordinator.** No node assigns roles, membership or work. A cluster emerges from network reachability and certificate admission, and `cluster_name` is only a label ([concepts: admission](guide/00-concepts.md#admission); [litmus 3](#litmus-tests-for-proposed-changes)).
+3. **Library, not platform.** Mycelium is a crate embedded in the process that needs it. No separate daemon, control-plane service, broker or registry sits between participants ([positioning.md § The three expansions](positioning.md#the-three-expansions); [What This Architecture Is Not](#what-this-architecture-is-not); the `src/lib.rs` crate doc).
+4. **Detection, not prevention, at Layer I.** Layer I is never taught a higher layer's law: a misuse of a namespace is counted by a tripwire, not refused by a write guard. Prevention elsewhere takes one of three admissible shapes and names its strength ([runtime invariants § Layer III posture](wiki/dev/architecture/runtime-invariants.md#layer-iii-posture-detection-not-prevention); [litmus 4](#litmus-tests-for-proposed-changes)).
+5. **Owner-signed records.** A gossip-KV record that decides authority, admission, cancellation, retention or audit is signed by its owner and verified at read. A record that fails verification reads as absent, and absence fails closed ([owner-signed records](wiki/dev/owner-signed-records.md)).
+6. **Unconditional Individual-scope forwarding.** A node forwards an `Individual` signal whether or not it admits it, and floods when it has no direct route; only admission is scoped. Its two carve-outs are stated with the rule ([runtime invariants § Individual-scope routing](wiki/dev/architecture/runtime-invariants.md#individual-scope-routing-forwarding-stays-unconditional); [Foundational Model](#foundational-model)).
+7. **Constructive example domains.** Examples, demos, decks and papers use constructive domains, such as microgrids, food redistribution and civic coordination, never war-room or crisis framing ([examples](wiki/dev/examples.md)).
+
 ## Foundational Model
 
 *Holland's Signals & Boundaries*

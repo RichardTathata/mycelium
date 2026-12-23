@@ -31,7 +31,7 @@ keys; only tombstones are GC'd.
 3. **HLC ordering.** Local writes tick, received updates observe — a local write after a
    remote observation is strictly greater. LWW compares the packed `u64`.
 4. **Emergent groups.** Nodes self-join `CapabilityGroupDef`s by evaluating their own
-   capabilities; no coordinator assigns membership.
+   capabilities; no coordinator assigns membership ([principles](../../../philosophy.md#principles)).
 5. **Inter-group wiring is per-emission.** `signal_wired_via(filter)` re-resolves at each
    call; there is no stored binding.
 6. **TLS is opt-in and transport-only.** One Ed25519 keypair serves transport, identity

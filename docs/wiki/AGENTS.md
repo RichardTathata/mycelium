@@ -61,6 +61,8 @@ the more specific one and is *linked* from the other.
 | A companion crate | `dev/companions/<crate>.md` | design, rationale, gates — and its row in [`onboarding-checklist.md`](dev/companions/onboarding-checklist.md) |
 
 Where a concept meets its implementation, **cross-link** the sections rather than duplicating.
+The principles every page is checked against are one list, [`docs/philosophy.md` § Principles](../philosophy.md#principles):
+a page links to it and never restates it.
 Top-level sections are **fixed** (`dev`, `domain`). Do not add another without explicit user
 direction (no `visual/` — Mycelium has no UI design language; demo aesthetics live with the
 examples). Within a section, create areas/sub-areas freely.

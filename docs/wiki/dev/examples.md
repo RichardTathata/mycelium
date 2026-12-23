@@ -121,8 +121,8 @@ Layer explainers: gossip-KV [ch01](../../guide/01-gossip-kv.md) · signal-mesh
   real tokens under the governed profile (needs the Ollama daemon; deliberately not in
   the smoke). Per-demo docs: `examples/coop/README.md`; plan:
   `docs/plans/example-suite.md`. **The suite anchors the developer docs** (guide 00 /
-  14-patterns / cookbook). Domain preference: constructive framings (microgrids, food
-  redistribution), never war-room/crisis.
+  14-patterns / cookbook). Domains are constructive ([principles](../../philosophy.md#principles)
+  7).
 - **Visual showcases** (the `/state`-JSON + polling-canvas pattern `examples/conway.rs` established):
   browser-animated demos for pitch/booth/onboarding, run **continuously** (Ctrl-C to stop; **not** in
   any CI smoke). All browser examples follow the [UI-example contract](ui-example-contract.md):
