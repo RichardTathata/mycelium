@@ -239,11 +239,15 @@ alertable scalar, the snapshot field is the relational detail, and the diagnosis
     these honest, so they confirm at once.
   - `outside_safety_profile`: the same on a slot that is not an electorate's. A healed partition or two views of a
     changing roster produce it with no member lying.
-- **The lease window, stated plainly.** A lower lease whose expiry lies within the drift bound of the higher record's
-  arrival is **undeterminable**, never confirmed: an honest handoff and a plant look alike there. With the default
-  300 s bound that is every plant over a 30 s leadership lease or a lock with under five minutes left. It is reported
-  on `consensus_split_undeterminable`, counted once, with the evidence kept, and is **not** on the split gauge or its
-  alert. Honest failovers after a holder died without releasing land there too, so read that counter as a report.
+- **The lease rule, stated plainly**, with `t` this node's arrival time of the higher record and `d` its
+  `max_clock_drift_ms`. A lower lease is:
+  - **live** when `t + d < expiry`, which may confirm;
+  - **lapsed** when `t − d > expiry`, which is no split;
+  - **otherwise undeterminable**, counted once, evidence kept, never confirmed.
+
+  In the undeterminable window an honest handoff and a plant look alike. With the default 300 s bound, that is every
+  plant over a 30 s leadership lease or a lock with under five minutes left. It is reported on
+  `consensus_split_undeterminable`, and is **not** on the split gauge or its alert. Honest failovers after a holder died without releasing land there too, so read that counter as a report.
   A smaller `max_clock_drift_ms` narrows the window.
 - **Expected trips that are not lies:**
   - two merged defaults, a 2.32.0 member, and CR30's carry gap with `consensus_record_acceptance_group` off, wherever

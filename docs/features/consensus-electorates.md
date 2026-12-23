@@ -108,9 +108,10 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   splits count as their own kind only on an electorate's slot; elsewhere they are `outside_safety_profile`, which a
   healed partition produces honestly.
 
-  **The limit:** a lower lease counts as live only with more than `max_clock_drift_ms` left when the higher record
-  arrives. With the default 300 s bound, a plant over a 30 s leadership lease or a short lock is
-  `undeterminable`: reported and kept, never confirmed. A carry conflict whose other value was only accepted, never
+  **The limit, the lease rule** (with `t` this node's arrival time of the higher record and `d` its
+  `max_clock_drift_ms`): a lower lease is **live** when `t + d < expiry`, which may confirm; **lapsed** when
+  `t − d > expiry`, which is no split; and **otherwise undeterminable**, counted once, evidence kept, never confirmed.
+  With the default 300 s bound, a plant over a 30 s leadership lease or a short lock is undeterminable. A carry conflict whose other value was only accepted, never
   recorded, is on `commit_conflicts` alone ([diagnostics](../operations/diagnostics.md#consensus-split-decision);
   [deprecations §257](../guide/deprecations.md#257-a-split-decision-under-consensuslife-is-detected-counted-and-kept-unreleased-1133)).
 

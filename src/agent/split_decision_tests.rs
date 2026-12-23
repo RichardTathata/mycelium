@@ -856,6 +856,74 @@ async fn a_grown_slot_is_judged_by_the_collector_not_on_every_copy() {
     a.shutdown().await;
 }
 
+/// **B1 (#1138 round 2): a slot grown past the inline bound still counts an overwrite of its top and a record against
+/// this acceptor's acceptance.** 300 junk keys under the slot's scope defer only the scan of its other records; the
+/// arrival (with its time, taken inline — F1), the same-key overwrite check and the acceptance check stay inline. Seen
+/// failing first against round 1, whose deferral returned before the arrival was recorded: no arrival, no row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_junk_grown_slot_still_counts_an_overwrite_of_its_top_and_a_record_against_own_acceptance() {
+    let (a, _l) = solo().await;
+    let slot = "b1/grown";
+    tag_electorate(&a, slot);
+    let prefix = life::slot_prefix(slot);
+    for i in 0..300 { let _ = a.kv().set(format!("{prefix}junk/{i:04}"), b"x".to_vec()); }
+    assert!(life::slot_key_count(&a.task_ctx.kv_state, slot) > crate::agent::split_decision::MAX_INLINE_SLOT_KEYS);
+    let peer = other(9).id_hash();
+    let key = life::record_key(slot, 5);
+    let x = env(slot, b"x", Term::Permanent, 5, other(2), 5);
+    let before = wall();
+    inbound(&a, &key, x.encode(), 71, peer, false, stamp(&a));
+    let first = det(&a).arrival(&key).expect("F1: a deferred slot's top gets its arrival inline");
+    assert!(first.at_wall_ms >= before && first.door == Door::Unsigned { claimed_sender: peer }, "{first:?}");
+    assert!(det(&a).dropped_at(Bound::Deferred) >= 1, "only the scan is deferred, counted");
+    // A same-key overwrite of the live top, at its own ballot key.
+    inbound(&a, &key, env(slot, b"forged", Term::Permanent, 5, other(9), 5).encode(), 72, peer, false, stamp(&a));
+    assert!(rows(&a).iter().any(|r| r.kind == SplitKind::SameBallot && r.lo_ballot == 5), "the overwrite went unseen: {:?}", rows(&a));
+    // A record at a ballot this acceptor accepted another envelope at.
+    let mine = env(slot, b"mine", Term::Permanent, 6, a.node_id().clone(), 6);
+    a.task_ctx.consensus_accepted.pin().insert(Arc::from(slot), AcceptorSlot {
+        promised: 6, promised_to: Some(1), accepted: Some((6, Accepted::Envelope(mine.encode()))),
+        groups: vec![Arc::from("g")], made_in: MadeIn::Unknown,
+    });
+    inbound(&a, &life::record_key(slot, 6), env(slot, b"theirs", Term::Permanent, 6, other(3), 6).encode(), 73, peer, false, stamp(&a));
+    assert!(rows(&a).iter().any(|r| r.kind == SplitKind::AgainstOwnAcceptance && r.lo_ballot == 6), "{:?}", rows(&a));
+    assert_eq!(det(&a).confirmed_of(SplitKind::SameBallot) + det(&a).confirmed_of(SplitKind::AgainstOwnAcceptance), 2);
+    a.shutdown().await;
+}
+
+/// **F4: the gauges are published when the collector starts**, before any split and long before its first sweep (60 s),
+/// so every series exists at 0 for an alert's `delta`. Seen failing first with the start-time publish removed: nothing
+/// was published inside the bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_gauges_are_published_when_the_collector_starts() {
+    let (a, _l) = solo().await;
+    assert!(until(|| det(&a).published() >= 1, 5_000).await, "the collector started without publishing the gauges");
+    assert!(rows(&a).is_empty());
+    a.shutdown().await;
+}
+
+/// **F5: a confirmed row is pruned once its lower record is gone and a grace has passed**; its count stands. Seen
+/// failing first against round 1, which kept confirmed rows until the bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_confirmed_row_is_pruned_once_its_lower_record_is_gone() {
+    let (a, _l) = solo().await;
+    let slot = "f5/slot";
+    plant(&a, slot, 1, &env(slot, b"x", Term::Permanent, 1, other(2), 1));
+    deliver(&a, &commit(slot, 2, &env(slot, b"z", Term::Permanent, 2, other(3), 2)), "probe/f5").await;
+    let confirm_at = only_row(&a, slot).confirm_after_wall_ms;
+    det(&a).sweep(&a.task_ctx, confirm_at);
+    assert!(matches!(only_row(&a, slot).state, EvidenceState::Confirmed { .. }));
+    det(&a).sweep(&a.task_ctx, confirm_at + grace(&a) + 1);
+    assert_eq!(rows(&a).iter().filter(|r| &*r.slot == slot).count(), 1, "kept while its lower record is held");
+    let engine = super::helpers::make_consensus_engine_ctx(&a.task_ctx, false, false, 0, None);
+    engine.collect_records().await;
+    assert!(life::held_record(&a.task_ctx.kv_state, slot, 1).is_none(), "the lower record is collected");
+    det(&a).sweep(&a.task_ctx, confirm_at + grace(&a) + 1);
+    assert!(rows(&a).iter().all(|r| &*r.slot != slot), "a settled confirmed row is pruned: {:?}", rows(&a));
+    assert_eq!(det(&a).confirmed_of(SplitKind::AboveLive), 1, "the count stands");
+    a.shutdown().await;
+}
+
 trait PipeSlot { fn pipe_slot(self, slot: &str) -> Envelope; }
 impl PipeSlot for Envelope {
     /// The same envelope for another slot (its digest unchanged: the slot is not in the value).

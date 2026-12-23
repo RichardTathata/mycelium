@@ -59,8 +59,9 @@
 //! and every counter moves on the compute's own `Inserted`/`Updated` outcome. Keys are 16-byte digests, and a slot whose
 //! name is over [`MAX_SLOT_BYTES`] is not judged (counted), so no bound depends on key length:
 //! - evidence: at most [`MAX_EVIDENCE`] rows of about 10 KiB (three slot names, two value-stripped envelopes, at most
-//!   [`MAX_COMMIT_BYTES`] of COMMIT); a resolved or undeterminable row is pruned once its lower record is gone and a
-//!   grace has passed;
+//!   [`MAX_COMMIT_BYTES`] of COMMIT); a settled row — resolved, undeterminable or confirmed (its count stands) — is
+//!   pruned once its lower record is gone and a grace has passed (a same-ballot row, whose key still holds the record,
+//!   stays until the bound);
 //! - first arrivals: at most [`MAX_ARRIVALS`] of about 128 B, each pruned once it is older than the grace plus the drift
 //!   bound — so same-key overwrite detection (risk R3) and the arrival time `t` cover that window after a record's first
 //!   arrival, and an arrival not kept because the map is full is counted;
@@ -73,9 +74,9 @@
 //! Worst case about 4096 × 10 KiB + 1024 × 8 KiB + 65 536 × (128 + 96 + 64) B ≈ 66 MiB. Past a bound the detection is
 //! incomplete and `consensus_split_evidence_dropped` counts it, by bound. The inline cost per arriving copy is an O(1) check of
 //! the slot's key count and, for a slot of at most [`MAX_INLINE_SLOT_KEYS`] keys, its scope scan, then decoding and
-//! judging at most [`MAX_SCAN_RECORDS`] records. A larger slot is judged by the collector's pass instead (round 1 of
-//! #1138: scanning it on every copy made a 3000-record slot take about 28 s to cross one connection, against 1.7 s
-//! without the detector). In memory only: a restart re-detects through the collector while both records survive.
+//! judging at most [`MAX_SCAN_RECORDS`] records. For a larger slot only that scan is left to the collector's pass; the
+//! arrival, the overwrite check and the acceptance check stay inline (round 1 of #1138: scanning on every copy made a
+//! 3000-record slot take about 28 s to cross one connection, against 1.7 s without the detector). In memory only: a restart re-detects through the collector while both records survive.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -102,10 +103,12 @@ pub(crate) const MAX_COMMIT_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_SCAN_RECORDS: usize = 64;
 /// The longest slot name judged; a longer one is counted and left alone, so every bound is in bytes.
 pub(crate) const MAX_SLOT_BYTES: usize = 256;
-/// The most keys a slot may hold to be judged on an inline door (the connection reader, the listener, the proposer).
-/// A larger slot — no honest one: its sentinel, top, marker and the renewals awaiting the next collection — is counted
-/// ([`Bound::Deferred`]) and judged by the collector's pass instead, once per tick, off those tasks; so an arriving copy
-/// costs an O(1) size check, or a scan of at most this many keys.
+/// The most keys a slot may hold for its other records to be scanned on an inline door (the connection reader, the
+/// listener, the proposer). Over it, only that scan is left to the collector's pass, once per tick, counted
+/// ([`Bound::Deferred`]); the arrival, the same-key overwrite check and the acceptance check still run inline. Honest
+/// slots do get there: a lock cycled about once a second holds a lease marker per release until each is collected (its
+/// expiry plus the drift bound), so it can hold more than this many. That is fine: the pair it would judge is still
+/// judged, by the collector, which visits such a slot because it always has lower records to collect.
 pub(crate) const MAX_INLINE_SLOT_KEYS: usize = 256;
 
 /// What a split is (see the module doc).
@@ -369,6 +372,9 @@ pub(crate) struct SplitDetector {
     dropped:        [AtomicU64; 7],
     commits_evicted: AtomicU64,
     caps:           Caps,
+    /// How many times the gauges were published (tests).
+    #[cfg(test)]
+    published:      AtomicU64,
 }
 
 /// The grace a pending row waits: the anti-entropy resync window (`health_check_interval_secs ×
@@ -521,12 +527,6 @@ impl SplitDetector {
     /// the slot's other records and this node's own acceptance.
     pub(crate) fn note_record(&self, ctx: &TaskCtx, slot: &str, ballot: u64, door: Door, wall: u64) {
         if !self.slot_ok(slot) { return; }
-        // Every caller is inline on a task that must not stall (a connection reader, the listener, the proposer): a slot
-        // a member has grown is left to the collector's pass, counted, rather than scanned on every copy.
-        if life::slot_key_count(&ctx.kv_state, slot) > MAX_INLINE_SLOT_KEYS {
-            self.drop_at(Bound::Deferred);
-            return;
-        }
         let Some(env) = life::held_record(&ctx.kv_state, slot, ballot) else { return };
         let key = life::record_key(slot, ballot);
         let (first, inserted) = self.arrive(&key, &env, door, wall);
@@ -535,6 +535,16 @@ impl SplitDetector {
             let lo_digest = first.as_ref().map(|a| a.digest).unwrap_or_default();
             self.raise(ctx, slot, SplitKind::SameBallot, Start::Judged,
                 Lo { ballot, env: None, digest: lo_digest, arrival: first.clone() }, Hi { ballot, env: &env, arrival: None }, wall);
+        }
+        // Against this node's own acceptance at the record's ballot (E7): O(1), always inline.
+        self.judge_own_acceptance(ctx, slot, ballot, &env, first.clone(), wall);
+        // Every caller is inline on a task that must not stall (a connection reader, the listener, the proposer). The
+        // arrival, the overwrite check and the acceptance check above are O(1) and always run here; only the scan of the
+        // slot's other records is left to the collector's pass, counted, for a slot over the key bound — a slot a member
+        // grew, or an honest hot lock whose lease markers await collection (about one per release).
+        if life::slot_key_count(&ctx.kv_state, slot) > MAX_INLINE_SLOT_KEYS {
+            self.drop_at(Bound::Deferred);
+            return;
         }
         let scan = life::slot_records(&ctx.kv_state, slot, MAX_SCAN_RECORDS);
         self.judge_with(ctx, slot, ballot, &env, first, &scan, wall);
@@ -615,7 +625,12 @@ impl SplitDetector {
                 Lo { ballot: lo.0, env: Some(lo.1), digest: lo.1.decision_digest(), arrival: lo_arr },
                 Hi { ballot: hi.0, env: hi.1, arrival: hi_arr }, wall);
         }
-        // Against this node's own acceptance at the record's ballot (E7).
+        self.judge_own_acceptance(ctx, slot, ballot, env, arrival, wall);
+    }
+
+    /// E7: this node's own acceptance at the record's ballot against the record — a lookup, no scan. Each row is raised
+    /// once (the evidence key), so running it from several doors counts nothing twice.
+    fn judge_own_acceptance(&self, ctx: &TaskCtx, slot: &str, ballot: u64, env: &Envelope, arrival: Option<Arrival>, wall: u64) {
         let own = ctx.consensus_accepted.pin().get(slot).and_then(|s| s.accepted.clone());
         if let Some((b, accepted)) = own && b == ballot {
             let start = match acceptance_differs(ctx, slot, &accepted, env) {
@@ -728,6 +743,8 @@ impl SplitDetector {
     /// `mycelium_consensus_split_decisions_pending`. Called when the collector starts (so every series exists at 0
     /// before the first split, and an alert on its `delta` sees the first one), on every sweep and at every count.
     pub(crate) fn publish_metrics(&self) {
+        #[cfg(test)]
+        self.published.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "metrics")]
         {
             for k in SplitKind::SPLITS {
@@ -791,6 +808,17 @@ impl SplitDetector {
         let rows: Vec<(EvidenceKey, SplitEvidence)> =
             self.evidence.pin().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         for (key, row) in rows {
+            // A confirmed row whose lower record is gone, a grace after it could have confirmed, is pruned like the other
+            // settled rows (F5): the count stands, and the bound is kept for new evidence.
+            let lower_gone = || life::held_record(&ctx.kv_state, &row.slot, row.lo_ballot).is_none();
+            if matches!(row.state, EvidenceState::Confirmed { .. })
+                && wall > row.confirm_after_wall_ms.saturating_add(grace) && row.lo_ballot < row.hi_ballot && lower_gone() {
+                self.evidence.pin().compute(key, |e| match e {
+                    Some((_, r)) if matches!(r.state, EvidenceState::Confirmed { .. }) => papaya::Operation::Remove,
+                    _ => papaya::Operation::<SplitEvidence, ()>::Abort(()),
+                });
+                continue;
+            }
             let next = match row.state {
                 EvidenceState::Pending => {
                     let lo_marker = row.lo.as_ref().and_then(|lo| {
@@ -924,6 +952,9 @@ impl SplitDetector {
     /// The last COMMIT held for `slot` (tests).
     #[cfg(test)]
     pub(crate) fn commit_for(&self, slot: &str) -> Option<CommitProof> { self.commits.pin().get(&digest16(slot)).cloned() }
+    /// How many times the gauges were published (tests).
+    #[cfg(test)]
+    pub(crate) fn published(&self) -> u64 { self.published.load(Ordering::Relaxed) }
     /// How many first arrivals are remembered (tests).
     #[cfg(test)]
     pub(crate) fn arrivals_len(&self) -> usize { self.arrivals.pin().len() }

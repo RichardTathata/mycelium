@@ -292,8 +292,8 @@ thread_local! {
     pub(crate) static SLOT_RECORD_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// How many keys the store files under `slot`'s scope — O(1), from the scope index (tombstones not yet swept count too,
-/// so it is an upper bound). What the split detector checks before it scans a slot on an inline door.
+/// How many live keys the store files under `slot`'s scope — O(1), from the scope index (which holds live keys only: a
+/// tombstoned key leaves its bucket). What the split detector checks before it scans a slot on an inline door.
 pub(crate) fn slot_key_count(kv: &KvState, slot: &str) -> usize {
     kv.scope_index.pin().get(scope_of(slot).as_str()).map_or(0, |b| b.pin().len())
 }

@@ -70,11 +70,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ends and that was live at the higher record's arrival here: permanent, or a lease with more than
   `max_clock_drift_ms` left; confirmed only after a grace, so a marker in flight resolves it), `same_ballot` and
   `against_own_acceptance` (on an electorate's slot, at once), and `outside_safety_profile` (those two elsewhere, where
-  a healed partition produces them honestly). **A lease with less than the drift bound left at the arrival is
-  undeterminable, never confirmed and never silent**: with the default 300 s bound that is every plant over a 30 s
-  leadership lease or a short lock, and every honest failover after a holder died without releasing
-  (`consensus_split_undeterminable`, counted once per pair, the evidence kept; a replay of a record this node already
-  collected, and an acceptance known only by digest, count there too). New `SystemStats`
+  a healed partition produces them honestly). **The lease rule**, with `t` this node's arrival time of the higher record
+  and `d` its `max_clock_drift_ms`: a lower lease is **live** when `t + d < expiry`, which may confirm; **lapsed** when
+  `t − d > expiry`, which is no split; and **otherwise undeterminable**, counted once, evidence kept, never confirmed
+  (`consensus_split_undeterminable`). With the default 300 s bound that window holds every plant over a 30 s leadership
+  lease or a short lock, and every honest failover after a holder died without releasing. A replay of a record this
+  node already collected, and an acceptance known only by digest, count as undeterminable too. New `SystemStats`
   `consensus_split_decisions`, `consensus_split_decisions_pending` and `consensus_same_value_other_identity` (the same
   value under another identity: not a split, outside the split count and alert); `/stats` adds
   `consensus_split_decisions_by_kind`, `consensus_split_undeterminable`, `consensus_split_evidence_dropped` (and
