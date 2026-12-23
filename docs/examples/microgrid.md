@@ -31,7 +31,7 @@ In this example you will:
 <p>On the documentation site, a recorded run of this example plays here. The diagram below shows the same flow.</p>
 </div>
 
-<p class="flow-honesty">The animation is a recorded illustration of one run of the example's agents, not the runtime replay validation described in <code>docs/wiki/dev/testing/replay.md</code>.</p>
+<p class="flow-honesty">Recorded illustration of one run; not a replay. Playing it back shows what one run of the example's agents did; it re-runs nothing. Mycelium's replay of a recorded run is a separate check: <a href="https://github.com/RichardTathata/mycelium/blob/main/docs/guide/19-replay-and-simulation.md">replay and simulation</a>.</p>
 
 ```mermaid
 flowchart LR
@@ -69,7 +69,9 @@ pip install -r docs/requirements-docs.txt
 mkdocs serve
 ```
 
-The recorder uses a fixed seed and simulated time, so the same command records the same snapshots.
+The recorder uses a fixed seed and simulated time, so the same command records the same sequence of posts,
+reads, claims and acks. The fact ids differ from run to run: the board makes each id from its clock and a
+random part, so the ids in the snapshots and in the step notes change.
 
 From the first command you should see (the split between the two executors varies from run to run):
 
@@ -82,15 +84,17 @@ executor community-battery: charged from 7 surplus facts
 microgrid: all 12 surplus facts consumed exactly once (rd shared, in competitive)
 ```
 
-## What this establishes — and its limits
+## What this run shows, and what it does not
 
-**What the run shows.** On one board, reading is shared and removes nothing, and each surplus fact is
+**What it asserts.** On one board, reading is shared and removes nothing, and each surplus fact is
 claimed by exactly one executor and consumed once. `microgrid.rs` asserts it: both readers see all twelve
 facts, the executors consume twelve in total, and no id is claimed twice. The recorder asserts the same
-for the animated run, and exits non-zero if it fails: every walkthrough step is reached, in order; a read
-never changes the pool; no fact is claimed twice; and once the pool drains, consumed equals posted.
+for the animated run, and leaves no trace and exits non-zero if any check fails: every walkthrough step
+is reached, in order; both readers see the whole pool, and a claimed fact is no longer in it; no fact is
+handed out twice, and only a held fact is acked; and at the end nothing is held and consumed equals posted.
+The example's tests feed these checks runs that go wrong, so each check is shown to fail.
 
-**What is simplified.** Everything runs in one process on one node: the inverter, the readers and the
+**What is a stand-in.** Everything runs in one process on one node: the inverter, the readers and the
 executors are tasks sharing one board, so no message crosses a network. The board keeps its facts in
 memory only (`persist` is off). Charging is a comment, and the energy values are made up. In the recording,
 time is simulated in ticks and a fixed seed picks which executor asks first; the board still serialises
@@ -98,10 +102,17 @@ the two claims under its lock. Enforcement is off: claims use `claim`, not the c
 no exposure rule or authority check runs; the node uses the default development settings, with no TLS, no
 CA admission and no audit trail.
 
-**What it does not establish.** Durability (nothing is written to disk, so a restart loses the pool);
-behaviour under failure or partition (there is no second node, no secondary board, and no abandoned claim
-is re-queued); scale (twelve facts here, under a hundred in the recording); and deployment (one process on
-loopback).
+**What it does not exercise.**
+
+- **Limitation:** durability. Nothing is written to disk, so a restart loses the pool. A persisted board
+  is a separate claim ([what is proven: persisted state](https://github.com/RichardTathata/mycelium/blob/main/docs/operations/what-is-proven.md#persisted-state-repaired-before-first-acknowledged)).
+- **Limitation:** failure or partition. There is no second node and no secondary board, and no abandoned
+  claim is re-queued; a promoted board's handling of acked facts is shown elsewhere
+  ([what is proven: board failover](https://github.com/RichardTathata/mycelium/blob/main/docs/operations/what-is-proven.md#board-failover-retires-acked)).
+- **Limitation:** scale. Twelve facts here, under a hundred in the recording
+  ([what is proven: the nightly scale runner](https://github.com/RichardTathata/mycelium/blob/main/docs/operations/what-is-proven.md#v1-nightly-scale-runner)).
+- **Limitation:** deployment. One process on loopback
+  ([what is proven: deployments](https://github.com/RichardTathata/mycelium/blob/main/docs/operations/what-is-proven.md#named-third-party-production-deployment)).
 
 ## Walkthrough
 
@@ -185,8 +196,9 @@ exactly-once property directly: every posted fact was consumed, and no id appear
 - Add a third executor to the list in step 3. The facts spread across three winners, and the
   exactly-once check still holds.
 - Raise `SURPLUS_FACTS` to a thousand. The two executors still consume each fact exactly once.
-- Call `release` instead of `ack` for some facts. A released fact returns to the pool and is claimed
-  again, so the check in step 5 fails on a repeated id: only an ack consumes a fact.
+- Call `release` instead of `ack` for one fact, once. The released fact returns to the pool and is claimed
+  again, and the check in step 5 fails on the repeated id: only an ack consumes a fact. (Release it every
+  time it comes round and the run never ends, since the executors stop only once the pool is empty.)
 
 ## Where this matters
 
@@ -202,5 +214,6 @@ exactly-once property directly: every posted fact was consumed, and no id appear
 
 - The CI job **Blackboard** runs `mycelium-blackboard/ci_smoke.sh`, which runs this example and checks
   its final line, on every change (✓).
-- The `docs-prototype` workflow records the animation at the top of this page from `microgrid_viz`, and fails
-  if a walkthrough step is missing from the run or a fact is consumed twice.
+- The CI job **Blackboard** also records the run with `microgrid_viz --record` and runs the recorder's tests
+  (`cargo test --example microgrid_viz`), on every change (✓). The `docs-prototype` workflow records the
+  animation at the top of this page the same way. Either fails if a check in "What this run shows" fails.

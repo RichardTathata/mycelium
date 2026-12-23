@@ -1,4 +1,4 @@
-// The flow player: replays a recorded run of an example through that example's own canvas renderer.
+// The flow player: plays a recorded run of an example back through that example's own canvas renderer.
 // A plain ES module, no framework.
 //
 // Mount point, on any page:
@@ -15,7 +15,7 @@
 // A renderer module exports createScene, ingest, render, describe and paletteFrom, and optionally
 // prepare (docs/assets/viz/microgrid.js is the reference).
 //
-// Seeking is reproducible: the scene is derived state that the Timeline rebuilds by replaying ingest
+// Seeking is reproducible: the scene is derived state that the Timeline rebuilds by re-running ingest
 // from the first snapshot, with a seeded jitter source, and the renderer draws from (snapshot, scene,
 // time) without changing the scene. So seek(k), from anywhere, draws what playing forward to k draws
 // (docs/assets/flow-player.test.mjs checks it for every step).
@@ -61,7 +61,7 @@ export function parseTrace(text) {
   return { header, frames };
 }
 
-// A small seeded PRNG (mulberry32), so the renderer's jitter is the same on every replay.
+// A small seeded PRNG (mulberry32), so the renderer's jitter is the same on every playback.
 function seeded(seed) {
   let a = seed >>> 0;
   return () => {
@@ -99,7 +99,7 @@ export class Timeline {
     this.R.ingest(this.scene, f, { animate: true, at: f.t });
   }
 
-  /** Jump to snapshot i: replay every snapshot from the first, so the scene is what playing would give. */
+  /** Jump to snapshot i: ingest every snapshot from the first, so the scene is what playing would give. */
   seek(i) {
     const target = Math.min(Math.max(i, 0), this.frames.length - 1);
     this.reset();
@@ -120,10 +120,10 @@ export class Timeline {
   }
 }
 
-/** "Recorded illustration of one run (commit abc1234)", from the trace header. */
+/** "Recorded illustration of one run; not a replay. (commit abc1234)", from the trace header. */
 export function provenanceLabel(header) {
   const sha = typeof header.git_sha === 'string' && header.git_sha ? header.git_sha.slice(0, 7) : 'unknown';
-  return `Recorded illustration of one run (commit ${sha})`;
+  return `Recorded illustration of one run; not a replay. (commit ${sha})`;
 }
 
 function el(tag, attrs = {}, text) {
@@ -261,7 +261,7 @@ export class FlowPlayer {
 
   get index() { return this.tl.index; }
 
-  // Jump: the timeline replays from the first snapshot, so this draws what playing forward draws.
+  // Jump: the timeline re-ingests from the first snapshot, so this draws what playing forward draws.
   seek(i) {
     this.tl.seek(i);
     this.update();

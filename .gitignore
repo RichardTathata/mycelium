@@ -1,4 +1,8 @@
 /target
+
+# Recorded flow traces for the docs site: CI records them at build time and never commits them
+# (docs/examples/traces/FORMAT.md). The format document beside them stays tracked.
+docs/examples/traces/*.jsonl
 .DS_Store
 
 # Internal strategy docs (private — go-to-market, compliance, v30 integration, …)

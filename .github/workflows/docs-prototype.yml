@@ -1,11 +1,13 @@
-# The documentation site PROTOTYPE: one example page whose animated flow replays a recorded run.
+# The documentation site PROTOTYPE: one example page whose animated flow plays back a recorded run.
 #
 # It records the microgrid example's run (microgrid_viz --record, a fixed seed and simulated time; the recorder
-# exits non-zero when a walkthrough step is missing or a fact is consumed twice), builds the site with
-# `mkdocs build --strict` (a missing snippet region or a broken link fails it), and uploads the built site as the
-# `docs-prototype-site` artifact. The trace is generated here and never committed: the artifact is the record.
-#
-# Path-filtered, so the matrix row for microgrid_viz reads ✓ᵖ (scripts/check-example-matrix.py).
+# exits non-zero, leaving no trace, when a walkthrough step is missing, a read changes the pool, a fact is claimed
+# twice or consumed twice, or consumed differs from posted), checks the trace names the commit built, builds the
+# site with `mkdocs build --strict` (a missing snippet region, a broken link or a missing anchor fails it), and
+# uploads the built site as the `docs-prototype-site` artifact. The trace is generated here and never committed:
+# the artifact is the record. The path filter includes the libraries the recording runs, so a library change
+# re-records here; the Blackboard job in ci.yml also records on every change, which is what the matrix row
+# for microgrid_viz (✓) counts.
 name: Docs prototype
 
 on:
@@ -15,6 +17,12 @@ on:
       - 'mkdocs.yml'
       - 'mycelium-blackboard/examples/microgrid*'
       - '.github/workflows/docs-prototype.yml'
+      # The libraries a recording runs (plan D20: a library change re-runs the recording).
+      - 'mycelium-blackboard/src/**'
+      - 'mycelium-wasm-host/src/**'
+      - 'mycelium-core/src/**'
+      - 'src/**'
+      - 'Cargo.lock'
 
 concurrency:
   group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
@@ -35,9 +43,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      # Provenance names the commit actually built: on a pull request, actions/checkout checks out the merge
+      # commit (GITHUB_SHA, which `git rev-parse HEAD` reads back). The PR's head is recorded beside it.
       - name: Name the commit and dependency set the trace is recorded from
         run: |
-          echo "MYCELIUM_TRACE_GIT_SHA=${{ github.event.pull_request.head.sha || github.sha }}" >> "$GITHUB_ENV"
+          echo "MYCELIUM_TRACE_GIT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "MYCELIUM_TRACE_PR_HEAD_SHA=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_ENV"
           echo "MYCELIUM_TRACE_CARGO_LOCK_SHA256=$(sha256sum Cargo.lock | cut -d' ' -f1)" >> "$GITHUB_ENV"
       # Re-recorded on every run: the recorder's assertions (steps in order, reads remove nothing, no fact
       # claimed twice, consumed equals posted) run against this commit's library, config and dependencies.
@@ -48,6 +59,9 @@ jobs:
           wc -l docs/examples/traces/microgrid.jsonl
           head -1 docs/examples/traces/microgrid.jsonl
           grep -o '"step":[0-9],"note":"[^"]*"' docs/examples/traces/microgrid.jsonl
+      - name: Check the trace names the commit that was built
+        run: |
+          head -1 docs/examples/traces/microgrid.jsonl | python3 -c 'import json,subprocess,sys; h=json.load(sys.stdin); built=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(); sys.exit(0 if h["git_sha"]==built else "the trace names commit %s; the commit built is %s" % (h["git_sha"], built))'
       - name: Install the pinned docs tools
         run: python3 -m pip install -r docs/requirements-docs.txt
       - name: Build the site, strictly

@@ -109,7 +109,10 @@ export function ingest(scene, data, { animate = true, at = performance.now() } =
   }
   scene.lastPosted = data.posted_total;
 
-  for (const r of data.recent || []) {
+  // A claim pulls its packet when the fact is first seen claimed: in `holding` (a recorded run, which acks
+  // later) or, failing that, in `recent` (the live dashboard, which claims and acks at once). So the pull
+  // shows at the claim, never at the ack.
+  for (const r of [...(data.holding || []), ...(data.recent || [])]) {
     const key = r.id + ':' + r.by;
     if (!scene.seenRecent.has(key)) {
       scene.seenRecent.add(key);

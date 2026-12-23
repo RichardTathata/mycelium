@@ -1,4 +1,4 @@
-# Documentation site: PROTOTYPE. One example page with a replayed run, and four theme hubs.
+# Documentation site: PROTOTYPE. One example page with a recorded illustration of one run, and four theme hubs.
 # Build: pip install -r docs/requirements-docs.txt && mkdocs build --strict (CI: .github/workflows/docs-prototype.yml).
 # Only the pages in `nav` are built; every other file under docs/ is excluded until it joins the site.
 site_name: Mycelium
