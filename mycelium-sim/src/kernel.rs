@@ -125,6 +125,19 @@ impl Kernel {
         }
     }
 
+    /// The next recorded choice **of this stream**, however many other streams' choices come before it — a
+    /// recorded loop's question of what *it* did next, step or stop (#913), which another task's choice
+    /// in between does not answer. `None` while recording (there is no next), `Some(None)` when the rest
+    /// of the trace holds nothing of this node, kind and stream.
+    pub fn next_own(&self, node: Option<&str>, kind: ChoiceKind, stream: &str) -> Option<Option<&Choice>> {
+        match self.mode {
+            Mode::Record => None,
+            Mode::Replay => Some(self.trace.entries().get(self.cursor..).and_then(|rest| {
+                rest.iter().find(|rec| rec.node.as_deref() == node && rec.kind == kind && rec.stream == stream)
+            })),
+        }
+    }
+
     /// Make one decision.
     ///
     /// In `Record`, `produce` is called and its answer written down. In `Replay`, `produce` is
@@ -268,6 +281,30 @@ mod tests {
 
         assert!(!k.is_exhausted(), "one decision short, and only this says so");
         assert_eq!(k.position(), 1);
+    }
+
+    /// `next_own` looks past other streams' choices to this stream's next one, moves with the cursor, and
+    /// answers `None` while recording.
+    #[test]
+    fn next_own_finds_this_streams_next_choice_past_other_streams() {
+        let mut rec = Kernel::recording();
+        assert_eq!(rec.next_own(Some("n1"), ChoiceKind::Rng, "a"), None, "no next while recording");
+        for (s, r) in [("a", "draw(1)"), ("b", "draw(2)"), ("b", "draw(3)"), ("a", "draw(4)")] {
+            run(&mut rec, s, r, "0x1").unwrap();
+        }
+        let mut k = Kernel::replaying(rec.trace().clone());
+        let own = |k: &Kernel, s: &str| k.next_own(Some("n1"), ChoiceKind::Rng, s).map(|c| c.map(|c| c.request.clone()));
+        assert_eq!(own(&k, "a"), Some(Some("draw(1)".into())));
+        assert_eq!(own(&k, "b"), Some(Some("draw(2)".into())), "past the other stream's choice before it");
+        run(&mut k, "a", "draw(1)", "0x1").unwrap();
+        assert_eq!(own(&k, "a"), Some(Some("draw(4)".into())), "past two of the other stream's");
+        assert_eq!(own(&k, "c"), Some(None), "a stream with nothing left");
+        assert_eq!(k.next_own(Some("n2"), ChoiceKind::Rng, "a"), Some(None), "another node's stream");
+        assert_eq!(k.next_own(Some("n1"), ChoiceKind::Timer, "a"), Some(None), "another kind on the stream");
+        for (s, r) in [("b", "draw(2)"), ("b", "draw(3)"), ("a", "draw(4)")] {
+            run(&mut k, s, r, "0x1").unwrap();
+        }
+        assert_eq!(own(&k, "a"), Some(None), "an exhausted trace");
     }
 
     #[test]

@@ -302,6 +302,9 @@ impl<'k> Seams<'k> {
     /// `op` names the kind of wait — `sleep` or `tick` — and is part of the request, so a recorded
     /// sleep cannot be replayed as a tick of the same length: they are different decisions with the
     /// same duration, and a trace that merged them would replay a periodic loop from a one-off wait.
+    /// A third op, `stop` (`stop(0ms)`, effective 0), records that a loop was stopped instead of
+    /// taking its next wait (#913). The stopper writes it, at the moment it asks the loop to stop
+    /// (`mycelium_core::sim_seam::stop_point`; for the tally heartbeat, shutdown); the loop does not.
     pub fn timer(
         &mut self,
         op: &'static str,
