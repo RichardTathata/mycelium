@@ -730,6 +730,60 @@ mod tests {
         assert!(r.reason.contains("no unit in"), "{}", r.reason);
     }
 
+    /// #1074: an audit head journal (#995) holding an entry that does not read is the refusal `start()` would give —
+    /// stage `preflight`, field `persistence`, `start()`'s words — through both doors (`run`, `run_attached`), and the
+    /// file is left as it was. Without `[tls]` `start()` does not read the journal, so neither does the doctor; a
+    /// journal that reads is no refusal. Seen failing first: before the read moved into `preflight()` the doctor
+    /// reported no refusal over the corrupt journal that `start()` refused.
+    #[cfg(feature = "compliance")]
+    #[tokio::test]
+    async fn the_doctor_names_an_unreadable_audit_head_journal_and_opens_nothing() {
+        let port = crate::test_util::alloc_port();
+        let root = std::env::temp_dir().join(format!("mycelium-doctor-head-journal-{port}"));
+        let _ = std::fs::remove_dir_all(&root);
+        let base = root.join("persist");
+        let head = base.join(format!("127.0.0.1:{port}")).join("audit").join("head.journal");
+        std::fs::create_dir_all(head.parent().unwrap()).unwrap();
+        let frame = |body: &[u8]| {
+            let mut f = (body.len() as u32).to_le_bytes().to_vec();
+            f.extend_from_slice(body);
+            f
+        };
+        let corrupt = frame(b"not a head entry");
+        std::fs::write(&head, &corrupt).unwrap();
+        let tls = format!("[tls]\nauto_cert_dir = \"{}\"\n", root.join("tls").display());
+        let persistence = format!("[persistence]\nbase_path = \"{}\"\n", base.display());
+        let path = write_cfg("head-journal", &format!("bind_port = {port}\n{tls}{persistence}"));
+
+        let refusal = run(Some(&path)).refusal.expect("an unreadable audit head journal is refused");
+        assert_eq!((refusal.stage, refusal.field.as_str()), ("preflight", "persistence"), "{refusal:?}");
+        assert!(refusal.reason.contains("audit head journal cannot be read"), "{}", refusal.reason);
+        assert!(refusal.reason.contains(&head.display().to_string()) && refusal.reason.contains("entry 0"), "{}", refusal.reason);
+        let attached = run_attached(Some(&path), |a| a).refusal.expect("the attached door refuses it too");
+        assert_eq!(attached, refusal, "both doors say the same thing");
+        assert_eq!(std::fs::read(&head).unwrap(), corrupt, "the doctor leaves the journal as it was");
+        assert!(!root.join("tls").exists(), "and loads no identity");
+
+        let cfg = GossipConfig::load_from_file(&path).expect("loads");
+        let agent = GossipAgent::new(NodeId::new(&cfg.bind_address, cfg.bind_port).expect("node"), cfg);
+        let err = agent.start().await.expect_err("start refuses the unreadable journal");
+        assert_eq!(refusal.reason, err.to_string(), "doctor and start() say the same thing");
+        agent.shutdown().await;
+        assert_eq!(std::fs::read(&head).unwrap(), corrupt, "the refused start leaves it too");
+
+        if std::env::var_os("GOSSIP_PROFILE").is_none() {
+            // No `[tls]`: `start()` reads no head journal (it needs the node's identity), so the doctor names none.
+            let bare = write_cfg("head-journal-no-tls", &format!("bind_port = {port}\n{persistence}"));
+            assert!(run(Some(&bare)).refusal.is_none(), "without [tls] the journal is not read");
+            // A journal that reads is no refusal.
+            let entry = serde_json::json!({ "v": 1, "seq": 3, "hash": vec![0u8; 32] });
+            std::fs::write(&head, frame(&serde_json::to_vec(&entry).unwrap())).unwrap();
+            let d = run(Some(&path));
+            assert!(d.refusal.is_none(), "{:?}", d.refusal);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// X1's third exit: a persistence directory that does not exist is reported, not created.
     #[tokio::test]
     async fn a_missing_persistence_directory_is_reported_and_not_created() {

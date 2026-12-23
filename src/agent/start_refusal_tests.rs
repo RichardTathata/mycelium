@@ -494,7 +494,8 @@ async fn a_start_refused_after_the_audit_head_journal_opens_releases_it_for_the_
 
 /// **#1073's own refusal, through the guard**: a head journal holding an entry that does not read refuses the start
 /// (the head would be a guess). #1073 set `Idle` by hand there, after the WAL writer, the identity's journals and its
-/// watcher were already running; now the refusal is the prepare's, and nothing of the start is left.
+/// watcher were already running; now the refusal is `preflight()`'s (#1074, so `mycelium doctor` names it), before the
+/// identity is loaded, and nothing of the start is left.
 #[cfg(feature = "compliance")]
 #[tokio::test]
 async fn a_start_refused_by_an_unreadable_audit_head_journal_leaves_the_agent_as_it_was() {
@@ -514,12 +515,18 @@ async fn a_start_refused_by_an_unreadable_audit_head_journal_leaves_the_agent_as
     let e = a.start().await.expect_err("an unreadable head journal refuses the start");
     assert!(e.to_string().contains("audit head journal"), "{e}");
     assert_as_before(&a, before, "unreadable audit head journal");
-    assert!(ownable(&kv_dir(&base, &id).join("wal.bin")), "no WAL writer owns the persistence directory");
-    assert!(ownable(&base.join("identity").join("revocations.journal")), "the identity's journals are closed");
+    // Since #1074 the refusal is `preflight()`'s (so `mycelium doctor` names it), before the persistence directory is
+    // owned and the TLS identity loaded: neither the WAL's directory nor the identity's certificates exist.
+    assert!(!kv_dir(&base, &id).exists(), "refused before the persistence directory is taken");
+    assert!(!root.join("certs").exists(), "refused before the TLS identity is loaded");
     assert!(a.task_ctx.wal.get().is_none() && a.task_ctx.tls.get().is_none(), "nothing installed");
     assert_eq!(std::fs::read(&head).unwrap(), frame, "the journal is left as it was");
     std::fs::remove_file(&head).unwrap();
     a.start().await.expect("the retry comes up once the journal is readable");
+    // The journal is now read in `preflight()`, before the state is taken (#1074): over a running agent and its valid,
+    // live journal a second start still answers `AlreadyRunning`.
+    assert!(head.exists(), "the running node's head journal is open");
+    assert!(matches!(a.start().await, Err(crate::GossipError::AlreadyRunning)), "a second start is AlreadyRunning");
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);
 }
