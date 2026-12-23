@@ -201,6 +201,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   READMEs, reader `.html` and example `//!` headers. On `docs/features/` every rule reports and none fails until the
   feature-page contract stops asking for plan rows. Its mutation suite, `scripts/test-check-no-history.py` (141
   cases), failed first against no script and then against each planted fault.
+
+- **Docs prototype: an example page that replays a recorded run (microgrid)** (2026-12-23). A prototype
+  documentation site (`mkdocs.yml`, MkDocs + Material, `docs/requirements-docs.txt` pinned) with one example
+  page, `docs/examples/microgrid.md`, and four theme stubs. The page leads with an animated flow: the flow
+  player (`docs/assets/flow-player.js`) replays a trace recorded from the example through the example's own
+  renderer, now shared as `docs/assets/viz/microgrid.js` (the live dashboard loads it from `/microgrid.js`
+  and draws as before). `microgrid_viz` gains `--record <path> --ticks <n>`: a fixed seed and simulated time,
+  a versioned header line, one `/state` snapshot per line with the walkthrough steps marked, nothing served,
+  and a non-zero exit when a step is missing or out of order, a read changes the pool, or a fact is consumed
+  twice. Walkthrough snippets are pulled from `microgrid.rs` by `--8<--` section markers. The new
+  path-filtered workflow `docs-prototype.yml` records the trace, runs `mkdocs build --strict` and uploads the
+  site as the `docs-prototype-site` artifact; no trace is committed. The matrix row for `microgrid_viz` now
+  reads ✓ᵖ.
+
 - **CI flake: the relay test's line waited out a start-up jitter as long as its poll** (2026-12-23, #1135). Test
   only; no library change. `lib_tests::test_individual_signal_reaches_unpeered_target_via_relay` timed out in its
   peer-ready poll (5 s) on the strict compliance line. With SWIM off a link forms only when the dialler's health

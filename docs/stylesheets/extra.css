@@ -1,0 +1,136 @@
+/* Documentation site look and feel: one sans-serif, one monospace, a grey base with one moss-green accent,
+   dark code blocks in both themes, and the flow player. Colours are CSS variables, so both schemes work. */
+
+:root {
+  --md-text-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --md-code-font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+/* ── Palette: light ─────────────────────────────────────── */
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #1f2421;
+  --md-primary-fg-color--light: #3a413c;
+  --md-primary-fg-color--dark: #121513;
+  --md-accent-fg-color: #2f7d4a;
+  --md-default-bg-color: #fafaf9;
+  --md-typeset-a-color: #2f6f42;
+
+  /* Flow player and canvas renderer (docs/assets/viz/*.js read the --mg-* names). */
+  --flow-surface: #f2f3f1;
+  --flow-border: #d5d9d3;
+  --mg-bus: #c3c8c1;
+  --mg-muted: #5c635b;
+  --mg-node: #ffffff;
+  --mg-reader: #2f6fb5;
+  --mg-battery: #2a8a3e;
+  --mg-charger: #8a4fc4;
+  --mg-inverter: #b8641a;
+}
+
+/* ── Palette: dark ──────────────────────────────────────── */
+[data-md-color-scheme="slate"] {
+  --md-hue: 140;
+  --md-primary-fg-color: #1a1e1b;
+  --md-primary-fg-color--light: #2c322e;
+  --md-primary-fg-color--dark: #0e110f;
+  --md-accent-fg-color: #6cc183;
+  --md-default-bg-color: #121513;
+  --md-typeset-a-color: #7fcb93;
+
+  --flow-surface: #161b18;
+  --flow-border: #2c332e;
+  --mg-bus: #30363d;
+  --mg-muted: #8b949e;
+  --mg-node: #1c2128;
+  --mg-reader: #58a6ff;
+  --mg-battery: #3fb950;
+  --mg-charger: #d2a8ff;
+  --mg-inverter: #ffa657;
+}
+
+/* The one accent: navigation highlights and the active tab. */
+.md-nav__link--active, .md-nav__link:hover { color: var(--md-accent-fg-color); }
+
+/* ── Dark code blocks in both themes ────────────────────── */
+.md-typeset pre > code,
+.md-typeset .highlight code {
+  background-color: #16191d;
+  color: #e6edf3;
+}
+.md-typeset .highlight span.filename {
+  background-color: #23282e;
+  color: #c9d1d9;
+  border-bottom: 1px solid #30363d;
+  font-family: var(--md-code-font-family);
+  font-size: 0.75em;
+}
+.md-typeset .highlight .k, .md-typeset .highlight .kd, .md-typeset .highlight .kn { color: #ff7b72; }
+.md-typeset .highlight .s, .md-typeset .highlight .s2, .md-typeset .highlight .sb { color: #a5d6ff; }
+.md-typeset .highlight .c, .md-typeset .highlight .c1, .md-typeset .highlight .cm { color: #8b949e; }
+.md-typeset .highlight .nf, .md-typeset .highlight .fm { color: #d2a8ff; }
+.md-typeset .highlight .mi, .md-typeset .highlight .mf { color: #79c0ff; }
+.md-typeset .highlight .nb, .md-typeset .highlight .bp { color: #ffa657; }
+.md-typeset .md-clipboard { color: #8b949e; }
+.md-typeset :not(pre) > code { font-size: 0.85em; }
+
+/* ── The flow player ────────────────────────────────────── */
+.flow-player {
+  margin: 1em 0 1.5em;
+  border: 1px solid var(--flow-border, #d5d9d3);
+  border-radius: 10px;
+  background: var(--flow-surface, #f2f3f1);
+  padding: 0.6rem;
+}
+.flow-player:focus { outline: none; }
+.flow-player:focus-visible { outline: 2px solid var(--md-accent-fg-color); outline-offset: 2px; }
+.flow-player__provenance { margin: 0 0 0.4rem; font-size: 0.72rem; font-weight: 600; color: var(--md-default-fg-color--light); }
+.md-typeset p.flow-honesty { font-size: 0.72rem; color: var(--md-default-fg-color--light); margin-top: -0.8em; }
+.flow-player__canvas { width: 100%; height: auto; display: block; border-radius: 6px; }
+.flow-player__controls,
+.flow-player__steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+  font-size: 0.75rem;
+}
+.flow-player button,
+.flow-player select {
+  font: inherit;
+  min-width: 2.2rem;
+  min-height: 2rem;
+  padding: 0 0.6rem;
+  border: 1px solid var(--flow-border, #d5d9d3);
+  border-radius: 6px;
+  background: var(--md-default-bg-color);
+  color: var(--md-default-fg-color);
+  cursor: pointer;
+}
+.flow-player button:hover { border-color: var(--md-accent-fg-color); }
+.flow-player button:focus-visible,
+.flow-player select:focus-visible,
+.flow-player input:focus-visible { outline: 2px solid var(--md-accent-fg-color); outline-offset: 1px; }
+.flow-player button[aria-pressed="true"] {
+  background: var(--md-accent-fg-color);
+  border-color: var(--md-accent-fg-color);
+  color: #fff;
+}
+.flow-player__scrub { flex: 1 1 10rem; accent-color: var(--md-accent-fg-color); }
+.flow-player__clock { font-family: var(--md-code-font-family); color: var(--md-default-fg-color--light); min-width: 4rem; text-align: right; }
+.flow-player__caption { margin: 0.5rem 0 0; font-weight: 600; font-size: 0.8rem; }
+.flow-player__summary { margin: 0.2rem 0 0; font-size: 0.72rem; color: var(--md-default-fg-color--light); }
+.flow-player__stills { display: grid; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); gap: 0.6rem; margin-top: 0.8rem; }
+.flow-player__stills figure { margin: 0; }
+.flow-player__stills canvas { width: 100%; height: auto; border: 1px solid var(--flow-border, #d5d9d3); border-radius: 6px; }
+.flow-player__stills figcaption { font-size: 0.7rem; margin-top: 0.2rem; }
+.flow-player--missing p { margin: 0.4rem; }
+.flow-player--missing code { word-break: break-all; }
+
+/* "▶ show this step" links under each walkthrough heading. */
+.md-typeset a.flow-step { font-size: 0.75rem; font-weight: 600; text-decoration: none; }
+.md-typeset a.flow-step:hover { text-decoration: underline; }
+
+@media (prefers-reduced-motion: reduce) {
+  .flow-player * { transition: none !important; animation: none !important; }
+}

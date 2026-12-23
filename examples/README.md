@@ -103,7 +103,8 @@ emits a signed tamper-evident trail · *Metrics* ✓ built with the Prometheus r
 **Metrics** tab climbs live) · *CI* ✓ **executed** on every change (the root `cargo run` gallery in
 `ci.yml`, a suite's `ci_smoke.sh`, the coop smoke, or the LangGraph rungs and the reason nodes they run
 against); ✓ᵖ executed only by a **path-filtered** workflow — the Docker cluster suites (`cluster-suites.yml`), which
-run on the pull requests and pushes to main that touch their paths, and nightly, not on every change — **checked
+run on the pull requests and pushes to main that touch their paths, and nightly, or the docs prototype
+(`docs-prototype.yml`, on the pull requests that touch the docs), not on every change — **checked
 both ways**: `scripts/check-example-matrix.py` (in `make check` and CI) finds, for every ✓ row, a step of an
 every-change workflow that executes it, for every ✓ᵖ row a path-filtered one and no every-change one, and fails on
 an example CI executes whose row says · or that has no row; each `cargo run … --example` in `ci.yml` goes through
@@ -190,7 +191,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`diagnostics`](coop/README.md#12--diagnostics) · [src](coop/src/bin/diagnostics.rs) | · | ● | · | ○ | Adv | CLI | · | · | · | ✓ | · |
 | **Companions** — blackboard · tuple-space · wiki, atop I/II | | | | | | | | | | | |
 | [`microgrid`](../mycelium-blackboard/examples/README.md#microgrid) · [src](../mycelium-blackboard/examples/microgrid.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
-| [`microgrid_viz`](../mycelium-blackboard/examples/README.md#microgrid_viz) · [src](../mycelium-blackboard/examples/microgrid_viz.rs) | ○ | · | · | ● | Adv | Web | · | · | ✓ | · | · |
+| [`microgrid_viz`](../mycelium-blackboard/examples/README.md#microgrid_viz) · [src](../mycelium-blackboard/examples/microgrid_viz.rs) | ○ | · | · | ● | Adv | Web | · | · | ✓ | ✓ᵖ | · |
 | [`redistribution`](../mycelium-tuple-space/examples/README.md#redistribution) · [src](../mycelium-tuple-space/examples/redistribution.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | · | · |
 | [`redistribution_viz`](../mycelium-tuple-space/examples/README.md#redistribution_viz) · [src](../mycelium-tuple-space/examples/redistribution_viz.rs) | ○ | · | · | ● | Adv | Web | · | · | ✓ | · | · |
 | [`admission`](../docs/operations/admission-control.md#the-example) · [src](../mycelium-tuple-space/examples/admission.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | · | · |

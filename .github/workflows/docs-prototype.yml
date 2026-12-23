@@ -1,0 +1,63 @@
+# The documentation site PROTOTYPE: one example page whose animated flow replays a recorded run.
+#
+# It records the microgrid example's run (microgrid_viz --record, a fixed seed and simulated time; the recorder
+# exits non-zero when a walkthrough step is missing or a fact is consumed twice), builds the site with
+# `mkdocs build --strict` (a missing snippet region or a broken link fails it), and uploads the built site as the
+# `docs-prototype-site` artifact. The trace is generated here and never committed: the artifact is the record.
+#
+# Path-filtered, so the matrix row for microgrid_viz reads ✓ᵖ (scripts/check-example-matrix.py).
+name: Docs prototype
+
+on:
+  pull_request:
+    paths:
+      - 'docs/**'
+      - 'mkdocs.yml'
+      - 'mycelium-blackboard/examples/microgrid*'
+      - '.github/workflows/docs-prototype.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  docs-prototype:
+    name: Docs prototype (record, build, upload)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Name the commit and dependency set the trace is recorded from
+        run: |
+          echo "MYCELIUM_TRACE_GIT_SHA=${{ github.event.pull_request.head.sha || github.sha }}" >> "$GITHUB_ENV"
+          echo "MYCELIUM_TRACE_CARGO_LOCK_SHA256=$(sha256sum Cargo.lock | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      # Re-recorded on every run: the recorder's assertions (steps in order, reads remove nothing, no fact
+      # claimed twice, consumed equals posted) run against this commit's library, config and dependencies.
+      - name: Record the microgrid trace
+        run: scripts/example-case.sh cargo run -p mycelium-blackboard --example microgrid_viz -- --record docs/examples/traces/microgrid.jsonl --ticks 120
+      - name: Show the trace's walkthrough steps
+        run: |
+          wc -l docs/examples/traces/microgrid.jsonl
+          head -1 docs/examples/traces/microgrid.jsonl
+          grep -o '"step":[0-9],"note":"[^"]*"' docs/examples/traces/microgrid.jsonl
+      - name: Install the pinned docs tools
+        run: python3 -m pip install -r docs/requirements-docs.txt
+      - name: Build the site, strictly
+        env:
+          NO_MKDOCS_2_WARNING: "1"
+        run: mkdocs build --strict
+      - name: Upload the built site
+        uses: actions/upload-artifact@v4
+        with:
+          name: docs-prototype-site
+          path: site/
+          if-no-files-found: error
+          retention-days: 30
