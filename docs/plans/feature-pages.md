@@ -185,6 +185,7 @@ outcomes did not match the code (`provider.enforcement`, `kv.expiry`, `signal.su
 revision bumped), stale TTL claims in the guide and the SDK READMEs (the KV has no per-entry TTL), an object-store
 `WikiStore` the companions runbook and three doc comments described as existing, and two code defects stated on their
 pages as known gaps for a separate PR (`[hosts].kinds` does not keep components out; the presence floor can be stalled
-by an untrusted line). **Not built:** the gate still admits `page = "todo"` — rev 0.7's decision that a new feature
-lands with its page is the reviewer's to hold under F-P, not the gate's; and a page's prose is checked by review and
-F4's pass, not by the gate.
+by an untrusted line). **Not built at F4's close, built since (2026-12-23, #1147):** the gate refused
+`page = "todo"` only without a `planned` page — rev 0.7's decision that a new feature lands with its page was the
+reviewer's to hold under F-P; the gate now refuses every `todo` entry and the `planned` key. **Not built:** a page's
+prose is checked by review and F4's pass, not by the gate.

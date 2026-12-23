@@ -10,12 +10,15 @@ beyond this list.
 add a row. Analysis Run 28 found rows 9–14 missing after three feature waves; the flat
 invariant held, but only by luck of review. **Gated:** `scripts/check-lock-order.py` (in `make check`
 and CI's documentation job) fails on a lock field, tuple field, `static` or lock alias in the library
-crates that no row names, and on a row naming a field the code does not declare. A field whose type is a
+crates that no row names, on a row naming a field the code does not declare, and on a row that names no lock
+(a lock replaced by an atomic or a lock-free map leaves its row behind otherwise). A field whose type is a
 lock alias (`RpcPending`, `SenderLog`) counts as a lock; a second holder of a row's `Arc` is named in that
 row ("shared with"). Test code — a `*_tests.rs` file, a `#[cfg(test)]` item or field, a `#[test]` body —
 needs no row, though a row may name it (rows 57, 80). A lock created in a local is outside the gate; its
-row names the alias or type it is built from (rows 22, 71). The flat-acquisition invariant itself is not
-gated: the table records it, and review keeps it.
+row names the alias or type it is built from (rows 22, 71). The gate does not see a lock in an enum variant,
+under a renamed import (`use … as`), or in a struct sharing its name with one in another crate (keys omit the
+crate): those stay with `/wiki-lint`'s sweep (its `Mutex`/`RwLock` grep) and review. The flat-acquisition invariant itself is not gated: the table
+records it, and review keeps it.
 
 | # | Field | Type | Acquired in | Notes |
 |---|-------|------|-------------|-------|

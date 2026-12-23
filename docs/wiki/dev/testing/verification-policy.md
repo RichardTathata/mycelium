@@ -44,11 +44,9 @@ an auditor enumerated surfaces from the code instead of the description:
    the PR before merge.
 5. **A feature's page changes with the feature.** A PR that adds or changes a feature adds or updates its page
    under [`docs/features/`](../../../features/README.md) and its entry in
-   [`registry.toml`](../../../features/registry.toml), and the independent reviewer of rule 4 checks both. Two
-   exceptions, each stated in the PR: a change that leaves the page true needs no edit, and the PR says why; and
-   an entry still at `page = "todo"` needs only its registry entry — which holds only for entries that predate the
-   close of the [feature-pages plan](../../../plans/feature-pages.md)'s row F3. After F3 closes, a new feature lands
-   with its page in the same PR. **What the gate can see:** `scripts/check-feature-pages.py` reads ids from seven
+   [`registry.toml`](../../../features/registry.toml), and the independent reviewer of rule 4 checks both. One
+   exception, stated in the PR: a change that leaves the page true needs no edit, and the PR says why. A new
+   feature lands with its page in the same PR: the gate refuses an entry at `page = "todo"`. **What the gate can see:** `scripts/check-feature-pages.py` reads ids from seven
    sources — the concepts glossary, the guarantee and rule catalogues, the unit-file keys, every workspace crate's
    Cargo features, the guarantees a companion registers in code, and the workspace crates. A configuration field,
    an HTTP route or an SDK verb has no id of its own, so a PR adding one passes the gate untouched: **for those the
@@ -228,5 +226,4 @@ the grep in the PR — so the reviewer of rule 4 can see what was *not* searched
 That every feature has a checked page. Rule 5's gate sees only ids from its seven sources; a configuration field,
 a route or an SDK verb added without one is caught only if the reviewer notices it. The gate checks that a page's
 links, settings and tests exist, not that its prose is true — that is the reviewer at the PR and the
-`/doc-coverage` pass between PRs, and the pass is run by an operator, not by CI. Until F3 closes, a feature may be
-at `page = "todo"` with no page at all.
+`/doc-coverage` pass between PRs, and the pass is run by an operator, not by CI.

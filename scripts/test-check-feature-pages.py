@@ -349,8 +349,7 @@ fails('feature "Published node" names no page',
 
 # (b)
 case('page-not-in-registry')
-fails('docs/features/inference-routing.md is not in the registry',
-      {REG: [('page = "inference-routing.md"\nexample = "none"', 'page = "todo"\nplanned = "inference-routing"')]})
+fails('docs/features/planted-orphan.md is not in the registry', pages={'planted-orphan.md': EXAMPLE_PAGE})
 case('registry-page-missing')
 fails('page inference-routed.md does not exist', {REG: [('page = "inference-routing.md"', 'page = "inference-routed.md"')]})
 case('two-features-one-page')

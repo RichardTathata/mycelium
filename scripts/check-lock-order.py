@@ -10,7 +10,8 @@ claim both ways:
     by a lock alias (`RpcPending`, `SenderLog`, or an alias of one) is a lock field; an alias used by a named field is
     covered by that field's row;
   * **table to code** — every field a row names is declared in the code, so a renamed or removed field leaves no row
-    behind, and every row names at least one lock.
+    behind; every row names at least one lock, so a lock replaced by an atomic or a lock-free map leaves no row
+    behind either; and a named field that is not a lock holds a type whose lock the row also names.
 
 A row names a field in its *Field* cell, or as the `Owner.field:` that opens its *Type* cell: `Owner::field`,
 `Owner::{a, b}`, `Owner::a` / `::b`, `module::STATIC`, `Owner.field`; a longer path is read on its last two segments
@@ -23,8 +24,10 @@ Test code needs no row, though a row may name it: a `*_tests.rs` or `tests.rs` f
 brings in, and any item or field under a `#[cfg(…test…)]` or `#[test]` attribute.
 
 What it does not see: a lock created in a local (`let slot = Arc::new(Mutex::new(…))`), behind a type parameter or a
-wrapper type (a field of a struct that contains a lock is not itself a lock), or in a macro; and the flat-acquisition
-invariant the table records, which stays with review.
+wrapper type (a field of a struct that contains a lock is not itself a lock), in a macro, in an enum variant, or under a
+renamed import (`use std::sync::Mutex as Lock`); two structs of one name in different crates, which share a key
+(keys omit the crate); and the flat-acquisition invariant the table records. Those stay with `/wiki-lint`'s sweep
+and review.
 Run: `python3 scripts/check-lock-order.py`; its suite is `scripts/test-check-lock-order.py`.
 """
 from __future__ import annotations
@@ -112,11 +115,21 @@ def is_test_cfg(attr: str) -> bool:
     return re.search(r'\btest\b', expr) is not None and not expr.strip().startswith('any')
 
 
+ITEM_HEAD = re.compile(r'(?:\s*#\[[^\]]*\])*\s*(?:pub(?:\s*\([^)]*\))?\s+)?([A-Za-z_][A-Za-z0-9_]*|\{)')
+ITEM_WORDS = {'mod', 'fn', 'struct', 'enum', 'union', 'impl', 'trait', 'static', 'const', 'use', 'type', 'extern',
+              'unsafe', 'async', 'macro_rules', 'let', '{'}
+
+
 def test_spans(clean: str) -> list[tuple[int, int]]:
-    """The byte ranges of items under a test-only attribute: from the attribute to the item's closing brace or `;`."""
+    """The byte ranges of items under a test-only attribute: from the attribute to the item's closing brace or `;`.
+    An attribute on a field or a variant is not an item's: its span would run on to the next item's brace, so it is
+    left to `declarations`, which reads a field's own attributes."""
     spans = []
     for m in TEST_CFG.finditer(clean):
         if not is_test_cfg(m.group(0)):
+            continue
+        head = ITEM_HEAD.match(clean, m.end())
+        if head and head.group(1) not in ITEM_WORDS and not clean.startswith('!', head.end()):  # a macro is an item
             continue
         brace, semi = clean.find('{', m.end()), clean.find(';', m.end())
         if brace < 0 and semi < 0:
@@ -235,6 +248,9 @@ class Code:
             if locky(d):
                 self.locks.setdefault(d.key, d)
         self.fields = {d.key for d in decls}
+        self.types = {}
+        for d in decls:
+            self.types.setdefault(d.key, d.ty)
 
 
 def named(cells: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
@@ -285,14 +301,17 @@ def check(root: Path) -> tuple[list[str], int, int]:
         if cells[1].startswith('~~'):
             continue  # retired: the number is kept, the row names nothing
         pairs, singles = named(cells)
-        hits = 0
+        hits, wrappers = 0, []
         for owner, name in pairs:
             key = (owner, name) if owner else next((k for k in code.fields if k == ('', name)), None)
             if key is None or key not in code.fields:
                 label = f'{owner}::{name}' if owner else name
                 errors.append(f'{TABLE}:{lineno}: row {number} names `{label}`, which no library crate declares')
                 continue
-            hits += 1
+            if key in code.locks:
+                hits += 1
+            else:
+                wrappers.append(key)
             covered.add(key)
             ty = getattr(code.locks.get(key), 'ty', None) or ''
             covered.update(('', a) for a in code.aliases if re.search(rf'\b{re.escape(a)}\b', ty))
@@ -303,6 +322,12 @@ def check(root: Path) -> tuple[list[str], int, int]:
                     hits += 1
         if not hits:
             errors.append(f'{TABLE}:{lineno}: row {number} names no lock the library crates declare')
+            continue
+        owners = {k[0] for k in covered_here(pairs, code) if k[0]}
+        for key in wrappers:  # a named field that is not a lock holds a type whose lock the row names
+            if not any(re.search(rf'\b{re.escape(o)}\b', code.types[key]) for o in owners):
+                errors.append(f'{TABLE}:{lineno}: row {number} names `{key[0]}::{key[1]}`, which is not a Mutex or '
+                              f'RwLock and holds no type whose lock the row names')
     for key, d in sorted(code.locks.items(), key=lambda kv: kv[1].where):
         if key in covered or d.test:
             continue
@@ -310,6 +335,11 @@ def check(root: Path) -> tuple[list[str], int, int]:
             continue
         errors.append(f'{d.where}: `{d.label}` is a Mutex or RwLock with no row in {TABLE}')
     return errors, sum(not d.test for d in code.locks.values()), len(table_rows)
+
+
+def covered_here(pairs, code: Code) -> list[tuple[str, str]]:
+    """The lock fields among a row's named pairs."""
+    return [p for p in pairs if p in code.locks]
 
 
 def covered_by_field(alias: Decl, code: Code, covered: set) -> bool:

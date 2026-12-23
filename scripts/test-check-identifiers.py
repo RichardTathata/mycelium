@@ -11,11 +11,11 @@ SUITE = 'scripts/test-check-identifiers.py'
 CASES = ['baseline', 'present-names-resolve',
          # a page names something the code does not have
          'renamed-test', 'renamed-constant', 'renamed-type', 'renamed-path-member', 'renamed-call',
-         'new-page',
+         'new-page', 'local-module-named-like-a-crate',
          # the baseline only shrinks
          'stale-baseline-line', 'baseline-reason-kept',
          # text the gate must not read as a code item (each a positive baseline)
-         'external-crate-path', 'fenced-block', 'log-page', 'prose-and-paths', 'name-only-in-a-comment']
+         'external-crate-path', 'fenced-block', 'log-page', 'history-page', 'prose-and-paths', 'name-only-in-a-comment']
 if sys.argv[1:] == ['--list']:
     for c in CASES:
         print(f'@@case-list@@ {SUITE}::{c}')
@@ -91,6 +91,8 @@ case('renamed-path-member')
 fails(f'{PAGE}: `index_stripez` is not in the code', on_page('`KvStore::index_stripez`'))
 case('renamed-call')
 fails(f'{PAGE}: `plantedcallgone` is not in the code', on_page('`GossipAgent::plantedcallgone()`'))
+case('local-module-named-like-a-crate')  # `http` is a crate and this repository's module: its items are checked
+fails(f'{PAGE}: `PLANTED_GONE_PATHS` is not in the code', on_page('`http::PLANTED_GONE_PATHS`'))
 case('new-page')
 fails('docs/wiki/dev/planted.md: `PlantedRegistry` is not in the code',
       extra={'docs/wiki/dev/planted.md': '# Planted\n\nSee `PlantedRegistry`.\n'})
@@ -108,6 +110,9 @@ case('fenced-block')
 passes(on_page('```rust\nlet x = `PlantedRegistry`;\nPlantedRegistry::new();\n```'))
 case('log-page')  # a dated record is exempt
 passes(extra={'docs/wiki/dev/.log/2099-01-01-planted.md': '# Planted\n\n`PlantedRegistry`\n'})
+case('history-page')  # the delivery ledger is a dated record too
+passes({'docs/wiki/dev/history.md': [('# dev/history — the delivery ledger\n',
+                                      '# dev/history — the delivery ledger\n\n`PlantedRegistry`\n')]})
 case('prose-and-paths')
 passes(on_page('`docs/wiki/planted_page_name.md`, `cap/{node}/planted_thing_here`, `--planted-flag-name`, '
                '`make planted`, `PLANTED=1 cargo test`'))

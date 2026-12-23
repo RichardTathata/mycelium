@@ -2,15 +2,19 @@
 """Every code identifier a wiki page names in backticks is still in the code.
 
 The wiki cites the code rather than paraphrasing it, so a renamed or deleted test, function, constant, type or field
-leaves a page pointing at nothing. This gate reads every page under `docs/wiki/` outside the `.log/` trees (dated
-records, exempt) and takes, from each inline code span, the shapes that name a code item:
+leaves a page pointing at nothing. This gate reads every page under `docs/wiki/` outside the `.log/` trees and the
+delivery ledger `dev/history.md` (dated records, exempt) and takes, from each inline code span, the shapes that name a code item:
 
   * a `snake_case` name with two or more underscores, or an `UPPER_SNAKE` name with one or more (tests, functions,
     constants, flags);
   * a call, `name()` or `Owner::name()`;
   * a path, `Owner::member` or `module::Item` — every segment checked, unless the first is an external crate
-    (`std`, `tokio`, any package in `Cargo.lock`);
+    (`std`, `tokio`, any package in `Cargo.lock`) that is not also a local module name (`http` is both: an
+    `http::` path is checked);
   * a `CamelCase` name with two or more humps (`GossipAgent`, `KvStore`).
+
+A bare `snake_case` name with one underscore (`group_status`) is not read — most of the wiki's function names, and too
+many configuration keys and prose words share the shape — so those stay with `/wiki-lint`'s identifier sweep.
 
 A name resolves when it occurs as a token in the code tree: every tracked file under `src/`, each crate's
 directory, `tests/`, `examples/`, `scripts/` and `.github/`, and the `Makefile` — Markdown, the baseline and the gates'
@@ -20,8 +24,9 @@ deleted item. That is presence, not resolution to the item the page means: a nam
 
 Report mode: the misses the gate found when it was added are listed in `scripts/identifiers-baseline.txt` as
 `<page> <name>`, one per line, and are reported, not failed. A miss not in the baseline fails, and so does a baseline
-line that now resolves or whose page no longer names it, so the list only shrinks. A name that is not this
-repository's — a clippy lint, a third-party API — may be listed with a reason after `#`. `--update-baseline`
+line that now resolves or whose page no longer names it, so the list only shrinks. A line with a reason after `#`
+names something that is not this repository's code on purpose — a clippy lint, a third-party API or product, a name
+a page cites as never built or removed; a line without one is drift, fixed on its page. `--update-baseline`
 rewrites the list from today's misses. The suite is `scripts/test-check-identifiers.py`.
 """
 from __future__ import annotations
@@ -75,16 +80,33 @@ def tokens(root: Path, names: list[str]) -> set[str]:
     return out
 
 
-def external_crates(root: Path) -> set[str]:
+def local_modules(names: list[str]) -> set[str]:
+    """The module names this repository's Rust sources declare by file or directory (`src/agent/http/` is `http`)."""
+    out = set()
+    for path in names:
+        if path.endswith('.rs') and '/src/' in f'/{path}':
+            parts = path[:-3].split('/')
+            src = parts.index('src')
+            out.update(x for x in parts[src + 1:] if x not in ('mod', 'lib', 'main'))
+    return out
+
+
+def external_crates(root: Path, names: list[str] | None = None) -> set[str]:
+    """The crates a path's first segment may name that are not this repository's: `Cargo.lock`'s packages and
+    `std`, less the workspace's crates and any name that is also a local module (`http`), whose paths are checked."""
     lock = root / 'Cargo.lock'
-    names = set(re.findall(r'(?m)^name = "([^"]+)"', lock.read_text())) if lock.exists() else set()
+    packages = set(re.findall(r'(?m)^name = "([^"]+)"', lock.read_text())) if lock.exists() else set()
     local = {p.parent.name for p in root.glob('*/Cargo.toml')} | {'mycelium'}
-    return {n.replace('-', '_') for n in names - local} | STD
+    modules = local_modules(names if names is not None else tracked(root))
+    return ({n.replace('-', '_') for n in packages - local} | STD) - modules
+
+
+DATED_RECORDS = {'docs/wiki/dev/history.md'}  # the delivery ledger: each entry names the code as it stood that day
 
 
 def pages(root: Path, names: list[str]) -> list[str]:
     return sorted(p for p in names if p.startswith('docs/wiki/') and p.endswith('.md') and '/.log/' not in p
-                  and (root / p).exists())
+                  and p not in DATED_RECORDS and (root / p).exists())
 
 
 def spans(text: str) -> list[str]:
@@ -123,7 +145,7 @@ def names_in(span: str, external: set[str]) -> list[str]:
 
 def misses(root: Path) -> list[tuple[str, str]]:
     names = tracked(root)
-    known, external = tokens(root, names), external_crates(root)
+    known, external = tokens(root, names), external_crates(root, names)
     out = []
     for page in pages(root, names):
         page_names = []
@@ -149,8 +171,9 @@ def read_baseline(root: Path) -> set[tuple[str, str]]:
 
 
 HEADER = ('# Identifiers wiki pages name that are not in the code (scripts/check-identifiers.py). Each line is\n'
-          '# `<page> <name>`: fix the page and delete the line. Add a line by hand only for a name that is not this\n'
-          '# repository\'s (a clippy lint, a third-party API), with the reason after `#`.\n')
+          '# `<page> <name>`. A line with a reason after `#` names, on purpose, something that is not this\n'
+          '# repository\'s code (a clippy lint, a third-party API or product, a name cited as never built or removed).\n'
+          '# A line without one is drift: fix the page and delete the line.\n')
 
 
 def check(root: Path) -> tuple[list[str], int, int]:

@@ -405,7 +405,7 @@ def check_shape(reg, errors):
 
 
 def real_pages(reg):
-    return [f for f in reg.get('feature', []) if f.get('page') not in (None, 'todo')]
+    return [f for f in reg.get('feature', []) if f.get('page')]
 
 
 def check_registry(root, reg, ids, errors):
@@ -742,7 +742,7 @@ def check_page(root, feature, rows, fields, patterns, errors, tests_named):
 def watched(feature):
     """The example names that would be a row for this feature: the page's name in snake case, and any
     `example_watch` the registry lists."""
-    stem = Path(feature['page']).stem.replace('-', '_') if feature.get('page') not in (None, 'todo') else ''
+    stem = Path(feature['page']).stem.replace('-', '_') if feature.get('page') else ''
     return [w for w in [stem] + strs(feature, 'example_watch') if w]
 
 
@@ -754,7 +754,7 @@ def check_examples(reg, rows, errors):
         page = feature.get('page')
         for name, row in rows.items():
             hit = [w for w in watched(feature) if w in name]
-            if hit or (page not in (None, 'todo') and f'features/{page}' in row):
+            if hit or (page and f'features/{page}' in row):
                 errors.append(f'examples/README.md: the capability matrix has a row `{name}` for '
                               f'"{feature["name"]}", which the registry records as example = "none": '
                               f'record the example and link it from the page')
@@ -1023,10 +1023,10 @@ def check_executed(root, logs):
 
 def counts(root):
     reg = registry(root)
-    out = {s: {'page': 0, 'todo': 0, 'excluded': 0} for s in SOURCES}
+    out = {s: {'page': 0, 'excluded': 0} for s in SOURCES}
     for f in reg.get('feature', []):
         for i in strs(f, 'ids'):
-            out[i.split(':', 1)[0]]['todo' if f.get('page') == 'todo' else 'page'] += 1
+            out[i.split(':', 1)[0]]['page'] += 1
     for e in reg.get('exclusion', []):
         for i in strs(e, 'ids'):
             out[i.split(':', 1)[0]]['excluded'] += 1

@@ -11,9 +11,10 @@ SUITE = 'scripts/test-check-lock-order.py'
 CASES = ['baseline',
          # code to table
          'unrowed-field', 'unrowed-parking-lot-field', 'unrowed-tokio-field', 'unrowed-tuple-field', 'unrowed-static',
-         'unrowed-alias-field', 'unrowed-companion-field', 'removed-row',
+         'unrowed-alias-field', 'unrowed-companion-field', 'removed-row', 'unrowed-after-test-field',
          # table to code
-         'row-names-renamed-field', 'row-names-renamed-group-member', 'row-names-nothing',
+         'row-names-renamed-field', 'row-names-renamed-group-member', 'row-names-nothing', 'row-field-no-longer-a-lock',
+         'row-names-a-non-lock-beside-a-lock',
          # text the gate must not read as a lock (each a positive baseline)
          'lock-in-comment', 'lock-in-string', 'test-module-lock', 'test-field-lock', 'test-file-lock', 'example-lock',
          'retired-row']
@@ -114,6 +115,10 @@ fails('`PlantedHolder::held` is a Mutex or RwLock with no row',
 case('unrowed-companion-field')
 fails('mycelium-planted/src/lib.rs:1: `Planted::gate` is a Mutex or RwLock with no row',
       extra={'mycelium-planted/src/lib.rs': 'struct Planted { gate: std::sync::Mutex<()> }\n'})
+case('unrowed-after-test-field')  # a field's test attribute covers that field, not the next item
+fails('`PlantedAfter::gate` is a Mutex or RwLock with no row',
+      plant('struct PlantedBefore {\n    #[cfg(test)]\n    hook: u8,\n    n: u8,\n}\n'
+            'struct PlantedAfter { gate: std::sync::Mutex<()> }'))
 case('removed-row')
 fails('`KvStore::index_stripes` is a Mutex or RwLock with no row',
       {TABLE: [('| 7 | `KvStore::index_stripes` |', '| 7 | the index stripes |')]})
@@ -128,6 +133,14 @@ case('row-names-nothing')
 fails('row 90 names no lock the library crates declare',
       {TABLE: [('\n\n**Scope: the full workspace**',
                 '\n| 90 | a planted lock | a mutex | nowhere | prose only |\n\n**Scope: the full workspace**')]})
+
+case('row-field-no-longer-a-lock')  # a lock replaced by an atomic leaves its row behind
+fails('row 7 names no lock the library crates declare',
+      {'mycelium-core/src/store.rs': [('pub index_stripes:     Arc<[Mutex<()>; INDEX_STRIPES]>,',
+                                       'pub index_stripes:     Arc<[std::sync::atomic::AtomicU64; INDEX_STRIPES]>,')]})
+case('row-names-a-non-lock-beside-a-lock')  # each field a row names is a lock, or holds the type whose lock it names
+fails('row 7 names `KvStore::cap_ns_index`, which is not a Mutex or RwLock',
+      {TABLE: [('| 7 | `KvStore::index_stripes` |', '| 7 | `KvStore::index_stripes`, `KvStore::cap_ns_index` |')]})
 
 case('lock-in-comment')
 passes(plant('// struct PlantedHolder { gate: std::sync::Mutex<()> }\n/* struct PlantedOther { gate: Mutex<()> } */'))
