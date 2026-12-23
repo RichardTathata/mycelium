@@ -1318,8 +1318,8 @@ skepticism, not a re-asserted ✓.
 
 ## Fresh-reader runs
 
-The skill's Step 7, at each MINOR and MAJOR release's docs housekeeping pass: date, commit, chapters, defects and
-their fixes. No run yet.
+The skill's Step 7, at each release docs housekeeping pass (`RELEASING.md` § 6b): date, commit, chapters, defects
+and their fixes or statements. No run yet.
 
 ## Re-run guidance
 
