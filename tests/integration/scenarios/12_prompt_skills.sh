@@ -20,7 +20,7 @@ H_B="http://${NODE_B_HOST:-node-b}:${NODE_HTTP_PORT:-8300}"
 PFX="scenario12"
 
 # ── Phase 1 (I — Template propagation): PUT on node-a, visible on node-b ────
-curl -sf --max-time 5 -X PUT \
+curl_timed -sf --max-time 5 -X PUT \
     -H "Content-Type: application/json" \
     -d "{\"system\":\"Propagation test.\",\"user_template\":\"${PFX}: {{input}}\",\"max_tokens\":64,\"temperature\":0.0,\"metadata\":{}}" \
     "${H_A}/gateway/prompts/demo/${PFX}" > /dev/null

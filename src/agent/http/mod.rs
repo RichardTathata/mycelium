@@ -1032,6 +1032,9 @@ mod grant_tests;
 /// Adopter-surface Y3 (D28): cross-origin reads, only where an origin is named and only on the read routes.
 #[cfg(test)]
 mod cors_tests;
+/// #1149: gateway KV writes timed across a peer's restart.
+#[cfg(test)]
+mod kv_write_stall_tests;
 /// The kv:read decision (2026-11-12): every raw KV read door refuses an owned key and hides the hidden names.
 #[cfg(test)]
 mod kv_read_tests;

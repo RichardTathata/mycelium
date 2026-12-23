@@ -18,6 +18,19 @@ banner() { printf '\n\033[1;34m══ %s ══\033[0m\n' "$1"; }
 ok()     { printf '\033[0;32mPASS\033[0m  %s\n' "$1"; }
 fail()   { printf '\033[0;31mFAIL\033[0m  %s\n' "$1"; }
 
+# dump_stats — each node's `/stats` (dropped and fate-unknown frames, flood fallbacks, peers, store size) at the
+# moment a scenario failed, so a stall can be read from the node's counters as well as its log (#1149). Each
+# call is bounded; a node that does not answer within 5 s says so, which is itself the evidence.
+dump_stats() {
+    local host port
+    for host in "${NODE_A_HOST:-node-a}" "${NODE_B_HOST:-node-b}" "${NODE_C_HOST:-node-c}" "${MGMT_HOST:-mgmt}"; do
+        port="${NODE_HTTP_PORT:-8300}"
+        printf '    /stats %s (%s UTC): ' "$host" "$(date -u +%H:%M:%S)" >&2
+        curl -sS --max-time 5 "http://${host}:${port}/stats" >&2 2>&1 || printf '(no answer: curl exit %s)' "$?" >&2
+        printf '\n' >&2
+    done
+}
+
 run_scenario() {
     local label="$1" script="$2"
     echo "@@case@@ tests/integration/run.sh::$(basename "$script" .sh)"
@@ -29,6 +42,7 @@ run_scenario() {
         FAIL=$((FAIL + 1))
         fail "$label"
         sed 's/^/    /' /tmp/scenario.err >&2
+        dump_stats
     fi
 }
 

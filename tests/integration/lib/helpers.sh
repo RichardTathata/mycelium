@@ -44,6 +44,25 @@ poll_until() {
     return 1
 }
 
+# curl_timed CURL_ARGS… — curl, and when it fails, one stderr line saying where its time went (#1149).
+# A gateway write that ran past `--max-time` (exit 28) used to say only that it timed out. This line
+# separates a slow name lookup or connect (the runner's side) from a request that reached the node and
+# waited for its answer: namelookup and connect are cumulative from the start, starttransfer is the first
+# response byte (0 when none came), total is the whole call. On success it prints nothing.
+curl_timed() {
+    local timing rc=0
+    timing=$(mktemp)
+    curl -w '%{stderr}curl timings: namelookup=%{time_namelookup}s connect=%{time_connect}s starttransfer=%{time_starttransfer}s total=%{time_total}s http=%{http_code} exit=%{exitcode} url=%{url}\n' \
+        "$@" 2>"$timing" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        # The ERR trap that follows names this function's `return`, not the call: say where it was called from.
+        printf '%s (called at %s:%s, ended %s UTC)\n' "$(cat "$timing")" "${BASH_SOURCE[1]##*/}" "${BASH_LINENO[0]}" \
+            "$(date -u +%H:%M:%S)" >&2
+    fi
+    rm -f "$timing"
+    return "$rc"
+}
+
 # kv_get HOST KEY → raw response body, empty string on 404 / error
 kv_get() {
     local host="$1" key="$2"
@@ -53,7 +72,7 @@ kv_get() {
 # kv_put HOST KEY VALUE
 kv_put() {
     local host="$1" key="$2" value="$3"
-    curl -sf --max-time 5 -X PUT -d "$value" \
+    curl_timed -sf --max-time 5 -X PUT -d "$value" \
         "http://${host}:${NODE_HTTP_PORT:-8300}/kv/${key}" > /dev/null
 }
 

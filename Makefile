@@ -27,8 +27,9 @@ test:
 	@$(COMPOSE) logs -f runner & \
 	EXIT=$$(docker wait mycelium-test-runner); \
 	if [ "$$EXIT" != "0" ]; then \
-	    echo "── runner failed: node logs (last 200 lines each, for CI diagnosis) ──"; \
-	    $(COMPOSE) logs --tail 200 node-a node-b node-c mgmt 2>/dev/null || true; \
+	    echo "── runner failed: node logs (last 200 lines each, node-a's last 1000: it logs its writer and WAL at debug, #1149) ──"; \
+	    $(COMPOSE) logs --tail 1000 node-a 2>/dev/null || true; \
+	    $(COMPOSE) logs --tail 200 node-b node-c mgmt 2>/dev/null || true; \
 	fi; \
 	$(COMPOSE) down -v --remove-orphans 2>/dev/null || true; \
 	exit $$EXIT

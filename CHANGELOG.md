@@ -276,6 +276,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   feature page does, cites the Byzantine ceiling at `src/consensus.rs` and `philosophy.md`, and checks by hand the
   links and figures of the targets the gate does not scan. The overclaim ledger's reused run numbers 3–6 are
   renumbered 17–20, and the plans and paper 2a's data README that cited them follow.
+- **Diagnostics for a gateway KV write that stalled after a peer restart** (2026-12-23, #1149, which stays open until
+  its cause is seen). Tests and CI only; no library change. A regression test,
+  `agent::http::kv_write_stall_tests::gateway_kv_writes_stay_prompt_across_a_peer_restart`, times every
+  `POST /gateway/kv` and `set_with_receipt` write on a persisted `Flush` node while one of its peers is stopped,
+  dropped and restarted. It bounds the slowest write at 3 s, and it was seen failing with a planted wait on a
+  backing-off writer. In the Docker cluster suite:
+  - the gateway write helpers go through `curl_timed`, which prints the name-lookup, connect, first-byte and total
+    times of a call that fails;
+  - the runner dumps each node's `/stats` when a scenario fails;
+  - node-a logs `mycelium_core::persistence` and `mycelium_core::writer` at debug, and the failure dump keeps its
+    last 1000 lines.
+
 - **CI flake: the relay test's line waited out a start-up jitter as long as its poll** (2026-12-23, #1135). Test
   only; no library change. `lib_tests::test_individual_signal_reaches_unpeered_target_via_relay` timed out in its
   peer-ready poll (5 s) on the strict compliance line. With SWIM off a link forms only when the dialler's health

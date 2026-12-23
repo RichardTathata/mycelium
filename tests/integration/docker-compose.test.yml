@@ -32,7 +32,9 @@ services:
       MYCELIUM_PEERS:      "node-b:57000,node-c:57000,mgmt:57000"
       MYCELIUM_DATA_DIR:   /data
       MYCELIUM_TUPLE_ROLE: primary    # scenario 13: serves the ts13 tuple space
-      RUST_LOG:            "info,mycelium=info"
+      # #1149: node-a holds the only WAL. Its writer and WAL lines at debug, for the next stalled gateway write;
+      # the per-frame backoff drops are why this is node-a only and the failure dump reads more of its log (Makefile).
+      RUST_LOG:            "info,mycelium=info,mycelium_core::persistence=debug,mycelium_core::writer=debug"
     volumes:
       - node-a-data:/data
     networks:

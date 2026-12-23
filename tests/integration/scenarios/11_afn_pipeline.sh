@@ -29,14 +29,14 @@ b64enc()    { printf '%s' "$1" | base64 | tr -d '\n'; }
 
 # ── Gateway wrappers ────────────────────────────────────────────────────────
 gw_kv_set() {   # gw_kv_set BASE_URL KEY VALUE_STR
-    curl -sf --max-time 5 -X POST \
+    curl_timed -sf --max-time 5 -X POST \
         -H "Content-Type: application/json" \
         -d "{\"key\":\"$2\",\"value_b64\":\"$(b64enc "$3")\"}" \
         "$1/gateway/kv" > /dev/null
 }
 
 gw_kv_del() {   # gw_kv_del BASE_URL KEY
-    curl -sf --max-time 5 -X DELETE \
+    curl_timed -sf --max-time 5 -X DELETE \
         "$1/gateway/kv?key=$(urlencode "$2")" > /dev/null
 }
 
@@ -76,12 +76,12 @@ poll_until 30 buffer_replicated || {
 
 # ── Phase 3 (II — Topology Emergence): cap advertisement propagates ──────────
 # Advertise stage_a/afn11worker on node-b and node-c; must appear in node-a's resolver.
-curl -sf --max-time 5 -X POST \
+curl_timed -sf --max-time 5 -X POST \
     -H "Content-Type: application/json" \
     -d '{"ns":"stage_a","name":"afn11worker","interval_secs":30}' \
     "$H_B/gateway/capability/advertise" > /dev/null
 
-curl -sf --max-time 5 -X POST \
+curl_timed -sf --max-time 5 -X POST \
     -H "Content-Type: application/json" \
     -d '{"ns":"stage_a","name":"afn11worker","interval_secs":30}' \
     "$H_C/gateway/capability/advertise" > /dev/null
