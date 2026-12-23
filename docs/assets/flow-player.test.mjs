@@ -5,7 +5,7 @@
 // to k. Also: the player refuses a trace of an unknown format or version, and reads the current one.
 import assert from 'node:assert/strict';
 import * as R from './viz/microgrid.js';
-import { Timeline, parseTrace, TraceError, provenanceLabel } from './flow-player.js';
+import { Timeline, parseTrace, TraceError, provenanceLabel, stepLinkTarget } from './flow-player.js';
 
 let failures = 0;
 function test(name, fn) {
@@ -136,6 +136,14 @@ test('time going backwards is refused', () => {
 test('the label names the commit', () => {
   assert.equal(provenanceLabel(trace.header), 'Recorded illustration of one run (commit abcdef1)');
   assert.equal(provenanceLabel({}), 'Recorded illustration of one run (commit unknown)');
+});
+
+test('a step link finds its player by the fragment, whether its href is relative or absolute', () => {
+  const page = 'https://example.org/mycelium/examples/microgrid/';
+  assert.equal(stepLinkTarget('#microgrid-flow', page), 'microgrid-flow');
+  // What the theme leaves in the DOM under instant navigation: the same link, made absolute.
+  assert.equal(stepLinkTarget('https://example.org/mycelium/examples/microgrid/#microgrid-flow', page), 'microgrid-flow');
+  assert.equal(stepLinkTarget('https://example.org/mycelium/examples/microgrid/', page), '');
 });
 
 if (failures) { console.log(`${failures} failed`); process.exit(1); }
