@@ -22,6 +22,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   verification-policy page no longer offer the exception. `scripts/check-materials.py` checks the links of
   `docs/philosophy.md`, every page under `docs/publications/` and the skills under `.claude/commands/` (links only,
   not wording). Each has a mutation suite (`scripts/test-check-*.py`).
+- **The brand kit: Substrate with the Thread mark** (2026-12-23, #1150). Docs only; no library change, under
+  `docs/brand/`. `tokens.css` holds every chrome token as a `--brand-` custom property, light and dark (system
+  preference, or forced by `data-theme`), and the font stacks: Martian Mono for display (semi-condensed on narrow
+  screens), IBM Plex Sans for body, IBM Plex Mono for code. Ink sits on olive-biased neutrals with one olive accent
+  (OKLCH hue 108), used only for the mark's growing tip, the hero thread's tip, the current-nav marker and the focus
+  ring. `mark.svg` is the branching mark with its accent tip, following the system colour scheme; `mark-light.svg` and
+  `mark-dark.svg` are fixed cuts for places that cannot inline it; `favicon.svg` is the 16 px ink-only cut.
+  `README.md` states the rules: the type roles, the accent's four uses, where the thread appears and never does, the
+  diagram colours (listed) kept out of the chrome, the contrast figures and the open points.
 
 ## [2.45.0] — 2026-12-24
 

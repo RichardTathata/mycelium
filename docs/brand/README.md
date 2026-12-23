@@ -23,7 +23,8 @@ which is what the library does. Colour carries meaning in the diagrams, so the c
 The display face is mono because the product's evidence is mono: rule ids, `PASS:` lines, receipts and recorded runs,
 which the pages quote rather than paraphrase. The body face stays plain so long pages read easily. Display text sets
 at weight 500 with tracking `-0.01em`. The wordmark is `mycelium`, lowercase, with the mark at 1.05 em beside it, a
-third of an em from the word. Body text is never smaller than 11 px.
+third of an em from the word, and never under 24 px (below that the mark loses its accent tip). The site header sets
+a 24 px mark beside an 18 px wordmark, 6 px from the word. Body text is never smaller than 11 px.
 
 On narrow screens the display face sets at its semi-condensed width (`font-stretch: 87.5%`, the
 `--brand-display-width` token), so long titles wrap in fewer lines; wider screens use the normal width. The breakpoint
@@ -127,8 +128,8 @@ these values.
 
 The mark is one continuous stroke that branches twice and has no centre: no dots, no hubs, nothing the eye reads as a
 node, so it never competes with the diagrams' node glyphs. It is always ink; from 24 px up, the main thread's leading
-end is the accent, the growing tip. At 16 px the favicon is a separate cut with one branch and a 2-unit stroke, ink
-only.
+end is the accent, the growing tip. A mark that carries the tip is never set under 24 px. At 16 px the favicon is a
+separate cut with one branch and a 2-unit stroke, ink only.
 
 `mark.svg` and `favicon.svg` follow the viewer's operating-system colour scheme (`prefers-color-scheme`); a file in an
 `<img>` cannot see a page's own theme switch. A page with a theme switch inlines the mark and colours its strokes from
