@@ -71,7 +71,8 @@ mkdocs serve
 
 The recorder uses a fixed seed and simulated time, so the same command records the same sequence of posts,
 reads, claims and acks. The fact ids differ from run to run: the board makes each id from its clock and a
-random part, so the ids in the snapshots and in the step notes change.
+random part, so the ids in the snapshots and in the step notes change. The [trace format](traces/FORMAT.md)
+describes what it writes.
 
 From the first command you should see (the split between the two executors varies from run to run):
 

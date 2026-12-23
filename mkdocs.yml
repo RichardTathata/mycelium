@@ -24,11 +24,13 @@ exclude_docs: |
   !/themes/
   !/assets/
   !/stylesheets/
+  /assets/*.test.mjs
 
 nav:
   - Home: site-index.md
   - Examples:
       - Microgrid: examples/microgrid.md
+      - Trace format: examples/traces/FORMAT.md
   - Themes:
       - Developer: themes/developer.md
       - Operations: themes/operations.md

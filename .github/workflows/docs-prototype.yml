@@ -52,6 +52,9 @@ jobs:
           echo "MYCELIUM_TRACE_CARGO_LOCK_SHA256=$(sha256sum Cargo.lock | cut -d' ' -f1)" >> "$GITHUB_ENV"
       # Re-recorded on every run: the recorder's assertions (steps in order, reads remove nothing, no fact
       # claimed twice, consumed equals posted) run against this commit's library, config and dependencies.
+      # The player's seeks reproduce playback, and it refuses unknown trace formats (node, no framework).
+      - name: Test the flow player
+        run: node docs/assets/flow-player.test.mjs
       - name: Record the microgrid trace
         run: scripts/example-case.sh cargo run -p mycelium-blackboard --example microgrid_viz -- --record docs/examples/traces/microgrid.jsonl --ticks 120
       - name: Show the trace's walkthrough steps
