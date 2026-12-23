@@ -202,6 +202,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   feature-page contract stops asking for plan rows. Its mutation suite, `scripts/test-check-no-history.py` (141
   cases), failed first against no script and then against each planted fault.
 - **One canonical list of principles** (2026-12-23). Docs only. `docs/philosophy.md` § Principles (`#principles`)
+- **One canonical list of principles** (2026-12-23, #1144). Docs only. `docs/philosophy.md` § Principles (`#principles`)
   gathers the seven principles that code, pages and reviews are checked against: Promise Theory, no coordinator,
   library not platform, detection not prevention at Layer I, owner-signed records, unconditional Individual-scope
   forwarding and constructive example domains. Each points to the page or code that states it in full. Five wiki
