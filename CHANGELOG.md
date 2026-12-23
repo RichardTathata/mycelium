@@ -176,18 +176,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Reader pages carry no history: the rule and its lint** (2026-12-23, #1137; the examples-first documentation
   proposal's Phase 0). Docs and tooling only; no library change. A reader page says what the library does now: no PR or
-  issue numbers, dates, plan-row ids, version stamps, ledger `§` refs, plan links or review narrative. Three version
+  issue numbers, dates, plan-row ids, version stamps (including `(2.45.0)` and `(unreleased; …)`), ledger `§` refs,
+  plan links or review narrative. Three version
   forms stay: a compatibility requirement, a *Scheduled change* box and an install command. What changed, upgrade
   notes and security fixes go in this file. The rule is in `CLAUDE.md`, `/adversarial-review` (check 10) and
   `RELEASING.md` § 6, with a new § 6b (docs housekeeping at every major and minor release from 3.1), and one line in
   `AGENTS.md`. New `scripts/check-no-history.py`, in `make check` and the `documentation` CI job (`--base HEAD^1`): it
-  fails only on lines added since the merge base, so existing text cannot fail a change, and a file renamed into the
-  scope from outside it counts whole; `--all` counts the backlog per file and lists each `<!-- history-ok: reason -->`
+  fails on the lines a change adds or edits since the merge base (existing text fails only on the lines you edit, and an
+  edited line is read whole, so a PR or a release removes the history in a line it touches), and a file renamed into
+  the scope from outside it counts whole; a release removes a stamp from a reader line rather than swapping
+  `(unreleased; …)` for a version; `--all` counts the backlog per file and lists each `<!-- history-ok: reason -->`
   allowance without failing. The scope is defined once, in its `kind()`: `docs/*.md`, the guide (not the deprecations
   ledger), operations (not `what-is-proven.md`, the evidence record), reference (not the generated catalogues),
   features, `SECURITY.md`, `CONTRIBUTING.md`, `AGENTS.md`, the root, SDK, companion, template, deploy and example
   READMEs, reader `.html` and example `//!` headers. On `docs/features/` every rule reports and none fails until the
-  feature-page contract stops asking for plan rows. Its mutation suite, `scripts/test-check-no-history.py` (123
+  feature-page contract stops asking for plan rows. Its mutation suite, `scripts/test-check-no-history.py` (141
   cases), failed first against no script and then against each planted fault.
 - **CI flake: the relay test's line waited out a start-up jitter as long as its poll** (2026-12-23, #1135). Test
   only; no library change. `lib_tests::test_individual_signal_reaches_unpeered_target_via_relay` timed out in its

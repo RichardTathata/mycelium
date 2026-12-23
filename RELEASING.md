@@ -208,10 +208,13 @@ list.
 in this release, its upgrade notes and *Check:* lines, and its security fixes go in its `CHANGELOG.md` entry. A reader
 page changes at a release only where the release changes what is true now: the install pins above (in code blocks, so
 the lint does not read them), a *Scheduled change* box whose refusal this release enforces (the box goes; the page
-states the refusal), and a compatibility requirement that moves. `what-is-proven.md` is the evidence record, exempt
+states the refusal), and a compatibility requirement that moves. **A release does not swap `(unreleased; §NNN)` for a
+version on a reader page:** the CHANGELOG entry carries the version. Where a release meets a stamp on a reader line —
+`(unreleased; …)`, `(2.41.0; …)`, an issue number, a `§` ref — it removes the stamp rather than replacing it, because
+the lint reads an edited line whole. `what-is-proven.md` is the evidence record, exempt
 from the lint, and is re-dated above. No "in this release", "since 2.x" or "previously" text is added;
 `python3 scripts/check-no-history.py --base <the previous tag>` reads what the release branch added to the reader
-pages, and fails on it.
+pages, and fails on it, including on the old history of every line the release edits.
 
 ## 6b. Docs housekeeping (every major and minor release)
 

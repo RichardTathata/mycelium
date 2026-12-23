@@ -131,8 +131,9 @@ convention is "run the suite for the live total".
 Pages contradicted by work merged since the last lint: check each section's `.log/` dates
 against `git log --oneline --since=<last lint>` — merged PRs with durable knowledge but no
 ingest entry indicate a stale or missing page. ✅-shipped items still described as
-pending/planned = a finding. **Every "unreleased" marker** on a live page (`grep -rn "unreleased" docs/wiki docs/guide
-docs/operations docs/design docs/plans`, minus `.log/` and `history.md`'s dated section headings, which are records like a `.log` entry) is checked against the PR it names: `git tag --contains <merge sha>`
+pending/planned = a finding. A reader page carries no "unreleased" marker at all (`scripts/check-no-history.py` fails a
+new one; the CHANGELOG and the ledger carry it). **Every "unreleased" marker** on a live page (`grep -rn "unreleased" docs/wiki
+docs/design docs/plans`, and the reader pages' old ones in `docs/guide docs/operations`, minus `.log/` and `history.md`'s dated section headings, which are records like a `.log` entry) is checked against the PR it names: `git tag --contains <merge sha>`
 non-empty means it shipped, and the marker is a finding — two survived v2.26.0's release (ledger 2026-10-07). `docs/plans`
 was missing from this grep until 2026-10-10, though a swept root since 2026-09-24 (ledger 2026-10-10).
 

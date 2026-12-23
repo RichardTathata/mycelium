@@ -78,8 +78,10 @@ A reader page (the scope is `kind()` in `scripts/check-no-history.py`) says what
 issue numbers, dates, plan-row ids, version stamps, review narrative or "used to / previously / renamed". Three version
 forms stay: a **compatibility requirement** ("requires Node.js 18", "refuses any other version"), a
 `> **Scheduled change (X.Y):**` box, and an **install command**. **The evidence goes** in the PR body, `CHANGELOG.md`
-(what changed, upgrade notes, security fixes), `docs/design/`, `docs/plans/` and the wiki. The script fails on
-history in the lines a change adds (`make check`, CI); its docstring holds the rules, the exemptions and the escape.
+(what changed, upgrade notes, security fixes), `docs/design/`, `docs/plans/` and the wiki; a new reader line never
+carries `(unreleased; …)`. The script fails on history in the lines a change adds or edits (`make check`, CI): existing
+text fails only on the lines you edit, and an edited line is read whole, so you remove the history in a line you touch.
+Its docstring holds the rules, the exemptions and the escape.
 
 ## Where to read what
 

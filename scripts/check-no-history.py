@@ -4,9 +4,9 @@ This file is where the reader-page scope is defined (`kind()`); the rule's other
 
 Usage:
   check-no-history.py [--base REF] [--include-untracked]
-      Diff mode (the default): read only the lines added since the merge base of HEAD with REF (default origin/main),
-      committed, staged or unstaged, and fail on any strict finding, so the text a change did not touch cannot fail
-      it. A file renamed into a reader page from outside the scope (or from a page held to less) counts whole; a
+      Diff mode (the default): read only the lines added or edited since the merge base of HEAD with REF (default
+      origin/main), committed, staged or unstaged, and fail on any strict finding. Text a change did not touch cannot
+      fail it; an edited line is read whole, so the history already on it fails until it is removed. A file renamed into a reader page from outside the scope (or from a page held to less) counts whole; a
       rename within the scope does not. Untracked files are read only with --include-untracked.
   check-no-history.py --all [-v]
       Full mode: count the findings per file over every tracked reader page, and list each allowance with its reason.
@@ -14,14 +14,17 @@ Usage:
 
 Strict (fails in diff mode): an issue or PR number (`#753`, `PR 2`, `issue 753`, `pull request 9`, a GitHub
 issues/pull URL); a date (ISO, or a month with its year); a plan-row id beside plan vocabulary (row, plan, wave,
-review, §9; a "table row" is not plan vocabulary); "review round"; "seen failing first"; a version stamp in prose
-(`since 2.32`, `in v3.1`, `Fixed in 0.2.10`); a ledger ref (`§240`) outside a link to the ledger; a link into
-docs/plans/ or the wiki's history. On docs/features/ every rule only reports (`REPORT_ONLY_PREFIXES`).
+review, §9; a "table row" is not plan vocabulary), a letter row ("row S") or a plan named by its file
+("adopter-surface X3"); "review round"; "seen failing first"; a version stamp (`since 2.32`, `in v3.1`, `(2.45.0)`,
+`(unreleased; …)`, `2.45.0 adds …`; a two-part number with no `v` is a quantity unless "since", "as of", "until" or
+a version word is near it); a ledger ref (a bare 2-3 digit `§240`, or a § in a link to the ledger; a decimal section
+or another document's section is not one); a repository link, or a code-span path, into docs/plans/ or the wiki's
+history (an external URL never is). On docs/features/ every rule only reports (`REPORT_ONLY_PREFIXES`).
 Reported, never failing: history words (used to, previously, formerly, renamed, no longer, before the fix,
 superseded, review found), which present-tense alias facts also use.
 
 Not history, and kept: present-tense limits (*not built*, a known gap, what an operator must do now).
-Never read: code spans, fences, HTML comments, link targets, the script and style of a reader .html, and the
+Never read: code spans (but for a path into the plans), fences, HTML comments, link targets, the script and style of a reader .html, and the
 three allowed version forms: a compatibility requirement (a `> **Requires:**` or `> **Compatibility:**` block, a table
 whose header names requirements or compatibility, or a version a compatibility word governs in the same clause:
 "requires Node.js 18", "refuses a gateway before 2.44.0", "2.44.0 or later"); a `> **Scheduled change (X.Y):**` box;
@@ -123,13 +126,27 @@ ROW_ID = re.compile(r'(?<![\w-])[A-Z]{1,3}\d{1,2}[a-d]?(?:-[A-Z])?(?![\w-])')
 NOT_ROWS = {'UTF8', 'UTF16', 'SHA1', 'SHA2', 'SHA3', 'MD5', 'EC2', 'S3', 'TLS12', 'TLS13', 'L1', 'L2'}
 PLAN_WORD = re.compile(r'(?<!table )\b(?:rows?|plans?|waves?|reviews?)\b|§\s*9(?!\d)', re.I)
 ROW_WINDOW = 60  # characters either side of the id
+PLAN_NAME = re.compile(r'\b[a-z][a-z0-9]*(?:-[a-z0-9]+)+\s+$')  # a plan named by its file: "adopter-surface X3"
+LETTER_ROW = re.compile(r'(?<![Tt]able )\b[Rr]ows?\s+[A-Z]{1,2}(?![\w-])')  # a letter-only row: "row S"
 REVIEW_ROUND = re.compile(r'\breview rounds?\b', re.I)
 FAILING_FIRST = re.compile(r'\bseen (?:failing|to fail|fail) first\b', re.I)
 NARRATIVE = re.compile(r'\b(?:used to|previously|formerly|renamed|no longer|before the fix|superseded|review found)\b',
                        re.I)
 USED_TO_PRESENT = re.compile(r'\b(?:is|are|be|been|being|get|gets|got|can be|may be)\s+$', re.I)
 # A version stamp: a preposition and a version, any major. A quantity is not a version: "in 1.5 s", "after 2.5x".
-VERSION = re.compile(r'\b(?:since|from|in|as of|until|before|after|by)\s+(v?)(\d+\.\d+(?:\.\d+)?)\b(?!\.\d)', re.I)
+VERSION = re.compile(r'\b(since|from|in|as of|until|before|after|by)\s+(v?)(\d+\.\d+(\.\d+)?)\b(?!\.\d)', re.I)
+# A two-part number with no `v` is a quantity ("from 0.5 to 1.0", "by 1.5", "in 0.1 steps") unless a temporal
+# preposition (since, as of, until) or a version word near it says it is a version.
+TEMPORAL = {'since', 'as of', 'until'}
+VERSION_WORD = re.compile(r'\b(?:versions?|releases?|released|tags?|mycelium|minor|major|patch|available|added|'
+                          r'landed|introduced|fixed|shipped|changed|removed|deprecated|arrived|refused|accepted)\b', re.I)
+VERSION_WORD_WINDOW = 30
+# C: a version in parentheses, "(2.45.0)" or "(2.45.0; …)"; the release marker "unreleased"; a version that is the
+# subject of a change ("2.45.0 adds batching").
+PAREN_VERSION = re.compile(r'\(\s*v?\d+\.\d+\.\d+\s*[;,)]')
+UNRELEASED = re.compile(r'\bunreleased\b', re.I)
+VERSION_SUBJECT = re.compile(r'\bv?\d+\.\d+(?:\.\d+)?\s+(?:adds|added|ships|shipped|introduces|introduced|removes|removed|'
+                             r'brings|changes|changed|deprecates|deprecated|drops|dropped|fixes|fixed)\b', re.I)
 UNIT = re.compile(r'^\s*(?:s|ms|µs|us|ns|seconds?|secs?|minutes?|mins?|hours?|h|days?|%|x|×|[kKMGT]i?B|bytes?|'
                   r'GHz|MHz|percent|times|ratio)\b|^%|^×', re.I)
 # A compatibility statement: the version a component requires, pins or refuses. The word governs the version in the
@@ -144,7 +161,15 @@ COMPAT_WINDOW = 50
 COMPAT_BLOCK = re.compile(r'^\s{0,3}>\s*\*\*(?:Requires|Compatibility)\b', re.I)
 COMPAT_HEADER = re.compile(r'\b(?:requires?|requirements?|compatib\w*|minimum|supported)\b', re.I)
 INSTALL = re.compile(r'\b(?:pip3?|uv|cargo|npm|pnpm|yarn|gem|go|brew)\s+(?:install|add|get)\b', re.I)
+# B: a ledger ref is a bare 2-3 digit section; not a decimal section (`§164.312(b)`, `RFC 9110 §15.5`), and not a
+# section of another document named just before it (`audit.md §10`, `README.md § 13`, `Paper 1 §12`, `HIPAA §164`). A
+# § in the text of a link to another page (or to a section of this one) is that page's; in a link to the ledger it
+# is a ledger ref. A heading that is only a § marker (a dashboard's own section number) is not one.
 LEDGER = re.compile(r'§\s?\d{2,3}\b')
+LEDGER_NOT = re.compile(r'[.(]\d|\(')
+OTHER_DOCUMENT = re.compile(r'(?<!deprecations)(?:\.(?:md|html|rs|txt|toml|pdf)|\b[A-Z]{2,}(?:\s+[\d.-]+)?|'
+                            r'\b[A-Z][a-z]+\s+\d+)\s*$')
+EXTERNAL = re.compile(r'^(?:[a-z][a-z0-9+.-]*:|//)', re.I)
 SCHEDULED = re.compile(r'^\s{0,3}>\s*\*\*Scheduled change\b', re.I)
 ALLOW = re.compile(r'<!--\s*history-ok:\s*(\S[^>]{10,}\S)\s*-->\s*$')
 FENCE = re.compile(r'^\s{0,3}(`{3,}|~{3,})')
@@ -194,7 +219,7 @@ def compatibility(prose: str, m: re.Match) -> bool:
     return bool(COMPAT_BEFORE.search(clause))
 
 
-def findings(prose: str, links: list[tuple[str, str]], *, versions_allowed=False):
+def findings(prose: str, links: list[tuple[str, str]], *, versions_allowed=False, code_paths=()):
     """(rule, matched text) for one line of prose, its link (text, target) pairs already lifted out."""
     found = []
     numbered = NUMBERING.sub(lambda m: ' ' * len(m.group()), prose)
@@ -208,8 +233,9 @@ def findings(prose: str, links: list[tuple[str, str]], *, versions_allowed=False
         if m.group() in NOT_ROWS:
             continue
         window = prose[max(0, m.start() - ROW_WINDOW):m.end() + ROW_WINDOW]
-        if PLAN_WORD.search(window):
+        if PLAN_WORD.search(window) or PLAN_NAME.search(prose[:m.start()]):
             found.append(('plan-row', m.group()))
+    found += [('plan-row', m.group()) for m in LETTER_ROW.finditer(prose)]
     found += [('review-round', m.group()) for m in REVIEW_ROUND.finditer(prose)]
     found += [('seen-failing-first', m.group()) for m in FAILING_FIRST.finditer(prose)]
     for m in NARRATIVE.finditer(prose):
@@ -218,28 +244,39 @@ def findings(prose: str, links: list[tuple[str, str]], *, versions_allowed=False
         found.append(('narrative', m.group()))
     if not versions_allowed and not INSTALL.search(prose):
         for m in VERSION.finditer(prose):
-            if not m.group(1) and UNIT.match(prose[m.end():]):
+            if not m.group(2) and UNIT.match(prose[m.end():]):
+                continue
+            if not m.group(2) and not m.group(4) and m.group(1).lower() not in TEMPORAL and not VERSION_WORD.search(
+                    prose[max(0, m.start() - VERSION_WORD_WINDOW):m.end() + VERSION_WORD_WINDOW]):
                 continue
             if re.search(r'\bCC\s+$', prose[:m.start()]):
                 continue  # a licence, CC BY 4.0
             if compatibility(prose, m):
                 continue
             found.append(('version-stamp', m.group()))
-    found += [('ledger-ref', m.group()) for m in LEDGER.finditer(prose)]
-    found += [('plan-link', target) for _, target in links
-              if re.search(r'(?:^|/)plans/', target) or 'wiki/dev/history.md' in target]
+        found += [('version-stamp', m.group()) for m in PAREN_VERSION.finditer(prose)]
+        found += [('version-stamp', m.group()) for m in VERSION_SUBJECT.finditer(prose)]
+    found += [('version-stamp', m.group()) for m in UNRELEASED.finditer(prose)]
+    for m in LEDGER.finditer(prose):
+        if LEDGER_NOT.match(prose[m.end():]) or OTHER_DOCUMENT.search(prose[:m.start()]):
+            continue
+        found.append(('ledger-ref', m.group()))
+    found += [('plan-link', target) for target in [t for _, t in links] + code_paths
+              if not EXTERNAL.match(target)
+              and (re.search(r'(?:^|/)plans/', target) or 'wiki/dev/history.md' in target)]
     return found
 
 
 def lift_links(text: str):
-    """The text with each link's target blanked (a link into the ledger blanked whole), and the (text, target) pairs."""
+    """The text with each link's target blanked (and a § in a link to any page but the ledger), and the pairs."""
     links = []
 
     def keep(m):
         links.append((m.group(1), m.group(2)))
-        if 'deprecations.md' in m.group(2):
-            return ' ' * len(m.group())
-        return m.group(1) + ' ' * (len(m.group()) - len(m.group(1)))
+        label = m.group(1)
+        if 'deprecations.md' not in m.group(2):
+            label = label.replace('§', ' ')  # another page's section, or this page's
+        return label + ' ' * (len(m.group()) - len(label))
     return LINK.sub(keep, text), links
 
 
@@ -289,6 +326,8 @@ def scan(path: str, text: str):
             box = True
         elif not line.lstrip().startswith('>'):
             box = False
+        code_paths = [s for s in re.findall(r'`+([^`]+)`+', line)
+                      if 'docs/plans/' in s or 'wiki/dev/history.md' in s]  # the forbidden link, unbracketed
         unlinked = COMMENT.sub(lambda c: ' ' * len(c.group()), strip_code_spans(line))
         if k == 'html':
             unlinked = TAG.sub(lambda t: ' ' * len(t.group()), unlinked)
@@ -302,7 +341,9 @@ def scan(path: str, text: str):
         else:
             in_table = compat_table = False
         prose, links = lift_links(unlinked)
-        found = findings(prose, links, versions_allowed=box or compat_table)
+        if k == 'html' and re.fullmatch(r'§\s?\d+', prose.strip()):
+            continue  # a dashboard's own section marker
+        found = findings(prose, links, versions_allowed=box or compat_table, code_paths=code_paths)
         if found:
             out[n] = found
     return out, allowed

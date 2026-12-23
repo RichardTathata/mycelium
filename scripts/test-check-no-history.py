@@ -50,12 +50,16 @@ CASES = (['clean-page-passes']
              'plan-row-beside-section-9', 'sr5-beside-row', 'heading-ids-beside-plan-word', 'row-window-inside',
              'row-window-outside', 'review-round', 'seen-failing-first', 'version-stamp', 'probe-fixed-in',
              'since-3-0', 'in-v3-1', 'since-0-2-10', 'available-from-fails', 'security-notice-box-fails',
-             'ledger-ref', 'plan-link', 'wiki-history-link',
+             'ledger-ref', 'ledger-ref-after-ledger-name', 'ledger-ref-in-ledger-link', 'plan-link', 'wiki-history-link',
+             'code-span-plan-path', 'paren-version', 'paren-version-in-ledger-link', 'unreleased-marker',
+             'version-subject', 'two-part-with-version-word', 'letter-only-row', 'plan-named-row',
              # what the strict patterns must not read as history
              'plan-row-without-plan-word', 'non-row-tokens-beside-plan-word', 'k8s-not-a-row',
              'table-rows-not-plan-vocabulary', 'numbering-not-an-issue', 'markdown-heading-anchor', 'code-span',
              'double-backtick-code-span', 'fenced-block', 'tilde-fence', 'html-comment', 'html-script-and-style',
-             'date-in-link-target', 'ledger-ref-in-ledger-link', 'quantity-not-a-version', 'licence-not-a-version',
+             'date-in-link-target', 'ledger-link-named-upgrade-note', 'section-with-decimals-not-ledger',
+             'section-of-another-document-not-ledger', 'dashboard-section-marker', 'external-plans-url',
+             'quantity-not-a-version', 'range-not-a-version', 'step-not-a-version', 'licence-not-a-version',
              # the escape
              'history-ok-escape', 'history-ok-needs-reason', 'history-ok-short-reason', 'history-ok-not-at-line-end',
              'history-ok-covers-its-line-only',
@@ -72,7 +76,7 @@ CASES = (['clean-page-passes']
              # example sources: only the `//!` header is a reader page
              'example-header-line', 'example-code-line', 'example-header-fence',
              # diff mode against --all
-             'diff-ignores-untouched-lines', 'diff-sees-modified-line', 'diff-sees-committed-and-uncommitted',
+             'diff-ignores-untouched-lines', 'diff-sees-modified-line', 'edited-line-read-whole', 'release-swap-fails', 'diff-sees-committed-and-uncommitted',
              'untracked-ignored-by-default', 'untracked-with-flag', 'rename-within-scope-ignored',
              'rename-into-scope-counts', 'rename-from-features-counts', 'plus-plus-content-line', 'quoted-path-added',
              'quoted-path-modified', 'diff-base-argument', 'all-counts-never-fails', 'all-counts-clean-tree',
@@ -246,6 +250,26 @@ case('security-notice-box-fails')
 fails('version-stamp', page('> **Security notice:** versions before 2.44.0 accept an unsigned call; fixed in 2.44.0.'))
 case('ledger-ref')
 fails('ledger-ref', page('The refusal is §240.'))
+case('ledger-ref-after-ledger-name')
+fails('ledger-ref', page('The upgrade note is deprecations.md §240.'))
+case('ledger-ref-in-ledger-link')
+fails('ledger-ref', page('The upgrade note is [§240](deprecations.md#240).'))
+case('code-span-plan-path')
+fails('plan-link', page('`docs/plans/external-security-review-2026-12-17.md` has the reasons.'))
+case('paren-version')
+fails('version-stamp', page('The gateway refuses it (2.45.0).'))
+case('paren-version-in-ledger-link')
+fails('version-stamp', page('The gateway refuses it (2.45.0; [upgrade note](../guide/deprecations.md#249)).'))
+case('unreleased-marker')
+fails('version-stamp', page('The gateway refuses it (unreleased; [upgrade note](../guide/deprecations.md#249)).'))
+case('version-subject')
+fails('version-stamp', page('2.45.0 adds batching.'))
+case('two-part-with-version-word')
+fails('version-stamp', page('From 2.45, the release that signs calls, the gateway refuses an unsigned one.'))
+case('letter-only-row')
+fails('plan-row', page('The companion boundary is row S.'))
+case('plan-named-row')
+fails('plan-row', page('The fleet guide is adopter-surface X3 in full.'))
 case('plan-link')
 fails('plan-link', page('The [plan](../plans/identity-and-lifecycle.md) has the reasons.'))
 case('wiki-history-link')
@@ -280,10 +304,23 @@ silent({'examples/planted.html': '<html><head>\n<style>\n/* 2026-12-21 #12 */\n<
                                  '<body><p>A live view of the fleet.</p><code>#12</code></body></html>\n'})
 case('date-in-link-target')
 silent(page('The [security review](../design/security-review-2026-12-17.md) explains why.'))
-case('ledger-ref-in-ledger-link')
-silent(page('The upgrade note is [§240](deprecations.md#240).'))
+case('ledger-link-named-upgrade-note')
+silent(page('The [upgrade note](deprecations.md#240) says what to bind first.'))
+case('section-with-decimals-not-ledger')
+silent(page('HIPAA §164.312(b) maps to the audit log; the status follows RFC 9110 §15.5.',
+            'The audit log keeps its §164.312(b) mapping, as §15.5 of the specification asks.'))
+case('section-of-another-document-not-ledger')
+silent(page('See [audit.md §10](audit.md#10-the-chain), examples/coop/README.md § 13, Paper 1 §12 and [§3](#3-run).'))
+case('dashboard-section-marker')
+silent({'examples/planted.html': '<html><body>\n<div class="section-marker">§10</div>\n<h2>Flow</h2>\n</body></html>\n'})
+case('external-plans-url')
+silent(page('The vendor lists its [pricing](https://example.com/plans/pricing).'))
 case('quantity-not-a-version')
 silent(page('A peer is retried after 2.5 s, and the queue drains in 1.5x the interval.'))
+case('range-not-a-version')
+silent(page('A weight from 0.5 to 1.0.'))
+case('step-not-a-version')
+silent(page('Multiply by 1.5 each round; values move in 0.1 steps.'))
 case('licence-not-a-version')
 silent(page('The figures are licensed CC BY 4.0.'))
 
@@ -327,7 +364,7 @@ case('compat-refuses-as-of')
 fails('version-stamp', page('The provider refuses it, as of 2.44.0.'))
 case('compat-window-bounded')
 fails('version-stamp', page('The node supports one listener that the operator names in the unit file and starts '
-                            'with the node from 2.44 onward'))
+                            'with the node from 2.44.0 onward'))
 case('since-stamp-never-compatibility')
 fails('version-stamp', page('The gateway refuses an unsigned call since 2.32.'))
 case('allowed-scheduled-change-box')
@@ -337,7 +374,7 @@ case('scheduled-box-ends-at-blank-line')
 fails('version-stamp', page('> **Scheduled change (2.46.0):** refused in 2.46.0.', '', 'Since 2.46.0 it refuses.'))
 case('install-command')
 silent(page('Get the SDK in 0.3.0 with pip install mycelium-py==0.3.0.'))
-case('release-pin-bump')  # what RELEASING.md § 6 changes on a reader page at a release
+case('release-pin-bump')  # an install pin in a code block moves at a release and passes; other release edits do not
 PIN = '# Install\n\n```toml\nmycelium = { git = "https://example.invalid/m", tag = "v2.44.0" }\n```\n\n```bash\nTAG=v2.44.0\n```\n'
 passes({'docs/guide/planted.md': PIN.replace('2.44.0', '2.45.0')}, base={'docs/guide/planted.md': PIN})
 
@@ -361,6 +398,11 @@ case('diff-ignores-untouched-lines')
 passes({PAGE: BASE[PAGE] + 'A new, present-tense line.\n'}, base=BASE)
 case('diff-sees-modified-line')
 fails('issue-ref', {PAGE: BASE[PAGE].replace('#12', '#13')}, base=BASE)
+case('edited-line-read-whole')  # an edited line is read whole: the author removes the history in the line they touch
+fails('issue-ref', {PAGE: BASE[PAGE].replace('An old line', 'An older line')}, base=BASE)
+case('release-swap-fails')  # a release removes a stamp from a reader line; it never swaps one in
+SWAP = page('The gateway refuses it (unreleased; [upgrade note](../guide/deprecations.md#249)).')
+fails('version-stamp', {PAGE: SWAP[PAGE].replace('unreleased', '2.45.0')}, base=SWAP)
 case('diff-sees-committed-and-uncommitted')
 with Repo(base=BASE, head={PAGE: BASE[PAGE] + 'Committed (#20).\n'}, commit=True) as repo:
     write(repo.root, {'docs/guide/other.md': '# Other\n\nUncommitted, from 2026-12-21.\n'})
@@ -424,5 +466,5 @@ code, out = lint({}, base=page('Pinned to 2026-12-21. <!-- history-ok: the fixtu
 assert code == 0 and 'allowance: docs/guide/planted.md:3: the fixture names its own date' in out, out
 assert '1 allowance(s)' in out, out
 
-assert ran == CASES, f'cases declared but not run: {sorted(set(CASES) - set(ran))}'
+assert sorted(ran) == sorted(CASES), f'cases declared but not run: {sorted(set(CASES) - set(ran))}'
 print(f'test-check-no-history: {len(CASES)} cases passed')

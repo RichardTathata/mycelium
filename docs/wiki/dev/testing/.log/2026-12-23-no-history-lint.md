@@ -21,5 +21,10 @@ evidence goes in the PR body, `CHANGELOG.md`, design records, plans and this wik
   the case's sentence began "Pin", a compatibility word, so the case was rewritten and then failed. A `+++`-header
   fault was equivalent: hunks are read from `@@` lines in a per-file diff, so a `+++` content line cannot reset
   anything. The first version fails `plus-plus-content-line`.
+- **Round 2:** an edited line is read whole, on purpose (the plan lead's decision): run with `--base HEAD^1` on the
+  v2.44.0, v2.43.0 and v2.42.0 release merges it finds 8, 6 and 7 findings on lines those releases rewrote, so a
+  release removes a stamp instead of swapping `(unreleased; …)` for a version. `§` is a ledger ref only bare or in a
+  ledger link; parenthesised and `unreleased` stamps, `X.Y.Z adds`, letter rows and file-named plan rows are caught;
+  two-part quantities and external `plans/` URLs are not. 15 new cases failed against the round-1 script.
 
 Pages: `dev/testing/verification-policy.md` (§ Beside the rules: a reader page carries no history).
