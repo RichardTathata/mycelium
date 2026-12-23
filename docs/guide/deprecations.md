@@ -194,7 +194,7 @@ the notice.
 | 242 | a service whose principal has a client certificate on record and that calls `/mcp` `tools/call` or `/a2a` without its signer (`cs`/`cn`); an embedder sending `mcp.invoke` or `skill.invoke` through `gateway_rpc_call` as such a principal; a dashboard or alert on `/stats` `gateway_actions_unsigned`, `provider_actions_unsigned` or their `_total` metrics | 2.44.0 (identity-and-lifecycle §9 O3): §87's window closes | before upgrading, check `gateway_actions_unsigned` and `provider_actions_unsigned` are not rising while services call; give each such service its client certificate's signer (`McpClient` / `A2aClient` `signer`); read the refusals on `gateway_actions_unsigned_refused` and `provider_actions_unsigned_refused` (the window's keys read 0) | **No** — a refusal at run time, `client_signature_required`, at the gateway door and at the provider ([§242](#242-an-unsigned-call-from-a-principal-with-a-client-certificate-on-record-is-refused-client_signature_required-87s-window-closes-2440-identity-and-lifecycle-9-o3)) |
 | 243 | an operator of a stem, or an embedder of a `Provisioner`, that trusts a publisher key it has not bound in `[hosts].publisher_namespaces` (`bind_publishers`); an embedder that mounts `artifact_router` or chooses with `resolve_trusted`; a dashboard or alert on `mycelium_artifact_publisher_unbound_total{at="install"}`, on an unbound key's `contested` count, or on the revisions of `prov.provenance`, `prov.demand_response`, `prov.presence_floor` or `host.install_namespaced`; code that reads `BindingCounts::unbound_installs` | unreleased (#1060, SR5's refusal half): `resolve_trusted` and `artifact_router` `#[deprecated(since = "2.45.0")]` | bind every trusted key to the namespaces it may provide before upgrading; `resolve_bound` and `artifact_router_with_bindings` with the same bindings; read `mycelium_artifact_publisher_unbound_total{at}` (`demand` · `presence` · `publish`) and `BindingCounts::unbound_refused` as refusals | **Yes** for `resolve_trusted` and `artifact_router` (`#[deprecated]`); **no** for the refusal, which happens at run time, though 2.44.0's start warning and counter named every key it refuses ([§243](#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5)) |
 | 244 | an operator or exporter reading the evidence journal or the audit chain, and a tool that counts its `grant.issue`, `grant.refuse` or `grant.revoke` records as the evaluator's decisions; a dashboard on `/stats`; a client sending a grant decision or revocation body over 64 KiB, or asking a grant for a tool name over 1 KiB | unreleased (#911) | nothing, to take the change; tell a refusal before the evaluator by its `checked` (`refused before the evaluator: {code}`); read the new `grant_decisions_refused` counter; keep a decision body under 64 KiB (`413` over it) and a tool name under 1 KiB (`400 tool_name_too_long`) | **No** — new evidence records and a new counter at run time ([§244](#244-a-grant-decision-refused-on-authority-grounds-before-the-evaluator-is-recorded-and-counted-unreleased-911)) |
-| 245 | a reader of `GET /stats` or a dashboard keyed on its fields; an operator of a node with `[persistence]` and an audit sink (a new journal file, and a start refused when it does not read); an operator who deletes kept, unverified audit records to free their slots; an `AuditSink` consumer; code reading `AuditSegments`; a tool that pins `audit.sink` rev 2 | unreleased (#995) | read `audit_held_slots`, `audit_skipped_runs_overflow` and `audit_linked_across_gap` (alert above 0) and `audit_head_journal_failed` and the `start()` logs naming held slots or a journal ahead of the stream; back up `{base_path}/{node}/audit/head.journal`; expect a deleted record's slot to stay skipped; read `linked_across_gap`; read `audit.sink` rev 3 | **No** — a behaviour change at a seal and at `start()`, four `/stats` fields and a field on a `#[non_exhaustive]` struct ([§245](#245-a-slot-of-the-audit-stream-that-holds-anything-but-this-nodes-record-is-never-sealed-at-auditsink-rev-3-promises-one-record-per-seq-unreleased-995)) |
+| 245 | a reader of `GET /stats` or a dashboard keyed on its fields; an operator of a node with `[persistence]` and an audit sink (a new journal file, and a start refused when it does not read); an operator who deletes kept, unverified audit records to free their slots; an `AuditSink` consumer; code reading `AuditSegments`; a tool that pins `audit.sink` rev 2 | unreleased (#995) | read `audit_held_slots`, `audit_skipped_runs_overflow` and `audit_linked_across_gap` (alert above 0) and `audit_head_journal_failed` and `audit_head_journal_stalled` and the `start()` logs naming held slots or a journal ahead of the stream; back up `{base_path}/{node}/audit/head.journal`; expect a deleted record's slot to stay skipped; read `linked_across_gap`; read `audit.sink` rev 3 | **No** — a behaviour change at a seal and at `start()`, six `/stats` fields and a field on a `#[non_exhaustive]` struct ([§245](#245-a-slot-of-the-audit-stream-that-holds-anything-but-this-nodes-record-is-never-sealed-at-auditsink-rev-3-promises-one-record-per-seq-unreleased-995)) |
 | 246 | a dashboard, alert or tool that pins `secure-single-domain` rev 7, `secure-multi-domain` rev 3 or either profile's size (26 and 33); a test or runbook that quotes a profile refusal's full text | unreleased (#1076) | move a pinned revision to rev 8 / rev 4 and a pinned size to 27 / 34; an operator under either profile does nothing: `host.install_namespaced` resolves as `host.install_signed` does, which both profiles already required | **No** — a profile revision that refuses no node the old one admitted; a refusal that already named `host.install_signed` names `host.install_namespaced` beside it ([§246](#246-the-production-profiles-require-hostinstall_namespaced-unreleased-1076)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -11111,8 +11111,15 @@ decode), a record naming another seq or node, or a tombstone. A held slot is nev
   below its checkpoint — on `GET /stats` as **`audit_held_slots`** (new), named in an `error` log.
 - **The head journal.** With `[persistence]` and a sink attached, the drain appends each record's `seq` and content
   hash to `{base_path}/{node}/audit/head.journal`, fsynced, **before** it offers the record to the sink; a record the
-  journal does not take is not offered (counted `audit_sink_unmirrored`); a failed append poisons the journal, so
-  mirroring stops until a restart, said once at `error` and flagged on `/stats` as `audit_head_journal_failed`. Recovery resumes past the highest `seq` the
+  journal does not take is not offered (counted `audit_sink_unmirrored`). A failed append poisons the journal (as does
+  its writer being gone), so mirroring stops until a restart, said once at `error` and flagged on `/stats` as
+  `audit_head_journal_failed`; a full queue or a lost acknowledgement leaves the writer running, so only that record is
+  withheld, counted and warned, and mirroring continues without the flag ([#1088](https://github.com/RichardTathata/mycelium/issues/1088)). A lost
+  acknowledgement can hide a poisoning on the same append; the next record's refusal raises the flag. A hung disk
+  answers nothing, so every error alone reads transient: the records in a row not acknowledged since the last
+  acknowledgement are on `/stats` as `audit_head_journal_unacknowledged_streak`, and at 3 `audit_head_journal_stalled`
+  is set, said once at `error` ("its disk may be hung; mirroring is withheld"), and cleared with the streak by the
+  next acknowledged record — or by a refused append, which sets `audit_head_journal_failed` in their place. Recovery resumes past the highest `seq` the
   journal holds and links to that record, so no `seq` the node offered is signed again whatever the store kept. A
   journal entry that does not decode **refuses `start()`** by name. The journal is compacted to its highest entry
   every 4 096 records.
@@ -11139,9 +11146,12 @@ gossip store, which any member can write and tombstone, and whose write for a se
 disk — hence the journal, fsynced before the offer.
 
 **Who is affected.**
-- A dashboard or alert on `/stats`: four new fields, `audit_held_slots`, `audit_skipped_runs_overflow`,
-  `audit_linked_across_gap` (as last computed: at start and at each segment-by-segment read of the stream) and
-  `audit_head_journal_failed` (a refused append stops mirroring until a restart).
+- A dashboard or alert on `/stats`: six new fields, `audit_held_slots`, `audit_skipped_runs_overflow`,
+  `audit_linked_across_gap` (as last computed: at start and at each segment-by-segment read of the stream),
+  `audit_head_journal_failed` (only a failed append, or the journal's writer gone, stops mirroring until a restart; a
+  lost acknowledgement or a full queue is counted in `audit_sink_unmirrored`, warned, and mirroring continues),
+  `audit_head_journal_unacknowledged_streak` and `audit_head_journal_stalled` (3 records in a row not acknowledged: the
+  disk may be hung; cleared by the next acknowledged record). Alert on both booleans.
 - An operator of a node with `[persistence]` and a sink: a new file under `{base_path}/{node}/audit/`; back it up with
   the rest of the node's data. A damaged one refuses the start.
 - An operator who deletes kept, unverified records (`docs/operations/audit.md` §10): the delete still clears the
@@ -11161,7 +11171,7 @@ node's data forgets what was offered, and restoring it from an older backup roll
 record, one at a time, so a burst faster than the disk's fsync rate raises `audit_sink_unmirrored`.
 
 **Will the compiler tell me?** **No.** A behaviour change at a seal and at `start()` (a new refusal for an unreadable
-journal), four new `/stats` fields, a new public field on a `#[non_exhaustive]` struct and a guarantee revision.
+journal), six new `/stats` fields, a new public field on a `#[non_exhaustive]` struct and a guarantee revision.
 
 - ***Check:*** `cargo test --lib --features compliance,a2a -- a_superseded_slot_is_not_reused_after_a_restart
   recovery_treats_every_slot_not_holding_a_record_of_this_node_as_held
@@ -11169,7 +11179,8 @@ journal), four new `/stats` fields, a new public field on a `#[non_exhaustive]` 
   a_seq_is_not_reused_after_its_record_tombstone_and_checkpoint_are_gone
   a_superseded_slot_leaves_one_linear_chain_without_a_restart held_slots_below_the_head_are_counted_at_recovery
   an_interleaved_plant_keeps_the_run_lists_bounded a_planted_run_of_any_length_leaves_the_node_sealing_and_is_reported
-  recover_chain_head_anchors_at_a_checkpoint_or_reports_the_gap a_superseded_seal_still_reaches_the_sink`.
+  recover_chain_head_anchors_at_a_checkpoint_or_reports_the_gap a_superseded_seal_still_reaches_the_sink`;
+  `cargo test --lib --features compliance,a2a -- head_journal mirroring_resumes_after_a_restart` (#1088).
 - **Code:** `src/agent/audit.rs` (`Slot`, `first_free`, `HeadJournal`, `walk`, `recover_chain_head`),
   `src/agent/lifecycle.rs` (the journal opened at `start()`, the drain), `src/agent/http/node.rs` (`/stats`),
   `src/agent/http/compliance.rs` (`GET /gateway/audit`),

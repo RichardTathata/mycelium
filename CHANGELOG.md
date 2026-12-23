@@ -87,6 +87,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and the node's own stream reads it — and a record after a tail the store lost — as linked across a gap
   (`AuditSegments::linked_across_gap`, `GET /gateway/audit` `segments.linked_across_gap`). New on
   `GET /stats`: `audit_held_slots`, `audit_skipped_runs_overflow`, `audit_linked_across_gap`, `audit_head_journal_failed`; `audit.sink` moves to rev 3.
+- **The audit head journal: a lost acknowledgement no longer stops mirroring, and a hung disk is reported** (#1088,
+  `deprecations.md` §245). Only a poisoned or lost journal writer sets `audit_head_journal_failed` and stops mirroring
+  until a restart; a full queue or a lost acknowledgement withholds only that record (counted in
+  `audit_sink_unmirrored`, warned) and mirroring continues. Three records in a row not acknowledged set the new
+  `GET /stats` `audit_head_journal_stalled`, with one `error` (the disk may be hung); the next acknowledged record
+  clears it. New on `GET /stats`: `audit_head_journal_unacknowledged_streak`, `audit_head_journal_stalled`.
 - **Fixed: a start refused after its binds left the agent half-started** (2026-12-21, #1069; follow-up to #1062). A
   refusal at replay, the grant journals, the startup snapshot, the TLS identity's steps (its journals, a revoked own
   key, the CA commitment) or the bulk trust returned with the agent still `Running`, so a retry was refused as
