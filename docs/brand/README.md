@@ -14,7 +14,7 @@ which is what the library does. Colour carries meaning in the diagrams, so the c
 
 | Role | Face | Where |
 |---|---|---|
-| Display | Martian Mono 500 | The wordmark, page titles and section headings |
+| Display | Martian Mono 500; semi-condensed (87.5% width) below 560 px | The wordmark, page titles and section headings |
 | Body | IBM Plex Sans 400, 600 for emphasis | Running text, navigation, captions |
 | Code and evidence | IBM Plex Mono 400 / 500 | Code, commands, rule ids, `PASS:` lines, labels |
 
@@ -23,10 +23,14 @@ which the pages quote rather than paraphrase. The body face stays plain so long 
 at weight 500 with tracking −0.01em. The wordmark is `mycelium`, lowercase, with the mark at 1.05 em beside it, a
 third of an em from the word. Body text is never smaller than 11 px.
 
+On screens narrower than 560 CSS px, the display face sets at its semi-condensed width (`font-stretch: 87.5%`,
+the `--brand-display-width` token), so long titles wrap in fewer lines; wider screens use the normal width. It is the
+same family and weight, so the wordmark and headings keep their shape.
+
 The three families are on Google Fonts:
 
 ```html
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Martian+Mono:wght@400;500;600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Martian+Mono:wdth,wght@87.5..100,400..600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
 ```
 
 Each stack in `tokens.css` falls back to a system face, so a page without the web fonts still reads.
@@ -121,7 +125,7 @@ Every other rule, divider and border is a straight hairline in `line`.
 
 ## Open points
 
-- Test the longest real page titles at 360 px. If third-level headings wrap badly in Martian Mono, set them in the
-  body face.
+- Test the longest real page titles at 360 px with the semi-condensed width. If third-level headings still wrap
+  badly in Martian Mono, set them in the body face.
 - Check the olive tip's visibility in light mode on real screens, at its lightened value.
 - Refine the mark's curves in a later pass.
