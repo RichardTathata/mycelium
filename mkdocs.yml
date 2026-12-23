@@ -89,6 +89,8 @@ extra_css:
 extra_javascript:
   - path: assets/flow-player.js
     type: module
+  - path: assets/flow-text.js
+    type: module
 
 markdown_extensions:
   - admonition
