@@ -25,6 +25,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`examples/units/*`, the coop `provisioning` demo and hand-wired installs, `first_stem_fleet`; #1072), so none
   of them is refused. *Check:* `cargo test -p mycelium-wasm-host
   --features stem,gateway --lib -- an_unbound_trusted_publisher_is_refused_at_every_door`.
+- **Both production profiles require `host.install_namespaced`** (#1076; `docs/guide/deprecations.md` §246):
+  `secure-single-domain` rev 8 (27 ids) and `secure-multi-domain` rev 4 (34). Since #1060 the guarantee resolves on
+  exactly what `host.install_signed` does, which both profiles already required, so no node the old revisions admitted
+  is refused. A stem refused for `accept_unsigned` now names both ids, and `doctor` prints the new revision.
+  **Upgrade:** move a pinned revision to rev 8 / rev 4. *Check:* `cargo test --lib --features compliance,a2a --
+  the_secure_profiles_required_set_is_pinned the_production_profiles_require_install_namespaced`.
 
 - **AgentFacts signatures verify over RFC 8785 (JCS) as well as `serde_json`'s rendering; the legacy form is
   counted** (#933, `docs/guide/deprecations.md` §248). The edge document (`SignedFacts`, `claim`) and each gossiped CRDT
@@ -53,6 +59,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   edge `unhostable entry`, and a `[[presence]]` floor it would fill `presence unhostable`. Since #1060 such a host
   installs nothing (`docs/guide/deprecations.md` §243). The co-op fixture's depots bind their key. *Check:*
   `cargo test --lib -- a_host_whose_trusted_keys_bind_nothing_hosts_nothing`.
+- **A unit file whose `[hosts]` key is not `ed25519:<64 hex>` is refused at load, by every reader** (#1086;
+  `docs/guide/deprecations.md` §252). A placeholder such as `ed25519:coop-ci`, white space around a key or an
+  `ED25519:` prefix, in `trusted_publishers`, `operator_publishers`, `trusted_reviewers` or a `publisher_namespaces`
+  key, is refused naming the field, in the stem's words. Before, wire-check read a placeholder bound to an identical
+  placeholder as a host, and a stem refused the same file at start (apart from a `+` sign before a digit, which the
+  stem's parser took and every loader now refuses: `+f` = `0f`). Now `wire-check`, `test --faults`, `mycelium
+  declare`, `POST /gateway/units/declare` (400 `invalid unit file`, was 422 `hosting sections`) and a stem's SIGHUP
+  reload (which now applies nothing) refuse it too. Relaxed beside it: an operator key is compared with the trusted
+  keys as a key, so two spellings of one key load. wire-check counts no placeholder host or reviewer in a `Unit`
+  built in code. The co-op fixture `tests/fixtures/units/coop/depot-{a,b}.toml` now carries real test keys.
+  *Check:* `cargo test --lib -- a_hosts_key_that_is_not_an_ed25519_key_is_refused_by_name` and
+  `cargo test --test wire_check_fixtures`.
 
 ### Fixed
 
@@ -81,6 +99,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and the node's own stream reads it — and a record after a tail the store lost — as linked across a gap
   (`AuditSegments::linked_across_gap`, `GET /gateway/audit` `segments.linked_across_gap`). New on
   `GET /stats`: `audit_held_slots`, `audit_skipped_runs_overflow`, `audit_linked_across_gap`, `audit_head_journal_failed`; `audit.sink` moves to rev 3.
+- **The audit head journal: a lost acknowledgement no longer stops mirroring, and a hung disk is reported** (#1088,
+  `deprecations.md` §245). Only a poisoned or lost journal writer sets `audit_head_journal_failed` and stops mirroring
+  until a restart; a full queue or a lost acknowledgement withholds only that record (counted in
+  `audit_sink_unmirrored`, warned) and mirroring continues. Three records in a row not acknowledged set the new
+  `GET /stats` `audit_head_journal_stalled`, with one `error` (the disk may be hung); the next acknowledged record
+  clears it. New on `GET /stats`: `audit_head_journal_unacknowledged_streak`, `audit_head_journal_stalled`.
 - **Fixed: a start refused after its binds left the agent half-started** (2026-12-21, #1069; follow-up to #1062). A
   refusal at replay, the grant journals, the startup snapshot, the TLS identity's steps (its journals, a revoked own
   key, the CA commitment) or the bulk trust returned with the agent still `Running`, so a retry was refused as
@@ -104,6 +128,52 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   takes over 5 s to exit — `wal.bin`'s ownership until the writer exits. No upgrade note: no configuration or API
   changes; `AlreadyRunning` now means a running or starting agent (`docs/guide/error-handling.md`). Regression tests
   in `src/agent/start_refusal_tests.rs`, each seen failing on the unfixed code or with its fix planted off.
+
+### Documentation, tests and CI
+
+- **CI flake: six examples bound fixed default ports inside the ephemeral range** (2026-12-22, #1092). Examples only;
+  no library change. `identity_one_record` failed with `AddrInUse` on 127.0.0.1:57500 in a Test-job run: with `PORT`
+  unset it bound 57500 and 57501, inside Linux's ephemeral range (32768–60999), which the lib suites' outbound
+  connections had filled with source ports and TIME_WAIT sockets. `coordination_integrity`, `auditor_questions`,
+  `mcp_tool_authority`, `a2a_skill_authority` and `composed_commit` had the same shape. Unset, each port now comes from
+  `tests/support/ports.rs`'s `alloc_port`, one call per port; `PORT` still pins the port (and, in the two-port
+  examples, the next one up). New gate rule R8 in `scripts/check-port-release.py` refuses a literal in that range
+  used as a port in an `examples/` file; the demos whose port is a documented address are baselined with their
+  reasons.
+- **The port gate reads `PORT2`, camelCase port names and more example defaults** (2026-12-22, #1094). CI gate only.
+  R8 read `port` only when neither side was a letter or a digit, so `PORT2`, `port2`, `gossipPort` and `httpPortBase`
+  escaped it; it now reads them, and still not `report`, `REPORT`, `Export`, `ports`, `maxPorts` or `portal`. R8 also
+  reads a typed `let gossip_port: u16 = N`, `unwrap_or(Nu16)`, `unwrap_or(N_u16)`, `unwrap_or_else(|| N)` and
+  `unwrap_or_else(|_| "N".into())`. R7's name matcher missed camelCase `…Port` names the same way and now reads them;
+  R7, as before, reads any name in which `port` starts the name or follows `_`, whatever follows (`ports`, `portal`),
+  and its camelCase reading is as wide (`maxPorts`). Neither reads a `Port` after an uppercase acronym (`HTTPPort`) or
+  `httpPORT`, as the script states. No new site on `main`. The self-test plants each escaped form, seen unnamed by
+  the old matchers.
+- **The SDKs' artifact docs name the publish route's two namespace refusals** (2026-12-22, #1080). Docs and tests
+  only, `mycelium-py` and `mycelium-ts`; no version bump and no behaviour change (both SDKs already pass the gateway's
+  `error` through as `ArtifactError.kind`). The module docs of `mycelium.artifacts` and `mycelium/artifacts` listed
+  the 403s of `POST /gateway/artifacts/publish` without `reserved_namespace` (SR9, deprecations §235) and
+  `namespace_not_bound` (SR5, §240 and §243); the Python doc also lacked `insufficient scope`, which the TypeScript
+  doc named. Both now name all three and say the name depends on the node's version: `reserved_namespace`, and
+  `namespace_not_bound` for a key bound nowhere, are answered from 2.45.0 (§243); a 2.44.0 node writes a line from a
+  key bound nowhere, or one naming a plumbing mark inside its signer's own namespace, and names a reserved line from
+  a key bound elsewhere `namespace_not_bound` (from a librarian's own key, `409 librarian-managed signer`). Both docs
+  also stop calling `503 not written` an oversized line: a body over the route's limit is refused `413` before the
+  route runs and arrives as `http-413`; they name `401 authentication required` too. A new `mycelium-py` test reads
+  `gw_publish`'s refusals from the route's source and fails when either SDK's module doc leaves one out (seen
+  failing on the old docs, naming the two kinds); each SDK's refusal test pins both kinds, their 403 and `detail`.
+- **The fleet-history tests' evidence journal is in memory, so their verdicts no longer depend on fsync latency**
+  (#926). Test builds only; no runtime change. A history-limited verdict is decided on the journal's acknowledged
+  records, so on a real file it depended on `sync_data` finishing inside the journal's 5 s acknowledgement wait under
+  either profile, on multi-thread runtimes. `node_with`, the MCP door test's nodes and the k2-bounds node in
+  `src/agent/fleet_history_tests.rs` now open `EvidenceJournal::in_memory_for_test(Strict)` (over a test-only
+  `Journal::in_memory`), which acknowledges each append at once and in order and keeps the `Strict` profile; the two
+  tests that read the records do so through `records_for_test`. Durability stays tested on real files in
+  `src/agent/journal.rs` and with `EvidenceJournal::stalled`. Under a planted 6 s stall before each journal's first
+  append, 31 of the module's 54 tests failed before and all pass after (six runs). The sooner answer exposed a race in
+  `a_forged_time_in_a_live_members_entry_is_scrubbed_by_its_owner` (1 of 4 module runs): a forgery written before the
+  owner's entry reached the forger could carry the earlier stamp and lose to it; the test now waits for that entry
+  first.
 
 ## [2.44.0] — 2026-12-21
 

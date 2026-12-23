@@ -109,6 +109,18 @@ runs it, and the [sixth tutorial](../guide/tutorials/06-declared-versus-observed
   does one in a node configuration's `[topology_policies.<group>]` — the node configuration's unknown-key policy is not
   changed here (*not built*). This is the page for those refusals; [model
   serving](model-serving.md)'s `while_live` line stays true (it names `ns` and `name`).
+- **A key that is not a key is refused at load** ([§252](../guide/deprecations.md#252-a-hosts-key-that-is-not-an-ed25519-key-is-refused-at-load-by-every-reader-unreleased-1086),
+  #1086): every entry of `[hosts]`' `trusted_publishers`, `operator_publishers` and `trusted_reviewers`, and every
+  `publisher_namespaces` key ([unit-file § hosts](../reference/unit-file.md#hosts)), is `ed25519:<64 hex>` — the
+  lower-case prefix, no white space, 64 hex digits — or the unit is refused naming the field, in the stem's words. Before,
+  wire-check read `trusted_publishers = ["ed25519:coop-ci"]` beside an identical binding as a host, and a stem refused
+  the same file at start; now wire-check, `test --faults`, `mycelium declare`, `units/declare` (400 `invalid unit file`)
+  and the stem read it one way. An operator key is compared with the trusted keys as a key, so two spellings of one key
+  load; and wire-check counts no placeholder host or reviewer even in a `Unit` built in code and never validated
+  (`a_hosts_key_that_is_not_an_ed25519_key_is_refused_by_name`,
+  `an_operator_key_spelled_in_the_other_case_is_the_trusted_key`, `the_load_time_key_parser_agrees_with_publisher_key_parse`,
+  `a_placeholder_key_in_an_unvalidated_unit_hosts_and_accepts_nothing`,
+  `the_coop_fixture_with_placeholder_keys_is_refused_by_the_loader`).
 - **Who enforces a `[[rule]]` at run time:** a node whose configuration has an `[authority]` table builds its
   evaluator from its own unit's `[[rule]]`s ([declared authority](declared-authority.md)); a stem without one logs
   them, and an SDK agent reports them in `not_enforced`. `[[mandate]]` is read by the check only.

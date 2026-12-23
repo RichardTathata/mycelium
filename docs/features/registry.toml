@@ -490,6 +490,8 @@ example = "compare_stem_observations"
 # agent reports them in `not_enforced` (unit-file.md § Who reads which section). The page says so.
 ids = ["concept:unit-file", "concept:wire-check", "concept:wiring-report", "concept:lane", "unit:[[lane]]",
        "unit:[[mandate]]", "unit:[[rule]]"]
+# #1086: the loader refuses a `[hosts]` key that is not `ed25519:<64 hex>`; `[hosts]` is demand provisioning's.
+links = ["unit:[hosts]"]
 
 # Reasoning and companions
 
@@ -630,7 +632,7 @@ page = "guarantee-report.md"
 example = "none"
 example_watch = ["guarantee_report"]
 ids = ["concept:guarantee-report"]
-# The profiles' revisions that require them: secure-single-domain rev 7, secure-multi-domain rev 3 (SR3).
+# The profiles' revisions that require them: secure-single-domain rev 7 and later, secure-multi-domain rev 3 and later (SR3).
 links = ["guarantee:host.component_bounded", "guarantee:stem.activation_confined"]
 
 [[feature]]

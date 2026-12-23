@@ -995,7 +995,7 @@ jobs:
           bash fleet.sh stop
           for n in foodbank-gw foodbank-1 kitchen-gw kitchen-1; do
             bash fleet.sh doctor "$n" > "doctor-$n.log"
-            grep -q '^profile: secure-multi-domain rev 3$' "doctor-$n.log"
+            grep -q '^profile: secure-multi-domain rev 4$' "doctor-$n.log"
             grep -q '^start(): would start$' "doctor-$n.log" || { cat "doctor-$n.log"; exit 1; }
           done
           # A domain's signing seed is read by its gateway alone: with it gone, the members still build and would start,

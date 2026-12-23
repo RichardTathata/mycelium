@@ -515,7 +515,7 @@ impl GossipAgent {
     }
 
     /// [`Self::require_activation_assessor`] against a given profile — its test seam (a profile built in a test).
-    /// `secure-single-domain` rev 7 and `secure-multi-domain` rev 3 require both `stem.activation_*` ids (SR3).
+    /// `secure-single-domain` rev 7 and `secure-multi-domain` rev 3 (and later) require both `stem.activation_*` ids (SR3).
     pub(crate) fn require_activation_assessor_under(&self, profile: &super::guarantee::Profile, what: &'static str) -> Result<(), GossipError> {
         if self.task_ctx.activation_assessor.get().is_some_and(Option::is_some) {
             return Ok(());
@@ -562,7 +562,8 @@ impl GossipAgent {
     }
 
     /// [`Self::require_host_policy`] against a given profile — the seam its refusal is tested through with a profile
-    /// built in a test. `secure-single-domain` rev 7 and `secure-multi-domain` rev 3 require the `host.*` ids (SR3).
+    /// built in a test. `secure-single-domain` rev 7 and `secure-multi-domain` rev 3 require the `host.*` ids (SR3);
+    /// rev 8 / rev 4 add `host.install_namespaced` (#1076).
     pub(crate) fn require_host_policy_under(&self, profile: &super::guarantee::Profile, what: &'static str) -> Result<(), GossipError> {
         if attached(&self.task_ctx).is_some() {
             return Ok(());
@@ -829,7 +830,8 @@ mod tests {
     }
 
     /// Under a profile that requires a `host.*` id, a host with no policy is refused, naming the profile, the ids and
-    /// the call to make. Both production profiles require them since SR3's revision (rev 7 / rev 3); `dev` does not.
+    /// the call to make. Both production profiles require them since SR3's revision (rev 7 / rev 3), and
+    /// `host.install_namespaced` since rev 8 / rev 4 (#1076); `dev` does not.
     #[test]
     fn a_requiring_profile_refuses_a_host_without_a_policy() {
         let requiring = Profile { name: "p", revision: 7, required: &["mesh.tls", "host.component_bounded", "host.install_signed"], about: "" };
@@ -842,6 +844,47 @@ mod tests {
         for p in [&crate::agent::guarantee::SECURE_SINGLE_DOMAIN, &crate::agent::guarantee::SECURE_MULTI_DOMAIN] {
             assert!(profile_requires_host(p), "{} rev {} requires the host ids (SR3)", p.name, p.revision);
             assert!(profile_requires_activation(p), "{} rev {} requires the activation ids (SR3)", p.name, p.revision);
+            assert!(p.required.contains(&"host.install_namespaced"), "{} rev {} requires host.install_namespaced (#1076)", p.name, p.revision);
+        }
+    }
+
+    /// #1076: **both production profiles require `host.install_namespaced`** (`secure-single-domain` rev 8,
+    /// `secure-multi-domain` rev 4, `deprecations.md` §246), and **the new revision refuses no node the old one
+    /// admitted**: over a matrix of capability-host postures, each profile's `host.*` requirements and the same set
+    /// without `host.install_namespaced` (rev 7's / rev 3's) give the same verdict. It holds because the two install
+    /// guarantees resolve on the same fields; a later revision of `install_namespaced` that reads more (bindings again,
+    /// as rev 1 did) fails here before it can refuse a node a profile admits. Seen failing first on `main` at
+    /// `549b7a6b` at the `contains` assertion (rev 7 / rev 3 do not name the id); the equal-verdict half seen failing
+    /// with `install_namespaced` planted back to rev 1's reading (`not_configured` while a trusted key is unbound).
+    #[test]
+    fn the_production_profiles_require_install_namespaced_and_refuse_no_node_rev7_admitted() {
+        let (a, b) = (format!("ed25519:{}", "ab".repeat(32)), format!("ed25519:{}", "cd".repeat(32)));
+        let two = HostsDecl { trusted_publishers: vec![a.clone(), b.clone()], ..bounded_hosts() };
+        let bind = |keys: &[&String]| keys.iter().map(|k| (k.to_string(), vec!["text".to_string()])).collect();
+        let mut reports = vec![("no policy attached", agent(GossipConfig::default()).guarantee_report())];
+        for (decl, what) in [
+            (HostsDecl { trusted_publishers: vec![], accept_unsigned: true, ..two.clone() }, "accept_unsigned, no key"),
+            (HostsDecl { accept_unsigned: true, ..two.clone() }, "accept_unsigned with keys"),
+            (HostsDecl { trusted_publishers: vec![], ..two.clone() }, "no trusted key"),
+            (HostsDecl { publisher_namespaces: bind(&[]), ..two.clone() }, "no key bound"),
+            (HostsDecl { publisher_namespaces: bind(&[&a]), ..two.clone() }, "one key unbound"),
+            (HostsDecl { publisher_namespaces: bind(&[&a, &b]), ..two.clone() }, "every key bound"),
+            (HostsDecl { kinds: vec!["blob".into()], fuel_per_call: None, ..two.clone() }, "a blob-only host"),
+        ] {
+            reports.push((what, attached(bounded(&decl))));
+        }
+        for p in [&crate::agent::guarantee::SECURE_SINGLE_DOMAIN, &crate::agent::guarantee::SECURE_MULTI_DOMAIN] {
+            assert!(p.required.contains(&"host.install_namespaced"), "{} rev {} requires host.install_namespaced", p.name, p.revision);
+            let host_ids = |without: Option<&str>| -> &'static [&'static str] {
+                let ids: Vec<&'static str> = p.required.iter().copied().filter(|id| HOST_GUARANTEE_IDS.contains(id) && Some(*id) != without).collect();
+                Box::leak(ids.into_boxed_slice())
+            };
+            let now = Profile { name: p.name, revision: p.revision, required: host_ids(None), about: "" };
+            let before = Profile { name: p.name, revision: p.revision - 1, required: host_ids(Some("host.install_namespaced")), about: "" };
+            for (what, r) in &reports {
+                let (n, b) = (crate::agent::guarantee::check(r, &now), crate::agent::guarantee::check(r, &before));
+                assert_eq!(n.is_ok(), b.is_ok(), "{} rev {} and rev {} disagree on {what}: {n:?} / {b:?}", p.name, now.revision, before.revision);
+            }
         }
     }
 

@@ -28,20 +28,35 @@ Shapes named. Each bind is read with the next six lines joined, so a rustfmt cha
       `--port NNNNN`, `-p NNNNN`, and in `.yml`/`.yaml` a compose mapping `"NNNNN:8080"`). That band is
       `alloc_port`'s; a harness hard-codes ports below 16000.
   R7  The same band in a `.rs` file, in a port context (#904): `NodeId::new(host, N…)` and `SocketAddr::new(ip, N)`,
-      read with the next four lines joined so a call rustfmt splits is seen; a name with `port` as a word in it given
-      the number by `=` or as a struct field (`bind_port = N`, `let port: u16 = N + …`, `bind_port: N`,
-      `http_port: Some(N)`); a `u16` binding (`let base: u16 = N + pid % 400`); a line deriving it from
+      read with the next four lines joined so a call rustfmt splits is seen; a port name given the number by `=` or
+      as a struct field (`bind_port = N`, `let port: u16 = N + …`, `bind_port: N`, `http_port: Some(N)`). R7, as
+      before, reads any name in which `port` (any case) starts the name or follows `_`, whatever follows it
+      (`port`, `PORT2`, `bind_port`, and also `ports`, `portal`, `max_ports`); since #1094 also a camelCase `Port`
+      after a name starting with a lowercase letter, again whatever follows (`gossipPort`, and also `maxPorts`,
+      `supportPortal`, `reportPort`). Not read: `report`, `reportInterval`, `exportLimit`, a `Port` after an uppercase
+      acronym (`HTTPPort`), an uppercase `PORT` after a lowercase letter (`httpPORT`) and a name starting with a
+      capital (`GossipPort`). Also: a `u16` binding (`let base: u16 = N + pid % 400`); a line deriving it from
       `process::id()`; an address `127.0.0.1:N` / `localhost:N` in a string, or a literal formatted into
       `"…127.0.0.1:{}"`; an env default `("PORT_BASE", N)`; a tuple `("127.0.0.1", N)` or `(Ipv4Addr::…, N)`;
       `--port N`. Underscored literals (`20_000`) count. A port a test listens on comes from
       `alloc_port`; a ghost it dials from `test_util::refusing_port` (15700..15799); a `NodeId` that is only an
       identifier takes a literal in that refusing band, so a dial to it, should one ever happen, is refused.
   R8  A literal in Linux's ephemeral range, 32768..60999, used as a port in a `.rs` file under an `examples/`
-      directory (#1092): `unwrap_or(N)` on a line that names a port (`env::var("PORT")…unwrap_or(57500)`),
-      `const …PORT…: u16 = N`, or a `…port…` name given it (`bind_port = N`, `bind_port: N`, `http_port: Some(N)`).
-      "Names a port" means `port` is a whole segment, bounded by a non-alphanumeric or `_` (`PORT`, `bind_port`,
-      `BASE_PORT`, `PORT_N0`), not `report`, `export`, `transport` or `ports`. A `u16` const with a `PORT` segment
-      is read as a port whatever follows it, `PORT_TIMEOUT_MS` included: the gate reads names, not meanings.
+      directory (#1092): a default on a line that names a port (`env::var("PORT")…unwrap_or(57500)`, also
+      `unwrap_or(57500u16)`, `unwrap_or(57500_u16)`, `unwrap_or_else(|| 57500)` and
+      `unwrap_or_else(|_| "57500".into())`),
+      `const …PORT…: u16 = N`, or a `…port…` name given it (`bind_port = N`, `let gossip_port: u16 = N`,
+      `bind_port: N`, `http_port: Some(N)`). "Names a port" means a `port` segment: `port`, `Port` or `PORT` with no
+      letter before it and no letter after it, a digit or `_` allowed (`PORT`, `PORT2`, `port2`, `bind_port`,
+      `BASE_PORT`, `PORT_N0`), or a camelCase `Port` after a lowercase letter or digit (`gossipPort`,
+      `httpPortBase`; #1094). Not `report`, `REPORT`, `export`, `Export`, `transport`, `ports`, `maxPorts` or
+      `portal` (R8 only; R7 reads the last three). Not read either: a `Port` after an uppercase acronym (`HTTPPort`,
+      `TCPPort`) and an uppercase `PORT` after a lowercase letter (`httpPORT`); a default in a closure with a body
+      block (`unwrap_or_else(|| { 57500 })`), cast (`unwrap_or(57500 as u16)`), built
+      (`unwrap_or_else(|_| String::from("57500"))`) or computed (`unwrap_or(BASE + 1)`); review covers those. A `u16`
+      const with a `PORT` segment is read as a port whatever follows it, `PORT_TIMEOUT_MS` included, and so is a
+      port-named `let` or field of any type (`let port_count: usize = 40000`, `let max_port: u32 = 60999`): the gate
+      reads names, not meanings.
       An example CI runs after the lib suites finds that range full of their source ports and TIME_WAIT sockets,
       so its start fails with `AddrInUse`. Unset, an example's port comes from `tests/support/ports.rs`. A demo
       whose port is a documented address (a container's seed, a peer list, a browser URL) is baselined with that
@@ -96,8 +111,9 @@ COMPOSE = re.compile(r"(?:^|[\s\"'\[,])(1[6-9]\d{3}|2\d{4}|3[01]\d{3}):\d{1,5}(?
 # R7: a literal in 16000..32000 (underscores allowed) in a Rust port context.
 BAND = r"(?<![\w.])(1[6-9]_?\d{3}|2\d_?\d{3}|3[01]_?\d{3})(?![\d_])"
 ADDR = r"(?:127\.0\.0\.1|0\.0\.0\.0|localhost|\[::1?\])"
-# A name with `port` as a word in it (`port`, `bind_port`, `PORT_BASE`, not `report`).
-PORT_NAME = r"\b(?:\w*_)?(?i:port)\w*"
+# A name with `port` as a word in it (`port`, `bind_port`, `PORT_BASE`, `PORT2`, camelCase `gossipPort`; not `report`
+# or `reportInterval`).
+PORT_NAME = r"\b(?:\w*_|[a-z]\w*(?=Port))?(?i:port)\w*"
 # Read over the call's line and the next RS_JOIN, so a call rustfmt splits over lines is seen; a match counts on the
 # line the call starts on.
 RS_JOIN = 4
@@ -117,16 +133,21 @@ RS_PORT = [re.compile(p) for p in (
     r"--port(?:[= ]|\"\s*,\s*\")" + BAND,
 )]
 # R8: a 5-digit literal (the range is checked numerically) in an example's port context.
-EPH = r"(?<![\w.])(\d{2}_?\d{3})(?![\d_])"
+EPH = r"(?<![\w.])(\d{2}_?\d{3})(?!\d|_\d)"  # a type suffix may follow: `57500_u16`
 EPH_LO, EPH_HI = 32768, 60999
-# `port` as a whole segment of a name, bounded by a non-alphanumeric or `_`: `PORT`, `bind_port`, `BASE_PORT`,
-# `PORT_N0`; not `report`, `export`, `transport` or `ports`.
-PORT_SEG = r"(?<![^\W_])(?i:port)(?![^\W_])"
+# `port` as a segment of a name: `PORT`, `Port` or `port` with no letter before it and no letter after it (a digit or
+# `_` may follow: `PORT2`, `port2`, `bind_port`, `BASE_PORT`, `PORT_N0`), or a camelCase `Port` after a lowercase letter
+# or digit with no lowercase letter after it (`gossipPort`, `httpPortBase`); not `report`, `REPORT`, `Export`,
+# `transport`, `ports`, `PORTS`, `maxPorts` or `portal`. (#1094: the old lookarounds refused every alphanumeric on
+# either side, so a digit after `port` and a letter of either case before it both escaped.)
+PORT_SEG = r"(?:(?<![A-Za-z])(?:PORT(?![A-Za-z])|[Pp]ort(?![a-z]))|(?<=[a-z0-9])Port(?![a-z]))"
 PORT_WORD = r"\b\w*" + PORT_SEG + r"\w*"
 RS_EPH = [re.compile(p) for p in (
-    PORT_SEG + r"[^;]*?\.unwrap_or\(\s*" + EPH + r"\s*\)",
+    # `unwrap_or(N)`, `unwrap_or(Nu16)`, `unwrap_or(N_u16)`, `unwrap_or_else(|| N)`, `unwrap_or_else(|_| "N".into())`
+    PORT_SEG + r"[^;]*?\.unwrap_or(?:_else)?\(\s*(?:\|[^|]*\|\s*)?\"?" + EPH
+    + r"(?:_?u16)?\"?\s*(?:\)|\.(?:into|to_string|to_owned)\(\))",
     r"\b(?:const|static)\s+" + PORT_WORD + r"\s*:\s*u16\s*=\s*" + EPH,
-    PORT_WORD + r"\s*(?:=|:)\s*(?:Some\(\s*)?" + EPH,
+    PORT_WORD + r"\s*(?:(?::\s*[\w:<>]+\s*)?=|:)\s*(?:Some\(\s*)?" + EPH,
 )]
 FIXED = re.compile(r"(?:(?i:port)\w*[\"']?\s*[=:]\s*[\"']?(?:\$\{\w+:-)?|--port[= ]|\s-p\s+|:)"
                    r"(1[6-9]\d{3}|2\d{4}|3[01]\d{3})(?!\d)")
@@ -468,6 +489,19 @@ PLANTS = {
     # baselined with its reason
     "examples/r8_port_timeout.rs": ('const PORT_TIMEOUT_MS: u16 = 40000;\nfn main() {}\n', "R8"),
     "coop/examples/r8_http_port.rs": ('fn main() {\n    let c = Cfg { http_port: Some(60999), ..Default::default() };\n}\n', "R8"),
+    # #1094: a digit after `port` and a camelCase `…Port` name each escaped R8 (one plant per R8 pattern and form)
+    "examples/r8_port_digit_const.rs": ('const PORT2: u16 = 57001;\nfn main() {}\n', "R8"),
+    "examples/r8_port_digit_unwrap.rs": ('fn main() {\n    let port2: u16 = env.unwrap_or(57001);\n}\n', "R8"),
+    "examples/r8_camel_unwrap.rs": ('fn main() {\n    let gossipPort = x.unwrap_or(57000);\n}\n', "R8"),
+    "examples/r8_camel_field.rs": ('fn main() {\n    cfg.httpPortBase = 40000;\n}\n', "R8"),
+    # #1095's review: a typed `let`, a suffixed literal and an `unwrap_or_else` default each escaped R8
+    "examples/r8_typed_let.rs": ('fn main() {\n    let gossip_port: u16 = 57500;\n}\n', "R8"),
+    "examples/r8_unwrap_or_suffix.rs": ('fn main() {\n    let p = env_port.unwrap_or(57500u16);\n}\n', "R8"),
+    "examples/r8_unwrap_or_underscore_suffix.rs": ('fn main() {\n    let p = env_port.unwrap_or(57500_u16);\n}\n', "R8"),
+    "examples/r8_unwrap_or_else.rs":('fn main() {\n    let p = env_port.unwrap_or_else(|| 57500);\n}\n', "R8"),
+    "examples/r8_unwrap_or_else_str.rs": ('fn main() {\n    let p: String = env::var("PORT").unwrap_or_else(|_| "57500".into());\n}\n', "R8"),
+    # #1094: R7's sibling matcher missed a camelCase `…Port` name too
+    "r7_camel_port.rs": ('fn f() {\n    let gossipPort = 20000;\n}\n', "R7"),
     "rv2_attr_fn.rs": ('#[tokio::test] async fn x() {\n    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();\n    l.local_addr().unwrap().port()\n}\n', "R2"),
 }
 # Attribution: (file, body, expected symbol of its one site).
@@ -498,12 +532,21 @@ CLEAN = {
     # #1092: the plant above with its literal removed; numbers that are not ports, or outside the range; not an example
     "examples/r8_clean.rs": ('fn main() {\n    let base: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or_else(ports::alloc_port);\n'
                              '    let t = timeout_ms.unwrap_or(40000);\n    const HTTP_PORT: u16 = 8090;\n    cfg.bind_port = 32767;\n'
-                             '    let p = env_port.unwrap_or(61000);\n    // unwrap_or(57500) on PORT, in a comment\n}\n'),
+                             '    let p = env_port.unwrap_or(61000);\n    // unwrap_or(57500) on PORT, in a comment\n'
+                             # #1095's review: the widened routes, with no port name or a number outside the range
+                             '    let t = timeout_ms.unwrap_or_else(|| 40000);\n    let n: u32 = 40000;\n'
+                             '    let q = env_port.unwrap_or(61000u16);\n    let r = env_port.unwrap_or_else(|_| "8090".into());\n}\n'),
     # #1093's review, round 2: `port` inside another word, or `ports`, is not a port name
     "examples/r8_not_port_words.rs": ('fn main() {\n    let every = cfg.report_interval.unwrap_or(40000);\n'
                                       '    let retries: u32 = std::env::var("RETRIES").ok().and_then(|v| v.parse().ok()).unwrap_or(40000);\n'
                                       '    let limit = cfg.export_limit.unwrap_or(50000);\n    let buf = opts.transport_buf.unwrap_or(40960);\n'
-                                      '    cfg.max_ports = 40000;\n}\n'),
+                                      '    cfg.max_ports = 40000;\n'
+                                      # #1094: a plural, a longer word, and `port` inside an uppercase or capitalised word
+                                      '    const BASE_PORTS: u16 = 40000;\n    let p = cfg.portal.unwrap_or(40000);\n'
+                                      '    let x = REPORT.unwrap_or(40000);\n    let y = Export.unwrap_or(40000);\n'
+                                      '    cfg.maxPorts = 40000;\n}\n'),
+    # #1094: R7's camelCase reading does not take `port` inside another word
+    "rs_not_camel_ports.rs": ('fn f() {\n    cfg.reportInterval = 20000;\n    cfg.exportLimit = 20000;\n}\n'),
     "src/r8_not_an_example.rs": ('fn f() {\n    let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(57500);\n}\n'),
     "low.sh": ('PORT=15400\nGATEWAY="http://localhost:9050"\n# alloc_port uses 16000..32000\n'),
 }

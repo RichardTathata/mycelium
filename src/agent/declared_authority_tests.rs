@@ -426,12 +426,15 @@ async fn secure_node_toml(root: &Path, profile: &str) -> (PathBuf, NodeId) {
 #[tokio::test]
 async fn a_node_without_a_stem_reads_the_activation_ids_not_applicable() {
     use crate::agent::guarantee::{check, profile_named};
-    const SR3_IDS: [&str; 5] =
-        ["host.component_bounded", "host.component_no_ambient", "host.install_signed", "stem.activation_confined", "stem.activation_egress"];
-    for (profile, rev) in [("secure-single-domain", 7), ("secure-multi-domain", 3)] {
+    // SR3's five, and #1076's `host.install_namespaced` (rev 8 / rev 4, `deprecations.md` §246).
+    const HOSTED_IDS: [&str; 6] = [
+        "host.component_bounded", "host.component_no_ambient", "host.install_signed", "host.install_namespaced",
+        "stem.activation_confined", "stem.activation_egress",
+    ];
+    for (profile, rev) in [("secure-single-domain", 8), ("secure-multi-domain", 4)] {
         let p = profile_named(profile).unwrap();
         assert_eq!(p.revision, rev, "{profile}");
-        for id in SR3_IDS {
+        for id in HOSTED_IDS {
             assert!(p.required.contains(&id), "{profile} rev {} requires {id}", p.revision);
         }
         for embedded in [true, false] {
@@ -453,8 +456,8 @@ async fn a_node_without_a_stem_reads_the_activation_ids_not_applicable() {
             let r = a.guarantee_report();
             check(&r, p).expect("the profile's check passes");
             assert_eq!(r.profile.as_ref().map(|q| (q.name, q.revision)), Some((profile, rev)));
-            for sr3 in SR3_IDS {
-                assert_eq!(r.entry(sr3).map(|e| e.resolution.state()), Some("not_applicable"), "{profile}: {sr3}");
+            for id in HOSTED_IDS {
+                assert_eq!(r.entry(id).map(|e| e.resolution.state()), Some("not_applicable"), "{profile}: {id}");
             }
             assert!(!r.unresolved().contains(&"host.os_bounded"), "no host: the OS bound is moot, not unresolved");
             a.shutdown().await;

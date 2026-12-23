@@ -223,7 +223,7 @@ impl Journal {
         stream: &'static str,
         hooks: Hooks,
     ) -> Result<Arc<Self>, std::io::Error> {
-        let Hooks { fault, trace, crash } = hooks;
+        let Hooks { fault, stall, trace, crash } = hooks;
         let path = path.to_path_buf();
         // Every directory this creates has its entry synced in the one above it, and once the file
         // exists the directory naming it is synced — on every open, before the writer is spawned, so
@@ -293,6 +293,15 @@ impl Journal {
                         continue;
                     }
                 };
+                // A test's stall (#1088): the append is dropped unanswered and nothing is written, so the caller reads
+                // `DeliveryUnknown` at once and the writer stays healthy. Checked first, so a stalled append neither
+                // consumes a set `fault` nor reaches the poisoned refusal below.
+                if stall.as_deref().is_some_and(|s| {
+                    s.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
+                }) {
+                    drop(ack);
+                    continue;
+                }
                 if let Some(why) = &poisoned {
                     let _ = ack.send(Err(format!(
                         "the journal is poisoned by an earlier failed append and refuses until it is reopened and repaired: {why}"
@@ -498,6 +507,10 @@ fn remove_stale_compaction(path: &Path, trace: Option<&Trace>) -> std::io::Resul
     }
 }
 
+/// An in-memory journal's records, by sequence number ([`Journal::in_memory`]).
+#[cfg(test)]
+type InMemoryRecords = Arc<papaya::HashMap<u64, Vec<u8>>>;
+
 // Test-only helpers live in their own `impl` block, gated at the top level — not as `#[cfg(test)]`
 // items inside the production `impl`. The forbidden-call check skips from a `#[cfg(test)]` to the
 // next brace at column 0, so a gated *inner* item would hide the rest of the enclosing block from
@@ -519,6 +532,63 @@ impl Journal {
         Arc::new(Self { tx, stream, path: PathBuf::from("<stalled>"), _lock: None, truncated_at_open: false })
     }
 
+    /// **A journal whose disk is never slow** (#926): its writer keeps each record in memory and
+    /// acknowledges it at once, in order, with the next sequence number — no file, no fsync. A
+    /// rewrite is answered [`RewriteOutcome::Unchanged`].
+    ///
+    /// For tests whose subject is **not** durability — the fleet-history tests, whose verdicts are
+    /// decided on the journal's acknowledged records and so, with a real file, on fsync finishing
+    /// inside [`ACK_TIMEOUT`]. Its acknowledgement says [`LocalDurability::OnDisk`], which is a
+    /// stand-in, not a claim: **never use it where durability, ordering on disk or a lost
+    /// acknowledgement is the subject.** Those are tested on real files in this module's tests and
+    /// with [`Journal::stalled`].
+    ///
+    /// Its path is `<in-memory:N>`, unique per journal and never a file, so a reader of the path
+    /// finds nothing (`HistoryIndex::load` reads that as an empty history); the records are read
+    /// with [`Journal::in_memory_records`].
+    pub(crate) fn in_memory(stream: &'static str) -> Arc<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = PathBuf::from(format!("<in-memory:{}>", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let records: InMemoryRecords = Arc::new(papaya::HashMap::new());
+        Self::in_memory_registry().pin().insert(path.clone(), Arc::clone(&records));
+        let (tx, mut rx) = mpsc::channel::<Msg>(QUEUE_DEPTH);
+        tokio::spawn(async move {
+            let mut seq = 0u64;
+            while let Some(msg) = rx.recv().await {
+                match msg {
+                    Msg::Append { bytes, ack } => {
+                        // Stored before the acknowledgement, as a real append is on disk before it: a
+                        // reader after an `Ok` finds the record.
+                        records.pin().insert(seq, bytes);
+                        let _ = ack.send(Ok((seq, LocalDurability::OnDisk)));
+                        seq += 1;
+                    }
+                    Msg::Rewrite { ack, .. } => {
+                        let _ = ack.send(Ok(RewriteOutcome::Unchanged("an in-memory journal is never rewritten".into())));
+                    }
+                }
+            }
+        });
+        Arc::new(Self { tx, stream, path, _lock: None, truncated_at_open: false })
+    }
+
+    /// The records an [`in_memory`](Self::in_memory) journal has acknowledged, in sequence order;
+    /// `None` for any other journal.
+    pub(crate) fn in_memory_records(&self) -> Option<Vec<Vec<u8>>> {
+        let registry = Self::in_memory_registry().pin();
+        let records = registry.get(&self.path)?.pin();
+        let mut ordered: Vec<(u64, Vec<u8>)> = records.iter().map(|(s, b)| (*s, b.clone())).collect();
+        ordered.sort_unstable_by_key(|(s, _)| *s);
+        Some(ordered.into_iter().map(|(_, b)| b).collect())
+    }
+
+    /// Every in-memory journal's records, by its path. A test-only registry (papaya, insert-only, so
+    /// it needs no lock-order row), kept out of the production struct.
+    fn in_memory_registry() -> &'static papaya::HashMap<PathBuf, InMemoryRecords> {
+        static REGISTRY: std::sync::OnceLock<papaya::HashMap<PathBuf, InMemoryRecords>> = std::sync::OnceLock::new();
+        REGISTRY.get_or_init(papaya::HashMap::new)
+    }
+
     /// A real journal whose writer fails the next append **after writing part of its frame**
     /// whenever `fault` is set (and clears it). How a test arranges the one failure the production
     /// path cannot otherwise be made to produce on demand: a short write followed by an error.
@@ -527,7 +597,22 @@ impl Journal {
         stream: &'static str,
         fault: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<Arc<Self>, std::io::Error> {
-        Self::open_inner(path.as_ref(), stream, Hooks { fault: Some(fault), trace: None, crash: None })
+        Self::open_inner(path.as_ref(), stream, Hooks { fault: Some(fault), stall: None, trace: None, crash: None })
+    }
+
+    /// A real journal with both append hooks (#1088): `fault` as [`open_with_fault`](Self::open_with_fault), and
+    /// `stall`, a count of appends the writer drops unanswered without writing — each ends as
+    /// [`DeliveryUnknown`](JournalError::DeliveryUnknown) at once, and the next append is written as usual. Unlike
+    /// [`stalled`](Self::stalled), the writer recovers. **Precedence when both are set:** the stall is checked first,
+    /// so a stalled append writes nothing and leaves `fault` set for the next append that is not stalled.
+    #[cfg_attr(not(feature = "compliance"), allow(dead_code))] // its caller, the audit head journal, is under `compliance`
+    pub(crate) fn open_with_hooks(
+        path: impl AsRef<Path>,
+        stream: &'static str,
+        fault: Option<Arc<std::sync::atomic::AtomicBool>>,
+        stall: Option<Arc<std::sync::atomic::AtomicU32>>,
+    ) -> Result<Arc<Self>, std::io::Error> {
+        Self::open_inner(path.as_ref(), stream, Hooks { fault, stall, trace: None, crash: None })
     }
 
     /// A real journal that reports the storage steps it takes, in order, on `trace`: `dir.sync`
@@ -539,7 +624,7 @@ impl Journal {
         stream: &'static str,
         trace: Trace,
     ) -> Result<Arc<Self>, std::io::Error> {
-        Self::open_inner(path.as_ref(), stream, Hooks { fault: None, trace: Some(trace), crash: None })
+        Self::open_inner(path.as_ref(), stream, Hooks { fault: None, stall: None, trace: Some(trace), crash: None })
     }
 
     /// A real journal whose next rewrite stops where `crash` says ([`CrashAt`]), reporting its storage steps on
@@ -550,7 +635,7 @@ impl Journal {
         crash: Arc<CrashAt>,
         trace: Option<Trace>,
     ) -> Result<Arc<Self>, std::io::Error> {
-        Self::open_inner(path.as_ref(), stream, Hooks { fault: None, trace, crash: Some(crash) })
+        Self::open_inner(path.as_ref(), stream, Hooks { fault: None, stall: None, trace, crash: Some(crash) })
     }
 
     /// The replay-seam stream this journal records under. Production never asks a journal its
@@ -560,11 +645,14 @@ impl Journal {
     }
 }
 
-/// What a test can attach to a real journal: a fault for the next append, and a channel the
-/// storage steps are reported on in order. Production attaches neither.
+/// What a test can attach to a real journal: a fault for the next append, a count of appends to drop
+/// unanswered, and a channel the storage steps are reported on in order. Production attaches none.
 #[derive(Default)]
 struct Hooks {
     fault: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Appends the writer drops unanswered, writing nothing, while it is above 0 (each decrements it): a lost
+    /// acknowledgement from a writer that is not poisoned (#1088).
+    stall: Option<Arc<std::sync::atomic::AtomicU32>>,
     trace: Option<Trace>,
     /// Where a rewrite stops as a crash would ([`CrashAt`]).
     crash: Option<Arc<CrashAt>>,
@@ -841,6 +929,30 @@ mod tests {
         // The cited hash is the hash of what actually landed — the property the chain's reference
         // record depends on to mean anything.
         assert_eq!(a.content_hash, <[u8; 32]>::from(Sha256::digest(b"first")));
+    }
+
+    /// The test-only in-memory journal (#926) keeps the promises a test that is not about durability relies on: each
+    /// append is acknowledged, in order, with seq `0..n`; its records read back in that order; a rewrite changes nothing;
+    /// and it is never a file a reader of its path would find.
+    #[tokio::test]
+    async fn an_in_memory_journal_acknowledges_in_order_and_reads_back_its_records() {
+        let j = Journal::in_memory("test/journal");
+        let other = Journal::in_memory("test/journal");
+        let mut seqs = Vec::new();
+        for i in 0..5u8 {
+            let a = j.append(vec![i]).await.expect("acknowledged");
+            assert_eq!(a.content_hash, <[u8; 32]>::from(Sha256::digest([i])));
+            seqs.push(a.seq);
+        }
+        assert_eq!(seqs, vec![0, 1, 2, 3, 4]);
+        assert_eq!(j.in_memory_records(), Some((0..5u8).map(|i| vec![i]).collect()));
+        assert_eq!(other.in_memory_records(), Some(vec![]), "each in-memory journal keeps its own records");
+        assert_ne!(j.path(), other.path());
+        assert!(!j.path().exists(), "an in-memory journal is not a file");
+        assert!(matches!(j.rewrite(Box::new(|_| false)).await, Ok(RewriteOutcome::Unchanged(_))));
+        assert_eq!(j.in_memory_records().map(|r| r.len()), Some(5), "a rewrite drops nothing");
+        assert_eq!(j.append(b"after".to_vec()).await.expect("acknowledged").seq, 5);
+        assert_eq!(Journal::stalled("test/journal").in_memory_records(), None);
     }
 
     /// **Failure 1 of 3.** A full queue is refused, never silently dropped: a dropped evidence

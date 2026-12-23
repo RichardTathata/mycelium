@@ -1,9 +1,9 @@
 mycelium doctor — 2.38.0
 configuration: nodes/kitchen-gw.toml
 build features: gateway, tls, compliance, a2a, consensus
-profile: secure-multi-domain rev 3
+profile: secure-multi-domain rev 4
 start(): would start
-guarantees: enforced 29 · not_applicable 5 · not_configured 5 · not_in_build 1 · not_verifiable_here 5
+guarantees: enforced 29 · not_applicable 6 · not_configured 5 · not_in_build 1 · not_verifiable_here 5
 enforced: gw.not_open, gw.exposed_closed, gw.extra_routes_auth, gw.token_tables, gw.tls, gw.caller_profile, mesh.tls, mesh.signed_writes, id.proofs_required, id.ca_key_off_node, ae.authorised_at_seam, ae.recorded_before_dispatch, prov.enforcement, a2a.admission, authz.execution_authority, authz.durable_epochs, audit.chain, egress.allow_list, persist.configured, persist.sync_mode, persist.unreadable_refused, cons.safety_profile, fed.domain_enforced, fed.pinned, fed.body_bound, fed.partner_slots, fed.caller_named, fed.catalogue_signed, fed.partner_egress
   enforced → matrix: Gateway access control (CC6): gw.not_open, gw.exposed_closed, gw.extra_routes_auth, gw.token_tables, a2a.admission
   enforced → matrix: Encryption in transit (gateway) (CC6): gw.tls
@@ -27,6 +27,7 @@ enforced: gw.not_open, gw.exposed_closed, gw.extra_routes_auth, gw.token_tables,
   host.component_bounded: not_applicable — no capability host attached: this node runs no component and installs nothing (an embedded node, the `mycelium` binary, a stem with no `[hosts]`) → docs/features/hosted-components.md → matrix: Hosted component confinement (CC6)
   host.component_no_ambient: not_applicable — no capability host attached: this node runs no component and installs nothing (an embedded node, the `mycelium` binary, a stem with no `[hosts]`) → docs/features/hosted-components.md → matrix: Hosted component confinement (CC6)
   host.install_signed: not_applicable — no capability host attached: this node runs no component and installs nothing (an embedded node, the `mycelium` binary, a stem with no `[hosts]`) → docs/features/hosted-components.md → matrix: Hosted component confinement (CC6)
+  host.install_namespaced: not_applicable — no capability host attached: this node runs no component and installs nothing (an embedded node, the `mycelium` binary, a stem with no `[hosts]`) → docs/features/signed-catalogue.md → matrix: Hosted component confinement (CC6)
   stem.activation_confined: not_applicable — no stem activation policy attached: this node runs no `[[activation]]` (an embedded node, the `mycelium` binary) → docs/reference/unit-file.md → matrix: Stem activation commands (`[[activation]]`) (CC8)
   stem.activation_egress: not_applicable — no stem activation policy attached: this node runs no `[[activation]]` (an embedded node, the `mycelium` binary) → docs/reference/unit-file.md → matrix: Stem activation commands (`[[activation]]`) (CC8)
   net.confinement: not_verifiable_here — the reference deployment's test (scripts/test-confined-fleet.sh) or the network's own telemetry — a node cannot observe its own network policy → docs/design/confined-fleet.md → matrix: Egress control (Confidentiality & Availability)
