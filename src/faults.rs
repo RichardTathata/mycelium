@@ -1531,6 +1531,9 @@ mod replay {
                 }
             };
             check(rep, &t, &format!("unit `{name}`: its node's run is recorded under the kernel"), Some(!recorded.trace.is_empty()), format!("{} choice(s), {} decision(s)", recorded.trace.len(), recorded.decisions.len()));
+            // The recording's trace beside the node's other files: a kept run (`--keep`) holds what was replayed, and
+            // `tests/faults_replay.rs` pins its shape (#913's review, M3). Best effort; the class does not depend on it.
+            let _ = std::fs::write(dir.join(format!("node-{i}.choices.trace")), recorded.trace.to_text());
 
             let t = crate::sim_seam::mono_instant();
             let replayed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_once(&once, Kernel::replaying(recorded.trace.clone()), true)));

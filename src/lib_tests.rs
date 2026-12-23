@@ -317,6 +317,8 @@ fn spawn_handler_on(
         #[cfg(all(feature = "gateway", feature = "tls"))]
         ae_tally_heartbeat: std::sync::atomic::AtomicBool::new(false),
         #[cfg(all(feature = "gateway", feature = "tls"))]
+        ae_tally_heartbeat_stop: crate::agent::fleet_history::HeartbeatStop::default(),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
         ae_tally_lock: std::sync::Mutex::new(()),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         execution_authority: std::sync::OnceLock::new(),
@@ -6105,6 +6107,8 @@ async fn test_subscribe_notified_via_gossip() {
         door_kinds: papaya::HashMap::new(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         ae_tally_heartbeat: std::sync::atomic::AtomicBool::new(false),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        ae_tally_heartbeat_stop: crate::agent::fleet_history::HeartbeatStop::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         ae_tally_lock: std::sync::Mutex::new(()),
         #[cfg(all(feature = "gateway", feature = "tls"))]

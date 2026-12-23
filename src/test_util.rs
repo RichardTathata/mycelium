@@ -256,6 +256,31 @@ pub fn restore_start_snapshot(kv_dir: &std::path::Path) {
     std::fs::rename(kv_dir.join("snapshot.keep"), kv_dir.join("snapshot.bin")).unwrap();
 }
 
+/// **A loaded runner at the top of shutdown, for a test** (#913's review, round 2): the recording's thread held for
+/// `hold_ms` of wall time (a loaded runner; the replay's paused clock does not see it), then one unrecorded tokio wait of
+/// `wait_ms` in both runs (a driver's poll), before the tally heartbeat's stop. That is the production plant under
+/// which a build before #913 diverged 10/10 in the faults replay class. Set per thread, so a test arms only its own
+/// node's runtime (a current-thread runtime on the test's thread); `None` disarms it. Only with `sim` and `test-util`.
+#[cfg(all(feature = "sim", feature = "test-util"))]
+pub fn hold_before_shutdown(plant: Option<(u64, u64)>) {
+    SHUTDOWN_PLANT.with(|p| p.set(plant));
+}
+
+#[cfg(all(feature = "sim", feature = "test-util"))]
+thread_local! {
+    static SHUTDOWN_PLANT: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The plant [`hold_before_shutdown`] armed on this thread, if any — called first in `shutdown_with_timeout`.
+#[cfg(all(feature = "sim", feature = "test-util"))]
+pub(crate) async fn before_shutdown() {
+    let Some((hold_ms, wait_ms)) = SHUTDOWN_PLANT.with(|p| p.get()) else { return };
+    if !crate::sim_seam::is_replaying() {
+        std::thread::sleep(std::time::Duration::from_millis(hold_ms));
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::alloc_port;

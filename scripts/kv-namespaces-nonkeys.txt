@@ -20,6 +20,7 @@ kv-persist/           # kv_persist.rs: timer-seam stream, one per persisted key
 intent/               # agent/intent.rs: timer-seam stream, one per governor intent key
 opacity/              # agent/opacity.rs: timer-seam stream, one per opacity kind
 ae/journal            # agent/evidence_journal.rs STREAM: the evidence journal queue's seam stream (node-local, never gossiped)
+ae/tally-heartbeat    # agent/fleet_history.rs GRACE_STREAM / TICK_STREAM: the tally heartbeat's timer-seam streams (#913; its stop point is recorded on them), not a key
 rights/journal        # control/ledger.rs STREAM: the rights ledger journal's seam stream (node-local, never gossiped)
 knowledge/records     # knowledge/durable.rs RECORDS_STREAM: the durable record journal's seam stream (node-local)
 knowledge/heads       # knowledge/durable.rs HEADS_STREAM: the head-checkpoint journal's seam stream (node-local)
