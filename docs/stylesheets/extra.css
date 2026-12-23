@@ -48,6 +48,20 @@
   --mg-inverter: #ffa657;
 }
 
+/* ── The visual vocabulary's colour tokens (docs-visual-vocabulary §2.3), read by docs/assets/viz/generic.js ──
+   Every layer colour is >= 4.5:1 on both the background and the surface, in both schemes. Red is refusal only. */
+[data-md-color-scheme="default"] {
+  --bg: #ffffff; --surface: #f6f8fa; --ink: #1f2328; --muted: #59636e; --line: #d0d7de;
+  --l-I: #0969da; --l-II: #9a6700; --l-III: #1a7f37; --l-IV: #8250df;
+  --l-companion: #1b7c83; --l-gateway: #59636e; --l-audit: #bf3989; --refusal: #cf222e;
+}
+[data-md-color-scheme="slate"] {
+  --bg: #0d1117; --surface: #161b22; --ink: #e6edf3; --muted: #8b949e; --line: #30363d;
+  --l-I: #58a6ff; --l-II: #d29922; --l-III: #3fb950; --l-IV: #a78bfa;
+  --l-companion: #39c5bb; --l-gateway: #8b949e; --l-audit: #db61a2; --refusal: #f85149;
+}
+.flow-player--scene { --flow-mono: var(--md-code-font-family); --flow-body: var(--md-text-font-family); }
+
 /* The one accent: navigation highlights and the active tab. */
 .md-nav__link--active, .md-nav__link:hover { color: var(--md-accent-fg-color); }
 
@@ -126,6 +140,20 @@
 .flow-player__stills figcaption { font-size: 0.7rem; margin-top: 0.2rem; }
 .flow-player--missing p { margin: 0.4rem; }
 .flow-player--missing code { word-break: break-all; }
+
+/* The scene player (version-2 traces, the generic renderer): an SVG stage that fits its container at every
+   width (no sideways scroll), 40×40 px targets, and each step's text alternative as a visible list. */
+.flow-player__stage { width: 100%; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--bg); }
+.flow-player__svg { display: block; width: 100%; height: auto; }
+.flow-player--scene button, .flow-player--scene select { min-width: 40px; min-height: 40px; }
+.flow-player--scene .flow-player__scrub { min-width: 0; height: 24px; }
+.flow-player__sources { display: flex; gap: 0.4rem; margin: 0 0 0.5rem; font-size: 0.75rem; }
+.flow-player__note { font-weight: 400; }
+.flow-player__alts { margin: 0.6rem 0 0 1.2rem; padding: 0; font-size: 0.75rem; color: var(--md-default-fg-color--light); }
+.flow-player__alts li { margin: 0.15rem 0; }
+.flow-player__alts li.flow-player__alt--current { color: var(--md-default-fg-color); }
+.flow-player__alts li.flow-player__alt--current::marker { font-weight: 700; color: var(--md-accent-fg-color); }
+.flow-player--scene .flow-player__steps button { font-variant-numeric: tabular-nums; }
 
 /* "▶ show this step" links under each walkthrough heading. */
 .md-typeset a.flow-step { font-size: 0.75rem; font-weight: 600; text-decoration: none; }

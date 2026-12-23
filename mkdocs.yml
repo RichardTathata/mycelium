@@ -1,4 +1,4 @@
-# Documentation site: PROTOTYPE. One example page with a recorded illustration of one run, and four theme hubs.
+# Documentation site: PROTOTYPE. Two example pages, each opening on an animated diagram drawn from a trace (one by its own renderer, one by the generic renderer), and four theme hubs.
 # Build: pip install -r docs/requirements-docs.txt && mkdocs build --strict (CI: .github/workflows/docs-prototype.yml).
 # Only the pages in `nav` are built; every other file under docs/ is excluded until it joins the site.
 site_name: Mycelium
@@ -24,12 +24,13 @@ exclude_docs: |
   !/themes/
   !/assets/
   !/stylesheets/
-  /assets/*.test.mjs
+  *.test.mjs
 
 nav:
   - Home: site-index.md
   - Examples:
       - Microgrid: examples/microgrid.md
+      - First stem fleet: examples/first-stem-fleet.md
       - Trace format: examples/traces/FORMAT.md
   - Themes:
       - Developer: themes/developer.md

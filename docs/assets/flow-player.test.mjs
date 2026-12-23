@@ -147,7 +147,15 @@ test('an unknown format is refused', () => {
 });
 
 test('an unknown version is refused', () => {
-  assert.throws(() => parseTrace('{"format":"mycelium-flow-trace","version":2}\n{"t":0}\n'), /version 2/);
+  assert.throws(() => parseTrace('{"format":"mycelium-flow-trace","version":3}\n{"t":0}\n'), /version 3/);
+});
+
+test('version 2 reads events, and refuses a line that is not one', () => {
+  const v2 = '{"format":"mycelium-flow-trace","version":2}\n';
+  const ok = parseTrace(v2 + '{"t":0,"seq":1,"ev":"step","n":1}\n{"t":5,"seq":2,"ev":"msg","kind":"gossip"}\n');
+  assert.equal(ok.events.length, 2);
+  assert.throws(() => parseTrace(v2 + '{"t":0,"generation":1}\n'), /not an event/);
+  assert.throws(() => parseTrace(v2 + '{"t":0,"seq":2,"ev":"step"}\n{"t":1,"seq":2,"ev":"step"}\n'), /does not rise/);
 });
 
 test('a trace with no header is refused', () => {
