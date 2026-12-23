@@ -229,7 +229,7 @@ alertable scalar, the snapshot field is the relational detail, and the diagnosis
 
 ### Consensus split decision
 
-- **Means:** this node holds two live decided values for one `consensus/life/` slot (#1133 step 1). The node does not
+- **Means:** this node holds two live decided values for one `consensus/life/` slot. The node does not
   say who lied. Read the kind and the cause hint first:
   - `above_live`: a record of another value above a lower record that no release marker ends and that was live when
     the higher one arrived here. Live means permanent, or a lease with more than `max_clock_drift_ms` left by this
@@ -282,8 +282,8 @@ alertable scalar, the snapshot field is the relational detail, and the diagnosis
 - **Do:** compare across nodes. The counter is per node and partial: the collector tombstones the lower record within
   a minute, so only a node that held both records, or accepted at that ballot, counts it. Check whether the slot's
   roster changed or the cluster recently healed, check `kv_future_stamps` for clock skew, and confirm the work the
-  slot guards is fenced on its token. Do not quarantine a member on this count alone: attributing the record is
-  #1133's step 2.
+  slot guards is fenced on its token. Do not quarantine a member on this count alone: this count does not say which
+  member wrote the record, and nothing here attributes it yet.
 
 ### Consensus stalled — quorum unavailable
 
