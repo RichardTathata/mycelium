@@ -361,3 +361,150 @@ async fn row28_a_nested_slot_name_cannot_inject_a_record() {
     assert_eq!(a.consensus().consensus_get("lock/a"), None);
     a.shutdown().await;
 }
+
+/// **#1116's interleaving: a rival commits this node's own envelope after this node's ballots are spent.** Shared by
+/// the library door's test below and the gateway route's (`http_tests`).
+///
+/// `a` and `b` are a peered pair with a listener on each; `acquire` is `a`'s acquisition of `slot`, run as a task.
+/// - `b`'s listener holds every proposal for `slot` (`hold_proposals`), so it never votes for `a`'s: `a`'s first
+///   ballot promises, `a` accepts its own envelope and proposes it, and waits for a vote that cannot come.
+/// - Once `a`'s proposal has reached the hold, `a`'s next two claims are refused unmade (`TEST_REFUSE_OWN_CLAIMS`),
+///   so its remaining ballots end without a proposal and it returns `Timeout` — its ballots spent.
+/// - Meanwhile `b` proposes a value of its own; its phase 1 hears `a`'s acceptance, adopts it, and `a`'s listener
+///   votes for it: `b` commits **`a`'s envelope** under `b`'s ballot, and is told `Superseded`. The test waits until
+///   `a`'s slot names it.
+/// - Then the hold is released and `a`'s acquisition runs to its end.
+///
+/// Returns the acquisition's result, the decision `a`'s slot held before it ended (proposer `a`, `a`'s value), and
+/// how many of the refusals were left unused (0: the path ran as described).
+pub(crate) async fn rival_commits_own_envelope<T: Send + 'static>(
+    a: &GossipAgent, b: &GossipAgent, slot: &str, acquire: impl std::future::Future<Output = T> + Send + 'static,
+) -> (T, Envelope, u32) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let hold = crate::consensus::hold_proposals(b.node_id(), slot);
+    let task = tokio::spawn(acquire);
+    assert!(until(|| hold.reached() >= 1, 10_000).await, "a's proposal never reached b's listener");
+    let refusals = Arc::new(AtomicU32::new(2));
+    crate::consensus::TEST_REFUSE_OWN_CLAIMS.pin().insert(a.node_id().to_string(), (slot.to_string(), Arc::clone(&refusals)));
+    let leased = ConsensusConfig { committed_lease_secs: Some(60), ..ConsensusConfig::default() };
+    let rival = b.consensus().exclusive_propose(slot, Bytes::from_static(b"the rival's own value"), leased).await;
+    // A proposer that commits an adopted value is told `Superseded` (its own value did not win); the slot says what did.
+    assert!(matches!(rival, ConsensusResult::Superseded { .. }), "the rival did not adopt a's value: {rival:?}");
+    let prefix = format!("{}:", a.node_id());
+    let names_a = || matches!(top(a, slot), SlotView::Top(t)
+        if !t.ended && t.env.proposer == *a.node_id() && t.value.as_ref().is_some_and(|v| v.starts_with(prefix.as_bytes())));
+    assert!(until(names_a, 10_000).await, "the rival's commit of a's envelope never reached a: {:?}", top(a, slot));
+    let decided = top_env(a, slot);
+    drop(hold);
+    let out = task.await.expect("the acquisition task");
+    crate::consensus::TEST_REFUSE_OWN_CLAIMS.pin().remove(&a.node_id().to_string());
+    (out, decided, refusals.load(Ordering::SeqCst))
+}
+
+/// A peered pair with a listener on each.
+async fn linked_pair() -> (GossipAgent, GossipAgent, crate::ConsensusListenerHandle, crate::ConsensusListenerHandle) {
+    let (p1, p2) = (port(), port());
+    let a = node(p1, &[p2]).await;
+    let b = node(p2, &[p1]).await;
+    let la = a.consensus().start_consensus_listener(ConsensusConfig::default());
+    let lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
+    assert!(until(|| crate::test_util::peered(&a, &b), 10_000).await, "the pair never peered");
+    (a, b, la, lb)
+}
+
+/// **#1116: an acquire whose own envelope a rival committed is acquired** — `distributed_lock` (and so `try_lock` and
+/// `LockService::lock`, which call it). Before, the `Timeout` became `Err` while the slot named this node and this
+/// acquire's nonce, and every acquirer was `Superseded` until the lease ended: the lock held by nobody.
+///
+/// Seen failing first (2026-12-22) on the unfixed door: `Err(Timeout { ballots_tried: 3 })`, the slot's decision
+/// proposer `a` with `a`'s value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_acquire_whose_own_envelope_a_rival_committed_is_acquired() {
+    let (a, b, _la, _lb) = linked_pair().await;
+    let ca = a.consensus();
+    let (got, decided, left) = rival_commits_own_envelope(&a, &b, "lock/own-after-timeout",
+        async move { ca.distributed_lock("own-after-timeout", Duration::from_secs(60)).await }).await;
+    assert_eq!(left, 0, "a's later claims were not both refused: the interleaving did not run as described");
+    let guard = match got {
+        Ok(g) => g,
+        Err(e) => panic!("the acquire answered {e:?} while its slot names it: proposer {}, value {:?}",
+            decided.proposer, decided.value.as_ref().map(|v| String::from_utf8_lossy(v).into_owned())),
+    };
+    assert_eq!(guard.token, decided.token, "the guard's token is the decision's");
+    // The guard is the lock's one handle: releasing it frees the slot for the next acquirer.
+    guard.release();
+    let ended = |n: &GossipAgent| matches!(top(n, "lock/own-after-timeout"), SlotView::Top(t) if t.ended);
+    assert!(until(|| ended(&a) && ended(&b), 10_000).await, "the release never reached both nodes");
+    b.consensus().distributed_lock("own-after-timeout", Duration::from_secs(5)).await
+        .expect("the released lock is free to the next acquirer");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **#1116's negative: an earlier acquire's lease from this same node is not this acquire's.** A live decision whose
+/// proposer is this node but whose value carries another nonce is a lock held by that earlier guard; a second acquire
+/// is `Superseded` and the earlier guard still holds it.
+///
+/// Seen failing with the door's check planted as "the proposer is this node" alone (guard issued for the top's
+/// value): the second acquire was handed a guard of the first's decision.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_earlier_acquires_lease_from_this_node_is_not_this_acquires() {
+    let (a, _l) = solo().await;
+    let first = a.consensus().distributed_lock("own-stale", Duration::from_secs(60)).await.expect("the first acquire");
+    let held = top_env(&a, "lock/own-stale");
+    assert_eq!(held.proposer, *a.node_id());
+    let second = a.consensus().distributed_lock("own-stale", Duration::from_secs(60)).await;
+    assert!(matches!(second, Err(crate::ConsistencyError::Superseded)), "a second acquire took the first's lease: {second:?}");
+    assert!(matches!(top(&a, "lock/own-stale"), SlotView::Top(t) if !t.ended && t.env == held), "the first guard's decision moved");
+    assert!(!first.is_expired());
+    drop(first);
+    a.shutdown().await;
+}
+
+/// **#1116 review round 1, M1: a forged record is not a grant without this node's own acceptance.** A member that heard
+/// this node's proposal holds its `{holder}:{nonce}` value (it travels inline), and `consensus/life/` records are
+/// unsigned: it can plant a live record naming this node and that value above the legitimate winner's. The refusal
+/// path grants only when this node's own acceptor accepted this acquire's envelope and the record carries that
+/// envelope's token. Here nothing was accepted locally (`own_token` is `None`), and a record with the value but another
+/// token is refused too.
+///
+/// Seen failing first (2026-12-22) on #1123's first head, whose refusal path read the slot alone: the forged record
+/// was granted (`Some(Ok(LockGuard { .. }))`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forged_record_of_this_acquires_value_is_not_a_grant_without_its_own_acceptance() {
+    let (a, _l) = solo().await;
+    let slot = "lock/forged-own";
+    let value = Bytes::from(format!("{}:00000000deadbeef", a.node_id()).into_bytes());
+    let term = Term::Lease { ms: 60_000, expires_at_ms: wall() + 60_000 };
+    let forged = Envelope::new(slot, value.clone(), term, 9, a.node_id().clone(), 4242);
+    deliver(&a, &ConsensusMsg::CommitTerm { slot: Arc::from(slot), ballot: 9, envelope: forged.encode() }, "probe/forged-own").await;
+    assert!(matches!(top(&a, slot), SlotView::Top(t) if !t.ended && t.env == forged), "the forged record is the live top");
+    let started = mycelium_core::sim_seam::mono_instant();
+    let ttl = Duration::from_secs(60);
+    let granted = super::consensus_handle::lock_guard_after_refusal(&a.task_ctx, "forged-own", slot, &value, None, started, ttl).await;
+    assert!(granted.is_none(), "a forged record was granted with no local acceptance: {granted:?}");
+    // With a local acceptance of another envelope of the same value (another token), the record is not this acquire's.
+    let granted = super::consensus_handle::lock_guard_after_refusal(&a.task_ctx, "forged-own", slot, &value, Some(4243), started, ttl).await;
+    assert!(granted.is_none(), "a record whose token is not this node's own acceptance was granted: {granted:?}");
+    a.shutdown().await;
+}
+
+/// **The own-claim watch is filled only by this node's own claim, for the value a door registered** (#1116, M1):
+/// a committed acquire's watch holds its envelope's token; an unregistered proposal creates no entry; the entry is gone
+/// once the watch drops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_own_claim_watch_holds_this_nodes_own_claim_and_nothing_else() {
+    let (a, _l) = solo().await;
+    let leased = ConsensusConfig { committed_lease_secs: Some(60), ..ConsensusConfig::default() };
+    let value = Bytes::from(format!("{}:0000000000000001", a.node_id()).into_bytes());
+    {
+        let watch = crate::consensus::OwnClaimWatch::new(&a.task_ctx.own_claim_watch, "lock/watched", &value);
+        assert_eq!(watch.claimed_token(), None);
+        assert!(matches!(a.consensus().exclusive_propose("lock/watched", value.clone(), leased.clone()).await, ConsensusResult::Committed { .. }));
+        assert_eq!(watch.claimed_token(), Some(top_env(&a, "lock/watched").token), "the watch holds the claimed envelope's token");
+    }
+    assert!(a.task_ctx.own_claim_watch.pin().is_empty(), "a dropped watch left its entry");
+    assert!(matches!(a.consensus().exclusive_propose("lock/unwatched", value, leased).await, ConsensusResult::Committed { .. }));
+    assert!(a.task_ctx.own_claim_watch.pin().is_empty(), "an unwatched proposal created an entry");
+    a.shutdown().await;
+}

@@ -4384,3 +4384,59 @@ async fn the_gateway_self_vote_carries_this_nodes_locality_into_the_gate() {
     a.shutdown_with_timeout(Duration::from_secs(5)).await;
     b.shutdown_with_timeout(Duration::from_secs(5)).await;
 }
+
+/// **#1116 at the gateway: `POST /gateway/overlay/lock/acquire` grants a lock whose own envelope a rival committed.**
+/// The interleaving is the library door's (`lock_lifecycle_api_tests::rival_commits_own_envelope`): this node's
+/// ballots are spent and its route would answer `504`, while the slot names this node and this acquire's value. The
+/// route reads the slot through the same helper as `distributed_lock` and answers `200` with the decision's token.
+///
+/// Seen failing first (2026-12-22) on the unfixed route: `504 {"error": "timeout after 3 ballot(s)"}`.
+#[cfg(feature = "consensus")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_lock_route_grants_a_lock_whose_own_envelope_a_rival_committed() {
+    use axum::http::header::AUTHORIZATION;
+    let (gossip_a, http_a, gossip_b) = (alloc_port(), alloc_port(), alloc_port());
+    let mut cfg = GossipConfig::default();
+    cfg.bind_address = "127.0.0.1".parse().unwrap();
+    cfg.bind_port = gossip_a;
+    cfg.http_port = Some(http_a);
+    cfg.http_addr = "127.0.0.1".to_string();
+    cfg.gateway_auth_token = Some("t".into());
+    cfg.bootstrap_peers = vec![NodeId::new("127.0.0.1", gossip_b).unwrap()];
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", gossip_a).unwrap(), cfg);
+    a.start().await.unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_address = "127.0.0.1".parse().unwrap();
+    cfg.bind_port = gossip_b;
+    cfg.bootstrap_peers = vec![NodeId::new("127.0.0.1", gossip_a).unwrap()];
+    let b = GossipAgent::new(NodeId::new("127.0.0.1", gossip_b).unwrap(), cfg);
+    b.start().await.unwrap();
+    let _la = a.consensus().start_consensus_listener(crate::consensus::ConsensusConfig::default());
+    let _lb = b.consensus().start_consensus_listener(crate::consensus::ConsensusConfig::default());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !crate::test_util::peered(&a, &b) {
+        assert!(tokio::time::Instant::now() < deadline, "the pair never peered");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let url = format!("http://127.0.0.1:{http_a}/gateway/overlay/lock/acquire");
+    let acquire = async move {
+        let client = reqwest::Client::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let r = loop {
+            match client.post(&url).header(AUTHORIZATION, "Bearer t")
+                .json(&serde_json::json!({"name": "gw-own-after-timeout", "ttl_secs": 60})).send().await {
+                Ok(r) => break r,
+                Err(e) => { assert!(tokio::time::Instant::now() < deadline, "{e}"); tokio::time::sleep(Duration::from_millis(25)).await; }
+            }
+        };
+        (r.status().as_u16(), r.json::<serde_json::Value>().await.unwrap_or_default())
+    };
+    let ((status, body), decided, left) = crate::agent::lock_lifecycle_api_tests::rival_commits_own_envelope(
+        &a, &b, "lock/gw-own-after-timeout", acquire).await;
+    assert_eq!(left, 0, "a's later claims were not both refused: the interleaving did not run as described");
+    assert_eq!(status, 200, "the route answered {body} while its slot names it: proposer {}, value {:?}",
+        decided.proposer, decided.value.as_ref().map(|v| String::from_utf8_lossy(v).into_owned()));
+    assert_eq!(body["token"].as_str(), Some(decided.token.to_string().as_str()), "the token is the decision's: {body}");
+    a.shutdown().await;
+    b.shutdown().await;
+}

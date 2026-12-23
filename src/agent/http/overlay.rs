@@ -311,7 +311,7 @@ pub(super) async fn gw_overlay_lock_acquire(
     // confirmation — the same fix as the Rust `distributed_lock`. The pre-fix gateway lock had
     // all three bugs (no mutual exclusion, decorative ttl, unreleasable slot).
     let value = Bytes::from(
-        format!("{}:{:016x}", ctx.agent_ctx.node_id, fastrand::u64(..)).into_bytes(),
+        format!("{}:{:016x}", ctx.agent_ctx.node_id, crate::agent::consensus_handle::lock_nonce()).into_bytes(),
     );
     let cfg = crate::consensus::ConsensusConfig {
         committed_lease_secs: Some(ttl_secs),
@@ -319,27 +319,44 @@ pub(super) async fn gw_overlay_lock_acquire(
     };
 
     let started = mycelium_core::sim_seam::mono_instant();
+    // #1116: hear whether this node's own acceptor accepts this acquire's envelope (the refusal path's evidence).
+    let watch = crate::consensus::OwnClaimWatch::new(&ctx.agent_ctx.own_claim_watch, &slot, &value);
     let result = overlay_exclusive_propose(&ctx.agent_ctx, &slot, value.clone(), cfg).await;
 
+    let ttl = std::time::Duration::from_secs(ttl_secs);
+    // The same guard the library issues (row A): ours only if the slot's top decision record says so; the token is
+    // the decision's. A proposal that did not commit is read too (#1116): a rival may have committed this acquire's
+    // own envelope, and the slot then names this node — `distributed_lock`'s rule, through the same helper.
+    let granted = match &result {
+        crate::consensus::ConsensusResult::Committed { .. } => Some(crate::agent::consensus_handle::lock_guard_after_commit(
+            &ctx.agent_ctx, &body.name, &slot, value, started, ttl,
+        ).await),
+        crate::consensus::ConsensusResult::Timeout { .. }
+        | crate::consensus::ConsensusResult::Superseded { .. }
+        | crate::consensus::ConsensusResult::AlreadyDecided { .. } => crate::agent::consensus_handle::lock_guard_after_refusal(
+            &ctx.agent_ctx, &body.name, &slot, &value, watch.claimed_token(), started, ttl,
+        ).await,
+        _ => None,
+    };
+    if let Some(granted) = granted {
+        let guard = match granted {
+            Ok(g) => g,
+            // The decision converged after the guard's own deadline (review D7): its own code.
+            Err(crate::ConsistencyError::Timeout { .. }) => return (StatusCode::CONFLICT,
+                Json(json!({ "ok": false, "error": "expired_before_grant" }))).into_response(),
+            Err(_) => return (StatusCode::CONFLICT,
+                Json(json!({ "ok": false, "error": "superseded" }))).into_response(),
+        };
+        let token = guard.token;
+        let guard_id = format!("{:016x}", fastrand::u64(..));
+        ctx.lock_guards.lock().unwrap_or_else(|e| e.into_inner()).insert(guard_id.clone(), guard);
+        return Json(json!({ "ok": true, "guard_id": guard_id, "token": token.to_string() })).into_response();
+    }
+
     match result {
-        crate::consensus::ConsensusResult::Committed { .. } => {
-            // The same guard the library issues (row A): ours only if the slot's top decision record
-            // says so; the token is the decision's.
-            let guard = match crate::agent::consensus_handle::lock_guard_after_commit(
-                &ctx.agent_ctx, &body.name, &slot, value, started, std::time::Duration::from_secs(ttl_secs),
-            ).await {
-                Ok(g) => g,
-                // The decision converged after the guard's own deadline (review D7): its own code.
-                Err(crate::ConsistencyError::Timeout { .. }) => return (StatusCode::CONFLICT,
-                    Json(json!({ "ok": false, "error": "expired_before_grant" }))).into_response(),
-                Err(_) => return (StatusCode::CONFLICT,
-                    Json(json!({ "ok": false, "error": "superseded" }))).into_response(),
-            };
-            let token = guard.token;
-            let guard_id = format!("{:016x}", fastrand::u64(..));
-            ctx.lock_guards.lock().unwrap_or_else(|e| e.into_inner()).insert(guard_id.clone(), guard);
-            Json(json!({ "ok": true, "guard_id": guard_id, "token": token.to_string() })).into_response()
-        }
+        // A commit whose guard was not issued answered above.
+        crate::consensus::ConsensusResult::Committed { .. } =>
+            (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": "superseded" }))).into_response(),
         crate::consensus::ConsensusResult::Timeout { ballots_tried, .. } =>
             (StatusCode::GATEWAY_TIMEOUT, Json(json!({ "ok": false, "error": format!("timeout after {ballots_tried} ballot(s)") }))).into_response(),
         crate::consensus::ConsensusResult::Superseded { .. } | crate::consensus::ConsensusResult::AlreadyDecided { .. } =>

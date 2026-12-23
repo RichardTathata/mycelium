@@ -85,6 +85,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Fixed: a lock acquire whose own envelope a rival committed reported failure, leaving the lock held by nobody**
+  (2026-12-22, #1116; `deprecations.md` §256).
+  - **The defect.** When an acquire's ballots were spent after it had accepted its own envelope, a rival's phase 1
+    could adopt that acceptance and commit it. The slot then named this node and this acquire's nonce, but
+    `distributed_lock` (and so `try_lock` and `LockService::lock`) answered `Err(Timeout)`, the gateway's
+    `POST /gateway/overlay/lock/acquire` answered `504`, and every acquirer was `Superseded` until the lease ended.
+  - **The fix.** On `Timeout`, `Superseded` or `AlreadyDecided`, both doors now grant the lock, with the same guard and
+    token a commit gets, but only when this node's own acceptor memory accepted this acquire's envelope and the slot's
+    live decision carries this node, this acquire's value and that envelope's token. The proposer only notes its own
+    claim for the door; nothing else in the engine changes.
+  - **Not covered.** The value is not secret and decision records are unsigned, so a member that heard the proposal
+    can still forge a matching record.
+  - **The nonce** comes from the OS random source in `tls` builds.
+  - Check: latency. Only an acquire whose own envelope was accepted locally and that then did not commit waits, for up
+    to 1 s, for the slot. `try_lock` against a lock this node sees held is still immediate. Recordings of runs that hit
+    this path do not replay.
 - **Fixed: a grant decision refused on authority grounds before the evaluator wrote no evidence record** (2026-12-21,
   #911, #1078; `deprecations.md` §244). The grant decision and revoke routes refused a forged, stale, retargeted, replayed or
   unnamed decision, a decider without the scope, an answered or revoked request and a record that does not check before

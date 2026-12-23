@@ -29,7 +29,7 @@
 //! | You want… | Use | Why |
 //! |---|---|---|
 //! | **Exclusive access to a named resource**, willing to wait for it | [`LockService::lock`] / [`with_lock`](LockService::with_lock) | Blocks (bounded) until the lock is free; releases deterministically |
-//! | **Best-effort try-lock** — take it now or move on | [`LockService::try_lock`] or [`distributed_lock`](super::ConsensusHandle::distributed_lock) | Immediate `Superseded` if held; no waiting |
+//! | **Best-effort try-lock** — take it now or move on | [`LockService::try_lock`] or [`distributed_lock`](super::ConsensusHandle::distributed_lock) | Immediate `Superseded` if held; no waiting — except that an acquire whose own acceptor accepted its envelope and which then did not commit reads the slot for up to 1 s before it answers (#1116) |
 //! | **Elect one leader / owner** for a group | [`elect_leader`](super::ConsensusHandle::elect_leader) | A lock whose *value* is the winner's id, read back by everyone |
 //! | **Hand each *work item* to exactly one of many workers** | `mycelium-tuple-space` (`take`) | A lock serialises; a work queue *distributes*. Do **not** build a queue out of one lock |
 //! | **One active consumer of an ordered log** (consumer group) | `KvHandle::subscribe_log_group` / the gateway | Leased single-active claim + private offset — the log-consumer pattern, not a mutex |
@@ -77,8 +77,10 @@ impl LockService {
     }
 
     /// Try to acquire `name` **once**, immediately. Returns [`ConsistencyError::Superseded`] if
-    /// another holder currently owns it (no waiting). Thin wrapper over
-    /// [`distributed_lock`](super::ConsensusHandle::distributed_lock).
+    /// another holder currently owns it (no waiting: a lock this node sees held stops the proposal before
+    /// it accepts anything). Only an acquire whose own acceptor accepted its envelope and which then did
+    /// not commit waits, for up to 1 s, for the slot to show whether that envelope was decided (#1116).
+    /// Thin wrapper over [`distributed_lock`](super::ConsensusHandle::distributed_lock).
     pub async fn try_lock(
         &self,
         name: &str,
