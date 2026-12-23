@@ -13,9 +13,11 @@
 - **Fail-first:** with the jitter planted at the top of its default range (`max_jitter`), the unfixed test failed 6
   of 6 runs at `src/lib_tests.rs:450`, CI's panic site; with the test's cap of 50 ms under the same plant it passed
   3 of 3 (0.08 s). Plant removed and the file touched before the repeat runs.
-- **Siblings:** every SWIM-off setup without a jitter cap was listed; the others' peer-ready budgets are 10 s or more
-  (`control_lane_tests::a_relay_never_puts_a_received_frame_on_a_lane` 10 s, which passes under the plant in 5.2 s;
-  `request_room_tests` 15 s; the secure-node and guarantee helpers 30 s), and `consensus_votes_to_proposer_tests`'
-  `Nodes::start` caps the jitter for every node.
+- **Siblings:** every SWIM-off setup without a jitter cap was listed. Two more have the same line with the default
+  jitter, with more margin: `control_lane_tests::a_relay_never_puts_a_received_frame_on_a_lane` (10 s poll) and
+  `request_room_tests::a_request_with_no_direct_writer_is_relayed_through_the_shard_counted` (15 s). Under the plant
+  each passed in about 5.04 s (the line waiting out the jitter: margin 5 s and 10 s, not zero); capped at 50 ms (review
+  round 1) each passed in 0.08–0.11 s under the same plant, 3 of 3 runs each. The secure-node and guarantee helpers
+  poll for 30 s, and `consensus_votes_to_proposer_tests`' `Nodes::start` already caps the jitter for every node.
 
 Pages: `dev/testing/testing.md` (§ Structural polling, *With SWIM off, a link waits out the start-up jitter*).

@@ -567,9 +567,10 @@ shared neighbour's `known_peers` and its next health tick (every 10 s by default
 (`max_peers = 1`) and asserts P never learns A; before that it failed whenever its line took past P's second tick to
 link (CI, PR #1006's run).
 
-**With SWIM off, a link waits out the start-up jitter** (2026-12-23, #1135). Nothing dials a bootstrap peer before
-the health monitor's first Ping (`src/agent/tasks.rs`, `run_health_monitor`: the `health/jitter` wait, then the hello
-and the start-up pull), and that wait is `[0, health_check_interval_secs × 500)` ms unless
+**With SWIM off, a link waits out the start-up jitter** (2026-12-23, #1135). No peer learns another before the health
+monitor's first Ping (`src/agent/tasks.rs`, `run_health_monitor`: the `health/jitter` wait, then the hello and the
+start-up pull), so neither membership nor a link forms before it — a KV write's fan-out can open a TCP connection
+earlier (`src/agent/lifecycle.rs`), but peers are learnt only from a Ping. That wait is `[0, health_check_interval_secs × 500)` ms unless
 `health_check_max_jitter_ms` caps it: up to 5 s at the default 10 s interval. A peer-ready poll whose budget is not
 well above that races the draw. `test_individual_signal_reaches_unpeered_target_via_relay` polled its A → B → C line
 for 5 s with the default and failed on a loaded CI run; with the jitter planted at the top of the range it failed every
