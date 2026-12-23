@@ -183,6 +183,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Documentation, tests and CI
 
+- **`/wiki-lint` checks the wiki notebook against the code, and no reader pages** (2026-12-23, #1143). Tooling and
+  wiki schema only. Drift on a reader page is reported to its owner. The gate list is read from the Makefile, the
+  workflows' `run:` steps and CLAUDE.md. New sweeps cover the owner-signed inventory, the sim-seam baseline, the
+  acceptor model's pinned counts, counted windows (matched across line breaks), the verification policy's
+  enforcement list, route existence and status, and the example names in `examples-layer-matrix.html`. Checks are
+  read against `docs/philosophy.md` § Principles. The pass runs once per MINOR. `docs/wiki/AGENTS.md` allows an
+  area-level `.log/`, and `dev/testing/.log/` has its `log.md`.
 - **CI flake: the relay test's line waited out a start-up jitter as long as its poll** (2026-12-23, #1135). Test
   only; no library change. `lib_tests::test_individual_signal_reaches_unpeered_target_via_relay` timed out in its
   peer-ready poll (5 s) on the strict compliance line. With SWIM off a link forms only when the dialler's health
