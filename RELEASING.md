@@ -204,6 +204,35 @@ because they live outside the doors it reads. **The published artefacts** need n
 names them by the tag, and `docs/guide/installation.md`'s download block reads `MYCELIUM_RELEASE_TAG`, already in this
 list.
 
+**The reader pages gain no version history at a release** (`CLAUDE.md` § Reader pages carry no history). What changed
+in this release goes in `CHANGELOG.md`; what an operator must do, and in what order, in `docs/upgrading/` and the
+deprecations ledger. A reader page changes at a release only where the release changes what is true now: an install
+pin above, a *Scheduled change* box whose refusal this release enforces (the box goes; the page states the refusal), an
+"Available from 2.x" cell on a new reference row. (`what-is-proven.md` is the evidence record, not a reader page: its
+dates are re-set above.) No "in this release", "since 2.x" or "previously" text is added. `scripts/check-no-history.py --base <the previous tag>` reads what
+the release branch added to the reader pages.
+
+## 6b. Docs housekeeping (every major and minor release)
+
+From the first release after 3.0.0, every major and minor release runs these five checks before the tag. A patch
+release runs only the per-PR checks (`make check` and CI).
+
+1. **Fresh-reader run.** An agent with no prior context follows chapter 1 (the simple start) and every chapter whose
+   examples changed since the last release. It runs each command literally and records every place it got stuck as a
+   defect against the page. Each defect is fixed or answered before the tag.
+2. **Capability-map check.** Every capability added since the last release (a registry feature, an HTTP route, an SDK
+   verb, a CLI subcommand, a Cargo feature) has an example and a place in the journey. Compare the capability map with
+   the previous tag's. If one is missing, the release waits.
+3. **Full history sweep.** `python3 scripts/check-no-history.py --all` reports zero strict findings on the reader
+   pages, not only on the lines added since the last release.
+4. **Visual check.** Every example page whose example or animation changed is viewed at 360, 768 and 1280 CSS px, in
+   light and dark.
+5. **Story check.** Read the journey's chapters in order: each builds on the one before and ends at its "what you just
+   saw" and its next step.
+
+Items 1, 2, 4 and 5 use the capability map, the journey chapters, the animated flows and the page gate's screenshots,
+which the docs refresh adds; until it lands, run them by hand against the current pages.
+
 ## 7. Commit, tag, push
 
 ```bash

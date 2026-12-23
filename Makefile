@@ -263,6 +263,8 @@ check:
 	python3 scripts/test-check-materials.py                      # missing links/coverage and claim regressions must fail
 	python3 scripts/test-check-front-doors.py                    # a broken route, chooser or operator journey must fail
 	python3 scripts/test-check-feature-pages.py                  # an unmapped id, a missing section, a dead anchor or setting, an absent test or example must fail
+	python3 scripts/check-no-history.py                          # no history (PR numbers, dates, plan rows, review narrative) in lines added to reader pages since origin/main
+	python3 scripts/test-check-no-history.py                     # …and each planted pattern fails it; allowed forms, exempt paths, code and untouched lines pass
 	python3 scripts/check-pilot-kit.py                           # the pilot kit (Y10): the matrix's doctor-line table covers the catalogue, the report has a section per exercised guarantee
 	$(MAKE) doc-check                                            # rustdoc, warnings denied, for each crate made clean so far
 

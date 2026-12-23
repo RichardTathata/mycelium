@@ -184,6 +184,26 @@ review: an id quoted in an assertion, an `-rA` summary, a skip reason holding a 
 - `make check-full` is a local subset of CI, not a mirror; CI's coverage is what the inventory proves.
 - `.claude/commands/adversarial-review.md` — rule 4's procedure.
 
+## Beside the rules: a reader page carries no history (2026-12-23, #1137)
+
+Rule 5's page, and every other reader page (`CLAUDE.md` § Reader pages carry no history lists them), says what the
+library does now; the evidence a change carries — its issue, its review rounds, its fail-first run, its dates and plan
+rows — goes in the PR body, `CHANGELOG.md`, `docs/upgrading/`, the deprecations ledger, a design record, the plan or this
+wiki. The gate is `scripts/check-no-history.py`, in `make check` and the `documentation` CI job (`--base HEAD^1`, with a
+checkout two commits deep): it reads **only the lines a change adds** (diff since the merge base, committed or not,
+untracked files whole, renames not counted as added), so the backlog cannot fail a PR; `--all` counts it per file and
+never fails (377 strict and 812 reported findings over 265 files at its introduction). **Two carve-outs:**
+`docs/operations/what-is-proven.md` is the evidence record and exempt (its *As of* and *State on* dates scope each
+claim, and `RELEASING.md` § 6 re-dates it); on `docs/features/` every pattern is only reported, because
+`docs/features/_template.md` still asks a page to name plan rows — the feature-page contract PR rewrites the template
+and lifts that (`REPORT_ONLY_PREFIXES` in the script). Strict: issue and PR numbers, ISO dates, a plan-row id within 60 characters of plan vocabulary,
+"review round", "seen failing first". Reported for a reviewer to judge (`/adversarial-review` check 10): history
+words, version stamps, ledger refs outside a ledger link, links into the plans. Never read: code spans, fences, HTML
+comments, link targets; the three allowed version forms; a version a compatibility word governs ("requires … 1.2.3",
+"refuses a gateway before 2.44.0", "2.44.0 or later" — but never a "since" stamp). `scripts/test-check-no-history.py` is its mutation suite. **Known false
+positive:** a numbering written `#1` ("invariants #1 and #2") reads as an issue number; write it "invariant 1" or end
+the line with `<!-- history-ok: reason -->`.
+
 ## What it does not promise
 
 That nothing is missed: an enumeration is only as complete as the grep behind it, which is why rule 1 asks for

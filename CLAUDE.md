@@ -69,7 +69,23 @@ the evidence).
    that predates F3's close (`docs/plans/feature-pages.md`) needs only its entry — after F3, a new feature lands with
    its page. `scripts/check-feature-pages.py` (in `make check`) sees only its seven id sources (glossary, guarantee
    and rule catalogues, unit-file keys, Cargo features, companion guarantees, crates); for a configuration field, a
-   route or an SDK verb the reviewer is the only check.
+   route or an SDK verb the reviewer is the only check. The page describes what the feature does now; the evidence
+   for the change (issue, review, fail-first run) goes in the PR body, not on the page.
+
+## Reader pages carry no history (adopted 2026-12-23)
+
+The reader pages — `docs/guide/`, `docs/operations/`, `docs/features/`, `docs/reference/`, `docs/examples/`,
+`docs/themes/`, `docs/threat-model.md`, `README.md`, the SDK READMEs, example READMEs and example `//!` headers — say
+what the library does **now**. They carry no PR or issue numbers, no dates, no plan-row ids, no review narrative
+("review round", "seen failing first") and no "used to / previously / renamed / before the fix". Three version forms
+are allowed: "Available from 2.x" on a reference row, a `> **Scheduled change (2.x):**` box (counted now, refused in a
+named release) and a `> **Security notice:**` box. Present-tense limits are not history and stay: *not built*, known
+gaps, upgrade orders, and compatibility ("requires X 1.2.3", "refuses any other version"). **The evidence goes** in the PR body, `CHANGELOG.md`, `docs/upgrading/`, the deprecations ledger
+(`docs/guide/deprecations.md`, kept at its path), `docs/design/`, `docs/plans/`, and the wiki's `.log/` and dev pages
+— all exempt, and so is `docs/operations/what-is-proven.md`, the evidence record. `scripts/check-no-history.py` (in
+`make check` and CI) fails on history in **added lines** only; `--all` counts the backlog without failing; a justified
+line ends `<!-- history-ok: reason -->`. On `docs/features/` it only reports, until the feature-page contract PR stops
+the template asking for plan rows.
 
 ## Where to read what
 
