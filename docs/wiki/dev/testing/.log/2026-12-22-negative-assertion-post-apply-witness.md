@@ -18,8 +18,9 @@ really tested.
   `unstarted_with` plus `start()`, so the restarted node is built by the one builder.
 - **Which CI lines run it:** the live test needs `test-frame-filter` as well as `gateway` + `tls` (the module's gate),
   so it left the strict `compliance,a2a` line. It runs in the flake tier on the `tls,metrics,a2a,llm,test-frame-filter,…`
-  lib line, and **strict, by name**, in its own step (`CI_RETEST_STRICT=1 ./scripts/ci-retest.sh --lib --features
-  tls,test-frame-filter -- --exact …`, which must report `ok`), so a pass on retry fails CI. The default-feature line
+  lib line, and **strict, by name**, in its own step on that line's features (`CI_RETEST_STRICT=1
+  ./scripts/ci-retest.sh --lib --features tls,metrics,a2a,llm,test-frame-filter,provisional-… -- --exact …`, which must
+  report `ok`), so a pass on retry fails CI. The default-feature line
   never built the module.
 - **Not checked:** that `reassert_own` runs before the connections come up (the receiver's gate holds the key back until
   the pause is set, so the test would pass if it ran just after); and the sibling key `sys/ae-exposure/{node}`,
