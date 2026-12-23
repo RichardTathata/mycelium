@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 # Verification policy rule 3: each case prints `@@case@@ <suite>::<case>` as it starts; --list names them all.
 SUITE = 'scripts/test-check-materials.py'
-CASES = ['baseline', 'missing-resource', 'missing-reader-route', 'missing-accessibility', 'stale-claim', 'dated-copy', 'missing-limits-section']
+CASES = ['baseline', 'missing-resource', 'missing-reader-route', 'missing-accessibility', 'stale-claim', 'dated-copy', 'missing-limits-section',
+         'philosophy-missing-resource', 'paper-missing-resource', 'skill-missing-resource', 'paper-not-claim-scanned']
 if sys.argv[1:] == ['--list']:
     for c in CASES:
         print(f'@@case-list@@ {SUITE}::{c}')
@@ -54,4 +55,17 @@ mutated('docs/publications/customer-pitch.html', "honest about the rest.</em></d
         "honest about the rest.</em></div>Summary As Of 2026-12-21.", 'dated copy')
 case('missing-limits-section')
 mutated('mycelium-py/README.md', '## What this does not establish', '## Limits', 'missing the limits section')
-print('test-check-materials: six negative mutations rejected; positive baseline passed')
+case('philosophy-missing-resource')
+mutated('docs/philosophy.md', '# Mycelium — Architectural Philosophy', '# Mycelium — Architectural Philosophy\n\n[gone](planted-gone.md)', 'docs/philosophy.md: missing resource planted-gone.md')
+case('paper-missing-resource')
+mutated('docs/publications/paper1/paper.md', '# The Coordinator Trap', '[gone](planted-gone.md)\n\n# The Coordinator Trap', 'paper1/paper.md: missing resource planted-gone.md')
+case('skill-missing-resource')
+mutated('.claude/commands/wiki-lint.md', '](docs/wiki/dev/concurrency/lock-free-and-atomics.md)', '](docs/wiki/dev/concurrency/planted-gone.md)', 'wiki-lint.md: missing resource docs/wiki/dev/concurrency/planted-gone.md')
+case('paper-not-claim-scanned')  # a paper is a dated record: its wording is not held to today's claims
+target = module.ROOT / 'docs/publications/paper1/paper.md'
+def read(path, *args, **kwargs):
+    text = original(path, *args, **kwargs)
+    return text + '\n' + module.STALE[0] if path == target else text
+with patch.object(Path, 'read_text', read):
+    assert module.check(module.ROOT)[0] == [], module.check(module.ROOT)[0]
+print(f'test-check-materials: {len(CASES) - 2} negative mutations rejected; the baseline and an unscanned claim passed')

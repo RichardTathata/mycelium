@@ -64,7 +64,7 @@ NOT_PAGES = {'README.md', '_template.md', 'registry.toml'}
 SECTIONS = ['What it is', 'When to use it, and when not', 'Turn it on', 'See it work',
             'What it guarantees, and what it does not', 'Go deeper']
 SOURCES = ('concept', 'guarantee', 'rule', 'unit', 'cargo', 'companion-guarantee', 'crate')
-FEATURE_KEYS = {'name', 'page', 'planned', 'example', 'example_watch', 'ids', 'links'}
+FEATURE_KEYS = {'name', 'page', 'example', 'example_watch', 'ids', 'links'}
 EXCLUSION_KEYS = {'reason', 'ids'}
 IN_CODE = 'This feature is turned on in code'
 NO_EXAMPLE = 'No runnable example exists'
@@ -399,7 +399,7 @@ def check_shape(reg, errors):
                 value = entry.get(key, [])
                 if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                     errors.append(f'{REGISTRY}: {kind} "{label}": `{key}` must be a list of strings')
-            for key in ('name', 'page', 'planned', 'example', 'reason'):
+            for key in ('name', 'page', 'example', 'reason'):
                 if key in entry and not isinstance(entry[key], str):
                     errors.append(f'{REGISTRY}: {kind} "{label}": `{key}` must be a string')
 
@@ -417,23 +417,17 @@ def check_registry(root, reg, ids, errors):
             if kind == 'exclusion' and not str(entry.get('reason', '')).strip():
                 errors.append(f'{REGISTRY}: an exclusion has no reason: {entry.get("ids")}')
             if kind == 'feature' and not entry.get('page'):
-                errors.append(f'{REGISTRY}: feature "{label}" names no page (a page, or "todo")')
-            if kind == 'feature' and entry.get('page') == 'todo' and not entry.get('planned'):
-                errors.append(f'{REGISTRY}: feature "{label}" is "todo" but names no `planned` page')
+                errors.append(f'{REGISTRY}: feature "{label}" names no page')
+            if kind == 'feature' and entry.get('page') == 'todo':
+                errors.append(f'{REGISTRY}: feature "{label}" is "todo": a feature lands with its page, in the same PR')
             for i in strs(entry, 'ids'):
                 if i in owner:
                     errors.append(f'{REGISTRY}: {i} is mapped twice ({owner[i]}; {kind} "{label}")')
                 owner[i] = f'{kind} "{label}"'
-    taken = {Path(f['page']).stem: f['name'] for f in real_pages(reg)}
-    for f in reg.get('feature', []):
-        planned = f.get('planned', '')
-        if f.get('page') == 'todo' and Path(planned).stem in taken:
-            errors.append(f'{REGISTRY}: feature "{f.get("name")}" names `planned` page "{planned}", which is already '
-                          f'the page of "{taken[Path(planned).stem]}": one feature per page')
     known = set().union(*ids.values())
     for source, found in ids.items():
         for i in sorted(found - owner.keys()):
-            errors.append(f'{REGISTRY}: {i} ({source}) is not mapped: map it to a feature page, "todo", or an exclusion with a reason')
+            errors.append(f'{REGISTRY}: {i} ({source}) is not mapped: map it to a feature page or an exclusion with a reason')
     for i in sorted(owner.keys() - known):
         errors.append(f'{REGISTRY}: {i} is mapped but no source has it (renamed or removed?)')
     for f in reg.get('feature', []):
@@ -748,7 +742,7 @@ def check_page(root, feature, rows, fields, patterns, errors, tests_named):
 def watched(feature):
     """The example names that would be a row for this feature: the page's name in snake case, and any
     `example_watch` the registry lists."""
-    stem = Path(feature['page']).stem.replace('-', '_') if feature.get('page') not in (None, 'todo') else feature.get('planned', '').replace('-', '_')
+    stem = Path(feature['page']).stem.replace('-', '_') if feature.get('page') not in (None, 'todo') else ''
     return [w for w in [stem] + strs(feature, 'example_watch') if w]
 
 
@@ -1051,8 +1045,7 @@ if __name__ == '__main__':
         print(f'feature-pages: {error}', file=sys.stderr)
     if not args and not errors:
         c = counts(ROOT)
-        todo = sum(v['todo'] for v in c.values())
-        print('check-feature-pages: ' + '; '.join(f'{s} {v["page"]} paged, {v["todo"]} todo, {v["excluded"]} excluded'
-                                                  for s, v in c.items()) + f' ({todo} ids await a page: row F3)')
+        print('check-feature-pages: ' + '; '.join(f'{s} {v["page"]} paged, {v["excluded"]} excluded'
+                                                  for s, v in c.items()))
     print(f'check-feature-pages: {len(errors)} failures')
     sys.exit(bool(errors))

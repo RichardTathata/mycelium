@@ -1,8 +1,8 @@
 # The feature registry (docs/plans/feature-pages.md F-G, row F2).
 #
-# Every id from the seven sources maps here exactly once: to a [[feature]] (a page, or page = "todo" for a page
-# row F3 writes) or to an [[exclusion]] with its reason. scripts/check-feature-pages.py fails on an id no entry
-# maps, on an id mapped twice, and on a mapped id no source has. A wrong exclusion hides a feature, so each
+# Every id from the seven sources maps here exactly once: to a [[feature]] with its page, or to an [[exclusion]]
+# with its reason; a feature lands with its page, so page = "todo" is refused. scripts/check-feature-pages.py
+# fails on an id no entry maps, on an id mapped twice, and on a mapped id no source has. A wrong exclusion hides a feature, so each
 # says why the ids it holds are not a reader-facing feature.
 #
 # Ids are `<source>:<id>` (seven sources):
@@ -21,7 +21,7 @@
 # A [[feature]] holds these keys, and an [[exclusion]] `reason` and `ids`; any other key is refused, so a typo
 # cannot drop a check. One page belongs to one feature.
 #   name      the feature, as a reader would name it
-#   page      its page in docs/features/, or "todo" (F3); a "todo" entry names its `planned` page
+#   page      its page in docs/features/
 #   example   with a page: the example's name in the example index's capability matrix, or "none" (P2) —
 #             then the page's *See it work* opens "No runnable example exists", and the gate fails if the
 #             matrix gains a row whose name contains the page's name in snake case or an `example_watch`

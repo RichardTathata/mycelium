@@ -1,0 +1,37 @@
+# Identifiers wiki pages name that are not in the code (scripts/check-identifiers.py). Each line is
+# `<page> <name>`: fix the page and delete the line. Add a line by hand only for a name that is not this
+# repository's (a clippy lint, a third-party API), with the reason after `#`.
+docs/wiki/dev/architecture/contracts.md floor_observe_counts_any_update_at_or_after_write_ts
+docs/wiki/dev/architecture/runtime-invariants.md a_peer_holding_the_write_still_produces_no_acknowledgement
+docs/wiki/dev/architecture/runtime-invariants.md a_request_to_a_pinned_peer_without_a_socket_is_relayed_and_served
+docs/wiki/dev/architecture/runtime-invariants.md floor_observe_counts_any_update_at_or_after_write_ts
+docs/wiki/dev/companions/wiki.md CouncilWikiFormat
+docs/wiki/dev/companions/wiki.md MandateSuperseded
+docs/wiki/dev/companions/wiki.md S3Store
+docs/wiki/dev/concurrency/lock-free-and-atomics.md HashMapRef  # a papaya API
+docs/wiki/dev/concurrency/lock-free-and-atomics.md HashSetRef  # a papaya API
+docs/wiki/dev/concurrency/lock-free-and-atomics.md Incremental  # a papaya API (ResizeMode::Incremental)
+docs/wiki/dev/concurrency/lock-free-and-atomics.md ResizeMode  # a papaya API
+docs/wiki/dev/concurrency/lock-order.md own_use_until
+docs/wiki/dev/history.md ControlView
+docs/wiki/dev/history.md MandateSuperseded
+docs/wiki/dev/history.md NoneRef
+docs/wiki/dev/history.md StructType
+docs/wiki/dev/history.md TooStale
+docs/wiki/dev/history.md TypedFunc  # a wasmtime API
+docs/wiki/dev/history.md a_replayed_write_does_not_touch_the_disk
+docs/wiki/dev/history.md unused_must_use  # a rustc lint
+docs/wiki/dev/security.md CLONE_NEWUSER  # a Linux clone flag
+docs/wiki/dev/security.md MandateSuperseded
+docs/wiki/dev/security.md SignatureForm
+docs/wiki/dev/security.md disable_recursion_limit  # a serde_json API
+docs/wiki/dev/security.md sign_payload_as
+docs/wiki/dev/testing/acceptor-model.md target_state_count  # a stateright API
+docs/wiki/dev/testing/testing.md int_plus_one  # a clippy lint
+docs/wiki/dev/testing/testing.md manual_is_multiple_of  # a clippy lint
+docs/wiki/domain/pattern-coverage.md MembershipGovernor
+docs/wiki/domain/publications.md CognitiveEngine
+docs/wiki/domain/publications.md OrchestratorAgent
+docs/wiki/domain/theory/management-as-intent.md IntentGovernor
+docs/wiki/domain/theory/management-as-intent.md IntentReconciler
+docs/wiki/wiki.md unused_must_use  # a rustc lint
