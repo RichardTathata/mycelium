@@ -65,5 +65,5 @@ upgrade. See [dev/history](dev/history.md) for the ledger.
 | `docs/plans/v3-contracts-axis.md` | **The adopted v3.0 plan of record** (rev 1.12 as of 2026-09-18): posture, phases A–E, decision register D1–D39, §12 delivery surfaces, §6.7 the RA slice, §13 the composition hypothesis; assessment log `dev/.log/2026-09-05-v3-contracts-axis.md` |
 | `docs/publications/README.md` | Paper corpus index (read order, DOIs, dependency graph) |
 | `docs/analysis/ratings.md` | The M2 self-audit series + calibration ledger |
-| `docs/analysis/doc-coverage.md` | Documentation-coverage audit (WHAT/WHY/HOW × Dev/Ops matrix + remediation; a re-run diff target) |
+| `docs/analysis/doc-coverage.md` | Documentation-coverage audit (capability × Example/Developer/Operations/Security/Audit/Reference/Limitation grid, feature-pages and fresh-reader runs, calibration; a re-run diff target) |
 | `CLAUDE.md` | Session on-ramp: build/test gates + hot invariants + pointers here |

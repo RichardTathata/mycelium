@@ -1,21 +1,23 @@
 # Documentation coverage audit
 
-> **Living matrix**, maintained by the `/doc-coverage` skill — refresh it as a *diff*, not a
-> re-derivation. Seed run: **2026-07-10** (below). On each run, prepend a dated changelog entry, update
-> the matrix cells that moved, and append to the calibration section any prior `Clear` cell later
-> found thin.
+> **Living grid**, maintained by the `/doc-coverage` skill — refresh it as a *diff*, not a re-derivation. On each
+> run, prepend a dated changelog entry, update the cells that moved, and append to § Calibration any prior `Clear`
+> cell later found thin.
 
-A systematic audit of whether every core Mycelium concept has a clear landing across a
-**WHAT · WHY · HOW × Dev · Ops** matrix — the doc analogue of `ratings.md`'s code audit. Run with
-four parallel auditors (substrate · coordination primitives · fleet/groups/topology · security/
-extensions/companions), each opening the actual docs and returning a per-cell verdict with the
-file:section or the named gap. This file is the persisted result and the **re-run target**: a
-future pass should diff against it, not start from scratch.
+Whether every capability has a true landing that works when followed. The grid is **capability × {Example,
+Developer, Operations, Security, Audit, Reference, Limitation}**: one column per theme of the documentation, plus
+the example that shows the capability, its reference entries and its present-tense limits linked to
+`docs/operations/what-is-proven.md`. WHY is not a column; each theme cell answers what is promised, by whom, at what
+strength, and what is not. Rules, checks and steps are in `.claude/commands/doc-coverage.md`.
 
-**Method.** Adversarial (a name-drop is not "Clear"). Cells: **Clear** (correct mental model +
-actionable next step, in a doc addressed to that persona or cross-linked) · **Thin** (present but
-partial / wrong-audience / HOW missing) · **Missing** · **N/A** (legitimately not that persona's
-concern). WHY is usually shared Dev+Ops.
+**Method.** Adversarial (a name-drop is not "Clear"), audited by agents who did not write the pages. Cells:
+**Clear** (correct model + actionable next step, verified by opening the page and the code) · **Thin** (present but
+partial, mis-homed, or an instruction that does not work when followed) · **Missing** · **N/A** (the capability's
+chapter does not route to that theme).
+
+**The earlier model.** Runs 1–24 used a WHAT · WHY · HOW × Dev · Ops matrix. Its last state is kept below as
+§ Final matrix; the first capability-grid run starts from the capability inventory and uses that matrix only as a
+hint of where gaps were, carrying no verdict from it.
 
 ## Changelog
 
@@ -912,7 +914,7 @@ cooling-off order; the four `with_egress` signatures; the Python tests run by di
 
 **Reported elsewhere, not this run's:** the 2026-10-10 wiki lint found `sys/consensus-accepted/` absent from
 `SELF_OWNED_SYS_PREFIXES` (`mycelium-core/src/connection.rs`) though `kv_ns::CONSENSUS_ACCEPTED` calls it strictly
-self-owned — a code gap, on #588's log; fixed by #591.
+self-owned — a code gap, on #588's log. Closed since: the prefix is in `SELF_OWNED_SYS_PREFIXES` (#591).
 
 ## Artifacts created
 
@@ -1314,19 +1316,14 @@ skepticism, not a re-asserted ✓.
   which fetches and then takes the write guard (fixed by the 2026-10-10 wiki lint, #588), and the table's
   "workspace-wide" did not cover `examples/coop` (#582). The wiki is synthesis, not a scored cell.
 
+## Fresh-reader runs
+
+The skill's Step 7, at each MINOR and MAJOR release's docs housekeeping pass: date, commit, chapters, defects and
+their fixes. No run yet.
+
 ## Re-run guidance
 
-The audit was a one-time systematic sweep; a re-run should be a **diff**. Re-audit a concept only
-when its code/docs changed since the last run (run 23 baseline: `a1c545f5`, v2.31.0 on `main` —
-`git log a1c545f5..HEAD -- docs/ src/ mycelium-*/src/ mycelium-core/src/`). **Audit after merge** — concepts
-that exist only on the branches open at run 23, each a fresh row or a re-audited cell once merged: #583 the SDKs'
-`scheme` / `ca_file` and the checkpointer's `token` (and close the two `~` cells it fixes); #584 the audit chain
-head, the WAL's poisoned writer and its two counters, `/health`'s persistence block, `sync_mode = "os"` as
-`not_configured`; #585 the identity proof's domain tag, the acceptor WAL, `not_a_member`; #586 the wasm host's
-emit confinement, `accept_unsigned`, the stage ceiling, the memory cap; #587 SSE protected kinds, the
-`rpc/respond` binding, the reason façade as caller, the A2A task owner, `GET /gateway/tuple/overview`; #582 the
-default posture on README/positioning and its four `~` cells; #588 the KV namespace rows. The matrix
-above is the baseline: any cell dropping below ✓ is a regression. The method (four auditors, the
-Clear/Thin/Missing rubric, the exact prompts) is reproducible from this session's transcript. New
-concepts (a new sub-handle, a new companion, a new external standard) each need a fresh row audited
-across all five cells.
+The next run is the **first run of the capability grid**: a full run, exempt from Step 0's no-diff stop, over every
+capability the inventory derives (Step 1). Its feature-pages baseline is the last pass, 2026-11-08, at `842c1653`.
+After it, each run's baseline is the commit the previous run recorded here, and any cell dropping below ✓ is a
+regression. Calibration entries above stay as they are; they record the earlier model's misses.
