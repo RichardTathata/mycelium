@@ -441,4 +441,8 @@ Entry format:
   `kv_set` reached `apply_and_notify` and row 7. Row 56 states the same shape correctly; the claim was copied, not read.
   Sharpening: a row that says a call "takes no lock" is checked by following the call to its first lock, as the
   behavioural-claim rule already says for *held across*.
-
+- 2026-12-23: **cadence — no pass from 2026-10-25 to 2026-12-23**, across seven releases; the skill had no trigger
+  and still swept reader pages, read the gate list from the workflows and had no sweep for owner-signed records,
+  sim seams, the acceptor model or counted windows (found by the quality-skills review). Sharpening (folded in):
+  the skill runs once per MINOR after the docs housekeeping pass, is bounded to the wiki notebook, and carries
+  the four sweeps; a gap longer than one MINOR is itself a ledger entry.
