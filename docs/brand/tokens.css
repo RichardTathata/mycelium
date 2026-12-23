@@ -6,7 +6,7 @@
    Every name is prefixed --brand- so that it never collides with a diagram's tokens; the chrome never reads a diagram
    colour (the README lists them).
    Light on :root; dark follows the system unless the page sets data-theme="light", and data-theme="dark" forces it.
-   Each set defines the same tokens. */
+   Each set defines the same colour tokens. */
 
 :root {
   --brand-paper: #f4f5f0;     /* page background */

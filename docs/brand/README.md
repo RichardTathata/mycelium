@@ -42,7 +42,7 @@ Each stack in `tokens.css` falls back to a system face, so a page without the we
 
 The neutrals lean slightly toward olive (OKLCH hue 116–129°, chroma at most 0.025), so the page reads as one material
 rather than a stock grey. Every token is prefixed `--brand-`, and the light set and both dark sets define the same
-tokens.
+colour tokens.
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
@@ -68,7 +68,7 @@ against ink in light mode, 2.3:1 in dark), and it is at least 3:1 on every groun
 raised (the table below). It never sits on `line`.
 
 Against the diagrams' layer colours, it sits 33° from Layer II amber and 40° from Layer III green in light mode, and
-28° and about 38° in dark. Its chroma is 0.76× amber's and 0.64× green's in light mode, and 0.54× and 0.41× in dark,
+28° and about 37° in dark. Its chroma is 0.76× amber's and 0.64× green's in light mode, and 0.53× and 0.41× in dark,
 so it never reads as a layer. It has four uses and no others:
 
 1. the mark's growing tip;
@@ -87,15 +87,15 @@ WCAG 2 contrast ratios, computed from the hex values above:
 | `ink` on `raised` | 16.7:1 | 13.9:1 |
 | `muted` on `paper` | 6.7:1 | 7.2:1 |
 | `muted` on `surface` | 6.1:1 | 6.6:1 |
-| `muted` on `raised` | 7.1:1 | 6.8:1 |
+| `muted` on `raised` | 7.0:1 | 6.8:1 |
 | `on-ink` on `ink` | 15.8:1 | 14.8:1 |
-| `accent` on `paper` | 3.9:1 | 6.6:1 |
+| `accent` on `paper` | 3.9:1 | 6.5:1 |
 | `accent` on `surface` | 3.5:1 | 6.0:1 |
 | `accent` on `raised` | 4.1:1 | 6.2:1 |
 | `accent` against `ink` | 4.1:1 | 2.3:1 |
 | `link-rule` on `paper` | 3.4:1 | 3.3:1 |
-| `link-rule` on `surface` | 3.1:1 | 3.1:1 |
-| `link-rule` on `raised` | 3.6:1 | 3.2:1 |
+| `link-rule` on `surface` | 3.1:1 | 3.0:1 |
+| `link-rule` on `raised` | 3.6:1 | 3.1:1 |
 | `line` on `paper` | 1.4:1 | 1.4:1 |
 
 `accent` and `link-rule` are graphical: each meets the 3:1 floor for non-text marks on paper, surface and raised, and
