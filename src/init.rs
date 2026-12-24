@@ -213,4 +213,17 @@ mod tests {
         assert!(lines("governed-call", "src/main.rs") < 80, "main.rs: {}", lines("governed-call", "src/main.rs"));
         assert!(lines("governed-call-py", "main.py") < 60, "main.py: {}", lines("governed-call-py", "main.py"));
     }
+
+    /// The scaffold's provider holds each call's reply until its Strict evidence journal acknowledges the record, for up
+    /// to the journal's own bound; a caller that gives up no later than that bound reads a slow disk as a bare `Timeout`
+    /// (main's CI run on the v2.45.0 merge) instead of the permit or the named `evidence_not_recorded` refusal it is.
+    #[test]
+    fn the_scaffold_waits_longer_than_its_providers_journal() {
+        let main = template("governed-call").unwrap().files.iter().find(|(p, _)| *p == "src/main.rs").unwrap().1;
+        let call = main.lines().find(|l| l.contains("rpc_call(")).expect("the scaffold's direct call");
+        let secs: u64 = call.split("Duration::from_secs(").nth(1).and_then(|r| r.split(')').next()).and_then(|n| n.parse().ok())
+            .expect("the call's timeout, in whole seconds");
+        assert!(std::time::Duration::from_secs(secs) > crate::agent::journal::ACK_TIMEOUT,
+            "the call waits {secs} s; the provider's journal may take {:?} before it answers", crate::agent::journal::ACK_TIMEOUT);
+    }
 }
