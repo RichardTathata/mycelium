@@ -27,8 +27,9 @@ test:
 	@$(COMPOSE) logs -f runner & \
 	EXIT=$$(docker wait mycelium-test-runner); \
 	if [ "$$EXIT" != "0" ]; then \
-	    echo "── runner failed: node logs (last 200 lines each, for CI diagnosis) ──"; \
-	    $(COMPOSE) logs --tail 200 node-a node-b node-c mgmt 2>/dev/null || true; \
+	    echo "── runner failed: node logs (last 200 lines each, node-a's last 1000: it logs its peer writers at debug, #1149) ──"; \
+	    $(COMPOSE) logs --tail 1000 node-a 2>/dev/null || true; \
+	    $(COMPOSE) logs --tail 200 node-b node-c mgmt 2>/dev/null || true; \
 	fi; \
 	$(COMPOSE) down -v --remove-orphans 2>/dev/null || true; \
 	exit $$EXIT
@@ -246,6 +247,7 @@ check:
 	python3 scripts/release-is-latest.py --self-test             # `latest` moves only for the highest vX.Y.Z (2.9.0 < 2.10.0; a 2.40.x patch after 2.41.0 does not)
 	./scripts/verify-release-attestation.sh --self-test         # …and the upload set's shape check refuses symlinks, directories, dotfiles, extras (SO3, F7)
 	./scripts/test-check-sim-seams.sh                           # …and it sees every timer-alias spelling (planted files)
+	./scripts/test-integration-helpers.sh                       # the cluster suite's curl_timed / poll_until / ERR helpers, no Docker (#1149)
 	./scripts/with-pyyaml.sh scripts/check-test-inventory.py    # every test requirement runs in some CI step, with its features (verification policy rule 3)
 	./scripts/with-pyyaml.sh scripts/test-check-test-inventory.py  # …and the check catches every bypass a review found
 	./scripts/with-pyyaml.sh scripts/check-example-matrix.py     # examples/README.md's CI column matches what CI executes, both ways

@@ -283,6 +283,26 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   feature page does, cites the Byzantine ceiling at `src/consensus.rs` and `philosophy.md`, and checks by hand the
   links and figures of the targets the gate does not scan. The overclaim ledger's reused run numbers 3–6 are
   renumbered 17–20, and the plans and paper 2a's data README that cited them follow.
+- **Diagnostics for a gateway KV write that stalled after a peer restart** (2026-12-23, #1149, which stays open until
+  its cause is seen). One library change, a log line; the receipt is unchanged.
+  - **The log line:** a receipt write (`kv_set_with_receipt`, `kv_set_requiring_sync`) whose wait at the WAL's
+    acknowledgement or at the gossip shard's queue takes longer than 1 s (`ops::SLOW_WRITE_WAIT`) is logged at `warn`.
+    The line names the wait (`wal_ack`, `wal_sync` or `shard_room`), the key and the time waited, and it is timed
+    through the clock seam. Bounding those waits is #1152.
+  - **Regression tests:**
+    - `agent::http::kv_write_stall_tests::gateway_kv_writes_stay_prompt_across_a_peer_restart` bounds at 1.5 s every
+      `POST /gateway/kv` and `set_with_receipt` on a persisted `Flush` node, both during the window in which its peer
+      table lacks a stopped peer (at least one reconnect backoff long) and across the restart. It was seen failing with
+      three planted waits: on a backing-off writer, on the missing peer, and for one reconnect backoff.
+    - `a_slow_wal_ack_on_the_receipt_path_is_logged_by_name` holds a stand-in WAL's ack and checks that the warn fires.
+  - **In the Docker cluster suite:**
+    - `curl_timed` times the gateway writes, scenario 11's reads and scenario 12's template poll. When a call fails it
+      prints the name-lookup, connect, first-byte and total times, the HTTP code, the curl exit code and its caller.
+    - `poll_until` prints its last attempt's timings when it times out.
+    - The runner dumps each node's `/stats` when a scenario fails, at 2 s a node.
+    - node-a logs `mycelium_core::writer` at debug (each frame dropped in a backoff, each writer that stops), and the
+      failure dump keeps its last 1000 lines.
+    - `scripts/test-integration-helpers.sh` (in `make check` and CI) tests these helpers with no Docker.
 - **CI flake: the relay test's line waited out a start-up jitter as long as its poll** (2026-12-23, #1135). Test
   only; no library change. `lib_tests::test_individual_signal_reaches_unpeered_target_via_relay` timed out in its
   peer-ready poll (5 s) on the strict compliance line. With SWIM off a link forms only when the dialler's health

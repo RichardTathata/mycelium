@@ -310,6 +310,9 @@ jobs:
       - run: python3 scripts/check-port-release.py --self-test
       # …and the check recognises every timer-alias spelling (planted files; #602's re-review).
       - run: ./scripts/test-check-sim-seams.sh
+      # The Docker cluster suite's shell helpers, on the host with no Docker (#1149): `curl_timed` under `set -u` from
+      # `bash -c`, its timing and ERR lines, `--code`, and `poll_until`'s timeout message.
+      - run: ./scripts/test-integration-helpers.sh
       # Verification policy rule 3, checked positively: every test requirement in the repository — each
       # crate's library, integration, binary and doc tests under every cfg gate on test code, Python and
       # TypeScript files (live ones only with their *_LIVE_REQUIRED guard set), fuzz targets — maps to a CI

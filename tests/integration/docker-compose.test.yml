@@ -32,7 +32,11 @@ services:
       MYCELIUM_PEERS:      "node-b:57000,node-c:57000,mgmt:57000"
       MYCELIUM_DATA_DIR:   /data
       MYCELIUM_TUPLE_ROLE: primary    # scenario 13: serves the ts13 tuple space
-      RUST_LOG:            "info,mycelium=info"
+      # #1149: node-a's peer writers at debug (each frame dropped in a reconnect backoff, each writer that stops), for
+      # the next stalled gateway write. A slow WAL ack or shard wait on a receipt write is a `warn` at any level
+      # ("a receipt write waited … at wal_ack|wal_sync|shard_room"). The per-frame lines are why this is node-a only
+      # and why the failure dump keeps more of its log (Makefile).
+      RUST_LOG:            "info,mycelium=info,mycelium_core::writer=debug"
     volumes:
       - node-a-data:/data
     networks:
