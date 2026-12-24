@@ -25,7 +25,8 @@ The three-verb operator spine — **localize** (`/fleet`) · **explain** (`/expl
 ## v2.45.0 release — 2026-12-24 (tag `v2.45.0`) — SR5's refusal, AgentFacts over RFC 8785, a split decision detected
 
 A **MINOR** cut from `main` at `3df8e75c` (#1097) on `release-v2.45.0`. 50 pull requests merged since v2.44.0
-(#1072–#1157), and after the cut the scaffold's call timeout (#1160).
+(#1072–#1157), and after the cut #1161 (the scaffold's call outwaits its provider's journal, #1160), on whose
+merge the tag sits.
 **SR5's refusal:** a trusted publisher key that no binding names is refused at both provisioning passes,
 the publish route, a stem's staging and `resolve_bound` (#1060, #1072, #1075, #1077, #1085, #1087, §243); both
 production profiles require `host.install_namespaced`, `secure-single-domain` rev 8 and `secure-multi-domain` rev 4

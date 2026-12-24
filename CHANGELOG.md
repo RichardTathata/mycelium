@@ -35,7 +35,7 @@ the newly deprecated `InstallableCatalog::resolve_trusted`, `mycelium_wasm_host:
 - **Fixed:** a start refused after its binds leaves the agent `Idle` and retryable (#1069); shutdown records the tally
   heartbeat's stop, so a recorded run replays (#913, §255); the `governed-call` scaffold's direct call waits longer than
   its provider's evidence journal may take to acknowledge (5 s), so a slow disk reads as a late permit or, past that bound,
-  the named `evidence_not_recorded` refusal, never a bare `Timeout` (#1160); in a project scaffolded earlier, raise the
+  the named `evidence_not_recorded` refusal, never a bare `Timeout` (#1161, #1160); in a project scaffolded earlier, raise the
   `rpc_call` timeout in `src/main.rs` above 5 s.
 - **Documentation, tests and CI:** reader pages carry no history, with a lint in `make check` and CI (#1137); one
   canonical list of principles; the first docs prototype pages; `/wiki-lint` and `/publication-lint` upgraded; flakes
