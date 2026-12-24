@@ -84,6 +84,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `scripts/check-docs-site.mjs` checks the built site in headless Chrome at 360 px in CI: no overflow, the 11 px
   floor, one diagram at a time on both players' pages, the reduced-motion fallback and disclosure, and, with a fault
   planted in each renderer, the fallback shown.
+- **CI flake: the Strands fleet demo stopped a node that could hold the only copy of a session** (2026-12-24). Example
+  only; no library change. `examples/strands_fleet/run_demo.py` stopped the hub straight after the courier's last
+  session write, then waited 60 s for that session on the depot. The write's receipt names the hub's own copy, not a
+  peer's, and the example node does not drain its queues when it is stopped, so the rows could go with the hub
+  ("FAILED: the courier's session on the depot within 60s"). The demo now waits, before the stop, until the depot
+  reads both sessions exactly as the hub does: the courier's session, agent record and messages, and the swarm's plan.
 
 ## [2.45.0] — 2026-12-24
 

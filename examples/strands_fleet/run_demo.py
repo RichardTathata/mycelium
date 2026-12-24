@@ -41,7 +41,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mycelium import MyceliumAgent
 from strands import Agent
 from strands.multiagent import Swarm
-from strands_session_mycelium import MyceliumSessionManager, MyceliumSessionRepository
+from strands_session_mycelium import IncompleteSession, MyceliumSessionManager, MyceliumSessionRepository
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fleet import FleetCaller, Mandate, ScriptedModel, fleet_tool  # noqa: E402
@@ -312,14 +312,32 @@ def run(work: Path, procs: dict[str, subprocess.Popen]) -> None:
 
     # ── 4. the hub stops; the work resumes on the depot from the stored session ──
     step("4. the hub is stopped; the courier resumes through the depot")
+    # A session write is acknowledged by the hub alone, and rows gossip independently. Stopped before the depot holds
+    # what it holds, the hub can take the only copy with it, so the wait comes before the stop.
+    on_depot = MyceliumAgent("127.0.0.1", NODES["depot"][1], token=tokens["courier"])
+    on_hub = MyceliumAgent("127.0.0.1", NODES["hub"][1], token=tokens["courier"])
+
+    def stored(client: MyceliumAgent):
+        """Both sessions as this node holds them: the courier's (session, agent, messages) and the swarm's plan."""
+        sessions = MyceliumSessionRepository(client, writer="reader")
+        try:
+            session = sessions.read_session(courier_session)
+            agent = sessions.read_agent(courier_session, "courier")
+            messages = sessions.list_messages(courier_session, "courier")
+            plan = sessions.read_multi_agent(swarm_session, "tonight")
+        except IncompleteSession:
+            return None
+        return (session.to_dict(), agent.to_dict(), [m.to_dict() for m in messages], plan) if session and agent and plan else None
+
+    written = stored(on_hub)
+    check(written is not None and len(written[2]) == len(courier.messages), "the hub holds both sessions")
+    until(lambda: stored(on_depot) == written, what="the hub's sessions on the depot")
+    on_hub.close()
     procs["hub"].terminate()
     procs["hub"].wait(timeout=30)
     swarm_manager.close()
     courier_manager.close()
     check(True, "hub stopped")
-    on_depot = MyceliumAgent("127.0.0.1", NODES["depot"][1], token=tokens["courier"])
-    until(lambda: json.loads(on_depot.get(f"strands/{courier_session}/agent/courier/count") or b'{"count":0}')["count"] >= len(courier.messages),
-          what="the courier's session on the depot")
     callers["courier"].repoint(depot)
     resumed_manager = MyceliumSessionManager(courier_session, host="127.0.0.1", port=NODES["depot"][1],
                                              token=tokens["courier"], writer="courier")
