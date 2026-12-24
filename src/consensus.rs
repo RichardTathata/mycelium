@@ -1091,9 +1091,12 @@ pub(crate) fn ended_at(kv: &crate::store::KvState, slot: &str) -> Option<u64> {
 /// of a newer decision consults). Returns the applied updates for the caller to hand to the WAL.
 pub(crate) fn release_envelope(ctx: &TaskCtx, slot: &str, env: &crate::consensus_life::Envelope) -> Vec<GossipUpdate> {
     let mut out = Vec::new();
+    let marker_key = crate::consensus_life::marker_key(slot, env.lineage, &env.proposer);
+    // #1133 step 1: the split detector remembers the marker, so a split pending on it resolves even once it is collected.
+    ctx.split_decisions.note_local_marker(&marker_key, env);
     let marker = make_gossip_update(
         &ctx.node_id, ctx.default_ttl,
-        Arc::from(crate::consensus_life::marker_key(slot, env.lineage, &env.proposer).as_str()),
+        Arc::from(marker_key.as_str()),
         crate::consensus_life::encode_marker(env), false, &ctx.hlc,
     );
     // The legacy form only for the decision this node still reads as live — a stale release must not
@@ -1674,6 +1677,9 @@ impl ConsensusEngine {
         for slot in slots {
             let Some(c) = crate::consensus_life::collectable(&self.task_ctx.kv_state, &slot, wall, drift) else { continue };
             if c.dead_keys.is_empty() { continue; }
+            // #1133 step 1 (E6): the top against every lower record **before** any is tombstoned — the one look a local
+            // write or a WAL replay gets. Counted only: what is collected is unchanged.
+            self.task_ctx.split_decisions.judge_slot(&self.task_ctx, &slot, wall);
             // The top, its marker and the sentinel on stable storage **before** anything below them is
             // tombstoned (the review of `ee3d9e4b`, finding 5): a crash between would otherwise leave
             // this node holding neither — `Unknown` until anti-entropy repaired it.
@@ -1681,6 +1687,7 @@ impl ConsensusEngine {
             for key in c.dead_keys {
                 let upd = self.kv_delete(&key);
                 self.wal_try(&upd);
+                self.task_ctx.split_decisions.forget_record(&key);
                 touched += 1;
             }
         }
@@ -4170,7 +4177,13 @@ impl ConsensusEngine {
                 let upd = self.set_async(&crate::consensus_life::value_key(slot, &env.value_digest), v).await;
                 persisted &= self.persist_sync(slot, &upd, "decision value").await;
             }
+            // #1133 step 1 (E1): a record already at this ballot that is another decision is a same-ballot split; after
+            // the write, this record is judged against the slot's others. Counted only — the write is unchanged.
+            let wall = mycelium_core::sim_seam::wall_now_ms();
+            let split = &self.task_ctx.split_decisions;
+            split.before_write(&self.task_ctx, slot, ballot, env, crate::agent::split_decision::Door::Proposed, wall);
             let upd = self.set_async(&crate::consensus_life::record_key(slot, ballot), record).await;
+            split.note_record(&self.task_ctx, slot, ballot, crate::agent::split_decision::Door::Proposed, wall);
             persisted &= self.persist_sync(slot, &upd, "decision record").await;
         }
         // The legacy keys, for readers older than row A (design §7). An adopted envelope keeps its
@@ -5827,12 +5840,16 @@ pub(crate) async fn run_acceptor_collector(
     // The interval's first tick is immediate; the first pass runs one interval after the listener
     // starts, so a just-started node is not collecting while it is still catching up.
     collect.tick().await;
+    // #1133: every split gauge exists at 0 before the first split, so an alert on its `delta` sees the first one.
+    ctx.task_ctx.split_decisions.publish_metrics();
     loop {
         tokio::select! { biased;
             _ = &mut cancel => break,
             _ = async { let _ = shutdown_rx.wait_for(|v| *v).await; } => break,
             _ = collect.tick() => {
                 let _ = ctx.collect_finished().await;
+                // #1133 step 1: pending splits resolve or confirm before the records under them are collected.
+                ctx.task_ctx.split_decisions.sweep(&ctx.task_ctx, mycelium_core::sim_seam::wall_now_ms());
                 let _ = ctx.collect_records().await;
             }
         }
@@ -6063,6 +6080,8 @@ pub(crate) async fn run_consensus_listener(
                 }
             }
             Some(sig) = rx_commit.recv() => {
+                let commit_payload = sig.payload.clone();
+                let commit_sender = sig.sender.id_hash();
                 let (slot, ballot, envelope) = match ctx.decode_verify(&sig) {
                     Some(ConsensusMsg::CommitTerm { slot, ballot, envelope }) => (slot, ballot, envelope),
                     // An upgraded learner **ignores the legacy COMMIT** except as tripwire evidence
@@ -6149,6 +6168,25 @@ pub(crate) async fn run_consensus_listener(
                 let key = crate::consensus_life::record_key(&slot, ballot);
                 let collected = ctx.task_ctx.kv_state.store.pin().get(key.as_str()).is_some_and(|e| e.data.is_none());
                 if collected { continue; }
+                // #1133 step 1 (E2): the verified COMMIT is kept verbatim (bounded), a record already at this ballot
+                // that is another decision is a same-ballot split, and after the write the record is judged against the
+                // slot's others and this node's own acceptance. Beside `commit_conflicts`, which keeps its meaning.
+                let (wall, door) = {
+                    #[cfg(feature = "tls")]
+                    let signer = ctx.task_ctx.tls.get().and_then(|_| {
+                        mycelium_core::serde_fixint::from_slice::<SignedConsensusMsg>(&commit_payload).ok().map(|s| s.signer)
+                    });
+                    #[cfg(not(feature = "tls"))]
+                    let signer: Option<NodeId> = None;
+                    let verified = signer.is_some();
+                    let signed = (commit_payload.len() <= crate::agent::split_decision::MAX_COMMIT_BYTES)
+                        .then(|| commit_payload.clone());
+                    let wall = mycelium_core::sim_seam::wall_now_ms();
+                    ctx.task_ctx.split_decisions.note_commit(&slot, ballot, signer.clone(), signed, verified, wall);
+                    let door = crate::agent::split_decision::Door::Committed { signer, claimed_sender: commit_sender };
+                    ctx.task_ctx.split_decisions.before_write(&ctx.task_ctx, &slot, ballot, &env, door.clone(), wall);
+                    (wall, door)
+                };
                 let (record, external) = env.stored();
                 // Applied, then handed to the WAL (review D7: a learner's copy reached disk only with the
                 // next snapshot); collection fsyncs the top before relying on it.
@@ -6163,6 +6201,7 @@ pub(crate) async fn run_consensus_listener(
                 }
                 let upd = ctx.kv_set_returning(key, record);
                 ctx.wal_try(&upd);
+                ctx.task_ctx.split_decisions.note_record(&ctx.task_ctx, &slot, ballot, door, wall);
                 let _ = ctx.record_decided(&slot, ballot).await;
                 // A migration's completion learned here: the predecessor's records this member will need after the
                 // predecessor is gone go to stable storage now (review of #606, finding 4).

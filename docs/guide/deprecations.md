@@ -202,6 +202,7 @@ the notice.
 | 256 | a caller of `distributed_lock`, `LockService::try_lock` or `LockService::lock`, or a client of `POST /gateway/overlay/lock/acquire`, that reads a failed acquire as "not held"; a dashboard or test timing an acquire that times out | unreleased (#1116) | treat a granted guard as any other (hold it, fence with its token, release it); expect an acquire that accepted its own envelope and then timed out with no decision to answer up to a second later; re-record replays of such runs | **No** — a behaviour change: an acquire that answered `Err` (`504` / `409` at the gateway) now answers the guard when its own envelope was committed ([§256](#256-a-lock-acquire-whose-own-envelope-a-rival-committed-is-granted-not-reported-failed-unreleased-1116)) |
 | 255 | anyone holding a replay bundle (`GOSSIP_RECORD_BUNDLE_DIR`) recorded before this change from a node built with `gateway` and `tls`; a tool that reads a bundle's `choices.trace` stream by stream | unreleased (#913) | re-record the bundle with the new build; expect `stop(0ms)` on `ae/tally-heartbeat-grace` (or `ae/tally-heartbeat`) in a new trace | **No** — an old bundle diverges at run time, at the stop point, and does not replay wrongly ([§255](#255-shutdown-records-the-tally-heartbeats-stop-a-replay-bundle-of-a-gateway-and-tls-node-recorded-before-it-is-re-recorded-unreleased-913)) |
 | 251 | an operator who runs `mycelium doctor`, `mycelium-stem --doctor` or `doctor::run_attached` over a node with `[tls]` and `[persistence]`; a tool that reads `mycelium.doctor/1`'s `refusal`; a test or tool that asserts which of two refusals `start()` reports first | unreleased (#1074) | nothing, to take the change; read a doctor `refusal` at stage `preflight`, field `persistence`, `the audit head journal cannot be read: …` as the refusal `start()` would give, and treat the file as audit.md's troubleshooting row says | **No** — a new doctor finding, and a refusal `start()` already gave now given earlier ([§251](#251-mycelium-doctor-names-an-unreadable-audit-head-journal-and-start-refuses-it-at-preflight-unreleased-1074)) |
+| 257 | code that builds a `SystemStats` by struct expression; a dashboard or alert on `GET /stats` or `mycelium_consensus_*`; an operator reading `commit_conflicts` as the only consensus tripwire | unreleased (#1133 step 1) | add `consensus_split_decisions`, `consensus_split_decisions_pending` and `consensus_same_value_other_identity` to a `SystemStats` literal (or build with `..`); alert on `delta(mycelium_consensus_split_decisions[10m])` and read the evidence's cause before acting on it; read `consensus_split_undeterminable` as a report (honest failovers raise it) | **Yes** for the `SystemStats` literal; **no** otherwise — counters, gauges and a `warn!`, nothing refused ([§257](#257-a-split-decision-under-consensuslife-is-detected-counted-and-kept-unreleased-1133)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -11627,3 +11628,99 @@ is re-recorded in this change.
   phase, two shutdowns at once).
 - **Code:** `mycelium-core/src/sim_seam.rs` (`stop_point`, `SleepGrid::step_or_stop`, `Ticker::tick_or_stop`),
   `src/agent/fleet_history.rs` (`HeartbeatStop`, `start_heartbeat`), `src/agent/lifecycle.rs` (`shutdown_with_timeout`).
+
+## 257. A split decision under `consensus/life/` is detected, counted and kept (unreleased, #1133)
+
+**What changes.** A node that holds two live decided values for one `consensus/life/` slot now counts it, logs a
+`warn!` and keeps both records with how each arrived (`src/agent/split_decision.rs`). Nothing is refused: readers
+still take the top record, the learner still writes the committer's record, the collector still tombstones the lower
+one, and `commit_conflicts` keeps its meaning. Layer I is unchanged: the inbound door is the core's existing
+`InboundObserver`, to which the agent adds the `consensus/life/` prefix.
+
+- **Where it looks.** This node's own commit (`commit_decision`), a verified COMMIT the listener writes, a signed or
+  unsigned gossip frame and an anti-entropy entry (through the observer, judged on what the store holds after the
+  apply, so a copy last-writer-wins refused is nothing), and the record collector, which judges a slot before it
+  tombstones its lower records. That last look is the only one a local write or a WAL replay gets, and it is best
+  effort: a peer's collector can tombstone the lower record here first.
+- **The lease rule**, with `t` this node's wall clock at the higher record's first arrival and `d` its
+  `max_clock_drift_ms`. A lower lease is:
+  - **live** when `t + d < expiry`, which may confirm;
+  - **lapsed** when `t − d > expiry`, which is no split;
+  - **otherwise undeterminable** (the window `t − d ≤ expiry ≤ t + d`), counted once, evidence kept, never confirmed.
+
+  An honest successor decides only once its own clock is past the expiry, and this node's clock is at most `d` behind
+  it, so an honest handoff is never *live*. With the default `d` of 300 s, every plant over a 30 s leadership lease or
+  a lock with under five minutes left is in the window. So is every honest failover after a holder died without
+  releasing. Both are reported, neither is confirmed.
+- **What counts** (`SystemStats::consensus_split_decisions`, by kind on `/stats`
+  `consensus_split_decisions_by_kind` and the gauge `mycelium_consensus_split_decisions{kind}`):
+  - `above_live`: a record of another value above a lower record that no release marker ends and that was live by the
+    rule above. It waits out a grace (the anti-entropy resync window plus the drift bound, never under one collector
+    interval), so a marker in flight resolves it; meanwhile it is on `consensus_split_decisions_pending`.
+  - `same_ballot` and `against_own_acceptance`: one ballot, two decisions, on a slot this node knows to be an
+    electorate's (its genesis, retirement, carry or drop slot, or one its acceptor tagged with a group). Confirmed at
+    once.
+  - `outside_safety_profile`: either of those on any other slot. Outside an electorate a quorum is a majority of the
+    roster the proposer saw and ballots are `max + 1` counters, so a healed partition can leave one ballot with two
+    decisions and no member lying.
+- **Counted beside it, never as a split:**
+  - `consensus_same_value_other_identity` (`SystemStats`; gauge `mycelium_consensus_same_value_other_identity`): the same
+    value under another proposer or lineage above a live record. It is not a split, but the lower holder's release
+    cannot end it. It is reachable honestly only in a mixed fleet, when a carry wraps a pre-row-A acceptance of a value
+    a live record already holds.
+  - `/stats` `consensus_split_undeterminable` (gauge of the same name): rows counted once each, never confirmed. They
+    are a lower lease in the window; a lower lease whose expiry plus `d` passed with no marker seen (its marker may have
+    been collected before it got here); a lower record at a ballot this node's own collector already tombstoned for the
+    slot (a replay); and an acceptance known only by digest that matches neither form of the record.
+  - `/stats` `consensus_split_evidence_dropped`, with `_by_bound` (`evidence`, `arrivals`, `markers`, `collected`,
+    `scan`, `slot_name`, `deferred`): detection a bound left incomplete. `deferred` is a record of a slot over 256 keys
+    (no honest slot gets there). It is not judged where it arrived, but by the collector's pass, so a member that grows
+    one slot cannot stall a connection reader. `consensus_split_commits_evicted`: the oldest COMMITs
+    evicted to make room. That is not a loss of detection.
+- **The evidence** (held in memory, at most about 66 MiB whatever the key lengths; a slot name over 256 bytes is not
+  judged, and is counted). It holds both records with the value stripped, the two ballots, the door each first arrived
+  by, the last verified COMMIT for the slot if its ballot is one of the two, the quorum basis, the drift bound, this
+  node's `kv_future_stamps`, and a cause hint. `ConsensusHandle` gets no API in this release; the read route and the
+  API are #1133's next PR. **A door is not an author.** A `SignedCopy` names the node that signed that copy, and every
+  learner re-gossips the committer's record under its own key. An anti-entropy entry names no writer. A kept COMMIT
+  proves that its signer committed that envelope once, not that it lied: a genuine COMMIT can be replayed.
+
+**Why.** `consensus/life/` records are unsigned ([owner-signed-records](../wiki/dev/owner-signed-records.md), the row
+says *does not hold*), so any member can plant a record above the winner's. Honest consensus never decides two values
+for one slot, so the plant is observable, but until now no reader saw it: each read only the top record, and the
+collector erased the lower one fleet-wide within a minute. This is step 1 of #1133 (detect); attribution and an
+operator's quarantine come later.
+
+**Who is affected.**
+- **Code that builds a `SystemStats` by struct expression**: three new fields (the struct is not `#[non_exhaustive]`,
+  as in §227). Add them, or build with `..`.
+- **An operator alerting on the new gauge** (`delta(mycelium_consensus_split_decisions[10m]) > 0`). Read the row's kind
+  and cause before acting. It also counts known two-value states that are bugs, not lies, wherever this node holds
+  both records: two merged defaults, a 2.32.0 member, CR30's carry gap with its switch off. A carry conflict whose
+  other value was only accepted in the predecessor, never recorded (a forced drop racing a retirement), leaves no
+  second record and counts on `commit_conflicts` alone. Two honest causes count too. A partition longer than the grace
+  can confirm a handoff whose marker had not arrived; the row then notes the marker when it comes, but the count
+  stands. A node whose clock lags its peers by more than `max_clock_drift_ms` can count an honest lease handoff as
+  live. Nothing enforces that bound (`guarantee:clock.sync` is not verifiable here), so each row carries the bound and
+  this node's future-stamp count.
+- **An operator reading `consensus_split_undeterminable`**: honest failovers raise it. It is a report, not an alarm.
+
+**Not covered.**
+- A forger who also plants a release marker for the winner's identity makes the split look like a handoff. A bare
+  tombstone of the marker key does the same for a lower **lease** (for a permanent record it resolves nothing).
+- A same-key overwrite is seen only by a node that held the first copy within the grace plus the drift bound of its
+  arrival, accepted at that ballot, or receives the verified COMMIT afterwards.
+- A record that arrives only by anti-entropy is unattributed. An unsigned `Data` frame carrying nonce 0 and the
+  receiver's own hash is read as anti-entropy.
+- A plant over a lease with less than the drift bound left at its arrival is undeterminable, not confirmed (above).
+- A replay is told from a first arrival only on a slot whose collected watermark this node holds: one its own collector
+  collected on, while the watermark map has room. Only this node's own collections raise it, since a peer's tombstone
+  could otherwise hide a later split.
+
+**Check.** `cargo test --lib --features tls,metrics -- split_decision_tests consensus_life::tests`
+(`src/agent/split_decision_tests.rs`, `src/consensus_life.rs`); the N2 assertion in
+`an_acquire_whose_own_envelope_a_rival_committed_is_acquired` (`src/agent/lock_lifecycle_api_tests.rs`); and the
+carry-conflict pin in `a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_retirement_is_a_detected_conflict`
+(`src/lib_tests.rs`).
+
+Wire **v12** unchanged.

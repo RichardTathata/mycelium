@@ -437,6 +437,11 @@ async fn an_acquire_whose_own_envelope_a_rival_committed_is_acquired() {
     assert!(until(|| ended(&a) && ended(&b), 10_000).await, "the release never reached both nodes");
     b.consensus().distributed_lock("own-after-timeout", Duration::from_secs(5)).await
         .expect("the released lock is free to the next acquirer");
+    // #1133 N2: the rival's adoption of `a`'s envelope is one decision — the split detector raised nothing on either node.
+    for n in [&a, &b] {
+        let rows = n.task_ctx.split_decisions.evidence();
+        assert!(rows.iter().all(|r| !r.slot.starts_with("lock/own-after-timeout")), "an adoption raised a split row: {rows:?}");
+    }
     a.shutdown().await;
     b.shutdown().await;
 }

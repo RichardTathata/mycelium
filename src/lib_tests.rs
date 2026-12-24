@@ -228,6 +228,8 @@ fn spawn_handler_on(
         #[cfg(feature = "consensus")]
         own_claim_watch: papaya::HashMap::new(),
         #[cfg(feature = "consensus")]
+        split_decisions: Arc::default(),
+        #[cfg(feature = "consensus")]
         consensus_refused: Default::default(),
         #[cfg(feature = "consensus")]
         acceptor_records: std::sync::Mutex::new(()),
@@ -6018,6 +6020,8 @@ async fn test_subscribe_notified_via_gossip() {
         consensus_accepted: Arc::new(papaya::HashMap::new()),
         #[cfg(feature = "consensus")]
         own_claim_watch: papaya::HashMap::new(),
+        #[cfg(feature = "consensus")]
+        split_decisions: Arc::default(),
         #[cfg(feature = "consensus")]
         consensus_refused: Default::default(),
         #[cfg(feature = "consensus")]
@@ -22165,6 +22169,13 @@ async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_reti
     let c = d.electorate_completion("g2", "p").unwrap();
     assert_eq!((c.conflicts, c.conflict_slots.as_slice()), (1, ["work/s".to_string()].as_slice()));
     assert_eq!(d.consensus().consensus_get(&slot), Some(Bytes::from_static(b"w")), "the value g2 holds stands");
+    // #1133's split detector, pinned to what this conflict leaves: `v` was only *accepted* in p, never recorded, so no
+    // node holds two decision records for the slot and none counts a split — the carry's `commit_conflicts` is the one
+    // count. The two-record shape is `a_carry_conflict_counts_a_split_beside_commit_conflicts`.
+    #[cfg(feature = "consensus")]
+    for n in &agents {
+        assert_eq!(n.task_ctx.split_decisions.confirmed_total(), 0, "{}: {:?}", n.node_id(), n.task_ctx.split_decisions.evidence());
+    }
     for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
 }
 

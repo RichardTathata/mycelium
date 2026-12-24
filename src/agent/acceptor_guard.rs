@@ -343,9 +343,11 @@ pub(crate) fn withheld_timeout(slot: Arc<str>, ballots_tried: u32, quorum_requir
     crate::consensus::ConsensusResult::Timeout { slot, ballots_tried, votes_last_ballot: 0, quorum_required }
 }
 
-/// Installs detection 3 (and detection 2's gossip half) on the core's inbound seam, once, before any connection.
-/// The closure captures leaf state and a `Weak` context (for the repair write) — never a strong `Arc` to the context
-/// that holds it — so a stopped agent is freed.
+/// Installs detection 3 (and detection 2's gossip half) on the core's inbound seam, once, before any connection — and,
+/// on the same single observer, the split-decision detector's inbound door for every `consensus/life/` update (#1133
+/// step 1, [`split_decision`](super::split_decision); E3–E5). The closure captures leaf state and a `Weak` context (for
+/// the repair write and the split detector) — never a strong `Arc` to the context that holds it — so a stopped agent is
+/// freed.
 pub(crate) fn install(ctx: &Arc<TaskCtx>) {
     let me = ctx.node_id.clone();
     let memory = Arc::clone(&ctx.consensus_accepted);
@@ -354,10 +356,17 @@ pub(crate) fn install(ctx: &Arc<TaskCtx>) {
     let weak = Arc::downgrade(ctx);
     let own_prefix = format!("{}{me}/", mycelium_core::signal::kv_ns::CONSENSUS_ACCEPTED);
     let committed_prefix = format!("{}{ELECTORATE_SLOT_PREFIX}", consensus_ns::COMMITTED);
-    let prefixes = vec![own_prefix.clone(), committed_prefix.clone()];
+    let prefixes = vec![own_prefix.clone(), committed_prefix.clone(), crate::consensus_life::LIFE_PREFIX.to_string()];
     let observer = mycelium_core::context::InboundObserver {
         prefixes,
         on_inbound: Arc::new(move |update| {
+            // The split detector sees tombstones too (a collected record, a collected marker).
+            if update.key.starts_with(crate::consensus_life::LIFE_PREFIX) {
+                if let Some(ctx) = weak.upgrade() {
+                    ctx.split_decisions.on_inbound(&ctx, update);
+                }
+                return;
+            }
             if update.is_tombstone { return; }
             if let Some(slot) = update.key.strip_prefix(own_prefix.as_str()) {
                 if let Some(merged) = compare_own_record(&memory, &withheld, slot, &update.value)
