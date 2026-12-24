@@ -12,6 +12,10 @@
 #   5. a call that succeeds prints nothing to stderr.
 # HELPERS=<path> runs it against another copy (how it was seen failing against the first version).
 set -uo pipefail
+# CI's BASH_ENV (scripts/ci-merge-stderr.sh) runs `exec 2>&1` in every bash it starts, so each `bash -c` below
+# would send its stderr into the stdout this test captures, and the stderr files it reads would stay empty. The
+# checks are about the helpers' own streams, so their shells start without it (as test-check-example-matrix.py).
+unset BASH_ENV
 
 HELPERS="${HELPERS:-$(cd "$(dirname "$0")/.." && pwd)/tests/integration/lib/helpers.sh}"
 REFUSED="http://127.0.0.1:1/probe"
