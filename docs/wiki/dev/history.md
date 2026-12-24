@@ -30,7 +30,7 @@ the publish route, a stem's staging and `resolve_bound` (#1060, #1072, #1075, #1
 production profiles require `host.install_namespaced`, `secure-single-domain` rev 8 and `secure-multi-domain` rev 4
 (#1076, #1099, #1100, #1105, §246); a unit file's `[hosts]` key that is not `ed25519:<64 hex>` refused at load by every
 reader (#1086, #1131, §252); `mycelium-artifact verify --unit` (#1081, #1122, #1124). **AgentFacts:** signatures verify
-over RFC 8785 as well as the counted legacy form, signers unchanged (#933 steps 1–4: #1098, #1101, #1102, #1103, §248;
+over RFC 8785 as well as the counted legacy form, signers unchanged (#933 step 1, in four PRs: #1098, #1101, #1102, #1103, §248;
 `mycelium-reason`'s anchor change is in its own unreleased 0.13.0). **Consensus:** a split decision under
 `consensus/life/` detected, counted and kept, nothing refused (#1133 step 1, #1138, §257); a lock acquire whose own
 envelope a rival committed is granted (#1116, #1123, §256). **Grants:** the start fence lifted for a grant request the

@@ -96,7 +96,7 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   rival's phase 1 adopted and committed after this node's ballots were spent. An earlier acquire's lease from the same
   node is not this acquire's. Decision records are unsigned and the value is broadcast, so a member can still forge a
   matching record for an acquire that accepted its envelope
-  ([deprecations §256](../guide/deprecations.md#256-a-lock-acquire-whose-own-envelope-a-rival-committed-is-granted-not-reported-failed-2450-1116)).
+  ([upgrade note](../guide/deprecations.md#256-a-lock-acquire-whose-own-envelope-a-rival-committed-is-granted-not-reported-failed-2450-1116)).
 - **Two live decisions for one slot are detected, not prevented** (#1133 step 1). A node counts it
   (`consensus_split_decisions`, by kind) and keeps both records with the door each arrived by when it holds:
   - a decision record of another value above a live one;
@@ -113,7 +113,7 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   `t − d > expiry`, which is no split; and **otherwise undeterminable**, counted once, evidence kept, never confirmed.
   With the default 300 s bound, a plant over a 30 s leadership lease or a short lock is undeterminable. A carry conflict whose other value was only accepted, never
   recorded, is on `commit_conflicts` alone ([diagnostics](../operations/diagnostics.md#consensus-split-decision);
-  [deprecations §257](../guide/deprecations.md#257-a-split-decision-under-consensuslife-is-detected-counted-and-kept-2450-1133)).
+  [upgrade note](../guide/deprecations.md#257-a-split-decision-under-consensuslife-is-detected-counted-and-kept-2450-1133)).
 
 - **Guarantee:** [`cons.safety_profile`](../reference/guarantee-catalogue.md#cons.safety_profile) — an exclusive
   outcome is decided only by an electorate group.

@@ -13,8 +13,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, with **source breaks** for an
 embedder, each named by the compiler: a `SystemStats` built by struct expression (§257); under `-D warnings`, a call to
-the newly deprecated `InstallableCatalog::resolve_trusted` or `mycelium_wasm_host::gateway::artifact_router` (§243). It
-carries:
+the newly deprecated `InstallableCatalog::resolve_trusted`, `mycelium_wasm_host::gateway::artifact_router` or a read of
+`BindingCounts::unbound_installs` (§243). It carries:
 
 - **SR5's refusal:** a trusted publisher key that no binding names is refused at every door, after one release of
   counting (#1060, §243); both production profiles require `host.install_namespaced`, at `secure-single-domain` rev 8
@@ -36,7 +36,8 @@ carries:
   heartbeat's stop, so a recorded run replays (#913, §255).
 - **Documentation, tests and CI:** reader pages carry no history, with a lint in `make check` and CI (#1137); one
   canonical list of principles; the first docs prototype pages; `/wiki-lint` and `/publication-lint` upgraded; flakes
-  and gate fixes (#1084, #1092, #1094, #1096, #1135, #876, #882, #926, #837).
+  and gate fixes (#1084, #1092, #1094, #1096, #1135, #876, #882, #926, #837); the SDKs' artifact docs name the publish
+  route's namespace refusals (#1080); a slow receipt write is logged, with cluster-suite diagnostics (#1149).
 
 ### Upgrade notes
 
@@ -46,7 +47,8 @@ provide (`[hosts.publisher_namespaces]` or `Provisioner::bind_publishers`) befor
 warning and `mycelium_artifact_publisher_unbound_total` name every key this release refuses; **§248** — upgrade every
 AgentFacts reader before the release that signs JCS. Also: **§246** — move a pinned profile revision to rev 8 / rev 4
 and a pinned size to 27 / 34; **§252** — write every `[hosts]` key as `ed25519:<64 hex>`; **§255** — re-record a replay
-bundle recorded by a `gateway` and `tls` node before this release. Companions are not cut here: `mycelium-reason` holds
+bundle recorded by a `gateway` and `tls` node before this release; **§256** — re-record a replay of a run in which an
+acquire's own envelope was committed by a rival; **§245** — back up `{base_path}/{node}/audit/head.journal`. Companions are not cut here: `mycelium-reason` holds
 an unreleased 0.13.0 entry (the trace anchor hashes its records as stored and names its form, §248).
 
 ### Security
@@ -315,6 +317,9 @@ an unreleased 0.13.0 entry (the trace anchor hashes its records as stored and na
   animation. `docs/assets/flow-player.test.mjs`, run by the `docs-prototype.yml` workflow over a synthetic trace and the
   one it just recorded, checks that seeking to each walkthrough step, from the start or from the end, leaves the same
   scene and draws the same frame, call for call, as stepping forward to it.
+- **identity-and-lifecycle §9 O16: the maintainer's decision recorded, step 1 buildable** (2026-12-22, #1126). Plan
+  only; no library change. A node's own vote on a genesis reads its own node-local journal of explicit joins and
+  leaves, and a signed copy is published at a self-owned prefix for other readers; step 2 stays in design.
 - **One canonical list of principles** (2026-12-23, #1144). Docs only. `docs/philosophy.md` § Principles (`#principles`)
   gathers the seven principles that code, pages and reviews are checked against: Promise Theory, no coordinator,
   library not platform, detection not prevention at Layer I, owner-signed records, unconditional Individual-scope

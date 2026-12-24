@@ -109,7 +109,7 @@ runs it, and the [sixth tutorial](../guide/tutorials/06-declared-versus-observed
   does one in a node configuration's `[topology_policies.<group>]` — the node configuration's unknown-key policy is not
   changed here (*not built*). This is the page for those refusals; [model
   serving](model-serving.md)'s `while_live` line stays true (it names `ns` and `name`).
-- **A key that is not a key is refused at load** ([§252](../guide/deprecations.md#252-a-hosts-key-that-is-not-an-ed25519-key-is-refused-at-load-by-every-reader-2450-1086),
+- **A key that is not a key is refused at load** ([upgrade note](../guide/deprecations.md#252-a-hosts-key-that-is-not-an-ed25519-key-is-refused-at-load-by-every-reader-2450-1086),
   #1086): every entry of `[hosts]`' `trusted_publishers`, `operator_publishers` and `trusted_reviewers`, and every
   `publisher_namespaces` key ([unit-file § hosts](../reference/unit-file.md#hosts)), is `ed25519:<64 hex>` — the
   lower-case prefix, no white space, 64 hex digits — or the unit is refused naming the field, in the stem's words. Before,

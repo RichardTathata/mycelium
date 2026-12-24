@@ -43,7 +43,7 @@ untouched and reported — an `error` log naming the node and the seq range, `GE
 the contiguous run of occupied slots after the head is passed; a far-away record is never followed;
 the sequence never wraps). Only `{seq:016x}` keys whose record names that seq are read as records;
 anything else under the stream is counted (`audit_malformed_keys`) and ignored. **A slot is never sealed
-at twice** (its [upgrade note](../guide/deprecations.md)): a slot that holds anything other than a
+at twice** (its [upgrade note](../guide/deprecations.md#245-a-slot-of-the-audit-stream-that-holds-anything-but-this-nodes-record-is-never-sealed-at-auditsink-rev-3-promises-one-record-per-seq-2450-995)): a slot that holds anything other than a
 record of this node — a planted value, bytes that do not decode, a record naming another seq or node — or a
 tombstone is **held**. The node may have signed a record there and offered it to the sink (a seal a planted value
 superseded is still mirrored), so no seal takes it: recovery moves the head past the held slots directly after it,
@@ -234,7 +234,7 @@ at a restart if its WAL append was dropped (the WAL's `dropped_appends`). Alert 
 re-export from the chain from the first missing `seq`. That is what the guarantee
 [`audit.sink`](../reference/guarantee-catalogue.md#audit.sink) promises since rev 2
 ([deprecations §225](../guide/deprecations.md)): a best-effort mirror whose losses are counted, not
-every record mirrored. Since rev 3 (its [upgrade note](../guide/deprecations.md)) it also promises **at most one record
+every record mirrored. Since rev 3 (its [upgrade note](../guide/deprecations.md#245-a-slot-of-the-audit-stream-that-holds-anything-but-this-nodes-record-is-never-sealed-at-auditsink-rev-3-promises-one-record-per-seq-2450-995)) it also promises **at most one record
 per `seq`**: a held slot is never sealed at, and with `[persistence]` each record is in the node's head journal,
 fsynced, before the sink sees it, so a restart never signs another record at its `seq`. A record a planted value
 superseded at its key reaches the sink and is in no store; the next record links to it, so the export is one chain

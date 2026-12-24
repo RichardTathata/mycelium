@@ -109,7 +109,7 @@ nothing, as its upgrade note in `docs/guide/deprecations.md` says), and that are
 cheaper unsigned line gossiped by any member is never the one chosen; then `WasmHost::provision` pulls, verifies and
 instantiates it. `resolve_best` ranks and checks nothing. `WasmHost::provision_for(catalog, filter, source, state)`
 — `resolve_best`, then pull, verify and instantiate — is **deprecated since 2.44.0** and removed at 3.0.0, because it
-installs whatever is cheapest (`docs/guide/deprecations.md`): run a `Provisioner`, or `resolve_bound` then
+installs whatever is cheapest (its [upgrade note](../docs/guide/deprecations.md#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-2440-sr8)): run a `Provisioner`, or `resolve_bound` then
 `provision`. `resolve_trusted`, which reads no binding and so chooses nothing, is deprecated. This
 is **one hop, not a constraint solver** by design — *service* dependencies are runtime-mesh-resolved
 (a component imports the mesh), never frozen into an install closure.

@@ -47,8 +47,7 @@ Sign entries where the key is, with the `mycelium-artifact` binary, and list the
   that already holds the name from another key's line keeps it until a probe failure, a withdrawal or a restart. **A
   trusted key with no binding provides nothing**: it has promised no namespace here, so each line it signs is refused,
   counted (`mycelium_artifact_publisher_unbound_total{at}`, beside `_namespace_not_bound_total`) and named once in a
-  warning at start ([deprecations § 243](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-2450-1060-sr5); in 2.44.0 it was installed and counted,
-  [§ 240](../guide/deprecations.md#240-a-publisher-is-bound-to-the-namespaces-it-may-provide-2440-sr5)).
+  warning at start ([upgrade note](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-2450-1060-sr5)).
 - In code, [`refresh_catalog`](../../mycelium-wasm-host/src/provisioner.rs) each round: a provisioner's catalogue is a
   snapshot taken at construction, so entries gossiped later are unseen until it is refreshed (a stem does this every
   tick).
@@ -57,7 +56,7 @@ Sign entries where the key is, with the `mycelium-artifact` binary, and list the
 - To choose a line to install by hand, [`InstallableCatalog::resolve_bound(filter, trusted, bindings, reviewers)`](../../mycelium-wasm-host/src/catalog.rs):
   it checks before it chooses — only lines a trusted key signed inside its binding, and no proposal a listed reviewer
   has not accepted — then takes the cheapest, so a cheaper unsigned line any member gossips is never the one chosen.
-  `resolve_trusted`, which reads no binding, chooses nothing from 2.45.0 and is deprecated ([§ 243](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-2450-1060-sr5)). `resolve_best` checks
+  `resolve_trusted`, which reads no binding, chooses nothing and is deprecated ([upgrade note](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-2450-1060-sr5)). `resolve_best` checks
   nothing; `WasmHost::provision_for`, which installs what `resolve_best` picks, is deprecated
   ([deprecations § 239](../guide/deprecations.md#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-2440-sr8)).
 - `POST /gateway/artifacts/publish` announces an already-signed line to a running cluster, on a stem built with
@@ -87,7 +86,7 @@ provenance and pulls it over the mesh. CI runs it.
   *enforced* on every signed host — an unbound key is refused, so no key provides a name outside a binding — and
   *not_configured* for `accept_unsigned` or an empty list, as `host.install_signed` does (rev 1 read *not_configured*
   while any key was unbound). **Both production profiles require it** — `secure-single-domain` rev 8 and
-  `secure-multi-domain` rev 4 ([deprecations §246](../guide/deprecations.md#246-the-production-profiles-require-hostinstall_namespaced-2450-1076)); since it resolves as `host.install_signed` does, which both already
+  `secure-multi-domain` rev 4 ([upgrade note](../guide/deprecations.md#246-the-production-profiles-require-hostinstall_namespaced-2450-1076)); since it resolves as `host.install_signed` does, which both already
   required, the revision refuses no node the previous one admitted.
 - **Not built:** signing proves who published an entry, not that the component is safe — the publisher keys are the
   posture to review; there is no revocation of a published entry beyond removing it from the manifest; a gateway
