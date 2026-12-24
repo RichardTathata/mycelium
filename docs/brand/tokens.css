@@ -1,0 +1,64 @@
+/* Mycelium brand tokens: the chrome's colours and type (docs/brand/README.md has the rules and the contrast figures).
+   Ink on olive-biased neutrals (OKLCH h 116-129deg, chroma <= 0.025) and one accent, olive at OKLCH h 108deg.
+   The accent is a graphical colour, never text: at least 3:1 on paper, surface and raised, and at least 2:1 against
+   ink, in both schemes. It has four uses only: the mark's growing tip, the hero thread's tip, the current-nav marker,
+   the focus ring.
+   Every name is prefixed --brand- so that it never collides with a diagram's tokens; the chrome never reads a diagram
+   colour (the README lists them).
+   Light on :root; dark follows the system unless the page sets data-theme="light", and data-theme="dark" forces it.
+   Each set defines the same colour tokens. */
+
+:root {
+  --brand-paper: #f4f5f0;     /* page background */
+  --brand-surface: #e9ebe3;   /* code blocks, hover fills */
+  --brand-raised: #fafbf7;    /* cards and figures above the paper */
+  --brand-line: #cdd1c4;      /* every hairline rule and border */
+  --brand-ink: #191b16;       /* text, the mark, the hero thread, primary buttons */
+  --brand-muted: #53584c;     /* secondary text */
+  --brand-link-rule: #828778; /* link underlines; never text */
+  --brand-accent: #7f7e3b;    /* OKLCH L 0.58 / C 0.09 / h 108 */
+  --brand-on-ink: #f4f5f0;    /* text on an ink fill */
+  --brand-focus: #7f7e3b;     /* the focus ring: the accent */
+
+  --brand-font-display: "Martian Mono", "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --brand-font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --brand-font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --brand-display-width: 100%; /* font-stretch for the display face; 87.5% (semi-condensed) on narrow screens */
+
+  color-scheme: light;
+}
+
+/* 34.99em is 560 px at the default 16 px font size; a larger user font size moves it with the text. */
+@media (max-width: 34.99em) {
+  :root { --brand-display-width: 87.5%; }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --brand-paper: #11130f;
+    --brand-surface: #1a1d17;
+    --brand-raised: #171a13;
+    --brand-line: #2e3329;
+    --brand-ink: #e3e6dc;
+    --brand-muted: #9da394;
+    --brand-link-rule: #646a5b;
+    --brand-accent: #9c9c65;   /* OKLCH L 0.68 / C 0.075 / h 108 */
+    --brand-on-ink: #11130f;
+    --brand-focus: #9c9c65;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --brand-paper: #11130f;
+  --brand-surface: #1a1d17;
+  --brand-raised: #171a13;
+  --brand-line: #2e3329;
+  --brand-ink: #e3e6dc;
+  --brand-muted: #9da394;
+  --brand-link-rule: #646a5b;
+  --brand-accent: #9c9c65;
+  --brand-on-ink: #11130f;
+  --brand-focus: #9c9c65;
+  color-scheme: dark;
+}
