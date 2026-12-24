@@ -22,6 +22,33 @@ As of 2026-06-21 all v1.x/v2.0 engineering plans were shipped. Since then, **Leg
 The three-verb operator spine — **localize** (`/fleet`) · **explain** (`/explain`) · **diagnose**
 (`/diagnose`) — is shipped, tested, and documented for both audiences.
 
+## v2.45.0 release — 2026-12-24 (tag `v2.45.0`) — SR5's refusal, AgentFacts over RFC 8785, a split decision detected
+
+A **MINOR** cut from `main` at `3df8e75c` (#1097) on `release-v2.45.0`. 50 pull requests merged since v2.44.0
+(#1072–#1157). **SR5's refusal:** a trusted publisher key that no binding names is refused at both provisioning passes,
+the publish route, a stem's staging and `resolve_bound` (#1060, #1072, #1075, #1077, #1085, #1087, §243); both
+production profiles require `host.install_namespaced`, `secure-single-domain` rev 8 and `secure-multi-domain` rev 4
+(#1076, #1099, #1100, #1105, §246); a unit file's `[hosts]` key that is not `ed25519:<64 hex>` refused at load by every
+reader (#1086, #1131, §252); `mycelium-artifact verify --unit` (#1081, #1122, #1124). **AgentFacts:** signatures verify
+over RFC 8785 as well as the counted legacy form, signers unchanged (#933 step 1, in four PRs: #1098, #1101, #1102, #1103, §248;
+`mycelium-reason`'s anchor change is in its own unreleased 0.13.0). **Consensus:** a split decision under
+`consensus/life/` detected, counted and kept, nothing refused (#1133 step 1, #1138, §257); a lock acquire whose own
+envelope a rival committed is granted (#1116, #1123, §256). **Grants:** the start fence lifted for a grant request the
+gateway minted (#1068 PR 1, #1106, #1109, §249); a decision refused before the evaluator recorded and counted (#911,
+#1078, #1083, §244); an agent's request for a tool name over 1 KiB refused at once (#1089, #1097, §247). **Audit:** a
+`seq` never reused, `audit.sink` rev 3 (#995, #1073, #1091, §245); a transient head-journal error no longer stops
+mirroring (#1088, #1129); the doctor names an unreadable head journal (#1074, #1119, §251). **Fixes:** a refused start
+leaves the agent `Idle` (#1069, #1082, #1090); the tally heartbeat's stop recorded, so a run replays (#913, #1108,
+#1118, #1134, §255). **Docs, tests and gates:** reader pages carry no history, with `scripts/check-no-history.py` in
+`make check` and CI (#1137, #1139); the principles list (#1144); the first two docs prototype pages (#1140, #1141);
+`/wiki-lint` and `/publication-lint` (#1143, #1146); the SDKs' artifact docs name the publish route's namespace refusals
+(#1120); identity-and-lifecycle §9 O16's decision recorded, step 1 buildable (#1126); cluster-suite diagnostics for
+#1149 (#1155); flakes and port gates (#1093, #1095, #1110, #1111, #1112, #1114, #1115, #1121, #1136). Release-cut gates:
+`make check-full` minus the integration tests that spawn freshly built node binaries (CI runs those on `main`),
+`check-release-blockers.sh --release` (no blocker), the wire gate 3 + 2; the three base-image digests unchanged at the
+registry. Upgrade notes `deprecations.md` §243–§249, §251, §252, §255–§257 (§250, §253, §254 held for work not in this
+release).
+
 ## v2.44.0 release — 2026-12-21 (tag `v2.44.0`) — the security review closed, two counted windows refused, votes to the proposer by default
 
 A **MINOR** cut from `main` at `b9403de3` (#1063) on `release-v2.44.0`. 69 merges since v2.43.0 (#997–#1070). **The

@@ -82,7 +82,7 @@ setting — the full list, by `field`:
   atop `framing.rs`); upgrade the lagging node.
 - `AlreadyRunning` — the agent is running, or another `start()` is starting it: a started agent is started once. A `start()` that was **refused**
   (any other error) leaves the agent as it was before the call, so the same instance can be started again once the
-  cause is fixed (#1069).
+  cause is fixed.
 - `Shutdown` — the agent was shut down (or a `shutdown()` overtook this `start()`): create a new `GossipAgent` instead
   of restarting a shut-down one.
 

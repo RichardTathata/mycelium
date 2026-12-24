@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "mycelium"
-version = "2.44.0"
+version = "2.45.0"
 dependencies = [
  "ahash",
  "async-trait",
@@ -1088,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "mycelium-core"
-version = "2.44.0"
+version = "2.45.0"
 dependencies = [
  "ahash",
  "async-trait",

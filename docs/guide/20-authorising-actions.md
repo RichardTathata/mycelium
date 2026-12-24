@@ -267,7 +267,7 @@ looks alike teaches the wrong thing.
 The line runs the other way too. The [grant](../features/grants.md) decision and revoke routes refuse many
 decisions **before** their preflight — a signature that is not the decider's, a decision for another request, a
 decider without the scope, a replay the start fence cannot vouch for — and each of those *is* a decision about
-authority: the node decided that a decider's decision carries none here. So each is recorded (#911): a `Decided`
+authority: the node decided that a decider's decision carries none here. So each is recorded: a `Decided`
 record with verdict `deny`, or `indeterminate` where authority could not be established, execution `none`, and
 `checked` = `["refused before the evaluator: {code}"]`, so it is never mistaken for a policy's decision. Only the
 routes' discovery and shape refusals — `unknown_request`, `not_issued`, `not_a_member`, `bad_request` — and a decision
@@ -1016,7 +1016,7 @@ cfg.profile = Some("secure-single-domain".into());   // or GOSSIP_PROFILE=secure
 requires that is not `enforced` (or `not_applicable` to this node's role), what is missing and where to
 read; `dev` (the default) requires nothing and the startup log says so. The required set is
 `mycelium::SECURE_SINGLE_DOMAIN_PROFILE` (rev 8: twenty-seven ids — rev 3 added `gw.exposed_closed`, rev 4
-`cons.safety_profile`, both 2.32.0; rev 5 `mesh.signed_writes`, which resolves on what `mesh.tls` does, post-360 row F2; rev 6 `gw.extra_routes_auth`, SR1; rev 7 the capability host's three `host.*` ids and the stem's two `stem.activation_*` ids, `not_applicable` on a node that hosts nothing, SR3; rev 8 `host.install_namespaced`, which resolves on what `host.install_signed` does, #1076), `mycelium::check_profile` runs it against any report, and
+`cons.safety_profile`; rev 5 `mesh.signed_writes`, which resolves on what `mesh.tls` does; rev 6 `gw.extra_routes_auth`; rev 7 the capability host's three `host.*` ids and the stem's two `stem.activation_*` ids, `not_applicable` on a node that hosts nothing; rev 8 `host.install_namespaced`, which resolves on what `host.install_signed` does), `mycelium::check_profile` runs it against any report, and
 `profile_named` resolves a name. Rev 4's `cons.safety_profile` is `consensus_require_electorate = true`, so a lock
 or an election is decided only by an electorate group. The profile needs a `compliance` + `tls` build and — since
 rev 2 — a node certificate **issued off-node**, so the fleet CA's key is on no node:

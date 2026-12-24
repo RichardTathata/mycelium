@@ -41,7 +41,7 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
 - On the fetching side, [`SignedFacts::verify`](../../mycelium-agentfacts/src/lib.rs); [`claim`](../../mycelium-agentfacts/src/knowledge.rs)
   turns a verified document into a [knowledge-layer](knowledge-layer.md) claim issued by its key.
 - `a_tampered_document_produces_no_record`, in [`mycelium-agentfacts/src/knowledge.rs`](../../mycelium-agentfacts/src/knowledge.rs).
-- **The signature's form** (#933, [deprecations §248](../guide/deprecations.md#248-agentfacts-signatures-verify-over-rfc-8785-as-well-as-the-legacy-form-counted-the-trace-anchor-hashes-its-records-as-stored-and-names-its-form-unreleased-933)): a document and a
+- **The signature's form** ([upgrade note](../guide/deprecations.md#248-agentfacts-signatures-verify-over-rfc-8785-as-well-as-the-legacy-form-counted-the-trace-anchor-hashes-its-records-as-stored-and-names-its-form-2450-933)): a document and a
   field verify over RFC 8785 (JCS, [`canonical_json_exact`](../../src/agent/client_sig.rs)) or over serde_json's
   rendering, the legacy form, which is what this release still signs so a reader on 2.44 verifies it. The legacy form
   is tried only where its bytes differ (an integral or large float such as `2.0` or `1e16`). **Read the value the

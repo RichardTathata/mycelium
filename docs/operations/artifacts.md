@@ -118,8 +118,7 @@ say. In code: `Provisioner::bind_publishers` with a `PublisherBindings`, before 
 promised no namespace here, so every line it signs is refused `namespace_not_bound` at the same doors,
 counted (`mycelium_artifact_publisher_unbound_total{at}`, `at` ∈ `demand` · `presence` · `publish`),
 and the stem names the unbound keys once at start
-([deprecations §243](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5); in 2.44.0 such a key
-was installed and counted, [§240](../guide/deprecations.md#240-a-publisher-is-bound-to-the-namespaces-it-may-provide-2440-sr5)).
+(the refusal's [upgrade note](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-2450-1060-sr5)).
 Bind every key before upgrading. `host.install_namespaced` reads *enforced* on every signed host.
 
 ### Publishing through a gateway (A3)
@@ -270,7 +269,7 @@ which is the check a CI job runs so the reviewable file and the signed truth can
 signed a line, not whether a node takes it: `verify --unit <unit.toml>` reads one node's `[hosts]` instead — its
 trusted publishers and reviewers and its `publisher_namespaces` bindings — and names each line that node refuses
 (`namespace_not_bound`, `reserved_namespace`, `shadow_name`, `shadow_namespace`) and each accepted proposal the unit
-does not promote, by the rule the provisioner reads (#1081). It does not report `contested` or what eligibility refuses
+does not promote, by the rule the provisioner reads. It does not report `contested` or what eligibility refuses
 (`kind_not_declared`, footprint, memory cap). `--unit` with `--trusted` or `--reviewer`, or given twice, exits 2;
 without `--unit`, a note on stderr says no node's bindings were read. The tool is
 the `mycelium-artifact` binary of `mycelium-wasm-host` (feature `stem`). The same in code, for a
@@ -445,9 +444,9 @@ it returned — lets any member gossip an unsigned line with a smaller `size_byt
 check refuses it every time, and the trusted line is never reached. `resolve_best` checks nothing; it is for asking
 whether the catalogue names a capability at all. `resolve_bound` does not read what depends on the node (a runtime
 for the line's kind, budget, headroom), which a `Provisioner` does; `WasmHost::provision_for` is deprecated
-([deprecations § 239](../guide/deprecations.md#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-2440-sr8)),
-and so is `resolve_trusted`, which reads no binding and so chooses nothing from 2.45.0
-([§ 243](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5)).
+([upgrade note](../guide/deprecations.md#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-2440-sr8)),
+and so is `resolve_trusted`, which reads no binding and so chooses nothing
+([upgrade note](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-2450-1060-sr5)).
 
 The fully wired version (publisher + installer + caller, with the serve loop) is
 [`examples/coop/src/bin/catalog.rs`](../../examples/coop/src/bin/catalog.rs).

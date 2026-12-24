@@ -64,11 +64,11 @@ signed echo component, invoked by discovery, and recover when one goes. CI runs 
   ([hosted components](hosted-components.md)), and [`host.install_namespaced`](../reference/guarantee-catalogue.md#host.install_namespaced)
   (SR5: it binds its provisioner and its publish route to `[hosts].publisher_namespaces`, and warns at start naming the
   trusted keys no binding names, whose lines it refuses `namespace_not_bound` at both passes, the route and staging —
-  [§ 243](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5), [signed catalogue](signed-catalogue.md)) — and the assessor behind the core [`stem.activation_confined`](../reference/guarantee-catalogue.md#stem.activation_confined) and
+  [upgrade note](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-2450-1060-sr5), [signed catalogue](signed-catalogue.md)) — and the assessor behind the core [`stem.activation_confined`](../reference/guarantee-catalogue.md#stem.activation_confined) and
   [`stem.activation_egress`](../reference/guarantee-catalogue.md#stem.activation_egress) (the [activation pages](declared-activation.md)); `mycelium-stem --doctor` runs the same
   attachment. Its provisioning rules are [demand-driven provisioning](demand-provisioning.md)'s.
 - **Under `secure-single-domain` (rev 8) or `secure-multi-domain` (rev 4) a stem must meet the six ids those revisions require** — SR3's five
-  ([deprecations §234](../guide/deprecations.md#234-the-capability-hosts-confinement-2440-sr3)) and `host.install_namespaced`, which resolves as `host.install_signed` does and so asks nothing more ([deprecations §246](../guide/deprecations.md#246-the-production-profiles-require-hostinstall_namespaced-unreleased-1076)): `start()` refuses,
+  ([upgrade note](../guide/deprecations.md#234-the-capability-hosts-confinement-2440-sr3)) and `host.install_namespaced`, which resolves as `host.install_signed` does and so asks nothing more ([upgrade note](../guide/deprecations.md#246-the-production-profiles-require-hostinstall_namespaced-2450-1076)): `start()` refuses,
   naming the guarantee and the setting, a `[hosts]` that trusts a non-operator publisher without `fuel_per_call`, sets
   `accept_unsigned` or a `call_deadline_ms` above 60 000, and an `[[activation]]` without an `[activation.confine]` this
   platform can apply — on Linux, one with `[activation.confine.egress]` too (Landlock bounds a port, not an address). A

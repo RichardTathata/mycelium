@@ -32,7 +32,7 @@ The report is always on. A profile is a setting; the two-domain scaffold's
 - `mycelium doctor` prints the same report without starting a node ([doctor](doctor.md)).
 - `a_node_providing_every_requirement_starts_under_the_secure_profile`, in [`src/lib_tests.rs`](../../src/lib_tests.rs):
   under `secure-single-domain` (revision 8 today), the node starts, its report says so, and its gateway refuses an
-  unauthenticated request. Revision 8 (#1076, [deprecations §246](../guide/deprecations.md#246-the-production-profiles-require-hostinstall_namespaced-unreleased-1076)) adds [`host.install_namespaced`](../reference/guarantee-catalogue.md#host.install_namespaced), which resolves on what
+  unauthenticated request. Revision 8 ([upgrade note](../guide/deprecations.md#246-the-production-profiles-require-hostinstall_namespaced-2450-1076)) adds [`host.install_namespaced`](../reference/guarantee-catalogue.md#host.install_namespaced), which resolves on what
   `host.install_signed` does, so it refuses no node revision 7 admitted. Revision 7 (SR3) requires the capability host's [`host.component_bounded`](../reference/guarantee-catalogue.md#host.component_bounded),
   [`host.component_no_ambient`](../reference/guarantee-catalogue.md#host.component_no_ambient) and [`host.install_signed`](../reference/guarantee-catalogue.md#host.install_signed) and the stem's [`stem.activation_confined`](../reference/guarantee-catalogue.md#stem.activation_confined) and
   [`stem.activation_egress`](../reference/guarantee-catalogue.md#stem.activation_egress); a node that hosts no component and runs no activation reads them, and `host.install_namespaced`, not applicable
