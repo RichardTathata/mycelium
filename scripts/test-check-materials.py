@@ -60,7 +60,7 @@ mutated('docs/philosophy.md', '# Mycelium — Architectural Philosophy', '# Myce
 case('paper-missing-resource')
 mutated('docs/publications/paper1/paper.md', '# The Coordinator Trap', '[gone](planted-gone.md)\n\n# The Coordinator Trap', 'paper1/paper.md: missing resource planted-gone.md')
 case('skill-missing-resource')
-mutated('.claude/commands/wiki-lint.md', '](docs/wiki/dev/concurrency/lock-free-and-atomics.md)', '](docs/wiki/dev/concurrency/planted-gone.md)', 'wiki-lint.md: missing resource docs/wiki/dev/concurrency/planted-gone.md')
+mutated('.claude/commands/wiki-lint.md', '](../../docs/wiki/dev/concurrency/lock-free-and-atomics.md)', '](../../docs/wiki/dev/concurrency/planted-gone.md)', 'wiki-lint.md: missing resource ../../docs/wiki/dev/concurrency/planted-gone.md')
 case('paper-not-claim-scanned')  # a paper is a dated record: its wording is not held to today's claims
 target = module.ROOT / 'docs/publications/paper1/paper.md'
 def read(path, *args, **kwargs):
