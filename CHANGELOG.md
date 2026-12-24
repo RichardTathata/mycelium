@@ -300,6 +300,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   acceptor timeline. The sibling f2 publishes no ballot key and asserts its outcome, `Ok(Observed)`, positively. The
   crate docs (`src/lib.rs` namespace table, `src/consensus.rs` design notes) no longer call the key monotonic. The
   cause is inferred from the code (the failure message was not kept). No product change.
+- **The live test of a returning node's records against a collector now tests what it asserts** (#837). It ended in a
+  2 s sleep, and its two assertions at the returning node were never reached by the collector's tombstone: the node's
+  first heartbeat replaced the tombstone at the collector, and passed with `reassert_own` disabled. The collector now
+  keeps its tombstone, the node's heartbeat task is held, and the node waits on a WAL post-apply pause for the record
+  before it asserts, with no sleep; each assertion was seen failing with its fault planted. The test now needs
+  `test-frame-filter` and runs strict, by name, in its own CI step; its single-store half is a separate test that does
+  not.
 
 ## [2.44.0] — 2026-12-21
 

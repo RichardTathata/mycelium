@@ -635,6 +635,21 @@ back a grant it presented, since #752). The Eve fleet job failed this way once, 
 provider made to learn keys late reproduced it 3/3. The nodes of `examples/eve_fleet_node.rs` and
 `examples/strands_fleet_node.rs` now print `ready` only once `trusted_identity_keys` is non-empty for every other member.
 
+**A negative assertion at a node waits for the record it judges** (2026-12-22, #837). "The tripwire counted nothing"
+or "the old record did not win here" is true of a record that never arrived, so a sleep before it proves nothing. The
+K2 test of a returning owner (`src/agent/fleet_history_tests.rs`, `a_returning_nodes_newer_records_survive_a_collector`)
+slept 2 s and read a counter nothing could have moved: the owner's first heartbeat after the restart replaced the
+collector's tombstone at the collector, which then had nothing to send, and the owner's next tick re-stamped the key
+anyway, so a missing `reassert_own` passed it. The form now: the sender drops the receiver's newer copy (a frame
+filter), so it still holds the record under test; the receiver's own writers of the key are held; the receiver waits
+on `WalHandle::pause_inbound_after_apply(key)`, which fires after the apply and the tripwire's judgement whatever LWW
+made of it (every outcome but `Refused`), and the two ask each other for anti-entropy until it fires, bounded past the
+sender's 9 s per-connection cooldown (the sender's pull is what makes its filter load-bearing: without it the pause
+never fires). The WAL exists only once `start()` has run, so a filter at the receiver drops the key until
+the pause is set; at the pause the sender must still hold its record, which checks the filter's premise. Each
+assertion was then shown to fail with its fault planted. The test needs `test-frame-filter`, so it runs strict by name
+in its own CI step (a pass on retry fails it), beside the flake-tier run on the full lib line.
+
 The dual of that rule: **verify a new concurrency regression test against the broken code
 before trusting it.** A timing-shaped test can pass on the bug it was written to catch — the
 2026-09-02 pool-eviction gate's first draft (two threads + a start barrier) passed on the

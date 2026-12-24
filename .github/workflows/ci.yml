@@ -89,6 +89,15 @@ jobs:
           a_busy_pair_returns_its_outbound_count_to_zero"
           cargo test --lib --features tls,metrics,a2a,llm,test-frame-filter -- --exact $(for n in $names; do echo "lib_tests::$n"; done) 2>&1 | tee shutdown-delivery.log
           for n in $names; do grep -q "^test lib_tests::$n ... ok$" shutdown-delivery.log || { echo "::error::shutdown-delivery test $n did not pass"; exit 1; }; done
+      # STRICT, no retry: #837's live test of a returning node against a collector. It needs `test-frame-filter`, so it
+      # left the strict compliance line below; the line above runs it in the flake tier, and here a pass on retry fails
+      # the step. On that line's features, so it reuses the build. The name must report `ok`, so a rename fails the step
+      # instead of matching nothing.
+      - run: |
+          set -o pipefail
+          t=agent::fleet_history::tests::a_returning_nodes_newer_records_survive_a_collector
+          CI_RETEST_STRICT=1 ./scripts/ci-retest.sh --lib --features tls,metrics,a2a,llm,test-frame-filter,provisional-consent-grade,provisional-ca-generation -- --exact "$t" 2>&1 | tee collector-returning.log
+          grep -q "^test $t ... ok$" collector-returning.log || { echo "::error::$t did not pass"; exit 1; }
       # WS1 RBAC + WS2 audit + WS4 OIDC + WS5 rotation. Listed as a gate in
       # testing.md and run by `make check` since v2.1 — but never in CI until
       # 2026-07-21 (wiki-lint finding: local green masked the gap, the exact
