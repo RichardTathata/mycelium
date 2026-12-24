@@ -15,8 +15,8 @@ checks each from the fleet's own records, then prints ``STRANDS FLEET OK``:
 2. the planner tries to dispatch a van. Dispatching is a role the co-op's authority appointed the courier to, and
    the authority signs the planner no grant: the gateway refuses, and the refusal is in the hub's evidence journal;
 3. the courier, holding the dispatch appointment, sends the first van through the hub;
-4. the hub is stopped; the courier is resumed through the depot node from its stored session, with the
-   conversation it had, and sends the second van — and the swarm's plan is readable there too.
+4. the hub is stopped, once the depot holds both sessions; the courier is resumed through the depot node from its
+   stored session, with the conversation it had, and sends the second van — and the swarm's plan is readable there too.
 
 What the run shows and what it does not: ``examples/strands_fleet/README.md``.
 """
@@ -41,7 +41,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mycelium import MyceliumAgent
 from strands import Agent
 from strands.multiagent import Swarm
-from strands_session_mycelium import IncompleteSession, MyceliumSessionManager, MyceliumSessionRepository
+from strands_session_mycelium import MyceliumSessionManager, MyceliumSessionRepository
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fleet import FleetCaller, Mandate, ScriptedModel, fleet_tool  # noqa: E402
@@ -312,26 +312,27 @@ def run(work: Path, procs: dict[str, subprocess.Popen]) -> None:
 
     # ── 4. the hub stops; the work resumes on the depot from the stored session ──
     step("4. the hub is stopped; the courier resumes through the depot")
-    # A session write is acknowledged by the hub alone, and rows gossip independently. Stopped before the depot holds
-    # what it holds, the hub can take the only copy with it, so the wait comes before the stop.
+    # A session write is acknowledged by the hub alone, and rows gossip independently. Stopped before any peer holds a
+    # row, the hub takes the only copy with it, so the wait comes before the stop, and compares every row.
     on_depot = MyceliumAgent("127.0.0.1", NODES["depot"][1], token=tokens["courier"])
     on_hub = MyceliumAgent("127.0.0.1", NODES["hub"][1], token=tokens["courier"])
 
-    def stored(client: MyceliumAgent):
-        """Both sessions as this node holds them: the courier's (session, agent, messages) and the swarm's plan."""
-        sessions = MyceliumSessionRepository(client, writer="reader")
-        try:
-            session = sessions.read_session(courier_session)
-            agent = sessions.read_agent(courier_session, "courier")
-            messages = sessions.list_messages(courier_session, "courier")
-            plan = sessions.read_multi_agent(swarm_session, "tonight")
-        except IncompleteSession:
-            return None
-        return (session.to_dict(), agent.to_dict(), [m.to_dict() for m in messages], plan) if session and agent and plan else None
+    def rows(client: MyceliumAgent) -> dict[str, bytes | None]:
+        """Every row of both sessions, as this node holds it."""
+        return {k: client.get(k) for sid in (courier_session, swarm_session) for k in client.keys(prefix=f"strands/{sid}/")}
 
-    written = stored(on_hub)
-    check(written is not None and len(written[2]) == len(courier.messages), "the hub holds both sessions")
-    until(lambda: stored(on_depot) == written, what="the hub's sessions on the depot")
+    count = json.loads(on_hub.get(f"strands/{courier_session}/agent/courier/count") or b'{"count":0}')["count"]
+    check(count == len(courier.messages), f"the hub holds the courier's conversation ({count} messages)")
+    try:
+        until(lambda: rows(on_depot) == rows(on_hub), what="the hub's sessions on the depot")
+    except SystemExit:
+        held = rows(on_hub)
+        with MyceliumAgent("127.0.0.1", NODES["kitchen"][1], token=tokens["courier"]) as on_kitchen:
+            for name, client in (("depot", on_depot), ("kitchen", on_kitchen)):
+                here = rows(client)
+                print(f"--- {name} differs from the hub at: {sorted(k for k in held.keys() | here.keys() if held.get(k) != here.get(k))}")
+        raise
+    check(True, "the depot holds every row of both sessions")
     on_hub.close()
     procs["hub"].terminate()
     procs["hub"].wait(timeout=30)
