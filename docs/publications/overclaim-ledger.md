@@ -10,6 +10,11 @@ This is a historical audit record, not current capability status. For current bo
 Dated record of persuasion-surface claims found drifting from shipped reality — the calibration
 signal for the `/publication-lint` skill (is it catching overclaims before humans do?).
 
+Runs are numbered in one sequence that never restarts: each run is one more than the highest number above. The
+four runs from 2026-09-26 to 2026-10-25 were first logged as runs 3–6, reusing numbers from July; they are
+renumbered 17–20 here, and other records that cite them (`docs/analysis/ratings.md`, `docs/wiki/dev/history.md`)
+keep the old numbers.
+
 - 2026-07-11 (lint run 1): **`presentation.html:926` — unsourced perf number.** "~1 ms overhead"
   for the language-bridge HTTP gateway has no backing benchmark (`benches/` covers kv / scan_prefix
   / signal_fanout / capability_resolve, not gateway overhead). FLAGGED, not auto-edited (author's
@@ -186,7 +191,7 @@ signal for the `/publication-lint` skill (is it catching overclaims before human
   Lesson for `/publication-lint`: it checks claims one at a time; this argument was six lines that
   each read as rhetoric alone and as a falsifiable claim together.
 
-- 2026-09-26 (lint run 3, after v2.15.1 and the two external reviews): **five findings, three
+- 2026-09-26 (lint run 17, after v2.15.1 and the two external reviews): **five findings, three
   fixed, two flagged.** *Critical, fixed:* `customer-pitch.html:377` folded the 100-node scale result
   into "a test suite that runs on every change" — the 100-node suite runs only on the nightly
   self-hosted runner, which the same slide's *Honest next* says is offline; the sentence now separates
@@ -221,7 +226,7 @@ signal for the `/publication-lint` skill (is it catching overclaims before human
   status line on both decks is now one page, `docs/operations/what-is-proven.md`. Not an overclaim
   finding; a consistency pass with one correction (`sV4`).
 
-- 2026-10-02 (lint run 4, after v2.18.0): **one overclaim class reached both decks and the
+- 2026-10-02 (lint run 18, after v2.18.0): **one overclaim class reached both decks and the
   appendix, one undersell class reached every status slide.** *Critical, fixed:*
   `presentation.html:1563` (A5) said *"a compromised node cannot inject false KV entries"* — a
   Byzantine-shaped claim the code does not make: `SignedData` rejects an altered frame or a write
@@ -234,7 +239,7 @@ signal for the `/publication-lint` skill (is it catching overclaims before human
   and `:1319` (the bypass matrix, a `compliance`+`a2a` test) now say so; `:1145` gained
   *with `require_identity_proofs` on — it is default-off* before "a forged `sys/identity` write is
   rejected". *Major, fixed — "linearisable":* `philosophy.md:315`, `paper2a/main.tex:742`/`:925` and
-  `substrate_convergence.html:529`/`:714` sold Layer III as linearisable (run 3 grepped the `-z`
+  `substrate_convergence.html:529`/`:714` sold Layer III as linearisable (run 17 grepped the `-z`
   spelling only); now *quorum-agreed*. `philosophy.md:346`/`:358` and `paper2a/main.tex:926` called
   Layer III *stateless* and every leader result *a KV entry with a TTL* — the lease is opt-in
   (`committed_lease_secs`, default `None`) and acceptor memory is durable since v2.14.0; reworded.
@@ -251,7 +256,7 @@ signal for the `/publication-lint` skill (is it catching overclaims before human
   *Minor, fixed:* the hero's "5 crates tested" (13 are CI-tested), the `InstallableEntry` sample
   (a `.provides()` builder that does not exist), and paper1's duplicated incident-response example
   beside the microgrid one. *Flagged, author's call:* `presentation.html:744` "zero config" and
-  `:1122` "Production Ready" (both carried from run 3); `:1005` "Ops burden: Zero — no processes"
+  `:1122` "Production Ready" (both carried from run 17); `:1005` "Ops burden: Zero — no processes"
   against the deck's own `sV1` ("zero ops isn't no processes"); `:910` "Two layers" beside the
   three-layer model; `:640` "heals in under one health interval" (unsourced); `philosophy.md:192`
   "no sidecar, no external certificate authority" beside the deck's SDK sidecar and the CA-anchored
@@ -262,12 +267,12 @@ signal for the `/publication-lint` skill (is it catching overclaims before human
 
 - 2026-10-03 (materials coherence follow-up, not a full publication-lint run): qualified the engineering deck's always-available gossip, never-reordering mailbox and no-operator claims; replaced the broad audit-readiness closure claim with mechanisms plus operator acceptance. Buyer three-verdict copy no longer implies every binary policy engine fails open. Research guide now distinguishes delivered I1–I3 from remaining rule tracing. Added structural coverage/resource checks; these do not establish claim truth or WCAG conformance. Browser verification covered both decks' navigation and reading mode, engineering mobile overflow, and the appendix heading.
 
-- 2026-10-03 (lint run 5, after v2.19.0–v2.21.0): **no Critical. Nine Major in the papers and philosophy, six
+- 2026-10-03 (lint run 19, after v2.19.0–v2.21.0): **no Critical. Nine Major in the papers and philosophy, six
   on the decks, all drift behind shipped code, none ahead of it.** The one that is not a doc edit: **paper 2a's
   latency table, its figure and the abstract's "two to three orders of magnitude" do not trace to the committed
   `data/`** — the committed sweep gives a 10× (N=10) to 110× (N=40) mean gap, a flat gossip mean of 40–48 µs,
   a broker p99 ceiling of 29 ms (not the 500 ms RPC-timeout tail the text narrates), and a broker N=40 run
-  that completed 323 of 1 000 decisions; the table's numbers have never been in any committed CSV, and run 4's
+  that completed 323 of 1 000 decisions; the table's numbers have never been in any committed CSV, and run 16's
   ledger line asserting traceability was wrong (corrected above). **Not rewritten here:** a published paper's
   results are the author's correction (erratum or re-run with the CSVs committed), stated to the author.
   **Fixed:** federation sold as roadmap in paper 1's limitations and future work (shipped v2.8.0, hardened to
@@ -293,7 +298,7 @@ signal for the `/publication-lint` skill (is it catching overclaims before human
   §6 names both decks as version-state anchors and none of the three same-day releases touched them — the
   class the day's wiki-lint found in `CLAUDE.md`'s open list. *Flagged, author's call:* the "zero" absolutes
   (`presentation.html` "Zero setup overhead", "One library. Zero infrastructure.", "Zero hardcoded endpoint
-  config", the sV1 "zero ops" framing carried from run 4); "no installer" / "no persistent queue" in the
+  config", the sV1 "zero ops" framing carried from run 18); "no installer" / "no persistent queue" in the
   philosophy beside the stem provisioner and the WAL'd tuple space (different senses, quotable); `related-
   work.md` calling Layer II "the signal/boundary control plane"; paper 1's "305 unit tests" (not reproducible
   at the tag; now dated to it); the unused `fig_three_arm.tex` caption overstating the drift effect (∼4×
@@ -304,7 +309,7 @@ signal for the `/publication-lint` skill (is it catching overclaims before human
   PREV 11; scopes; no dead link; `check-positioning.sh` and `check-materials.py` exit 0; every number with a
   unit on the decks sourced. PDFs of paper 1 and 2a need re-rendering.
 
-- 2026-10-03 (run 5 follow-up, option 1 chosen by the author): **paper 2a's sweep re-run and committed.**
+- 2026-10-03 (run 19 follow-up, option 1 chosen by the author): **paper 2a's sweep re-run and committed.**
   The full {gossip, broker} × {10, 20, 40} grid ran on the runner's defaults; no decision reached the 500 ms
   timeout; the table, the figure (its caption now computed from `summary.csv`), the abstract's magnitude
   ("thirty to a hundred times", one to two orders) and §8's latency, tail, staleness and throughput
@@ -319,7 +324,7 @@ signal for the `/publication-lint` skill (is it catching overclaims before human
   node turnover* — which read as safety under electorate churn — now says progress needs a live quorum and a
   safety-sensitive decision holds its electorate fixed. The buyer deck makes no consensus-membership claim. Major
   (a reviewer would be misled on a safety property; no buyer-facing claim).
-- 2026-10-25 (lint run 6, after v2.37.0, on the X11 docs pass): **one Critical — paper 1's consensus fault model
+- 2026-10-25 (lint run 20, after v2.37.0, on the X11 docs pass): **one Critical — paper 1's consensus fault model
   (`paper.md`, `main.tex`) claimed safety across electorate change ("nodes that join or leave … cannot cause two
   conflicting values to commit"; "reduced quorum"), against `consensus-electorate.md` and the threat model §7; the
   2026-10-10 deck fix never reached the papers.** Source fixed here (safety on a fixed electorate; membership change a
@@ -329,4 +334,4 @@ signal for the `/publication-lint` skill (is it catching overclaims before human
   the engineering deck's compliance card ("all detection-not-prevention, all opt-in", against S, F2, P1), both replay
   sentences (closed in v2.22.0; the persisted-node divergence named), the GDPR qualifier; the philosophy's "is built".
   **Left for the author:** "no daemon" in the gated expansion beside the published node; both proof slides at v2.21.0
-  (the run-4 class — `RELEASING.md` §6 by hand); the "Zero …" absolutes carried from run 5.
+  (the run-18 class — `RELEASING.md` §6 by hand); the "Zero …" absolutes carried from run 19.

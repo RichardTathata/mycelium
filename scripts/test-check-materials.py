@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 # Verification policy rule 3: each case prints `@@case@@ <suite>::<case>` as it starts; --list names them all.
 SUITE = 'scripts/test-check-materials.py'
-CASES = ['baseline', 'missing-resource', 'missing-reader-route', 'missing-accessibility', 'stale-claim', 'missing-limits-section']
+CASES = ['baseline', 'missing-resource', 'missing-reader-route', 'missing-accessibility', 'stale-claim', 'dated-copy', 'missing-limits-section']
 if sys.argv[1:] == ['--list']:
     for c in CASES:
         print(f'@@case-list@@ {SUITE}::{c}')
@@ -46,6 +46,12 @@ case('missing-accessibility')
 mutated('docs/publications/customer-pitch.html', 'aria-label="Next slide"', 'title="Next slide"', 'missing accessibility support')
 case('stale-claim')
 mutated('README.md', '# Mycelium', '# Mycelium\n\nEvery action runs under explicit authority and leaves a record you can replay.', 'stale claim')
+case('dated-copy')
+# A deck that restates what-is-proven.md under a date, in any wording or wrapped across source lines.
+mutated('docs/publications/presentation.html', '<div class="slide-title">Proven, demonstrated',
+        'This slide summarises the page as\n      of 2026-12-21 (v2.44.0).<div class="slide-title">Proven, demonstrated', 'dated copy')
+mutated('docs/publications/customer-pitch.html', "honest about the rest.</em></div>",
+        "honest about the rest.</em></div>Summary As Of 2026-12-21.", 'dated copy')
 case('missing-limits-section')
 mutated('mycelium-py/README.md', '## What this does not establish', '## Limits', 'missing the limits section')
-print('test-check-materials: five negative mutations rejected; positive baseline passed')
+print('test-check-materials: six negative mutations rejected; positive baseline passed')

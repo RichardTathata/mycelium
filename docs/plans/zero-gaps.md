@@ -25,8 +25,8 @@ The nine, where each is recorded, and what a reader is told today:
 | 5 | A live node's recording replayed decision for decision | `what-is-proven.md`, inventory row 141 | the scheduler seam over every periodic loop |
 | 6 | `mycelium-effects` has no refusal counter | doc-coverage run 18 (`~`) | a counter beside the evidence journal's landing |
 | 7 | The SDKs' `set()` discard the receipt | doc-coverage run 18 (`~`) | `set()` returning what `POST /gateway/kv` already returns |
-| 8 | `provisioning_viz` and `guardrail_viz` both bind :8097 | publication lint run 5 | one of them moves |
-| 9 | No connection-level peer gauge | publication lint run 5 | `gossip_peers_connected` beside `gossip_store_entries` |
+| 8 | `provisioning_viz` and `guardrail_viz` both bind :8097 | publication lint run 19 | one of them moves |
+| 9 | No connection-level peer gauge | publication lint run 19 | `gossip_peers_connected` beside `gossip_store_entries` |
 
 ## 2 · What already exists (the reconnaissance of 2026-10-03, by `file:line`)
 

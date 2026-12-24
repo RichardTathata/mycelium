@@ -111,7 +111,7 @@ its evidence and its date, nothing paraphrased:
 
 The page is the single place `CLAUDE.md` §Active work, the axis plan §10, `ratings.md` and the
 publications ledger link for *the gaps*; they keep their own detail and stop restating the list. It is
-refreshed at every release (a `RELEASING.md` step) and by `/publication-lint`.
+refreshed at every release (a `RELEASING.md` step); `/publication-lint` reads it and never writes it.
 
 ---
 
@@ -146,7 +146,7 @@ file) and `/publication-lint` reads them.
 |---|---|---|
 | **P1** | `docs/positioning.md` with the sentence and three expansions; `scripts/check-positioning.sh` in `make check`, initially **red** on every front door it names | the script lists exactly A1–A11's files as failing, so the gate is seen failing before any door is edited |
 | **P2** | The doors: README (sentence + visitor expansion + the FAQ's overkill paragraph + the five-step path), FAQ, guide README, building-on, operations README, `lib.rs` (three layers, not two), `CLAUDE.md`, `wiki.md`, both SDK READMEs (sentence, `RichardTathata` links), `Cargo.toml` descriptions, the GitHub description via `gh repo edit` | the script is green; `gh repo view --json description` prints the sentence; `cargo doc` renders the new first paragraph; `/wiki-lint`'s front-door check passes |
-| **P3** | The decks: one title (D2), the buyer order (D3), the proof slide; `docs/publications/README.md`'s ledger gains the entry *four titles, one sentence (2026-09-28)* | `/publication-lint` run 4 finds no cross-artifact inconsistency on the sentence, title or status claims; both PDFs regenerated |
+| **P3** | The decks: one title (D2), the buyer order (D3), the proof slide; `docs/publications/README.md`'s ledger gains the entry *four titles, one sentence (2026-09-28)* | `/publication-lint` run 18 finds no cross-artifact inconsistency on the sentence, title or status claims; both PDFs regenerated |
 | **P4** | `docs/operations/what-is-proven.md` (D4); links from README, decks, `production-readiness.md`, `shared-responsibility-matrix.md`; `CLAUDE.md` §Active work, axis plan §10 and the publications ledger shortened to cite it; `RELEASING.md` step to refresh it | every gap named in A12's six places appears on the page with a date and a link, and each of the six places links the page (grep); `/doc-coverage` gains a row *what is proven* with WHY and both HOW·Ops cells Clear by opening the page |
 | **P5** | The path (D5) on all four funnels; the examples README's *Recommended paths* reduced to the five steps above the fold | the four funnels' first five links are byte-identical (a test in the positioning script); a newcomer following them reaches a running provisioning demo with no other page opened (walked once, recorded in the log) |
 

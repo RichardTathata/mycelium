@@ -1,87 +1,151 @@
-Lint the **persuasion surface** — the decks, papers, and the philosophy — against shipped reality,
-and fix (or flag) what has drifted. `wiki-lint` keeps the *internal* docs honest against code;
-this keeps the *external, claim-making* docs honest against what actually ships. The stakes are
-higher (a reviewer or buyer acts on these) and the dangerous direction is **overclaim** — selling
-roadmap as shipped, or a guarantee the substrate doesn't make.
+Lint the **persuasion surface**, the decks, papers and front-door copy that make claims, against shipped reality.
+The dangerous direction is **overclaim**: roadmap sold as shipped, or a guarantee the substrate does not make. The
+inverse, shipped work sold as roadmap, is an undersell. Both are drift between persuasion and reality, and no gate
+judges either.
 
-**Why this exists.** The failure mode is documented: the customer pitch once sold the *shipped*
-Legible-Emergence work as "Next — on the roadmap," and a **human** caught it, not a mechanism. The
-inverse (selling unbuilt work as done) is the reputational/contractual risk. Both are drift between
-persuasion and reality, and neither `wiki-lint` nor `doc-coverage` looks at these files.
+**Boundary:** the persuasion surface against what ships and `docs/operations/what-is-proven.md`. Not the wiki
+(`/wiki-lint`), not reader pages or examples (`/doc-coverage`), not the scored self-audit (`/mycelium-analysis`).
 
-**Targets.** `docs/publications/presentation.html` (engineer-facing deck), `docs/publications/
-customer-pitch.html` (buyer-facing deck), `docs/publications/paper1/`, `docs/publications/paper2a/`,
-and `docs/philosophy.md`. Rendered PDFs are derived — lint the source.
+**Status source, read-only.** `docs/operations/what-is-proven.md` (its row anchors, its *As of* header and its gap
+table's *State on* date), the release tag and `CHANGELOG.md`. The lint **reads** `what-is-proven.md` and **never
+writes it**: the release process owns that page. A claim the page contradicts is a finding on the claim; a page that
+looks wrong is reported to the author, not edited here.
 
-## 1. Claim-vs-reality (the load-bearing check)
+**Principles source.** [`docs/philosophy.md#principles`](../../docs/philosophy.md#principles), the one canonical
+list. Read it there; do not restate it here.
 
-Every capability, status, and number claim must match what ships. Sweep each target:
+## 0. Preconditions (gated, not re-checked by hand)
 
-- **Capability/feature claims** → the named feature/API exists in the code canon (grep `src/`,
-  `mycelium-*/src/`) or a shipped milestone. A slide describing an API that isn't public = a finding.
-- **Status claims** ("shipped" / "available" / "done" / "in production" / "roadmap" / "next") →
-  reconcile against `CLAUDE.md`, `ROADMAP.md`, and `docs/plans/README.md` (all engineering plans
-  shipped 2026-06-21; v2.0 complete, 16 milestones). **Both directions, and weight overclaim as the
-  higher severity:** *roadmap-sold-as-shipped* is a Critical finding (a buyer acts on it);
-  *shipped-sold-as-roadmap* is a Major undersell (leaves value on the table — the caught bug).
-- **Performance / scale numbers** ("100 nodes", "N ms", "X ops/s") → must trace to a real
-  benchmark or scale-test result (`benches/`, `make test-scale`), not be aspirational. An unsourced
-  number is a finding; cite the source or cut it.
-- **Version / architecture facts** → wire `v12`/PREV `11`; scopes `Cluster · Group · Individual`;
-  three layers (gossip-KV · signal-mesh · consensus). A deck contradicting these = a finding.
+`python3 scripts/check-materials.py` and `./scripts/check-positioning.sh` exit 0 before a run starts. Titles, the
+hero, the sentence, the front-door routes, the links of the files `check-materials.py` scans (its `scoped()`: the
+README, `docs/positioning.md`, both decks, the research guide) and a deck's "as of <date>" are theirs; this lint does
+not redo them. The links of every other target are checked by hand in §6.
 
-If a claim reveals the **code is behind the pitch** (the feature genuinely isn't built), stop and
-report it as a *product* gap — do not "fix" it by softening the deck to match a lie in the other
-direction. And never fix an *undersell* by deleting a true capability; state it correctly.
+## Targets
 
-## 2. Overclaim & the honesty of the ceiling
+Lint the source; rendered PDFs are derived.
+- both decks: `docs/publications/presentation.html`, `docs/publications/customer-pitch.html`;
+- the papers: `paper1/` (`paper.md`, `main.tex`, `related-work.md`), `paper2a/` (`main.tex` and
+  `substrate_convergence.html`, numbers against its committed `data/`), `paper2b/`, `monetary-ecology/`;
+- `docs/publications/linkedin-self-sovereign-fleets.md` and `docs/publications/research-guide.md`;
+- `docs/philosophy.md`, and `docs/positioning.md`'s three expansions read for meaning (the gate checks only that
+  the hero and sentence are quoted);
+- the `README.md` hero, its intent router and its *What it can do* table;
+- the GitHub repository description (`gh repo view --json description`) and the `description` fields of
+  `Cargo.toml` and `mycelium-core/Cargo.toml`.
 
-The substrate's own honest limits are in `philosophy.md` §"What This Architecture Is Not" — every
-deck/paper must stay inside them. Flag:
+## 1. Claim against reality (the load-bearing check)
 
-- **CFT, not BFT.** Mycelium is coordinator-free / crash-fault-tolerant; **Byzantine fault
-  tolerance is explicitly out of scope** (`framing.rs` signing doc). Any "Byzantine", "trustless",
-  or "tamper-proof against malicious nodes" claim is a Critical overclaim.
-- **Unearned absolutes** — "guarantees", "never fails", "zero-config", "infinitely scalable",
-  "linearizable" (consensus reads are local/lease-aware, not linearizable). Each needs an evidenced
-  qualifier or a cut.
-- **Detection, not prevention** — the substrate *detects and names* violations (tripwires), it does
-  not centrally prevent them. A deck claiming enforcement it doesn't have is a finding.
+- **Every evidence claim names a `what-is-proven.md` anchor.** "Proven", "tested", "demonstrated", "measured",
+  "production-ready", or a limit: find the row and quote it. No row is a finding. A "shipped" claim names its tag or
+  `CHANGELOG.md` entry; a "roadmap" or "next" claim names its open plan row. Overclaim is Critical (a buyer acts on
+  it); undersell is Major.
+- **No dated copy of the page.** A deck links to `what-is-proven.md`; it does not summarise it under a date. A
+  slide or paragraph that restates the page's lists "as of" a release is a finding. The gate refuses only a deck's
+  literal "as of <date>"; a copy dated any other way ("at v2.44.0", "this release") rests on this check.
+- **Capability and API claims** exist in the code canon (grep `src/`, `mycelium-core/src/`, `mycelium-*/src/`). An
+  API a slide describes that is not public is a finding.
+- **Numbers** ("100 nodes", "N ms", "X×") trace to a bench (`benches/`), a committed data file or a
+  `what-is-proven.md` row with its bound. A time claim for the first hour reads the `one-hour` workflow's measurement
+  on the latest tag, never the target. An unsourced number is cut or sourced.
+- **Architecture facts** match `mycelium-core/src/framing.rs` (wire version and `PREV`), the scope vocabulary
+  `Cluster · Group · Individual`, and the three layers.
+- **Code behind the pitch** is a product gap: report it as one. Do not soften a true claim to match, and never fix
+  an undersell by deleting a true capability.
 
-## 3. Roadmap-vs-shipped framing
+## 2. The honest ceiling
 
-Every slide/section that describes a capability must be unambiguously labelled **shipped**,
-**roadmap**, or **research**. A capabilities slide that mixes the three without labels is the exact
-shape of the caught bug — flag every unlabelled forward-looking claim.
+Every target stays inside `philosophy.md` § What This Architecture Is Not.
+- **Crash-fault tolerant, not Byzantine.** The ceiling is stated at `src/consensus.rs` (module doc, *Signing*:
+  "Byzantine fault tolerance is out of scope") and `philosophy.md` § What This Architecture Is Not (*Not
+  Byzantine-tolerant*). "Byzantine", "trustless" or "tamper-proof against malicious nodes" is a Critical overclaim. A
+  compromised node still signs falsehoods under its own key.
+- **"Guarantee"** names an entry in the guarantee catalogue (`docs/reference/guarantee-catalogue.md`, generated from
+  `core_guarantees()` in `src/agent/guarantee.rs`; companion guarantees are registered in their crates) and keeps its
+  resolution: a node reports *node requirements satisfied*, never *deployment verified*. A "guarantee" with no entry
+  is a finding.
+- **"Linearizable"** is allowed for the commitment award only: `commit_award_linearizable`,
+  `commit_award_linearizable_verified` and `AwardedLinearizable` in `mycelium-commitment/src/lib.rs`, a consensus round
+  on the award slot. Anywhere else (Layer III in general, KV
+  reads, the papers' consensus layer) the word is a finding; the accurate word is *quorum-agreed*.
+- **Consensus is safe on a fixed electorate.** A change of electorate is a migration
+  (`docs/design/consensus-electorate.md`). A claim of safety across membership change is Critical.
+- **Detection, not prevention, applies to Layer I.** The gossip KV detects and names violations (tripwires,
+  counters); it does not prevent them, and a claim that Layer I enforces is a finding. Enforcement above Layer I is
+  real but conditional: a claim that authority is checked carries *where you configure* an enforcement point.
+- **Unearned absolutes:** "never fails", "zero-config", "zero infrastructure", "infinitely scalable". Each gets an
+  evidenced qualifier or a cut.
+- **Qualifiers that must travel with the claim:**
+  - the build features, as each feature page under `docs/features/` states them: scoped RBAC and OIDC need
+    `compliance`; the gateway's action evaluator and the evidence journal need `gateway` and `tls`, and `compliance`
+    adds only the journal's audit-chain reference;
+  - the development-posture default (`docs/positioning.md` § The sentence): a default node gossips in plaintext and
+    trusts every peer;
+  - counted versus refused: a window that only counts is not a refusal; name the release that refuses
+    (`docs/guide/deprecations.md`);
+  - "auditable" and "tamper-evident" hold only for records on the owner-signed inventory
+    (`docs/wiki/dev/owner-signed-records.md`), including its list of where the rule does not hold yet;
+  - replay is bounded by the sim-seam baseline (`scripts/sim-seams-baseline.txt`) and by `sim` being off in shipped
+    builds;
+  - "quantum-safe" carries the scope of `docs/plans/post-quantum.md`: confidentiality in transit for mesh and gateway
+    sessions that negotiate the hybrid group; not the reqwest clients, not signatures, no mode that requires it.
 
-## 4. Binding-framing compliance (durable user constraints)
+## 3. Principles
 
-- **Library, not platform.** No "platform", "daemon", "control plane", "cluster manager" language —
-  a cluster is emergent from reachability + CA, there is no central runtime. Violations are findings.
-- **Constructive example domains.** Examples must be eco/social-constructive (microgrids, food
-  redistribution, co-ops); **never** war-room / crisis / military / surveillance framing. A pitch
-  built on a crisis scenario is a finding regardless of how well it "sells."
+Check every target against every entry of [`philosophy.md#principles`](../../docs/philosophy.md#principles), each
+by judgement on every run. How each one reads on the persuasion surface:
+- **Promise Theory (1).** This lint's reading: a document promises only the library's own behaviour, never an
+  operator's, an adopter's or a fleet's as a whole, so no deck promises what no single agent can keep. "Audit-ready",
+  "compliant", "always available" describe a deployment the library cannot keep alone. Rewrite to what the library
+  does and what the operator must do.
+- **No coordinator (2).** A claim that a node, leader or service assigns roles, membership or work, or that
+  `cluster_name` defines a cluster, is a finding. An emergent, per-decision consensus coalition is not a coordinator.
+- **Library, not platform (3).** "Platform", "daemon", "control plane", "cluster manager", "orchestrator" describing
+  Mycelium is a finding. The words in the negative ("no separate control-plane service") or describing what
+  Mycelium is not are fine.
+- **Detection at Layer I (4) and owner-signed records (5)** are read through §2's rules and qualifiers.
+- **Unconditional Individual-scope forwarding (6).** A claim that a signal reaches only its addressee, or that a
+  boundary keeps a signal confidential, is a finding: a relaying node can read what it forwards, and a boundary
+  decides who acts.
+- **Constructive example domains (7).** Eco- or social-constructive (microgrids, food redistribution, co-ops); never
+  war-room, crisis, military or surveillance framing, however well it sells.
 
-## 5. Cross-artifact consistency
+## 4. Labels, consistency, whole arguments
 
-The two decks, the papers, and `philosophy.md` must agree with each other and with the wiki on the
-core facts: the layer model, the scope vocabulary, the coordinator-free-CFT thesis, and the
-"emergence of coordination is a prediction, not an embarrassment" argument. A number or claim that
-differs across two artifacts is a finding (fix both to the code-canonical value).
+- Every forward-looking claim is labelled **shipped**, **roadmap** or **research**. An unlabelled mix is a finding.
+- The decks, papers, philosophy and positioning agree on the layer model, the scopes, the coordinator-free thesis,
+  the argument that coordination emerging at scale is a prediction of the coordinator-free substrate and not an
+  embarrassment to it (`philosophy.md`), and each number. A disagreement is fixed in both, to the code's value. A
+  target that disagrees with the wiki is fixed to the code; the wiki page, if wrong, is reported for `/wiki-lint`.
+- **Check whole arguments, not only sentences.** Several lines that each read as rhetoric can make one falsifiable
+  claim together; read each slide as one claim.
+- **Grep for a claim class; do not fix it name by name.** A fixed phrase is fixed everywhere it occurs, and the
+  phrase is added to `STALE` in `scripts/check-materials.py` so it cannot return.
 
-## 6. Dead links & stale figures (lighter)
+## 5. Tense and version labels
 
-Resolve relative links; check that referenced figures/demos still exist and still show what the
-caption claims.
+`docs/publications/` may carry version labels. `philosophy.md`, `positioning.md` and the README stay in the present
+tense, and their limits link to `what-is-proven.md`. A paper frozen at a DOI is not edited in place: it gets an
+erratum or a new Zenodo version, and the author decides.
 
-## Output
+## 6. Links and figures outside the gate
 
-Fix the clear factual findings directly (a wrong status, a dead link, a framing violation). For
-**tone/severity judgment calls** (how strong a claim is defensible, whether a scenario reads as
-crisis-framing) — flag with a recommendation rather than silently rewriting the author's voice; these
-are the author's call. Report findings by severity (Critical = a buyer/reviewer would be misled;
-Major = undersell or unsourced number; Minor = polish), name the file:location, and keep a running
-`## Overclaim ledger` in `docs/publications/overclaim-ledger.md` (the README links it) — dated lines recording any overclaim that
-reached an external artifact, the calibration analogue that tells you whether this lint is catching
-them before the humans do. If a finding is a *product* gap (code behind the pitch), report it as that,
-not as a doc edit.
+For each target `check-materials.py` does not scan (`philosophy.md`, the papers and `substrate_convergence.html`, the
+LinkedIn post): resolve every relative link and `src`; check that each referenced figure, data file or demo exists
+and still shows what its caption claims. A dead link is fixed; a figure that no longer matches its caption is a
+finding on the caption or the figure.
+
+## Output and process
+
+- Work in a worktree, open a PR, have it reviewed by an agent that did not write it, stage by path.
+- Fix clear factual findings (a wrong status, a missing qualifier, a framing violation) in the PR. Flag tone and
+  severity calls (how strong a claim is defensible, whether a scenario reads as crisis framing) with a
+  recommendation: they are the author's.
+- Report by severity (Critical: a buyer or reviewer would be misled; Major: undersell, unsourced number, missing
+  qualifier; Minor: polish), each with `file:line`.
+- Add one entry to `docs/publications/overclaim-ledger.md`: `- YYYY-MM-DD (lint run N, after vX.Y.Z): …`, where N is
+  one more than the highest run number in the ledger. The sequence never restarts. Record there, as calibration
+  misses, overclaims that a human or an external review caught before the lint did.
+
+**Cadence:** every release and companion release, each phase exit, and the story and claim-honesty check of the
+release housekeeping pass.
