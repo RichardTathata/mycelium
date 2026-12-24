@@ -64,9 +64,9 @@ an auditor enumerated surfaces from the code instead of the description:
 - **Rule 5:** `scripts/check-feature-pages.py` (in `make check` through `check-positioning.sh`, and in CI) fails on
   an id from its seven sources that no registry entry maps, and on a page whose sections, links, settings, code
   items or named tests do not check out; `/adversarial-review`'s check 7 asks the reviewer whether the page is still
-  true, and is the only check for a setting, route or verb; the `/doc-coverage` feature-pages pass (its Step 4b)
-  audits pages' prose against the code between PRs. That pass is **operator-run and has not run yet**: its first run
-  audits every page, and each later run the pages, their sources or the code they name changed since the last.
+  true, and is the only check for a setting, route or verb; the `/doc-coverage` feature-pages pass audits pages'
+  prose against the code between PRs. That pass is **operator-run**: each run audits the pages, their sources or the
+  code they name changed since the last, recorded in `docs/analysis/doc-coverage.md` § Feature pages.
 - **The record: the `test-coverage` CI job** (`scripts/ci-test-coverage.py`). After every test job finishes,
   it reads this run's own job logs and fails unless every test it knows of **executed** — passed or failed;
   not skipped, ignored, filtered out, or in a step that did not run. It knows a test if any log names it

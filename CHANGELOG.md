@@ -31,6 +31,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `mark-dark.svg` are fixed cuts for places that cannot inline it; `favicon.svg` is the 16 px ink-only cut.
   `README.md` states the rules: the type roles, the accent's four uses, where the thread appears and never does, the
   diagram colours (listed) kept out of the chrome, the contrast figures and the open points.
+- **`/doc-coverage` rebuilt around the capability map and the four themes** (2026-12-23, #1145). Maintainer tooling;
+  no library change. The grid is capability × Example, Developer, Operations, Security, Audit, Reference,
+  Limitation, replacing WHAT · WHY · HOW × Dev · Ops, and every theme cell asks what is promised, by whom and at what
+  strength. The inventory is derived each run (handles by return type across `src/`, all fifteen companions, CLI
+  verbs, routes, SDK verbs, unit-file keys, catalogues) plus a few named concept rows. New cell checks: snippet
+  provenance, no history, a ledger anchor per Limitation, a *Scheduled change* box per open counted window, the
+  owner-signed, ack-rung and sim-seam invariants on security cells, and principles judged against
+  `docs/philosophy.md#principles`. The gates are preconditions, an auditor never judges a page it wrote, and the
+  skill gives the method for `RELEASING.md` § 6b's capability-map check and fresh-reader run.
 
 ## [2.45.0] — 2026-12-24
 

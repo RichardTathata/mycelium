@@ -29,7 +29,7 @@ example; its mutation suite is `scripts/test-check-feature-pages.py`, and CI's `
 **Since F3 and F4 (2026-11-07/08)** every registry entry has a page (no `todo` left), the gate also refuses a page
 that no row of the capability map's mechanisms column, or no first cell of the front page's *The pages* table, lists,
 and `--executed` attributes a test in a `src/bin/` target to that binary. What the gate cannot read — whether the
-prose is still true, whether the example demonstrates the feature — is `/doc-coverage` Step 4b's pass, recorded in
+prose is still true, whether the example demonstrates the feature — is `/doc-coverage`'s feature-pages pass, recorded in
 [`doc-coverage.md` § Feature pages](../../analysis/doc-coverage.md#feature-pages) with the next pass's baseline. Its
 first run's lesson: a CI ✓ in the example index says the example ran, not that it checks anything — two cited
 examples (`knowledge_layer`, `federated_domains`) assert nothing — and a scope named on a page holds only in a `compliance` build, which the published stem is not.
