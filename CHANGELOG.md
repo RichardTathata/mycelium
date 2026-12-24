@@ -117,6 +117,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **An agent's grant request for a tool name over 1 KiB is refused at once, by name** (#1089;
+  `docs/guide/deprecations.md` §247). `transition_invoking` for such a tool in `require_grant_for` now returns
+  `GrantNotPresented("…: the grant request was not written: tool_name_too_long — …")` without writing the request or
+  waiting out the window; before, it wrote a request whose every decision the decision routes refuse `413` (over their
+  64 KiB body limit), and waited for it to expire. The agent and `POST /gateway/grants/request` share one bound
+  (`MAX_GRANT_TOOL_NAME_BYTES`) and one check; the door's `400 tool_name_too_long` is unchanged. The agent's
+  unwritten requests are counted: `/stats` `grant_requests_refused` (`tool_name_too_long`, `store_full`) and
+  `mycelium_grant_request_refusals_total{code}`. *Check:* `cargo test --lib --features compliance,a2a --
+  an_agent_grant_request_for_an_over_long_tool_name_is_refused_at_once_naming_it`.
 - **wire-check counts a host for an artifact only where the host would admit its publisher there** (#1060 review
   round 1, M2). A host must bind a trusted key to the artifact's namespace or `ns/name` in
   `[hosts].publisher_namespaces`, or accept unsigned entries. A host whose trusted keys bind nothing now makes the

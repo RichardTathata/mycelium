@@ -372,6 +372,8 @@ fn spawn_handler_on(
         grant_issued_refused: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_decision_refusals: Default::default(),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        grant_request_refusals: Default::default(),
         #[cfg(feature = "compliance")]
         oidc_verifier: std::sync::OnceLock::new(),
         #[cfg(feature = "compliance")]
@@ -6163,6 +6165,8 @@ async fn test_subscribe_notified_via_gossip() {
         grant_issued_refused: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_decision_refusals: Default::default(),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        grant_request_refusals: Default::default(),
         #[cfg(feature = "compliance")]
         oidc_verifier: std::sync::OnceLock::new(),
         #[cfg(feature = "compliance")]

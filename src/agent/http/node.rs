@@ -411,6 +411,9 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         // #911: grant decisions the decision and revoke routes refused on authority grounds before the evaluator ran,
         // by refusal code — each also an evidence record where an action evaluator is attached. In memory.
         body["grant_decisions_refused"] = serde_json::Value::Object(ctx.agent_ctx.grant_decision_refusals.snapshot());
+        // #1089: grant requests the agent did not write — a tool name over the bound, or a full store — each refused
+        // at once, by name, instead of waited out. In memory.
+        body["grant_requests_refused"] = ctx.agent_ctx.grant_request_refusals.snapshot();
         // Critique plan row CR2: what this node's doors found at a grant's use-marker key that was not a verified
         // marker or *never written* — each read as used — and its own marker or release writes that lost to a newer
         // value (`deprecations.md` §106). In memory, so zero again after a restart.

@@ -548,10 +548,20 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     `bad_request` (checked first on both routes, so no record names a key of no request's shape), `unknown_request`,
     `not_issued`, `not_a_member` (a holder this node does not know; counted and logged), and `decision_in_flight` (no
     decision was made; a retry is answered); a body over the routes' 64 KiB limit (`413`, before any handler runs).
-    A tool name is at most 1 KiB at `POST /gateway/grants/request` (`400 tool_name_too_long`), so a decision on a
-    request made through that door never nears the limit; an agent-side request carries a registered tool's name,
-    which today has no length bound (`register_mcp_tool`; #1089);
+    A tool name is at most 1 KiB wherever Mycelium writes a grant request (#1089), so a decision on one never nears
+    the limit: `POST /gateway/grants/request` answers `400 tool_name_too_long`, and the agent's
+    `transition_invoking` refuses at once with `GrantNotPresented("…: the grant request was not written:
+    tool_name_too_long — …")`, writing nothing and waiting out no window (one constant, `MAX_GRANT_TOOL_NAME_BYTES`,
+    one check for both). That is what these two writers promise about their own records, not a property of every
+    record under `grant/`: any admitted member can write one there, and an older binary's over-long request still
+    stands until it expires;
     nor anything at a node with no action evaluator, where no enforcement point is configured.
+  - **The agent's own requests it did not write** are counted by code: `/stats` `grant_requests_refused`
+    (`tool_name_too_long`, `store_full`) and `mycelium_grant_request_refusals_total{code}` (#1089). The door's refusals
+    are answered to its caller and not counted there. Tests: `an_agent_grant_request_for_an_over_long_tool_name_is_refused_at_once_naming_it`,
+    `an_agent_grant_request_at_the_tool_name_bound_is_written_and_answerable`,
+    `an_over_long_tool_name_is_refused_before_any_check_that_would_echo_it`,
+    `a_grant_request_refusal_is_emitted_on_the_metric_by_code`.
   - **Not bounded:** nothing limits how many such records a caller can cause — each costs one appended evidence record
     (and, under `compliance`, a chained reference), as any evaluator refusal at `/mcp` or `/a2a` does (the general gap:
     #1079). Under `compliance` the routes admit only a bearer holding `grant:issue` or `grant:relay`, and the record

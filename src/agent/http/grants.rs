@@ -13,6 +13,7 @@
 use super::*;
 use crate::mandate::grant::{SignedMandateGrant, GRANT_SCOPE_PREFIX};
 use crate::mandate::{Mandate, PrincipalId, TermId};
+use super::super::state_machine::{bounded, grant_tool_name_too_long};
 
 /// The route's own vocabulary on a refusal.
 fn refused(status: StatusCode, error: &str, detail: impl Into<String>) -> axum::response::Response {
@@ -231,28 +232,12 @@ const PRESENTED_FIELD_BOUND: usize = 256;
 /// The largest signed decision that did not verify kept whole on its refusal's record, with its reason (N1).
 const PRESENTED_WHOLE_BOUND: usize = 4 * 1024;
 
-/// The longest tool name a grant may be asked for (#1078's review, round 2): a decision names the tool twice (its block
-/// and the resource), so a name this long keeps every legitimate decision far under [`GRANT_DECISION_BODY_LIMIT`].
-pub(super) const MAX_GRANT_TOOL_NAME_BYTES: usize = 1024;
-
 /// How long a refusal's detail is kept as its record's `reason` and in its log line (#1078's review, M1).
 const REFUSAL_DETAIL_BOUND: usize = 512;
 
 /// The grant decision and revoke routes' body limit (#1078's review, M1): a decision is a few hundred bytes; axum's
 /// default for `Json` is 2 MiB. Over it, the route answers `413` before any handler runs, so nothing is recorded.
 pub(super) const GRANT_DECISION_BODY_LIMIT: usize = 64 * 1024;
-
-/// `s`, cut to at most `max` bytes on a char boundary, with `…` where it was cut.
-fn bounded(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        return s.to_string();
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &s[..end])
-}
 
 /// **A refusal on authority grounds before the preflight is recorded, counted and logged** (#911). The node promises
 /// to record what it decided at an enforcement point, and refusing a decider's decision as not authoritative here is
@@ -1191,8 +1176,9 @@ pub(super) async fn gw_grant_request(
         return refused(StatusCode::BAD_REQUEST, "bad_request", "tool is one key segment");
     }
     // A decision on the request names the tool twice; bounded, so the decision routes' body limit never refuses one.
-    if body.tool.len() > MAX_GRANT_TOOL_NAME_BYTES {
-        return refused(StatusCode::BAD_REQUEST, "tool_name_too_long", format!("a tool name is at most {MAX_GRANT_TOOL_NAME_BYTES} bytes; this one is {}", body.tool.len()));
+    // The one bound the agent's own request makes too (#1089).
+    if let Some(detail) = grant_tool_name_too_long(&body.tool) {
+        return refused(StatusCode::BAD_REQUEST, "tool_name_too_long", detail);
     }
     // Identity-and-lifecycle I3 (§9 O1): the digest a grant binds is RFC 8785, which cannot bind an integer past
     // ±(2^53 − 1) exactly; such arguments are refused here, before a grant is asked for.
