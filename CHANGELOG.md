@@ -220,6 +220,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Documentation, tests and CI
 
+- **`/wiki-lint` checks the wiki notebook against the code, and no reader pages** (2026-12-23, #1143). Tooling and
+  wiki schema only. Drift on a reader page is reported to its owner. The gate list is read from the Makefile, the
+  workflows' `run:` steps and CLAUDE.md. New sweeps cover the owner-signed inventory, the sim-seam baseline, the
+  acceptor model's pinned counts, counted windows (matched across line breaks), the verification policy's
+  enforcement list, route existence and status, and the example names in `examples-layer-matrix.html`. Checks are
+  read against `docs/philosophy.md` § Principles. The pass runs once per MINOR. `docs/wiki/AGENTS.md` allows an
+  area-level `.log/`, and `dev/testing/.log/` has its `log.md`.
 - **Reader pages carry no history: the rule and its lint** (2026-12-23, #1137; the examples-first documentation
   proposal's Phase 0). Docs and tooling only; no library change. A reader page says what the library does now: no PR or
   issue numbers, dates, plan-row ids, version stamps (including `(2.45.0)` and `(unreleased; …)`), ledger `§` refs,

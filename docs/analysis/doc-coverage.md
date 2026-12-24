@@ -912,7 +912,7 @@ cooling-off order; the four `with_egress` signatures; the Python tests run by di
 
 **Reported elsewhere, not this run's:** the 2026-10-10 wiki lint found `sys/consensus-accepted/` absent from
 `SELF_OWNED_SYS_PREFIXES` (`mycelium-core/src/connection.rs`) though `kv_ns::CONSENSUS_ACCEPTED` calls it strictly
-self-owned — a code gap, on #588's log.
+self-owned — a code gap, on #588's log; fixed by #591.
 
 ## Artifacts created
 
