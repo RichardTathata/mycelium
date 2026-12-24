@@ -604,6 +604,18 @@ for 5 s with the default and failed on a loaded CI run; with the jitter planted 
 time. SWIM-off multi-node tests cap it (50 ms is the convention; `consensus_votes_to_proposer_tests::Nodes::start`
 does it for every node). Under SWIM the UDP prober forms membership on its own interval and the wait does not gate it.
 
+**After a restart, a negative assertion waits on the frame's own receipt, re-sent until it arrives** (#1084,
+2026-12-22). A node's writer to a peer that restarted holds the connection the restart broke; its first write into it
+can vanish uncounted, and later frames are dropped while it backs off (O2, #746). A forgery sent once and then read as
+`!landed` either flakes (when a control behind it is lost) or passes without having been read. The restart tests in
+`lib_tests.rs` (and two live revocation tests) re-send the forgery through `forgery_reaches` until the copy's own nonce
+is in the receiving node's seen-set (`ShardedSeen::contains`, test-support): the `SignedData` arm marks the nonce before
+it checks the signature, then checks and applies the frame without yielding, so on a current-thread runtime (which the
+helper asserts) the verdict on that copy is in the store and counters when the receipt reads true, and no settle sleep
+follows. Where the forgery is signed by a revoked key, the test also reads `kv_revoked_key_refused` after the receipt.
+The live tests of the same shape not yet converted are #1117. A control sent once behind the forgery, on the same shard, is not a
+receipt: it can be lost on its own, and a frame keyed for one peer is routed by different rules from a frame for all.
+
 **Poll the predicate you actually depend on.** A structural poll is only as good as what it
 proves, and the easy mistake is gating on the readiest signal rather than the needed one. CI's
 reason-node job waited for `/health` and then dispatched through the gateway: `/health` proves the

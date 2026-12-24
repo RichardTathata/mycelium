@@ -2598,6 +2598,26 @@ old default, the six old examples panicked `AddrInUse` at start; the fixed six e
 `scripts/port-release-baseline.txt` with their reasons.
 Rule: [testing](../wiki/dev/testing/testing.md), § Ports, *The same holds for an example's default port*.
 
+**Known flake, closed (#1084, 2026-12-22): a single-shot control behind a forgery, not a product defect.**
+`lib_tests::a_revocation_still_filters_after_the_verifier_restarts` failed at `assert!(a_reaches && after, …)` during
+a loaded local `make check`. After B restarts, A's writer to B holds the connection the restart broke (O2, #746), and
+the test sent the forgery and the `after` control behind it once each: one lost copy failed it, or, with the forgery the
+lost one, left `!landed` read over a frame B never saw. The sibling `a_fork_from_a_revoked_key_is_not_trusted_after_the_verifier_restarts`
+had the same single-shot `after`, and `a_revocation_hidden_while_the_verifier_was_down_still_counts` a single-shot
+forgery and a 500 ms settle. **Fixed in the tests:** `forgery_reaches` re-sends the forgery until its own nonce is in
+B's seen-set, then the verdict is read with no settle sleep; the controls, `direct_lands`, `send_direct` and
+`same_shard_key` are gone. Fail-first, with B's frame filter dropping the first copy: the old revocation test failed at
+`a_reaches && after` (the control dropped, #1084's line) and at `received` (the forgery dropped), the old fork test at
+`a_reaches && after`; with the forgery dropped, the old fork and hidden tests passed without B having read it. The new
+three passed on the second round, and failed at `received` with every copy dropped. With B's revoked keys planted back
+into its verifying set, all three new tests fail at `!landed`; with the revoked-key count planted off (the forgery dropped
+as a plain bad signature), the revocation and hidden tests fail at the count, which the hidden test did not read before
+(review round 1). Two live tests of the same shape, `a_kv_write_signed_by_a_revoked_key_is_refused_once_the_revocation_is_seen`
+and `a_tls_only_node_honours_a_revocation`, were converted too (with every copy dropped both had passed); the rest are #1117. Which value the
+issue's run saw is not known (its message was lost); a false `a_reaches` would also be gone, since that control is.
+Rule: [testing](../wiki/dev/testing/testing.md), § Structural polling, *After a restart, a negative assertion waits
+on the frame's own receipt*.
+
 **Known flakes, open (seen during the v2.36.0 work, 2026-10-19; not yet investigated):**
 - `agent::exposure::tests::doors::the_shadow_profile_counts_and_holds_nothing` (Y5/Y11, the exposure policy's shadow
   rung) — *"legacy held: … the actor's history kept changing while this decision was made on it"*, once on PR #765's
