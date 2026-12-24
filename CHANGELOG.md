@@ -238,6 +238,24 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   READMEs, reader `.html` and example `//!` headers. On `docs/features/` every rule reports and none fails until the
   feature-page contract stops asking for plan rows. Its mutation suite, `scripts/test-check-no-history.py` (141
   cases), failed first against no script and then against each planted fault.
+
+- **Docs prototype: an example page that plays back a recorded run (microgrid)** (2026-12-23). A prototype
+  documentation site (`mkdocs.yml`, MkDocs + Material, `docs/requirements-docs.txt` pinned) with one example
+  page, `docs/examples/microgrid.md`, and four theme stubs. The page leads with an animated flow: the flow
+  player (`docs/assets/flow-player.js`) plays a trace recorded from the example back through the example's own
+  renderer, now shared as `docs/assets/viz/microgrid.js` (the live dashboard loads it from `/microgrid.js`
+  and draws as before), labelled "Recorded illustration of one run; not a replay.". `microgrid_viz` gains
+  `--record <path> --ticks <n>` (60 to 100 000): a fixed seed and simulated time (the fact ids still differ
+  from run to run), a versioned header naming the commit built, one `/state` snapshot per line with the
+  walkthrough steps marked, nothing served, and a non-zero exit, with no trace left behind, when a step is
+  missing or out of order, a read changes the pool, a claimed fact is still readable, a fact is handed out
+  twice, or consumed differs from posted; its tests feed those checks runs that go wrong. Walkthrough
+  snippets are pulled from `microgrid.rs` by `--8<--` section markers. The Blackboard job runs the tests and
+  `--record` on every change; the path-filtered workflow `docs-prototype.yml`, which also runs on a change to
+  the libraries a recording runs, records the trace, checks it names the commit built, runs
+  `mkdocs build --strict` with anchors checked, and uploads the site as the `docs-prototype-site` artifact. No
+  trace is committed (`docs/examples/traces/*.jsonl` is ignored).
+
 - **One canonical list of principles** (2026-12-23). Docs only. `docs/philosophy.md` § Principles (`#principles`)
 - **One canonical list of principles** (2026-12-23, #1144). Docs only. `docs/philosophy.md` § Principles (`#principles`)
   gathers the seven principles that code, pages and reviews are checked against: Promise Theory, no coordinator,
