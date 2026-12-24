@@ -396,7 +396,8 @@ I7-S), not only from the KV: an issue or refusal of a request it answered is `40
 holds; a signed **issue** at a node that cannot vouch for an earlier process's answers (no `[persistence]`, a journal
 created at this start, or one it could not read) is `409 decision_predates_start` until `max_clock_drift_ms` after its
 start — unless the request is one that node created after its start and the decision's signed `shown` names exactly
-what it created (`deprecations.md` §249); an answer the WAL or the journal will not take is `503 not_durable`. A revocation is never fenced, and one whose
+what it created (the fence's [upgrade note](deprecations.md#249-the-start-fence-is-lifted-for-a-grant-request-this-process-created-its-id-ends-with-the-starts-tag-2450-1068));
+an answer the WAL or the journal will not take is `503 not_durable`. A revocation is never fenced, and one whose
 `…/revoked` was removed is written again ([grants](../features/grants.md)).
 
 `shown` is what the decider read of the request — its record's `tool`, `resource`, `arguments_digest` and

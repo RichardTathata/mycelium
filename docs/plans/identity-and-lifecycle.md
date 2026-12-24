@@ -3850,7 +3850,7 @@ Items found while building a row that the row does not own. Each names its home,
   gateway — or `grant_decisions_unsigned` flat over a period with no restart, since that counter is in memory — while
   supervisors are answering requests (an answered decision is what it counts, so silence without traffic proves
   nothing).
-  - **The fence first (#1068 PR 1, built, unreleased; `deprecations.md` §249).** With every decision signed, the start
+  - **The fence first (#1068 PR 1, built, released in v2.45.0; `deprecations.md` §249).** With every decision signed, the start
     fence would have stopped every issue for the drift bound after each start of a gateway that cannot remember. A
     signed issue on a request this process minted after its start, under this start's tag, naming exactly what was
     minted, is now admitted past the fence and counted (`fence_lifted_minted_here`). **Not built:** a request created

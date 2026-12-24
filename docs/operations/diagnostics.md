@@ -68,7 +68,7 @@ function runs as written, so a journal it opens is opened, and a doctor run besi
 journal's owner lock (the two-domain scaffold's `doctor` is this, and reads stopped nodes); or it reads its own
 `guarantee_report()` after attaching. Two journals `start()` would refuse are checked and
 their refusal named in its words: the audit head journal (`{base_path}/{node}/audit/head.journal`, with `[tls]` and
-`[persistence]`, in a `compliance` build; #1074) is only read; `[authority]`'s epochs journal is read and checked for
+`[persistence]`, in a `compliance` build) is only read; `[authority]`'s epochs journal is read and checked for
 writing (an existing file opened for append, or a probe file created and removed). Run `doctor` as the node's user, or
 a permission error reads as a refusal `start()` would not make. Also
 unseen: other unreadable persisted state (the WAL and snapshot), which only opening the directory finds, so that

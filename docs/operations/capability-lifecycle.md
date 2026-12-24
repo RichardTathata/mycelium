@@ -41,8 +41,9 @@ deploy/
 
 The co-op deployment is the worked example: `tests/fixtures/units/coop/` (six units, one artifact,
 one presence floor), with its README. Its two depots bind their trusted key to `route/optimize`: a trusted key
-no `publisher_namespaces` binding names provides nothing (`docs/guide/deprecations.md` §243), so an unbound
-depot would host nothing.
+no `publisher_namespaces` binding names provides nothing
+(its [upgrade note](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-2450-1060-sr5)),
+so an unbound depot would host nothing.
 
 ## 2 · Check — before anything runs
 
@@ -62,7 +63,7 @@ Each finding has a `kind` a script can key on (`src/wire_check.rs`):
 | `unknown schema` — a `schema_id` the schema directory does not define (only with `--schemas`) | error |
 | `group requires unmet` — a group's `requires` binds to nothing | error |
 | `orphan lane` — consumed and never produced, or the reverse | error |
-| `unhostable entry` — an artifact would satisfy the filter but no `[hosts]` can take it, and nothing else binds the edge. A host can take it only if its kind and budget fit **and** a trusted key is bound to the artifact's namespace or `ns/name` in `publisher_namespaces`, or it accepts unsigned entries (#1060). A description names no signer, so a host counts when **any** trusted key is bound there; a line signed by a key bound nowhere, or elsewhere, is still refused at run time (`namespace_not_bound`). | error |
+| `unhostable entry` — an artifact would satisfy the filter but no `[hosts]` can take it, and nothing else binds the edge. A host can take it only if its kind and budget fit **and** a trusted key is bound to the artifact's namespace or `ns/name` in `publisher_namespaces`, or it accepts unsigned entries. A description names no signer, so a host counts when **any** trusted key is bound there; a line signed by a key bound nowhere, or elsewhere, is still refused at run time (`namespace_not_bound`). | error |
 | `unacceptable proposal` — a **proposed** artifact would satisfy the filter, but no unit that could host it names a `trusted_reviewers` key, so it never loads for real; reported only when nothing else binds the edge | error |
 | `presence unhostable` — a `[[presence]]` floor cannot be met (it counts every unit that could host a matching artifact — a proposed one only where the unit names a reviewer; the finding names those that do not declare the band, which do not fill it at run time) | error |
 | `presence met by undeclared hosts` — a `[[presence]]` floor is met only by counting hosts that do not declare the band | warning |
@@ -177,7 +178,7 @@ For every artifact in `deploy/artifacts/`: build the bytes, then `mycelium-artif
 <description> --library <dir> --key-env <SEED>` stores them, signs the entry and appends the manifest
 line; `mycelium-artifact verify <library> --trusted ed25519:<hex> --descriptions deploy/artifacts` in CI keeps the reviewable
 description and the signed manifest from drifting ([artifacts.md](artifacts.md) §2), and `verify <library> --unit
-<unit.toml>` names each line a node with that unit refuses under its publisher bindings (#1081). A librarian reconciles the
+<unit.toml>` names each line a node with that unit refuses under its publisher bindings. A librarian reconciles the
 manifest to the gossiped catalogue, so every node sees the entry; the bytes travel only to the nodes
 that install. A large artifact reaches a host in `Range` pieces staged to disk, never through memory
 ([artifacts.md](artifacts.md) § Remote blob stores).

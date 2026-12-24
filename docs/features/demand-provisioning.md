@@ -26,7 +26,7 @@ which CI's wire-check reads, is a `[hosts]` table.
 
 - `[hosts]` ([unit-file § hosts](../reference/unit-file.md#hosts)): `kinds`, `install_budget_bytes`, `headroom`,
   `trusted_publishers` (empty is refused unless `accept_unsigned = true`), `publisher_namespaces` (what each trusted
-  key may provide: a key bound nowhere provides nothing, [deprecations §243](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-unreleased-1060-sr5)), `placement_root`,
+  key may provide: a key bound nowhere provides nothing, [deprecations §243](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-2450-1060-sr5)), `placement_root`,
   and the fuel and deadline bounds.
 - On the needing side, a unit file's `[[requirement]]`, or
   [`declare_requirement`](../../src/agent/capability_handle.rs) in code.

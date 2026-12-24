@@ -9,6 +9,46 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.45.0] — 2026-12-24
+
+Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, with **source breaks** for an
+embedder, each named by the compiler: a `SystemStats` built by struct expression (§257); under `-D warnings`, a call to
+the newly deprecated `InstallableCatalog::resolve_trusted` or `mycelium_wasm_host::gateway::artifact_router` (§243). It
+carries:
+
+- **SR5's refusal:** a trusted publisher key that no binding names is refused at every door, after one release of
+  counting (#1060, §243); both production profiles require `host.install_namespaced`, at `secure-single-domain` rev 8
+  and `secure-multi-domain` rev 4 (#1076, §246); a unit file's `[hosts]` key that is not `ed25519:<64 hex>` is refused
+  at load by every reader (#1086, §252); `mycelium-artifact verify --unit` checks a library against one node's bindings
+  (#1081).
+- **AgentFacts signatures verify over RFC 8785 (JCS) as well as the legacy form, which is counted** (#933 step 1,
+  §248); signers still sign the legacy form, so 2.44 readers keep verifying. `mycelium::canonical_json` is exported.
+- **A split consensus decision is detected:** a node holding two live decisions for one slot counts it, keeps both
+  records and their arrivals, and raises a tripwire; nothing is refused (#1133 step 1, §257).
+- **Grants and locks:** the start fence is lifted for a grant request this gateway created after its start (#1068 PR 1,
+  §249); a grant decision refused before the evaluator is recorded and counted (#911, §244); an agent's grant request
+  for a tool name over 1 KiB is refused at once (#1089, §247); a lock acquire whose own envelope a rival committed is
+  granted (#1116, §256).
+- **Audit:** a `seq` is never reused, so a sink never holds two records at one `seq`, and `audit.sink` moves to rev 3
+  (#995, §245); a transient head-journal error no longer stops mirroring (#1088); `mycelium doctor` names an unreadable
+  head journal (#1074, §251).
+- **Fixed:** a start refused after its binds leaves the agent `Idle` and retryable (#1069); shutdown records the tally
+  heartbeat's stop, so a recorded run replays (#913, §255).
+- **Documentation, tests and CI:** reader pages carry no history, with a lint in `make check` and CI (#1137); one
+  canonical list of principles; the first docs prototype pages; `/wiki-lint` and `/publication-lint` upgraded; flakes
+  and gate fixes (#1084, #1092, #1094, #1096, #1135, #876, #882, #926, #837).
+
+### Upgrade notes
+
+`deprecations.md` §243–§249, §251, §252 and §255–§257 (§250, §253 and §254 are held for work not in this release).
+Upgrade orders where a section states one: **§243** — bind every key in `trusted_publishers` to the namespaces it may
+provide (`[hosts.publisher_namespaces]` or `Provisioner::bind_publishers`) before upgrading: on 2.44.0 the stem's start
+warning and `mycelium_artifact_publisher_unbound_total` name every key this release refuses; **§248** — upgrade every
+AgentFacts reader before the release that signs JCS. Also: **§246** — move a pinned profile revision to rev 8 / rev 4
+and a pinned size to 27 / 34; **§252** — write every `[hosts]` key as `ed25519:<64 hex>`; **§255** — re-record a replay
+bundle recorded by a `gateway` and `tls` node before this release. Companions are not cut here: `mycelium-reason` holds
+an unreleased 0.13.0 entry (the trace anchor hashes its records as stored and names its form, §248).
+
 ### Security
 
 - **A trusted publisher key that no binding names is now refused** (#1060, the refusal half of SR5;
@@ -31,7 +71,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is refused. A stem refused for `accept_unsigned` now names both ids, and `doctor` prints the new revision.
   **Upgrade:** move a pinned revision to rev 8 / rev 4. *Check:* `cargo test --lib --features compliance,a2a --
   the_secure_profiles_required_set_is_pinned the_production_profiles_require_install_namespaced`.
-
 - **AgentFacts signatures verify over RFC 8785 (JCS) as well as `serde_json`'s rendering; the legacy form is
   counted** (#933, `docs/guide/deprecations.md` §248). The edge document (`SignedFacts`, `claim`) and each gossiped CRDT
   field (`SignedField`, `read_verified_fields`, `domain_facts`) were signed and verified over whatever `serde_json`
@@ -186,7 +225,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `not_issued`, `not_a_member`) and `decision_in_flight` stay unrecorded. The two routes take a body of at most 64 KiB
   (`413` over it), and `POST /gateway/grants/request` a tool name of at most 1 KiB (`400 tool_name_too_long`); every
   other answer is unchanged.
-
 - **An audit record's `seq` is never reused, so a sink never holds two records at one `seq`** (#995, `deprecations.md`
   §245). A slot of a node's audit stream that holds anything but its record at that seq — a planted value, bytes that
   do not decode, a record naming another seq or node — or a tombstone is held: no seal takes it, and recovery at
@@ -254,7 +292,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   READMEs, reader `.html` and example `//!` headers. On `docs/features/` every rule reports and none fails until the
   feature-page contract stops asking for plan rows. Its mutation suite, `scripts/test-check-no-history.py` (141
   cases), failed first against no script and then against each planted fault.
-
 - **Docs prototype: an example page that plays back a recorded run (microgrid)** (2026-12-23). A prototype
   documentation site (`mkdocs.yml`, MkDocs + Material, `docs/requirements-docs.txt` pinned) with one example
   page, `docs/examples/microgrid.md`, and four theme stubs. The page leads with an animated flow: the flow
@@ -271,7 +308,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the libraries a recording runs, records the trace, checks it names the commit built, runs
   `mkdocs build --strict` with anchors checked, and uploads the site as the `docs-prototype-site` artifact. No
   trace is committed (`docs/examples/traces/*.jsonl` is ignored).
-
+- **Docs prototype: the flow trace's format is written down, and a test shows seeking reproduces playback**
+  (2026-12-23). Docs and tests only. `docs/examples/traces/FORMAT.md` states `mycelium-flow-trace` version 1: UTF-8 JSON
+  lines, a header (format, version, example, the commit built, the lockfile's digest, the run's config) and one snapshot
+  per line; the player refuses a trace whose format or version it does not read and says why in place of the
+  animation. `docs/assets/flow-player.test.mjs`, run by the `docs-prototype.yml` workflow over a synthetic trace and the
+  one it just recorded, checks that seeking to each walkthrough step, from the start or from the end, leaves the same
+  scene and draws the same frame, call for call, as stepping forward to it.
 - **One canonical list of principles** (2026-12-23, #1144). Docs only. `docs/philosophy.md` § Principles (`#principles`)
   gathers the seven principles that code, pages and reviews are checked against: Promise Theory, no coordinator,
   library not platform, detection not prevention at Layer I, owner-signed records, unconditional Individual-scope

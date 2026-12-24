@@ -105,12 +105,12 @@ uses — pointed at each entry's declared-provide `Capability` instead of a runn
 and pick the cheapest match. To choose a line to install by hand, use
 `InstallableCatalog::resolve_bound(filter, trusted, bindings, reviewers)`: it keeps only lines whose provenance verifies
 under `trusted`, whose signer `bindings` binds to the line's namespace or name (a trusted key bound nowhere provides
-nothing, `docs/guide/deprecations.md` §243), and that are loadable (not a proposal, or one a listed reviewer accepted), then picks the cheapest, so a
+nothing, as its upgrade note in `docs/guide/deprecations.md` says), and that are loadable (not a proposal, or one a listed reviewer accepted), then picks the cheapest, so a
 cheaper unsigned line gossiped by any member is never the one chosen; then `WasmHost::provision` pulls, verifies and
 instantiates it. `resolve_best` ranks and checks nothing. `WasmHost::provision_for(catalog, filter, source, state)`
 — `resolve_best`, then pull, verify and instantiate — is **deprecated since 2.44.0** and removed at 3.0.0, because it
-installs whatever is cheapest (SR8, `docs/guide/deprecations.md` §239): run a `Provisioner`, or `resolve_bound` then
-`provision`. `resolve_trusted`, which reads no binding and so chooses nothing from 2.45.0, is deprecated (§243). This
+installs whatever is cheapest (`docs/guide/deprecations.md`): run a `Provisioner`, or `resolve_bound` then
+`provision`. `resolve_trusted`, which reads no binding and so chooses nothing, is deprecated. This
 is **one hop, not a constraint solver** by design — *service* dependencies are runtime-mesh-resolved
 (a component imports the mesh), never frozen into an install closure.
 
@@ -194,14 +194,14 @@ mounts `POST /gateway/artifacts/publish` (scope `artifact:publish`) through `wit
 no-trusted-configured / `reserved_namespace` (a substrate namespace or a plumbing mark, ahead of the binding) /
 `namespace_not_bound` (a signer bound elsewhere, or bound nowhere), 409 for a librarian-managed
 signer, 400 malformed. The stem binary mounts it from `[hosts].trusted_publishers` and `publisher_namespaces`;
-`artifact_router`, which reads no binding and so refuses every line from 2.45.0, is deprecated (§243). Gate: `tests/gateway.rs`.
+`artifact_router`, which reads no binding and so refuses every line, is deprecated. Gate: `tests/gateway.rs`.
 
 **Provenance (landed):** content-addressing gives *integrity* (the bytes are what the catalog
 named); `InstallableEntry::signed_by(key)` adds *provenance* — an Ed25519 signature over the
 content address by a publisher. `Provisioner::require_provenance(trusted_keys)` then installs only
 artifacts a trusted publisher vouched for (unsigned / untrusted-signer / swapped-artifact refused), and
 only inside the namespaces `Provisioner::bind_publishers` binds each key to: without `bind_publishers` it
-installs no signed line at all (`docs/guide/deprecations.md` §243).
+installs no signed line at all (upgrade note: `docs/guide/deprecations.md`).
 It and `require_reviewers` return a `#[must_use]` `Result`: set before the first `provision_round`,
 refused by name after it (`TrustListError`) — a change of list is a new `Provisioner`
 (in process, with an availability gap while it re-installs, or on restart; SR7).

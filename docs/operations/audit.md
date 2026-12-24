@@ -43,13 +43,13 @@ untouched and reported — an `error` log naming the node and the seq range, `GE
 the contiguous run of occupied slots after the head is passed; a far-away record is never followed;
 the sequence never wraps). Only `{seq:016x}` keys whose record names that seq are read as records;
 anything else under the stream is counted (`audit_malformed_keys`) and ignored. **A slot is never sealed
-at twice** (#995, [deprecations §245](../guide/deprecations.md)): a slot that holds anything other than a
+at twice** (its [upgrade note](../guide/deprecations.md)): a slot that holds anything other than a
 record of this node — a planted value, bytes that do not decode, a record naming another seq or node — or a
 tombstone is **held**. The node may have signed a record there and offered it to the sink (a seal a planted value
 superseded is still mirrored), so no seal takes it: recovery moves the head past the held slots directly after it,
 and a seal steps over one exactly as over an unverified record. Recovery counts every held slot in the stream,
 below the head too, on `GET /stats` `audit_held_slots`, and names them in an `error` log at `start()`. **The head
-journal** (`[persistence]` with a sink attached; #1073's review): before the drain offers a record to the sink it
+journal** (`[persistence]` with a sink attached): before the drain offers a record to the sink it
 appends the record's `seq` and hash to `{base_path}/{node}/audit/head.journal`, fsynced, and recovery resumes past the
 highest `seq` the journal holds and links to that record — so a record the node offered is never signed again at its
 `seq` whatever the store kept: a write lost at a crash, a record deleted and its tombstone swept, a pruned stream
@@ -234,7 +234,7 @@ at a restart if its WAL append was dropped (the WAL's `dropped_appends`). Alert 
 re-export from the chain from the first missing `seq`. That is what the guarantee
 [`audit.sink`](../reference/guarantee-catalogue.md#audit.sink) promises since rev 2
 ([deprecations §225](../guide/deprecations.md)): a best-effort mirror whose losses are counted, not
-every record mirrored. Since rev 3 ([§245](../guide/deprecations.md), #995) it also promises **at most one record
+every record mirrored. Since rev 3 (its [upgrade note](../guide/deprecations.md)) it also promises **at most one record
 per `seq`**: a held slot is never sealed at, and with `[persistence]` each record is in the node's head journal,
 fsynced, before the sink sees it, so a restart never signs another record at its `seq`. A record a planted value
 superseded at its key reaches the sink and is in no store; the next record links to it, so the export is one chain
@@ -290,10 +290,10 @@ by design (the chain is meant to notice).
 | `verified: false`, `BrokenLink`/`BadSignature` | records tampered or store hand-edited | treat as an incident; cite the offending `seq` + `content_hash` |
 | trail not shrinking | by design — no time-eviction of live keys | export + size the store; see §4 |
 | `audit()` errors "the store did not keep the sealed record"; `governance_unaudited` rising | the live-entry cap (`max_store_entries`) refused the record's new key — nothing was sealed, and the head is put back so no gap is left, unless another seal moved it in between (then `audit_verify` reports a `SequenceGap` at that slot) (#989); also an oversized `detail`, refused in any configuration; `audit.chain` reads `not_configured` on a capped node | raise or remove the cap (`0` = none); keep `detail` small |
-| `audit_verify` reports a gap at a slot holding a non-record value; `audit()` errored with "a newer value at its key" | a member planted a newer value at `sys/audit/{node}/{seq}` while the node sealed there; the seal answered an error and the record went to the sink only. The slot is held: no seal takes its `seq` again, after a restart either ([#995](https://github.com/RichardTathata/mycelium/issues/995), §245) | treat as an incident; the sink's record at that `seq` is the superseded one, and the chain links across the slot by hash |
-| `audit_held_slots` above 0 on `/stats`; at `start()`: `audit: slots of this node's stream are held …` | a slot of the node's stream holds something that is not its record — a planted value, bytes that do not decode, a record naming another seq or node — or a tombstone (a member deleted a record). None is sealed at, since the node may have signed and offered a record there (#995) | treat as an incident; read the slot's value (`agent.kv().get(&mycelium::audit_key(&node, seq))`) and compare the sink's archive at that `seq` |
+| `audit_verify` reports a gap at a slot holding a non-record value; `audit()` errored with "a newer value at its key" | a member planted a newer value at `sys/audit/{node}/{seq}` while the node sealed there; the seal answered an error and the record went to the sink only. The slot is held: no seal takes its `seq` again, after a restart either | treat as an incident; the sink's record at that `seq` is the superseded one, and the chain links across the slot by hash |
+| `audit_held_slots` above 0 on `/stats`; at `start()`: `audit: slots of this node's stream are held …` | a slot of the node's stream holds something that is not its record — a planted value, bytes that do not decode, a record naming another seq or node — or a tombstone (a member deleted a record). None is sealed at, since the node may have signed and offered a record there | treat as an incident; read the slot's value (`agent.kv().get(&mycelium::audit_key(&node, seq))`) and compare the sink's archive at that `seq` |
 | at `start()`: `audit: this node's head journal is ahead of its stream …` | the node offered records to the sink that its store does not hold — a write lost at a crash, records deleted and their tombstones swept, or a pruned stream whose checkpoint was removed; sealing resumes past the journal | compare the sink's archive with `sys/audit/`; the sink holds the missing records |
-| `start()` refused: "the audit head journal cannot be read" | `{base_path}/{node}/audit/head.journal` holds an entry that does not decode | keep a copy; restore the file from a backup, or remove it knowing the node then resumes from its store alone. `mycelium doctor` names the same refusal, in the same words (stage `preflight`, field `persistence`), without starting the node (#1074) |
+| `start()` refused: "the audit head journal cannot be read" | `{base_path}/{node}/audit/head.journal` holds an entry that does not decode | keep a copy; restore the file from a backup, or remove it knowing the node then resumes from its store alone. `mycelium doctor` names the same refusal, in the same words (stage `preflight`, field `persistence`), without starting the node |
 | `audit_skipped_runs_overflow` above 0 on `/stats` | skipped slots were counted without being kept as runs: one count for each run left out of a full list (1 024 runs each for unverified and held slots), and one for each seal whose look-ahead went past 256 runs — slots interleaved so finely (records and held values alternating) that the bounded lists cannot keep them | treat as an incident (an interleaved plant); `audit_unverified_records` and `audit_held_slots` stay exact, but a slot not kept as a run may be counted again if a later seal steps over it |
 | `audit_linked_across_gap` above 0 on `/stats` (as last computed: at start and at each read of the stream segment by segment), or `linked_across_gap` in `GET /gateway/audit` `segments` / `GossipAgent::audit_segments` | records of the node whose predecessor the store does not hold — superseded by a planted value, deleted by a member, or lost at a crash — linked by signature, not by hash | treat as an incident; compare the sink's archive at the gap's `seq`s |
 | `audit_sink_unmirrored` rising on `/stats` | the sink is slower than sealing (4096 queued), or records were queued at shutdown; or the head journal did not acknowledge one record (a `warn`: `audit export: the head journal did not acknowledge the record (transient) …`; `audit_head_journal_failed` stays `false`), which withholds only that record and mirroring continues, no restart needed — a lost acknowledgement can hide a poisoning on the same append, and the next record's refusal then raises the flag; `audit_head_journal_unacknowledged_streak` counts such records in a row, and at 3 `audit_head_journal_stalled` is set (next row); or the head journal refused an append (`audit_head_journal_failed` is `true`), and every record since is withheld | re-export the missing `seq`s from `sys/audit/`; make `export` non-blocking; for a slow disk (an fsync over 5 s loses the acknowledgement) look at the volume; for the refused journal, see the next row |
@@ -444,7 +444,7 @@ enforcement point does not see. **Never read silence as an all-clear.**
 - **A planted run never stops sealing.** When records of the node it cannot verify occupy the slots after the chain
   head, the seal finds the first free slot outside the audit lock — one ordered pass over the stream; the lock is held
   only for an O(1) check of the head's slot per attempt — seals there, links by hash, and reports the run with the
-  other unverified records. Since #995 garbage, a record naming another seq or node, and a tombstone are not free
+  other unverified records. Garbage, a record naming another seq or node, and a tombstone are not free
   either: such a slot is held, stepped over the same way and counted (`audit_held_slots`); only a slot with nothing
   at its key is sealed at. The look-ahead costs one O(1) lookup per occupied slot, not a
   read of the stream, and scan-then-recheck is retried at most 8 times before the free slot is found under the lock
@@ -454,7 +454,7 @@ enforcement point does not see. **Never read silence as an all-clear.**
   (`unverified`), or `GET /gateway/audit` (`segments.unverified_seqs`); keep a copy as evidence; then delete each with
   the embedded API, `agent.kv().delete(mycelium::audit_key(&node, seq))` (the gateway's KV routes refuse the owned
   `sys/` namespaces). Removing them clears the unverified report at the next restart. It does not free the slots:
-  the tombstone a delete leaves still holds each one (#995 — the node may have signed a record there), so no seal
+  the tombstone a delete leaves still holds each one (the node may have signed a record there), so no seal
   takes it and it is reported held instead, until the sweep removes the tombstone (by its own stamp, which is the
   deleter's: see §4). Under `[persistence]` the head journal keeps the seqs the node offered either way.
 - **A pruned stream whose boundary record was removed** anchors at the newest checkpoint below its first record, so
