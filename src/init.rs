@@ -220,10 +220,13 @@ mod tests {
     #[test]
     fn the_scaffold_waits_longer_than_its_providers_journal() {
         let main = template("governed-call").unwrap().files.iter().find(|(p, _)| *p == "src/main.rs").unwrap().1;
-        let call = main.lines().find(|l| l.contains("rpc_call(")).expect("the scaffold's direct call");
-        let secs: u64 = call.split("Duration::from_secs(").nth(1).and_then(|r| r.split(')').next()).and_then(|n| n.parse().ok())
-            .expect("the call's timeout, in whole seconds");
-        assert!(std::time::Duration::from_secs(secs) > crate::agent::journal::ACK_TIMEOUT,
-            "the call waits {secs} s; the provider's journal may take {:?} before it answers", crate::agent::journal::ACK_TIMEOUT);
+        let calls: Vec<&str> = main.lines().filter(|l| l.contains("rpc_call(") && !l.trim_start().starts_with("//")).collect();
+        assert!(!calls.is_empty(), "the scaffold's direct call");
+        for call in calls {
+            let secs: u64 = call.split("Duration::from_secs(").nth(1).and_then(|r| r.split(')').next()).and_then(|n| n.parse().ok())
+                .unwrap_or_else(|| panic!("each call's timeout, as Duration::from_secs(<whole seconds>) on its line: {call}"));
+            assert!(std::time::Duration::from_secs(secs) > crate::agent::journal::ACK_TIMEOUT,
+                "the call waits {secs} s; the provider's journal may take {:?} before it answers", crate::agent::journal::ACK_TIMEOUT);
+        }
     }
 }
