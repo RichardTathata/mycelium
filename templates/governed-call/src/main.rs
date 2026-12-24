@@ -49,8 +49,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `_meta.correlation` names the run; every record this call produces carries it: `mycelium explain --correlation run-1 data/evidence.log`.
     let call = |ledger: &str| serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": "purchase.place", "arguments": {"ledger": ledger, "amount_pence": 1200}, "_meta": {"correlation": "run-1"}}}).to_string().into_bytes();
+    // A answers once its journal holds the record (up to 5 s for the fsync), so B waits longer: a slow disk is a late permit or a named refusal.
     for ledger in ["petty-cash", "capital"] {
-        let raw = b.service().rpc_call(a.node_id().clone(), "mcp.invoke", call(ledger), Duration::from_secs(5)).await?;
+        let raw = b.service().rpc_call(a.node_id().clone(), "mcp.invoke", call(ledger), Duration::from_secs(15)).await?;
         let reply: serde_json::Value = serde_json::from_slice(&raw)?;
         match reply.get("error") {
             None => println!("ledger={ledger}: PERMITTED — {}", reply["result"]),

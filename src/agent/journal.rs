@@ -90,7 +90,7 @@ use tokio::sync::{mpsc, oneshot};
 /// Generous relative to an fsync, tight relative to a client's patience: past this the honest
 /// statement is that the record's fate is *unknown*, which is a different claim from failure and
 /// a caller's profile treats it as such.
-const ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Queue depth. Bounded on purpose: an unbounded queue turns memory pressure into the failure mode
 /// instead of the one the operator chose.
