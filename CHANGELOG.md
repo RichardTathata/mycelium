@@ -9,6 +9,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Documentation, tests and CI
+
+- **Two doc-vs-code checks become `make check` and CI gates, and two gates widen** (2026-12-23, #1147). Tooling only;
+  no library change. `scripts/check-lock-order.py`: every `Mutex` or `RwLock` field, tuple field, `static` or lock alias
+  in the library crates has a row in the wiki's lock-order table, every field a row names exists, and every row still
+  names a lock (test code needs no row). `scripts/check-identifiers.py`: every code name of the shapes it reads that a
+  wiki page cites in backticks (outside `.log/` and the delivery ledger) occurs in the code; it starts in report mode,
+  with the 26 misses on today's tree in `scripts/identifiers-baseline.txt` (18 of them named on purpose, each with its
+  reason, and 8 drift), and fails on a new miss or a stale baseline line. `scripts/check-feature-pages.py` refuses
+  `page = "todo"` outright, and the `planned` key is gone; the contributor guide, the PR template and the wiki's
+  verification-policy page no longer offer the exception. `scripts/check-materials.py` checks the links of
+  `docs/philosophy.md`, every page under `docs/publications/` and the skills under `.claude/commands/` (links only,
+  not wording). Each has a mutation suite (`scripts/test-check-*.py`).
+
 ## [2.45.0] — 2026-12-24
 
 Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, with **source breaks** for an

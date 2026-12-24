@@ -29,9 +29,8 @@ explicit file list.
 fixed or answered.
 
 **5 · Feature page.** If this adds or changes a feature: its page under `docs/features/` and its entry in
-`docs/features/registry.toml`, added or updated here. Or one of the two exceptions, said here: why the change
-leaves the page true; or the entry is at `page = "todo"` and predates F3's close (after F3, a new feature lands
-with its page). `check-feature-pages.py` sees glossary concepts, guarantee and rule ids, unit-file keys, Cargo
+`docs/features/registry.toml`, added or updated here — a new feature lands with its page (the gate refuses
+`page = "todo"`). Or the exception, said here: why the change leaves the page true. `check-feature-pages.py` sees glossary concepts, guarantee and rule ids, unit-file keys, Cargo
 features, companion guarantees and crates; a configuration field, route or SDK verb it does not see — name the
 page that covers it.
 

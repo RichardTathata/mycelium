@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Check live reader routes and resource targets; no network or Rust build needed.
 
-Historical papers/plans and audit ledgers are intentionally outside the claim scan.
+Historical papers/plans and audit ledgers are intentionally outside the claim scan. The link scan is wider: the
+philosophy, every page under docs/publications/ (the papers included) and the skills under .claude/commands/ must
+link only to files that exist, though their wording is not checked.
 This is a structural gate, not a substitute for editorial or accessibility review.
 """
 from pathlib import Path
@@ -56,10 +58,15 @@ def scoped(path):
                         'docs/publications/customer-pitch.html', 'docs/publications/presentation.html'))
 
 
+def links_only(path):
+    """Checked for missing link targets only: no stale-claim scan, since a paper is a dated record."""
+    return (path == 'docs/philosophy.md' or path.startswith(('docs/publications/', '.claude/commands/'))) and not scoped(path)
+
+
 def check(root):
     errors = []
     names = subprocess.check_output(['git', 'ls-files', '--cached', '--others', '--exclude-standard'], cwd=root, text=True).splitlines()
-    files = sorted({p for p in names if scoped(p) and Path(p).suffix in ('.md', '.html')})
+    files = sorted({p for p in names if (scoped(p) or links_only(p)) and Path(p).suffix in ('.md', '.html')})
     count = 0
     for name in files:
         text = (root / name).read_text()
@@ -72,9 +79,11 @@ def check(root):
                 continue  # HTTP routes in example pages are not repository files.
             count += 1
             target = (root / name).parent / unquote(parsed.path)
-            if not target.exists():
+            # A skill is read from the repository root, so its links may be written from there.
+            from_root = name.startswith('.claude/commands/') and (root / unquote(parsed.path)).exists()
+            if not target.exists() and not from_root:
                 errors.append(f'{name}: missing resource {url}')
-        for phrase in STALE:
+        for phrase in ([] if links_only(name) else STALE):
             if phrase in text:
                 errors.append(f'{name}: stale claim: {phrase}')
         # X7: one limits section under one name in every companion README, so the adapter contract's *not carried*

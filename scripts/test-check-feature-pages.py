@@ -25,7 +25,7 @@ CASES = ['baseline', 'example-baseline',
          'unit-subtable-gone', 'stale-registry-id', 'stale-link', 'mapped-twice', 'exclusion-without-reason',
          'unknown-registry-key', 'unknown-top-level-key', 'list-key-not-a-list', 'name-not-a-string',
          'watch-not-a-list', 'id-not-a-string', 'reason-not-a-string',
-         'feature-without-page', 'todo-without-planned', 'planned-names-existing-page',
+         'feature-without-page', 'todo-page', 'todo-page-with-planned', 'planned-key',
          # (b) pages and the registry
          'page-not-in-registry', 'registry-page-missing', 'two-features-one-page', 'subdirectory',
          # (c) sections
@@ -334,20 +334,22 @@ fails('feature "Published node": `ids` must be a list of strings',
       {REG: [('ids = ["concept:published-node"]', 'ids = ["concept:published-node", 1]')]})
 case('reason-not-a-string')
 fails('`reason` must be a string', {REG: [('reason = "An external prerequisite', 'reason = 1\nwhy = "An external prerequisite')]})
-case('todo-without-planned')
-fails('feature "Published node" is "todo" but names no `planned` page',
+case('todo-page')
+fails('feature "Published node" is "todo": a feature lands with its page',
       {REG: [('page = "published-node.md"\n', 'page = "todo"\n')]})
-case('planned-names-existing-page')
-fails('names `planned` page "inference-routing", which is already the page of "Inference routing as policy"',
-      {REG: [('page = "published-node.md"\n', 'page = "todo"\nplanned = "inference-routing"\n')]})
+case('todo-page-with-planned')  # naming the page it will have does not admit a "todo" either
+fails('feature "Published node" is "todo": a feature lands with its page',
+      {REG: [('page = "published-node.md"\n', 'page = "todo"\nplanned = "published-node.md"\n')]})
+case('planned-key')
+fails('feature "Published node" has an unknown key `planned`',
+      {REG: [('page = "published-node.md"\n', 'page = "published-node.md"\nplanned = "published-node.md"\n')]})
 case('feature-without-page')
 fails('feature "Published node" names no page',
       {REG: [('name = "Published node"\npage = "published-node.md"\n', 'name = "Published node"\n')]})
 
 # (b)
 case('page-not-in-registry')
-fails('docs/features/inference-routing.md is not in the registry',
-      {REG: [('page = "inference-routing.md"\nexample = "none"', 'page = "todo"\nplanned = "inference-routing"')]})
+fails('docs/features/planted-orphan.md is not in the registry', pages={'planted-orphan.md': EXAMPLE_PAGE})
 case('registry-page-missing')
 fails('page inference-routed.md does not exist', {REG: [('page = "inference-routing.md"', 'page = "inference-routed.md"')]})
 case('two-features-one-page')

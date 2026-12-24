@@ -42,6 +42,10 @@ jobs:
       - run: python3 scripts/test-check-materials.py
       - run: python3 scripts/test-check-front-doors.py
       - run: python3 scripts/test-check-feature-pages.py
+      - run: python3 scripts/check-lock-order.py
+      - run: python3 scripts/test-check-lock-order.py
+      - run: python3 scripts/check-identifiers.py
+      - run: python3 scripts/test-check-identifiers.py
       - run: python3 scripts/check-pilot-kit.py
 
   test:
@@ -1536,6 +1540,8 @@ jobs:
           python3 scripts/test-check-front-doors.py --list
           python3 scripts/test-check-feature-pages.py --list
           python3 scripts/test-check-no-history.py --list
+          python3 scripts/test-check-lock-order.py --list
+          python3 scripts/test-check-identifiers.py --list
           python3 scripts/test-ci-test-coverage.py --list
           ./scripts/with-pyyaml.sh scripts/test-check-test-inventory.py --list
           bash scripts/test-ci-retest.sh --list

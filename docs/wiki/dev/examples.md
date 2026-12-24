@@ -20,7 +20,7 @@ checks do not replace browser or screen-reader review. **Feature pages (2026-10-
 maps every id of seven sources — the glossary's quick-reference rows (each must carry an `<a id>`), the guarantee
 and rule catalogues, the unit file's keys (read from `NodeCapabilityConfig`, checked against the headings), every
 workspace crate's Cargo features (implicit ones included), the guarantees a companion registers in code, and the
-workspace crates — to a feature page, to `todo` (row F3), or to an exclusion with its reason; unknown registry keys
+workspace crates — to a feature page or to an exclusion with its reason (an entry at `page = "todo"` is refused); unknown registry keys
 are refused. `scripts/check-feature-pages.py` (run by
 `check-positioning.sh`) fails on an unmapped or stale id and checks each page's six sections, links and anchors
 (the front-doors resolver, which now reads `<a id>` too), code items, configuration rows, named tests and

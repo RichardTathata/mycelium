@@ -64,8 +64,8 @@ states it.
 - the guarantees a companion registers in code (such as `stem.*`; an id that is not a string literal is refused);
 - the workspace crates themselves.
 
-Each id maps exactly once: to a feature with a page, to a feature whose page is not written yet
-(`page = "todo"`, the plan's row F3), or to an exclusion that says why it is not a reader-facing feature. One page
+Each id maps exactly once: to a feature with its page, or to an exclusion that says why it is not a reader-facing
+feature. A feature lands with its page, so an entry without one (`page = "todo"`) is refused. One page
 belongs to one feature, and a registry key outside the known set is refused. A feature's page must link every id
 the registry gives it.
 
