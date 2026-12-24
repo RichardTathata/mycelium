@@ -116,13 +116,13 @@ curl -s http://node:8080/stats | jq
   [grants](../features/grants.md)). Each is also an evidence record where an action evaluator is attached, except
   `not_a_member`. In memory; zero after a restart. A rising `not_the_decider` or `decision_predates_start` is forged or
   replayed decisions — the records name the bearer. With `metrics`: `mycelium_grant_decision_refusals_total{code}`.
-  See [deprecations §244](../guide/deprecations.md).
+  Its [upgrade note](../guide/deprecations.md) says what to check before upgrading.
 - `grant_requests_refused` — grant requests this node's agent (`transition_invoking`) refused at once instead of
   writing them, by code: `tool_name_too_long` (a tool name over 1 KiB, which no decision could answer under the
   decision routes' 64 KiB body limit) and `store_full` (the store at `max_store_entries`). In memory; zero after a
   restart. Non-zero `tool_name_too_long`: the operator's `require_grant_for` names a tool longer than a grant may be
   asked for. The HTTP door's refusals are answered to its caller and not counted here. With `metrics`:
-  `mycelium_grant_request_refusals_total{code}`. See [deprecations §247](../guide/deprecations.md).
+  `mycelium_grant_request_refusals_total{code}`. Its [upgrade note](../guide/deprecations.md) says what to check before upgrading.
 - `kv_future_stamps` — inbound KV entries whose stamp was **beyond this node's drift bound**: physical
   time past this node's wall clock plus `max_clock_drift_ms` (300 s by default). **Counted and still
   applied**: under last-writer-wins such an entry holds its key until the wall clock passes its stamp, and

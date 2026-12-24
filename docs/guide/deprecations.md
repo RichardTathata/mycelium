@@ -11723,6 +11723,9 @@ operator's quarantine come later.
 `an_acquire_whose_own_envelope_a_rival_committed_is_acquired` (`src/agent/lock_lifecycle_api_tests.rs`); and the
 carry-conflict pin in `a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_retirement_is_a_detected_conflict`
 (`src/lib_tests.rs`).
+
+Wire **v12** unchanged.
+
 ## 247. An agent's grant request for a tool name over 1 KiB is refused at once, `tool_name_too_long` (unreleased, #1089)
 
 **What changes.** `AgentStateMachine::transition_invoking`, for a tool in `AgentPolicy::require_grant_for` whose name
