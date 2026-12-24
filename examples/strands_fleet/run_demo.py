@@ -313,7 +313,7 @@ def run(work: Path, procs: dict[str, subprocess.Popen]) -> None:
     # ── 4. the hub stops; the work resumes on the depot from the stored session ──
     step("4. the hub is stopped; the courier resumes through the depot")
     # A session write is acknowledged by the hub alone, and rows gossip independently. Stopped before any peer holds a
-    # row, the hub takes the only copy with it, so the wait comes before the stop, and compares every row.
+    # row, the hub leaves the fleet without it, so the wait comes before the stop, and compares every row.
     on_depot = MyceliumAgent("127.0.0.1", NODES["depot"][1], token=tokens["courier"])
     on_hub = MyceliumAgent("127.0.0.1", NODES["hub"][1], token=tokens["courier"])
 
@@ -326,11 +326,13 @@ def run(work: Path, procs: dict[str, subprocess.Popen]) -> None:
     try:
         until(lambda: rows(on_depot) == rows(on_hub), what="the hub's sessions on the depot")
     except SystemExit:
-        held = rows(on_hub)
-        with MyceliumAgent("127.0.0.1", NODES["kitchen"][1], token=tokens["courier"]) as on_kitchen:
-            for name, client in (("depot", on_depot), ("kitchen", on_kitchen)):
-                here = rows(client)
+        for name in ("depot", "kitchen"):  # a peer that cannot answer must not hide the failure, or the other peer
+            try:
+                with MyceliumAgent("127.0.0.1", NODES[name][1], token=tokens["courier"]) as peer:
+                    held, here = rows(on_hub), rows(peer)
                 print(f"--- {name} differs from the hub at: {sorted(k for k in held.keys() | here.keys() if held.get(k) != here.get(k))}")
+            except Exception as e:  # noqa: BLE001
+                print(f"--- {name}: its rows could not be compared: {e}")
         raise
     check(True, "the depot holds every row of both sessions")
     on_hub.close()

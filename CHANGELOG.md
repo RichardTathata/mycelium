@@ -89,8 +89,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   session write, then waited 60 s for that session on the depot. The write's receipt names the hub's own copy, not a
   peer's, and the example node does not drain its queues when it is stopped, so the rows could go with the hub
   ("FAILED: the courier's session on the depot within 60s"). The demo now waits, before the stop, until every row
-  of both sessions on the depot equals the hub's; if that wait fails, it prints the rows each peer lacks. The README
-  says the driver waits, and that a write only the stopped node held is lost.
+  of both sessions on the depot equals the hub's; if that wait fails, it prints the rows that differ on each peer. The
+  README says the driver waits, and that a write only the stopped node held is unavailable until that node returns.
 
 ## [2.45.0] — 2026-12-24
 

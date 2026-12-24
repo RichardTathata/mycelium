@@ -84,7 +84,7 @@ not_appointed`.
   mesh runs TLS, with the fleet CA's key on every node (the development profile).
 - **A node failing mid-call.** The hub is stopped between two turns, not in the middle of one.
 - **A node lost before its last writes have gossiped.** The driver waits for them on the depot first. A
-  write only the stopped node held is lost with it.
+  write only the stopped node held is unavailable to the fleet until that node returns.
 - **Revocation.** The authority's checkpoints revoke nothing here; `authority_drain` and the
   confined-fleet suite show a revocation stopping work.
 - **Strands' own A2A server or client classes.** The agents call `/a2a` with the A2A 1.0 JSON-RPC
