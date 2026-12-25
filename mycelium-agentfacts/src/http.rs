@@ -151,7 +151,7 @@ mod tests {
 
         // Reconstruct SignedFacts from the served JSON and verify the self-signature.
         let signed = crate::SignedFacts::from_served(&body).expect("a served document");
-        assert!(signed.signature_jcs_b64.is_some(), "served without its RFC 8785 signature");
+        assert!(body.get("signature_jcs_b64").is_none(), "served with a second signature");
         assert!(signed.verify(), "the publicly-served document verifies");
         assert_eq!(signed.document["certification"]["scheme"], "self-certified");
 
