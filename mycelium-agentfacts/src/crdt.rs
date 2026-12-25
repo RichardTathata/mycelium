@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use mycelium::GossipAgent;
+use mycelium::{GossipAgent, NodeId};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -107,6 +107,18 @@ impl SignedField {
         bytes
     }
 
+    /// This field as read at `facts/{node}/{name}`, where `keys` are the ones trusted for `node`: with the value its
+    /// verified bytes say, or `None`, counted, if it does not verify or its signed name is not `name`. So a genuine
+    /// field copied under another name is not read there, and one copied under another node fails that node's keys.
+    fn verified_at(self, name: &str, keys: &[[u8; 32]]) -> Option<Self> {
+        let value = self.verified_value(keys)?;
+        if self.field != name {
+            count_refused(Refused::Field);
+            return None;
+        }
+        Some(Self { value, ..self })
+    }
+
     fn encode(&self) -> Vec<u8> {
         serde_json::to_vec(self).unwrap_or_default()
     }
@@ -143,18 +155,24 @@ pub fn try_publish_field(agent: &GossipAgent, field: &str, value: Value) -> Resu
 /// revoked; for a legacy node, its retained identity keys minus any revocation. Every verify path
 /// tries the whole set, so a field signed before an identity rotation still verifies while the old
 /// key is trusted. Never the raw `sys/identity/{node}` value, which any member can write and which
-/// knows nothing of revocation. Empty for a node id that does not parse or is not yet learned.
+/// knows nothing of revocation. Empty for a node not yet learned, and for text that is not a node id as [`NodeId`]
+/// writes it: `127.0.0.1:07946` parses to `127.0.0.1:7946`, whose fields are not at that path.
 fn peer_identity_keys(agent: &GossipAgent, node: &str) -> Vec<[u8; 32]> {
     match node.parse() {
-        Ok(n) => agent.trusted_identity_keys(&n),
-        Err(_) => Vec::new(),
+        Ok(n) if is_canonical(&n, node) => agent.trusted_identity_keys(&n),
+        _ => Vec::new(),
     }
+}
+
+/// Is `text` the one spelling of `node`, the one its own keys are written under?
+fn is_canonical(node: &NodeId, text: &str) -> bool {
+    node.as_str() == text
 }
 
 /// Read and **verify** `node`'s published AgentFacts fields from the local gossip view, returning
 /// the merged `{field: value}` map. Drops any field whose signature does not verify against the
-/// node's identity key, or that is staler than `ttl_ms` (the evaporation/freshness convention) —
-/// so a forged `facts/{node}/…` write (LWW-accepted by the substrate, detection-not-prevention)
+/// node's identity key, that sits at a key other than the one its signed name gives,
+/// or that is staler than `ttl_ms` (the evaporation/freshness convention) — so a forged `facts/{node}/…` write (LWW-accepted by the substrate, detection-not-prevention)
 /// reads back as absent, counted ([`refused_records`](crate::refused_records)). `None`-key (identity not yet learned) yields an empty map.
 pub fn read_verified_fields(agent: &GossipAgent, node: &str, ttl_ms: u64) -> BTreeMap<String, Value> {
     let mut out = BTreeMap::new();
@@ -163,14 +181,16 @@ pub fn read_verified_fields(agent: &GossipAgent, node: &str, ttl_ms: u64) -> BTr
         return out;
     }
     let now = now_ms();
-    for (_key, bytes) in agent.kv().scan_prefix(&format!("{FACTS_PREFIX}{node}/")) {
+    let prefix = format!("{FACTS_PREFIX}{node}/");
+    for (key, bytes) in agent.kv().scan_prefix(&prefix) {
+        let Some(name) = key.strip_prefix(prefix.as_str()) else { continue };
         let Some(sf) = SignedField::decode(&bytes) else { continue };
         if now.saturating_sub(sf.issued_at_ms) > ttl_ms {
             continue; // stale
         }
         // The value parsed from the bytes that verified, not the value as stored (#933's review).
-        if let Some(value) = sf.verified_value(&keys) {
-            out.insert(sf.field, value);
+        if let Some(sf) = sf.verified_at(name, &keys) {
+            out.insert(sf.field, sf.value);
         }
     }
     out
@@ -189,20 +209,24 @@ pub struct NodeFacts {
 /// that has published facts (`facts/{node}/…`), with its identity key and its verified, fresh
 /// fields. This is the converged, multi-author view to serve at the edge — the quilt pulls one URL
 /// and gets the whole patch, each field independently verifiable. Nodes whose identity key isn't
-/// yet known locally, and forged/stale fields, are dropped. A field is served with the value its verified bytes say, so a
-/// member's rewrite of a signed `2` to `2.0` is not passed on.
+/// yet known locally, and forged, misplaced or stale fields, are dropped. A field is served with the value its
+/// verified bytes say, so a member's rewrite of a signed `2` to `2.0` is not passed on.
 pub fn domain_facts(agent: &GossipAgent, ttl_ms: u64) -> Vec<NodeFacts> {
     use base64::Engine as _;
     let now = now_ms();
-    let mut by_node: BTreeMap<String, Vec<SignedField>> = BTreeMap::new();
+    let mut by_node: BTreeMap<String, Vec<(String, SignedField)>> = BTreeMap::new();
     for (key, bytes) in agent.kv().scan_prefix(FACTS_PREFIX) {
         let Some(rest) = key.strip_prefix(FACTS_PREFIX) else { continue };
-        let Some((node, _field)) = rest.split_once('/') else { continue };
+        // No node writes at a path that does not name one in its own spelling.
+        let Some((node, name)) = rest.split_once('/').filter(|(node, _)| node.parse().is_ok_and(|n| is_canonical(&n, node))) else {
+            count_refused(Refused::Field);
+            continue;
+        };
         let Some(sf) = SignedField::decode(&bytes) else { continue };
         if now.saturating_sub(sf.issued_at_ms) > ttl_ms {
             continue;
         }
-        by_node.entry(node.to_string()).or_default().push(sf);
+        by_node.entry(node.to_string()).or_default().push((name.to_string(), sf));
     }
     let mut out = Vec::new();
     for (node, fields) in by_node {
@@ -218,7 +242,7 @@ pub fn domain_facts(agent: &GossipAgent, ttl_ms: u64) -> Vec<NodeFacts> {
         let Some(current) = history_first.or(own).or_else(|| keys.first().copied()) else { continue };
         let verified: Vec<SignedField> = fields
             .into_iter()
-            .filter_map(|sf| sf.verified_value(&keys).map(|value| SignedField { value, ..sf }))
+            .filter_map(|(name, sf)| sf.verified_at(&name, &keys))
             .collect();
         if verified.is_empty() {
             continue;
@@ -235,7 +259,7 @@ pub fn domain_facts(agent: &GossipAgent, ttl_ms: u64) -> Vec<NodeFacts> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mycelium::{GossipAgent, GossipConfig, NodeId};
+    use mycelium::GossipConfig;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -327,6 +351,72 @@ mod tests {
         // Two `verify` calls, then three records (one not decodable) at each of the two readers.
         assert_eq!(after, [before[0], before[1] + 8], "a refused field was not counted");
         assert_eq!((verified, read.len(), board.len()), (vec![false, false], 0, 0), "(verify, fields read, nodes on the board)");
+    }
+
+    /// **A genuine field is read only at the key its owner wrote it under** (`deprecations.md` §265): the last part of
+    /// the key is the signed name, and the node part is the node whose trusted keys sign it, in its one spelling. A
+    /// copy under another name, another node or another spelling of the node is absent and counted. Seen failing first on
+    /// b412e199: the copy under another name was read and on the board, in place of the newer value, and the other
+    /// spelling had a board entry of its own.
+    #[tokio::test]
+    async fn a_field_copied_to_another_key_is_absent() {
+        let cert_dir = std::env::temp_dir().join(format!("myc-crdt-copy-{}", alloc_port()));
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let (a, a_port) = tls_agent(None, &cert_dir).await;
+        let (b, _b_port) = tls_agent(Some(a_port), &cert_dir).await;
+        let (a_id, b_id) = (a.node_id().to_string(), b.node_id().to_string());
+        wait_identity(&b, &b_id).await;
+        try_publish_field(&a, "status", json!("old")).unwrap();
+        let old = a.kv().get(&field_key(&a_id, "status")).expect("stored");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        try_publish_field(&a, "status", json!("new")).unwrap();
+        // B holds A's identity and newest value before anything is copied.
+        let mut arrived = false;
+        for _ in 0..200 {
+            arrived = read_verified_fields(&b, &a_id, 120_000).get("status") == Some(&json!("new"));
+            if arrived { break; }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let other_spelling = format!("127.0.0.1:0{a_port}");
+        let mut seen = Vec::new();
+        for key in [field_key(&a_id, "zz"), field_key(&b_id, "status"), field_key(&other_spelling, "status")] {
+            let _ = b.kv().set(key.clone(), old.to_vec());
+            let before = crate::thread_refused_counts()[1];
+            let read = [&a_id, &b_id, &other_spelling].map(|n| read_verified_fields(&b, n, 120_000).into_values().collect::<Vec<_>>());
+            let board: Vec<(String, Value)> = domain_facts(&b, 120_000).into_iter()
+                .flat_map(|n| n.fields.into_iter().map(move |f| (n.node.clone(), f.value))).collect();
+            seen.push((read, board, crate::thread_refused_counts()[1] - before));
+            let _ = b.kv().delete(key);
+        }
+        a.shutdown_with_timeout(Duration::from_secs(5)).await;
+        b.shutdown_with_timeout(Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        assert!(arrived, "A's field never verified at B");
+        // Counted by each reader that looks under the key: the node's own read, if it names a node, and the board.
+        let expected = [2, 2, 1].map(|counted| ([vec![json!("new")], vec![], vec![]], vec![(a_id.clone(), json!("new"))], counted));
+        assert_eq!(seen, expected, "(reads by A's id, B's id and the other spelling; the board; refusals counted) per copy");
+    }
+
+    /// **An older genuine value of the same field, put back at its own key, is read until its age passes the reader's
+    /// `ttl_ms`** — a known limit, pinned so that closing it is seen. The signature covers when a value was issued, not
+    /// that it is the owner's latest, and a reader keeps no memory of what it read before.
+    #[tokio::test]
+    async fn an_older_value_of_the_same_field_is_read_until_it_is_stale() {
+        let cert_dir = std::env::temp_dir().join(format!("myc-crdt-older-{}", alloc_port()));
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let (agent, _p) = tls_agent(None, &cert_dir).await;
+        let me = agent.node_id().to_string();
+        wait_identity(&agent, &me).await;
+        try_publish_field(&agent, "status", json!("old")).unwrap();
+        let old = agent.kv().get(&field_key(&me, "status")).expect("stored");
+        try_publish_field(&agent, "status", json!("new")).unwrap();
+        let _ = agent.kv().set(field_key(&me, "status"), old.to_vec());
+        let read = read_verified_fields(&agent, &me, 60_000).get("status").cloned();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let stale = read_verified_fields(&agent, &me, 50).get("status").cloned();
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        assert_eq!((read, stale), (Some(json!("old")), None));
     }
 
     /// **A forged field fails, and so does a swapped integer beyond 2^53** (#933). The swap was seen verifying with

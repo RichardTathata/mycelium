@@ -287,7 +287,8 @@ pub(crate) fn count_refused(record: Refused) {
 }
 
 /// How many times this process read an AgentFacts record as absent because it did not verify: forged, altered, signed
-/// over anything but its RFC 8785 bytes, holding a number that has none, or not decodable. Process-wide, since start, and
+/// over anything but its RFC 8785 bytes, holding a number that has none, not decodable, or at a key
+/// other than its own (another field's name, or a path that names no node). Process-wide, since start, and
 /// a rate of reads, not a number of records: a refused field on the board counts at every pull. Not counted: a stale
 /// field, and a field of a node whose keys this node does not know, which is not judged.
 #[non_exhaustive]
