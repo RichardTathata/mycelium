@@ -65,7 +65,7 @@ what it proves, run in CI.
   its group, cross-group and exclusive siblings, and the gateway's `consistent/set` and `cross_group_propose`):
   `on_disk`; `failed`, committed but not established on this node's disk, a node configured to persist whose WAL is not
   open included; and `not_configured`, nothing was promised. `ConsensusResult::Committed` says only what was decided
-  ([upgrade note](../guide/deprecations.md#tbd-persisted)). Tests:
+  ([upgrade note](../guide/deprecations.md#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)). Tests:
   `a_commit_whose_wal_refuses_the_decision_is_failed_at_every_door`,
   `floor_a_commit_with_no_persistence_reads_not_configured` (`src/lib_tests.rs`).
 - **Not built:** a receipt never proves that a lower rung implies a higher one, that an operation did not happen,

@@ -468,7 +468,7 @@ maintained in `ROADMAP.md`:
 | `system_propose` (`#[deprecated]` alias) | 2.1.0 | `cluster_propose` |
 | `cluster_name` as a cosmetic label with no isolation | — | item 2's `DomainId` (the label may stay as a display name) |
 | the inferred `>=` acknowledgement in `set_with_min_acks` | **resolved 2026-09-15 (PR 4a)** | replaced by the exact-identity (`content_hash`) ack; no legacy flag was needed, because the success path it would have preserved was unreachable (§8, ADR §1a) |
-| `ConsensusResult::Committed { persisted: bool }` — **removed for 3.0.0** (`deprecations.md` §TBD-persisted) | 2.4.2 | the D24 tri-state |
+| `ConsensusResult::Committed { persisted: bool }` — **removed for 3.0.0** (`deprecations.md` §263) | 2.4.2 | the D24 tri-state |
 | `GatewayAgent`-as-caller dispatch (the node acting for gateway clients) | — | item 7's `GatewayCaller` |
 | `BoardConfig` gaining `high_watermark: Option<u64>` while not `#[non_exhaustive]` (item 4 PR 5, 2026-09-18) | 2.8.0 | an exhaustive struct literal of `BoardConfig` breaks; the documented `..Default::default()` pattern does not — same ledger entry as the row below, one more struct |
 | `Execution` gaining AE0 §5's remaining execution states (`not_dispatched`) | 2.10.0 | marked `#[non_exhaustive]` in 2.10.0 before the variants arrive. **The `_` arm must fail safe**: an execution a reader does not recognise is *we did not look*, never *nothing ran* — omitting the field is the stronger claim and belongs only to `None` |

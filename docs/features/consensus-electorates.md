@@ -39,7 +39,7 @@ This feature is turned on in code: `consensus` is a default feature of `mycelium
   node runs 2.41.0 or later — on the node that completes the migration and on every member of both electorates —
   before migrating.
 - **Where a vote goes** needs no setting (upgrading from a release that had one:
-  [upgrade note](../guide/deprecations.md#tbd-votes)): this node sends its phase-2 vote `Individual` to the proposer,
+  [upgrade note](../guide/deprecations.md#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874)): this node sends its phase-2 vote `Individual` to the proposer,
   as its promises and refusals already go, **only for a `Cluster` or `Groups` proposal, or a `Group` proposal of a
   verified electorate it holds whose vote a route can carry** (at most `k` members, or a proposer already a forwarding
   target or pinned); a plain group's votes, and those of an electorate larger than `k` with no direct route, stay at the

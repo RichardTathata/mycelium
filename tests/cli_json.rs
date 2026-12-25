@@ -695,7 +695,7 @@ fn doctor_names_an_unknown_gossip_env_var() {
 }
 
 /// **A node does not start from a file or an environment that names a removed setting** (3.0.0, `deprecations.md`
-/// §TBD-votes): the binary's own three ways in — `-c` with the key, `-c` with a clean file and the variable set, and no
+/// §262): the binary's own three ways in — `-c` with the key, `-c` with a clean file and the variable set, and no
 /// `-c` with the variable set — exit non-zero, naming the setting as it was written. `mycelium doctor` reports the
 /// refusal, and does not also list the variable as ignored. A node that ignored the setting would run until killed, so
 /// each run is given a bound and killed at it.

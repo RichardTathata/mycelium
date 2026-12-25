@@ -11535,7 +11535,7 @@ async fn a_second_agent_on_one_persistence_path_refuses_to_start_naming_the_owne
 /// Regression floor (`docs/design/contracts-receipts.md` §8): with **no persistence configured**, a commit's receipt
 /// reads `NotConfigured` — nothing was promised — on every proposing verb, and never `OnDisk` or `Failed`. **The pin moved
 /// in 3.0.0, in the open:** until then this floor pinned `Committed { persisted: true }`, one `true` for "nothing was
-/// promised" and for "fsynced" (D24); the field is gone and the receipt is the answer (`deprecations.md` §TBD-persisted).
+/// promised" and for "fsynced" (D24); the field is gone and the receipt is the answer (`deprecations.md` §263).
 #[cfg(feature = "consensus")]
 #[tokio::test]
 async fn floor_a_commit_with_no_persistence_reads_not_configured() {

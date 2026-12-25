@@ -11,7 +11,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
-- **`consensus_votes_to_proposer` and the unbound second vote** (2026-12-25, #874, `deprecations.md` §TBD-votes). A
+- **`consensus_votes_to_proposer` and the unbound second vote** (2026-12-25, #874, `deprecations.md` §262). A
   phase-2 vote always goes where the default since 2.44.0 sent it: to the proposer for a `Cluster` or `Groups` proposal
   and for a verified electorate a route can carry, at the group's scope otherwise. **A configuration file or an
   environment that still names the switch refuses the start, at any value:** delete `consensus_votes_to_proposer` and
@@ -19,7 +19,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pays the flood. A voter sends one frame a vote, `VoteForValue`; `VoteWithLocality` is gone and its number on the wire
   is not reused. **Source break:** the `GossipConfig` field.
 - **`persisted` is removed from a consensus commit: the receipt is the only durability answer** (2026-12-25,
-  `deprecations.md` §TBD-persisted). Gone from `ConsensusResult::Committed`, from the JSON of
+  `deprecations.md` §263). Gone from `ConsensusResult::Committed`, from the JSON of
   `POST /gateway/overlay/consistent/set` and `POST /gateway/consensus/cross_group_propose`, and from `CommitResult` in
   both SDKs. Read `local_durability`: `on_disk`, `failed`, or `not_configured`, which the bool's `true` hid. **Source
   breaks:** the variant's field; the SDK fields; in Python, `if result:` raises `TypeError`. **Upgrade the SDKs with the

@@ -3369,7 +3369,7 @@ impl GossipConfig {
         "consensus_votes_to_proposer",
         "GOSSIP_CONSENSUS_VOTES_TO_PROPOSER",
         "removed in 3.0.0: a node always sends its phase-2 votes as `true`, the default since 2.44.0, did, and there is \
-         no opt-out; delete it (docs/guide/deprecations.md, §TBD-votes)",
+         no opt-out; delete it (docs/guide/deprecations.md, §262)",
     )];
 
     /// The refusal for a removed setting, naming it as it was written (`field`: the file key or the variable).
@@ -4806,7 +4806,7 @@ mod tests {
     }
 
     /// **A setting this release removed is refused by name, from the file and from the environment** (3.0.0,
-    /// `deprecations.md` §TBD-votes), at every value: the one that asked for what the node now always does as well as the
+    /// `deprecations.md` §262), at every value: the one that asked for what the node now always does as well as the
     /// one that opted out. An unknown key is only warned about (§221), which would let a node that opted out start and
     /// vote the other way with one log line. The controls: a misspelt key and an unrelated newer one are still warned
     /// about, and a file that names neither loads. Seen failing first (2026-12-25) with the removal alone: the file

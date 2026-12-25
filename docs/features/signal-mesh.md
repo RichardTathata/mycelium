@@ -61,7 +61,7 @@ does not depend on membership).
   `terminates_here`, `seen`; [`signal.suppression`](../reference/rule-catalogue.md#signalsuppression) — `suppressed` (dropped) or
   `delivered`, rev 2 (rev 1 described a hold the code does not have), never changing forwarding.
 - **A consensus vote is `Individual` where that is cheaper** ([upgrade
-  note](../guide/deprecations.md#tbd-votes)): a node addresses its phase-2 votes to the proposer, as its promises and refusals already are, instead of to the
+  note](../guide/deprecations.md#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874)): a node addresses its phase-2 votes to the proposer, as its promises and refusals already are, instead of to the
   proposal's scope — for a `Cluster` or `Groups` proposal, and for a `Group` proposal of a verified electorate it holds
   when a route can carry the vote (at most `k` members, or a proposer already a forwarding target or pinned); a plain
   group's votes, and an electorate's larger than `k` without a direct route, stay at the group's scope (`ConsensusEngine::phase2_vote_scope`). Only the address changes: a vote with no direct route to its proposer floods and is relayed without

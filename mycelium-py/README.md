@@ -580,7 +580,7 @@ res.local_durability   # "on_disk" · "not_configured": that node promises nothi
 way: `local_durability` is the *gateway node's* disk, the same receipt the Rust API reports. The result has no
 truth value — `if res:` raises `TypeError` — because "committed", "on disk" and "nothing was promised" are three
 questions. The `persisted` field is gone
-([upgrade note](../docs/guide/deprecations.md#tbd-persisted)).
+([upgrade note](../docs/guide/deprecations.md#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)).
 
 **`cross_group_propose` proposes on application slots only (0.2.16; the gateway's `deprecations.md` §102).** A
 slot in a family a component or one of the substrate's own verbs proposes in — `cn/` (a commitment's award),

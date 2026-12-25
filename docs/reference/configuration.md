@@ -39,7 +39,7 @@ Conventions:
   (`GossipConfig::REMOVED_SETTINGS`; `load_from_file`, the binary, `mycelium-stem` and `mycelium doctor`): it is known,
   and ignoring it would run the node in a way its operator opted out of. Refused:
   `consensus_votes_to_proposer` / `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`
-  ([upgrade note](../guide/deprecations.md#tbd-votes)). A program that deserialises `GossipConfig` itself, through
+  ([upgrade note](../guide/deprecations.md#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874)). A program that deserialises `GossipConfig` itself, through
   neither `parse_file_text` nor `apply_env_overrides`, keeps serde's silence about a key the struct does not have.
 
 ## The fields

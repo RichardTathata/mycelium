@@ -458,7 +458,7 @@ res.localDurability;  // "on_disk" · "not_configured": that node promises nothi
 
 `consistentSet` and `crossGroupPropose` resolve to a `CommitResult`. The commit is cluster-wide either
 way: `localDurability` is the *gateway node's* disk, the same receipt the Rust API reports. The `persisted` field is
-gone ([upgrade note](../docs/guide/deprecations.md#tbd-persisted)): TypeScript names each use of it, and in plain
+gone ([upgrade note](../docs/guide/deprecations.md#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)): TypeScript names each use of it, and in plain
 JavaScript a leftover `res.persisted` reads `undefined`, so search for it.
 
 Of two concurrent writes of different values to one key, at most one succeeds; the other throws

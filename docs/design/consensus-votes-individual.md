@@ -20,7 +20,7 @@ applies §9's rule, a configuration that still names the switch is refused at st
 `VoteForValue` alone. Every figure in §6 and §8 was measured with two frames a vote, so a vote costs half of what they
 say, at either scope; the ratios between arms are what they show. The measurement's scope arm now runs through a
 test-only hook (`TEST_VOTES_AT_PROPOSAL_SCOPE`). The sections below are the record as written
-([upgrade note](../guide/deprecations.md#tbd-votes)).
+([upgrade note](../guide/deprecations.md#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874)).
 
 **The question.** An acceptor's phase-1 promise and every refusal already go `Individual` to the proposer. Its phase-2
 vote goes at the scope of the proposal it answers: `Group(g)` for a group proposal, `Cluster` for a cluster proposal.

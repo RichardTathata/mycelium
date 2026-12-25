@@ -219,7 +219,7 @@ next proposal, not prevented. Live reconfiguration (versioned electorates with j
 ## Individual-scope routing: forwarding stays unconditional
 
 `SignalScope::Individual` carries RPC and a consensus acceptor's phase-1 promises and refusals, and (#874; not
-optional since 3.0.0, `deprecations.md` §229 and §TBD-votes) its phase-2 votes on a `Cluster` or `Groups` proposal and on a verified electorate's `Group` proposal when a route can carry
+optional since 3.0.0, `deprecations.md` §229 and §262) its phase-2 votes on a `Cluster` or `Groups` proposal and on a verified electorate's `Group` proposal when a route can carry
 them (at most `k` members, or a proposer already a forwarding target or pinned); a plain group's
 votes, and a large electorate's without a direct route, go at the proposal's own scope (`src/consensus.rs`
 `ConsensusEngine::phase2_vote_scope`, the one place the vote's scope is chosen; `docs/design/consensus-votes-individual.md` §9). **This chooses a vote's address, not its forwarding**: Layer III

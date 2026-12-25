@@ -580,7 +580,7 @@ pub(crate) enum ConsensusMsg {
     },
     /// **Never sent, never read: it holds variant number 4 on the wire.** Until 3.0.0 this was `VoteWithLocality`, an
     /// unbound vote sent beside [`VoteForValue`](Self::VoteForValue) for a proposer older than 2.14.0 (`deprecations.md`
-    /// §TBD-votes). A variant's number is its place in this enum, so taking the place away would give 4 to
+    /// §262). A variant's number is its place in this enum, so taking the place away would give 4 to
     /// `VoteForValue` and move every later message. [`decode_consensus_msg`] answers `None` for it, whatever follows the
     /// number. Do not give the number to another message; add a new one at the end.
     Retired4,
@@ -2337,7 +2337,7 @@ impl ConsensusEngine {
     }
 
     /// **The scope this node's phase-2 vote goes at** — the one place it is chosen, for every proposal its listener
-    /// votes on (#874; design note §9, deprecations §229 and §TBD-votes). Phase-1 promises, refusals and carry manifest
+    /// votes on (#874; design note §9, deprecations §229 and §262). Phase-1 promises, refusals and carry manifest
     /// pages always go `Individual` and do not come here.
     ///
     /// `Individual(proposer)` only where that is measured cheaper (the maintainer's decision of

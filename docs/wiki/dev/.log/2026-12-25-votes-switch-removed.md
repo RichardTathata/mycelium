@@ -1,7 +1,7 @@
 ## [2026-12-25] ingest | the votes-to-proposer switch and the second vote form are removed (3.0.0, #874)
 
 - `consensus_votes_to_proposer` is gone; `ConsensusEngine::phase2_vote_scope` applies the 2.44.0 rule on every node
-  (`deprecations.md` §TBD-votes). Nothing else changed address: a plain group, and an electorate larger than `k` with no
+  (`deprecations.md` §262). Nothing else changed address: a plain group, and an electorate larger than `k` with no
   direct route, still vote at the group's scope.
 - `VoteWithLocality` had one sender (the listener, after `VoteForValue`) and no reader: `collect_one_ballot`,
   `cross_propose_inner` and the certificate check read `VoteForValue` alone, and the Hard topology gate takes the

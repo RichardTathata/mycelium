@@ -1,7 +1,7 @@
 //! **Where a phase-2 vote goes** (#874; `ConsensusEngine::phase2_vote_scope`; `docs/design/consensus-votes-individual.md`
 //! §9). A node's listener sends its one vote `Individual(proposer)` for a `Cluster` or `Groups` proposal and for a
 //! verified electorate a route can carry, and at the group's scope otherwise. Until 3.0.0 a configuration switch turned
-//! this off (`deprecations.md` §TBD-votes); there is none now, and there is one vote form.
+//! this off (`deprecations.md` §262); there is none now, and there is one vote form.
 //!
 //! What each test holds:
 //! - [`a_voter_sends_one_vote_frame_a_ballot`]: the bound vote alone, no second form;
