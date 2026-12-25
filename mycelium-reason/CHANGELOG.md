@@ -12,14 +12,15 @@ A MINOR (0.13.0): new API and a change in what `anchor()` seals. Needs no `mycel
 
 - **The trace anchor hashes the records as stored and names its form; `verify_anchor` checks it** (mycelium #933,
   `deprecations.md` §248). `TraceRecorder::anchor` hashed `serde_json`'s rendering of each parsed event, which changed
-  in serde_json 1.0.157 (§201). It now hashes `trace_digest(agent, run_id, TraceDigestForm::Raw)` — each record's KV
+  in serde_json 1.0.157 (§201). It now hashes `trace_digest(agent, run_id)` — each record's KV
   key and value bytes as written and replicated, length-prefixed, with no canonical form — and seals `"form":"raw"` in
   the audit detail. So no event another writer appends to the (unowned) run can make it un-anchorable, and a record
   rewritten in any byte, `2` as `2.0` included, no longer matches. New `verify_anchor(agent, node, run_id)`
   (`compliance`) reads the node's audit stream once and takes the latest record there that is the node's own (its
   signature verifies under the node's trusted keys; an earlier lost or tombstoned slot does not matter) and an anchor (`Invoke`, `Success`, an anchor's detail; a look-alike such
-  as a sealed denial is skipped) and rehashes in the form it names — the legacy form for an anchor sealed by 0.12.x
-  and earlier, which names none. `Ok` is a `VerifiedAnchor` naming the anchor that matched (its seq, HLC and event
+  as a sealed denial is skipped) and rehashes the run. **An anchor sealed by 0.12.x and earlier names no form
+  and is refused**, `AnchorVerifyError::NoForm`; one that names another form, `UnknownForm` (`deprecations.md` §265): check
+  it with the release that sealed it, or seal the run again. `Ok` is a `VerifiedAnchor` naming the anchor that matched (its seq, HLC and event
   count): a deleted newer anchor falls back to the latest remaining one, so compare it with the one you expect. A hand-rolled verifier that follows 0.12.x's "rehash over each event's canonical
   bytes" recipe fails on every new anchor; use `verify_anchor`. *Check:* `cargo test -p mycelium-reason --features
   compliance --lib -- trace_digest anchor`.

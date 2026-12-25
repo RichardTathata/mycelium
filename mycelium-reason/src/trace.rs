@@ -191,21 +191,20 @@ impl TraceRecorder {
     /// without `GossipConfig::tls` gets `GossipError::InvalidField`, as does one whose
     /// store did not keep the sealed record (its live-entry cap `max_store_entries`, or
     /// a newer value at the key; `GossipAgent::audit`). The digest is [`trace_digest`] over
-    /// the records **as stored** ([`TraceDigestForm::Raw`], #933), named in the sealed detail
+    /// the records **as stored** (#933), named in the sealed detail
     /// as `"form":"raw"`: no canonical form, so nothing another writer appends to the run can
     /// make it un-anchorable, and no two different records hash alike. Verification is
-    /// [`verify_anchor`]: replay the run, rehash in the form the sealed record names, and
-    /// compare.
+    /// [`verify_anchor`]: replay the run, rehash it, and compare.
     #[cfg(feature = "compliance")]
     pub fn anchor(&self) -> Result<[u8; 32], mycelium::GossipError> {
         let records = replay_records(&self.agent, &self.run_id);
-        let chain = digest_records(&records, TraceDigestForm::Raw);
+        let chain = digest_records(&records);
         self.agent.audit(
             mycelium::AuditAction::Invoke,
             ANCHOR_PRINCIPAL,
             format!("reason/{}", self.run_id),
             mycelium::AuditOutcome::Success,
-            Some(json!({ "events": records.len(), "sha256": hex(&chain), "form": "raw" }).to_string()),
+            Some(json!({ "events": records.len(), "sha256": hex(&chain), "form": ANCHOR_FORM }).to_string()),
         )
     }
 }
@@ -214,49 +213,37 @@ impl TraceRecorder {
 #[cfg(feature = "compliance")]
 const ANCHOR_PRINCIPAL: &str = "mycelium-reason";
 
+/// What an anchor's sealed detail names as its `form`: [`trace_digest`], over the records as stored. There is no other,
+/// and the detail still names it: the name is what tells such a digest from one mycelium-reason 0.12.x sealed over
+/// another rendering, naming none, so [`verify_anchor`] refuses that one by name and not as a changed run.
+#[cfg(feature = "compliance")]
+const ANCHOR_FORM: &str = "raw";
+
 #[cfg(feature = "compliance")]
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// What a trace digest is computed over (#933, `deprecations.md` §248).
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TraceDigestForm {
-    /// Each replayed record **as stored** — its KV key (which carries the run, the writer's substream, the HLC and the
-    /// salt) and its value bytes as written and replicated, each length-prefixed (`u32` big-endian). No canonical form,
-    /// so no formatter change moves it, no value is refused, and a record rewritten in any byte (`2` as `2.0`) no
-    /// longer matches. What `TraceRecorder::anchor` (`compliance`) seals from mycelium-reason 0.13.0.
-    Raw,
-    /// `serde_json::to_vec` of `{"detail","hlc","kind","node"}` re-rendered from the parsed record, the HLC as a JSON
-    /// number: what an anchor sealed by mycelium-reason 0.12.x and earlier covers (its detail names no form). An
-    /// anchor sealed under serde_json older than 1.0.157 over a float of 1e16 or more does not reproduce (§201).
-    Legacy,
+/// The chained SHA-256 of run `run_id` as `agent` replays it ([`replay`]):
+/// `chain = SHA-256(chain ‖ record)` over the records in replay (HLC) order, from 32 zero bytes.
+///
+/// Each record is hashed **as stored** (#933): its KV key (which carries the run, the writer's substream, the HLC and the
+/// salt) and its value bytes as written and replicated, each length-prefixed (`u32` big-endian). No canonical form, so no
+/// formatter change moves it, no value is refused, and a record rewritten in any byte (`2` as `2.0`) no longer matches.
+pub fn trace_digest(agent: &GossipAgent, run_id: &str) -> [u8; 32] {
+    digest_records(&replay_records(agent, run_id))
 }
 
-/// The chained SHA-256 of run `run_id` as `agent` replays it ([`replay`]), in `form`:
-/// `chain = SHA-256(chain ‖ bytes(record))` over the records in replay (HLC) order, from 32 zero bytes.
-pub fn trace_digest(agent: &GossipAgent, run_id: &str, form: TraceDigestForm) -> [u8; 32] {
-    digest_records(&replay_records(agent, run_id), form)
-}
-
-fn digest_records(records: &[(TraceEvent, Arc<str>, bytes::Bytes)], form: TraceDigestForm) -> [u8; 32] {
+fn digest_records(records: &[(TraceEvent, Arc<str>, bytes::Bytes)]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut chain = [0u8; 32];
-    for (e, key, value) in records {
+    for (_, key, value) in records {
         let mut h = Sha256::new();
         h.update(chain);
-        match form {
-            TraceDigestForm::Raw => {
-                h.update((key.len() as u32).to_be_bytes());
-                h.update(key.as_bytes());
-                h.update((value.len() as u32).to_be_bytes());
-                h.update(value);
-            }
-            TraceDigestForm::Legacy => h.update(
-                serde_json::to_vec(&json!({ "hlc": e.hlc, "node": e.node, "kind": e.kind, "detail": e.detail })).unwrap_or_default(),
-            ),
-        }
+        h.update((key.len() as u32).to_be_bytes());
+        h.update(key.as_bytes());
+        h.update((value.len() as u32).to_be_bytes());
+        h.update(value);
         chain = h.finalize().into();
     }
     chain
@@ -270,13 +257,14 @@ pub enum AnchorVerifyError {
     /// `node`'s audit stream holds no **verified** anchor record for the run — none sealed, or none whose signature
     /// verifies under the keys this node trusts for `node` (a planted or altered record is not read).
     NoAnchor,
-    /// The anchor names a form this build does not know.
+    /// The anchor names no digest form: mycelium-reason 0.12.x or earlier sealed it, over a rendering this release does
+    /// not rehash (`deprecations.md` §265). It says nothing about whether the run changed.
+    NoForm,
+    /// The anchor names a form other than `raw`, as it is written in the sealed detail.
     UnknownForm(String),
-    /// The replayed run does not rehash in the form named to the sealed digest: an event was changed, removed or
+    /// The replayed run does not rehash to the sealed digest: an event was changed, removed or
     /// added since it was sealed (or this node's view of the run is not yet complete).
     Mismatch {
-        /// The form the sealed record names.
-        form: TraceDigestForm,
         /// How many events the replay held.
         events: usize,
     },
@@ -287,8 +275,9 @@ impl fmt::Display for AnchorVerifyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoAnchor => f.write_str("no verified anchor record for the run"),
+            Self::NoForm => f.write_str("the anchor names no digest form (sealed by mycelium-reason 0.12.x or earlier), so it is not checked"),
             Self::UnknownForm(form) => write!(f, "the anchor names an unknown digest form {form:?}"),
-            Self::Mismatch { form, events } => write!(f, "the replayed run ({events} events) does not rehash to the sealed digest ({form:?} form)"),
+            Self::Mismatch { events } => write!(f, "the replayed run ({events} events) does not rehash to the sealed digest"),
         }
     }
 }
@@ -310,8 +299,6 @@ fn anchor_detail(detail: Option<&str>) -> Option<(String, u64, Option<serde_json
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VerifiedAnchor {
-    /// The form the anchor names and the run was rehashed in.
-    pub form: TraceDigestForm,
     /// The anchor record's seq in `node`'s audit stream.
     pub seq: u64,
     /// The anchor record's HLC at sealing (packed).
@@ -328,9 +315,9 @@ pub struct VerifiedAnchor {
 /// covers its seq and detail; its chain link is not needed for this decision, so an earlier slot lost or tombstoned
 /// does not hide it. A record that fails the signature (a planted or altered one) is not read. Any other record at
 /// that target (a denial another component sealed, an application's record) is skipped, not mistaken for the anchor.
-/// The form it names (`"form":"raw"`, or none for an anchor sealed by mycelium-reason 0.12.x and earlier:
-/// [`TraceDigestForm::Legacy`]) is the sealer's, not a caller's. The run is replayed from this node's view and
-/// rehashed ([`trace_digest`]) in that form. A run extended after its anchor does not match it; anchor again.
+/// The run is replayed from this node's view and rehashed ([`trace_digest`]). An anchor that does not name
+/// `"form":"raw"` is refused before that, by name: [`AnchorVerifyError::NoForm`], [`AnchorVerifyError::UnknownForm`]. A
+/// run extended after its anchor does not match it; anchor again.
 ///
 /// **A deleted newer anchor falls back to the latest remaining one**: a member that tombstones the newest anchor and
 /// the events after the one before it leaves a shortened run that verifies against that older anchor (the audit
@@ -355,16 +342,16 @@ pub fn verify_anchor(agent: &GossipAgent, node: &NodeId, run_id: &str) -> Result
         })
         .find_map(|r| anchor_detail(r.record.detail.as_deref()).map(|d| (r.record.seq, r.record.hlc, d)))
         .ok_or(AnchorVerifyError::NoAnchor)?;
-    let form = match form {
-        None => TraceDigestForm::Legacy,
-        Some(v) if v.as_str() == Some("raw") => TraceDigestForm::Raw,
+    match form {
+        Some(v) if v.as_str() == Some(ANCHOR_FORM) => {}
         Some(v) => return Err(AnchorVerifyError::UnknownForm(v.to_string())),
-    };
+        None => return Err(AnchorVerifyError::NoForm),
+    }
     let records = replay_records(agent, run_id);
-    if hex(&digest_records(&records, form)) == sealed {
-        Ok(VerifiedAnchor { form, seq, hlc, events })
+    if hex(&digest_records(&records)) == sealed {
+        Ok(VerifiedAnchor { seq, hlc, events })
     } else {
-        Err(AnchorVerifyError::Mismatch { form, events: records.len() })
+        Err(AnchorVerifyError::Mismatch { events: records.len() })
     }
 }
 
@@ -382,7 +369,7 @@ pub fn replay(agent: &GossipAgent, run_id: &str) -> Vec<TraceEvent> {
 }
 
 /// [`replay`]'s records with the KV key and the value bytes each was decoded from, as stored — what
-/// [`TraceDigestForm::Raw`] hashes. One selection and one order for every reader.
+/// [`trace_digest`] hashes. One selection and one order for every reader.
 fn replay_records(agent: &GossipAgent, run_id: &str) -> Vec<(TraceEvent, Arc<str>, bytes::Bytes)> {
     if let Err(e) = validate_run_id(run_id) {
         tracing::warn!(run_id, error = %e, "trace replay refused: no recorder writes under such an id");
@@ -523,11 +510,11 @@ mod tests {
         assert!(lines[5].starts_with("[hlc 6] 127.0.0.1:9000 — custom ("));
     }
 
-    /// **The raw trace digest is pinned, and the legacy one is today's bytes** (#933). The raw form hashes each record's
+    /// **The trace digest is pinned** (#933). It hashes each record's
     /// key and value bytes, length-prefixed, as stored; the expected chain is computed here from the literal bytes, not
     /// by the code under test. Two records that differ in one byte (`2` against `2.0`, neighbouring HLCs) hash apart.
     #[test]
-    fn the_raw_trace_digest_is_pinned() {
+    fn the_trace_digest_is_pinned() {
         use sha2::{Digest, Sha256};
         let rec = |hlc: u64, kind: &str, value: &'static str| {
             let v: RecordValue = serde_json::from_str(value).unwrap();
@@ -551,21 +538,13 @@ mod tests {
                 .finalize()
                 .into();
         }
-        assert_eq!(digest_records(&records, TraceDigestForm::Raw), raw);
-        let mut legacy = [0u8; 32];
-        for bytes in [
-            r#"{"detail":{"budget":1e+16,"tokens":2},"hlc":110056715893866497,"kind":"llm_call","node":"127.0.0.1:9000"}"#,
-            r#"{"detail":{"name":"t","ok":true},"hlc":110056715893866498,"kind":"tool_call","node":"127.0.0.1:9000"}"#,
-        ] {
-            legacy = Sha256::new().chain_update(legacy).chain_update(bytes).finalize().into();
-        }
-        assert_eq!(digest_records(&records, TraceDigestForm::Legacy), legacy, "the legacy form is the 0.12.x bytes");
+        assert_eq!(digest_records(&records), raw);
         let float = [rec(0x0187_0000_0000_0001, "llm_call", r#"{"node":"127.0.0.1:9000","kind":"llm_call","detail":{"tokens":2.0,"budget":1e16}}"#)];
-        assert_ne!(digest_records(&records[..1], TraceDigestForm::Raw), digest_records(&float, TraceDigestForm::Raw), "2 and 2.0 hashed alike");
+        assert_ne!(digest_records(&records[..1]), digest_records(&float), "2 and 2.0 hashed alike");
         let next = [rec(0x0187_0000_0000_0002, "llm_call", a)];
-        assert_ne!(digest_records(&records[..1], TraceDigestForm::Raw), digest_records(&next, TraceDigestForm::Raw), "neighbouring HLCs hashed alike");
+        assert_ne!(digest_records(&records[..1]), digest_records(&next), "neighbouring HLCs hashed alike");
         let unsafe_id = [rec(1, "k", r#"{"node":"n","kind":"k","detail":{"id":9007199254740993}}"#)];
-        let _ = digest_records(&unsafe_id, TraceDigestForm::Raw); // no value is refused
+        let _ = digest_records(&unsafe_id); // no value is refused
     }
 
     #[test]
@@ -581,7 +560,7 @@ mod tests {
     }
 }
 
-/// The anchor round trip on a TLS node (#933): sealed in the JCS form and verified from the sealed record.
+/// The anchor round trip on a TLS node (#933): sealed over the records as stored and verified from the sealed record.
 #[cfg(all(test, feature = "compliance"))]
 mod anchor_tests {
     use super::*;
@@ -609,7 +588,7 @@ mod anchor_tests {
         rec.record("tool_call", json!({"name": "forecast", "ok": true}));
     }
 
-    /// **An anchor verifies against the run it sealed, in the form it names, and not once the run changes.**
+    /// **An anchor verifies against the run it sealed, and not once the run changes.**
     #[tokio::test]
     async fn an_anchor_verifies_from_its_sealed_record() {
         let (agent, cert_dir) = tls_agent().await;
@@ -620,10 +599,10 @@ mod anchor_tests {
         let sealed = agent.audit_stream(&me).into_iter().rev().find(|r| r.record.target == "reason/raw-run").unwrap();
         let detail: serde_json::Value = serde_json::from_str(sealed.record.detail.as_deref().unwrap()).unwrap();
         assert_eq!(detail["form"], "raw", "the sealed detail names its form");
-        assert_eq!(verify_anchor(&agent, &me, "raw-run").map(|a| (a.form, a.seq, a.hlc, a.events)), Ok((TraceDigestForm::Raw, sealed.record.seq, sealed.record.hlc, 2)));
+        assert_eq!(verify_anchor(&agent, &me, "raw-run").map(|a| (a.seq, a.hlc, a.events)), Ok((sealed.record.seq, sealed.record.hlc, 2)));
         rec.record("tool_call", json!({"name": "late", "ok": true}));
         let changed = verify_anchor(&agent, &me, "raw-run");
-        assert!(matches!(changed, Err(AnchorVerifyError::Mismatch { form: TraceDigestForm::Raw, events: 3 })), "{changed:?}");
+        assert!(matches!(changed, Err(AnchorVerifyError::Mismatch { events: 3 })), "{changed:?}");
         assert_eq!(verify_anchor(&agent, &me, "no-such-run"), Err(AnchorVerifyError::NoAnchor));
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(&cert_dir);
@@ -656,34 +635,43 @@ mod anchor_tests {
         assert!(matches!(after, Err(AnchorVerifyError::Mismatch { .. })), "a record rewritten 2 -> 2.0 still verified: {after:?}");
     }
 
-    /// **An anchor sealed by 2.44 — no `form`, the legacy bytes — still verifies** (#933). Seen failing with
-    /// `verify_anchor` planted to read every anchor as JCS.
+    /// **An anchor that does not name `raw` is refused, and each reason is its own** (`deprecations.md` §265): one that
+    /// names no form, though its digest is the one mycelium-reason 0.12.x sealed for this very run, or the run's own
+    /// digest; and one that names another form. Neither reads as a changed run. Seen failing first on f2f12ccf: `Ok`,
+    /// by the legacy rehash.
     #[tokio::test]
-    async fn a_legacy_anchor_verifies_by_the_legacy_rehash() {
+    async fn an_anchor_that_does_not_name_the_raw_form_is_refused() {
+        use sha2::{Digest, Sha256};
         let (agent, cert_dir) = tls_agent().await;
         let me = agent.node_id().clone();
-        let rec = TraceRecorder::new(agent.clone(), "legacy-run").unwrap();
+        let rec = TraceRecorder::new(agent.clone(), "unnamed-run").unwrap();
         record_divergent_run(&rec);
-        let events = replay(&agent, "legacy-run");
-        let legacy = trace_digest(&agent, "legacy-run", TraceDigestForm::Legacy);
-        assert_ne!(legacy, trace_digest(&agent, "legacy-run", TraceDigestForm::Raw), "the forms differ for this run");
-        // What 2.44's `anchor` sealed.
-        agent
-            .audit(
-                mycelium::AuditAction::Invoke,
-                ANCHOR_PRINCIPAL,
-                "reason/legacy-run",
-                mycelium::AuditOutcome::Success,
-                Some(json!({ "events": events.len(), "sha256": hex(&legacy) }).to_string()),
-            )
-            .unwrap();
-        assert_eq!(verify_anchor(&agent, &me, "legacy-run").map(|a| a.form), Ok(TraceDigestForm::Legacy));
+        let events = replay(&agent, "unnamed-run");
+        let mut chain = [0u8; 32];
+        for e in &events {
+            let rendered = serde_json::to_vec(&json!({"hlc": e.hlc, "node": e.node, "kind": e.kind, "detail": e.detail})).unwrap();
+            chain = Sha256::new().chain_update(chain).chain_update(rendered).finalize().into();
+        }
+        let ours = hex(&trace_digest(&agent, "unnamed-run"));
+        let mut verified = Vec::new();
+        for detail in [
+            json!({ "events": events.len(), "sha256": hex(&chain) }),
+            json!({ "events": events.len(), "sha256": ours }),
+            json!({ "events": events.len(), "sha256": ours, "form": "legacy" }),
+            json!({ "events": events.len(), "sha256": ours, "form": null }),
+            json!({ "events": events.len(), "sha256": ours, "form": "raw" }),
+        ] {
+            agent.audit(mycelium::AuditAction::Invoke, ANCHOR_PRINCIPAL, "reason/unnamed-run", mycelium::AuditOutcome::Success, Some(detail.to_string())).unwrap();
+            verified.push(verify_anchor(&agent, &me, "unnamed-run").map(|a| a.events));
+        }
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(&cert_dir);
+        let unknown = |form: &str| Err(AnchorVerifyError::UnknownForm(form.into()));
+        assert_eq!(verified, [Err(AnchorVerifyError::NoForm), Err(AnchorVerifyError::NoForm), unknown("\"legacy\""), unknown("null"), Ok(2)]);
     }
 
-    /// **The form is read from the verified record, not trusted from the store** (#933's critique). A sealed anchor
-    /// rewritten in place with its `form` removed no longer verifies as the node's record, so it is not read: the run
+    /// **An anchor is read from the verified record, not trusted from the store** (#933's critique). A sealed anchor
+    /// rewritten in place to the digest of a run changed since no longer verifies as the node's record, so it is not read: the run
     /// has no verified anchor. Seen failing with `verify_anchor` planted to read unverified records too.
     #[tokio::test]
     async fn a_rewritten_anchor_record_is_not_read() {
@@ -693,9 +681,9 @@ mod anchor_tests {
         record_divergent_run(&rec);
         rec.anchor().expect("anchored");
         let mut sealed = agent.audit_stream(&me).into_iter().rev().find(|r| r.record.target == "reason/tamper-run").unwrap();
-        let events = replay(&agent, "tamper-run");
-        let legacy = trace_digest(&agent, "tamper-run", TraceDigestForm::Legacy);
-        sealed.record.detail = Some(json!({ "events": events.len(), "sha256": hex(&legacy) }).to_string());
+        rec.record("tool_call", json!({"name": "late", "ok": true}));
+        let changed = trace_digest(&agent, "tamper-run");
+        sealed.record.detail = Some(json!({ "events": 3, "sha256": hex(&changed), "form": ANCHOR_FORM }).to_string());
         let _ = agent.kv().set(mycelium::audit_key(&me, sealed.record.seq), sealed.encode().to_vec());
         assert_eq!(verify_anchor(&agent, &me, "tamper-run"), Err(AnchorVerifyError::NoAnchor), "a rewritten anchor record was read");
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
@@ -718,15 +706,15 @@ mod anchor_tests {
         rec.anchor().expect("anchored");
         let app = agent.audit_stream(&me).into_iter().find(|r| r.record.target == "app/1").unwrap();
         assert!(agent.kv().delete(mycelium::audit_key(&me, app.record.seq)));
-        let verified = verify_anchor(&agent, &me, "gap-run").map(|a| a.form);
+        let verified = verify_anchor(&agent, &me, "gap-run").map(|a| a.events);
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(&cert_dir);
-        assert_eq!(verified, Ok(TraceDigestForm::Raw), "a tombstoned earlier slot hid the anchor");
+        assert_eq!(verified, Ok(2), "a tombstoned earlier slot hid the anchor");
     }
 
     /// **A forged anchor-shaped record is not read, and a moved copy of an older anchor is not taken for a newer one**
     /// (#933's review, round 2). A member can write any audit slot: an anchor-shaped record later than the real anchor,
-    /// naming the legacy form and the run's legacy digest, with a signature that does not verify, is skipped; a genuine
+    /// naming the run's own digest, with a signature that does not verify, is skipped; a genuine
     /// older anchor copied into a later slot names its own signed seq, which is not that slot's
     /// (`GossipAgent::audit_stream` reads a record only at the seq it signs), so it is not read there.
     #[tokio::test]
@@ -742,17 +730,17 @@ mod anchor_tests {
         let newer = agent.audit_stream(&me).into_iter().rev().find(|r| r.record.target == "reason/forge-run").unwrap();
         // A moved copy of the older anchor in the slot after the newer one.
         let _ = agent.kv().set(mycelium::audit_key(&me, newer.record.seq + 1), older.encode().to_vec());
-        // A forged anchor-shaped record two slots later: the legacy form, the run's legacy digest, a bad signature.
+        // A forged anchor-shaped record two slots later: the run's own digest, a bad signature.
         let mut forged = newer.clone();
         forged.record.seq = newer.record.seq + 2;
-        let legacy = trace_digest(&agent, "forge-run", TraceDigestForm::Legacy);
-        forged.record.detail = Some(json!({ "events": 3, "sha256": hex(&legacy) }).to_string());
+        let digest = trace_digest(&agent, "forge-run");
+        forged.record.detail = Some(json!({ "events": 3, "sha256": hex(&digest), "form": ANCHOR_FORM }).to_string());
         forged.sig = vec![0u8; 64];
         let _ = agent.kv().set(mycelium::audit_key(&me, forged.record.seq), forged.encode().to_vec());
-        let verified = verify_anchor(&agent, &me, "forge-run").map(|a| (a.form, a.seq));
+        let verified = verify_anchor(&agent, &me, "forge-run").map(|a| a.seq);
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(&cert_dir);
-        assert_eq!(verified, Ok((TraceDigestForm::Raw, newer.record.seq)), "a forged or moved anchor record was read");
+        assert_eq!(verified, Ok(newer.record.seq), "a forged or moved anchor record was read");
     }
 
     /// **A deleted newer anchor falls back to the older one, and `Ok` says which** (#933's review, round 3). A member that
@@ -799,9 +787,9 @@ mod anchor_tests {
         ] {
             agent.audit(mycelium::AuditAction::Invoke, ANCHOR_PRINCIPAL, "reason/busy-run", outcome, detail).unwrap();
         }
-        let verified = verify_anchor(&agent, &me, "busy-run").map(|a| a.form);
+        let verified = verify_anchor(&agent, &me, "busy-run").map(|a| a.events);
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(&cert_dir);
-        assert_eq!(verified, Ok(TraceDigestForm::Raw), "a look-alike record hid the anchor");
+        assert_eq!(verified, Ok(2), "a look-alike record hid the anchor");
     }
 }
