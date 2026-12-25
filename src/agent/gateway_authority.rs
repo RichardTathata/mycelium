@@ -1555,8 +1555,9 @@ impl ExecutionAuthority {
     }
 
     /// **Assess one call from its arguments** (identity-and-lifecycle I3, §9 O1): the binding and the possession proof
-    /// are checked against the RFC 8785 digest ([`arguments_digest`]). Arguments holding an integer outside ±(2^53 − 1) are refused by name ([`MandateRefusal::UnsafeInteger`]) when a
-    /// mandate is presented, since no digest binds them exactly.
+    /// are checked against the RFC 8785 digest ([`arguments_digest`]). Arguments holding an integer outside ±(2^53 − 1)
+    /// are refused by name ([`MandateRefusal::UnsafeInteger`]) when a mandate is presented, since no digest binds them
+    /// exactly.
     #[allow(clippy::too_many_arguments)]
     pub fn assess_arguments(
         &self,
