@@ -615,15 +615,10 @@ fn the_possession_vector_is_the_gateways() {
     let verdict = GrantVerifier::new(table).check(&grant, &request, Some(&proof), m.valid_from_ms + 1, &members, &external);
     assert_eq!(verdict, GrantVerdict::Valid, "the gateway's verifier accepts the SDKs' proof");
     // Identity-and-lifecycle I3 (§9 O1): the digest is RFC 8785 — each case's canonical text and digest, as jest and
-    // pytest compute them; the pre-I3 `serde_json` form, accepted for one release, reproduced by the legacy digest; and
-    // arguments no digest binds exactly, refused.
+    // pytest compute them; and arguments no digest binds exactly, refused.
     for case in v["digest_cases"].as_array().unwrap() {
         assert_eq!(crate::agent::client_sig::canonical_json(&case["arguments"]), case["canonical"].as_str().unwrap(), "the canonical form");
         assert_eq!(hex(&crate::arguments_digest(&case["arguments"])), case["digest_hex"], "JCS: the gateway's digest of {}", case["canonical"]);
-    }
-    for case in v["legacy_digest_cases"].as_array().unwrap() {
-        assert_eq!(serde_json::to_string(&case["arguments"]).unwrap(), case["serialized"].as_str().unwrap(), "the pre-I3 form");
-        assert_eq!(hex(&crate::agent::gateway_authority::legacy_arguments_digest(&case["arguments"])), case["digest_hex"]);
     }
     for raw in v["unsafe_cases"].as_array().unwrap() {
         let parsed: serde_json::Value = serde_json::from_str(raw.as_str().unwrap()).unwrap();
@@ -1015,7 +1010,7 @@ async fn a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the
     let (a, ran) = started(&dir, http_port).await;
     let key = forecaster_key(&a, &dir);
     let args = serde_json::json!({"\u{ff01}": 1, "\u{1F600}": 2});
-    let (jcs, legacy) = (hex32(&crate::arguments_digest(&args)), hex32(&crate::legacy_arguments_digest(&args)));
+    let (jcs, legacy) = (hex32(&crate::arguments_digest(&args)), hex32(&crate::agent::gateway_authority::serde_json_digest(&args)));
     assert_ne!(legacy, jcs, "the case is one where the two forms differ");
     let ask = || http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": args})));
     let (status, first) = ask().await;
@@ -1064,10 +1059,7 @@ async fn a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the
     assert_eq!(ran_after_legacy, 0, "nothing ran under the legacy-bound grant");
     assert!(called.get("result").is_some(), "the genuine grant runs: {called}");
     assert_eq!(ran.load(Ordering::SeqCst), 1, "once");
-    // Kept for one release, reading zero: a dashboard reading them does not break on a missing key.
-    for field in ["legacy_digest_matches", "provider_legacy_digest_matches", "agent_legacy_digest_matches"] {
-        assert_eq!(stats[field].as_u64(), Some(0), "STATS: {field}: {stats}");
-    }
+    assert!(stats.get("legacy_digest_matches").is_none(), "the window's counter is gone: {stats}");
 }
 
 /// **A provider that does not yet trust the gateway's key gives the grant back** (#752's review, item 1). A provider

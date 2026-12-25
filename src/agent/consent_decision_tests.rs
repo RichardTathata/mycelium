@@ -685,7 +685,7 @@ async fn with_the_provisional_gate_closed_a_consent_decision_is_refused_by_name_
 /// node whose execution authority's key set is fed, and a signature the consent key really made:
 /// - **`cs`** (the door's and the provider's caller check, `client_sig::check`): a `cs` carrying the point is
 ///   malformed; one carrying the 32 bytes the fold knows the key by (the SHA-256 of the point) is refused;
-/// - **possession** (`verify_client`, the reader `GrantVerifier::check`, the preflight and `reassess_arguments`
+/// - **possession** (`verify_client`, the reader `GrantVerifier::check`, the preflight and `assess_arguments`
 ///   share): the consent principal holds no key in the fed set, and the consent signature proves nothing;
 /// - **a configured issuer** (`verify_signed_by`): the consent principal is not one, and its signature is not
 ///   authentic — also when the set was (wrongly) fed its 32-byte id;

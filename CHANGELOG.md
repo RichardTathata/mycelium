@@ -15,6 +15,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `set_with_min_acks`, `kv_require_signed_frames`, `publish_field`, `signed_agent_facts`, `provision_for`,
   `resolve_trusted`, `artifact_router`, `unbound_installs`, `ApprovalTimedOut`, and the unused items of §37 but `with_credential_lifetime`, which is kept. **Source
   breaks**, each named by the compiler; the scope string answers HTTP 400.
+- **The pre-2.40.0 arguments digest's API** (§264): `legacy_arguments_digest`, `DigestForm`, the `legacy_digest*` items and
+  the three `/stats` fields that read 0. **Source break:** `ExecutionAuthority::assess_arguments` returns the
+  `Assessment` alone. What is refused does not change.
 
 ## [2.46.0] — 2026-12-25
 

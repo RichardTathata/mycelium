@@ -190,10 +190,6 @@ pub struct MandateBinding {
     /// A grant's bound policy revision, read from its signed operations: the preflight refuses a decision made
     /// under another (X3). `None` for a mandate that is not a grant or binds no revision.
     pub bound_policy_revision: Option<String>,
-    /// The mandate was established on the arguments' **pre-I3 digest** (`serde_json`'s encoding), accepted for one
-    /// release beside RFC 8785 (identity-and-lifecycle I3, §9 O1). **Always `false`** on a binding the substrate builds
-    /// since §9 O5 refused that form (`deprecations.md` §241); no evidence record names it.
-    pub legacy_digest: bool,
 }
 
 impl MandateBinding {
@@ -204,15 +200,7 @@ impl MandateBinding {
         scope: impl Into<String>,
         epoch: u64,
     ) -> Self {
-        Self { holder, term, scope: scope.into(), epoch, state: MandateState::Established, digest: None, bound_policy_revision: None, legacy_digest: false }
-    }
-
-    /// Established on the pre-I3 digest form (identity-and-lifecycle I3, §9 O1). The substrate no longer calls it: that
-    /// form is refused since §9 O5, and the evidence record no longer names it (`deprecations.md` §241).
-    #[deprecated(since = "2.44.0", note = "never called by the substrate: a mandate on the pre-I3 digest is refused (identity-and-lifecycle §9 O5, docs/guide/deprecations.md §241)")]
-    pub fn with_legacy_digest(mut self) -> Self {
-        self.legacy_digest = true;
-        self
+        Self { holder, term, scope: scope.into(), epoch, state: MandateState::Established, digest: None, bound_policy_revision: None }
     }
 
     /// The mandate's digest and, for a grant, its bound policy revision (X3).
@@ -230,7 +218,7 @@ impl MandateBinding {
         epoch: u64,
         refusal: MandateRefusal,
     ) -> Self {
-        Self { holder, term, scope: scope.into(), epoch, state: MandateState::Refused(refusal), digest: None, bound_policy_revision: None, legacy_digest: false }
+        Self { holder, term, scope: scope.into(), epoch, state: MandateState::Refused(refusal), digest: None, bound_policy_revision: None }
     }
 
     /// A binding the enforcement point could **not** check — authority not established.
@@ -241,7 +229,7 @@ impl MandateBinding {
         epoch: u64,
         why: impl Into<String>,
     ) -> Self {
-        Self { holder, term, scope: scope.into(), epoch, state: MandateState::Unknown(why.into()), digest: None, bound_policy_revision: None, legacy_digest: false }
+        Self { holder, term, scope: scope.into(), epoch, state: MandateState::Unknown(why.into()), digest: None, bound_policy_revision: None }
     }
 }
 
@@ -2539,15 +2527,9 @@ fn fleet_limit(a: &Rule, limit: HistoryLimit, view: &HistoryView, rev: &str, lim
     }
 }
 
-// ── Assembling an envelope at the gateway ────────────────────────────────────
-
-/// `sha256` of the canonical arguments — the binding a decision is made against.
-///
-/// Available only where `sha2` is (the `tls` feature, which the AE profile needs anyway for
-/// attestation). There is deliberately **no non-cryptographic fallback**: a digest that does not
-/// bind is worse than an absent one, because a decision would appear bound while an argument
-/// substitution went undetected. A build without `tls` simply has no gateway preflight.
-#[cfg(feature = "tls")]
+/// `sha256` of bytes, for the tests. The digest a decision is bound to is `gateway_authority::arguments_digest`, over the
+/// arguments' RFC 8785 form.
+#[cfg(all(test, feature = "tls"))]
 pub(crate) fn arguments_digest(canonical: &[u8]) -> [u8; 32] {
     use sha2::Digest as _;
     sha2::Sha256::digest(canonical).into()
@@ -2585,33 +2567,6 @@ mod tests {
         assert_eq!(MappingKind::Mapped.label(), "mapped");
         assert_eq!(MappingKind::Unmapped.label(), "unmapped");
         assert_eq!(MappingKind::Ambiguous.label(), "ambiguous");
-    }
-
-    /// **No record names a match on the pre-I3 digest** (identity-and-lifecycle §9 O5, closing I3's window,
-    /// `deprecations.md` §241): the substrate establishes no mandate on that form, and the evidence's `checked` no longer
-    /// names one (the window's note, *"the mandate's arguments digest matched the pre-I3 serde_json form …"*, is gone) —
-    /// not even for a binding a caller marked with the deprecated [`MandateBinding::with_legacy_digest`]: its `checked`
-    /// is the unmarked binding's. Seen failing first on the window's code (the marked binding named), then passing with
-    /// the note removed.
-    #[test]
-    #[allow(deprecated)]
-    fn no_record_names_a_match_on_the_legacy_digest() {
-        let binding = |legacy: bool| {
-            let b = MandateBinding::established(principal("depot-dispatcher"), term("t"), "depot", 1);
-            if legacy { b.with_legacy_digest() } else { b }
-        };
-        let record = |legacy: bool| {
-            let env = ActionEnvelope::builder("oidc:idp/dispatcher", node(), "tools/call", "tool:reroute@node-1")
-                .identities("op-1", "op-1/1")
-                .arguments_digest(digest_of(b"{}"))
-                .mapping(ActionMapping::mapped("cat", "1"))
-                .validity(1_000, 61_000)
-                .mandate(binding(legacy))
-                .build();
-            AeEvidence::for_decision(&env, &Decision::permit("ok", "rev"), Execution::Attempted, "gateway")
-        };
-        assert_eq!(record(true).checked, record(false).checked, "LEGACY: the record names a match the substrate no longer makes");
-        assert!(!record(true).checked.iter().any(|c| c.contains("pre-I3")));
     }
 
     /// An unknown verdict counts as `indeterminate`, never as `permit`. The counter inherits the
@@ -3314,7 +3269,6 @@ mod tests {
                 state,
                 digest: None,
                 bound_policy_revision: None,
-                legacy_digest: false,
             })
             .build()
     }

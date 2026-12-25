@@ -1379,7 +1379,7 @@ async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
     let prefix = format!("grant/{agent_principal}/");
     let requests = |a: &GossipAgent| crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &prefix).into_iter().filter(|(k, _)| k.matches('/').count() == 2).collect::<Vec<_>>();
     let args = serde_json::json!({"\u{ff01}": "prod", "\u{1F600}": 3});
-    let legacy = crate::agent::action_evaluator::hex32(&crate::legacy_arguments_digest(&args));
+    let legacy = crate::agent::action_evaluator::hex32(&crate::agent::gateway_authority::serde_json_digest(&args));
     assert_ne!(legacy, crate::agent::action_evaluator::hex32(&crate::arguments_digest(&args)), "the two forms differ");
     // A window long enough that the pre-I3 request is still standing, and decidable, when it is answered below.
     let sm = a.agent_state_machine(policy(30_000));
@@ -1436,7 +1436,6 @@ async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
         Ok(Some(mandate)) => call_deploy(&a, None, mandate, &args).await,
         other => Err(format!("{other:?}")),
     };
-    let authority = a.task_ctx.execution_authority.get().cloned();
     a.shutdown().await;
     assert!(second, "REUSE: the wait reused the pre-I3 request rather than asking again");
     assert_eq!((old_status, old_body["error"].as_str()), (409, Some("arguments_unverified")), "ISSUE: the pre-I3 request was issued: {old_body}");
@@ -1445,12 +1444,6 @@ async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
     assert_eq!(ran_after_windowed, 0, "nothing ran under the legacy-bound grant");
     assert!(called.is_ok(), "the new request's grant: {called:?}");
     assert_eq!(ran.load(Ordering::SeqCst), 1);
-    let authority = authority.unwrap();
-    assert_eq!(
-        (authority.legacy_digest_matches(), authority.legacy_digest_matches_at_provider(), authority.legacy_digest_matches_at_agent()),
-        (0, 0, 0),
-        "COUNT: nothing counted at any point"
-    );
 }
 
 /// **A revoke revokes the grant its path names, never a genuine one copied under it** (the owner-signed rule's (b):

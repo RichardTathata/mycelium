@@ -712,8 +712,8 @@ impl AgentStateMachine {
                     // standing is known here before the grant is assessed (adopter-surface X3, second PR).
                     super::gateway_authority::feed_grant_checkpoint(&self.ctx, authority, &presented.grant.mandate, now);
                     // From the arguments, at the agent's own point: a provider without `with_provider_enforcement` never
-                    // assesses the call. A grant bound to the pre-I3 digest is refused here (§9 O5, `deprecations.md` §241).
-                    let (assessment, _form) = authority.assess_arguments_at(super::gateway_authority::CountAt::Agent, &agent, "tools/call", &resource, arguments, Some(&presented), now, &super::gateway_member_keys(&self.ctx));
+                    // assesses the call.
+                    let assessment = authority.assess_arguments(&agent, "tools/call", &resource, arguments, Some(&presented), now, &super::gateway_member_keys(&self.ctx));
                     match assessment.binding.map(|b| b.state) {
                         Some(super::action_evaluator::MandateState::Established) => {
                             #[cfg(feature = "metrics")]

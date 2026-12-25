@@ -207,6 +207,7 @@ the notice.
 | 259 | every supervisor that issues, refuses or revokes a grant with a bearer alone; a gateway without `[tls]` or `gateway_identity_issuer` whose supervisors decide grants; a supervisor known only through OIDC or a positional token; a gateway that restarts without `[persistence]` and decides requests other nodes created; a dashboard on `grant_decisions_unsigned` | 2.46.0 (#1068) | before upgrading, read `grant_decisions_unsigned` (flat while decisions are answered), give every supervisor a client certificate and pass the SDK's `signer`; run the gateway with `[persistence]`; alert on `grant_decisions_refused.decision_unsigned` | **No** — a refusal at run time ([§259](#259-a-grant-decision-without-its-deciders-signature-is-refused-whichever-scope-the-bearer-holds-2460-1068)) |
 | 247 | an application whose agent asks a grant (`AgentPolicy::require_grant_for`, `transition_invoking`) for a tool name over 1 KiB; a dashboard on `/stats` | 2.45.0 (#1089) | nothing: such a request could never be answered; keep a tool that needs a grant under 1 KiB; read the new `grant_requests_refused` counter | **No** — a refusal at once instead of a wait that ended in the same `GrantNotPresented`, and a new counter ([§247](#247-an-agents-grant-request-for-a-tool-name-over-1-kib-is-refused-at-once-tool_name_too_long-2450-1089)) |
 | 260 | code that calls an item §260 lists; an HTTP client that emits with `"scope": "system"` | 3.0.0 | each item's named replacement ([§260](#260-what-2x-deprecated-is-removed-the-plain-items-300)); `"cluster"` | **Yes** for Rust; no for the scope string (HTTP 400) |
+| 264 | Rust code that calls `ExecutionAuthority::assess_arguments` or names `DigestForm`, `legacy_arguments_digest` or a `legacy_digest*` item; a dashboard on the three `legacy_digest_matches` fields of `GET /stats` | 3.0.0 | use the returned `Assessment` directly; drop the fields | **Yes** for Rust; no for `/stats` ([§264](#264-the-arguments-digest-used-before-2400-has-no-trace-left-in-the-api-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -11947,3 +11948,23 @@ still sets `kv_require_signed_frames` starts, with the warning any unknown key g
 
 - ***Check:*** `cargo test --lib --features tls -- regression_gateway_rejects_hostile_inputs_without_crashing
   an_unsigned_data_frame_is_refused`.
+
+## 264. The arguments digest used before 2.40.0 has no trace left in the API (3.0.0)
+
+**What changes.** A mandate or grant is bound to its call's arguments by one digest, RFC 8785 (`arguments_digest`); 2.44.0
+refused the older one (§241).
+What 2.x kept beside it is removed: `legacy_arguments_digest`, `DigestForm`, `MandateBinding::legacy_digest` and
+`with_legacy_digest`, `ExecutionAuthority::legacy_digest_matches`, `_at_provider` and `_at_agent`; and `GET /stats`
+`legacy_digest_matches`, `provider_legacy_digest_matches` and `agent_legacy_digest_matches`, which read 0.
+**`ExecutionAuthority::assess_arguments` returns the `Assessment`** alone, not a pair with the form that matched.
+
+**What is refused does not change.**
+
+**Who is affected.** Rust code that calls `assess_arguments` or names a removed item; a dashboard that reads one of the
+three `/stats` fields, which are now absent.
+
+**Will the compiler tell me?** **Yes** for Rust. **No** for the `/stats` fields.
+
+- ***Check:*** `cargo test --lib --features tls,a2a,llm,compliance --
+  a_grant_binds_the_jcs_digest_and_a_pre_i3_grant_is_refused
+  a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the_door`.

@@ -462,7 +462,7 @@ fn a_record_whose_arguments_do_not_hash_to_its_digest_prompts_nothing() {
     let transfer = json!({"to": "acct-9", "amount": 5000});
     // ECMAScript writes 0.000001 as `0.000001` and serde_json as `1e-6`: the two digest forms differ for it.
     let float = json!({"x": 0.000001});
-    let (jcs, legacy) = (hex(&mycelium::arguments_digest(&float)), hex(&mycelium::legacy_arguments_digest(&float)));
+    let (jcs, legacy) = (hex(&mycelium::arguments_digest(&float)), hex(&<sha2::Sha256 as sha2::Digest>::digest(serde_json::to_vec(&float).unwrap())));
     assert_ne!(jcs, legacy, "the two forms differ for this value, so the legacy case below is a real one");
     let with = |change: &dyn Fn(&mut Value)| {
         let mut r = row_of("r1", "weather.forecast", lyon.clone());
