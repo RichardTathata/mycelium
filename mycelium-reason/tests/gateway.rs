@@ -161,7 +161,7 @@ async fn gateway_route_endpoint_routes_and_reports_no_provider() {
         metadata: HashMap::new(),
     };
     let profile =
-        ModelProfile { model: "fable-mini".into(), ctx_window: Some(8192), family: Some("echo".into()), extra: Vec::new() };
+        { let mut profile = ModelProfile::new("fable-mini"); profile.ctx_window = Some(8192); profile.family = Some("echo".into()); profile };
     let _model = serve_model(&agent, profile, template, Arc::new(EchoBackend)).await.unwrap();
 
     // The skill's `llm/fable-mini` capability must resolve locally before a route can land;
@@ -265,7 +265,7 @@ async fn the_facade_dispatches_as_the_http_client_not_the_node() {
         metadata: HashMap::new(),
     };
     let profile =
-        ModelProfile { model: "fable-mini".into(), ctx_window: Some(8192), family: Some("echo".into()), extra: Vec::new() };
+        { let mut profile = ModelProfile::new("fable-mini"); profile.ctx_window = Some(8192); profile.family = Some("echo".into()); profile };
     let _model = serve_model(&agent, profile, template, Arc::new(EchoBackend)).await.unwrap();
 
     // A second receiver on the provider's kind: it records who each request is from and answers
@@ -1919,7 +1919,7 @@ async fn a_client_route_passes_over_a_provider_whose_marker_is_not_held() {
         temperature: 0.0,
         metadata: HashMap::new(),
     };
-    let profile = ModelProfile { model: "m802".into(), ctx_window: None, family: None, extra: Vec::new() };
+    let profile = ModelProfile::new("m802");
     let _model = serve_model(&provider, profile, template, Arc::new(EchoBackend)).await.unwrap();
 
     let p = provider.node_id().clone();

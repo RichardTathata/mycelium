@@ -85,12 +85,7 @@ use ports::alloc_port as free_port;
 fn persisted_config(port: u16, dir: &std::path::Path, sync_mode: SyncMode) -> GossipConfig {
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
-    cfg.persistence = Some(PersistenceConfig {
-        base_path: dir.to_path_buf(),
-        sync_mode,
-        snapshot_wal_threshold: 10_000,
-        snapshot_interval_secs: 300, on_unreadable: Default::default(),
-    });
+    cfg.persistence = Some({ let mut persistence = PersistenceConfig::new(dir.to_path_buf()); persistence.sync_mode = sync_mode; persistence });
     cfg
 }
 

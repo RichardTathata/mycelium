@@ -175,7 +175,12 @@ impl Fleet {
                 d.exports.clone(),
                 DomainPolicy { domain: me.clone(), revision: 1, grants },
                 trust,
-                CallPolicy { require_body_binding: true, max_in_flight_per_partner: d.max_in_flight_per_partner, ..CallPolicy::default() },
+                {
+                    let mut calls = CallPolicy::default();
+                    calls.require_body_binding = true;
+                    calls.max_in_flight_per_partner = d.max_in_flight_per_partner;
+                    calls
+                },
             )
             .with_signing_key(seed.clone());
             agent = agent.with_a2a().with_federation_edge(Arc::new(edge));

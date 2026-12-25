@@ -104,15 +104,16 @@ impl Rig {
     }
 
     fn store(&self, dir: &Path) -> GitStore {
-        self.store_with(GitStoreConfig { dir: dir.to_path_buf(), ..Default::default() })
+        self.store_with({ let mut store_cfg = GitStoreConfig::default(); store_cfg.dir = dir.to_path_buf(); store_cfg })
     }
 
     fn store_with(&self, cfg: GitStoreConfig) -> GitStore {
-        GitStore::open(GitStoreConfig {
-            subdir: "councils/testville".into(),
-            message_prefix: "wiki(testville)".into(),
-            authority: Some(Arc::clone(&self.authority) as _),
-            ..cfg
+        GitStore::open({
+            let mut store_cfg = cfg;
+            store_cfg.subdir = "councils/testville".into();
+            store_cfg.message_prefix = "wiki(testville)".into();
+            store_cfg.authority = Some(Arc::clone(&self.authority) as _);
+            store_cfg
         })
         .unwrap()
     }
@@ -255,7 +256,7 @@ fn a_commit_made_under_authority_is_not_published_after_revocation() {
     let remote = origin.to_string_lossy().into_owned();
 
     let rig = Rig::new(1_000_000);
-    let store = rig.store_with(GitStoreConfig { dir: tmp.path().join("clone"), ..Default::default() }.with_remote(&remote));
+    let store = rig.store_with({ let mut store_cfg = GitStoreConfig::default(); store_cfg.dir = tmp.path().join("clone"); store_cfg }.with_remote(&remote));
     rig.checkpoint(&[]);
     write(&store, "the council met").unwrap();
 
@@ -343,12 +344,13 @@ fn a_pause_after_the_check_is_not_caught_locally() {
         clock: Arc::clone(&rig.clock),
         resume_at_ms: 60_000,
     });
-    let store = GitStore::open(GitStoreConfig {
-        dir: dir.path().to_path_buf(),
-        subdir: "councils/testville".into(),
-        message_prefix: "wiki(testville)".into(),
-        authority: Some(paused as _),
-        ..Default::default()
+    let store = GitStore::open({
+        let mut store_cfg = GitStoreConfig::default();
+        store_cfg.dir = dir.path().to_path_buf();
+        store_cfg.subdir = "councils/testville".into();
+        store_cfg.message_prefix = "wiki(testville)".into();
+        store_cfg.authority = Some(paused as _);
+        store_cfg
     })
     .unwrap();
 

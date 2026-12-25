@@ -593,7 +593,8 @@ mod tests {
         assert_eq!(oa.endpoint(), Some("https://api.blocked.example/v1"));
         assert_eq!(EchoBackend.endpoint(), None);
 
-        let policy = crate::config::EgressPolicy { allow_hosts: vec!["api.allowed.example".into()] };
+        let mut policy = crate::config::EgressPolicy::default();
+        policy.allow_hosts = vec!["api.allowed.example".into()];
         // The dispatch gate denies a backend whose endpoint host isn't allowed…
         assert!(!policy.permits_url(oa.endpoint().unwrap()));
         // …and an endpoint-less backend is never gated (None → skip the check).
@@ -683,14 +684,16 @@ mod tests {
         const CHAT_OK: &str = r#"{"choices":[{"message":{"content":"x"}}],"usage":{"total_tokens":1},"model":"m"}"#;
         let (target, reached) = spawn_counting_listener(CHAT_OK).await;
         let hop = spawn_redirector(307, format!("http://127.0.0.1:{target}/chat/completions")).await;
-        let both = crate::config::EgressPolicy { allow_hosts: vec!["localhost".into(), "127.0.0.1".into()] };
+        let mut both = crate::config::EgressPolicy::default();
+        both.allow_hosts = vec!["localhost".into(), "127.0.0.1".into()];
         let b = OpenAiBackend::new(format!("http://localhost:{hop}"), "k", "m").with_egress(&both);
         assert!(b.complete("sys", "p", 8, 0.0).await.is_ok(), "an allowed redirect is followed");
         assert!(reached.load(Ordering::SeqCst) > 0);
 
         let (denied, hits) = spawn_counting_listener(CHAT_OK).await;
         let hop = spawn_redirector(307, format!("http://127.0.0.1:{denied}/chat/completions")).await;
-        let one = crate::config::EgressPolicy { allow_hosts: vec!["localhost".into()] };
+        let mut one = crate::config::EgressPolicy::default();
+        one.allow_hosts = vec!["localhost".into()];
         let b = OpenAiBackend::new(format!("http://localhost:{hop}"), "k", "m").with_egress(&one);
         assert!(b.complete("sys", "p", 8, 0.0).await.is_err());
         assert_eq!(hits.load(Ordering::SeqCst), 0, "a denied hop is refused before it connects");

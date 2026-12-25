@@ -251,13 +251,7 @@ async fn node() {
         .map(|p| p.parse::<NodeId>().expect("PEERS is host:port,…"))
         .collect();
     // A voter persists its promises: one that forgot them on a restart could let a claim be decided twice.
-    cfg.persistence = Some(PersistenceConfig {
-        base_path: data.join("kv"),
-        sync_mode: Default::default(),
-        snapshot_wal_threshold: 10_000,
-        snapshot_interval_secs: 300,
-        on_unreadable: Default::default(),
-    });
+    cfg.persistence = Some(PersistenceConfig::new(data.join("kv")));
     cfg.http_port = Some(env("HTTP_PORT").parse().expect("HTTP_PORT"));
     cfg.gateway_identity_issuer = Some(ISSUER.into());
     // Each agent's bearer names its principal, `token:fleet/{agent}`. The scopes are the session store's: its rows

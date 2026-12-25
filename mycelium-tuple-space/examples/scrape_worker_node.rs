@@ -65,12 +65,7 @@ async fn main() {
     // never serves — ops route to the discovered primary.
     let ts = TupleSpace::new(
         Arc::clone(&agent),
-        TupleConfig {
-            namespace: Arc::from(ns.as_str()),
-            role: TupleRole::Client,
-            persist: false,
-            ..Default::default()
-        },
+        { let mut tuples = TupleConfig::default(); tuples.namespace = Arc::from(ns.as_str()); tuples.role = TupleRole::Client; tuples.persist = false; tuples },
     )
     .await
     .expect("tuple space");

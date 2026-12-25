@@ -205,8 +205,14 @@ async fn soak_node(port: u16, http_port: u16, o: NodeOpts<'_>) -> Node {
         tls_cfg
     });
     if let Some(sync_mode) = o.persist {
-        use crate::config::{OnUnreadable, PersistenceConfig};
-        cfg.persistence = Some(PersistenceConfig { base_path: dir.join("persist"), sync_mode, snapshot_wal_threshold: 1_000_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+        use crate::config::PersistenceConfig;
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(dir.join("persist"));
+            persistence.sync_mode = sync_mode;
+            persistence.snapshot_wal_threshold = 1_000_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
+        });
     }
     cfg.gateway_mint_call_mandates = o.mint;
     cfg.call_mandate_ttl_secs = o.ttl_secs;

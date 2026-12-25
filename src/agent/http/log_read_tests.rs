@@ -458,13 +458,13 @@ async fn a_consensus_read_token_reads_application_streams_only_at_every_log_door
 #[cfg(unix)]
 #[tokio::test]
 async fn the_log_doors_writes_survive_an_abrupt_exit() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use crate::config::{PersistenceConfig, SyncMode};
     let base = std::env::temp_dir().join(format!("mycelium-er11-log-wal-{}", alloc_port()));
     let _ = std::fs::remove_dir_all(&base);
-    let persistence = PersistenceConfig {
-        base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000,
-        snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse,
-    };
+    let mut persistence = PersistenceConfig::new(base.clone());
+    persistence.sync_mode = SyncMode::Flush;
+    persistence.snapshot_wal_threshold = 1_000;
+    persistence.snapshot_interval_secs = 3_600;
     let p = persistence.clone();
     let (agent, base_url, client) = node(move |c| c.persistence = Some(p)).await;
     let id = agent.node_id().clone();

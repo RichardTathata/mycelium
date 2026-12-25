@@ -17,12 +17,10 @@ use serde_json::json;
 /// Mount the AgentFacts edge endpoint on `agent`'s gateway. `http_port` is the agent's gateway
 /// port (`GossipConfig::http_port`); `zone` becomes the published jurisdiction/locality.
 pub fn mount(agent: &Arc<GossipAgent>, zone: &str, http_port: u16) {
-    let opts = FactsOptions {
-        endpoints: vec![format!("http://127.0.0.1:{http_port}/.well-known/agent-facts.json")],
-        locality:  Some(zone.to_string()),
-        ttl_secs:  300,
-        ..Default::default()
-    };
+    let mut opts = FactsOptions::default();
+    opts.endpoints = vec![format!("http://127.0.0.1:{http_port}/.well-known/agent-facts.json")];
+    opts.locality = Some(zone.to_string());
+    opts.ttl_secs = 300;
     mount_agent_facts(agent, opts);
 }
 

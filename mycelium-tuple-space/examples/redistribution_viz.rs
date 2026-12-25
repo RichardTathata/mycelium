@@ -291,11 +291,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let ts = TupleSpace::new(
         Arc::clone(&agent),
-        TupleConfig {
-            namespace: Arc::from("redistribution"),
-            role: TupleRole::Primary,
-            ..Default::default()
-        },
+        { let mut tuples = TupleConfig::default(); tuples.namespace = Arc::from("redistribution"); tuples.role = TupleRole::Primary; tuples },
     )
     .await?;
 

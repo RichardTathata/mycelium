@@ -322,11 +322,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let bb = Blackboard::new(
         Arc::clone(&agent),
-        BoardConfig {
-            namespace: Arc::from("microgrid"),
-            role: BoardRole::Primary,
-            ..Default::default()
-        },
+        { let mut board = BoardConfig::default(); board.namespace = Arc::from("microgrid"); board.role = BoardRole::Primary; board },
     )
     .await?;
 
@@ -600,7 +596,7 @@ async fn record(path: PathBuf, ticks: u64) -> Result<(), Box<dyn std::error::Err
     agent.start().await?;
     let bb = Blackboard::new(
         Arc::clone(&agent),
-        BoardConfig { namespace: Arc::from("microgrid"), role: BoardRole::Primary, ..Default::default() },
+        { let mut board = BoardConfig::default(); board.namespace = Arc::from("microgrid"); board.role = BoardRole::Primary; board },
     )
     .await?;
     let surplus = Predicate::new().eq("kind", "surplus");

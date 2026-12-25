@@ -1102,7 +1102,7 @@ async fn test_rotate_on_compromise_revokes_old_key() {
 #[cfg(unix)]
 #[tokio::test]
 async fn health_says_when_the_wal_writer_refuses_appends() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use crate::config::{PersistenceConfig, SyncMode};
     let gossip_port = alloc_port();
     let http_port   = alloc_port();
     let base = std::env::temp_dir().join(format!("myc-health-wal-{gossip_port}"));
@@ -1111,7 +1111,13 @@ async fn health_says_when_the_wal_writer_refuses_appends() {
     let mut cfg = GossipConfig::default();
     cfg.bind_port = gossip_port;
     cfg.http_port = Some(http_port);
-    cfg.persistence = Some(PersistenceConfig { base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(base.clone());
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
+    });
     let agent = Arc::new(GossipAgent::new(id, cfg));
     agent.start().await.unwrap();
     let url = format!("http://127.0.0.1:{http_port}/health");
@@ -3137,9 +3143,12 @@ async fn every_governance_write_route_audits_its_change() {
     let port = gossip_port;
     let base = std::env::temp_dir().join(format!("mycelium-electorate-{port}"));
     let _ = std::fs::remove_dir_all(&base);
-    cfg.persistence = Some(crate::config::PersistenceConfig {
-        base_path: base, sync_mode: crate::config::SyncMode::Flush, snapshot_wal_threshold: 1_000,
-        snapshot_interval_secs: 3_600, on_unreadable: crate::config::OnUnreadable::Refuse,
+    cfg.persistence = Some({
+        let mut persistence = crate::config::PersistenceConfig::new(base);
+        persistence.sync_mode = crate::config::SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
     });
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     agent.start().await.unwrap();
@@ -3295,9 +3304,12 @@ async fn an_exclusive_outcome_at_the_gateway_needs_an_electorate_group() {
     // An electorate member must configure `[persistence]` (`acceptor_guard`, detection 1).
     let base = std::env::temp_dir().join(format!("mycelium-gw-electorate-{gossip_port}"));
     let _ = std::fs::remove_dir_all(&base);
-    cfg.persistence = Some(crate::config::PersistenceConfig {
-        base_path: base.clone(), sync_mode: crate::config::SyncMode::Flush, snapshot_wal_threshold: 1_000,
-        snapshot_interval_secs: 3_600, on_unreadable: crate::config::OnUnreadable::Refuse,
+    cfg.persistence = Some({
+        let mut persistence = crate::config::PersistenceConfig::new(base.clone());
+        persistence.sync_mode = crate::config::SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
     });
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     agent.start().await.unwrap();
@@ -4247,9 +4259,12 @@ async fn hard_topology_node() -> (Arc<GossipAgent>, u16, crate::consensus::Conse
     cfg.http_port = Some(http_port);
     cfg.gateway_auth_token = Some("t".into());
     cfg.locality_path = vec!["eu".into(), "az1".into()];
-    cfg.topology_policies.insert("council".into(), crate::GroupTopologyPolicy {
-        spread_depth: Some(0), spread_min_distinct: 2, enforcement: crate::TopologyEnforcement::Hard,
-        ..crate::GroupTopologyPolicy::default()
+    cfg.topology_policies.insert("council".into(), {
+        let mut topology = crate::GroupTopologyPolicy::default();
+        topology.spread_depth = Some(0);
+        topology.spread_min_distinct = 2;
+        topology.enforcement = crate::TopologyEnforcement::Hard;
+        topology
     });
     cfg.validate().expect("a valid Hard policy");
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
@@ -4329,9 +4344,12 @@ async fn the_elect_route_answers_topology_unsatisfied_under_a_hard_policy() {
 #[cfg(all(feature = "gateway", feature = "consensus"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_gateway_self_vote_carries_this_nodes_locality_into_the_gate() {
-    let hard = || crate::GroupTopologyPolicy {
-        spread_depth: Some(0), spread_min_distinct: 2, enforcement: crate::TopologyEnforcement::Hard,
-        ..crate::GroupTopologyPolicy::default()
+    let hard = || {
+        let mut topology = crate::GroupTopologyPolicy::default();
+        topology.spread_depth = Some(0);
+        topology.spread_min_distinct = 2;
+        topology.enforcement = crate::TopologyEnforcement::Hard;
+        topology
     };
     let (a_port, b_port) = (alloc_port(), alloc_port());
     let (a_id, b_id) = (NodeId::new("127.0.0.1", a_port).unwrap(), NodeId::new("127.0.0.1", b_port).unwrap());

@@ -250,7 +250,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Deliberately strict, as the type's own docs say: an operator loosens it on evidence, and
     // this dashboard is where that evidence comes from.
-    let bound = ConfidenceBound { max_staleness_ms: 2_000, min_peers_heard: 3 };
+    let mut bound = ConfidenceBound::default();
+    bound.max_staleness_ms = 2_000;
+    bound.min_peers_heard = 3;
     let spec = ControlSpec {
         governor: "provisioner".into(),
         actuator: "capacity".into(),

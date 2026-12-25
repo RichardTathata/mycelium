@@ -121,9 +121,12 @@ impl Nodes {
             // refuses the genesis); votes go `Individual` on a `Group` proposal only from a node that holds one (§229).
             let base = std::env::temp_dir().join(format!("mycelium-votes2p-{}", ports[i]));
             let _ = std::fs::remove_dir_all(&base);
-            cfg.persistence = Some(crate::config::PersistenceConfig {
-                base_path: base, sync_mode: crate::config::SyncMode::Flush, snapshot_wal_threshold: 1_000,
-                snapshot_interval_secs: 3_600, on_unreadable: crate::config::OnUnreadable::Refuse,
+            cfg.persistence = Some({
+                let mut persistence = crate::config::PersistenceConfig::new(base);
+                persistence.sync_mode = crate::config::SyncMode::Flush;
+                persistence.snapshot_wal_threshold = 1_000;
+                persistence.snapshot_interval_secs = 3_600;
+                persistence
             });
             cfg_of(i, &mut cfg, &ids);
             agents.push(Arc::new(GossipAgent::new(ids[i].clone(), cfg)));

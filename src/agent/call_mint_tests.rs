@@ -120,9 +120,15 @@ pub(super) async fn node(opts: Opts) -> N {
         tls_cfg
     });
     if opts.persist {
-        use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+        use crate::config::{PersistenceConfig, SyncMode};
         let (sync_mode, snapshot_wal_threshold) = opts.wal.unwrap_or((SyncMode::Flush, 1_000));
-        cfg.persistence = Some(PersistenceConfig { base_path: dir.join("persist"), sync_mode, snapshot_wal_threshold, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(dir.join("persist"));
+            persistence.sync_mode = sync_mode;
+            persistence.snapshot_wal_threshold = snapshot_wal_threshold;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
+        });
     }
     cfg.gateway_mint_call_mandates = opts.mint;
     cfg.max_store_entries = opts.cap;

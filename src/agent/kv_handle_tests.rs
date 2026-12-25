@@ -210,7 +210,7 @@ fn gossip_channel_capacity_respected() {
 /// inbound frame carries the evidence (`docs/design/contracts-receipts.md` §1a).
 #[tokio::test]
 async fn a_peer_holding_the_write_acknowledges_it() {
-    use crate::{PersistenceConfig, SyncMode};
+    use crate::PersistenceConfig;
 
     let port_a = alloc_port();
     let port_b = alloc_port();
@@ -228,11 +228,11 @@ async fn a_peer_holding_the_write_acknowledges_it() {
         cfg.health_check_max_jitter_ms = 50;
         // `Async` on purpose: the answer must come from the peer's own forced sync, not from the
         // node happening to run in Flush mode.
-        cfg.persistence = Some(PersistenceConfig {
-            base_path: base,
-            sync_mode: SyncMode::Async,
-            snapshot_wal_threshold: 1_000_000,
-            snapshot_interval_secs: 3_600, on_unreadable: Default::default(),
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(base);
+            persistence.snapshot_wal_threshold = 1_000_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
         GossipAgent::new(id, cfg)
     };
@@ -278,7 +278,7 @@ async fn a_peer_holding_the_write_acknowledges_it() {
 /// update once" — would pass the first assertion and fail this one.
 #[tokio::test]
 async fn an_acknowledged_replica_still_holds_the_record_after_restart() {
-    use crate::{PersistenceConfig, SyncMode};
+    use crate::PersistenceConfig;
 
     let port_a = alloc_port();
     let port_b = alloc_port();
@@ -294,11 +294,11 @@ async fn an_acknowledged_replica_still_holds_the_record_after_restart() {
         cfg.bind_port = port;
         cfg.bootstrap_peers = vec![peer];
         cfg.health_check_max_jitter_ms = 50;
-        cfg.persistence = Some(PersistenceConfig {
-            base_path: base,
-            sync_mode: SyncMode::Async,
-            snapshot_wal_threshold: 1_000_000,
-            snapshot_interval_secs: 3_600, on_unreadable: Default::default(),
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(base);
+            persistence.snapshot_wal_threshold = 1_000_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
         GossipAgent::new(id, cfg)
     };
@@ -670,11 +670,12 @@ async fn wal_only_replica_restart(sync_mode: crate::SyncMode) {
         cfg.bind_port = port;
         cfg.bootstrap_peers = vec![peer];
         cfg.health_check_max_jitter_ms = 50;
-        cfg.persistence = Some(PersistenceConfig {
-            base_path: base,
-            sync_mode,
-            snapshot_wal_threshold: 1_000_000,
-            snapshot_interval_secs: 3_600, on_unreadable: Default::default(),
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(base);
+            persistence.sync_mode = sync_mode;
+            persistence.snapshot_wal_threshold = 1_000_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
         GossipAgent::new(id, cfg)
     };
@@ -742,11 +743,12 @@ async fn apply_to_append_window(sync_mode: crate::SyncMode) {
         cfg.bind_port = port;
         cfg.bootstrap_peers = vec![peer];
         cfg.health_check_max_jitter_ms = 50;
-        cfg.persistence = Some(PersistenceConfig {
-            base_path: base,
-            sync_mode,
-            snapshot_wal_threshold: 1_000_000,
-            snapshot_interval_secs: 3_600, on_unreadable: Default::default(),
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(base);
+            persistence.sync_mode = sync_mode;
+            persistence.snapshot_wal_threshold = 1_000_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
         GossipAgent::new(id, cfg)
     };
@@ -824,11 +826,11 @@ async fn an_append_dropped_between_the_answers_two_reads_is_not_reported_persist
     let _ = std::fs::remove_dir_all(&base);
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
-    cfg.persistence = Some(PersistenceConfig {
-        base_path: base.clone(),
-        sync_mode: crate::SyncMode::Async,
-        snapshot_wal_threshold: 1_000_000,
-        snapshot_interval_secs: 3_600, on_unreadable: Default::default(),
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(base.clone());
+        persistence.snapshot_wal_threshold = 1_000_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
     });
     let b = GossipAgent::new(id, cfg);
     b.start().await.unwrap();

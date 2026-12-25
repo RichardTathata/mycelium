@@ -679,7 +679,7 @@ async fn a_phase_change_does_not_skip_a_slot() {
 #[cfg(not(feature = "sim"))]
 #[tokio::test]
 async fn a_clock_corrected_within_the_drift_bound_leaves_the_node_silent_until_it_catches_up() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use crate::config::{PersistenceConfig, SyncMode};
     let ahead_ms = (2 * MAX_AHEAD_SLOTS as i64) * 1_000;
     let port = alloc_port();
     let data = std::env::temp_dir().join(format!("mycelium-schedule-clock-{}-{port}", std::process::id()));
@@ -706,7 +706,13 @@ async fn a_clock_corrected_within_the_drift_bound_leaves_the_node_silent_until_i
     let persisted = || {
         let mut cfg = GossipConfig::auto();
         cfg.bind_port = port;
-        cfg.persistence = Some(PersistenceConfig { base_path: data.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(data.clone());
+            persistence.sync_mode = SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 1_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
+        });
         GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg)
     };
 

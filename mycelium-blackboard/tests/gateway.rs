@@ -27,7 +27,13 @@ async fn gateway_claim_lifecycle_and_race() {
 
     let bb = Blackboard::new(
         Arc::clone(&agent),
-        BoardConfig { namespace: Arc::from("gw"), role: BoardRole::Primary, cap_refresh: Duration::from_millis(200), ..Default::default() },
+        {
+            let mut board = BoardConfig::default();
+            board.namespace = Arc::from("gw");
+            board.role = BoardRole::Primary;
+            board.cap_refresh = Duration::from_millis(200);
+            board
+        },
     )
     .await
     .unwrap();

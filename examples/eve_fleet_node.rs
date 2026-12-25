@@ -107,13 +107,7 @@ async fn node() {
         .filter(|p| !p.is_empty())
         .map(|p| p.parse::<NodeId>().expect("PEERS is host:port,…"))
         .collect();
-    cfg.persistence = Some(PersistenceConfig {
-        base_path: data.join("kv"),
-        sync_mode: Default::default(),
-        snapshot_wal_threshold: 10_000,
-        snapshot_interval_secs: 300,
-        on_unreadable: Default::default(),
-    });
+    cfg.persistence = Some(PersistenceConfig::new(data.join("kv")));
     cfg.http_port = Some(env("HTTP_PORT").parse().expect("HTTP_PORT"));
     cfg.gateway_identity_issuer = Some(ISSUER.into());
     // `TOKENS` is `name:token:scope+scope,…`: the loader declares with `cap:write` and `llm:write`, the callers call

@@ -21,8 +21,12 @@ fn fresh(tag: &str) -> PathBuf {
 }
 
 fn persistence(dir: &Path) -> crate::config::PersistenceConfig {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
-    PersistenceConfig { base_path: dir.join("persist"), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse }
+    use crate::config::{PersistenceConfig, SyncMode};
+    let mut persistence = PersistenceConfig::new(dir.join("persist"));
+    persistence.sync_mode = SyncMode::Flush;
+    persistence.snapshot_wal_threshold = 1_000;
+    persistence.snapshot_interval_secs = 3_600;
+    persistence
 }
 
 fn config(dir: &Path, port: u16, persist: bool) -> GossipConfig {

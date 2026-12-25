@@ -1790,12 +1790,12 @@ mod store_full_tests {
             cfg.bind_port = port;
             cfg.max_store_entries = CAP;
             if persisted {
-                cfg.persistence = Some(PersistenceConfig {
-                    base_path: base.clone(),
-                    sync_mode: SyncMode::Flush,
-                    snapshot_wal_threshold: 1_000_000,
-                    snapshot_interval_secs: 3_600,
-                    on_unreadable: Default::default(),
+                cfg.persistence = Some({
+                    let mut persistence = PersistenceConfig::new(base.clone());
+                    persistence.sync_mode = SyncMode::Flush;
+                    persistence.snapshot_wal_threshold = 1_000_000;
+                    persistence.snapshot_interval_secs = 3_600;
+                    persistence
                 });
             }
             let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
@@ -1841,12 +1841,12 @@ mod store_full_tests {
         let mut cfg = GossipConfig::default();
         cfg.bind_port = port;
         cfg.max_store_entries = CAP;
-        cfg.persistence = Some(PersistenceConfig {
-            base_path: base.clone(),
-            sync_mode: SyncMode::Flush,
-            snapshot_wal_threshold: 1_000_000,
-            snapshot_interval_secs: 3_600,
-            on_unreadable: Default::default(),
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(base.clone());
+            persistence.sync_mode = SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 1_000_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
         let a = Arc::new(GossipAgent::new(id.clone(), cfg.clone()));
         a.start().await.unwrap();

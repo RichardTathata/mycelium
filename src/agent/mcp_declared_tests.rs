@@ -263,17 +263,13 @@ async fn the_bridges_credential_reaches_the_server_and_nowhere_else() {
 
     let http_port = alloc_port();
     let agent = node(http_port, |c| {
-        c.egress_credentials = vec![CredentialBinding {
-            name: "stub-key".into(),
-            host: "127.0.0.1".into(),
-            path_prefix: Some("/mcp".into()),
-            form: CredentialForm::Header,
-            header: Some("x-api-key".into()),
-            username: None,
-            value_env: None,
-            value_file: Some(file.clone()),
-            allow_plaintext: false,
-            port: Some(stub_port),
+        c.egress_credentials = vec![{
+            let mut binding = CredentialBinding::new("stub-key", "127.0.0.1", CredentialForm::Header);
+            binding.path_prefix = Some("/mcp".into());
+            binding.header = Some("x-api-key".into());
+            binding.value_file = Some(file.clone());
+            binding.port = Some(stub_port);
+            binding
         }];
         let mut b = McpBridgeConfig::new(Stub::url(stub_port));
         b.credential = Some("stub-key".into());
@@ -423,10 +419,11 @@ async fn start_refuses_a_bridge_whose_credential_cannot_be_resolved() {
     assert!(e.contains("mcp_bridge") && e.contains("names no [[egress_credentials]] binding"), "{e}");
 
     let unreadable = node(alloc_port(), |c| {
-        c.egress_credentials = vec![CredentialBinding {
-            name: "gone".into(), host: "127.0.0.1".into(), path_prefix: None, form: CredentialForm::Bearer, header: None,
-            username: None, value_env: None, value_file: Some("/nonexistent/mycelium-mcp-bridge-key".into()),
-            allow_plaintext: false, port: Some(9),
+        c.egress_credentials = vec![{
+            let mut binding = CredentialBinding::new("gone", "127.0.0.1", CredentialForm::Bearer);
+            binding.value_file = Some("/nonexistent/mycelium-mcp-bridge-key".into());
+            binding.port = Some(9);
+            binding
         }];
         let mut b = McpBridgeConfig::new("http://127.0.0.1:9/mcp");
         b.credential = Some("gone".into());
@@ -654,11 +651,11 @@ async fn start_refuses_a_bridge_credential_shorter_than_eight_bytes() {
 }
 
 fn binding(name: &str, port: u16, file: std::path::PathBuf) -> CredentialBinding {
-    CredentialBinding {
-        name: name.into(), host: "127.0.0.1".into(), path_prefix: None, form: CredentialForm::Header,
-        header: Some("x-api-key".into()), username: None, value_env: None, value_file: Some(file),
-        allow_plaintext: false, port: Some(port),
-    }
+    let mut binding = CredentialBinding::new(name, "127.0.0.1", CredentialForm::Header);
+    binding.header = Some("x-api-key".into());
+    binding.value_file = Some(file);
+    binding.port = Some(port);
+    binding
 }
 
 /// **A re-bridge for a changed list lets an in-flight call finish** (#905's re-review, D — the reviewer's probe
@@ -771,7 +768,7 @@ async fn a_refused_redirect_is_classed_egress_denied() {
     let hop = crate::test_util::spawn_redirector(307, format!("http://localhost:{target}/mcp")).await;
     let http_port = alloc_port();
     let agent = node(http_port, |c| {
-        c.egress = crate::EgressPolicy { allow_hosts: vec!["127.0.0.1".into()] };
+        c.egress = { let mut egress = crate::EgressPolicy::default(); egress.allow_hosts = vec!["127.0.0.1".into()]; egress };
         c.mcp_bridge = vec![McpBridgeConfig::new(format!("http://127.0.0.1:{hop}/mcp"))];
     });
     agent.start().await.unwrap();

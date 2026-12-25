@@ -71,8 +71,14 @@ async fn node_with(http_port: u16, opts: Opts) -> (Arc<GossipAgent>, std::path::
         tls_cfg
     });
     if opts.persist {
-        use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
-        cfg.persistence = Some(PersistenceConfig { base_path: dir.join("persist"), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+        use crate::config::{PersistenceConfig, SyncMode};
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(dir.join("persist"));
+            persistence.sync_mode = SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 1_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
+        });
     }
     cfg.max_store_entries = opts.cap;
     cfg.gateway_identity_issuer = Some("gw".into());

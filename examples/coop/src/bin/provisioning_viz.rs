@@ -427,12 +427,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gw_port = buffer.http_port; // the Ops Console back-link target
     let _buf_ts = TupleSpace::new(
         Arc::clone(&buffer.agent),
-        TupleConfig {
-            namespace: Arc::from("rescue"),
-            role: TupleRole::Primary,
-            persist: false,
-            ..Default::default()
-        },
+        { let mut tuples = TupleConfig::default(); tuples.namespace = Arc::from("rescue"); tuples.role = TupleRole::Primary; tuples.persist = false; tuples },
     )
     .await?;
     println!("[buffer] up — tuple-space primary (ns rescue)");
@@ -471,13 +466,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Tuple-space clients for the seeder (puts) and worker (takes/completes).
     let seeder_ts = TupleSpace::new(
         Arc::clone(&seeder.agent),
-        TupleConfig { namespace: Arc::from("rescue"), role: TupleRole::Client, persist: false, ..Default::default() },
+        { let mut tuples = TupleConfig::default(); tuples.namespace = Arc::from("rescue"); tuples.role = TupleRole::Client; tuples.persist = false; tuples },
     )
     .await?;
     let worker_ts = Arc::new(
         TupleSpace::new(
             Arc::clone(&worker.agent),
-            TupleConfig { namespace: Arc::from("rescue"), role: TupleRole::Client, persist: false, ..Default::default() },
+            { let mut tuples = TupleConfig::default(); tuples.namespace = Arc::from("rescue"); tuples.role = TupleRole::Client; tuples.persist = false; tuples },
         )
         .await?,
     );

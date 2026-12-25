@@ -26,11 +26,12 @@ async fn gateway_roundtrip_and_api_tuple() {
     // space first (it does not require a started agent), then start.
     let ts = TupleSpace::new(
         Arc::clone(&agent),
-        TupleConfig {
-            namespace: Arc::from("gw"),
-            role: TupleRole::Primary,
-            cap_refresh: Duration::from_millis(200),
-            ..Default::default()
+        {
+            let mut tuples = TupleConfig::default();
+            tuples.namespace = Arc::from("gw");
+            tuples.role = TupleRole::Primary;
+            tuples.cap_refresh = Duration::from_millis(200);
+            tuples
         },
     )
     .await
@@ -192,7 +193,7 @@ async fn the_overview_sits_behind_the_gateway_bearer() {
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", base).expect("node id"), cfg));
     let ts = TupleSpace::new(
         Arc::clone(&agent),
-        TupleConfig { namespace: Arc::from("gw2"), role: TupleRole::Primary, ..Default::default() },
+        { let mut tuples = TupleConfig::default(); tuples.namespace = Arc::from("gw2"); tuples.role = TupleRole::Primary; tuples },
     )
     .await
     .expect("tuple space");

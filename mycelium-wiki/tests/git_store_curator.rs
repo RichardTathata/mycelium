@@ -20,11 +20,12 @@ fn git(dir: &Path, args: &[&str]) -> String {
 async fn curator_applies_proposals_as_scoped_git_commits() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        GitStore::open(GitStoreConfig {
-            dir: tmp.path().to_path_buf(),
-            subdir: "councils/testville".into(),
-            message_prefix: "wiki(testville)".into(),
-            ..Default::default()
+        GitStore::open({
+            let mut store_cfg = GitStoreConfig::default();
+            store_cfg.dir = tmp.path().to_path_buf();
+            store_cfg.subdir = "councils/testville".into();
+            store_cfg.message_prefix = "wiki(testville)".into();
+            store_cfg
         })
         .unwrap(),
     );
@@ -494,11 +495,12 @@ async fn a_curator_that_cannot_refresh_never_serves() {
 async fn erase_page_is_curator_only_and_redacts_at_tip() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        GitStore::open(GitStoreConfig {
-            dir: tmp.path().to_path_buf(),
-            subdir: "councils/testville".into(),
-            message_prefix: "wiki(testville)".into(),
-            ..Default::default()
+        GitStore::open({
+            let mut store_cfg = GitStoreConfig::default();
+            store_cfg.dir = tmp.path().to_path_buf();
+            store_cfg.subdir = "councils/testville".into();
+            store_cfg.message_prefix = "wiki(testville)".into();
+            store_cfg
         })
         .unwrap(),
     );
