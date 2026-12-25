@@ -957,8 +957,8 @@ class MyceliumAgent:
 
         ``record`` is the request as ``grants_pending()`` lists it or ``grants_stream()`` reports it, and the decision
         **names what was decided on** (identity-and-lifecycle I7-S): its tool, resource, arguments digest and expiry
-        (:func:`~mycelium.shown_from_record`) — signed inside the decision with ``signer``, sent beside it without.
-        The node compares them with its own record and refuses a difference by name, so a record rewritten after it
+        (:func:`~mycelium.shown_from_record`) — signed inside the decision with ``signer``, sent beside it without,
+        which a gateway from 2.46.0 refuses. The node compares them with its own record and refuses a difference by name, so a record rewritten after it
         was read here is not the one decided: ``grant_decide(record, decision)`` (``decision`` positional or by
         keyword). The ids-only shapes — ``grant_decide(agent, request, decision)``, with ``decision`` or all three by
         keyword — name nothing and are kept for one release, deprecated: a gateway after I7-S refuses them
@@ -985,8 +985,8 @@ class MyceliumAgent:
           one, or terms the signature does not cover); 403 ``decision_retargeted``; 409 ``not_addressed_here``; 403
           ``stale``; 403 ``decider_lacks_scope``; 403 ``decision_unverifiable`` (the node has no identity); 409
           ``gateway_identity_issuer_unset``; 403 ``decision_grade_mismatch`` (a body naming a grade other than the
-          one recorded for its key — a service's is ``service``; identity-and-lifecycle I7); and, unsigned under
-          ``grant:relay`` alone, 403 ``decision_unsigned``;
+          one recorded for its key — a service's is ``service``; identity-and-lifecycle I7);
+        - no ``signer``: 403 ``decision_unsigned``, whichever scope the bearer holds, at a gateway from 2.46.0;
         - what it names (I7-S): 403 ``decision_names_nothing`` (the ids-only form); 409
           ``decision_names_another_request`` (the node's record differs, the field named); 409
           ``unreadable_request`` (the node's record disagrees with itself);
@@ -1080,7 +1080,8 @@ class MyceliumAgent:
         """``POST /gateway/grants/{agent}/{request}/revoke`` (``grant:issue``, or ``grant:relay`` with ``signer``):
         revoke an issued grant, at the node that issued it. Revoking is an action the node's evaluator decides
         (``grant.revoke``). The grant is refused at every door afterwards, and work running under it is stopped.
-        ``signer`` and ``node`` sign the revocation as :meth:`grant_decide` signs a decision. Returns the route's
+        ``signer`` and ``node`` sign the revocation as :meth:`grant_decide` signs a decision; without a ``signer`` a gateway
+        from 2.46.0 answers 403 ``decision_unsigned``. Returns the route's
         answer: the revocation record's ``key``, ``operation_id`` and ``local_durability``. Every refusal is raised by
         ``raise_for_status`` as an :class:`httpx.HTTPStatusError`, its body's ``error`` naming it:
 

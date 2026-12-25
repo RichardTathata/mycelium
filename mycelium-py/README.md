@@ -275,8 +275,8 @@ signed decision naming the block, and **admits a bearer's `shown` while ignoring
 so a refusal is the route's 403, and 409 `not_a_member` names an agent on no member node this gateway knows. A node's
 grant is presented by its holder, the agent's node; a client's own grant by the client (above). `grant_revoke(agent, request, reason=…)` revokes at the issuing
 node, and `grants_stream()` is the requests as they come (an async iterator of `grant_request` and `grant_answered`
-events). Pass `signer=ClientSigner(key, principal)` to either verb and the decision is signed (identity-and-lifecycle
-I3): the node records the signer as its actor, so the client's own bearer needs only `grant:relay`; the addressed node
+events). **Pass `signer=ClientSigner(key, principal)` to both verbs: the gateway refuses a decision without one**
+(403 `decision_unsigned`, whichever scope the bearer holds). The decision is then signed: the node records the signer as its actor, so the client's own bearer needs only `grant:relay`; the addressed node
 is read from `GET /health` unless `node=` is given, and `agent` is the holder's principal as the pending list names it.
 A signed decision is refused 403 `not_the_decider`, `decision_retargeted`, `decider_lacks_scope` or `stale`, and 409
 `not_addressed_here`. `A2aClient.get_task(id)` and `cancel(id)` are `tasks/get`

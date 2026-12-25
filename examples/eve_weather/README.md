@@ -80,7 +80,7 @@ It shows, each with the refusal's reason checked:
 - a grant held across the gateway's restart;
 - a revoked grant refused;
 - the older key refused after a newer certificate;
-- no decision counted as unsigned at the gateway (`grant_decisions_unsigned` on `/stats`).
+- the treasurer's decision refused without its signature.
 
 A call the provider refuses because its copy of the certificate has not arrived yet (`client_key_unknown`) is retried
 under the same grant: nothing ran, so the gateway gives the use back. CI's `eve-fleet` job runs it. The run with release
