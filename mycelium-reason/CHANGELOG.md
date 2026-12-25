@@ -8,7 +8,8 @@ All notable changes to this crate. It versions **independently** of the Mycelium
 
 ## [Unreleased]
 
-A MINOR (0.13.0): new API and a change in what `anchor()` seals. Needs no `mycelium` change.
+A MINOR (0.13.0): new API and a change in what `anchor()` seals. Requires `mycelium` 2.45.0 or later
+(`canonical_json`).
 
 - **The trace anchor hashes the records as stored and names its form; `verify_anchor` checks it** (mycelium #933,
   `deprecations.md` §248). `TraceRecorder::anchor` hashed `serde_json`'s rendering of each parsed event, which changed
@@ -24,6 +25,12 @@ A MINOR (0.13.0): new API and a change in what `anchor()` seals. Needs no `mycel
   count): a deleted newer anchor falls back to the latest remaining one, so compare it with the one you expect. A hand-rolled verifier that follows 0.12.x's "rehash over each event's canonical
   bytes" recipe fails on every new anchor; use `verify_anchor`. *Check:* `cargo test -p mycelium-reason --features
   compliance --lib -- trace_digest anchor`.
+- **A trace observation's body, and so its record id, is over RFC 8785 bytes** (feature `knowledge`; mycelium's
+  `deprecations.md` §265). It was `serde_json`'s rendering, so an id over a float depended on the build. The packed HLC in
+  the body is a string of 16 hex digits, as in the log key. **Every such id changes.** An event whose `detail` holds a
+  number of 2^53 or more is refused, `TraceAdapterError::UnsafeNumber` (the enum is `#[non_exhaustive]` now), and
+  `observations` skips and counts it. *Check:* `cargo test -p mycelium-reason --features knowledge --lib -- rfc_8785
+  unsafe_number`.
 
 ## [0.12.2] — 2026-12-15
 

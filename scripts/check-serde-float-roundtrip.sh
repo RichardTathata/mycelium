@@ -36,8 +36,8 @@ checks=(
   "mycelium-wasm-host"
   "mycelium-wasm-host --all-features"
   # The AgentFacts verifier renders a fetched document in RFC 8785 to verify it (#933), so it must read the signer's
-  # double. mycelium-reason digests its trace records as stored, but its knowledge adapter renders a replayed event into
-  # the body a record id covers.
+  # double. mycelium-reason digests its trace records as stored, but its knowledge adapter renders a replayed event, in
+  # RFC 8785 too, into the body a record id covers.
   "mycelium-agentfacts"
   "mycelium-reason"
   "mycelium-reason --all-features"
