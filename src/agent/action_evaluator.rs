@@ -2579,8 +2579,7 @@ mod tests {
         assert_eq!(DecisionKind::from(Verdict::Indeterminate).label(), "indeterminate");
     }
 
-    /// The tests' stand-in for the gateway's digest, so the fixtures run in every build; the
-    /// gateway itself uses [`arguments_digest`] (sha256, `tls` only).
+    /// The tests' stand-in for the gateway's digest, so the fixtures run in every build.
     fn digest_of(bytes: &[u8]) -> [u8; 32] {
         #[cfg(feature = "tls")]
         { arguments_digest(bytes) }

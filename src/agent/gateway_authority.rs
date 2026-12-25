@@ -134,16 +134,20 @@ pub fn mandate_operation(operation: &str, resource: &str) -> String {
 }
 
 /// **The canonical digest of a call's arguments**, as the gateway and a provider compute it: SHA-256
-/// of their `serde_json` encoding (keys in sorted order). A holder signs its possession proof over
+/// of their RFC 8785 (JCS) form. A holder signs its possession proof over
 /// `possession_request(operation, resource, &arguments_digest(&arguments))`. The SDKs export the same
-/// function (`arguments_digest` / `argumentsDigest`) with shared golden vectors; this is the Rust one,
+/// function (`arguments_digest` / `mandateArgumentsDigest`) with shared golden vectors; this is the Rust one,
 /// for a member acting under its own grant (closure plan C12 found it was crate-private).
 ///
 /// **RFC 8785 (JCS)** since identity-and-lifecycle I3 (§9 O1) — the client signature's digest
 /// ([`client_arguments_digest`](super::client_sig::client_arguments_digest)), which Rust, Python and TypeScript
 /// reproduce byte for byte. It was `serde_json`'s own encoding, which writes `1e-5` where Python writes `1e-05` and
-/// JavaScript `0.00001`, so a Python or TypeScript holder with such a float was refused. An integer outside ±(2^53 − 1) is not bound exactly by this digest:
-/// [`ExecutionAuthority::assess_arguments`] refuses it, as the grant door does.
+/// JavaScript `0.00001`, so a Python or TypeScript holder with such a float was refused.
+/// An integer outside ±(2^53 − 1) is not bound exactly by this digest: [`ExecutionAuthority::assess_arguments`] refuses
+/// it, as the grant door does.
+///
+/// **There is no non-cryptographic fallback.** A digest that does not bind is worse than none: a decision would look
+/// bound while its arguments were swapped. A build without `tls` has no gateway preflight.
 pub fn arguments_digest(arguments: &serde_json::Value) -> [u8; 32] {
     super::client_sig::client_arguments_digest(arguments)
 }

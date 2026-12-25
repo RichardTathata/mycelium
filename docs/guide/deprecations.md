@@ -10800,6 +10800,9 @@ refused, and `host.install_namespaced` reads *enforced* once all are bound. Wher
 
 ## 241. A mandate on the pre-I3 arguments digest is refused; §93's window closes (2.44.0, identity-and-lifecycle §9 O5)
 
+> **3.0.0:** what this entry keeps (`legacy_arguments_digest`, the deprecated items, the three `/stats` fields) is removed
+> ([§264](#264-the-arguments-digest-used-before-2400-has-no-trace-left-in-the-api-300)). The refusal stands.
+
 §93 (2.40.0) moved a mandate's arguments digest to RFC 8785 and honoured the older `serde_json` digest for one release,
 counted. This release ends that window, as §93 announced.
 
@@ -10870,7 +10873,7 @@ with provider enforcement; until the last gateway is upgraded the older form is 
 
 - ***Check:*** `RUSTFLAGS="--cfg mycelium_unstable_provisional_oids" cargo test --lib --features
   compliance,a2a,provisional-consent-grade -- a_grant_binds_the_jcs_digest_and_a_pre_i3_grant_is_refused
-  no_record_names_a_match_on_the_legacy_digest a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the_door
+  a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the_door
   the_agents_wait_does_not_reuse_a_request_asked_before_i3 dev_refuses_a_request_recorded_under_the_legacy_digest`;
   (`dev_refuses_…` is compiled only under `provisional-consent-grade`, which needs the cfg);
   `cargo test --features compliance,a2a --test dev_consent_cli -- a_record_whose_arguments_do_not_hash_to_its_digest_prompts_nothing`.
@@ -11958,7 +11961,11 @@ What 2.x kept beside it is removed: `legacy_arguments_digest`, `DigestForm`, `Ma
 `legacy_digest_matches`, `provider_legacy_digest_matches` and `agent_legacy_digest_matches`, which read 0.
 **`ExecutionAuthority::assess_arguments` returns the `Assessment`** alone, not a pair with the form that matched.
 
-**What is refused does not change.**
+**What is refused does not change.** One text does: a mandate that could not be established reads `grant not established:
+UntrustedExternal`, where it read `Some(UntrustedExternal)`. Match on the code, not the text.
+
+**An exporter that joins records across 2.40.0** computes the older digest itself: SHA-256 of `serde_json::to_vec(&arguments)`.
+Never pass it to a verifier.
 
 **Who is affected.** Rust code that calls `assess_arguments` or names a removed item; a dashboard that reads one of the
 three `/stats` fields, which are now absent.

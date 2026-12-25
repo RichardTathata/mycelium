@@ -361,7 +361,8 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     digest it names (withheld or cut arguments are not checked there), counted on `/stats`
     `grant_issues_arguments_unverified` and `mycelium_gateway_issues_arguments_unverified_total`
     (`a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the_door`,
-    `the_agents_wait_does_not_reuse_a_request_asked_before_i3`, `dev_refuses_a_request_recorded_under_the_legacy_digest`).
+    `the_agents_wait_does_not_reuse_a_request_asked_before_i3`,
+    `the_agents_wait_refuses_a_grant_bound_to_other_arguments`, `dev_refuses_a_request_recorded_under_the_legacy_digest`).
   - **Large numbers:** arguments holding a number of magnitude 2^53 or more, `1e21` included, are refused where a
     mandate or grant binds them. This is deliberate (the maintainer's decision, 2026-11-09) and departs from plain RFC
     8785, which would write `1e21` as `1e+21`. Each door names the refusal differently: `400 unsafe_integer` at the request door

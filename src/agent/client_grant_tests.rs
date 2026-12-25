@@ -998,8 +998,8 @@ async fn the_request_door_refuses_an_unsafe_integer_and_accepts_an_exponent_form
 /// pre-I3 request is refused `409 arguments_unverified`, as `dev` refuses it: its arguments hash to no RFC 8785 digest it
 /// names, so its grant could only be refused at use. A grant this node issued in the window (the new request's grant,
 /// re-bound to the legacy digest and re-signed by this node's key) presented at `/mcp`, proved over RFC 8785, is refused
-/// there, bound to other arguments, and nothing runs; the genuine grant then runs once. `/stats` keeps the window's three
-/// counters for one release, reading zero, and counts the issue refusal (`grant_issues_arguments_unverified`). Seen
+/// there, bound to other arguments, and nothing runs; the genuine grant then runs once. `/stats` no longer
+/// carries the window's three counters, and counts the issue refusal (`grant_issues_arguments_unverified`). Seen
 /// failing first on the window's code (the pre-I3 request reused, its grant run), the issue refusal on the first fix
 /// (the pre-I3 request issued, `200`), and its count on the second (the field absent); then passing.
 #[tokio::test]
@@ -1059,7 +1059,9 @@ async fn a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the
     assert_eq!(ran_after_legacy, 0, "nothing ran under the legacy-bound grant");
     assert!(called.get("result").is_some(), "the genuine grant runs: {called}");
     assert_eq!(ran.load(Ordering::SeqCst), 1, "once");
-    assert!(stats.get("legacy_digest_matches").is_none(), "the window's counter is gone: {stats}");
+    for field in ["legacy_digest_matches", "provider_legacy_digest_matches", "agent_legacy_digest_matches"] {
+        assert!(stats.get(field).is_none(), "the window's counter {field} is gone: {stats}");
+    }
 }
 
 /// **A provider that does not yet trust the gateway's key gives the grant back** (#752's review, item 1). A provider
