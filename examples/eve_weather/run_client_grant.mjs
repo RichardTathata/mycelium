@@ -17,6 +17,9 @@
 // `POST /gateway/identity/client-cert`; `mycelium-ts`'s `McpClient` with a `ClientSigner` over its key, so every call
 // carries `cs`/`cn` and a grant is presented with a possession proof.
 //
+// The supervisor: the treasurer holds a client certificate too, and signs every decision and revocation it sends. The
+// run checks that the gateway counted none as unsigned.
+//
 // Each step prints one line; the run ends with CLIENT GRANT OK and a JSON summary of the measured steps.
 
 import { spawn, execFileSync } from "node:child_process";
@@ -191,11 +194,11 @@ console.log(`fleet: ${measured.version} — node 1 the gateway with [authority],
 
 // ── The service's certificate, published ─────────────────────────────────────
 const clientDir = path.join(work, "client");
-function issueClient(force) {
-  execFileSync(myceliumBin, ["tls", "issue", "--ca-dir", ca, "--client", "forecaster", "--issuer", "fleet", "--out", clientDir, ...(force ? ["--force"] : [])], { stdio: "ignore" });
+function issueClient(name, force) {
+  execFileSync(myceliumBin, ["tls", "issue", "--ca-dir", ca, "--client", name, "--issuer", "fleet", "--out", clientDir, ...(force ? ["--force"] : [])], { stdio: "ignore" });
   return {
-    cert: fs.readFileSync(path.join(clientDir, "client-fleet-forecaster.cert.pem"), "utf8"),
-    key: fs.readFileSync(path.join(clientDir, "client-fleet-forecaster.key.pem"), "utf8"),
+    cert: fs.readFileSync(path.join(clientDir, `client-fleet-${name}.cert.pem`), "utf8"),
+    key: fs.readFileSync(path.join(clientDir, `client-fleet-${name}.key.pem`), "utf8"),
   };
 }
 async function publish(cert) {
@@ -206,12 +209,21 @@ async function publish(cert) {
   if (!resp.ok) fail(`publishing the client certificate: ${resp.status} ${JSON.stringify(body)}`);
   return body;
 }
-const first = issueClient(false);
+const first = issueClient("forecaster", false);
 const published = await publish(first.cert);
 const signer = new sdk.ClientSigner(first.key, "token:fleet/forecaster");
 const mcp = new sdk.McpClient(gw, { token: "forecaster-token", signer });
 const supervisor = new sdk.MyceliumAgent("127.0.0.1", node(1).http, 30_000, { token: "treasurer-token" });
-console.log(`published: ${published.principal}, key ${published.key.slice(0, 16)}…`);
+const treasurer = issueClient("treasurer", false);
+const treasurerPublished = await publish(treasurer.cert);
+const decider = new sdk.ClientSigner(treasurer.key, "token:fleet/treasurer");
+for (const p of [published, treasurerPublished]) console.log(`published: ${p.principal}, key ${p.key.slice(0, 16)}…`);
+// Every decision the gateway answers here is signed. The counter is in memory, so it is read before the gateway's
+// restart as well as at the end.
+async function noUnsignedDecision(when) {
+  const stats = await (await fetch(`${gw}/stats`)).json();
+  if (stats.grant_decisions_unsigned !== 0) fail(`${when}: the gateway counted ${stats.grant_decisions_unsigned} unsigned decisions`);
+}
 
 async function refusal(call) {
   try { await call(); } catch (e) { return e; }
@@ -240,7 +252,7 @@ async function issued(args) {
   const asked = await mcp.requestGrant("get_weather", args);
   await until(`request ${asked.request} pending at the supervisor`, async () => (await supervisor.grantsPending()).some((r) => r.request === asked.request));
   const row = (await supervisor.grantsPending()).find((r) => r.request === asked.request);
-  await supervisor.grantDecide(row, "issue");
+  await supervisor.grantDecide(row, "issue", { signer: decider });
   const answer = await mcp.waitForGrant(asked.request, { timeoutMs: 30_000 });
   return { asked, row, grant: answer.grant };
 }
@@ -275,6 +287,7 @@ const lyon = { city: "Lyon" };
 const g2 = await issued(paris);
 const g2b = await issued(lyon);
 measured.o2_timeouts = 0;
+await noUnsignedDecision("before the restart");
 const restarted = Date.now();
 const gwChild = children.get(1);
 const exited = new Promise((r) => gwChild.on("exit", r));
@@ -308,7 +321,7 @@ console.log(`a grant issued before the gateway's restart, presented after it: PE
 // ── Revoked, refused ─────────────────────────────────────────────────────────
 const york = { city: "York" };
 const g3 = await issued(york);
-await supervisor.grantRevoke(g3.row.agent, g3.row.request, { reason: "exit run" });
+await supervisor.grantRevoke(g3.row.agent, g3.row.request, { reason: "exit run", signer: decider });
 const revoked = await refusal(() => mcp.callTool("get_weather", york, { grant: g3.grant }));
 expectReason(revoked, "authority_not_established", "a revoked grant");
 if (!JSON.stringify(revoked.data ?? {}).includes("revoked")) fail(`the revoked grant names no revocation: ${JSON.stringify(revoked.data)}`);
@@ -316,7 +329,7 @@ console.log(`a revoked grant: REFUSED — ${reason(revoked)}, the grant's term r
 
 // ── A newer certificate supersedes the older key ─────────────────────────────
 await sleep(5); // the serial is the issue time in ms: a second certificate in the same ms would tie
-const second = issueClient(true);
+const second = issueClient("forecaster", true);
 await publish(second.cert);
 const superseded = await refusal(() => mcp.callTool("get_weather", leeds));
 if (reason(superseded) !== "client_key_superseded") fail(`the superseded key: ${reason(superseded)}`);
@@ -326,11 +339,13 @@ const madrid = { city: "Madrid" };
 const asked4 = await newMcp.requestGrant("get_weather", madrid);
 await until("request 4 pending", async () => (await supervisor.grantsPending()).some((r) => r.request === asked4.request));
 const row4 = (await supervisor.grantsPending()).find((r) => r.request === asked4.request);
-await supervisor.grantDecide(row4, "issue");
+await supervisor.grantDecide(row4, "issue", { signer: decider });
 const g4 = await newMcp.waitForGrant(asked4.request, { timeoutMs: 30_000 });
 const ranNew = await callRetrying(newMcp, "get_weather", madrid, { grant: g4.grant });
 if (!text(ranNew).includes("Sunny")) fail(`the current key's call: ${JSON.stringify(ranNew)}`);
 console.log(`the current key, under its own grant: PERMITTED — ${text(ranNew)}`);
+await noUnsignedDecision("at the end");
+console.log("every decision and revocation signed by token:fleet/treasurer: the gateway counted none as unsigned");
 
 for (const c of children.values()) c.kill("SIGTERM");
 await server.close();

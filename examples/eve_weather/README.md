@@ -64,7 +64,8 @@ CI runs exactly this in the `eve-fleet` job.
 with `[authority]` over a unit that makes `get_weather` grant-required for `token:fleet/forecaster`. A service with
 that principal holds a client certificate (`mycelium tls issue --client forecaster --issuer fleet`), and calls through
 `mycelium-ts`'s `McpClient` with a `ClientSigner`, so every call carries its own signature and a grant is presented
-with a possession proof. Identity-and-lifecycle row I1's exit.
+with a possession proof. The supervisor, `token:fleet/treasurer`, holds a certificate of its own and signs every
+decision and revocation it sends.
 
 ```sh
 cargo build --bin mycelium --features cli,tls,compliance,a2a,llm,metrics   # the release's NODE_FEATURES
@@ -78,7 +79,8 @@ It shows, each with the refusal's reason checked:
 - a foreign key's signature refused;
 - a grant held across the gateway's restart;
 - a revoked grant refused;
-- the older key refused after a newer certificate.
+- the older key refused after a newer certificate;
+- no decision counted as unsigned at the gateway (`grant_decisions_unsigned` on `/stats`).
 
 A call the provider refuses because its copy of the certificate has not arrived yet (`client_key_unknown`) is retried
 under the same grant: nothing ran, so the gateway gives the use back. CI's `eve-fleet` job runs it. The run with release

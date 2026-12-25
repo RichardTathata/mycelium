@@ -11,6 +11,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Documentation, tests and CI
 
+- **The Eve fleet's grant smoke signs its supervisor's decisions** (2026-12-25, #1068). Example only; no library change.
+  In `examples/eve_weather/run_client_grant.mjs` the treasurer holds a client certificate and signs each issue and
+  revocation, and the run fails if the gateway counts a decision unsigned, before or after its restart. It clears the way
+  for refusing unsigned decisions.
 - **Three split-detector tests no longer assume gossip beats anti-entropy** (2026-12-25). Tests only; no library change.
   Each asserted that a record reached a node first as its peer's gossip, but an anti-entropy pull from a peer that
   holds it can deliver it sooner, and the detector then rightly names that door. They now offer a fresh slot when a pull
