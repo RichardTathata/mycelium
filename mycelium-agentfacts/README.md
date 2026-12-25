@@ -30,7 +30,10 @@ outside the `/gateway` scope wall (publicly fetchable + cryptographically verifi
 token-gated). Run-dark: nothing is published until the operator mounts it.
 
 ```rust,ignore
-let opts = FactsOptions { endpoints: vec![..], locality: Some("eu-west".into()), ttl_secs: 300 };
+let mut opts = FactsOptions::default();
+opts.endpoints = vec![..];
+opts.locality = Some("eu-west".into());
+opts.ttl_secs = 300;
 mycelium_agentfacts::mount_agent_facts(&agent, opts);   // agent: Arc<GossipAgent>
 agent.start().await?;   // GET /.well-known/agent-facts.json
 ```

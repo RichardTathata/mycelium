@@ -128,10 +128,9 @@ The consumer side has always metered slots per partner (`FederationClient`'s poo
 send). The provider side does now too, and it is **off unless you set it**:
 
 ```rust
-let edge = FederationEdge::new(our_domain, exports, policy, bundle, CallPolicy {
-    max_in_flight_per_partner: 8,        // 0 (the default) is unlimited
-    ..CallPolicy::default()
-});
+let mut calls = CallPolicy::default();
+calls.max_in_flight_per_partner = 8;     // 0 (the default) is unlimited
+let edge = FederationEdge::new(our_domain, exports, policy, bundle, calls);
 ```
 
 A call over the cap is refused with `AtCapacity` and JSON-RPC **-32004**, not queued. Partners

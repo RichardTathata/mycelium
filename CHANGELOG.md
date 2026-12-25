@@ -38,6 +38,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The pre-2.40.0 arguments digest's API** (§264): `legacy_arguments_digest`, `DigestForm`, the `legacy_digest*` items and
   the three `/stats` fields that read 0. **Source break:** `ExecutionAuthority::assess_arguments` returns the
   `Assessment` alone. What is refused does not change.
+- **The struct literal of a settings type, outside its crate** (§266). The settings types an embedder builds are
+  `#[non_exhaustive]`, 46 more of them across `mycelium`, `mycelium-core` and six companions, so a setting added later breaks
+  no caller. Build one with `default()`, or with `new(…)` where a field has no default (`PersistenceConfig::new(path)`),
+  then assign. **Source break:** a literal with `..Default::default()` is refused too, which entries 6 and 7 had said it
+  would not be. No default, file key or behaviour changes.
 
 ### Added
 

@@ -303,7 +303,7 @@ for longer than the freshness bound. `ExecutionGateAuthority` covers those three
   events, such as `Hlc::current`, "stands still on a quiet node, and then a mandate never expires
   and a checkpoint never goes stale: that fails open." Pass the host's wall clock, as
   `Hlc::decision_now_ms` reads it.
-- **Attach:** `GitStoreConfig { authority: Some(..), .. }` for `GitStore`, or
+- **Attach:** `GitStoreConfig`'s `authority` field for `GitStore`, or
   `FsStore::open(root, group)?.with_authority(..)` for the filesystem store. `GitStore` asks before
   every commit attempt and every push attempt; `FsStore` asks before each mutation. `None` (the
   default) behaves exactly as before.
@@ -340,11 +340,10 @@ let authority = Arc::new(ExecutionGateAuthority::new(
 ));
 
 // Attach it to the git store …
-let store = GitStore::open(GitStoreConfig {
-    dir: "coop-wiki".into(),
-    authority: Some(Arc::clone(&authority) as _),
-    ..Default::default()
-})?;
+let mut store_cfg = GitStoreConfig::default();
+store_cfg.dir = "coop-wiki".into();
+store_cfg.authority = Some(Arc::clone(&authority) as _);
+let store = GitStore::open(store_cfg)?;
 // … or to the filesystem store.
 let fs = FsStore::open("coop-wiki-fs", "riverside-coop")?.with_authority(Arc::clone(&authority) as _);
 

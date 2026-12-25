@@ -27,8 +27,8 @@ the notice.
 | 3 | the inferred `>=` ack in `set_with_min_acks` | — | exact-identity (`content_hash`) ack | **Yes** — `#[deprecated]` *(resolved 2026-09-15)* |
 | 4 | `ConsensusResult::Committed { persisted: bool }` | 2.4.2; **removed in 3.0.0** ([§263](#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)) | `cluster_propose_receipt` / `group_propose_receipt` | No on 2.x; from 3.0.0 **yes** |
 | 5 | node-as-caller gateway dispatch (`GatewayCallerProfile::Legacy`) | 2.5.0 — **removed in 3.0.0** (§261) | `GatewayCaller` (item 7) | **Yes**, in 3.0.0 — the enum and the field are gone; a file or variable naming `legacy` refuses the start |
-| 6 | `BoardConfig` not `#[non_exhaustive]` | 2.8.0 | `..Default::default()` | No — it breaks at 3.0.0 |
-| 7 | `GossipConfig` (and sibling config structs) not `#[non_exhaustive]` | — | `default()` plus assignment | **Resolved in 2.41.0** for `GossipConfig`, `TlsConfig`, `GatewayTlsConfig` and `OidcConfig` — `#[non_exhaustive]`, §109; the other config structs as below |
+| 6 | a struct literal of `BoardConfig`, with or without `..Default::default()` | 2.8.0; **`#[non_exhaustive]` in 3.0.0** ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) | `let mut c = BoardConfig::default();` and assign the fields | No on 2.x; from 3.0.0 **yes** — `E0639` |
+| 7 | a struct literal of `GossipConfig` or a sibling settings type, with or without `..Default::default()` | 2.41.0 for `GossipConfig`, `TlsConfig`, `GatewayTlsConfig` and `OidcConfig` (§109); **3.0.0 for the rest** ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) | `default()`, or `new(…)` where a field is required, plus assignment | **Yes** — `E0639` |
 | 8 | exhaustive `match` on `RecordKind` | 2.10.0 | add a `_` arm | **Yes** — `#[non_exhaustive]` from 2.10.0 |
 | 9 | exhaustive `match` on `Execution` | 2.10.0 | add a `_` arm that reads as **unknown**, not as *nothing ran* | **Yes** — `#[non_exhaustive]` from 2.10.0 |
 | 10 | `FederationEdge::authorize(presented, export, now_ms)` | 2.12.0 | `authorize(presented, export, **body**, now_ms)` | **Yes** — it will not compile |
@@ -211,15 +211,16 @@ the notice.
 | 262 | a node whose configuration file names `consensus_votes_to_proposer`, or whose environment sets `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, at any value; code that sets or reads `GossipConfig::consensus_votes_to_proposer`; an operator who opted out because an electorate's voters cannot dial its proposer; a dashboard on the rate of `consensus.vote` signals | 3.0.0 (#874) | delete the key and the variable before upgrading; make an electorate's proposer reachable from its voters; re-baseline `gossip_signals_delivered_total{kind="consensus.vote"}` (a third to a half less) | **Yes** for the field; **no** for the file and the environment, which refuse the start by name ([§262](#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874)) |
 | 263 | Rust code that names `persisted` in a `ConsensusResult::Committed` pattern or builds the variant; an HTTP client of `POST /gateway/overlay/consistent/set` or `POST /gateway/consensus/cross_group_propose` that reads `"persisted"`; a Python caller of `CommitResult.persisted` or `if result:`; a TypeScript caller of `CommitResult.persisted` | 3.0.0 | the receipt: `cluster_propose_receipt`, `group_propose_receipt`, `cross_group_propose_receipt`, `exclusive_propose_receipt`; `"local_durability"`; `local_durability` / `on_disk`; `localDurability` | **Yes** in Rust and TypeScript; Python raises where the old name or the truth value is used; **no** for a raw HTTP client or plain JavaScript, where the field is absent ([§263](#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)) |
 | 264 | Rust code that calls `ExecutionAuthority::assess_arguments` or names `DigestForm`, `legacy_arguments_digest` or a `legacy_digest*` item; a dashboard on the three `legacy_digest_matches` fields of `GET /stats` | 3.0.0 | use the returned `Assessment` directly; drop the fields | **Yes** for Rust; no for `/stats` ([§264](#264-the-arguments-digest-used-before-2400-has-no-trace-left-in-the-api-300)) |
+| 266 | Rust code outside the defining crate that builds one of the settings types §266 lists with a struct expression, or destructures one without `..` | 3.0.0 | `X::default()`, or `X::new(…)` where a field is required, then assign what differs | **Yes** — `E0639`, or `E0638` for a pattern ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
 which body it is — see §10 below.
 
-Entries 6 and 7 are the inverse of the usual case: nothing is deprecated *today*, but a future
-`#[non_exhaustive]` will break one specific pattern, so the pattern is worth abandoning now. **Entry 7 arrived early
-for four structs**: `GossipConfig`, `TlsConfig`, `GatewayTlsConfig` and `OidcConfig` are `#[non_exhaustive]` from
-2.41.0, so `..Default::default()` stops compiling for them too (§109).
+Entries 6 and 7 are the inverse of the usual case: no item goes, one way of building a value does. The struct literal
+of a settings type is refused from 2.41.0 for four types (§109) and from 3.0.0 for the rest (§266),
+**`..Default::default()` included**. An earlier entry on this page that recommends `..Default::default()` for one of
+these types is right on 2.x only.
 **Entry 8 is that same case already done**: `RecordKind` was marked `#[non_exhaustive]` in 2.10.0
 *before* AE0 §5's remaining record kinds arrive, so their arrival costs nothing. Add the `_` arm
 once; that is the whole of it.
@@ -324,26 +325,27 @@ which is the point. Operational detail: [`operations/rbac.md`](../operations/rba
 
 ## 6 & 7. Exhaustive struct literals over config structs
 
-`GossipConfig`, `BoardConfig` and the operator-constructed config structs beside them are **not**
-`#[non_exhaustive]` today. Every release adds config fields, and each addition silently breaks an
+`GossipConfig`, `BoardConfig` and the operator-constructed config structs beside them were **not**
+`#[non_exhaustive]`. Every release adds config fields, and each addition silently broke an
 exhaustive struct literal — 2.5.0, 2.7.0, 2.8.0, 2.19.0 (`GossipConfig.profile`), 2.20.0
 (`PersistenceConfig.on_unreadable`, which has no `Default`, so the literal must list it; `StemOptions.trace`)
-and 2.21.0 (`RuntimeCtx.trace` + `install_token`) each did. Marking them `#[non_exhaustive]` at
-`3.0.0` trades that series of unannounced breaks for one announced one.
+and 2.21.0 (`RuntimeCtx.trace` + `install_token`) each did. Marking them `#[non_exhaustive]`
+trades that series of unannounced breaks for one announced one: §109 in 2.41.0 for four of them, §266 in 3.0.0 for the
+rest.
 
 ```rust
-// breaks on any release that adds a field
+// refused, and so is the same literal ending in `..Default::default()`
 let cfg = GossipConfig { bind_port: 7000, bootstrap_peers: peers, /* ...every field... */ };
-// unaffected, now and after 3.0.0
+// compiles on 2.x and 3.0.0
 let mut cfg = GossipConfig::default();
 cfg.bind_port = 7000;
 cfg.bootstrap_peers = peers;
 ```
 
-The `Default` + assignment pattern is the supported one. **Since 2.41.0 it is the only one for `GossipConfig`,
-`TlsConfig`, `GatewayTlsConfig` and `OidcConfig`**, which are `#[non_exhaustive]`: a literal with
-`..Default::default()` is refused for them as well (§109). For `BoardConfig` and the other config structs,
-`..Default::default()` still compiles.
+**`..Default::default()` does not survive the change.** Rust refuses any struct expression for a `#[non_exhaustive]`
+type outside the crate that defines it, with a base or without (`E0639`). This page said until 3.0.0 that the form keeps
+working; it does not. Assignment after `default()` is the supported pattern, and it already compiles on 2.x, so a caller
+can move before upgrading.
 
 ---
 
@@ -12149,3 +12151,58 @@ three `/stats` fields, which are now absent.
 - ***Check:*** `cargo test --lib --features tls,a2a,llm,compliance --
   a_grant_binds_the_jcs_digest_and_a_pre_i3_grant_is_refused
   a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the_door`.
+
+## 266. The settings types an embedder builds are `#[non_exhaustive]` (3.0.0)
+
+**What changes.** Outside the crate that defines it, a settings type is no longer built with a struct expression, neither
+exhaustive nor with `..Default::default()`: both are `E0639`. A setting added later then breaks no caller. §109 did this
+for four types in 2.41.0; these follow. No default, key or behaviour changes.
+
+| Crate | Start from `default()` | Start from `new(…)`, which takes the fields that have no default |
+|---|---|---|
+| `mycelium-core`, re-exported by `mycelium` | `EgressPolicy`, `GroupTopologyPolicy`, `decision::SinkConfig`, `signal::OpacityHint` | `PersistenceConfig::new(base_path)`, `AuthorityConfig::new(declarations, unit, journal)`, `CredentialBinding::new(name, host, form)` |
+| `mycelium` | `ConsensusConfig`, `AgentPolicy`, `federation::call::CallPolicy`, `ReaderPolicy`, `IncumbencyRules`, `ConfidenceBound`, `wire_check::CheckOptions`, `faults::Options` | `declare::WatchConfig::new(gateway, project)`, `federation::PartnerTrust::new(domain, key)` |
+| `mycelium`, a unit file's tables | `NodeCapabilityConfig`, `HostsDecl`, `ConfineDecl`, `EgressDecl`, `ExposureDecl` (assign `scope`: see below) | `CapabilityProbeEntry::new(ns, name)`, `FilterDecl::new(ns, name)`, `CapDecl::new(ns, name)`, `GroupDecl::new(name, filter)`, `MandateDecl::new(holder, scope)`, `PresenceDecl::new(filter, min_providers)`, `ScheduleDecl::new(id, period_secs, holders)`, `ServeDecl::new(name, endpoint, model)`, `ActivationDecl::new(ns, name, command)` |
+| `mycelium-tuple-space`, `mycelium-blackboard` | `TupleConfig`; `BoardConfig` | |
+| `mycelium-wiki` | `GitStoreConfig` (or `for_group`), `GitMirrorConfig`, `CuratorBrain` | `WikiConfig::new(group)` |
+| `mycelium-reason` | `RouterConfig` | `ModelProfile::new(model)` |
+| `mycelium-agentfacts` | `FactsOptions` | |
+| `mycelium-wasm-host` | `StemOptions`, `FuelPolicy`, `ProxyLimits` | `LibrarianConfig::new(manifest_path, publisher, sync_interval)`, `SupervisionPolicy::new(filter, min_providers)`, `ProxyOptions::new(label, decl, node_egress)` |
+
+`WikiConfig::new`, `GitStoreConfig::for_group`, `ModelProfile::new` and `CuratorBrain`'s builder methods are as they
+were. The other constructors are new in 3.0.0.
+
+```rust
+// before: refused from 3.0.0
+cfg.persistence = Some(PersistenceConfig { base_path: dir, sync_mode: SyncMode::Flush, /* … */ });
+let board = BoardConfig { namespace: "microgrid".into(), ..Default::default() };
+
+// after
+let mut persistence = PersistenceConfig::new(dir);
+persistence.sync_mode = SyncMode::Flush;
+cfg.persistence = Some(persistence);
+let mut board = BoardConfig::default();
+board.namespace = "microgrid".into();
+```
+
+`default()` and assignment compiles on 2.x too, so that half can be done before the upgrade.
+
+**A constructor's defaults are the file's.** `new` gives every other field the value a configuration or unit file that
+names only the required keys gives it. `ExposureDecl` is the one exception, and it is `Default` that differs, as it did
+before: `ExposureDecl::default()` leaves `scope` empty, which is refused when the rule is built, where a file that omits
+it reads `"enforcement_point"`. Assign it.
+
+**What is not marked.** Types whose every field is the content of a record (`DomainPolicy`, `Capability`, `CapFilter`,
+`CapabilityGroupDef`, `PromptTemplate`, the governors' intents), one call's request (`GroupQuorum`, `HistoryRequest`,
+`GatewayEndpoint`), a gateway token entry (`GatewayToken`, `GatewayNamedToken`), and closed sets (`FreshnessPolicy`,
+`ClockModel`, `ProbeBudget`, `LaneDecl`, `RankingDecl`).
+
+**Who is affected.** Rust code that builds or destructures one of the types above. Configuration files, unit files, the
+environment, the HTTP gateway and the Python and TypeScript SDKs are not.
+
+**Will the compiler tell me?** **Yes**: `E0639` for a struct expression, `E0638` for a pattern without `..`.
+
+- ***Check:*** `cargo check --all-targets` of your crate. In this repository, `cargo test --test settings_types`: each
+  type keeps the attribute, is built from outside its crate by the pattern above, and has the same defaults in Rust as in
+  a file.
+- **Code:** each type's own documentation names how it is built; `tests/settings_types.rs` holds the list.

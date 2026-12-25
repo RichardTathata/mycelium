@@ -214,7 +214,9 @@ ignored — and writes it out when it chooses:
 use std::sync::Arc;
 use mycelium::decision::{DecisionSink, SinkConfig};
 
-let sink = Arc::new(DecisionSink::new(SinkConfig { max_records: 4096, max_bytes: 1 << 20, max_input_bytes: 256 }));
+let mut bounds = SinkConfig::default();
+bounds.max_records = 16_384;
+let sink = Arc::new(DecisionSink::new(bounds));
 agent.with_decision_trace(Arc::clone(&sink));          // GossipAgent::with_decision_trace(&self, Arc<DecisionSink>)
 agent.start().await?;
 // … later, or at shutdown:
@@ -222,7 +224,8 @@ std::fs::write("trace/decisions.jsonl", sink.to_jsonl())?;
 std::fs::write("trace/decisions.stats.json", sink.stats_json())?;
 
 // A stem host hands the same sink to its provisioner through the options:
-let opts = mycelium_wasm_host::StemOptions { trace: Some(Arc::clone(&sink)), ..Default::default() };
+let mut opts = mycelium_wasm_host::StemOptions::default();
+opts.trace = Some(Arc::clone(&sink));
 ```
 
 `SinkConfig::default()` is 4096 records, 1 MiB, 256 bytes per input value; at either bound the newest
