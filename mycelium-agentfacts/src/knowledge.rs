@@ -63,7 +63,7 @@ pub fn subject_for(public_key_b64: &str) -> String {
 /// The signature is checked first; a document that does not verify produces no record. The body is
 /// the document's canonical bytes — the same bytes that were signed, in the form they verified over
 /// ([`SignedFacts::verified_bytes`]) — so the record digests exactly what the node put its name to. A
-/// document signed over its RFC 8785 form (from the next release's signers, #933) therefore gives a
+/// document signed over its RFC 8785 form (from 2.46.0's signers, #1104) therefore gives a
 /// different body, and record id, from the same document signed over the legacy form where the two
 /// renderings differ.
 ///
@@ -112,6 +112,7 @@ mod tests {
             alg: "ed25519",
             public_key_b64: b64().encode(sk.verifying_key().to_bytes()),
             signature_b64: b64().encode(sig.to_bytes()),
+            signature_jcs_b64: None,
         }
     }
 

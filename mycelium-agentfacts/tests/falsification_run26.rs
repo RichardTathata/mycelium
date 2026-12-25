@@ -9,25 +9,21 @@ use serde_json::json;
 #[test]
 fn signed_field_verify_survives_hostile_inputs() {
     // Wrong-length signature (not 64 bytes) → false, no panic.
-    let f = SignedField {
-        field: "x".into(),
-        value: json!("v"),
-        issued_at_ms: 1,
-        signature: vec![0u8; 7],
-    };
+    let with = |signature: Vec<u8>| SignedField::new("x", json!("v"), 1, signature);
+    let f = with(vec![0u8; 7]);
     assert!(!f.verify(&[0u8; 32]), "short signature rejected");
 
     // Empty signature → false.
-    let f0 = SignedField { signature: vec![], ..f.clone() };
+    let f0 = with(vec![]);
     assert!(!f0.verify(&[0u8; 32]), "empty signature rejected");
 
     // Correct-length but all-zero signature against an all-zero (and a random) key → false.
-    let fz = SignedField { signature: vec![0u8; 64], ..f.clone() };
+    let fz = with(vec![0u8; 64]);
     assert!(!fz.verify(&[0u8; 32]), "zero signature against zero key rejected");
     assert!(!fz.verify(&[7u8; 32]), "zero signature against arbitrary key rejected");
 
     // Oversized signature (65 bytes) → false (try_into to [u8;64] fails cleanly).
-    let fo = SignedField { signature: vec![1u8; 65], ..f };
+    let fo = with(vec![1u8; 65]);
     assert!(!fo.verify(&[1u8; 32]), "oversized signature rejected");
 }
 

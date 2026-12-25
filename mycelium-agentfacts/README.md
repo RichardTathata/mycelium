@@ -6,7 +6,7 @@ public API (companion-crate contract, same as `mycelium-tuple-space` / `mycelium
 
 ## What it does
 
-A domain self-elects to publish (run-dark by default). [`signed_agent_facts`] builds a document
+A domain self-elects to publish (run-dark by default). [`try_signed_agent_facts`] builds a document
 from **live substrate state** (this node's `cap/` capabilities + schemas, locality, identity) and
 **self-signs it with the node Ed25519 identity** (`GossipAgent::sign_with_identity`). A fetcher
 verifies the signature against the embedded public key — **self-certified, no issuer/TRS authority**
@@ -42,7 +42,7 @@ signing is in tension with field-level merge. Mycelium's substrate *is* that pro
 is an independently **node-signed** KV entry at `facts/{node}/{field}`, and **LWW + HLC +
 anti-entropy** is the convergent, concurrent-safe merge.
 
-- `publish_field(agent, field, value)` — self-sign one field, gossip it (LWW by HLC; distinct
+- `try_publish_field(agent, field, value)` — self-sign one field, gossip it (LWW by HLC; distinct
   fields never conflict, same-field newest-wins).
 - `read_verified_fields(agent, node, ttl_ms)` — read + **verify** a node's fields against its
   identity key, drop forged or stale ones, return the merged `{field: value}`. A forged
@@ -53,7 +53,7 @@ anti-entropy** is the convergent, concurrent-safe merge.
 
 - **M16-A complete:** model + `from_agent` builder + `to_nanda_jsonld` + `SignedFacts`/`verify` +
   edge endpoint (`mount_agent_facts`, `agent_facts_routes`).
-- **M16-B complete:** per-field signed CRDT layer (`publish_field` / `read_verified_fields`),
+- **M16-B complete:** per-field signed CRDT layer (`try_publish_field` / `read_verified_fields`),
   proven single-node (LWW + forgery rejection) and **cross-node** (intra-domain gossip + verify).
 - **Edge ⇄ CRDT integration:** `GET /.well-known/agent-facts/domain.json` serves the
   **converged, multi-author CRDT board** (`domain_facts`) — every node's per-field-signed facts as
@@ -73,7 +73,7 @@ cargo test  -p mycelium-agentfacts
 cargo clippy -p mycelium-agentfacts --all-targets -- -D warnings
 ```
 
-[`signed_agent_facts`]: src/lib.rs
+[`try_signed_agent_facts`]: src/lib.rs
 
 ## What this does not establish
 

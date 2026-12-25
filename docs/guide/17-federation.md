@@ -98,12 +98,7 @@ signature against the **embedded** public key — the whole point: no issuer to 
 ```rust
 let body = reqwest::get(&a_facts_url).await?.text().await?;
 let v: serde_json::Value = serde_json::from_str(&body)?;
-let signed = mycelium_agentfacts::SignedFacts {
-    document:       v["document"].clone(),
-    alg:            "ed25519",
-    public_key_b64: v["public_key_b64"].as_str().unwrap().to_string(),
-    signature_b64:  v["signature_b64"].as_str().unwrap().to_string(),
-};
+let signed = mycelium_agentfacts::SignedFacts::from_served(&v).expect("a served document");
 
 assert!(signed.verify());                                  // verifies against its OWN embedded key
 let caps = signed.document["capabilities"].as_array().unwrap();
@@ -141,12 +136,14 @@ any one node can serve the whole domain's verified facts — each field independ
 ties PUSH → PULL: a quilt fetches *one* edge and sees the *whole* domain.
 
 ```rust
-use mycelium_agentfacts::{publish_field, read_verified_fields, domain_facts};
+use mycelium_agentfacts::{try_publish_field, read_verified_fields, domain_facts};
 
-publish_field(&agent, "jurisdiction", serde_json::json!("southwark"));  // signed by this node
+try_publish_field(&agent, "jurisdiction", serde_json::json!("southwark"))?;  // signed by this node
 let mine   = read_verified_fields(&agent, &node_id, 30_000);            // this node, verified
 let board  = domain_facts(&agent, 30_000);                              // every node's verified facts
 ```
+
+A number of 2^53 or more cannot be signed exactly: `try_publish_field` refuses it, so send it as a string.
 
 Each field is verified with `verify_any(&pubkeys)` against the domain's known identity keys, so a
 forged or stale field simply doesn't appear on the board.

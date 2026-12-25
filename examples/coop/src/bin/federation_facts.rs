@@ -34,12 +34,7 @@ async fn wait_until(secs: u64, mut cond: impl FnMut() -> bool) -> bool {
 /// puller does (the lib type round-trips through JSON). The caller checks `.verify()`.
 fn parse_signed_facts(body: &str) -> Option<mycelium_agentfacts::SignedFacts> {
     let v: Value = serde_json::from_str(body).ok()?;
-    Some(mycelium_agentfacts::SignedFacts {
-        document: v.get("document")?.clone(),
-        alg: "ed25519",
-        public_key_b64: v.get("public_key_b64")?.as_str()?.to_string(),
-        signature_b64: v.get("signature_b64")?.as_str()?.to_string(),
-    })
+    mycelium_agentfacts::SignedFacts::from_served(&v)
 }
 
 #[tokio::main]
