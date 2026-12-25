@@ -9,7 +9,8 @@ public API (companion-crate contract, same as `mycelium-tuple-space` / `mycelium
 A domain self-elects to publish (run-dark by default). [`try_signed_agent_facts`] builds a document
 from **live substrate state** (this node's `cap/` capabilities + schemas, locality, identity) and
 **self-signs it with the node Ed25519 identity** (`GossipAgent::sign_with_identity`). A fetcher
-verifies the signature, over the document's RFC 8785 (JCS) bytes, against the embedded public key — **self-certified, no issuer/TRS authority**
+verifies the signature, over the document's RFC 8785 (JCS) bytes, against the public key served beside it
+(a document that names another key inside is refused) — **self-certified, no issuer/TRS authority**
 (Core Principle 1; trust is the fetcher's decision). It is a superset of the A2A Agent Card.
 
 ## Decoupled from NANDA's churning field names

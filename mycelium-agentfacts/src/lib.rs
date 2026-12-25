@@ -137,19 +137,30 @@ impl AgentFacts {
     }
 }
 
-/// A capability schema as the document carries it: parsed, or as its **source text** where it does not parse or holds a
-/// number of magnitude 2^53 or more, which has no RFC 8785 form a signature can bind (#1104). The node composes this
+/// Would a reader's `serde_json` parse `body`? It stops at a nesting depth its writer does not, so a value that was
+/// written is not always one that can be read back.
+pub(crate) fn parses_back(body: &Value) -> bool {
+    serde_json::from_str::<Value>(&body.to_string()).is_ok()
+}
+
+/// A capability schema as the document carries it: parsed, or as its **source text** where it does not parse, holds a
+/// number of magnitude 2^53 or more, which has no RFC 8785 form a signature can bind (#1104), or nests too deeply for the
+/// served body to be parsed back. The node composes this
 /// document, so it writes one capability's schema as text rather than leave the whole document unsigned; counted
 /// ([`unsafe_numbers`]).
 fn embedded_schema(text: &str) -> Value {
-    match serde_json::from_str(text) {
-        Ok(v) if mycelium::holds_unsafe_integer(&v) => {
-            count_unsafe(Unsafe::SchemaAsText);
-            json!(text)
-        }
-        Ok(v) => v,
-        Err(_) => json!(text),
+    // Where a served body holds a schema: the depth above it is what matters.
+    let served = |schema: &Value| json!({ "document": { "capabilities": [{ "inputSchema": schema }] } });
+    let refused = match serde_json::from_str::<Value>(text) {
+        Ok(v) if !mycelium::holds_unsafe_integer(&v) && parses_back(&served(&v)) => return v,
+        Ok(_) => true,
+        // `serde_json` names this error in its message only.
+        Err(e) => e.to_string().starts_with("recursion limit exceeded"),
+    };
+    if refused {
+        count_unsafe(Unsafe::SchemaAsText);
     }
+    json!(text)
 }
 
 /// Map the stable [`AgentFacts`] to a NANDA-style AgentFacts JSON-LD document. **This is the only
@@ -225,6 +236,9 @@ pub enum FactsSignError {
     /// The value holds a number of magnitude 2^53 or more, which RFC 8785 cannot bind exactly: send it as a string.
     /// The rule is the client signature's ([`mycelium::holds_unsafe_integer`]). Counted ([`unsafe_numbers`]).
     UnsafeNumber,
+    /// The value nests too deeply for a puller to parse the domain board that would carry it (`serde_json` parses 127
+    /// levels, five of them the board's): send it as a string. Counted ([`unsafe_numbers`]).
+    TooDeep,
     /// The field was signed but not queued for gossip (`KvHandle::set` answered `false`). Either nothing was stored (over
     /// the size limit, or the store's entry cap refused it), or it **is** stored here and the gossip queue was full, and
     /// peers get it by anti-entropy. Publishing again is safe in both.
@@ -236,6 +250,7 @@ impl std::fmt::Display for FactsSignError {
         f.write_str(match self {
             FactsSignError::NoIdentity => "this node has no tls identity to sign with",
             FactsSignError::UnsafeNumber => "a number of magnitude 2^53 or more cannot be signed exactly: send it as a string",
+            FactsSignError::TooDeep => "a value nested too deeply for a reader to parse: send it as a string",
             FactsSignError::NotQueued => "not queued for gossip: refused by the store, or stored on this node only until anti-entropy spreads it",
         })
     }
@@ -287,14 +302,15 @@ pub(crate) fn count_refused(record: Refused) {
 }
 
 /// How many times this process read an AgentFacts record as absent because it did not verify: forged, altered, signed
-/// over anything but its RFC 8785 bytes, holding a number that has none, not decodable, or at a key
-/// other than its own (another field's name, or a path that names no node). Process-wide, since start, and
+/// over anything but its RFC 8785 bytes, holding a number that has none, not decodable, naming another key inside, too
+/// deep for the board's puller to parse, or at a key other than its own (another field's name, or a path that names no
+/// node). Process-wide, since start, and
 /// a rate of reads, not a number of records: a refused field on the board counts at every pull. Not counted: a stale
 /// field, and a field of a node whose keys this node does not know, which is not judged.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RefusedRecords {
-    /// Edge documents ([`SignedFacts::verify`], [`verified_document`](SignedFacts::verified_document), [`claim`]).
+    /// Edge documents ([`SignedFacts::from_served`], [`verify`](SignedFacts::verify), [`verified_document`](SignedFacts::verified_document), [`claim`]).
     pub documents: u64,
     /// CRDT fields ([`SignedField::verify`], [`read_verified_fields`], [`domain_facts`]).
     pub fields: u64,
@@ -339,7 +355,8 @@ pub(crate) fn count_unsafe(what: Unsafe) {
     metrics::counter!("mycelium_agentfacts_unsafe_number_total", "outcome" => outcome).increment(1);
 }
 
-/// How often this process met a number of magnitude 2^53 or more while signing, and what it did (#1104). Since start; a
+/// How often this process met, while signing, a number of magnitude 2^53 or more or a value nested too deeply to be read
+/// back, and what it did (#1104). Since start; a
 /// document is built on every pull, so its two counts are rates of builds.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -348,7 +365,7 @@ pub struct UnsafeNumbers {
     pub field_refused: u64,
     /// Documents [`try_signed_agent_facts`] refused: a number outside a schema, such as a `ttl_secs` of `u64::MAX`.
     pub document_refused: u64,
-    /// Capability schemas a document carried as their source text because they hold such a number (one that does not parse
+    /// Capability schemas a document carried as their source text because they hold such a number or nest too deeply (one that is not JSON
     /// is carried as text too, and not counted).
     pub schema_as_text: u64,
 }
@@ -364,30 +381,37 @@ pub fn unsafe_numbers() -> UnsafeNumbers {
 
 impl SignedFacts {
     /// Rebuild a document from the JSON an edge endpoint served, for a fetcher to [`verify`](Self::verify). `None` if it
-    /// has no `document`, `public_key_b64` or `signature_b64`, or one of the last two is not a string.
+    /// has no `document`, `public_key_b64` or `signature_b64`, or one of the last two is not a string. A body with a
+    /// `document` and not the rest is counted ([`refused_records`]); one without is not a record.
     pub fn from_served(body: &Value) -> Option<Self> {
+        let document = body.get("document")?;
         let text = |k: &str| body.get(k)?.as_str().map(str::to_string);
-        Some(Self {
-            document: body.get("document")?.clone(),
-            alg: "ed25519",
-            public_key_b64: text("public_key_b64")?,
-            signature_b64: text("signature_b64")?,
-        })
+        let (Some(public_key_b64), Some(signature_b64)) = (text("public_key_b64"), text("signature_b64")) else {
+            count_refused(Refused::Document);
+            return None;
+        };
+        Some(Self { document: document.clone(), alg: "ed25519", public_key_b64, signature_b64 })
     }
 
-    /// Verify the self-signature: a valid Ed25519 signature over the document's RFC 8785 bytes, by the embedded public
-    /// key. (Whether to *trust* that key is the caller's.) A document that does not verify is counted
-    /// ([`refused_records`]).
+    /// Verify the self-signature: a valid Ed25519 signature over the document's RFC 8785 bytes, by
+    /// `public_key_b64`, the key served beside it. (Whether to *trust* that key is the caller's.) The document's own
+    /// `certification.publicKey`, where present, must be that key. A document that does not verify, or whose bytes do not
+    /// parse, is counted once a call ([`refused_records`]).
     ///
     /// `true` says the bytes verified, not that `document` is them: JCS writes `2` and `2.0` alike, so a document
     /// rewritten from `2` to `2.0` still verifies. Act on [`verified_document`](Self::verified_document), the document
     /// parsed from the bytes that verified.
     pub fn verify(&self) -> bool {
-        self.verified_bytes().is_some()
+        self.verified().is_some()
     }
 
     /// The bytes the self-signature covers — what [`claim`] files as the record's body. `None` if it does not verify.
     pub fn verified_bytes(&self) -> Option<Vec<u8>> {
+        self.verified().map(|(bytes, _)| bytes)
+    }
+
+    /// The signed bytes and the document they parse to: the one place a refusal is counted.
+    fn verified(&self) -> Option<(Vec<u8>, Value)> {
         let verified = self.check();
         if verified.is_none() {
             count_refused(Refused::Document);
@@ -395,20 +419,26 @@ impl SignedFacts {
         verified
     }
 
-    fn check(&self) -> Option<Vec<u8>> {
+    fn check(&self) -> Option<(Vec<u8>, Value)> {
         use ed25519_dalek::{Signature, Verifier, VerifyingKey};
         let key = <[u8; 32]>::try_from(b64().decode(&self.public_key_b64).ok()?.as_slice()).ok()?;
         let sig = <[u8; 64]>::try_from(b64().decode(&self.signature_b64).ok()?.as_slice()).ok()?;
         let bytes = jcs_canonical(&self.document)?;
         VerifyingKey::from_bytes(&key).ok()?.verify(&bytes, &Signature::from_bytes(&sig)).ok()?;
-        Some(bytes)
+        let document: Value = serde_json::from_slice(&bytes).ok()?;
+        // Whoever signs can write any key inside: a copy signed by another key must not still name its first owner's.
+        let named = document.get("certification").and_then(|c| c.get("publicKey"));
+        if named.is_some_and(|k| k.as_str() != Some(self.public_key_b64.as_str())) {
+            return None;
+        }
+        Some((bytes, document))
     }
 
     /// The document parsed from the bytes the self-signature covers (#933's review): what a reader acts on. It equals
     /// `document` except where two values share those bytes — a signed `2` presented as `2.0` comes back `2`. `None` if
     /// the signature does not verify.
     pub fn verified_document(&self) -> Option<Value> {
-        serde_json::from_slice(&self.verified_bytes()?).ok()
+        self.verified().map(|(_, document)| document)
     }
 
     /// The document serialised as a JSON string (what an edge endpoint serves).
@@ -419,7 +449,8 @@ impl SignedFacts {
 
 /// Build **and** self-sign this node's AgentFacts (the one-shot edge document). Run-dark: nothing is published until an
 /// operator calls this and serves the result. Signed over the document's RFC 8785 bytes. A capability schema
-/// holding a number of magnitude 2^53 or more is carried as its source text; such a number anywhere else refuses the document ([`FactsSignError::UnsafeNumber`]).
+/// holding a number of magnitude 2^53 or more, or nested too deeply to be read back, is carried as its source text; such a
+/// number anywhere else refuses the document ([`FactsSignError::UnsafeNumber`]).
 pub fn try_signed_agent_facts(agent: &GossipAgent, opts: &FactsOptions) -> Result<SignedFacts, FactsSignError> {
     let facts = AgentFacts::from_agent(agent, opts).ok_or(FactsSignError::NoIdentity)?;
     let document = to_nanda_jsonld(&facts);
@@ -608,6 +639,94 @@ mod tests {
         assert!(SignedFacts::from_served(&body).is_none(), "a body without signature_b64 was read as a document");
         body["signature_b64"] = json!(7);
         assert!(SignedFacts::from_served(&body).is_none(), "a signature that is not a string was read");
+    }
+
+    /// `depth` nested arrays: `[[…]]`.
+    pub(crate) fn nested(depth: usize) -> Value {
+        (1..depth).fold(json!([]), |v, _| json!([v]))
+    }
+
+    /// **A schema too deep to be read back is carried as its source text, counted, and the served document parses and
+    /// verifies** (`deprecations.md` §265). At the exact boundary: `serde_json` parses 127 levels, and a schema sits four
+    /// below the top of the served body, so 123 is embedded parsed and 124 as text; one it cannot parse at all (128) is
+    /// counted too. Seen failing first on b57ef057: at 124 the body did not parse, at 125 `verified_document` was `None`.
+    #[tokio::test]
+    async fn a_schema_too_deep_to_be_read_back_is_carried_as_text() {
+        let (agent, cert_dir) = tls_agent().await;
+        let mut seen = Vec::new();
+        for depth in [123, 124, 125, 127, 128] {
+            let schema = nested(depth).to_string();
+            let reg = agent.capabilities().advertise_capability(
+                Capability::new("nlp", format!("d{depth}")).with_input_schema(schema.clone()), Duration::from_secs(5));
+            let mut found = None;
+            for _ in 0..100 {
+                let before = thread_unsafe_counts()[2];
+                let facts = try_signed_agent_facts(&agent, &FactsOptions { ttl_secs: 60, ..Default::default() }).expect("signed");
+                let counted = thread_unsafe_counts()[2] - before;
+                let caps = facts.document["capabilities"].as_array().unwrap();
+                if caps.len() == 1 && caps[0]["id"] == format!("nlp/d{depth}") { found = Some((facts, counted)); break; }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            drop(reg);
+            let (facts, counted) = found.expect("advertised");
+            let as_text = facts.document["capabilities"][0]["inputSchema"] == json!(schema);
+            let served = serde_json::from_str::<Value>(&facts.to_json()).ok().and_then(|b| SignedFacts::from_served(&b)).and_then(|f| f.verified_document());
+            seen.push((depth, as_text, counted, served.is_some()));
+        }
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        assert_eq!(seen, [(123, false, 0, true), (124, true, 1, true), (125, true, 1, true), (127, true, 1, true), (128, true, 1, true)], "(depth, as text, counted, read back)");
+    }
+
+    /// **A document that names another key inside is refused** (`deprecations.md` §265): `certification.publicKey`, where
+    /// present, must be the key the signature is verified under, or a copy signed by someone else still names the
+    /// original owner's key. One that names none is not affected. Seen failing first on b57ef057: the copy verified.
+    #[test]
+    fn a_document_naming_another_key_inside_is_refused() {
+        let with = |inner: Option<Value>| {
+            let mut doc = json!({"id": "did:mycelium:127.0.0.1:9000", "certification": {"scheme": "self-certified"}});
+            if let Some(k) = inner { doc["certification"]["publicKey"] = k; }
+            let bytes = jcs_canonical(&doc).unwrap();
+            signed_over(0x07, doc, &bytes)
+        };
+        let key = |seed| json!(signed_over(seed, json!({}), b"").public_key_b64);
+        assert!(with(None).verify() && with(Some(key(0x07))).verify());
+        for inner in [key(0x08), json!(null), json!(7), json!("")] {
+            let before = thread_refused_counts()[0];
+            let f = with(Some(inner.clone()));
+            assert!(!f.verify(), "verified while naming {inner} inside");
+            assert_eq!((f.verified_document(), claim(&f, 1).err()), (None, Some(ClaimError::BadSignature)));
+            assert_eq!(thread_refused_counts()[0], before + 3, "each of the three reads counts once");
+        }
+    }
+
+    /// **Every served document that is not read is counted, once** (`deprecations.md` §265): one with no signature or key,
+    /// or one that is not a string, by `from_served`; one whose signature is good and which does not parse, by the
+    /// verifier. A body with no `document` is not a record. Seen failing first on b57ef057: none was counted, and the
+    /// last answered `true` to `verify`.
+    #[test]
+    fn a_served_document_that_is_not_read_is_counted_once() {
+        let good: Value = serde_json::from_str(&signed_over(0x07, json!({"a": 1}), br#"{"a":1}"#).to_json()).unwrap();
+        let read = |edit: &dyn Fn(&mut Value)| {
+            let mut body = good.clone();
+            edit(&mut body);
+            let before = thread_refused_counts()[0];
+            let read = SignedFacts::from_served(&body).and_then(|f| f.verified_document()).is_some();
+            (read, thread_refused_counts()[0] - before)
+        };
+        let drop_member = |v: &mut Value, k: &str| { v.as_object_mut().unwrap().remove(k); };
+        assert_eq!(read(&|_| ()), (true, 0));
+        assert_eq!(read(&|b| drop_member(b, "signature_b64")), (false, 1), "no signature");
+        assert_eq!(read(&|b| b["signature_b64"] = json!(7)), (false, 1), "a signature that is not a string");
+        assert_eq!(read(&|b| drop_member(b, "public_key_b64")), (false, 1), "no key");
+        assert_eq!(read(&|b| b["signature_b64"] = json!("AAAA")), (false, 1), "a signature that is not one");
+        assert_eq!(read(&|b| drop_member(b, "document")), (false, 0), "not a document");
+        let deep = nested(128);
+        let facts = signed_over(0x07, deep.clone(), &jcs_canonical(&deep).unwrap());
+        let before = thread_refused_counts()[0];
+        assert!(!facts.verify(), "a document no reader can parse verified");
+        assert_eq!(facts.verified_document(), None);
+        assert_eq!(thread_refused_counts()[0], before + 2, "counted once a call");
     }
 
     /// **One capability's unsignable schema does not take the document offline, and any other such number refuses it by
