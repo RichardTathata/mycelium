@@ -11750,8 +11750,8 @@ from the record afterwards.
 - **A gateway that cannot remember an earlier process, deciding requests that other nodes created.** Every issue is signed
   now, so every issue meets the start fence: for `max_clock_drift_ms` (300 s at the default) after each start without
   `[persistence]`, and after the first start with it, an issue on a request **another node** created is `409
-  decision_predates_start`. A client's request stands 60 s unless it asks for more (at most 600 s), so most such requests
-  expire before the fence lifts and have to be asked again. A request the gateway itself created is not fenced
+  decision_predates_start`. An agent waits 30 s for its answer unless its policy says otherwise, and a client's request
+  stands 60 s (at most 600 s), so most such requests expire before the fence lifts and have to be asked again. A request the gateway itself created is not fenced
   ([§249](#249-the-start-fence-is-lifted-for-a-grant-request-this-process-created-its-id-ends-with-the-starts-tag-2450-1068)); a refusal and a revocation never are. Run such a gateway with `[persistence]`.
 - **Several gateways behind one address.** A signed decision names the one node it is for, which the SDKs read from `GET
   /health`. A balancer that then delivers it to another node gets `409 not_addressed_here`. Send decisions to one
@@ -11771,25 +11771,41 @@ In the `purpose` itself, "(signed, relayed by …)" is written only where anothe
 
 **Will the compiler tell me?** **No.** A refusal at run time.
 
-**What you do, in this order.** Steps 1 to 5 are done on the release you run now, which admits signed decisions.
+**What you do, in this order.** Do steps 1 to 6 before upgrading, with the gateways on 2.45. A 2.40 gateway refuses a
+decision signed as these steps have it. On 2.41 to 2.44 a gateway without `[persistence]` also fences, for the drift bound
+after each start, signed issues on the requests it created itself (§249).
 1. **Find who decides unsigned.** Watch `grant_decisions_unsigned` at every gateway while supervisors are answering
    requests. An answered decision is what it counts, so a flat reading with no traffic proves nothing, and it is in
    memory, so a restart clears it.
-2. **Make each gateway able to check a signature.** Set `[tls]`, `gateway_identity_issuer` and, where it decides other
-   nodes' requests, `[persistence]`. Setting the issuer **renames** every named token's principal from
-   `token:{node id}/{name}` to `token:{issuer}/{name}`, and a unit's rules match an actor exactly, so change the rules with it.
-3. **Upgrade the deciders' SDKs**: `mycelium-py` 0.2.16 or `mycelium-ts` 0.2.10 at least. An older signer names nothing of
+2. **Make each gateway able to check a signature.**
+   - `[tls]`, if the fleet runs without it, is a **fleet-wide** change: a node that has it speaks only TLS on the mesh,
+     so a gateway given it alone is cut off from its peers. Every node needs a certificate from one CA
+     ([mesh mTLS](../features/mesh-mtls.md)).
+   - `gateway_identity_issuer`. Setting it **renames** every token principal, from `token:{node id}/{name}` to
+     `token:{issuer}/{name}` (a positional token's `/#{i}` likewise). A unit's rules match an actor exactly, so change
+     the rules with it.
+   - `[persistence]`, where the gateway decides requests other nodes created.
+3. **Upgrade the deciders' SDKs**: `mycelium-py` 0.2.17 or `mycelium-ts` 0.2.10 at least. An older signer names nothing of
    what it decided on (`decision_names_nothing`).
-4. **Prepare each supervisor to sign everything it sends, before its certificate is published.** Publishing is one-way:
-   from then on the gateway refuses that principal's unsigned `tools/call` and A2A sends too, on 2.44 and later
-   (`client_signature_required`, §242). Give the same signer to its `McpClient` and `A2aClient`, or decide under a named
-   token used for nothing else. Then pass it to both verbs: `signer=` in Python, `{ signer }` in TypeScript, on
-   `grant_decide` / `grantDecide` and `grant_revoke` / `grantRevoke`.
-5. **Issue and publish the certificate**, on the host that holds the fleet CA: `mycelium tls issue --ca-dir <dir> --client
-   <name> --issuer <issuer> --out <dir>`, then `POST /gateway/identity/client-cert` with a token holding `identity:write`
-   ([client certificates](../features/client-certificates.md)). The principal must hold `grant:issue` as a named token at
-   the gateway. Start signing at once: `grant_decisions_unsigned` stops rising.
-6. **Upgrade the gateways**, in any order.
+4. **Decide what each supervisor signs with.**
+   - *A service.* Best is **a named token used for deciding and nothing else**, holding `grant:issue` at the gateway:
+     publishing its certificate then affects no other call.
+   - *A person known through OIDC.* A consent certificate, enrolled, with an entry in `gateway_consent_principals` and
+     unit rules for `consent:{issuer}/{name}` ([consent certificates](../features/consent-certificates.md)); it issues
+     and refuses, and a service principal revokes. Steps 5 and 6 are then that page's.
+5. **Issue the certificate, and deploy the key with signing switched off.** On the host that holds the fleet CA: `mycelium
+   tls issue --ca-dir <dir> --client <name> --issuer <issuer> --out <dir>`. This publishes nothing. The signer goes to both
+   verbs (`signer=` in Python, `{ signer }` in TypeScript, on `grant_decide` / `grantDecide` and `grant_revoke` /
+   `grantRevoke`), and, for a principal that also calls tools, to its `McpClient` and `A2aClient`.
+6. **Publish the certificate, then switch signing on at once**: `POST /gateway/identity/client-cert` with a token holding
+   `identity:write` ([client certificates](../features/client-certificates.md)). Publishing is one-way, and the two cannot
+   be one step: before it, a signed call is refused `client_key_unknown` and a signed decision `not_the_decider`; after
+   it, on 2.44 and later, the principal's **unsigned `tools/call` and A2A sends are refused**
+   (`client_signature_required`, §242). A supervisor that shares one principal between tools and decisions has a short gap
+   in its tool calls between the two; a token used only for deciding has none, since its unsigned decisions are still
+   admitted.
+7. **Upgrade the gateways**, in any order, once `grant_decisions_unsigned` has stayed flat at every one of them while
+   decisions were being answered.
 
 ***Check:*** `cargo test --lib --features compliance,a2a -- a_signed_decision_relayed_under_grant_relay_is_the_signers grant_shown grant_refusal_evidence`;
 `examples/eve_weather/run_client_grant.mjs` sends an unsigned decision and expects the refusal.

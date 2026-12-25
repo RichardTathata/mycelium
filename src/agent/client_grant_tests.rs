@@ -1282,10 +1282,9 @@ fn journal_of(dir: &Path) -> Vec<crate::agent::action_evaluator::AeEvidence> {
 }
 
 /// **Concurrent copies of one decision are answered once** (#754's review, finding 1). Sixteen copies of one signed
-/// issue, sixteen of one unsigned issue and sixteen of one signed revocation, each batch sent at once: in each, exactly
+/// issue, sixteen of one issue the treasurer's own bearer carries and sixteen of one signed revocation, each batch sent at once: in each, exactly
 /// one is answered `200`, the rest `already_answered` / `already_revoked`, or `409 decision_in_flight` while the first
-/// is still writing; one grant is signed per request, one `Decided` record written per answer, the unsigned decision
-/// counted once; and the request's checkpoint ends at the revocation's sequence. Seen failing first: before the claim
+/// is still writing; one grant is signed per request, one `Decided` record written per answer; and the request's checkpoint ends at the revocation's sequence. Seen failing first: before the claim
 /// every copy was answered `200`, each a separately signed grant with its own evidence record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_copies_of_one_decision_are_answered_once() {
