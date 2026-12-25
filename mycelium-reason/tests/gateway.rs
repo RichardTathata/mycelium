@@ -242,7 +242,7 @@ async fn start_gateway_node_with(
 
 /// **The façade dispatched protected `llm.invoke` as the node.** `/gateway/reason/route` and
 /// `/gateway/reason/v1/chat/completions` never read the principal the gateway's auth layer resolved
-/// and called `rpc_call` — the node's own action — so under `gateway_caller_profile = secure` the
+/// and called `rpc_call` — the node's own action — so the
 /// provider saw `node:{gateway}` as the caller, not the HTTP client, and `gw.caller_profile`'s promise
 /// (the provider sees the client as the caller) did not hold on these two routes while it held on
 /// `/gateway/llm/call`. Now both route the resolved principal into the router's dispatch
@@ -253,10 +253,7 @@ async fn the_facade_dispatches_as_the_http_client_not_the_node() {
     use mycelium::RequestPrincipal;
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(FsBlobStore::open(dir.path()).unwrap());
-    let (agent, _base, http_port) = start_gateway_node_with(store, Some("mesh-key"), |cfg| {
-        cfg.gateway_caller_profile = mycelium::GatewayCallerProfile::Secure;
-    })
-    .await;
+    let (agent, _base, http_port) = start_gateway_node_with(store, Some("mesh-key"), |_| {}).await;
     let url = format!("http://127.0.0.1:{http_port}/gateway/reason");
     let http = reqwest::Client::new();
 
@@ -573,8 +570,8 @@ async fn facade_requests_share_one_router_and_spread_across_providers() {
     let _rb = serve_model(&agent_b, ModelProfile::new("fable-mini"), template(), slow()).await.unwrap();
 
     // Wait until A's router sees both providers (both cap ads gossiped + B live in SWIM) — and
-    // B's caller-context marker: the façade dispatches for the HTTP client (0.8.0), and under the
-    // secure profile a provider whose marker has not arrived is refused rather than called as the
+    // B's caller-context marker: the façade dispatches for the HTTP client (0.8.0), and
+    // a provider whose marker has not arrived is refused rather than called as the
     // node, which would fail every attempt over to A.
     let filter = mycelium::CapFilter::new("llm", "fable-mini");
     let marker_b = format!("{}{}", mycelium::signal::kv_ns::CALLER_CONTEXT, agent_b.node_id());

@@ -129,8 +129,7 @@ an RPC provider as the node. On the serving side, `rpc_serve` requests
 carry it as `RpcRequest.caller` (`{"principal", "via", "scopes", "attested"}`; `None` for a direct
 in-mesh call). Two new gateway refusals, both meaning "the node will not impersonate": HTTP `412` /
 JSON-RPC `-32021` `provider_without_caller_context` (a target you named whose caller-context marker the
-gateway does not hold: not yet arrived — retry — or a node that predates item 7 — upgrade it, or run the gateway with
-`gateway_caller_profile = legacy` during the rollout; where the gateway chooses the provider, `/mcp`, `/a2a` and the
+gateway does not hold: not yet arrived — retry — or a node that predates item 7 — upgrade it; where the gateway chooses the provider, `/mcp`, `/a2a` and the
 LLM doors pass such a provider over and answer their "no provider" instead, #802) and `-32020`
 `caller_context_missing`. The `A2aClient` sends its `token` on `/a2a` too; without one the skill
 sees `anonymous`. Operator page: `docs/operations/rbac.md` §7.
@@ -533,8 +532,7 @@ rcpt.on_disk             # True ONLY for "on_disk"
 
 res = agent.consistent_set("config/endpoint", b"https://api.v2/")
 
-res.persisted            # rung 2, the v2.4.2 bool — folds "on disk" and "nothing was promised"
-res.local_durability     # rung 2, unfolded: "on_disk" | "buffered" | "not_configured" | "failed"
+res.local_durability     # rung 2: "on_disk" | "buffered" | "not_configured" | "failed"
 res.on_disk              # True ONLY for "on_disk" — the one state that establishes durability
 res.local_durability_error   # why, when it is "failed"
 ```
@@ -544,8 +542,8 @@ Read each state precisely, because each is a different operational fact:
 - **`on_disk`** — the forced `fdatasync` returned. Durability established.
 - **`buffered`** — the log took it and the bytes are in the OS page cache: it **survives a process
   crash and is lost to a power failure**. Not a softer way of saying `on_disk`.
-- **`not_configured`** — that node has no persistence. Nothing was promised, so nothing is claimed
-  — and this is the state `persisted: True` quietly hides.
+- **`not_configured`** — that node has no persistence. Nothing was promised, so nothing is claimed.
+  Not a failure, and not on disk.
 - **`failed`** — durability was **not established**. That is not the same as *the record is
   absent*: the log writes before it syncs, so the bytes may or may not be there and a replay may
   restore them. Nothing is promised in either direction.
@@ -573,13 +571,15 @@ rcpt.on_disk             # True ONLY for "on_disk"
 
 res = agent.consistent_set("config/endpoint", b"https://api.v2/")
 val = agent.consistent_get("config/endpoint")  # → b"https://api.v2/"
-res.persisted   # True: on the gateway node's disk · False: committed but that node's WAL
-                # append failed (anti-entropy repairs it after a restart) · None: pre-v2.4.2 node
+res.local_durability   # "on_disk" · "not_configured": that node promises nothing · "failed": committed, but
+                       # that node's WAL append failed (its peers repair it after a restart)
 ```
 
-`consistent_set` and `cross_group_propose` return a `CommitResult` (since 0.2.4; both returned
-`None` before, so existing callers are unaffected). The commit is cluster-wide either way —
-`persisted` is the *gateway node's* local durability, the same flag the Rust API reports.
+`consistent_set` and `cross_group_propose` return a `CommitResult`. The commit is cluster-wide either
+way: `local_durability` is the *gateway node's* disk, the same receipt the Rust API reports. The result has no
+truth value — `if res:` raises `TypeError` — because "committed", "on disk" and "nothing was promised" are three
+questions. The `persisted` field is gone
+([upgrade note](../docs/guide/deprecations.md#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)).
 
 **`cross_group_propose` proposes on application slots only (0.2.16; the gateway's `deprecations.md` §102).** A
 slot in a family a component or one of the substrate's own verbs proposes in — `cn/` (a commitment's award),

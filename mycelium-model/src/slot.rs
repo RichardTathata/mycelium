@@ -56,10 +56,10 @@ pub struct SlotModel {
     /// is one ballot.
     pub retries:    bool,
     /// Whether an acceptor addresses its vote to the proposer whose proposal it answers
-    /// (`GossipConfig::consensus_votes_to_proposer`, #874): the vote names that proposer (`Msg::Vote { to }`) and is
+    /// (the engine's `phase2_vote_scope`, #874: for a cluster proposal and a routable electorate's): the vote names that proposer (`Msg::Vote { to }`) and is
     /// delivered to it alone. Without it a vote is delivered to every proposer — a vote at the proposal's scope, which
-    /// every member with a proposal in flight receives. That is the over-approximation CI pins: it is also a fleet that
-    /// mixes the two, since a node with the switch off still broadcasts, so every run of the switch is one of its runs.
+    /// every member with a proposal in flight receives (a plain group's, and a large electorate's). That is the
+    /// over-approximation CI pins: every run with the flag is one of its runs, and so is every mix of the two addresses.
     pub votes_to_proposer: bool,
 }
 

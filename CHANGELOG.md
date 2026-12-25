@@ -13,11 +13,41 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The plain items 2.x deprecated** (`deprecations.md` §260): `system_propose` and the `"system"` scope, `KvQuorumExt` /
   `set_with_min_acks`, `kv_require_signed_frames`, `publish_field`, `signed_agent_facts`, `provision_for`,
-  `resolve_trusted`, `artifact_router`, `unbound_installs`, `ApprovalTimedOut`, and the unused items of §37 but `with_credential_lifetime`, which is kept. **Source
-  breaks**, each named by the compiler; the scope string answers HTTP 400.
+  `resolve_trusted`, `artifact_router`, `unbound_installs`, `ApprovalTimedOut`, and the unused
+  items of §37 but `with_credential_lifetime`, which is kept. **Source breaks**, each named by the compiler; the scope
+  string answers HTTP 400.
+- **Breaking: a gateway never makes a client's call as itself.** `GatewayCallerProfile` and
+  `GossipConfig::gateway_caller_profile` are removed, with the `legacy` mode (`deprecations.md` §261, §5): a
+  client's call through a door that dispatches carries that client's caller context, or is refused. A node whose file or
+  environment (`GOSSIP_GATEWAY_CALLER_PROFILE`) still names `legacy` does not start, and says what replaced it;
+  `secure` starts and is logged as having no effect. A provider allow-list that named the gateway node to admit those
+  clients must list their principals; a companion's peer still sees the gateway node (§261, *Not covered*).
+- **`consensus_votes_to_proposer` and the unbound second vote** (2026-12-25, #874, `deprecations.md` §262). A
+  phase-2 vote always goes where the default since 2.44.0 sent it: to the proposer for a `Cluster` or `Groups` proposal
+  and for a verified electorate a route can carry, at the group's scope otherwise. **A configuration file or an
+  environment that still names the switch refuses the start, at any value:** delete `consensus_votes_to_proposer` and
+  `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER` first. There is no opt-out: an electorate whose voters cannot dial its proposer
+  pays the flood. A voter sends one frame a vote, `VoteForValue`; `VoteWithLocality` is gone and its number on the wire
+  is not reused. **Source break:** the `GossipConfig` field.
+- **`persisted` is removed from a consensus commit: the receipt is the only durability answer** (2026-12-25,
+  `deprecations.md` §263). Gone from `ConsensusResult::Committed`, from the JSON of
+  `POST /gateway/overlay/consistent/set` and `POST /gateway/consensus/cross_group_propose`, and from `CommitResult` in
+  both SDKs. Read `local_durability`: `on_disk`, `failed`, or `not_configured`, which the bool's `true` hid. **Source
+  breaks:** the variant's field; the SDK fields; in Python, `if result:` raises `TypeError`. **Upgrade the SDKs with the
+  gateways:** an older Python SDK reads a 3.0.0 gateway's healthy commit as false.
 - **The pre-2.40.0 arguments digest's API** (§264): `legacy_arguments_digest`, `DigestForm`, the `legacy_digest*` items and
   the three `/stats` fields that read 0. **Source break:** `ExecutionAuthority::assess_arguments` returns the
   `Assessment` alone. What is refused does not change.
+
+### Added
+
+- **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
+
+### Fixed
+
+- **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
+  never started wrote nothing, and its receipt named the disk. A KV write's receipt there is `Failed` too, where it said
+  `NotConfigured`, and a required-sync write is refused for its true reason (§263).
 
 ## [2.46.0] — 2026-12-25
 

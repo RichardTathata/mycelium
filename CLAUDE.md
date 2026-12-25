@@ -160,7 +160,7 @@ the suite. Scale suites: `make test-scale` (100 nodes), `test-scale-resilience`,
   [runtime-invariants](docs/wiki/dev/architecture/runtime-invariants.md) §Persistence.
 - **An ack is a receipt that names its rung and nothing above it** — local application · local sync
   · replica sync · destination commit; a timeout is `DeliveryUnknown`, never a negative; same
-  `operation_id` + different content is a `Conflict`. Today's `bool`s and `persisted` are pinned by the
+  `operation_id` + different content is a `Conflict`. Today's `bool`s are pinned by the
   regression floor (`floor_*` tests + the golden on-disk fixtures under `tests/fixtures/persistence/`,
   replayed in CI); a PR changes an ack's meaning by changing a pin, in the open —
   [contracts-receipts ADR](docs/design/contracts-receipts.md).
@@ -217,8 +217,8 @@ is the state of play).
   first), RG2 a footprint and load measurement, RG3 one application under a fault matrix, RG4 LLM usage an operator can
   account for (FinOps; buildable, added 2026-12-15), RG5 a later signal copy with more hops left counted, then relayed once
   more (buildable, added 2026-12-17).
-- **Consensus votes (#874):** `consensus_votes_to_proposer` on by default since v2.44.0 (PR 4, §229), for a `Cluster`
-  or `Groups` proposal or a verified electorate; the switch stays until 3.0.0's ledger (§197).
+- **Consensus votes (#874):** the switch is removed for 3.0.0 (`deprecations.md` §262): a vote goes to the
+  proposer for a `Cluster` or `Groups` proposal or a verified electorate (§229's rule), and there is one vote form.
 - **Contracts axis, not code gates** (each needs a machine, a counterparty or a credential, not a commit): V1, the nightly scale runner whose self-hosted box is offline, so its criterion has never been
   met; AE4's four joint AWS/GCP runs, which need the counterparty; S4, real object-store buckets, which need
   credentials.

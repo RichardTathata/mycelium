@@ -3,27 +3,18 @@ use std::{sync::Arc, time::Duration};
 
 fn alloc_port() -> u16 { crate::test_util::alloc_port() }
 
-/// Item 1 PR 7: the commit JSON carries the receipt's tag beside the old bool, and the error
-/// field **only** for `failed` — the shape the live gateway test cannot induce.
+/// The commit JSON names the receipt's rung, and the error field **only** for `failed`; no `"persisted"` bool beside it
+/// (3.0.0). `not_configured` and `failed` are different answers, which that bool's `true` and `false` were not enough
+/// to say.
 #[cfg(feature = "consensus")]
 #[test]
-fn commit_json_renders_the_receipt_beside_persisted() {
+fn commit_json_renders_the_receipt_alone() {
     use crate::LocalDurability;
-    let on_disk = super::commit_json(true, &LocalDurability::OnDisk);
-    assert_eq!(on_disk["persisted"], true);
-    assert_eq!(on_disk["local_durability"], "on_disk");
-    assert!(on_disk.get("local_durability_error").is_none());
-
-    // The collapse the field undoes: `persisted: true` with nothing promised.
-    let none = super::commit_json(true, &LocalDurability::NotConfigured);
-    assert_eq!(none["persisted"], true);
-    assert_eq!(none["local_durability"], "not_configured");
-
-    let failed = super::commit_json(false, &LocalDurability::Failed("no ack".into()));
-    assert_eq!(failed["persisted"], false);
-    assert_eq!(failed["local_durability"], "failed");
-    assert_eq!(failed["local_durability_error"], "no ack");
-    assert_eq!(failed["ok"], true, "a failed *durability* is still a committed value");
+    assert_eq!(super::commit_json(&LocalDurability::OnDisk), serde_json::json!({ "ok": true, "local_durability": "on_disk" }));
+    assert_eq!(super::commit_json(&LocalDurability::NotConfigured), serde_json::json!({ "ok": true, "local_durability": "not_configured" }));
+    // A failed *durability* is still a committed value.
+    assert_eq!(super::commit_json(&LocalDurability::Failed("no ack".into())),
+        serde_json::json!({ "ok": true, "local_durability": "failed", "local_durability_error": "no ack" }));
 }
 
 /// Realignment repairs R9's third door (verification policy, 2026-10-06): `POST /gateway/govern/timing`
@@ -168,7 +159,7 @@ async fn the_raw_kv_routes_refuse_governance_intents() {
     assert_eq!(r.status(), 403, "the quorum door");
     assert!(agent.kv().get("sys/govern/timing").is_none(), "nothing was written");
     // The third review of #544: the consensus door wrote the raw key too, and the doors reached every
-    // other key the substrate owns — a planted caller-context marker fails a secure gateway's check
+    // other key the substrate owns — a planted caller-context marker fails a gateway's check
     // open; a forged commit or a deleted acceptor record undoes consensus.
     #[cfg(feature = "consensus")]
     {
@@ -4291,15 +4282,15 @@ async fn the_gateway_applies_the_nodes_topology_gate_as_the_library_does() {
     assert!(matches!(library, ConsensusResult::TopologyUnsatisfied { distinct_domains: 1, domains_required: 2, .. }),
         "the library path refuses: {library:?}");
     let gateway = super::overlay::overlay_group_propose(ctx, "council", "app/gw", bytes::Bytes::from_static(b"v"), fast.clone()).await;
-    assert!(matches!(gateway, ConsensusResult::TopologyUnsatisfied { distinct_domains: 1, domains_required: 2, .. }),
+    assert!(matches!(gateway, Err(ConsensusResult::TopologyUnsatisfied { distinct_domains: 1, domains_required: 2, .. })),
         "the gateway refuses as the library does: {gateway:?}");
     assert!(agent.consensus().consensus_get("app/gw").is_none(), "nothing was committed");
 
     // No policy: unchanged.
     let open = super::overlay::overlay_group_propose(ctx, "open", "app/open", bytes::Bytes::from_static(b"v"), fast.clone()).await;
-    assert!(matches!(open, ConsensusResult::Committed { .. }), "a group with no policy commits: {open:?}");
+    assert!(open.is_ok(), "a group with no policy commits: {open:?}");
     let cluster = super::overlay::overlay_cluster_propose(ctx, "app/cluster", bytes::Bytes::from_static(b"v"), fast).await;
-    assert!(matches!(cluster, ConsensusResult::Committed { .. }), "a cluster proposal carries no policy: {cluster:?}");
+    assert!(cluster.is_ok(), "a cluster proposal carries no policy: {cluster:?}");
     agent.shutdown_with_timeout(Duration::from_secs(5)).await;
 }
 
@@ -4338,7 +4329,6 @@ async fn the_elect_route_answers_topology_unsatisfied_under_a_hard_policy() {
 #[cfg(all(feature = "gateway", feature = "consensus"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_gateway_self_vote_carries_this_nodes_locality_into_the_gate() {
-    use crate::consensus::ConsensusResult;
     let hard = || crate::GroupTopologyPolicy {
         spread_depth: Some(0), spread_min_distinct: 2, enforcement: crate::TopologyEnforcement::Hard,
         ..crate::GroupTopologyPolicy::default()
@@ -4383,7 +4373,7 @@ async fn the_gateway_self_vote_carries_this_nodes_locality_into_the_gate() {
 
     let r = super::overlay::overlay_group_propose(&a.task_ctx, "council", "app/two-zones", bytes::Bytes::from_static(b"v"),
         crate::consensus::ConsensusConfig::default()).await;
-    assert!(matches!(r, ConsensusResult::Committed { .. }), "`eu` (the proposer's self-vote) and `us` (the peer) span two domains: {r:?}");
+    assert!(r.is_ok(), "`eu` (the proposer's self-vote) and `us` (the peer) span two domains: {r:?}");
     a.shutdown_with_timeout(Duration::from_secs(5)).await;
     b.shutdown_with_timeout(Duration::from_secs(5)).await;
 }

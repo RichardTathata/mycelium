@@ -60,8 +60,7 @@ With the endpoint set, the start is refused by name when the audience is unset (
 client unset (`oidc_exchange_client_unset`), the endpoint neither https nor loopback (`oidc_exchange_endpoint_insecure`),
 the secret's variable unset or empty (`oidc_exchange_secret_unset`), or the egress allow-list does not permit the
 endpoint. Without it nothing is asked: a node may verify without exchanging, and then an OIDC user's action through its
-own gateway toward a verifying provider is refused there `ot_required`. Under `gateway_caller_profile = legacy` no
-envelope is framed, so nothing is exchanged and the settings are not demanded (the start warns they are inert).
+own gateway toward a verifying provider is refused there `ot_required`.
 
 At call time an exchange that does not yield a token refuses the call, and nothing runs, so a grant use the door claimed
 is given back: `oidc_exchange_unreachable` (no answer within 10 s, or a redirect, which is never followed),
