@@ -417,33 +417,6 @@ pub fn verify_descriptor(
     mycelium_core::tls::verify_bytes(trusted, &descriptor.canonical_bytes(), signature)
 }
 
-/// Verify a descriptor during a key rotation: any key the bundle still accepts at `now_ms` will do.
-///
-/// Separate from [`verify_descriptor`] rather than replacing it, because a descriptor also pins its
-/// own `public_key`, and during an overlap that field legitimately lags the bundle's current key.
-#[cfg(feature = "tls")]
-#[deprecated(since = "2.33.0", note = "no caller, test, SDK or document in the repository references it (post-360 hardening row J, 2026-10-12); kept on the 2.x line — open an issue if you use it and it will be undeprecated")]
-pub fn verify_descriptor_rotating(
-    descriptor: &DomainDescriptor,
-    signature: &[u8],
-    bundle: &TrustBundle,
-    now_ms: u64,
-) -> bool {
-    let bytes = descriptor.canonical_bytes();
-    bundle
-        .acceptable_keys(&descriptor.domain, now_ms)
-        .iter()
-        .any(|k| *k == descriptor.public_key && mycelium_core::tls::verify_bytes(k, &bytes, signature))
-}
-
-/// Verify a policy the same way, against the key the bundle trusts for its domain.
-#[cfg(feature = "tls")]
-#[deprecated(since = "2.33.0", note = "no caller, test, SDK or document in the repository references it (post-360 hardening row J, 2026-10-12); kept on the 2.x line — open an issue if you use it and it will be undeprecated")]
-pub fn verify_policy(policy: &DomainPolicy, signature: &[u8], bundle: &TrustBundle) -> bool {
-    let Some(trusted) = bundle.key_for(&policy.domain) else { return false };
-    mycelium_core::tls::verify_bytes(trusted, &policy.canonical_bytes(), signature)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

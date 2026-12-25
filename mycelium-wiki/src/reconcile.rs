@@ -180,6 +180,10 @@ impl Reconciler for DirectReconciler {
 
 // ── the LLM curator (feature `llm`) ─────────────────────────────────────────────
 
+/// The most tokens one answer may take.
+#[cfg(feature = "llm")]
+const MAX_TOKENS: u32 = 2048;
+
 /// A real 3-way merge via a [`mycelium::LlmBackend`]. The LLM curates the section **body**; the heading
 /// and attributes are merged structurally (code-controlled — the model does not get to invent join
 /// keys). Any backend error → [`DirectReconciler`]'s append-merge, so an LLM outage degrades curation
@@ -187,16 +191,13 @@ impl Reconciler for DirectReconciler {
 #[cfg(feature = "llm")]
 pub struct LlmReconciler {
     backend:    std::sync::Arc<dyn mycelium::LlmBackend>,
-    max_tokens: u32,
 }
 
 #[cfg(feature = "llm")]
 impl LlmReconciler {
     pub fn new(backend: std::sync::Arc<dyn mycelium::LlmBackend>) -> Self {
-        Self { backend, max_tokens: 2048 }
+        Self { backend }
     }
-    #[deprecated(since = "2.33.0", note = "no caller, test, SDK or document in the repository references it (post-360 hardening row J, 2026-10-12); kept on the 2.x line — open an issue if you use it and it will be undeprecated")]
-    pub fn with_max_tokens(mut self, n: u32) -> Self { self.max_tokens = n; self }
 
     /// The curator's system prompt — merge, don't rewrite; preserve meaning; body only.
     const SYSTEM: &'static str = "You are the curator of a group's shared wiki. You are given the \
@@ -225,7 +226,7 @@ impl Reconciler for LlmReconciler {
         &self, _page: &str, section: &SectionId, current: Option<&Section>, proposals: &[ProposalEdit],
     ) -> Reconciled {
         let user = Self::user_prompt(section, current, proposals);
-        match self.backend.complete(Self::SYSTEM, &user, self.max_tokens, 0.2).await {
+        match self.backend.complete(Self::SYSTEM, &user, MAX_TOKENS, 0.2).await {
             Ok(r) => Reconciled {
                 heading:    merge_heading(current, proposals),
                 body:       strip_blank_lines(&r.output).to_string(), // as the append-merge stores (ER42)

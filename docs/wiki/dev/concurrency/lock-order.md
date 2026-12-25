@@ -32,7 +32,7 @@ records it, and review keeps it.
 | 8 | `TaskCtx::audit_chain` | `Mutex<AuditChainState>` (`compliance`) | `audit()` sealing | Guard released **before** the KV write; signing happens after the lock |
 | 9 | `AgentStateMachine::current` | `parking_lot::Mutex<ExecutionState>` | `state()`, `try_commit()`, `force_failed_transition()` | The commit lock: validate-and-swap **plus** budget-counter check + reserve as one atomic step (Run 28 fix). Policy is snapshotted before acquiring — never take #10 while holding this |
 | 10 | `AgentStateMachine::policy` | `parking_lot::RwLock<AgentPolicy>` | guards, snapshots, `set_policy()` | Read-mostly; never held while acquiring #9 |
-| 11 | `AgentStateMachine::task_id` / `::timeout_handle` | `parking_lot::Mutex<…>` | task-id set/read; timeout arm/cancel | Leaf locks, single-statement |
+| 11 | `AgentStateMachine::timeout_handle` | `parking_lot::Mutex<…>` | timeout arm/cancel | Leaf lock, single-statement |
 | 12 | `SwimState::pending` | `Mutex<Pending>` — `waiting: AHashMap<u64, oneshot::Sender>` and `expired: VecDeque<u64>`, the last 64 timed-out `seq`s (§9 O15, #936) | probe register; `resolve` (takes a waiting `seq`, else searches and removes it from the expired ring); `PendingProbe`'s `Drop` (removes its `seq` on an ack, a timeout or a probe dropped mid-flight, and pushes it onto the expired ring when it was still waiting) | Leaf; poison-recovering; one mutex for both fields |
 | 13 | `SwimState::membership` | `Mutex<SwimMembership>` | `lock_membership()` callers | Leaf; never held while acquiring #12 |
 | 14 | `FilterOpacityRegistry::entries` | `Mutex<Vec<RegEntry>>` | `declare_requirement`, opacity watcher | Leaf; poison-recovering |

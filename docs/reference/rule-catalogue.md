@@ -199,7 +199,7 @@ Every update converges by last-writer-wins on the HLC; propagation is unconditio
 - **Effects:** the store (LWW by HLC), the WAL after it, the gossip shards; a refused frame dropped without tearing down the connection, an unsigned one counted (`mycelium_kv_unsigned_frames_total`)
 - **Guards:** Provenance
 - **May trigger:** [`signal.admission`](#signaladmission)
-- **Code:** `store::apply_and_notify / connection::handle_connection` · **Docs:** docs/guide/01-gossip-kv.md · **Tests:** `test_two_node_propagation`, `lww_equal_timestamp_concurrent_data_converges`, `an_unsigned_data_frame_is_refused_whatever_the_setting_says`, `a_bare_2_32_kv_signature_is_refused`, `codec_matches_golden_wire_bytes`
+- **Code:** `store::apply_and_notify / connection::handle_connection` · **Docs:** docs/guide/01-gossip-kv.md · **Tests:** `test_two_node_propagation`, `lww_equal_timestamp_concurrent_data_converges`, `an_unsigned_data_frame_is_refused`, `a_bare_2_32_kv_signature_is_refused`, `codec_matches_golden_wire_bytes`
 
 ## `membership.governed`
 

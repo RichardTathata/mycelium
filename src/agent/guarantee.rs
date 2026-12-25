@@ -920,9 +920,9 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               #[cfg(not(feature = "compliance"))]
               { let _ = c; Resolution::NotInBuild { feature: "compliance" } }
           }),
-        g("id.oidc_exchange", 1, "identity", Node,
+        g("id.oidc_exchange", 2, "identity", Node,
           "this gateway exchanges an OIDC user's token at the IdP for every action it dispatches for them, for one DPoP-bound to its node key (identity-and-lifecycle I5): a node exchanges iff `exchange_token_endpoint` is set",
-          "`compliance`; `[oidc] exchange_token_endpoint` + `exchange_audience` + `exchange_client_id` + the secret's variable; `[tls]`; `gateway_caller_profile = secure`",
+          "`compliance`; `[oidc] exchange_token_endpoint` + `exchange_audience` + `exchange_client_id` + the secret's variable; `[tls]`",
           &["oidc_exchange::OidcExchanger"], "docs/features/gateway-sso.md",
           |_| None,
           |c| {
@@ -930,9 +930,6 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               {
                   let set = c.config.oidc.as_ref().is_some_and(|o| o.exchange_token_endpoint.is_some());
                   if !set { Resolution::NotConfigured { missing: "[oidc] exchange_token_endpoint" } }
-                  else if c.config.gateway_caller_profile == crate::config::GatewayCallerProfile::Legacy {
-                      Resolution::NotApplicable { because: "gateway_caller_profile = legacy frames no caller envelope, so nothing is exchanged" }
-                  }
                   else if c.tls.get().is_none() { Resolution::NotConfigured { missing: "[tls] (the exchanged token is bound to the node key)" } }
                   else { Resolution::Enforced }
               }
@@ -966,16 +963,14 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               #[cfg(not(feature = "tls"))]
               { let _ = c; Resolution::NotInBuild { feature: "tls" } }
           })),
-        g("gw.caller_profile", 1, "gateway", Node,
+        g("gw.caller_profile", 2, "gateway", Node,
           "a provider sees the gateway's client as the caller, attested by the gateway's identity",
-          "`tls`; `[tls]`; `gateway_caller_profile = secure` (the default)",
+          "`tls`; `[tls]`",
           &["gateway_caller::attest", "gateway_caller::verify"], "docs/guide/20-authorising-actions.md",
           gateway_role,
           in_gateway_build(|c| {
               #[cfg(feature = "tls")]
               {
-                  use crate::config::GatewayCallerProfile;
-                  if c.config.gateway_caller_profile != GatewayCallerProfile::Secure { return Resolution::NotConfigured { missing: "gateway_caller_profile = secure" }; }
                   if c.config.tls.is_some() { Resolution::Enforced } else { Resolution::NotConfigured { missing: "[tls] (the attestation is signed with the node identity; without it any peer can assert any principal)" } }
               }
               #[cfg(not(feature = "tls"))]
@@ -993,11 +988,11 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               { let _ = c; Resolution::NotInBuild { feature: "tls" } }
           }),
         // Rev 2 (post-360 plan row F2): the refusal is unconditional under `[tls]` — rev 1 resolved on
-        // `kv_require_signed_frames`, row F's one-release opt-in, now a retired no-op — and it covers a
+        // row F's one-release opt-in setting, since removed — and it covers a
         // bare (pre-2.33) KV signature as well as an unsigned frame.
         g("mesh.signed_writes", 2, "transport", Node,
           "an unsigned KV write frame, or one signed in the bare pre-2.33 form, is refused (a self-authenticating sealed identity record or CA-verified certificate record excepted), so a member cannot write as another by not signing — anti-entropy state replies excepted, and another member's identity stays writable under the writer's own signature unless `require_identity_proofs`",
-          "`tls`; `[tls]` (unconditional since post-360 row F2; `kv_require_signed_frames` is retired)",
+          "`tls`; `[tls]` (unconditional)",
           &["connection::handle_connection (Data arm)", "connection::handle_connection (SignedData arm)"], "docs/guide/deprecations.md",
           always,
           |c| {
@@ -1560,7 +1555,7 @@ mod tests {
     }
 
     /// **`mesh.signed_writes` is enforced wherever `[tls]` is** (post-360 plan row F2): the refusal of an
-    /// unsigned KV frame no longer waits on `kv_require_signed_frames`, so the guarantee resolves on the
+    /// unsigned KV frame waits on no setting, so the guarantee resolves on the
     /// transport alone. Seen failing first on 4251d50a: `not_configured` under `[tls]` with the default.
     #[cfg(feature = "tls")]
     #[test]

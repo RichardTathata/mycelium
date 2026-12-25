@@ -180,7 +180,8 @@ What it does not do, and the window it leaves:
    for the reason the slot cap has none.
 2. **In memory.** A restart forgets what was served, so a credential captured before a restart can be served once
    more after it, inside its lifetime — 300 s at most by default (`CallPolicy::max_lifetime`; shorten it to shorten
-   the window).
+   the window). A credential that asks for longer is refused `LifetimeTooLong`, and a Mycelium client asks for 60 s:
+   below that, each partner's client sets `FederationClient::with_credential_lifetime` to match.
 3. **Kept until the credential expires**, plus the 30 s skew tolerance, by the gateway's clock; a wall clock stepped
    back further than the skew tolerance re-opens what it forgot.
 4. **Bounded**, 65 536 credentials a partner by default (`FederationEdge::with_replay_window_per_partner`) — about 198

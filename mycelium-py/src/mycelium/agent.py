@@ -1151,7 +1151,7 @@ class MyceliumAgent:
             kind:    Signal kind string (e.g. ``"render-job"``).
             payload: Raw bytes payload.
             scope:   ``"cluster"`` (every node; default), ``"group:NAME"``, or
-                     ``"node:IP:PORT"``. ``"system"`` still works as a deprecated alias.
+                     ``"node:IP:PORT"``.
             correlation: The run this work belongs to, sent as ``_meta.correlation`` (adopter-surface Y11): read only
                      when an exposure rule on the node selects this door, onto that door's decision record.
             parent:  The hash of the record this work depends on, sent as ``_meta.parent``; work naming an unresolved

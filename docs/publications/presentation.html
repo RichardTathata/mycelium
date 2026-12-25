@@ -1460,7 +1460,7 @@ docker compose up --build --scale worker=10
         <div class="code-block" style="font-size:11.5px;">
 <span class="cm">// Write + gossip</span>
 agent.<span class="cs">kv</span>().<span class="cs">set</span>(<span class="cv">"key"</span>, value).await;
-agent.<span class="cs">kv</span>().<span class="cs">set_with_min_acks</span>(<span class="cv">"key"</span>, value, <span class="cn">2</span>).await?;
+agent.<span class="cs">set_with_replica_sync</span>(<span class="cv">"key"</span>, value, timeout).await?;
 
 <span class="cm">// Read local (no round-trip)</span>
 <span class="ck">let</span> v = agent.<span class="cs">kv</span>().<span class="cs">get</span>(<span class="cv">"key"</span>);

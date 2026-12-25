@@ -106,7 +106,7 @@ async fn main() {
     note("  attestation  Signed{..} on a tls mesh, UnauthenticatedMesh otherwise — stated, not assumed");
 
     // And here is the fact an operator can actually check: this node publishes the marker that
-    // says it strips and verifies the envelope. A secure-profile gateway dispatches only to
+    // says it strips and verifies the envelope. A gateway dispatches only to
     // providers carrying it — a node without it would run the call as *itself*.
     // The marker is written LAZILY — once a peer connects, or after a grace period — never inside
     // `start()`. A gossip write fans out to the bootstrap peers, and a peer that is not listening
@@ -121,7 +121,7 @@ async fn main() {
     match seen {
         Some(v) => {
             note(format!("✓ {marker} = {:?}", String::from_utf8_lossy(&v)));
-            note("  This node enforces the envelope, so a secure-profile gateway is willing to");
+            note("  This node enforces the envelope, so a gateway is willing to");
             note("  dispatch to it. A node without the marker would run the call as *itself*, and");
             note("  the gateway refuses rather than silently losing the caller's identity.");
             note("  The handshake is a fact in the store, not a promise in a README.");

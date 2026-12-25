@@ -68,9 +68,9 @@ enum Cm {
 struct Opts {
     /// A TLS identity. Without one the node signs no envelope and holds no key.
     tls: bool,
-    /// `gateway_caller_profile = legacy`: the node does not promise an envelope on every RPC it originates, so a
-    /// bare frame from it is its own call.
-    legacy: bool,
+    /// An HTTP port. Without one the node is no gateway and does not promise an envelope on every RPC it originates,
+    /// so a bare frame from it is its own call.
+    gateway: bool,
     /// Attach the execution authority.
     authority: bool,
     /// Attach a cohort budget (exit 17: each serve path runs with and without one).
@@ -81,7 +81,7 @@ struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { tls: true, legacy: false, authority: true, budget: false, enforce: true }
+        Self { tls: true, gateway: true, authority: true, budget: false, enforce: true }
     }
 }
 
@@ -99,16 +99,13 @@ async fn node_with(opts: Opts) -> Node {
     std::fs::create_dir_all(&dir).unwrap();
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
-    cfg.http_port = Some(http_port);
+    cfg.http_port = opts.gateway.then_some(http_port);
     if opts.tls {
         cfg.tls = Some({
             let mut tls_cfg = crate::TlsConfig::default();
             tls_cfg.auto_cert_dir = dir.join("tls");
             tls_cfg
         });
-    }
-    if opts.legacy {
-        cfg.gateway_caller_profile = crate::config::GatewayCallerProfile::Legacy;
     }
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens = vec![
@@ -192,11 +189,11 @@ async fn node_with(opts: Opts) -> Node {
             });
         }
     });
-    // Ready when the gateway's listener accepts and the skill is advertised. The tools (their KV entries are written
+    // Ready when the gateway's listener, where there is one, accepts and the skill is advertised. The tools (their KV entries are written
     // in `register_mcp_tool`) and the skill's receiver are registered synchronously above; the capability is not —
     // `advertise_capability` hands its first write to a spawned task, and until it lands the provider answers the
     // skill `resource_not_served`.
-    assert!(until(|| std::net::TcpStream::connect(("127.0.0.1", http_port)).is_ok(), Duration::from_secs(20)).await, "the gateway is listening");
+    assert!(!opts.gateway || until(|| std::net::TcpStream::connect(("127.0.0.1", http_port)).is_ok(), Duration::from_secs(20)).await, "the gateway is listening");
     super::capability_ops::until_advertised(&a.task_ctx, "depot", "long").await;
     Node { a, authority, dir, http_port, started, finished }
 }
@@ -579,7 +576,7 @@ async fn a_cancellable_rule_refuses_a_call_from_every_door_that_carries_no_call_
     // An unframed call: the bare payload, no envelope.
     let reply = super::rpc::rpc_call_framed(&n.a.task_ctx, n.a.node_id().clone(), Arc::from(MCP), Bytes::from(slow.payload.clone()), Duration::from_secs(20)).await.expect("a reply");
     // This node promises an envelope on every RPC it originates, so its bare frame is refused at the caller context,
-    // before any rule is read. (The unframed call that reaches the rule is the legacy sender's, in the next test.)
+    // before any rule is read. (The unframed call that reaches the rule is that of a sender with no gateway, in the next test.)
     let v = json(&reply);
     assert_eq!((v["error"]["code"].as_i64(), v["error"]["data"]["reason"].as_str()), (Some(-32022), Some("missing")), "{v}");
     assert_eq!((n.counts(), n.authority.running_count()), ((0, 0), 0), "none of them ran");
@@ -602,12 +599,12 @@ async fn refused_by_cause(opts: Opts, bare: bool, cm: Cm, cause: &str, found: &s
 }
 
 /// **A member's own unframed call under a cancellable rule is refused, `no_envelope`** (#781's review, F3). The
-/// sender does not promise envelopes (`gateway_caller_profile = legacy`), so its bare frame is read as the node's
+/// sender runs no gateway, so it does not promise envelopes: its bare frame is read as the node's
 /// own call, the rule permits it, and there is no envelope to carry a `call:` mandate: the unframed call that is not
 /// cancellable under I4. Seen failing first: with the D-2 refusal out, it runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unframed_call_from_a_sender_that_promises_no_envelope_is_refused_under_a_cancellable_rule() {
-    refused_by_cause(Opts { legacy: true, ..Opts::default() }, true, Cm::Stripped, "no_envelope", "no caller envelope").await;
+    refused_by_cause(Opts { gateway: false, ..Opts::default() }, true, Cm::Stripped, "no_envelope", "no caller envelope").await;
 }
 
 /// **A provider with enforcement on and no execution authority refuses a cancellable call, `no_authority`**, though
@@ -1419,13 +1416,11 @@ async fn a_call_cancelled_in_the_queue_of_a_stream_that_closes_is_the_nodes_conf
 /// ended. Seen failing first with each stream's watcher keeping its own admission's place: two.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_holds_one_cohort_place_however_many_streams_it_reaches() {
-    let n = Arc::new(node_with(Opts { budget: true, legacy: true, enforce: false, ..Opts::default() }).await);
+    let n = Arc::new(node_with(Opts { budget: true, enforce: false, ..Opts::default() }).await);
     let held = |n: &Node| super::provider_enforcement::test_undeclared_in_flight(&n.a.task_ctx).expect("a budget");
     let (one, two) = (Subscriber::open(&n, PLAIN_RPC, "").await, Subscriber::open(&n, PLAIN_RPC, "").await);
-    let n2 = Arc::clone(&n);
-    let answered = tokio::spawn(async move {
-        super::rpc::rpc_call_framed(&n2.a.task_ctx, n2.a.node_id().clone(), Arc::from(PLAIN_RPC), Bytes::from_static(b"work"), Duration::from_secs(20)).await.expect("a reply").to_vec()
-    });
+    let member = member_of(&n).await;
+    let answered = bare_call(&member, &n);
     let (r1, _r2) = (one.next(PLAIN_RPC).await, two.next(PLAIN_RPC).await);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(held(&n), 1, "one call, two streams: one place");
@@ -1433,6 +1428,7 @@ async fn a_call_holds_one_cohort_place_however_many_streams_it_reaches() {
     assert_eq!(one.respond(&r1, serde_json::json!({ "result_b64": done })).await.0, 200);
     assert_eq!(tokio::time::timeout(Duration::from_secs(5), answered).await.expect("answered").unwrap(), b"done".to_vec());
     assert!(until(|| held(&n) == 0, Duration::from_secs(5)).await, "released once both streams' registrations ended: {}", held(&n));
+    member.shutdown().await;
     n.a.shutdown().await;
 }
 
@@ -1489,11 +1485,30 @@ async fn a_refused_respond_does_not_open_the_window_and_a_bad_read_ahead_is_refu
     n.a.shutdown().await;
 }
 
-/// A member's call without an envelope to the plain kind, which reaches every stream open on it.
-fn bare_call(n: &Arc<Node>) -> tokio::task::JoinHandle<Vec<u8>> {
-    let n = Arc::clone(n);
+/// A second member of `n`'s mesh with no HTTP port, so its calls carry no envelope: it promises none. Under `n`'s CA.
+async fn member_of(n: &Node) -> Arc<GossipAgent> {
+    let port = crate::test_util::alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.bootstrap_peers = vec![n.a.node_id().clone()];
+    cfg.reconnect_backoff_secs = 1;
+    cfg.tls = Some({
+        let mut tls_cfg = crate::TlsConfig::default();
+        tls_cfg.auto_cert_dir = n.dir.join("tls");
+        tls_cfg
+    });
+    let m = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+    m.start().await.unwrap();
+    let (me, there) = (m.node_id().clone(), n.a.node_id().clone());
+    assert!(until(|| m.peers().contains(&there) && n.a.peers().contains(&me), Duration::from_secs(20)).await, "the two nodes are peers");
+    m
+}
+
+/// `member`'s call without an envelope to `n`'s plain kind, which reaches every stream open on it.
+fn bare_call(member: &Arc<GossipAgent>, n: &Node) -> tokio::task::JoinHandle<Vec<u8>> {
+    let (member, target) = (Arc::clone(member), n.a.node_id().clone());
     tokio::spawn(async move {
-        super::rpc::rpc_call_framed(&n.a.task_ctx, n.a.node_id().clone(), Arc::from(PLAIN_RPC), Bytes::from_static(b"work"), Duration::from_secs(20)).await.expect("a reply").to_vec()
+        member.service().rpc_call(target, PLAIN_RPC, Bytes::from_static(b"work"), Duration::from_secs(20)).await.expect("a reply").to_vec()
     })
 }
 
@@ -1505,20 +1520,22 @@ fn bare_call(n: &Arc<Node>) -> tokio::task::JoinHandle<Vec<u8>> {
 /// duplicate freed nothing, and it was not handed the second call (its slot held for 300 s).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_losing_replicas_duplicate_answer_frees_its_window_slot_too() {
-    let n = Arc::new(node_with(Opts { legacy: true, enforce: false, ..Opts::default() }).await);
+    let n = Arc::new(node_with(Opts { enforce: false, ..Opts::default() }).await);
+    let member = member_of(&n).await;
     let a = Subscriber::open(&n, PLAIN_RPC, "?stops_on_cancel=true&read_ahead=1").await;
     let b = Subscriber::open(&n, PLAIN_RPC, "?stops_on_cancel=true&read_ahead=1").await;
-    let first = bare_call(&n);
+    let first = bare_call(&member, &n);
     let (ra, rb) = (a.next(PLAIN_RPC).await, b.next(PLAIN_RPC).await);
     let done = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"done");
     assert_eq!(a.respond(&ra, serde_json::json!({ "result_b64": done })).await, (200, serde_json::json!({ "ok": true })));
     assert_eq!(b.respond(&rb, serde_json::json!({ "result_b64": done })).await, (200, serde_json::json!({ "ok": true, "duplicate": true })));
     assert_eq!(tokio::time::timeout(Duration::from_secs(5), first).await.expect("answered").unwrap(), b"done".to_vec());
-    let second = bare_call(&n);
+    let second = bare_call(&member, &n);
     assert!(until(|| a.count(PLAIN_RPC) == 2 && b.count(PLAIN_RPC) == 2, Duration::from_secs(5)).await, "both streams are handed the second call: a {} b {}", a.count(PLAIN_RPC), b.count(PLAIN_RPC));
     let ra2 = a.events.lock().unwrap().iter().filter(|(e, _)| e == PLAIN_RPC).nth(1).map(|(_, d)| d.clone()).unwrap();
     assert_eq!(a.respond(&ra2, serde_json::json!({ "result_b64": done })).await.0, 200);
     let _ = tokio::time::timeout(Duration::from_secs(5), second).await.expect("answered");
+    member.shutdown().await;
     n.a.shutdown().await;
 }
 
@@ -1531,15 +1548,16 @@ async fn a_losing_replicas_duplicate_answer_frees_its_window_slot_too() {
 /// principal's slot was freed, and it was handed the second call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_respond_naming_another_principals_stream_frees_nothing_there() {
-    let n = Arc::new(node_with(Opts { legacy: true, enforce: false, ..Opts::default() }).await);
+    let n = Arc::new(node_with(Opts { enforce: false, ..Opts::default() }).await);
+    let member = member_of(&n).await;
     let mine = Subscriber::open(&n, PLAIN_RPC, "?stops_on_cancel=true&read_ahead=1").await;
     let theirs = Subscriber::open_as(&n, PLAIN_RPC, "?stops_on_cancel=true&read_ahead=1", "sdk2-secret").await;
-    let first = bare_call(&n);
+    let first = bare_call(&member, &n);
     let (rm, rt) = (mine.next(PLAIN_RPC).await, theirs.next(PLAIN_RPC).await);
     let done = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"done");
     assert_eq!(mine.respond(&rm, serde_json::json!({ "result_b64": done, "stream": theirs.stream })).await.0, 200);
     let _ = tokio::time::timeout(Duration::from_secs(5), first).await.expect("answered");
-    let second = bare_call(&n);
+    let second = bare_call(&member, &n);
     tokio::time::sleep(Duration::from_millis(900)).await;
     assert_eq!(theirs.count(PLAIN_RPC), 1, "another principal's word frees nothing on this stream");
     // Its own principal's answer does.
@@ -1548,5 +1566,6 @@ async fn a_respond_naming_another_principals_stream_frees_nothing_there() {
     let rt2 = theirs.events.lock().unwrap().iter().filter(|(e, _)| e == PLAIN_RPC).nth(1).map(|(_, d)| d.clone()).unwrap();
     assert_eq!(theirs.respond(&rt2, serde_json::json!({ "result_b64": done })).await.0, 200);
     let _ = tokio::time::timeout(Duration::from_secs(5), second).await.expect("answered");
+    member.shutdown().await;
     n.a.shutdown().await;
 }

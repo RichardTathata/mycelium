@@ -129,8 +129,7 @@ an RPC provider as the node. On the serving side, `rpcServe` requests
 carry it as `RpcRequest.caller` (`{ principal, via, scopes, attested }`; absent for a direct
 in-mesh call). Two new gateway refusals, both meaning "the node will not impersonate": HTTP `412` /
 JSON-RPC `-32021` `provider_without_caller_context` (a target you named whose caller-context marker the
-gateway does not hold: not yet arrived — retry — or a node that predates item 7 — upgrade it, or run the gateway with
-`gateway_caller_profile = legacy` during the rollout; where the gateway chooses the provider, `/mcp`, `/a2a` and the
+gateway does not hold: not yet arrived — retry — or a node that predates item 7 — upgrade it; where the gateway chooses the provider, `/mcp`, `/a2a` and the
 LLM doors pass such a provider over and answer their "no provider" instead, #802) and `-32020`
 `caller_context_missing`. The `A2aClient` sends its `token` on `/a2a` too; without one the skill
 sees `anonymous`. Operator page: `docs/operations/rbac.md` §7.
@@ -196,7 +195,7 @@ See [guide 10 — Declaring a unit file](../docs/guide/10-language-bridges.md#de
 
 Fires a signal into the mesh.
 
-- `options.scope`: `"cluster"` (default), `"group:NAME"`, or `"node:IP:PORT"` (`"system"` is a deprecated alias)
+- `options.scope`: `"cluster"` (default), `"group:NAME"`, or `"node:IP:PORT"`
 - Returns the gateway's `ok`: `true` when the signal was handed to local delivery and queued for gossip
   fan-out, `false` when the gossip queue was full (local delivery still occurred). It does not say any
   subscriber ran. Before 0.2.0 this always returned `undefined` (it read a field the gateway never sends).

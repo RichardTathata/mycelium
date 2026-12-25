@@ -13,7 +13,6 @@ catch-all error to discover what went wrong.
 | [`GossipError`](#gossiperror) | `GossipAgent::new` / `start` / config load | Depends on variant |
 | [`ConsistencyError`](#consistencyerror) | `ConsensusHandle::consistent_set`, `distributed_lock`, `elect_leader` | Yes — retry |
 | [`RpcError`](#rpcerror) | `ServiceHandle::rpc_call` | Yes — retry / call another peer |
-| [`QuorumError`](#quorumerror) | `KvHandle::set_with_min_acks` | Yes — retransmit when peers rejoin |
 | [`ReceiptError`](#receipterror) | `KvHandle::set_with_receipt`, `set_requiring_sync`, `retry_with_receipt`, `GossipAgent::set_with_replica_sync` | Depends on variant — and one variant is *neither* |
 | [`ScatterError`](#scattererror) | `ServiceHandle::scatter_gather` | Yes — retry or reduce `min_ok` |
 | [`SchemaError`](#schemaerror) | `SchemaHandle::publish_schema`, `seed_schemas_from_dir` | Depends on variant |
@@ -165,25 +164,6 @@ an *authority not established* refusal (JSON-RPC `-32031`, `data.reason` `author
 `data.detail` is **`mandate_lapsed_before_run`**: the preflight permitted the call on an established mandate, and the
 mandate was revoked, expired or superseded before the work was registered, so nothing ran. Not retryable with the
 same mandate — obtain a current one ([deprecations §84](deprecations.md#84-a-provider-refuses-a-call-whose-mandate-was-revoked-after-its-preflight-and-before-its-registration-authority-not-established-mandate_lapsed_before_run-2400)).
-
----
-
-## `QuorumError`
-
-```rust
-pub enum QuorumError {
-    Timeout { acks_received: usize }, // fewer peers ACKed than requested
-}
-```
-
-**When you see it:** `KvHandle::set_with_min_acks`.
-
-**Recoverability:** yes. The write succeeded locally and propagates normally. Note this error is the
-*only* outcome of the deprecated `set_with_min_acks`, which watched the gossip stream for evidence the
-substrate does not carry (`docs/design/contracts-receipts.md` §1a); `acks_received` will be `0`. Its
-replacement `GossipAgent::set_with_replica_sync` asks each peer instead and returns a receipt rather
-than an error, with peers that did not answer reported as **unknown**. Either way, do not treat a
-timeout as evidence the value was not written, and do not retry the write on the strength of it.
 
 ---
 
@@ -346,7 +326,7 @@ lock calls where poisoning is recovered rather than propagated.
 
 ```
 GossipAgent lifecycle ──── GossipError
-KvHandle ────────────────── (infallible set/get; QuorumError for set_with_min_acks)
+KvHandle ────────────────── (infallible set/get; ReceiptError for the receipt verbs)
 MeshHandle ─────────────── (infallible emit / signal_rx)
 ConsensusHandle ─────────── ConsistencyError
 ServiceHandle ──────────── RpcError, ScatterError, BulkError, ShardError

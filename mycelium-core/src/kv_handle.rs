@@ -3,10 +3,9 @@
 //! Wraps the gossip KV layer (Layer I): last-write-wins state propagation,
 //! prefix subscriptions, and the append-only log overlay.
 //!
-//! Obtain a handle via `GossipAgent::kv`. The quorum-durability overlay
-//! (`set_with_min_acks`) is a Layer-III-flavoured *extension* and lives in the
-//! full `mycelium` crate as `KvQuorumExt`, not here — "consistency as a service,
-//! not a foundation".
+//! Obtain a handle via `GossipAgent::kv`. A write that asks its peers
+//! whether they hold it on disk (`GossipAgent::set_with_replica_sync`) lives in the
+//! full `mycelium` crate, not here — "consistency as a service, not a foundation".
 
 use crate::context::CoreCtx;
 use crate::ops::{kv_delete, kv_delete_async, kv_get, kv_scan_prefix, kv_set, kv_set_async};
@@ -52,7 +51,7 @@ impl KvHandle {
         Self { ctx }
     }
 
-    /// The underlying substrate context. Lets the full crate's `KvQuorumExt`
+    /// The underlying substrate context. Lets the full crate's `set_with_replica_sync`
     /// build the quorum-durability overlay off a core handle.
     #[doc(hidden)]
     pub fn core(&self) -> &Arc<CoreCtx> {
@@ -371,9 +370,8 @@ impl KvHandle {
         kv_delete_async(&self.ctx, key.into()).await
     }
 
-    // The quorum-durability overlay `set_with_min_acks` is an upper-crate
-    // extension (`mycelium::KvQuorumExt`): durability-by-ACK-count is a guarantee
-    // layered *on* the substrate, not part of it. See src/agent/kv_quorum_ext.rs.
+    // Asking peers whether they hold a write is `GossipAgent::set_with_replica_sync`, in the upper crate
+    // (src/agent/kv_quorum_ext.rs): a guarantee layered *on* the substrate, not part of it.
 
     // ── Scan / list ───────────────────────────────────────────────────────────
 

@@ -159,7 +159,7 @@ async fn the_raw_kv_routes_refuse_governance_intents() {
     assert_eq!(r.status(), 403, "the quorum door");
     assert!(agent.kv().get("sys/govern/timing").is_none(), "nothing was written");
     // The third review of #544: the consensus door wrote the raw key too, and the doors reached every
-    // other key the substrate owns — a planted caller-context marker fails a secure gateway's check
+    // other key the substrate owns — a planted caller-context marker fails a gateway's check
     // open; a forged commit or a deleted acceptor record undoes consensus.
     #[cfg(feature = "consensus")]
     {
@@ -2919,11 +2919,14 @@ async fn regression_gateway_rejects_hostile_inputs_without_crashing() {
         .send().await.unwrap();
     assert_eq!(r.status(), 200, "node must survive and still serve a valid quorum request");
 
-    // 2. Unknown scope → 400; a valid scope is accepted (not 400).
-    let r = client.post(format!("{base}/gateway/signal/emit"))
-        .json(&serde_json::json!({"kind":"k","scope":"grp:typo","payload_b64":""}))
-        .send().await.unwrap();
-    assert_eq!(r.status(), 400, "unknown scope must be rejected, not widened to cluster-wide");
+    // 2. Unknown scope → 400; a valid scope is accepted (not 400). `"system"`, the pre-2026-07-10 name of `"cluster"`,
+    //    is unknown since 3.0.0 (seen failing first: it was accepted as an alias).
+    for scope in ["grp:typo", "system"] {
+        let r = client.post(format!("{base}/gateway/signal/emit"))
+            .json(&serde_json::json!({"kind":"k","scope":scope,"payload_b64":""}))
+            .send().await.unwrap();
+        assert_eq!(r.status(), 400, "unknown scope {scope} must be rejected, not widened to cluster-wide");
+    }
     let r = client.post(format!("{base}/gateway/signal/emit"))
         .json(&serde_json::json!({"kind":"k","scope":"cluster","payload_b64":""}))
         .send().await.unwrap();

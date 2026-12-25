@@ -26,7 +26,7 @@ the notice.
 | 2 | `cluster_name` as an isolation boundary | — | `DomainId` (item 2) | No — it stays as a display label |
 | 3 | the inferred `>=` ack in `set_with_min_acks` | — | exact-identity (`content_hash`) ack | **Yes** — `#[deprecated]` *(resolved 2026-09-15)* |
 | 4 | `ConsensusResult::Committed { persisted: bool }` | 2.4.2; **removed in 3.0.0** ([§263](#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)) | `cluster_propose_receipt` / `group_propose_receipt` | No on 2.x; from 3.0.0 **yes** |
-| 5 | node-as-caller gateway dispatch (`GatewayCallerProfile::Legacy`) | 2.5.0 | `GatewayCaller` (item 7) | No — a `warn!` at startup |
+| 5 | node-as-caller gateway dispatch (`GatewayCallerProfile::Legacy`) | 2.5.0 — **removed in 3.0.0** (§261) | `GatewayCaller` (item 7) | **Yes**, in 3.0.0 — the enum and the field are gone; a file or variable naming `legacy` refuses the start |
 | 6 | `BoardConfig` not `#[non_exhaustive]` | 2.8.0 | `..Default::default()` | No — it breaks at 3.0.0 |
 | 7 | `GossipConfig` (and sibling config structs) not `#[non_exhaustive]` | — | `default()` plus assignment | **Resolved in 2.41.0** for `GossipConfig`, `TlsConfig`, `GatewayTlsConfig` and `OidcConfig` — `#[non_exhaustive]`, §109; the other config structs as below |
 | 8 | exhaustive `match` on `RecordKind` | 2.10.0 | add a `_` arm | **Yes** — `#[non_exhaustive]` from 2.10.0 |
@@ -206,6 +206,8 @@ the notice.
 | 258 | code that calls `publish_field` or `signed_agent_facts`, or builds a `SignedFacts` or `SignedField` by struct expression; a publisher of a field, or a capability schema, holding a number of 2^53 or more; a tool joining `claim` records by id | 2.46.0 (#1104) | call `try_publish_field` and `try_signed_agent_facts`; build with `SignedFacts::from_served` or `SignedField::new`; send such a number as a string; upgrade every AgentFacts signer, every node that serves a domain board and every fetcher before the release that refuses the legacy form | **Partly** — the struct expressions and, under `-D warnings`, the deprecated calls; not the refusal or the record ids ([§258](#258-agentfacts-are-signed-over-rfc-8785-beside-the-legacy-form-a-number-of-253-or-more-is-refused-by-name-2460-1104)) |
 | 259 | every supervisor that issues, refuses or revokes a grant with a bearer alone; a gateway without `[tls]` or `gateway_identity_issuer` whose supervisors decide grants; a supervisor known only through OIDC or a positional token; a gateway that restarts without `[persistence]` and decides requests other nodes created; a dashboard on `grant_decisions_unsigned` | 2.46.0 (#1068) | before upgrading, read `grant_decisions_unsigned` (flat while decisions are answered), give every supervisor a client certificate and pass the SDK's `signer`; run the gateway with `[persistence]`; alert on `grant_decisions_refused.decision_unsigned` | **No** — a refusal at run time ([§259](#259-a-grant-decision-without-its-deciders-signature-is-refused-whichever-scope-the-bearer-holds-2460-1068)) |
 | 247 | an application whose agent asks a grant (`AgentPolicy::require_grant_for`, `transition_invoking`) for a tool name over 1 KiB; a dashboard on `/stats` | 2.45.0 (#1089) | nothing: such a request could never be answered; keep a tool that needs a grant under 1 KiB; read the new `grant_requests_refused` counter | **No** — a refusal at once instead of a wait that ended in the same `GrantNotPresented`, and a new counter ([§247](#247-an-agents-grant-request-for-a-tool-name-over-1-kib-is-refused-at-once-tool_name_too_long-2450-1089)) |
+| 260 | code that calls an item §260 lists; an HTTP client that emits with `"scope": "system"` | 3.0.0 | each item's named replacement ([§260](#260-what-2x-deprecated-is-removed-the-plain-items-300)); `"cluster"` | **Yes** for Rust; no for the scope string (HTTP 400) |
+| 261 | a node whose file or environment sets `gateway_caller_profile`; Rust code naming `GatewayCallerProfile` or the field; a provider whose allow-list names the gateway node to admit HTTP clients | 3.0.0 | delete the setting; delete the line of code; list the clients' principals | **Yes** for Rust code; for a configuration, `legacy` refuses the start by name |
 | 262 | a node whose configuration file names `consensus_votes_to_proposer`, or whose environment sets `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, at any value; code that sets or reads `GossipConfig::consensus_votes_to_proposer`; an operator who opted out because an electorate's voters cannot dial its proposer; a dashboard on the rate of `consensus.vote` signals | 3.0.0 (#874) | delete the key and the variable before upgrading; make an electorate's proposer reachable from its voters; re-baseline `gossip_signals_delivered_total{kind="consensus.vote"}` (a third to a half less) | **Yes** for the field; **no** for the file and the environment, which refuse the start by name ([§262](#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874)) |
 | 263 | Rust code that names `persisted` in a `ConsensusResult::Committed` pattern or builds the variant; an HTTP client of `POST /gateway/overlay/consistent/set` or `POST /gateway/consensus/cross_group_propose` that reads `"persisted"`; a Python caller of `CommitResult.persisted` or `if result:`; a TypeScript caller of `CommitResult.persisted` | 3.0.0 | the receipt: `cluster_propose_receipt`, `group_propose_receipt`, `cross_group_propose_receipt`, `exclusive_propose_receipt`; `"local_durability"`; `local_durability` / `on_disk`; `localDurability` | **Yes** in Rust and TypeScript; Python raises where the old name or the truth value is used; **no** for a raw HTTP client or plain JavaScript, where the field is absent ([§263](#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)) |
 
@@ -225,8 +227,10 @@ once; that is the whole of it.
 
 ## 1. `system_propose` → `cluster_propose`
 
+> **3.0.0:** the deprecated items named here are removed ([§260](#260-what-2x-deprecated-is-removed-the-plain-items-300)).
+
 Renamed 2026-07-10 so the consensus verb matches its scope (`SignalScope::Cluster`). The old name is
-a `#[deprecated]` alias with identical behaviour; the gateway still accepts `"system"` on the wire.
+a `#[deprecated]` alias with identical behaviour on 2.x, where the gateway also accepts `"system"`.
 
 ```rust
 // before
@@ -309,16 +313,11 @@ Before item 7, every gateway-originated dispatch ran under the **node's** identi
 now receives a verified `GatewayCaller`: the originating principal, the gateway acting for it, and
 the scopes granted for that request.
 
-The old behaviour survives only under an explicit profile, for a rolling-upgrade window:
+On 2.x the old behaviour survived under an explicit profile, `gateway_caller_profile = "legacy"`, for a
+rolling-upgrade window. **3.0.0 removes it** (§261): a node asked for it does not start.
 
-```toml
-# deprecated: dispatch as the node. Logged at warn! on every start.
-gateway_caller_profile = "legacy"
-```
-
-**Migration:** upgrade providers first (each writes `sys/caller-context/{self}` when it enforces),
-then drop the `legacy` profile. A secure-profile gateway refuses to dispatch to a provider that has
-not published the marker, rather than silently falling back. Note that `authorized_callers` now
+**Migration:** remove the setting. A gateway refuses to dispatch to a provider that has
+not published its `sys/caller-context/{self}` marker, rather than silently falling back. Note that `authorized_callers` now
 judges the **client principal**, not the gateway node — so an entry naming a node id stops matching,
 which is the point. Operational detail: [`operations/rbac.md`](../operations/rbac.md).
 
@@ -1207,6 +1206,9 @@ the route's body.
 
 ## 37. Nineteen public items (eighteen names) nobody references are deprecated, not removed (2.33.0)
 
+> **3.0.0:** the deprecated items named here are removed, except
+> `FederationClient::with_credential_lifetime`, which is kept and no longer deprecated ([§260](#260-what-2x-deprecated-is-removed-the-plain-items-300)).
+
 **What changes** (post-360 plan row J, PR #608). A sweep of every `pub fn` / `const` / `struct` / `enum` / `type`
 / `trait` in the library crates against every file in the repository — `src/`, every `mycelium-*` crate, `tests/`,
 `examples/`, both SDKs' sources and docs, and `docs/` — found twenty items (nineteen names — `with_max_tokens` is two methods) whose only occurrence in the tree is
@@ -1377,6 +1379,8 @@ recovered by a re-issue); junk certificates for many nodes can churn the bounded
 on the order of a second).
 
 ## 40. The refusal is unconditional: a TLS node refuses unsigned KV frames and bare KV signatures, and `kv_require_signed_frames` is retired (2.34.0) — §35's window closes
+
+> **3.0.0:** the deprecated items named here are removed ([§260](#260-what-2x-deprecated-is-removed-the-plain-items-300)).
 
 Post-360 plan row F2, the MINOR after row F. Wire **v12** unchanged — no frame gains or loses a byte; what changes is
 that §35's one-release allowances end.
@@ -2057,6 +2061,8 @@ matching `PreflightRefusal` by name adds the arm or keeps its `_`. A reader of `
 that sends neither key.
 
 ## 59. `PolicyViolation::ApprovalTimedOut` was never produced; the grant mode's refusals are `GrantNotPresented` and `GrantRefused`; `MandateRefusal` is `#[non_exhaustive]` (2.38.0, adopter-surface X3)
+
+> **3.0.0:** the deprecated items named here are removed ([§260](#260-what-2x-deprecated-is-removed-the-plain-items-300)).
 
 **What changed.** `AgentPolicy` gained `require_grant_for` and `grant_window`, and `AgentStateMachine` gained
 `transition_invoking(tool, arguments)`: a tool listed there is invoked only under a **grant** — a scoped mandate a
@@ -4907,7 +4913,7 @@ uses both, so it needs a `mycelium` newer than 2.40.1. `/stats` gains `providers
 Tests: `src/agent/http/marker_race_tests.rs` (each door, the tool entry delivered before the marker, its `data.reason`
 and count; served once it arrives; a tombstoned marker restored by its provider within a period),
 `the_grant_door_passes_over_a_provider_whose_marker_is_not_held` (`src/agent/client_grant_tests.rs`), `a_client_route_passes_over_a_provider_whose_marker_is_not_held` (`mycelium-reason/tests/gateway.rs`),
-`secure_profile_refuses_a_provider_without_the_marker_and_legacy_does_not` (the named target still `412`).
+`a_gateway_refuses_a_provider_without_the_marker` (the named target still `412`).
 
 ## 116. The bridged MCP loop and the SDK serve stream stop waiting for a cancelled call; an SDK subscriber can declare it stops on a `cancel` event and is then served a cancellable call (2.41.0, identity-and-lifecycle I4, PR 3b)
 
@@ -10673,6 +10679,8 @@ build a new one with it, or restart.
 
 ## 239. `WasmHost::provision_for` is deprecated; choose with `resolve_trusted` (2.44.0, SR8)
 
+> **3.0.0:** the deprecated items named here are removed ([§260](#260-what-2x-deprecated-is-removed-the-plain-items-300)).
+
 **What changes.** `mycelium-wasm-host` gains `InstallableCatalog::resolve_trusted(filter, trusted, reviewers)`, the
 chooser that checks before it chooses: of the lines matching `filter`, it keeps only those whose provenance verifies
 under `trusted` (`InstallableEntry::verify_provenance`) and that are loadable — not a proposal, or one a reviewer in
@@ -10964,6 +10972,8 @@ variant.
 Wire **v12** unchanged.
 
 ## 243. A trusted publisher key no binding names is refused (2.45.0, #1060, SR5)
+
+> **3.0.0:** the deprecated items named here are removed ([§260](#260-what-2x-deprecated-is-removed-the-plain-items-300)).
 
 **What changes.** §240 (2.44.0) bound a publisher key to the namespaces it may provide and counted a trusted key with
 no binding without refusing it. This release refuses it. A line whose verified signer is in `trusted_publishers`
@@ -11918,6 +11928,96 @@ unanswerable request harms only the party that wrote it. A tool's name is not bo
 
 Wire **v12** unchanged.
 
+## 260. What 2.x deprecated is removed: the plain items (3.0.0)
+
+**What changes.** These public items, deprecated on the 2.x line, are gone. The rest of what 2.x deprecated has its own
+entry or is still in place:
+
+| Removed | Use |
+|---|---|
+| `ConsensusHandle::system_propose`; the scope string `"system"` on `POST /gateway/signal/emit` (now `400`) | `cluster_propose`; `"cluster"` |
+| `KvQuorumExt`, `set_with_min_acks`, `QuorumError`; core's `QuorumObserver` and `QuorumTrackerList` | `GossipAgent::set_with_replica_sync`, which returns a receipt naming the peers that hold the write on disk |
+| `GossipConfig::kv_require_signed_frames`, `GOSSIP_KV_REQUIRE_SIGNED_FRAMES` | nothing: a TLS node refuses an unsigned KV frame, with no setting |
+| `mycelium_agentfacts::{publish_field, signed_agent_facts}` | `try_publish_field`, `try_signed_agent_facts` |
+| `WasmHost::provision_for`, `InstallableCatalog::resolve_trusted` | a `Provisioner`, or `resolve_bound` with the operator's `PublisherBindings`, then `WasmHost::provision` |
+| `mycelium_wasm_host::artifact_router` | `artifact_router_with_bindings` |
+| `BindingCounts::unbound_installs` | `unbound_refused` |
+| `PolicyViolation::ApprovalTimedOut` | nothing: it was never produced |
+| the other items of [§37](#37-nineteen-public-items-eighteen-names-nobody-references-are-deprecated-not-removed-2330) | nothing: none was referenced. **Kept, and no longer deprecated:** `FederationClient::with_credential_lifetime`, the one way to meet a partner whose `CallPolicy::max_lifetime` is under 60 s |
+
+**Who is affected.** Code that calls one of them; an HTTP client that sends `"scope": "system"`. The Python and
+TypeScript `set_with_min_acks` / `setWithMinAcks` methods and `POST /gateway/kv/quorum` stay as they are.
+
+**Will the compiler tell me?** **Yes**, for the Rust items. **No** for the scope string (HTTP 400). A configuration that
+still sets `kv_require_signed_frames` starts, with the warning any unknown key gets (§221).
+
+- ***Check:*** `cargo test --lib --features tls -- regression_gateway_rejects_hostile_inputs_without_crashing
+  an_unsigned_data_frame_is_refused`.
+
+## 261. A gateway never makes a client's call as itself: `gateway_caller_profile` is removed (3.0.0)
+
+**What changes.** `GatewayCallerProfile` and `GossipConfig::gateway_caller_profile` are gone, and with them the
+`legacy` mode, in which a gateway dispatched its clients' calls as the node (§5). What `secure`, the default since
+2.5.0, did is what every gateway does:
+
+- a call dispatched for a client carries that client's caller context, and the provider judges the client's principal;
+- a call with no resolved caller is refused `caller_context_missing` (`-32020` / HTTP `412`), and nothing is sent;
+- a provider whose `sys/caller-context/{node}` marker the gateway does not hold is not sent to
+  (`provider_without_caller_context`, or the door's own "no provider", §115);
+- every RPC a gateway node makes for itself is in its own signed envelope, so a provider that holds the gateway's
+  `sys/caller-context/{node}` marker refuses a bare frame from it as `missing`. A provider that does not hold the marker
+  yet cannot tell, and reads the frame as the node's own (*Not covered*, below).
+
+**A configuration that still names it.** An unknown key is only warned about (§221), so this one is refused by name:
+
+| `gateway_caller_profile`, or `GOSSIP_GATEWAY_CALLER_PROFILE` | 3.0.0 |
+|---|---|
+| `legacy`, or any other value but `secure` | the node does not start: `InvalidField { field: "gateway_caller_profile" }`, the reason naming what replaced it. `mycelium doctor` reports the same refusal |
+| `secure` | starts, and logs once that the setting has no effect. Delete it |
+
+The check is in the doors a node reads its configuration by: `GossipConfig::load_from_file`, `parse_file_text` and
+`apply_env_overrides`. Code that deserialises a `GossipConfig` itself (`toml::from_str`) is told of no key it does not
+know, this one included.
+
+**Also gone, with the mode:** the start-up warning; `validate()`'s refusal of `gateway_mint_call_mandates` under it
+(§110); the start's leave to run an `[oidc]` exchange with incomplete settings under it (§96) — the settings are
+demanded wherever `exchange_token_endpoint` is set. `gw.caller_profile` and `id.oidc_exchange` keep their names and
+their promises, no longer read the setting, and move to revision 2: `gw.caller_profile` resolves on `[tls]`.
+
+**What an operator does**, before upgrading:
+
+1. Delete `gateway_caller_profile` from every node's file and `GOSSIP_GATEWAY_CALLER_PROFILE` from its environment.
+2. If any gateway ran `legacy`, find each provider allow-list (`authorized_callers`, an evaluator rule) that names a
+   **gateway node** to admit HTTP clients of the doors that dispatch (`/mcp`, `/a2a`, `/gateway/rpc/call`,
+   `/gateway/scatter`, `/gateway/overlay/emit_reliable`, `/gateway/llm/*`, `/gateway/reason/route`, `/gateway/reason/v1/chat/completions`), and list the clients' principals instead
+   ([rbac § 7](../operations/rbac.md#7-gateway-caller-identity--who-a-provider-sees-behind-a-gateway-call)). An entry
+   for the node still admits the node's own calls, and no client of those doors.
+3. **Keep the gateway node** where a companion's peer decides: a wiki `Membership::Allowlist`, which holds node ids and
+   nothing else. There the entry admits every client the gateway's route scope lets through (*Not covered*).
+
+**SDK users.** No verb changes. Behind a gateway that ran `legacy`, a served request now carries
+`RpcRequest.caller` with the client's principal, where it was `None` / absent; and a call to a target whose marker
+the gateway does not hold is refused `412 provider_without_caller_context`.
+
+**Not covered**, as under `secure` ([gateway caller identity](../features/gateway-caller-identity.md)):
+
+- A companion's own call behind its HTTP route (tuple space, blackboard, wiki ingest, reason blobs),
+  `/gateway/explain` and `POST /gateway/kv/quorum` name the gateway node to the peer they ask, in its signed envelope.
+  The wiki's curator decides again, on the gateway node.
+- A provider that does not hold the gateway's marker, because it has not arrived or a member deleted it, admits a bare
+  RPC-shaped frame a client emits through a raw route (`mesh:write`) as the gateway node's own call.
+
+**Will the compiler tell me?** **Yes** for Rust code that names the enum or the field: delete the line. No for a
+configuration file: the node refuses to start.
+
+- ***Check:*** `mycelium doctor <file>` names no refusal; `cargo test -p mycelium-core --lib
+  the_removed_gateway_caller_profile_is_refused_by_name`; `cargo test --lib --features tls,a2a,llm --
+  every_dispatching_door_carries_the_client_never_the_node a_gateway_refuses_a_provider_without_the_marker`.
+- **Code:** `mycelium-core/src/config.rs` (`REMOVED_SETTINGS`), `src/agent/gateway_caller.rs`
+  (`gateway_rpc_call_with_mandate`, `promises_envelopes`).
+
+Wire: this change alters no frame.
+
 <a id="262"></a>
 ## 262. `consensus_votes_to_proposer` is removed: a vote always goes where 2.44.0's default sent it, and there is one vote form (3.0.0, #874)
 
@@ -11937,8 +12037,8 @@ Wire **v12** unchanged.
 
   The proposer's own listener answers itself locally for an electorate of any size. A vote to a proposer with no direct
   route still floods: forwarding is unconditional.
-- **A configuration that still names it is refused at start**, whatever the value: `Configuration error: field
-  'consensus_votes_to_proposer' — removed in 3.0.0: …`, and the same for the variable, by its own name. It is not one
+- **A configuration that still names it is refused at start**, whatever the value: the refusal names the field and says
+  where it was read, the key in the file or the variable. It is not one
   more unknown key, warned about and ignored ([§221](#221-an-unknown-key-in-the-node-configuration-is-warned-about-by-its-dotted-path-2430)):
   a node that had opted out would start and vote the other way. `mycelium doctor` reports the refusal. The removed
   settings are listed in `GossipConfig::REMOVED_SETTINGS`.

@@ -23,9 +23,7 @@ a cluster is emergent from network reachability (peer-exchange + CA admission �
 *Check:* lines are in `CHANGELOG.md`, and the deprecations and behaviour changes in `docs/guide/deprecations.md`. At a release, **replace** the paragraph above; do not append to it (`RELEASING.md` § 6).
 
 Wire **v12** (`PREV = 11`). Scopes are **`Cluster · Group · Individual`** (all / subset / one),
-shared by `SignalScope` and consensus (`cluster_propose` / `group_propose`). *Renamed 2026-07-10:*
-`System` → `Cluster` (wire-compatible; `system_propose` kept as a `#[deprecated]` alias, gateway
-still accepts `"system"`); `system_stats()` is unrelated — node-local runtime state, not a scope.
+shared by `SignalScope` and consensus (`cluster_propose` / `group_propose`). `system_stats()` is node-local runtime state, not a scope.
 
 ## The wiki workflow (non-negotiable)
 
