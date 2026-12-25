@@ -37,6 +37,7 @@ async fn started_with(dir: &Path, http_port: u16, port: Option<u16>, unit: &str,
     mutate(&mut cfg);
     let a = Arc::new(GossipAgent::new(id, cfg));
     a.start().await.expect("the node starts from its declaration");
+    grant_test_signer::register(&a, &dir.join("tls"));
     let handle = a.mcp().register_mcp_tool(TOOL, serde_json::json!({"type": "object"}), move |_| async move { Ok(serde_json::json!("sunny")) });
     std::mem::forget(handle);
     tokio::time::sleep(Duration::from_millis(150)).await;
