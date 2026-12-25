@@ -13,7 +13,13 @@ points:
   `a_bare_integer_beyond_2_53_never_appears_in_verified_bytes` shows it over the double range.
 - **The seal keeps its `form`** with one form left: without the name, an old anchor would read as a changed run.
 - Other digests over `serde_json` text that remain: `mycelium-commitment`'s four signed records and the digests over them
-  (typed structs with no float), `mycelium-reason`'s knowledge-record body (it can hold a float), and the node's
-  `config_digest`.
+  (typed structs with no float), and the node's `config_digest`.
+- **A verified body still has to be the key's.** Both field readers discarded the key, so a genuine field copied under
+  another name was read, and one under another spelling of its node (`:07946`) had its own board entry: a node id parses
+  from more than one text, so a path is compared as text. An older value of the same field put back at its own key is
+  still read within the TTL; pinned, not closed.
+- **A packed HLC has no RFC 8785 number form** (it is past 2^53): `mycelium-reason`'s observation body, now RFC 8785,
+  writes it as hex.
 
-Pages: `owner-signed-records.md`, `docs/features/agentfacts.md`, `docs/features/reason-router.md`, `what-is-proven.md`.
+Pages: `owner-signed-records.md`, `docs/features/agentfacts.md`, `docs/features/reason-router.md`,
+`docs/features/knowledge-layer.md`, `docs/features/client-certificates.md`, `what-is-proven.md`.

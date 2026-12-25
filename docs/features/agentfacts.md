@@ -57,9 +57,12 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
   [`SignedField::verified_value`](../../mycelium-agentfacts/src/crdt.rs) return the value parsed from them, and
   [`SignedFacts::verified_document`](../../mycelium-agentfacts/src/lib.rs) the document: `2` for either, so
   read a number with `as_f64`. The board serves that value too.
+- **A field is read only at its own key:** `facts/{node}/{field}`, where `{field}` is the signed name and `{node}` the
+  node whose trusted keys sign it. A genuine field copied to another key is read as absent
+  (`a_field_copied_to_another_key_is_absent`).
 - **Watch what does not verify:** [`refused_records`](../../mycelium-agentfacts/src/lib.rs) and
   `mycelium_agentfacts_records_refused_total{record}` count a document or a field read as absent because it was forged,
-  altered, signed over another form or not decodable. It is a rate of reads: one bad field on the board counts at every
+  altered, signed over another form, not decodable or at another field's key. It is a rate of reads: one bad field on the board counts at every
   pull. A stale field, or one of a node whose keys are not known here, is not counted. Tests, in
   [`lib.rs`](../../mycelium-agentfacts/src/lib.rs) and [`crdt.rs`](../../mycelium-agentfacts/src/crdt.rs):
   `a_document_signed_over_the_serde_json_form_is_refused`, `a_field_signed_over_the_serde_json_form_is_absent`,
@@ -85,7 +88,9 @@ the other pulls, verifies, routes its overflow there, and a tampered copy fails.
   `ttl_secs`. On `domain.json` the `Cache-Control: max-age={ttl_secs}` bounds how long a cache keeps the board, not
   how old its fields are: a field is admitted while under `ttl_secs` old at the request, so a cached board can hold
   one nearly twice `ttl_secs` old — a puller that needs the bound reads each field's signed `issued_at_ms` (ER35,
-  R8-08).
+  R8-08). A field's signature says when its value was issued, not that it is the latest: an older genuine value put back
+  at its key by a member is read until it is `ttl_secs` old
+  (`an_older_value_of_the_same_field_is_read_until_it_is_stale`), so keep `ttl_secs` short.
 - **Evidence:** the ledger row
   [a key a node has revoked stops verifying](../operations/what-is-proven.md#key-node-has-revoked-stops-verifying),
   whose tests include the domain board's: a field signed by a key written into the raw identity record does not verify.

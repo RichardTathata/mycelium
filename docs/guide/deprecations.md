@@ -207,7 +207,7 @@ the notice.
 | 259 | every supervisor that issues, refuses or revokes a grant with a bearer alone; a gateway without `[tls]` or `gateway_identity_issuer` whose supervisors decide grants; a supervisor known only through OIDC or a positional token; a gateway that restarts without `[persistence]` and decides requests other nodes created; a dashboard on `grant_decisions_unsigned` | 2.46.0 (#1068) | before upgrading, read `grant_decisions_unsigned` (flat while decisions are answered), give every supervisor a client certificate and pass the SDK's `signer`; run the gateway with `[persistence]`; alert on `grant_decisions_refused.decision_unsigned` | **No** — a refusal at run time ([§259](#259-a-grant-decision-without-its-deciders-signature-is-refused-whichever-scope-the-bearer-holds-2460-1068)) |
 | 247 | an application whose agent asks a grant (`AgentPolicy::require_grant_for`, `transition_invoking`) for a tool name over 1 KiB; a dashboard on `/stats` | 2.45.0 (#1089) | nothing: such a request could never be answered; keep a tool that needs a grant under 1 KiB; read the new `grant_requests_refused` counter | **No** — a refusal at once instead of a wait that ended in the same `GrantNotPresented`, and a new counter ([§247](#247-an-agents-grant-request-for-a-tool-name-over-1-kib-is-refused-at-once-tool_name_too_long-2450-1089)) |
 | 260 | code that calls an item §260 lists; an HTTP client that emits with `"scope": "system"` | 3.0.0 | each item's named replacement ([§260](#260-what-2x-deprecated-is-removed-the-plain-items-300)); `"cluster"` | **Yes** for Rust; no for the scope string (HTTP 400) |
-| 265 | a node or fetcher that reads an AgentFacts document, board or stored field signed by 2.x; code that names `FactsForm`, `TraceDigestForm`, `signature_jcs_b64` or `signature_jcs`; a dashboard on `mycelium_agentfacts_legacy_form_verified_total`; a holder of a trace anchor sealed by mycelium-reason 0.12.x | 3.0.0 (#1104, #933) | upgrade every signer; publish each field again; read `verified_document` and `verified_value` without a form; watch `mycelium_agentfacts_records_refused_total{record}`; check an old anchor with the release that sealed it | **Yes** for the Rust items; **no** for what no longer verifies and for the metric ([§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104)) |
+| 265 | a node or fetcher that reads an AgentFacts document, board or stored field signed by 2.x; code that names `FactsForm`, `TraceDigestForm`, `signature_jcs_b64` or `signature_jcs`, or matches `TraceAdapterError` without a `_` arm; a tool that stores or joins `observation` record ids or parses their body; a dashboard on `mycelium_agentfacts_legacy_form_verified_total`; a holder of a trace anchor sealed by mycelium-reason 0.12.x | 3.0.0 (#1104, #933) | upgrade every signer; publish each field again; read `verified_document` and `verified_value` without a form; watch `mycelium_agentfacts_records_refused_total{record}`; check an old anchor with the release that sealed it | **Yes** for the Rust items; **no** for what no longer verifies and for the metric ([§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -11972,8 +11972,17 @@ anchor covers. There is no switch and no fallback.
   that large, and whether one would read as an integer or as a double does not arise.
 - **A refused record is counted**, by kind: `refused_records()` and
   `mycelium_agentfacts_records_refused_total{record="document"|"field"}`, whatever the reason: forged, altered, signed
-  over another form, or not decodable. It is a rate of reads, not a number of records.
+  over another form, not decodable, or at another field's key. It is a rate of reads, not a number of records.
 - **The domain board serves the value the verified bytes say**, always: `2` for a signed `2.0`.
+- **A field is read only at the key its owner wrote it under.** The last part of `facts/{node}/{field}` must be the signed
+  name, and the node part a node id in its one spelling, whose trusted keys verify the field. A genuine field copied to
+  another key was read before, and could take the place of the owner's newer value; it is absent and counted now.
+  **Not covered:** an older genuine value of the same field, put back at its own key, is read until it is older than the
+  reader's `ttl_ms`.
+- **A trace event's knowledge record is over RFC 8785 bytes** (`mycelium-reason`, feature `knowledge`). `observation`'s
+  body, which its record id covers, was `serde_json`'s rendering. The packed HLC in it, always past 2^53, is now a string
+  of 16 hex digits, as in the trace's log key, so **every such id changes**. An event whose `detail` holds a number of 2^53
+  or more is refused, `TraceAdapterError::UnsafeNumber`, and `observations` skips and counts it.
 - **An anchor must name `"form":"raw"`.** `verify_anchor` answers `AnchorVerifyError::NoForm` for one that names none
   (mycelium-reason 0.12.x and earlier) and `UnknownForm` for one that names another, never `Mismatch`, so neither reads as
   a run that changed. `anchor()` still seals the name: it is what tells the two apart.
@@ -11995,7 +12004,8 @@ anchor covers. There is no switch and no fallback.
 
 The other way, a 3.0 fetcher reads what a 2.x domain serves only where the two renderings are the same bytes: a 2.46
 signer's JCS signature is in a member 3.0 does not read. Most documents are such, since the node composes them from text
-and small integers; a capability schema holding `2.0` or `1e-6` is not.
+and small integers; a capability schema holding `2.0` or `1e-6` is not. **The cost:** such a 2.46 domain reads as
+unverified, and counted, at a 3.0 fetcher until it upgrades.
 
 **Why.** `serde_json`'s rendering is not a standard and changed in 1.0.157 (§201), so a signature over it holds only
 between two builds that render alike. A signer promises its own bytes; with one form, every verifier rebuilds the same
@@ -12011,8 +12021,8 @@ Then watch `mycelium_agentfacts_records_refused_total`: it should stay flat. If 
 record is forged. Move a dashboard off the removed metric. Check a trace anchor sealed by mycelium-reason 0.12.x with that
 release, or seal the run again.
 
-- ***Check:*** `cargo test -p mycelium-agentfacts --lib -- serde_json_form one_signature never_appears_in_verified_bytes`;
-  `cargo test -p mycelium-reason --features compliance --lib -- anchor trace_digest`.
+- ***Check:*** `cargo test -p mycelium-agentfacts --lib -- serde_json_form one_signature never_appears_in_verified_bytes copied`;
+  `cargo test -p mycelium-reason --features compliance,knowledge --lib -- anchor trace_digest rfc_8785 unsafe_number`.
 - **Code:** `mycelium-agentfacts/src/lib.rs` (`jcs_canonical`, `SignedFacts::verified_bytes`, `refused_records`),
-  `src/crdt.rs` (`SignedField::verified_value`, `domain_facts`); `mycelium-reason/src/trace.rs` (`trace_digest`,
-  `verify_anchor`).
+  `src/crdt.rs` (`SignedField::verified_at`, `domain_facts`); `mycelium-reason/src/trace.rs` (`trace_digest`,
+  `verify_anchor`), `src/knowledge.rs` (`observation`).

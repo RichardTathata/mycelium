@@ -48,7 +48,7 @@ every node that reads it.
   `call_tool(…, grant=…)` / `callTool(…, { grant })`, which proves possession with the same key
   (`ClientSigner.prove_possession` / `provePossession`, over the grant's canonical bytes — the vector
   `tests/fixtures/possession/vector.json`, checked in Rust, jest and pytest; the proof binds the gateway's mandate
-  digest — members by UTF-8 bytes, TypeScript `mandateArgumentsDigest` — not the signature's JCS digest)
+  digest, TypeScript `mandateArgumentsDigest`: RFC 8785, the digest the signature binds too)
   ([`mcp.py`](../../mycelium-py/src/mycelium/mcp.py), [`mcp.ts`](../../mycelium-ts/src/mcp.ts)).
 - `the_mcp_door_carries_a_client_signature_refuses_an_unsigned_one_and_needs_an_issuer`, in
   [`src/agent/client_sig_tests.rs`](../../src/agent/client_sig_tests.rs), runs a signed call through `/mcp`.
