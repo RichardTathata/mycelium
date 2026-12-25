@@ -596,7 +596,7 @@ fn respond(ctx: &TaskCtx, request: &RpcRequest, result_bytes: Bytes, lane: bool)
 
 /// Core `rpc_call` logic operating on [`TaskCtx`] directly — **the node's own action**.
 ///
-/// On a node that promises envelopes (a gateway in the secure profile,
+/// On a node that promises envelopes (a gateway,
 /// [`gateway_caller::promises_envelopes`](super::gateway_caller::promises_envelopes)) the payload
 /// is wrapped in the node's signed *self* envelope first, so a provider can tell this call from a
 /// raw gateway emission shaped like one (review finding 1). [`ServiceHandle::rpc_call`](crate::ServiceHandle::rpc_call) delegates

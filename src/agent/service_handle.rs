@@ -101,11 +101,10 @@ impl ServiceHandle {
     /// gateway door uses, for a route a companion mounts with `with_http_routes`.
     ///
     /// `caller` is what the auth layer resolved for the HTTP request (axum's
-    /// `Extension<ResolvedPrincipal>`). Under `gateway_caller_profile = secure` the call carries the
+    /// `Extension<ResolvedPrincipal>`). The call carries the
     /// client's signed caller context, so the provider's `request_principal` is
     /// `Client(<the bearer's principal>)` — never this node; with no context to carry it is refused
-    /// (`GatewayDispatchError::MissingContext`) rather than dispatched as the node. Under `legacy` it
-    /// is a bare frame, as `rpc_call` was before item 7. A protected kind through this path still
+    /// (`GatewayDispatchError::MissingContext`) rather than dispatched as the node. A protected kind through this path still
     /// needs [`GossipAgent::gateway_preflight`](crate::GossipAgent::gateway_preflight) first, as
     /// `/mcp` and `/a2a` run it.
     #[cfg(feature = "gateway")]

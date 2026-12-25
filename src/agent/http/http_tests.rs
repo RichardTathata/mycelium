@@ -168,7 +168,7 @@ async fn the_raw_kv_routes_refuse_governance_intents() {
     assert_eq!(r.status(), 403, "the quorum door");
     assert!(agent.kv().get("sys/govern/timing").is_none(), "nothing was written");
     // The third review of #544: the consensus door wrote the raw key too, and the doors reached every
-    // other key the substrate owns — a planted caller-context marker fails a secure gateway's check
+    // other key the substrate owns — a planted caller-context marker fails a gateway's check
     // open; a forged commit or a deleted acceptor record undoes consensus.
     #[cfg(feature = "consensus")]
     {

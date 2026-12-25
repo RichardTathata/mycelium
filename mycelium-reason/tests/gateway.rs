@@ -242,7 +242,7 @@ async fn start_gateway_node_with(
 
 /// **The façade dispatched protected `llm.invoke` as the node.** `/gateway/reason/route` and
 /// `/gateway/reason/v1/chat/completions` never read the principal the gateway's auth layer resolved
-/// and called `rpc_call` — the node's own action — so under `gateway_caller_profile = secure` the
+/// and called `rpc_call` — the node's own action — so the
 /// provider saw `node:{gateway}` as the caller, not the HTTP client, and `gw.caller_profile`'s promise
 /// (the provider sees the client as the caller) did not hold on these two routes while it held on
 /// `/gateway/llm/call`. Now both route the resolved principal into the router's dispatch
@@ -253,10 +253,7 @@ async fn the_facade_dispatches_as_the_http_client_not_the_node() {
     use mycelium::RequestPrincipal;
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(FsBlobStore::open(dir.path()).unwrap());
-    let (agent, _base, http_port) = start_gateway_node_with(store, Some("mesh-key"), |cfg| {
-        cfg.gateway_caller_profile = mycelium::GatewayCallerProfile::Secure;
-    })
-    .await;
+    let (agent, _base, http_port) = start_gateway_node_with(store, Some("mesh-key"), |_| {}).await;
     let url = format!("http://127.0.0.1:{http_port}/gateway/reason");
     let http = reqwest::Client::new();
 

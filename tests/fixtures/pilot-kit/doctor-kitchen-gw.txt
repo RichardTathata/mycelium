@@ -37,7 +37,7 @@ enforced: gw.not_open, gw.exposed_closed, gw.extra_routes_auth, gw.token_tables,
   fed.clock_agreement: not_verifiable_here — both domains' time-sync monitoring; a credential's window is wall-clock across the edge (`federation::edge` module doc) → docs/operations/federation.md → matrix: Cross-domain access (federated domains) (CC6)
 confinement: unmet: audit_sink
 persistence: data/kitchen-gw/kv — exists
-effective configuration (90 fields):
+effective configuration (89 fields):
   bind_address = "127.0.0.1"   # default
   bind_port = 7971   # file
   bootstrap_peers = []   # default
@@ -55,7 +55,6 @@ effective configuration (90 fields):
   epidemic_extra_peers = 3   # default
   gateway_allow_unauthenticated = false   # default
   gateway_auth_token = unset   # default
-  gateway_caller_profile = "secure"   # default
   gateway_cors_origins = []   # default
   gateway_identity_issuer = "kitchen"   # file
   gateway_named_tokens[0].name = "planner"   # env

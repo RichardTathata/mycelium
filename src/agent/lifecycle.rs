@@ -1410,7 +1410,7 @@ impl GossipAgent {
         // precondition for routing traffic to a node that already serves. Set here so *every* started
         // node reports ready; capability advertisement remains an independent, incremental gossip.
         self.task_ctx.soft_state_advertised.store(true, Ordering::Release);
-        // Item 7 (gateway caller identity): publish the caller-context marker. A secure-profile
+        // Item 7 (gateway caller identity): publish the caller-context marker. A
         // gateway dispatches to this node only because this key exists — it says "my RPC receive
         // path strips and verifies the `GatewayCaller` envelope". Self-owned under the `sys/`
         // tripwire. Written by every node, gateway or not: any node can serve a tool or a skill.
@@ -1473,13 +1473,6 @@ impl GossipAgent {
                     }
                 }
             });
-            if self.config.gateway_caller_profile == crate::config::GatewayCallerProfile::Legacy {
-                warn!(
-                    "gateway_caller_profile = legacy: gateway-originated calls run under this node's \
-                     identity (providers cannot tell the client from the node). For a rolling-upgrade \
-                     window only — switch to `secure` once every provider publishes sys/caller-context/."
-                );
-            }
         }
         // Item 1 PR 4b: serve the persisted-by-peer query. Registered by every node, gateway or
         // not — any node can hold a replica, so any node may be asked. The loop ends on its own
