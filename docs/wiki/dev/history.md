@@ -22,6 +22,17 @@ As of 2026-06-21 all v1.x/v2.0 engineering plans were shipped. Since then, **Leg
 The three-verb operator spine — **localize** (`/fleet`) · **explain** (`/explain`) · **diagnose**
 (`/diagnose`) — is shipped, tested, and documented for both audiences.
 
+## v2.46.0 release — 2026-12-25 (tag `v2.46.0`) — an unsigned grant decision refused, AgentFacts signed over RFC 8785
+
+A **MINOR** cut from `main` at `7bcbd67d` (#1166) on `release-v2.46.0`. Ten pull requests merged since v2.45.0.
+**Grants:** a decision or revocation without its decider's signature is refused `403 decision_unsigned`, whichever scope
+the bearer holds (identity-and-lifecycle §9 O6, #1068: #1165 the Eve smoke signs, #1166 the refusal, §259); the grants
+stream's `issuer` is the decider alone. **AgentFacts:** signed over RFC 8785 beside the legacy form for one release, a
+number of 2^53 or more refused by name (#1104, #1164, §258); refusing the legacy form is the release after.
+**Docs, tests and gates:** `check-lock-order.py` and `check-identifiers.py` gate the wiki against the code (#1147);
+`/doc-coverage` rebuilt (#1145); the brand kit and the docs prototype in it (#1150, #1151, #1142); two flakes that were
+the test's or the demo's own race (#1162, #1163). Upgrade notes `deprecations.md` §258, §259.
+
 ## v2.45.0 release — 2026-12-24 (tag `v2.45.0`) — SR5's refusal, AgentFacts over RFC 8785, a split decision detected
 
 A **MINOR** cut from `main` at `3df8e75c` (#1097) on `release-v2.45.0`. 50 pull requests merged since v2.44.0

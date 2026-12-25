@@ -9,6 +9,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.46.0] — 2026-12-25
+
+**A MINOR. Wire v12, unchanged: a rolling upgrade from 2.45.** What an operator does:
+
+- **Every supervisor that decides grants needs a certificate and a `signer`.** An unsigned decision is refused from this
+  release (`deprecations.md` §259, which gives the order). *Check:* `grant_decisions_unsigned` on `GET /stats` stays flat
+  while grants are being decided.
+- **AgentFacts: upgrade every signer, every node that serves a domain board and every reader before the release after
+  this one**, which refuses the legacy form (§258).
+
+**Source breaks**, each named by the compiler: `SignedFacts` and `SignedField` built by struct expression; under
+`-D warnings`, a call to the deprecated `publish_field` or `signed_agent_facts` (§258).
+
+A consent principal cannot sign a revocation with what ships (#1167): give the revocation to a service principal.
+
 ### Added
 
 - **AgentFacts are signed over RFC 8785, beside the legacy form for one release** (2026-12-25, #1104, `deprecations.md`
