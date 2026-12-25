@@ -978,7 +978,8 @@ except OSError as e:
         let actx = ActivationCtx { install_token: 1, trace: None };
         // One hook for every run, as one stem's provisioner holds it.
         let h = hook(vec![confined(sh(&cmd), Vec::new(), profile.clone())], Default::default());
-        assert!(h(&pack_entry(), &s.placed, &actx).is_ok(), "the first run may rewrite its writable {{dir}}");
+        let first = h(&pack_entry(), &s.placed, &actx);
+        assert!(first.is_ok(), "the first run may rewrite its writable {{dir}}: {first:?}");
         assert!(std::fs::symlink_metadata(s.root.join("placed/models")).unwrap().file_type().is_symlink(), "the plant");
         let got = h(&pack_entry(), &s.placed, &actx);
         assert!(got.is_err(), "the same stem's next run must not read through the planted symlink: {got:?}");

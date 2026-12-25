@@ -34,8 +34,7 @@ them to every new papaya call site, and rule 3 is the library's own defect on 0.
    `mycelium-core` (`HashSetRef`). Lift the ban with the move to papaya 0.2.x (`rust-ecosystem-watch.md` W8).
 
 Reference implementations: `get_or_spawn_writer` (claim-by-sentinel, spawn outside the
-closure), `ShardedSeen::evict_below` (conditional remove), `kv_quorum::{install_tracker,
-remove_tracker}` (copy-on-write + identity-checked removal), `helpers::merge_peer_keys`
+closure), `ShardedSeen::evict_below` (conditional remove), `helpers::merge_peer_keys`
 (union recomputed inside `compute` — the prior get-clone-modify-insert lost ~87% of retained
 keys under concurrent rotation merges; gate:
 `concurrent_merges_for_one_node_never_drop_a_key`). `store::subscribe_prefix_watch` (a read-then-subscribe confirmed by

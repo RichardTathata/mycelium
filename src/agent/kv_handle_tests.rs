@@ -1,11 +1,9 @@
-//! `GossipAgent`-driven tests for [`KvHandle`](mycelium_core::KvHandle) and the
-//! [`KvQuorumExt`](crate::KvQuorumExt) overlay.
+//! `GossipAgent`-driven tests for [`KvHandle`](mycelium_core::KvHandle) and `set_with_replica_sync`.
 //!
 //! The handle itself lives in `mycelium-core` (v2 M3); these exercise it through a
-//! live `GossipAgent`, and the `set_with_min_acks` cases additionally cover the
-//! upper-crate quorum-durability extension.
+//! live `GossipAgent`.
 
-use crate::{GossipAgent, GossipConfig, KvQuorumExt, NodeId};
+use crate::{GossipAgent, GossipConfig, NodeId};
 use bytes::Bytes;
 use std::{sync::Arc, time::Duration};
 
@@ -198,18 +196,7 @@ fn gossip_channel_capacity_respected() {
     assert!(!a.kv().set("k1", b"v2".to_vec()), "second send to same shard fails");
 }
 
-// ── set_with_min_acks (KvQuorumExt) ───────────────────────────────────────
-
-// Pins the deprecated verb's behaviour on purpose: it still ships, so what it does still
-// needs a test. `set_with_replica_sync` is the replacement and has its own gates.
-#[allow(deprecated)]
-#[tokio::test]
-async fn set_with_min_acks_zero() {
-    let a = make_agent();
-    let r = a.kv().set_with_min_acks("sq-key", b"val".to_vec(), 0, Duration::from_secs(5)).await;
-    assert_eq!(r, Ok(0));
-    assert_eq!(a.kv().get("sq-key"), Some(Bytes::from_static(b"val")));
-}
+// ── set_with_replica_sync ─────────────────────────────────────────────────
 
 /// Item 1 PR 4b — **the flip**. This replaces
 /// `a_peer_holding_the_write_still_produces_no_acknowledgement`, the pin PR 4a planted to record a
@@ -387,20 +374,6 @@ async fn an_acknowledged_replica_still_holds_the_record_after_restart() {
     b2.shutdown().await;
     let _ = std::fs::remove_dir_all(&base_a);
     let _ = std::fs::remove_dir_all(&base_b);
-}
-
-// Pins the deprecated verb's behaviour on purpose: it still ships, so what it does still
-// needs a test. `set_with_replica_sync` is the replacement and has its own gates.
-#[allow(deprecated)]
-#[tokio::test]
-async fn set_with_min_acks_timeout_no_peers() {
-    use crate::agent::kv_quorum::QuorumError;
-    let a = make_agent();
-    let r = a.kv().set_with_min_acks("sq-key2", b"val".to_vec(), 1, Duration::from_millis(50)).await;
-    match r {
-        Err(QuorumError::Timeout { acks_received }) => assert_eq!(acks_received, 0),
-        Ok(n) => panic!("expected Timeout, got Ok({n})"),
-    }
 }
 
 // ── Log overlay ───────────────────────────────────────────────────────────

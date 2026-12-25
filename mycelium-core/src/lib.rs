@@ -92,4 +92,3 @@ pub use kv_handle::{KvHandle, LogEntry};
 pub use mesh_handle::MeshHandle;
 pub use node_id::NodeId;
 pub use schema_handle::{SchemaError, SchemaHandle, SchemaPublishResult};
-pub use store::{QuorumObserver, QuorumTrackerList};

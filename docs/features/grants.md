@@ -581,8 +581,7 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
 - The pending request is a KV record under a route-owned namespace (`grant/`), appended to the node's WAL where the
   node persists: the raw KV routes refuse it — a write, a read of its value and a listing of its names alike — a supervisor on another node sees it by gossip, and an agent that asks
   again for the same tool and digest while the request stands and is unconsumed waits on it rather than asking twice.
-- **Veto, not grant:** `require_approval_for` approves on silence and is labelled so in `strength_report()`; its
-  `ApprovalTimedOut` variant was never produced and is deprecated (`deprecations.md` §59).
+- **Veto, not grant:** `require_approval_for` approves on silence and is labelled so in `strength_report()`.
 - **The `grant` fault class** ([`run`](../../src/faults/grant.rs); `mycelium test --faults grant <units-dir> --config
   <node.toml>`, one of the [fault classes](../guide/00-concepts.md#test-faults)) — adopter-surface X3's exit on the
   declaration's own fleet, and the one-hour job's step 4. It exercises

@@ -210,8 +210,8 @@ impl GossipAgent {
     /// Everything `start()` refuses or warns about before it binds a port or writes its state to disk, in the order
     /// `start()` does it: `validate()`, the tables a build cannot enforce (v2.18.1's class), the OIDC
     /// issuer against the egress list, the credential bindings read into the gate, an audit sink without
-    /// `[tls]`, an audit head journal that does not read (#1074), the gateway's exposure (post-360 row P1),
-    /// the retired `kv_require_signed_frames`. It touches two journals `start()` would refuse: the audit head
+    /// `[tls]`, an audit head journal that does not read (#1074), the gateway's exposure (post-360 row P1).
+    /// It touches two journals `start()` would refuse: the audit head
     /// journal is only read; `[authority]`'s epochs journal is read and checked for writing (an existing file
     /// opened for append and closed, or a probe file created and removed in the nearest existing directory above a
     /// missing one). One
@@ -606,17 +606,6 @@ impl GossipAgent {
                     super::guarantee::GATEWAY_CREDENTIALS,
                 ),
             });
-        }
-        // Post-360 plan row F2: `kv_require_signed_frames` is retired. A TLS node refuses unsigned KV
-        // frames whatever it says, and without `[tls]` nothing is signed (#611's review, finding 9).
-        // Accepted, so a 2.33 configuration starts, and said once (`deprecations.md` §40).
-        if self.config.kv_require_signed_frames_is_inert() {
-            tracing::warn!(
-                tls = self.config.tls.is_some(),
-                "start: kv_require_signed_frames is retired and has no effect — a TLS node refuses unsigned KV \
-                 frames and bare (pre-2.33) KV signatures unconditionally since 2.34.0, and without [tls] nothing \
-                 is signed; remove it from the configuration (docs/guide/deprecations.md §40)"
-            );
         }
         Ok(())
     }

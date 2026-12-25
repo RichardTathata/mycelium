@@ -369,19 +369,6 @@ impl ConsensusHandle {
             .await
     }
 
-    /// Deprecated alias for [`cluster_propose`](Self::cluster_propose) — renamed 2026-07-10 so the
-    /// consensus method matches its scope (`SignalScope::Cluster`). Will be removed in a future
-    /// release.
-    #[deprecated(since = "2.1.0", note = "renamed to `cluster_propose` (matches SignalScope::Cluster)")]
-    pub async fn system_propose(
-        &self,
-        slot:   &str,
-        value:  Bytes,
-        config: ConsensusConfig,
-    ) -> ConsensusResult {
-        self.cluster_propose(slot, value, config).await
-    }
-
     /// Proposes `value` for `slot` requiring independent quorum from each group in `groups`.
     ///
     /// Commits only when **all** specified groups individually reach their configured quorum

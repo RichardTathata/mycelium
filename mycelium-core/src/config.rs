@@ -2065,36 +2065,6 @@ pub struct GossipConfig {
     #[serde(default = "default_require_identity_proofs")]
     pub require_identity_proofs: bool,
 
-    /// **Retired — a no-op since post-360 plan row F2** (`docs/guide/deprecations.md` §40). Accepted
-    /// (TOML and `GOSSIP_KV_REQUIRE_SIGNED_FRAMES`) so a 2.33 configuration still loads; `start()` warns
-    /// once when it is `true`. An explicit `false` is indistinguishable from the default and is **not**
-    /// an opt-out: nothing restores row F's window. Removal is on the 3.0.0 ledger.
-    ///
-    /// What it used to choose, and what is now unconditional: under `[tls]` a node signs every KV write
-    /// it originates (`WireMessage::SignedData`, signature over `mycelium.kv/update/1 ‖ len ‖
-    /// canonical`, signer bound to the update's sender), and **a TLS node refuses an unsigned KV `Data`
-    /// frame and a bare (pre-2.33, untagged) KV signature** — counted as `kv_unsigned_frames_refused`
-    /// and `kv_untagged_signatures_refused` on `GET /stats`. Row F (2.33.0) accepted both for one
-    /// release unless this was `true`; row F2 refuses them whatever it says. The guarantee report
-    /// resolves the refusal as `mesh.signed_writes`, `enforced` wherever `[tls]` is. Without `[tls]`
-    /// nothing is signed and nothing is refused — the plaintext posture is unchanged.
-    ///
-    /// **Exempt:** two unsigned frames only, each because it authenticates itself — a sealed identity
-    /// record (its proof verifies under a key in its own history and, when this node holds keys for the
-    /// node, under one of those, and its history contains every key held or stored for it; a replayed
-    /// superseded record is refused and counted, `kv_identity_stale_refused`), and a CA-verified
-    /// certificate record (`sys/identity-cert/{n}/{key}`, row Q) — both
-    /// `connection::self_authenticating_identity`, counted as `kv_identity_exempt_frames`. A bare
-    /// identity record, a proof alone or any tombstone is refused like any unsigned frame. With
-    /// `require_identity_proofs` off (an explicit opt-out since row S) a member can still write another's identity under its own
-    /// signature (detected by the anchor tripwire, not prevented). **Not covered:** anti-entropy. A
-    /// `StateResponse` entry carries no author and no signature, and is applied by LWW — the refusal is
-    /// bypassable there (`docs/threat-model.md` Boundary A); closing it needs entries that carry their
-    /// origin's signature, a wire change.
-    #[serde(default)]
-    #[deprecated(since = "2.34.0", note = "a no-op since post-360 row F2: a TLS node refuses unsigned KV frames unconditionally (docs/guide/deprecations.md §40)")]
-    pub kv_require_signed_frames: bool,
-
     /// Gateway caller identity profile (item 7). `Secure` (default): every gateway-originated
     /// dispatch carries an auth-layer-constructed, node-attested `GatewayCaller`, and a provider
     /// that cannot enforce it is refused explicitly. `Legacy`: the pre-item-7 node-as-caller
@@ -2649,8 +2619,6 @@ impl Default for GossipConfig {
             gateway_accept_unnamed_decisions: false,
             gateway_identity_issuer:       None,
             require_identity_proofs:       true,
-            #[allow(deprecated)]
-            kv_require_signed_frames:      false,
             gateway_caller_profile:        GatewayCallerProfile::Secure,
             protected_rpc_kinds:           Vec::new(),
             gateway_mint_call_mandates:    false,
@@ -2702,15 +2670,6 @@ fn persistence_base_path_problem(base: &std::path::Path) -> Option<&'static str>
 }
 
 impl GossipConfig {
-    /// `kv_require_signed_frames` set, where it can change nothing. Since post-360 row F2 that is
-    /// everywhere: a TLS node refuses an unsigned frame whatever it says, and without `[tls]` nothing is
-    /// signed, so nothing can be told apart (#611's review, finding 9). `start()` warns; it does not
-    /// refuse — a 2.33 configuration that set it still starts (`docs/guide/deprecations.md` §40).
-    #[allow(deprecated)]
-    pub fn kv_require_signed_frames_is_inert(&self) -> bool {
-        self.kv_require_signed_frames
-    }
-
     /// A self-sizing configuration (WS-C M8): [`Default`] with every formula-driven
     /// tuning field set to its `0` "auto" sentinel, so `GossipAgent::new` derives them
     /// from the cluster-size estimate. Use this to deploy a cluster of any size without
@@ -3479,7 +3438,6 @@ impl GossipConfig {
     ("GOSSIP_RATE_AGGREGATE_THRESHOLD_FPS", "rate_aggregate_threshold_fps"),
     ("GOSSIP_EMERGENT_DETECTORS", "emergent_detectors_enabled"),
     ("GOSSIP_REQUIRE_IDENTITY_PROOFS", "require_identity_proofs"),
-    ("GOSSIP_KV_REQUIRE_SIGNED_FRAMES", "kv_require_signed_frames"),
     ("GOSSIP_MEMBERSHIP_COOLDOWN_SECS", "membership_cooldown_secs"),
     ("GOSSIP_GATEWAY_IDENTITY_ISSUER", "gateway_identity_issuer"),
     ("GOSSIP_GATEWAY_CALLER_PROFILE", "gateway_caller_profile"),
@@ -3742,11 +3700,6 @@ impl GossipConfig {
                     reason: format!("GOSSIP_REQUIRE_IDENTITY_PROOFS={other:?} is not one of true/false/1/0/yes/no"),
                 }),
             };
-        }
-        // Retired (row F2, `deprecations.md` §40): still read, so `start()` can say it does nothing.
-        if let Ok(v) = env::var("GOSSIP_KV_REQUIRE_SIGNED_FRAMES") {
-            #[allow(deprecated)]
-            { self.kv_require_signed_frames = matches!(v.as_str(), "1" | "true" | "TRUE" | "yes"); }
         }
         if let Ok(v) = env::var("GOSSIP_MEMBERSHIP_COOLDOWN_SECS") {
             self.membership_cooldown_secs = Some(v.parse().map_err(GossipError::Parse)?);
@@ -4892,21 +4845,6 @@ mod tests {
         set_test_env(&_lock, var, Some("openai|api.openai.com|bearer"));
         let err = GossipConfig::default().apply_env_overrides().expect_err("a malformed entry refuses");
         assert!(format!("{err}").contains("egress_credentials"), "{err}");
-    }
-
-    /// **`kv_require_signed_frames` is retired: inert wherever it is set** (post-360 plan row F2). Row F
-    /// read it as inert only without `[tls]` (#611's review, finding 9); since F2 a TLS node refuses an
-    /// unsigned frame whatever it says, so with `[tls]` too it changes nothing, and `start()` says so.
-    /// Seen failing first on 4251d50a: "on with [tls]" was read as enforcing.
-    #[test]
-    #[allow(deprecated)]
-    fn kv_require_signed_frames_is_inert_wherever_it_is_set() {
-        let mut c = GossipConfig::default();
-        assert!(!c.kv_require_signed_frames_is_inert(), "unset: nothing to warn about");
-        c.kv_require_signed_frames = true;
-        assert!(c.kv_require_signed_frames_is_inert(), "set without [tls]: nothing to refuse");
-        c.tls = Some(TlsConfig::default());
-        assert!(c.kv_require_signed_frames_is_inert(), "set with [tls]: the refusal is unconditional, the setting adds nothing");
     }
 
     /// **One rule for blank secrets** (#598's adversarial review, finding 1). A blank token — empty or

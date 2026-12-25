@@ -196,7 +196,7 @@ See [guide 10 — Declaring a unit file](../docs/guide/10-language-bridges.md#de
 
 Fires a signal into the mesh.
 
-- `options.scope`: `"cluster"` (default), `"group:NAME"`, or `"node:IP:PORT"` (`"system"` is a deprecated alias)
+- `options.scope`: `"cluster"` (default), `"group:NAME"`, or `"node:IP:PORT"`
 - Returns the gateway's `ok`: `true` when the signal was handed to local delivery and queued for gossip
   fan-out, `false` when the gossip queue was full (local delivery still occurred). It does not say any
   subscriber ran. Before 0.2.0 this always returned `undefined` (it read a field the gateway never sends).

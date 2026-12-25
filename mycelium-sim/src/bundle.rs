@@ -29,7 +29,7 @@
 
 use crate::trace::{Trace, TraceError};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The assertion that failed, and how to make it fail again.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,11 +226,6 @@ impl Bundle {
         Ok(Self { build, config, trace, witness, attachments, ..Default::default() })
     }
 
-    /// Where a bundle for `name` conventionally lives under `root`.
-    #[deprecated(since = "2.33.0", note = "no caller, test, SDK or document in the repository references it (post-360 hardening row J, 2026-10-12); kept on the 2.x line — open an issue if you use it and it will be undeprecated")]
-    pub fn path_for(root: &Path, name: &str) -> PathBuf {
-        root.join(name)
-    }
 }
 
 /// Why a bundle could not be read or written.
@@ -522,6 +517,7 @@ mod tests {
     }
 
     use super::*;
+    use std::path::PathBuf;
     use crate::trace::{Choice, ChoiceKind};
 
     fn trace() -> Trace {

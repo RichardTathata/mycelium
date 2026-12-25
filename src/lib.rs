@@ -434,7 +434,7 @@ pub use agent::{
     CALLER_CONTEXT_VERSION, PRINCIPAL_ANONYMOUS,
     federation_principal, legacy_token_principal, named_token_principal, node_principal, oidc_principal, positional_token_principal,
     AckResult, CapabilitiesHandle, LogEntry,
-    KvHandle, KvQuorumExt, MeshHandle, QuorumError, ServiceHandle, ShardError,
+    KvHandle, MeshHandle, ServiceHandle, ShardError,
     SchemaError, SchemaHandle, SchemaPublishResult,
     is_protected_kind, companion_kind_scope, companion_kind_family, companion_family_scope, BUILTIN_PROTECTED_RPC_KINDS,
     is_substrate_kind, SUBSTRATE_KINDS, SUBSTRATE_KIND_PREFIXES, HOSTED_CAPABILITY_KIND_PREFIX, HOSTED_CAPABILITY_OPERATION, hosted_capability_of, hosted_capability_call,

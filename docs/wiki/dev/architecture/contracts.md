@@ -70,8 +70,7 @@ SDKs raise a *distinct exception type* for it so it cannot be caught alongside o
 `persistence.rs::golden_fixture_replays_every_released_on_disk_format`) are **executable pins of
 what today's acknowledgements mean**. The discipline they exist for is visible in their own
 history: PR 1 pinned the `>=` propagation rule, and **PR 4a changed that meaning by changing the
-pin** — `observe_counts_only_this_exact_payload` replaced
-`floor_observe_counts_any_update_at_or_after_write_ts`, in the open, in a diff.
+pin**, in the open, in a diff (the verb it pinned went at 3.0.0, and the pin with it).
 
 So the rule for this codebase is: *a PR changes an ack's meaning by changing a pin.* A change that
 alters what a caller may conclude and leaves the floor untouched has not been reviewed — it has
@@ -93,8 +92,8 @@ snapshot of today.
   resource's own authority rejects, by leg, leaving no row; the handler builds the `Composition` from the
   call it receives (`from_caller` on the gateway path, `from_call` over `McpCall` on both doors), and the
   domain leg is carried, not re-verified — [`composed-effect.md`](../../../design/composed-effect.md) §9.
-- **`set_with_min_acks` is `#[deprecated]`** and cannot succeed on today's substrate; the verb that
-  does what its name says is `GossipAgent::set_with_replica_sync`, which **asks** each peer whether
+- **A write acknowledged by peers is `GossipAgent::set_with_replica_sync`** (`set_with_min_acks` could not succeed and
+  went at 3.0.0). It **asks** each peer whether
   it holds the exact operation rather than watching gossip go by. A peer answers `persisted` only if,
   after finding the exact stamp and content in its store, it has **no inbound record between its apply
   and the WAL's channel** and has **skipped no append**, read in that order, and its `fdatasync` then

@@ -28,8 +28,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod crdt;
 mod http;
 mod knowledge;
-#[allow(deprecated)] // re-exported until 3.0
-pub use crdt::publish_field;
 pub use crdt::{
     domain_facts, read_verified_fields, try_publish_field, NodeFacts, SignedField, FACTS_PREFIX,
 };
@@ -513,12 +511,6 @@ pub fn try_signed_agent_facts(agent: &GossipAgent, opts: &FactsOptions) -> Resul
         alg: "ed25519",
         public_key_b64: b64().encode(public_key),
     })
-}
-
-/// [`try_signed_agent_facts`], with every refusal read as `None`.
-#[deprecated(since = "2.46.0", note = "use try_signed_agent_facts, which says why a document was not signed")]
-pub fn signed_agent_facts(agent: &GossipAgent, opts: &FactsOptions) -> Option<SignedFacts> {
-    try_signed_agent_facts(agent, opts).ok()
 }
 
 #[cfg(test)]

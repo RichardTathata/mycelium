@@ -2,10 +2,8 @@
 # `<page> <name>`. A line with a reason after `#` names, on purpose, something that is not this
 # repository's code (a clippy lint, a third-party API or product, a name cited as never built or removed).
 # A line without one is drift: fix the page and delete the line.
-docs/wiki/dev/architecture/contracts.md floor_observe_counts_any_update_at_or_after_write_ts
 docs/wiki/dev/architecture/runtime-invariants.md a_peer_holding_the_write_still_produces_no_acknowledgement
 docs/wiki/dev/architecture/runtime-invariants.md a_request_to_a_pinned_peer_without_a_socket_is_relayed_and_served
-docs/wiki/dev/architecture/runtime-invariants.md floor_observe_counts_any_update_at_or_after_write_ts
 docs/wiki/dev/companions/wiki.md CouncilWikiFormat  # a downstream adopter's codec, not this repository's
 docs/wiki/dev/companions/wiki.md MandateSuperseded
 docs/wiki/dev/companions/wiki.md S3Store  # cited as not built

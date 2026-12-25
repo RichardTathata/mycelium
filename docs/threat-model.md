@@ -71,10 +71,8 @@ An attacker who controls one node process (RCE, stolen host) gains:
   key it carries and chains to the keys the receiver already holds for that node, and whose history
   contains every key held or stored for it, so a replayed pre-rotation record is refused,
   `kv_identity_stale_refused`; first sighting stays trust on first use) and a CA-verified certificate
-  record (row Q), both counted (`kv_identity_exempt_frames`). Row F (2.33.0) made the refusal opt-in
-  for one release (`kv_require_signed_frames`); row F2 retired the setting to a no-op (`deprecations.md`
-  §40). An identity tombstone removes no keys (it used to: one tombstone, unsigned or
-  signed by any member as itself, silenced a member at every receiver). **A member writing its own key
+  record, both counted (`kv_identity_exempt_frames`). No setting changes the refusal. An identity
+  tombstone removes no keys, whoever signs it, so none silences a member at a receiver. **A member writing its own key
   into another's identity** — garbling the victim's sealed record and proof and writing a bare
   `sys/identity/{V}` key list under its *own* signature, a valid frame — **is refused by default** since
   post-360 plan row S (`require_identity_proofs` defaults to `true`): only a sealed record whose proof

@@ -97,9 +97,6 @@ pub mod serve;
 #[cfg(feature = "gateway")]
 pub mod gateway;
 #[cfg(feature = "gateway")]
-#[allow(deprecated)] // `artifact_router` (#1060, `deprecations.md` §243): kept on the 2.x line, re-exported as before
-pub use gateway::artifact_router;
-#[cfg(feature = "gateway")]
 pub use gateway::{artifact_router_with_bindings, ArtifactGateway};
 pub use tools::{
     accept as accept_entry, acceptance_problem, build_entry, kind_from_name, kind_name, list as list_manifest,

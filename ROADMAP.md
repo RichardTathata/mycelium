@@ -191,7 +191,7 @@ The correct response is to redesign it until it complies, or to leave it unbuilt
 ├────────────────────────────────────────────────────────────────────┤
 │  Consensus                                           [COMPLETE]    │
 │  ConsensusEngine · epidemic two-phase voting · OpaqueRecompute     │
-│  group_propose · system_propose · ConsensusResult                  │
+│  group_propose · cluster_propose · ConsensusResult                 │
 │  KV-backed committed slots · ballot loop · opaque-member aware     │
 ├────────────────────────────────────────────────────────────────────┤
 │  Layer 2: Signal / Boundary Mesh                     [COMPLETE]    │
@@ -2578,7 +2578,7 @@ admission), the compliant shape is stated inline rather than assumed.
     | Restart (fresh state) | successor re-acquires the role, starts clean | role/lease key + re-advertise |
     | Resume (keep state) | successor reads durable state from Layer I, drains the durable mailbox | KV snapshot + `mailbox.rs` |
     | Stop | let the capability evaporate, don't re-acquire | absence of a refresh |
-    | Escalate | widen scope along the Layer III ladder | `group_propose` → `system_propose` → `cross_group_propose` |
+    | Escalate | widen scope along the Layer III ladder | `group_propose` → `cluster_propose` → `cross_group_propose` |
     | Containment scope (the tree) | signal admission boundary / group scope (flat, nested) | `Boundary::admits` |
     | OneForOne / AllForOne | per-role recovery / coordinated restart at an agreed epoch | former free; latter a consensus round |
 

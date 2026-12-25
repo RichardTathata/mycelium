@@ -104,12 +104,11 @@ async fn fuel_budget_bounds_a_component_invocation() {
 }
 
 #[tokio::test]
-// SR8 (deprecations.md §239): `provision_for` is deprecated on 2.x and removed at 3.0.0; this keeps its existing
-// behaviour covered until then. Its install path for new code is `resolve_bound` then `provision`.
-#[allow(deprecated)]
-async fn provision_for_resolves_a_requirement_then_pulls_and_runs_the_match() {
+async fn a_requirement_resolves_then_its_artifact_is_pulled_verified_and_run() {
     // The full M15→M12 path: a requirement (CapFilter) is resolved against an installable
-    // catalog to pick an ArtifactId, which is then pulled + verified + instantiated.
+    // catalog to pick an ArtifactId, which is then pulled + verified + instantiated. The line is unsigned and this
+    // catalogue is the test's own, so it ranks with `resolve_best`; an install from gossiped lines chooses with
+    // `resolve_bound`, which checks.
     let agent = live_agent().await;
     let host = WasmHost::new().expect("engine");
 
@@ -124,19 +123,13 @@ async fn provision_for_resolves_a_requirement_then_pulls_and_runs_the_match() {
     let state = HostState::new(agent.node_id().clone(), "text", agent.kv(), agent.mesh());
 
     // Resolve "I need text/echo" → pick the artifact → pull + verify + instantiate.
-    let mut instance = host
-        .provision_for(&catalog, &CapFilter::new("text", "echo"), &source, state)
-        .expect("provision_for ok")
-        .expect("a catalog entry satisfied the requirement");
+    let line = catalog.resolve_best(&CapFilter::new("text", "echo")).expect("a catalog entry satisfied the requirement");
+    let mut instance = host.provision(&source, &line.artifact, state).expect("pulled, verified and instantiated");
     let out = instance.invoke("run", b"resolved!".to_vec()).expect("no trap").expect("guest ok");
     assert_eq!(out, b"resolved!");
 
-    // A requirement nothing provides → Ok(None), no error (the loop simply doesn't fire).
-    let state2 = HostState::new(agent.node_id().clone(), "text", agent.kv(), agent.mesh());
-    let none = host
-        .provision_for(&catalog, &CapFilter::new("audio", "transcribe"), &source, state2)
-        .expect("provision_for ok");
-    assert!(none.is_none(), "unsatisfiable requirement yields Ok(None)");
+    // A requirement nothing provides resolves to nothing (the loop simply doesn't fire).
+    assert!(catalog.resolve_best(&CapFilter::new("audio", "transcribe")).is_none(), "an unsatisfiable requirement");
 
     agent.shutdown().await;
 }

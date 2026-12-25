@@ -727,19 +727,7 @@ impl InstallableCatalog {
     /// gossip it again with a smaller `size_bytes` (a hint outside the signature), and this may then choose it — a
     /// `Provisioner` shares that residual, which is CR7 item 3's.
     ///
-    /// It reads no publisher binding: it is [`resolve_bound`](Self::resolve_bound) with none. **From 2.45.0 a trusted
-    /// key no binding names is refused** (#1060, `deprecations.md` §243), so with no binding every trusted key is unbound
-    /// and this chooses nothing: it is deprecated for `resolve_bound` with the operator's bindings.
-    #[deprecated(
-        since = "2.45.0",
-        note = "it reads no publisher binding, and a trusted key no binding names is refused from 2.45.0 (deprecations.md §243), so it chooses nothing: call `resolve_bound(filter, trusted, &bindings, reviewers)` with the operator's `PublisherBindings`"
-    )]
-    pub fn resolve_trusted(&self, filter: &CapFilter, trusted: &[[u8; 32]], reviewers: &[[u8; 32]]) -> Option<&InstallableEntry> {
-        self.resolve_bound(filter, trusted, &PublisherBindings::default(), reviewers)
-    }
-
-    /// **The chooser for a hand-wired install**: the checks [`resolve_trusted`](Self::resolve_trusted) describes, **with
-    /// the operator's publisher bindings** (SR5): a line is chosen only where its signer is bound to the line's namespace
+    /// **With the operator's publisher bindings** (SR5): a line is chosen only where its signer is bound to the line's namespace
     /// or name — a signer bound elsewhere, or **a trusted key `bindings` does not name** (refused from 2.45.0, #1060,
     /// `deprecations.md` §243: an unbound key has promised no namespace), is never chosen; and where a bound key holds a
     /// line for the filter's `ns/name`, only the lines of the bound key that comes first in `trusted` are candidates —
@@ -1410,8 +1398,8 @@ mod d20_tests {
     /// `resolve_best` over the same catalogue picks the cheapest of them (it checks nothing). A proposal a listed
     /// reviewer accepted is loadable and so may be chosen; an empty trust list chooses nothing (fail closed); a line in
     /// a name or namespace the provisioner refuses for every node (the shadow lane's, the substrate's) is never chosen.
-    /// #1060 moved it from `resolve_trusted` (deprecated: with no binding every key is unbound, so it chooses nothing,
-    /// `an_unbound_trusted_publisher_is_refused_at_every_door`) to `resolve_bound`, the publisher bound to `route`.
+    /// The publisher is bound to `route`; an unbound key chooses nothing
+    /// (`an_unbound_trusted_publisher_is_refused_at_every_door`).
     #[test]
     fn resolve_bound_never_returns_an_unsigned_or_unaccepted_line_even_when_cheaper() {
         let publisher = SigningKey::from_bytes(&[3u8; 32]);

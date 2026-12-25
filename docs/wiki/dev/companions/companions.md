@@ -82,7 +82,7 @@ via wasm-host).
   `object_store` adapter (S2; S3 in CI, GCS only against a real bucket — S3 ◐), fuel by publisher
   (F1/D19 — `FuelPolicy`; a trap poisons a wasmtime instance, so the serve loop replaces it),
   proposed → shadow → accept (F2/D20 — manifest v2, the `{name}.shadow` lane), the gateway publish door
-  (A3, `artifact_router`, feature `gateway`), declared blob activation (D21, `[[activation]]`,
+  (A3, `artifact_router_with_bindings`, feature `gateway`), declared blob activation (D21, `[[activation]]`,
   `activation.rs`, re-probed off the provisioner's lock; confined under an `[activation.confine]` profile
   or refused, never run unconfined — post-360 row M, `activation_sandbox.rs`,
   [security](../security.md#the-wasm-hosts-doors-2026-10-10-pr-586)) and declared model serving (D22,

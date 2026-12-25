@@ -350,14 +350,6 @@ impl FederationClient {
         self.egress.get().is_none_or(|p| p.permits_url(base_url))
     }
 
-    /// How long a minted credential is valid for. Must be within the partner's
-    /// `CallPolicy::max_lifetime` or every call is `LifetimeTooLong`.
-    #[deprecated(since = "2.33.0", note = "no caller, test, SDK or document in the repository references it (post-360 hardening row J, 2026-10-12); kept on the 2.x line — open an issue if you use it and it will be undeprecated")]
-    pub fn with_credential_lifetime(mut self, lifetime: Duration) -> Self {
-        self.credential_lifetime = lifetime;
-        self
-    }
-
     /// Require every catalogue to be signed under the partner's key (item 2 PR 10a). An unsigned,
     /// forged, misaddressed or wrong-domain catalogue is refused and leaves the link `Down`.
     pub fn with_partner_key(mut self, key: [u8; 32]) -> Self {
