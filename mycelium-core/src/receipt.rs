@@ -213,8 +213,8 @@ pub enum LocalDurability {
     /// never established (found while implementing PR 2, 2026-09-15). PR 3's required-sync write is
     /// how a caller demands `OnDisk` instead.
     Buffered,
-    /// Durability was **not established**: the writer was gone, or the write or sync returned an
-    /// error. Never read as "the record is absent".
+    /// Durability was **not established**: the node is configured to persist and its log is not open
+    /// (it was never started), the writer was gone, or the write or sync returned an error. Never read as "the record is absent".
     Failed(String),
     /// No persistence is configured on this node, so nothing was promised and nothing is claimed.
     NotConfigured,

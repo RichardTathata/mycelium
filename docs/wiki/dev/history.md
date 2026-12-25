@@ -1726,7 +1726,7 @@ thing under test rather than in its fixture. **With this the gate is met without
 11): SDK verbs, TLS on the federation edge itself, a hostile network between domains, more than two domains.
 Log: [`.log/2026-09-18-item2-pr10b-docker-two-mesh.md`](.log/2026-09-18-item2-pr10b-docker-two-mesh.md).
 
-## v3 contracts axis — item 5: scoped mandates, PRs 1–5 + D4 + two follow-ons — 2026-09-17/18 (unreleased, #244, #256–#259, #261–#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)
+## v3 contracts axis — item 5: scoped mandates, PRs 1–5 + D4 + two follow-ons — 2026-09-17/18 (unreleased, #244, #256–#259, #261–#263)
 
 Record `docs/design/scoped-mandates.md` (the ADR, #244; log
 [`.log/2026-09-17-item5-pr1-mandates-adr.md`](.log/2026-09-17-item5-pr1-mandates-adr.md)); code `src/mandate.rs` +

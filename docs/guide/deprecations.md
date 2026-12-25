@@ -206,7 +206,7 @@ the notice.
 | 258 | code that calls `publish_field` or `signed_agent_facts`, or builds a `SignedFacts` or `SignedField` by struct expression; a publisher of a field, or a capability schema, holding a number of 2^53 or more; a tool joining `claim` records by id | 2.46.0 (#1104) | call `try_publish_field` and `try_signed_agent_facts`; build with `SignedFacts::from_served` or `SignedField::new`; send such a number as a string; upgrade every AgentFacts signer, every node that serves a domain board and every fetcher before the release that refuses the legacy form | **Partly** — the struct expressions and, under `-D warnings`, the deprecated calls; not the refusal or the record ids ([§258](#258-agentfacts-are-signed-over-rfc-8785-beside-the-legacy-form-a-number-of-253-or-more-is-refused-by-name-2460-1104)) |
 | 259 | every supervisor that issues, refuses or revokes a grant with a bearer alone; a gateway without `[tls]` or `gateway_identity_issuer` whose supervisors decide grants; a supervisor known only through OIDC or a positional token; a gateway that restarts without `[persistence]` and decides requests other nodes created; a dashboard on `grant_decisions_unsigned` | 2.46.0 (#1068) | before upgrading, read `grant_decisions_unsigned` (flat while decisions are answered), give every supervisor a client certificate and pass the SDK's `signer`; run the gateway with `[persistence]`; alert on `grant_decisions_refused.decision_unsigned` | **No** — a refusal at run time ([§259](#259-a-grant-decision-without-its-deciders-signature-is-refused-whichever-scope-the-bearer-holds-2460-1068)) |
 | 247 | an application whose agent asks a grant (`AgentPolicy::require_grant_for`, `transition_invoking`) for a tool name over 1 KiB; a dashboard on `/stats` | 2.45.0 (#1089) | nothing: such a request could never be answered; keep a tool that needs a grant under 1 KiB; read the new `grant_requests_refused` counter | **No** — a refusal at once instead of a wait that ended in the same `GrantNotPresented`, and a new counter ([§247](#247-an-agents-grant-request-for-a-tool-name-over-1-kib-is-refused-at-once-tool_name_too_long-2450-1089)) |
-| 262 | a node whose configuration file names `consensus_votes_to_proposer`, or whose environment sets `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, at any value; code that sets or reads `GossipConfig::consensus_votes_to_proposer`; an operator who opted out because an electorate's voters cannot dial its proposer; a dashboard on the rate of `consensus.vote` signals | 3.0.0 (#874) | delete the key and the variable before upgrading; make an electorate's proposer reachable from its voters; re-baseline `gossip_signals_delivered_total{kind="consensus.vote"}` (about half) | **Yes** for the field; **no** for the file and the environment, which refuse the start by name ([§262](#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874)) |
+| 262 | a node whose configuration file names `consensus_votes_to_proposer`, or whose environment sets `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, at any value; code that sets or reads `GossipConfig::consensus_votes_to_proposer`; an operator who opted out because an electorate's voters cannot dial its proposer; a dashboard on the rate of `consensus.vote` signals | 3.0.0 (#874) | delete the key and the variable before upgrading; make an electorate's proposer reachable from its voters; re-baseline `gossip_signals_delivered_total{kind="consensus.vote"}` (a third to a half less) | **Yes** for the field; **no** for the file and the environment, which refuse the start by name ([§262](#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874)) |
 | 263 | Rust code that names `persisted` in a `ConsensusResult::Committed` pattern or builds the variant; an HTTP client of `POST /gateway/overlay/consistent/set` or `POST /gateway/consensus/cross_group_propose` that reads `"persisted"`; a Python caller of `CommitResult.persisted` or `if result:`; a TypeScript caller of `CommitResult.persisted` | 3.0.0 | the receipt: `cluster_propose_receipt`, `group_propose_receipt`, `cross_group_propose_receipt`, `exclusive_propose_receipt`; `"local_durability"`; `local_durability` / `on_disk`; `localDurability` | **Yes** in Rust and TypeScript; Python raises where the old name or the truth value is used; **no** for a raw HTTP client or plain JavaScript, where the field is absent ([§263](#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -11956,9 +11956,14 @@ proposer loses that remedy: such votes flood, at about 1.7× the group scope's s
 cases). Fix the path or the proposer's connection caps, or propose from a member the others can dial
 ([tuning § electorate routes](../operations/tuning.md#electorate-routes)).
 
-**What you do.** Delete the key and the variable from every node's configuration before starting 3.0.0. Halve what you
-expect of `gossip_signals_delivered_total{kind="consensus.vote"}`, and of the votes' share of
-`individual_flood_fallbacks` and `electorate_route_floods`.
+**What you do.** Delete the key and the variable from every node's configuration before starting 3.0.0. Lower what you
+expect of `gossip_signals_delivered_total{kind="consensus.vote"}` by one signal for each vote admitted. The kind also
+counts phase-1 promises, so that is about a third less at a proposer whose votes are addressed to it, and nearer half in
+a large plain group. Halve the votes' share of `individual_flood_fallbacks` and `electorate_route_floods`.
+
+**Beside a 2.x node**, which 3.0 does not support: each old vote it sends adds one to `consensus_messages_refused.unverified`
+at a 3.0 proposer, and the bound vote beside it is still counted. **Replay:** a recording of a 2.x voter holds a second
+vote that 3.0 does not send, so replaying it here diverges.
 
 **Will the compiler tell me?** Yes for the field; no for a file or the environment, which refuse the start. **Not
 covered:** a program that deserialises `GossipConfig` itself, through neither `GossipConfig::parse_file_text` nor
@@ -11995,11 +12000,14 @@ A check for a disk fault, `if !persisted`, becomes `failed`, not *anything but `
 every node that has no persistence.
 
 **One answer is corrected.** A commit on a node configured to persist whose log is not open, one that was never started,
-read `persisted: true` and `OnDisk`. Nothing had been written. It is `Failed`.
+read `persisted: true` and `OnDisk`. Nothing had been written. It is `Failed`. A KV write's receipt on such a node said
+`NotConfigured`; it is `Failed` too.
 
 **Why Python's truth value raises.** `if result:` meant `persisted is True`. With the field gone, a result with no truth
 value of its own is always true, a failed write included, and nothing would say so. The call still returns only after a
-commit; the error is in reading the answer, not in making it.
+commit; the error is in reading the answer, not in making it. **Do not retry on this `TypeError`: the value is
+committed.** `CommitResult`'s fields are keyword-only, so a test fake that built `CommitResult(True)` fails by name rather
+than setting another field.
 
 **What you do.** Move each reader to the receipt before upgrading: every name in the right-hand column but
 `cross_group_propose_receipt` exists on 2.x. An SDK older than this release reads `None` / `null` for `persisted` from a

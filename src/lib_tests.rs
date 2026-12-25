@@ -13774,6 +13774,17 @@ mod receipt_tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// **The same for a KV write's receipt**: persistence configured and no log open is `Failed`, never *not configured*,
+    /// which says the node promised nothing. Seen failing first (2026-12-25): `NotConfigured`.
+    #[tokio::test]
+    async fn a_kv_write_with_persistence_configured_and_no_wal_open_is_failed() {
+        let (cfg, base) = persistence("no-wal-kv", SyncMode::Flush);
+        let a = agent_with(Some(cfg));
+        let r = a.kv().set_with_receipt(&OperationId::new("op-no-wal"), "receipt/no-wal-kv", b"v".to_vec()).await.expect("applied");
+        assert!(matches!(r.local_durability, LocalDurability::Failed(_)), "nothing reached a disk: {:?}", r.local_durability);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// The keys `dir` would give a restart (its `snapshot.bin` and `wal.bin`, through the production `replay`), read
     /// from a copy so the live writer is undisturbed.
     async fn on_disk_keys(dir: &std::path::Path) -> Vec<String> {

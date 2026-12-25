@@ -658,7 +658,7 @@ class KvReceipt:
         return self.local_durability == "on_disk"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class CommitResult:
     """Outcome of a consensus-backed write (``consistent_set``, ``cross_group_propose``).
 

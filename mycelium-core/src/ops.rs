@@ -741,6 +741,9 @@ pub async fn kv_set_with_receipt(
     // 2026-09-15). The acknowledgement is of the *write*; whether it was also synced depends on the
     // mode, which is what separates `OnDisk` from `Buffered`.
     let local_durability = match ctx.wal.get() {
+        // Configured and not open (a node that was never started): nothing was written, and "not configured" would say
+        // nothing was promised.
+        None if ctx.config.persistence.is_some() => LocalDurability::Failed("persistence is configured and its log is not open: the node is not started".into()),
         None => LocalDurability::NotConfigured,
         Some(wal) => {
             let started = crate::sim_seam::mono_now_ns();

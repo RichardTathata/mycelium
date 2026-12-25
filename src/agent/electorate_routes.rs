@@ -244,7 +244,7 @@ impl ElectorateRoutes {
     }
 }
 
-/// **The group's conditions for a route** (§8.2 point 2), once the listener has checked the switch and the `Group`
+/// **The group's conditions for a route** (§8.2 point 2), once the listener has checked the `Group`
 /// scope (`ConsensusEngine::warm_electorate_route`), beside [`ElectorateRoutes::warm`]'s own (the proposer not already
 /// a forwarding target or pinned; the set's bound): the verified electorate (`g` members, from `electorate_view`; a
 /// plain `grp/` roster is never read, so a group without one opens no route) no larger than `k`; the proposer a member; and the proposer in this node's own view of the membership (`peers`).
