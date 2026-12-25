@@ -45,8 +45,8 @@ pub struct SignedField {
     pub issued_at_ms: u64,
     /// 64-byte Ed25519 signature over the canonical bytes of the tuple `{"f","t","v"}` by the node identity, in either
     /// form ([`FactsForm`]); [`try_publish_field`] signs the legacy form here, for a reader on 2.45 or older. Empty when
-    /// the record has none, so this release reads a field signed over JCS alone.
-    #[serde(default)]
+    /// the record has none, or a malformed one, so this release reads a field signed over JCS alone.
+    #[serde(default, deserialize_with = "absent_if_malformed")]
     pub signature:    Vec<u8>,
     /// The same over the RFC 8785 form, tried first (#1104). An older reader ignores the member; `None` on a field an
     /// older node signed, or an older node's board relayed. A malformed one is read as absent, as on the edge document,
@@ -55,7 +55,7 @@ pub struct SignedField {
     pub signature_jcs: Option<Vec<u8>>,
 }
 
-fn absent_if_malformed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+fn absent_if_malformed<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
     Ok(serde_json::from_value(Value::deserialize(d)?).unwrap_or_default())
 }
 
@@ -159,7 +159,7 @@ impl SignedField {
 
 /// Publish (or update) one self-signed AgentFacts `field` for **this** node. Writes
 /// `facts/{self}/{field}` — gossiped like any KV value, LWW-merged by HLC. Updating the same field again supersedes it
-/// (newest HLC wins); distinct fields never conflict. `Ok` says it is stored here and queued for gossip; see
+/// (newest HLC wins); distinct fields never conflict. `Ok` says it was queued for gossip; an entry already there with a newer stamp still wins. See
 /// [`FactsSignError::NotQueued`] for what the other answer leaves. Signed over both forms ([`FactsForm`]), so a reader on 2.45 or
 /// older verifies it too (#1104). A value holding a number of magnitude 2^53 or more is refused
 /// ([`FactsSignError::UnsafeNumber`]) and nothing is written: only its owner can say how it should be sent, usually as
@@ -446,6 +446,9 @@ mod tests {
         };
         assert_eq!(wire(|m| { m.remove("signature_jcs"); }), Some(FactsForm::Legacy), "an older signer's field");
         assert_eq!(wire(|m| { m.remove("signature"); }), Some(FactsForm::Jcs), "a JCS-only field");
+        assert_eq!(wire(|m| { m.insert("signature".into(), json!(null)); }), Some(FactsForm::Jcs), "a JCS-only field with a null member");
+        assert_eq!(wire(|m| { m.insert("signature".into(), json!("x")); }), Some(FactsForm::Jcs), "a JCS-only field with a malformed member");
+        assert_eq!(wire(|m| { m.remove("signature"); m.remove("signature_jcs"); }), None, "a field with no signature verified");
         for bad in [|m: &mut serde_json::Map<String, Value>| { m.insert("signature_jcs".into(), json!("x")); },
                     |m: &mut serde_json::Map<String, Value>| { m.insert("signature_jcs".into(), json!([256])); },
                     |m: &mut serde_json::Map<String, Value>| { m.insert("signature_jcs".into(), json!(null)); }] {
