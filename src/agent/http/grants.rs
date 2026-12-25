@@ -394,8 +394,16 @@ fn decision_actor_checked(
     })
 }
 
+/// Who issued a grant, from the `purpose` this node writes on it ([`decide_grant`]): the decider alone. A decision a
+/// relay carried is written `grant issued by {decider} (signed, relayed by {relay}) for request …`, and the relay
+/// issued nothing.
+fn purpose_issuer(purpose: &str) -> Option<&str> {
+    let named = purpose.strip_prefix("grant issued by ")?.split(" for request ").next()?;
+    named.split(" (signed, relayed by ").next()
+}
+
 /// One decision at a time per request on this node (#754's review, finding 1): held from before the request is read
-/// until its answer is written (or refused), so a concurrent copy of a decision — signed or not, issue or revoke — is
+/// until its answer is written (or refused), so a concurrent copy of a decision — issue or revoke — is
 /// answered `409 decision_in_flight` while this one runs and `already_answered` / `already_revoked` after it. Two
 /// gateways answering one request at once are not serialised by it (each would sign its own grant), stated.
 struct DecisionClaim<'a> {
@@ -815,7 +823,7 @@ async fn decide_grant_checked(
     if let Some(named) = named
         && named.request_expires_at_ms <= now_ms
     {
-        // `Deny`: the expiry is the decision's own statement — the decider's signed block, or the bearer's own.
+        // `Deny`: the expiry is the decision's own statement — the decider's signed block.
         return Err(GrantRefusal::authority(StatusCode::GONE, "expired", format!("{key} expired at {} by the decision's own block; the agent has refused the call", named.request_expires_at_ms), super::action_evaluator::Verdict::Deny).on_resource(resource));
     }
     if rec["expires_at_ms"].as_u64().is_none_or(|e| e <= now_ms) {
@@ -1076,7 +1084,7 @@ fn grants_stream(
                 // An issued record is the signed grant, whose `purpose` names the issuer; a refusal or revocation names
                 // the issuer itself.
                 let issuer = detail["issuer"].as_str().map(str::to_string).or_else(|| {
-                    detail["mandate"]["purpose"].as_str().and_then(|p| p.strip_prefix("grant issued by ")).and_then(|p| p.split(" for request ").next()).map(str::to_string)
+                    detail["mandate"]["purpose"].as_str().and_then(purpose_issuer).map(str::to_string)
                 });
                 let data = json!({ "key": base, "request": base.rsplit('/').next().unwrap_or_default(), "outcome": outcome, "issuer": issuer, "reason": detail["reason"], "at_ms": detail["at_ms"].as_u64().or_else(|| detail["mandate"]["valid_from_ms"].as_u64()) });
                 if !send_unless_shutdown(&tx, Event::default().event("grant_answered").data(data.to_string()), &mut shutdown).await {

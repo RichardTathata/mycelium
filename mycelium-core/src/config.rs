@@ -1996,8 +1996,8 @@ pub struct GossipConfig {
     pub gateway_consent_principals: Vec<GatewayConsentPrincipal>,
 
     /// **Admit a grant decision that names nothing of what its decider saw** (identity-and-lifecycle I7-S, D2;
-    /// `gateway` + `tls`): a service's signed issue or refusal with no `signed.shown`, or a bearer's unsigned one with
-    /// no `shown`. Default `false`: such a decision is refused by name (`decision_names_nothing`), since the node
+    /// `gateway` + `tls`): a service's signed issue or refusal with no `signed.shown`. An unsigned decision is refused
+    /// whatever this says. Default `false`: such a decision is refused by name (`decision_names_nothing`), since the node
     /// could not tell the request the decider decided from one a member rewrote after it read. `true` admits it for
     /// a rollout, each one answered counted (`/stats` `grant_decisions_unnamed`,
     /// `mycelium_gateway_decisions_unnamed_total`) and warned about. **One release only:** the field is removed in

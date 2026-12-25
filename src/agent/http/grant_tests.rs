@@ -422,7 +422,7 @@ async fn issuing_is_an_action_the_evaluator_decides_and_the_namespace_is_route_o
     assert_eq!(body["error"], "authority_not_established", "{body}");
     assert!(mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{agent_principal}/{request}/issued")).is_none(), "nothing issued");
     let (status, body) = supervisor(http_port, "bob-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_principal}/{request}"), Some(serde_json::json!({"decision": "refuse", "reason": "no"}))).await;
-    assert_eq!(status, 403, "a bystander cannot refuse either: {body}");
+    assert_eq!((status, body["error"].as_str()), (403, Some("authority_not_established")), "a bystander cannot refuse either: {body}");
     assert!(mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{agent_principal}/{request}/refused")).is_none(), "nothing refused");
     // An agent on a node this one holds no key of is no member's: refused by name (a member's agent is served since
     // the second PR, `a_grant_is_issued_at_one_node_for_an_agent_on_another_and_revoked_there`).
@@ -700,7 +700,13 @@ async fn a_grant_is_issued_at_one_node_for_an_agent_on_another_and_revoked_there
     let args = serde_json::json!({"env": "prod", "replicas": 3});
     let (sm2, args2) = (Arc::clone(&sm), args.clone());
     let waiting = tokio::spawn(async move { sm2.transition_invoking("deploy", &args2).await });
-    // The request reaches A by gossip; the supervisor issues at A, whose start fence is up for a request B minted.
+    // The request reaches A by gossip. A cannot vouch for an earlier process and did not mint it, so its start fence
+    // refuses the supervisor's issue until the drift bound after its start (§249, §259); then it is issued.
+    let at_a = format!("grant/{agent_b}/");
+    assert!(until(|| !crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &at_a).is_empty(), Duration::from_secs(10)).await, "B's request reached A");
+    let standing = crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &at_a)[0].0.to_string();
+    let (status, fenced) = supervisor(http_a, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_b}/{}", &standing[at_a.len()..]), Some(serde_json::json!({"decision": "issue"}))).await;
+    assert_eq!((status, fenced["error"].as_str()), (409, Some("decision_predates_start")), "{fenced}");
     crate::agent::grant_test_signer::past_the_start_fence(http_a);
     let request = issue_pending(Arc::clone(&a), http_a, agent_b.clone()).await;
     let mandate = waiting.await.unwrap().expect("B's agent verified A's grant").expect("a grant");
@@ -855,7 +861,9 @@ async fn sse_events(url: String, want: usize, within: Duration) -> Vec<(String, 
 
 /// **The stream reports a request once, then its answer** (the third PR). A supervisor on the stream before the
 /// agent asks sees the request as it lands, with the arguments a human reads; a supervisor connecting after sees the
-/// standing request as a backlog; the issue reaches both as `grant_answered`. Nothing is reported twice.
+/// standing request as a backlog; the issue reaches both as `grant_answered`, its `issuer` the decider alone where a
+/// relay carried the decision (seen failing first: `token:gw/alice (signed, relayed by token:gw/bob)`). Nothing is
+/// reported twice.
 #[tokio::test]
 async fn the_grants_stream_reports_a_request_once_and_then_its_answer() {
     let http_port = alloc_port();
@@ -878,9 +886,14 @@ async fn the_grants_stream_reports_a_request_once_and_then_its_answer() {
     assert_eq!(late[0].1["tool"], "deploy");
     assert_eq!(late[0].1["arguments"], args, "a human reads the arguments");
     let request = late[0].1["request"].as_str().unwrap().to_string();
-    let (status, _) = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_principal}/{request}"), Some(serde_json::json!({"decision": "issue"}))).await;
-    assert_eq!(status, 200);
-    waiting.await.unwrap().expect("granted");
+    // Signed by the supervisor and carried by another bearer: the stream names who decided, never the relay.
+    let path = format!("/gateway/grants/{agent_principal}/{request}");
+    let mut body = Some(serde_json::json!({"decision": "issue", "shown": crate::Shown::from_record(&late[0].1).expect("a block")}));
+    crate::agent::grant_test_signer::sign_body(http_port, "alice", &path, &mut body).await;
+    let (status, answer) = supervisor(http_port, "bob-secret", reqwest::Method::POST, &path, body).await;
+    assert_eq!(status, 200, "{answer}");
+    let grant = waiting.await.unwrap().expect("granted").expect("a grant");
+    assert!(grant.to_string().contains("(signed, relayed by token:gw/bob)"), "the grant names its relay: {grant}");
     let early = early.await.unwrap();
     assert_eq!(early.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), vec!["grant_request", "grant_answered"], "{early:?}");
     assert_eq!(early[0].1["request"], request);

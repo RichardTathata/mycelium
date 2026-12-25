@@ -34,8 +34,8 @@ resource       = "tool:purchase.approve"
 requires_grant = true
 
 # The treasurer as a gateway presents them: a named token's principal is `token:<issuer>/<name>`, and node.toml sets
-# the issuer (`gateway_identity_issuer = "governed-call"`), so a `[authority]` table over this unit admits the
-# treasurer's token at the gateway's grant door. A rule's actor is matched exactly.
+# the issuer (`gateway_identity_issuer = "governed-call"`), so under a `[authority]` table over this unit
+# the treasurer may decide grants, each decision signed with the treasurer's client certificate. A rule's actor is matched exactly.
 [[rule]]
 actor     = "token:governed-call/treasurer"
 operation = "grant.issue"

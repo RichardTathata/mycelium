@@ -22,8 +22,8 @@
 //!   decode. Such a node cannot know what an earlier process answered, so it refuses every **signed issue** the earlier
 //!   process could have admitted: one whose signed time `t` is earlier than this start plus the drift bound ahead (`409
 //!   decision_predates_start`, counted `before_start`). A decider re-signs once the fence has passed — at most the drift
-//!   bound ahead after the start, 300 s at the default. Refusals and revocations (idempotent, or on the denial side) and
-//!   a bearer's unsigned decision (no signature to replay) are not fenced. A memory whose start was never marked
+//!   bound ahead after the start, 300 s at the default. Refusals and revocations (idempotent, or on the denial side)
+//!   are not fenced. A memory whose start was never marked
 //!   fences every signed issue.
 //! - **The fence lifted for a request this process created** (#1068, PR 1; `deprecations.md` §249). No earlier process
 //!   can have answered a request this one created after its start, so a signed issue on it is not fenced — when all

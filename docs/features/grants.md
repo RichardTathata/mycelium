@@ -121,7 +121,7 @@ This feature is turned on in code.
     and a revocation's record carry an unsigned copy, which a member can rewrite; an issue's record carries none.
     A request under a `consent:` holder is answered `409 consent_holder`: a consent principal never holds a grant.
   - **One answer per request** (#754's review): a decision takes a claim on its request at this node before it reads
-    the request and holds it until the answer is written, so concurrent copies of one decision — signed or not, issue or
+    the request and holds it until the answer is written, so concurrent copies of one decision — issue or
     revoke — are answered once; the rest `409 decision_in_flight` while it runs, `already_answered` or
     `already_revoked` after (`concurrent_copies_of_one_decision_are_answered_once`). An issue never writes a checkpoint
     below one already written, so a revocation's stands. **Not serialised:** two gateways answering one request at
@@ -150,7 +150,8 @@ This feature is turned on in code.
   - **Every supervisor needs a certificate to sign with** ([upgrade note](../guide/deprecations.md#259-a-grant-decision-without-its-deciders-signature-is-refused-whichever-scope-the-bearer-holds-2460-1068)): a service principal's
     [client certificate](client-certificates.md), or a person's [consent certificate](consent-certificates.md). A
     supervisor this gateway knows only through OIDC or a positional token has no key it can check, and decides nothing
-    until it has one; so does every supervisor at a gateway without `[tls]` or `gateway_identity_issuer`. A refused
+    until it has one (a consent principal can issue and refuse, and no shipped tool signs its revocation: revoke as a
+    service principal); so does every supervisor at a gateway without `[tls]` or `gateway_identity_issuer`. A refused
     decision is counted under `decision_unsigned` in `/stats` `grant_decisions_refused` and
     `mycelium_grant_decision_refusals_total{code}`; `/stats` `grant_decisions_unsigned` stays at zero.
   - **A decision names what its decider saw** (identity-and-lifecycle I7-S, PR 1; the maintainer's decisions of
@@ -190,7 +191,7 @@ This feature is turned on in code.
     counted (`/stats` `grant_decision_memory.answered_off_record`, `mycelium_grant_decision_memory_refusals_total{reason}`).
     The KV may lack it because a member tombstoned it, the collector removed it, or the node stopped between the
     journal's fsync and the KV write — then the request is answered, with no KV record, until the answer's bound. Every
-    decider is covered — a service's signed decision, a consent decider's, a bearer's unsigned one. The signature is
+    decider is covered — a service's decision and a consent decider's. The signature is
     checked fresh again under the per-request claim, at the instant the memory is read.
     - **A revocation is on the denial side, and the memory never blocks one.** A revocation of a grant this node
       revoked whose `…/revoked` is still in the KV is `409 already_revoked`, as before; one whose `…/revoked` was removed

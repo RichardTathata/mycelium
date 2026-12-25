@@ -273,7 +273,6 @@ const row0 = (await supervisor.grantsPending()).find((r) => r.request === asked0
 const unsigned = await refusal(() => supervisor.grantDecide(row0, "issue"));
 if (!String(unsigned.message).includes("decision_unsigned")) fail(`an unsigned issue: ${unsigned.message}`);
 await supervisor.grantDecide(row0, "issue", { signer: decider });
-if (!g1.grant.mandate.purpose.includes("token:fleet/treasurer")) fail(`the grant names no signer: ${g1.grant.mandate.purpose}`);
 console.log("the treasurer's decision without its signature: REFUSED — decision_unsigned; signed, it is answered");
 
 // ── A foreign key's signature, refused at the gateway's own check ───────────

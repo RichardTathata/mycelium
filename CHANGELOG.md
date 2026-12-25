@@ -16,7 +16,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   decided as the bearer's own and counted since 2.40.0. **Before upgrading, give every supervisor a client certificate
   and pass the SDK's `signer`.** A supervisor known only through OIDC or a positional token, and any gateway without
   `[tls]` or `gateway_identity_issuer`, can decide no grant until it has one. A gateway without `[persistence]` refuses
-  an issue on another node's request for the drift bound after each start. `grant_decisions_unsigned` stays at zero.
+  an issue on another node's request for the drift bound after each start. `grant_decisions_unsigned` stays at zero. **Follow §259's order**: publishing a supervisor's certificate also makes
+  its unsigned tool calls refused. The grants stream's `issuer` is the decider alone, where a relayed or consent
+  decision read `… (signed, relayed by …)`.
 
 ### Documentation, tests and CI
 

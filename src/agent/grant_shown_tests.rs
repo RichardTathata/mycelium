@@ -1,5 +1,5 @@
 //! Identity-and-lifecycle I7-S, PR 1: **a grant decision names what its decider saw** — the request's tool, resource,
-//! arguments digest and expiry, signed after the grade (or, for a bearer's unsigned decision, sent beside it) — and the
+//! arguments digest and expiry, signed after the grade — and the
 //! node it is addressed to compares them with its own copy of the request record. A child of `client_grant_tests`, for
 //! its fleet and decision helpers.
 //!

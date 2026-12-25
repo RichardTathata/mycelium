@@ -128,8 +128,7 @@ pub struct SignedDecision {
 }
 
 /// **What a decider saw of a grant request** (identity-and-lifecycle I7-S, D1): the four fields of the request record
-/// a grant is issued from. Signed inside a decision ([`SignedDecision::shown`]) or, for a bearer's unsigned decision,
-/// sent beside it (`shown` in the decision body, D4); either way the addressed node compares each field with its own
+/// a grant is issued from. Signed inside a decision ([`SignedDecision::shown`]); the addressed node compares each field with its own
 /// record and refuses a difference, naming the field.
 ///
 /// The digest is the record's **string**, compared byte for byte: a node never recomputes it (it may hold no
