@@ -13785,6 +13785,20 @@ mod receipt_tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// **And for a required-sync write**: refused, with the true reason — the node is configured to persist and its log is
+    /// not open. Seen failing first (2026-12-25): "this node has no persistence configured".
+    #[tokio::test]
+    async fn a_required_sync_write_before_the_log_opens_is_refused_by_its_true_reason() {
+        let (cfg, base) = persistence("no-wal-sync", SyncMode::Flush);
+        let a = agent_with(Some(cfg));
+        let e = a.kv().set_requiring_sync(&OperationId::new("op-no-wal-sync"), "receipt/no-wal-sync", b"v".to_vec()).await.expect_err("refused");
+        assert!(matches!(e, ReceiptError::DurabilityNotEstablished { persistence_configured: true, .. }), "{e:?}");
+        let said = e.to_string();
+        assert!(said.contains("not open") && !said.contains("replay"), "nothing was written, so nothing can replay: {said}");
+        assert!(a.kv().get("receipt/no-wal-sync").is_none(), "and nothing was applied");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// The keys `dir` would give a restart (its `snapshot.bin` and `wal.bin`, through the production `replay`), read
     /// from a copy so the live writer is undisturbed.
     async fn on_disk_keys(dir: &std::path::Path) -> Vec<String> {

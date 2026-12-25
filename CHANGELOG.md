@@ -32,7 +32,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
-  never started wrote nothing, and its receipt named the disk.
+  never started wrote nothing, and its receipt named the disk. A KV write's receipt there is `Failed` too, where it said
+  `NotConfigured`, and a required-sync write is refused for its true reason (§263).
 
 ## [2.46.0] — 2026-12-25
 

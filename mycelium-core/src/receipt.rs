@@ -665,8 +665,7 @@ impl std::fmt::Display for ReceiptError {
             ),
             ReceiptError::DurabilityNotEstablished { reason, .. } => write!(
                 f,
-                "a required-sync write did not establish durability ({reason}); this attempt applied \
-                 nothing, though a written-but-unsynced record may still replay after a restart"
+                "a required-sync write did not establish durability ({reason}); this attempt applied nothing"
             ),
             ReceiptError::StoreFull { key, cap } => write!(
                 f,
