@@ -11747,6 +11747,8 @@ Wire **v12** unchanged.
 
 **Since 3.0.0 the legacy form is refused and there is one signature**, over RFC 8785, in `signature_b64` and `signature`:
 [§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104).
+3.0 does not read the second signature this release adds, on purpose: a 2.46 domain whose document holds an integral float
+(`2.0`) or a float from 1e-6 up to 1e-5 stays unverified at a 3.0 fetcher until that domain upgrades.
 
 **What changes.** The second step of [§248](#248-agentfacts-signatures-verify-over-rfc-8785-as-well-as-the-legacy-form-counted-the-trace-anchor-hashes-its-records-as-stored-and-names-its-form-2450-933).
 
@@ -11797,7 +11799,9 @@ behind `publish_field`, which answers `false`: read `unsafe_numbers`.
 domain board**, and ask the fetchers you depend on to upgrade, before the release that refuses the legacy form. A field an
 upgraded node signed, pulled through a board that was not upgraded, carries the legacy signature alone and would read as
 absent then. `legacy_signed` (§248) should be flat on every reader first; that is necessary, not proof, since a record
-whose two forms are the same bytes is never counted.
+whose two forms are the same bytes is never counted. Signing with 2.46 does not carry a domain over: a 3.0 fetcher reads
+only the first signature, so upgrade a domain whose document holds `2.0` or `1e-6` to 3.0 to be read there
+([§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104)).
 
 - ***Check:*** `cargo test -p mycelium-agentfacts --lib -- dual signs_both unsafe unsignable the_board_serves`.
 - **Code:** `mycelium-agentfacts/src/lib.rs` (`try_signed_agent_facts`, `FactsSignError`, `jcs_canonical`,
@@ -12174,13 +12178,22 @@ anchor covers. There is no switch and no fallback.
   that large, and whether one would read as an integer or as a double does not arise.
 - **A refused record is counted**, by kind: `refused_records()` and
   `mycelium_agentfacts_records_refused_total{record="document"|"field"}`, whatever the reason: forged, altered, signed
-  over another form, not decodable, or at another field's key. It is a rate of reads, not a number of records.
+  over another form, not decodable, or at another field's key. A served document with no signature or key, or one that is not a
+  string, is counted where `from_served` refuses it. Each call counts a record once. It is a rate of reads, not a number of
+  records.
 - **The domain board serves the value the verified bytes say**, always: `2` for a signed `2.0`.
-- **A field is read only at the key its owner wrote it under.** The last part of `facts/{node}/{field}` must be the signed
-  name, and the node part a node id in its one spelling, whose trusted keys verify the field. A genuine field copied to
+- **A field is read only at the key its owner wrote it under.** Everything after the node in `facts/{node}/{field}` must be
+  the signed name (a name may hold `/`), and the node part a node id in its one spelling, whose trusted keys verify the field. A genuine field copied to
   another key was read before, and could take the place of the owner's newer value; it is absent and counted now.
   **Not covered:** an older genuine value of the same field, put back at its own key, is read until it is older than the
   reader's `ttl_ms`.
+- **A value nested too deeply to be read back is not signed.** `serde_json` writes any depth and parses 127 levels.
+  `try_publish_field` answers `FactsSignError::TooDeep` for a value of more than 122, the most a puller of the board can
+  parse, where it signed and stored one no reader could decode. A capability schema of more than 123 is carried as its
+  source text. Both are counted in `unsafe_numbers`. A field already stored past that depth is left off the board and
+  counted, so it does not cost a puller the other nodes' fields.
+- **A document that names another key inside is refused.** `certification.publicKey`, where present, must be the
+  `public_key_b64` it is verified under. A copy signed by someone else verified before, still naming the first owner's key.
 - **A trace event's knowledge record is over RFC 8785 bytes** (`mycelium-reason`, feature `knowledge`). `observation`'s
   body, which its record id covers, was `serde_json`'s rendering. The packed HLC in it, always past 2^53, is now a string
   of 16 hex digits, as in the trace's log key, so **every such id changes**. An event whose `detail` holds a number of 2^53
@@ -12201,7 +12214,7 @@ anchor covers. There is no switch and no fallback.
 
 | Fetcher | Reads a 3.0 document or board |
 |---|---|
-| 2.45, 2.46 | **yes**: both try the first signature over the JCS bytes |
+| 2.45, 2.46 | **yes**: both try the first signature over the JCS bytes (2.45.0 and 2.46.0 were run over `tests/fixtures/agentfacts/vector.json`) |
 | 2.44 or older | only where the two renderings are the same bytes |
 
 The other way, a 3.0 fetcher reads what a 2.x domain serves only where the two renderings are the same bytes: a 2.46
@@ -12211,19 +12224,30 @@ unverified, and counted, at a 3.0 fetcher until it upgrades.
 
 **Why.** `serde_json`'s rendering is not a standard and changed in 1.0.157 (§201), so a signature over it holds only
 between two builds that render alike. A signer promises its own bytes; with one form, every verifier rebuilds the same
-ones.
+ones. And 2.46's second signature is not read because a record has one signature and one place to look for it: a reader of
+the other member would be kept for a release 3.0 does not otherwise support.
 
 **Who is affected.** Anyone in the index row. Wire **v12** is unchanged by this entry; the KV record at
 `facts/{node}/{field}` loses one member.
 
 **Will the compiler tell me?** **Yes** for the Rust items. **No** for a record that no longer verifies, or the metric.
 
-**What you do.** Upgrade every node of the domain together. Publish each field again: 3.0 does not read what 2.x stored.
-Then watch `mycelium_agentfacts_records_refused_total`: it should stay flat. If it climbs, a signer is still on 2.x or a
-record is forged. Move a dashboard off the removed metric. Check a trace anchor sealed by mycelium-reason 0.12.x with that
+**What you do.** Upgrade every node of the domain together. Publish each field again: 3.0 does not support
+data 2.x stored, though a 2.x field whose two renderings are the same bytes still verifies, so do not take one that reads
+as a sign that all do. Then watch `mycelium_agentfacts_records_refused_total`: it should stay flat. If it climbs, a record
+is forged, or for one of these genuine reasons:
+
+- a signer is still on 2.x, here or in a domain you fetch from;
+- fields 2.x left in the store, until they are published again or go stale;
+- a node rotated its identity and revoked the old key: the fields it signed with that key, until it publishes them again or
+  they go stale;
+- an entry under `facts/` that does not decode, which has no age to go stale by: it counts at every read until it is
+  overwritten or deleted.
+
+Move a dashboard off the removed metric. Check a trace anchor sealed by mycelium-reason 0.12.x with that
 release, or seal the run again.
 
-- ***Check:*** `cargo test -p mycelium-agentfacts --lib -- serde_json_form one_signature never_appears_in_verified_bytes copied`;
+- ***Check:*** `cargo test -p mycelium-agentfacts --lib -- serde_json_form one_signature never_appears_in_verified_bytes copied too_deep naming_another counted_once golden`;
   `cargo test -p mycelium-reason --features compliance,knowledge --lib -- anchor trace_digest rfc_8785 unsafe_number`.
 - **Code:** `mycelium-agentfacts/src/lib.rs` (`jcs_canonical`, `SignedFacts::verified_bytes`, `refused_records`),
   `src/crdt.rs` (`SignedField::verified_at`, `domain_facts`); `mycelium-reason/src/trace.rs` (`trace_digest`,

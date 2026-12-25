@@ -18,6 +18,9 @@ points:
   another name was read, and one under another spelling of its node (`:07946`) had its own board entry: a node id parses
   from more than one text, so a path is compared as text. An older value of the same field put back at its own key is
   still read within the TTL; pinned, not closed.
+- **A writer's `serde_json` has no depth limit and a reader's does** (127), and the limit applies to the whole body: a
+  field that parses alone can make the board that carries it unparseable. The signer checks the body its reader will parse.
+- **The key a document is verified under is not the key it names inside** unless the verifier compares them; it does now.
 - **A packed HLC has no RFC 8785 number form** (it is past 2^53): `mycelium-reason`'s observation body, now RFC 8785,
   writes it as hex.
 

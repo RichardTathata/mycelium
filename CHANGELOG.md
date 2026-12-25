@@ -43,7 +43,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   number of 2^53 or more, does not verify, and is counted (`refused_records`,
   `mycelium_agentfacts_records_refused_total{record}`). `mycelium-reason`'s `verify_anchor` refuses an anchor that does not
   name `"form":"raw"`. Gone: `FactsForm`, `signature_jcs_b64`, `signature_jcs`, `legacy_form_verified` and its metric,
-  `TraceDigestForm`. A field copied to a key other than its owner's is absent and counted. A `mycelium-reason` trace
+  `TraceDigestForm`. A field copied to a key other than its owner's is absent and counted.
+  A value nested too deeply to be read back is refused (`FactsSignError::TooDeep`), and a document naming another key inside
+  does not verify. A `mycelium-reason` trace
   observation's body and id are over RFC 8785 bytes, so its id changes. A 2.45 or 2.46 fetcher reads a 3.0 document. **Source breaks**, each named by the compiler.
 
 ### Added

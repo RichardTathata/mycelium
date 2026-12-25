@@ -4,8 +4,9 @@
 
 [AgentFacts](../guide/00-concepts.md#agentfacts) are a node's public, self-signed description of itself — its advertised
 capabilities, its Ed25519 identity key, an optional locality and its public endpoints — served as JSON-LD at
-`GET /.well-known/agent-facts.json`. A fetcher in another domain verifies the signature against the key the document
-embeds; there is no shared authority to consult, so two domains under separate CAs discover each other without sharing a
+`GET /.well-known/agent-facts.json`. A fetcher in another domain verifies the signature against `public_key_b64`,
+the key served beside the document, which must also be the one the document names in its own `certification.publicKey`
+(`a_document_naming_another_key_inside_is_refused`); there is no shared authority to consult, so two domains under separate CAs discover each other without sharing a
 root, and trust stays the fetcher's decision. A second route, `/.well-known/agent-facts/domain.json`, serves the whole
 domain's board: every node publishes per-field signed facts that gossip inside the domain, and a field is listed only if
 it verifies against a key the serving node trusts for its author now — a revoked key's fields drop out. A tampered copy
@@ -52,6 +53,10 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
   a capability schema holding one is carried as its source text, a JSON string; one anywhere else (a `ttl_secs` of
   `u64::MAX`) refuses the document, and the route answers `503`. Counted: [`unsafe_numbers`](../../mycelium-agentfacts/src/lib.rs)
   and `mycelium_agentfacts_unsafe_number_total{outcome}`.
+- **Keep a value under 123 levels of nesting.** A reader's JSON parser stops at 127 and the board takes five, so
+  `try_publish_field` refuses a deeper one (`TooDeep`), and a schema past 123 is carried as its source text; both are
+  counted with the numbers (`a_value_too_deep_to_be_read_back_is_refused`,
+  `a_schema_too_deep_to_be_read_back_is_carried_as_text`).
 - **Read the value the verified bytes say:** JCS writes `2` and `2.0` alike, so
   [`read_verified_fields`](../../mycelium-agentfacts/src/crdt.rs) and
   [`SignedField::verified_value`](../../mycelium-agentfacts/src/crdt.rs) return the value parsed from them, and
@@ -62,7 +67,7 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
   (`a_field_copied_to_another_key_is_absent`).
 - **Watch what does not verify:** [`refused_records`](../../mycelium-agentfacts/src/lib.rs) and
   `mycelium_agentfacts_records_refused_total{record}` count a document or a field read as absent because it was forged,
-  altered, signed over another form, not decodable or at another field's key. It is a rate of reads: one bad field on the board counts at every
+  altered, signed over another form, not decodable, at another field's key, or served without its signature. It is a rate of reads: one bad field on the board counts at every
   pull. A stale field, or one of a node whose keys are not known here, is not counted. Tests, in
   [`lib.rs`](../../mycelium-agentfacts/src/lib.rs) and [`crdt.rs`](../../mycelium-agentfacts/src/crdt.rs):
   `a_document_signed_over_the_serde_json_form_is_refused`, `a_field_signed_over_the_serde_json_form_is_absent`,
@@ -82,7 +87,8 @@ the other pulls, verifies, routes its overflow there, and a tampered copy fails.
 ## What it guarantees, and what it does not
 
 - No guarantee or rule id of its own.
-- **Not built:** trust — a valid signature says which key wrote the facts, not that the key belongs to who you think,
+- **Not built:** a tag for the kind of record in the signed bytes, so a field's signature also verifies as a document of
+  the same shape; trust — a valid signature says which key wrote the facts, not that the key belongs to who you think,
   nor that the capabilities work; revocation for an outside fetcher of a single node's document, beyond the optional
   revocation head it can check against the node's transparency endpoint; a document is a snapshot, re-pulled after
   `ttl_secs`. On `domain.json` the `Cache-Control: max-age={ttl_secs}` bounds how long a cache keeps the board, not
