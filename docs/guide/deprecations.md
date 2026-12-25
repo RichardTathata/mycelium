@@ -1206,7 +1206,8 @@ the route's body.
 
 ## 37. Nineteen public items (eighteen names) nobody references are deprecated, not removed (2.33.0)
 
-> **3.0.0:** the deprecated items named here are removed ([§260](#260-what-2x-deprecated-is-removed-the-plain-items-300)).
+> **3.0.0:** the deprecated items named here are removed, except
+> `FederationClient::with_credential_lifetime`, which is kept and no longer deprecated ([§260](#260-what-2x-deprecated-is-removed-the-plain-items-300)).
 
 **What changes** (post-360 plan row J, PR #608). A sweep of every `pub fn` / `const` / `struct` / `enum` / `type`
 / `trait` in the library crates against every file in the repository — `src/`, every `mycelium-*` crate, `tests/`,

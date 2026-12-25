@@ -181,6 +181,7 @@ impl Reconciler for DirectReconciler {
 // ── the LLM curator (feature `llm`) ─────────────────────────────────────────────
 
 /// The most tokens one answer may take.
+#[cfg(feature = "llm")]
 const MAX_TOKENS: u32 = 2048;
 
 /// A real 3-way merge via a [`mycelium::LlmBackend`]. The LLM curates the section **body**; the heading

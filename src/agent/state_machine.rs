@@ -240,7 +240,6 @@ pub struct AgentStateMachine {
     turn_count:     AtomicUsize,
     /// Incremented on every `→ Invoking` transition; reset on Done/Failed/Idle.
     call_count:     AtomicUsize,
-    /// Task identifier used to namespace `agent/{node}/task/{id}/turn|calls` KV keys.
     /// Back-reference used by the state-timeout executor task to call `transition`.
     weak_self:      Weak<Self>,
     /// Handle for the active state-timeout task; replaced on every committed transition.

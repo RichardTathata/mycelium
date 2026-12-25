@@ -106,6 +106,7 @@ pub trait SemanticLinter: Send + Sync {
 }
 
 /// The most tokens one answer may take.
+#[cfg(feature = "llm")]
 const MAX_TOKENS: u32 = 1024;
 
 /// A cross-section self-consistency check via a [`mycelium::LlmBackend`]: render the corpus, ask the
