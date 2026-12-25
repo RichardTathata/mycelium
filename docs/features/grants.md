@@ -33,12 +33,12 @@ This feature is turned on in code.
   no arguments to bind.
 - [`gw_grants_pending`](../../src/agent/http/grants.rs), [`gw_grant_decide`](../../src/agent/http/grants.rs) and
   [`gw_grant_revoke`](../../src/agent/http/grants.rs) — the supervisor's door: `GET /gateway/grants/pending`
-  (`grant:read`), `POST /gateway/grants/{agent}/{request}` (`grant:issue`, or `grant:relay` with `signed`) with
-  `{"decision": "issue"|"refuse", "ttl_secs", "reason", "shown"}` — or `"signed"`, naming the block inside it — (the
+  (`grant:read`), `POST /gateway/grants/{agent}/{request}` (`grant:issue` or `grant:relay`) with
+  `{"decision": "issue"|"refuse", "ttl_secs", "reason", "signed"}`, the decider's signature naming the block (the
   block is the request record's tool, resource, digest and expiry; a decision naming none is `403
   decision_names_nothing` by default, below), and `POST /gateway/grants/{agent}/{request}/revoke`
-  (`grant:issue`, or `grant:relay` with `signed`) with `{"reason", "signed"?}` at the node that issued (signed decisions
-  below). Issuing, refusing and revoking are actions the evaluator sees (`grant.issue` · `grant.refuse` ·
+  (the same scopes) with `{"reason", "signed"}` at the node that issued. **A body without `signed` is refused `403
+  decision_unsigned`, whichever scope the bearer holds** (signed decisions below). Issuing, refusing and revoking are actions the evaluator sees (`grant.issue` · `grant.refuse` ·
   `grant.revoke` on `tool:{tool}@{agent node}`, the caller as the actor; a `503 not_durable` on revoke means the supervisor
   owes a retry — until the retried revoke is on disk the revocation holds only in this process, and any restart re-arms the
   grant, `deprecations.md` §77): a client holding `grant:issue` is not thereby
@@ -106,7 +106,7 @@ This feature is turned on in code.
     future (`max_clock_drift_ms` defaults to 300 s, so 600 s and 300 s; set to 0, 300 s each way) — else `403 stale`;
     the decider
     holding `grant:issue` at this gateway — a named token of the gateway's issuer whose principal it is — else
-    `403 decider_lacks_scope`. An unsigned body under `grant:relay` alone is `403 decision_unsigned`; a token holding
+    `403 decider_lacks_scope`. An unsigned body is `403 decision_unsigned`, whichever scope the bearer holds; a token holding
     neither scope is `403 insufficient scope`, naming both (`required_scope`, `or_scope`). At a gateway without
     `gateway_identity_issuer` a signed decision is `409 gateway_identity_issuer_unset`, as I1's doors refuse a signed
     call.
@@ -147,15 +147,17 @@ This feature is turned on in code.
     is not re-verified — a valid signed refusal copied into a forged `…/refused` naming another issuer fails the second
     comparison. The evidence journal is node-local and append-only; the KV records
     are writable by any member, so the journal is the record to trust.
-  - An unsigned decision under `grant:issue` is still the bearer's own this release. It is counted once **answered**
-    (issued, refused or revoked; never an attempt refused first) on `/stats` (`grant_decisions_unsigned`) and as
-    `mycelium_gateway_decisions_unsigned_total{decision}`; a later release refuses it (`deprecations.md` §95).
+  - **Every supervisor needs a certificate to sign with** ([upgrade note](../guide/deprecations.md#259-a-grant-decision-without-its-deciders-signature-is-refused-whichever-scope-the-bearer-holds-2460-1068)): a service principal's
+    [client certificate](client-certificates.md), or a person's [consent certificate](consent-certificates.md). A
+    supervisor this gateway knows only through OIDC or a positional token has no key it can check, and decides nothing
+    until it has one; so does every supervisor at a gateway without `[tls]` or `gateway_identity_issuer`. A refused
+    decision is counted under `decision_unsigned` in `/stats` `grant_decisions_refused` and
+    `mycelium_grant_decision_refusals_total{code}`; `/stats` `grant_decisions_unsigned` stays at zero.
   - **A decision names what its decider saw** (identity-and-lifecycle I7-S, PR 1; the maintainer's decisions of
     2026-11-20). An issue or refusal names the request record's `tool`, `resource`, `arguments_digest` and
-    `expires_at_ms` — a signed one inside the signature, after the grade (`signed.shown`,
-    `grant_decision_message_shown`; a block requires a grade, so a service names `service`), a bearer's unsigned one
-    beside the body (`shown`). The node the decision is addressed to:
-    - checks **its own record against itself, for every decision**, signed or not: its `request` and `agent` are the
+    `expires_at_ms` inside the signature, after the grade (`signed.shown`,
+    `grant_decision_message_shown`; a block requires a grade, so a service names `service`). The node the decision is addressed to:
+    - checks **its own record against itself, for every decision**: its `request` and `agent` are the
       path's, and its `resource` is `tool:{tool}@{node}` — else `409 unreadable_request`, naming the field;
     - compares the block with that record field by field — the digest **byte for byte, as the record writes it**, never
       recomputed (a request recorded under the pre-I3 form is named in that form; such a request is refused at issue
@@ -167,7 +169,7 @@ This feature is turned on in code.
     - refuses a consent decider's issue or refusal with no block `decision_shown_missing`, a block with no grade `400
       decision_shown_ungraded`, a block on a revocation `400 decision_shown_on_revoke` (a revocation names the grant at
       its path), and a signed body with `shown` beside `signed` `400 bad_request`;
-    - refuses a service's or a bearer's issue or refusal **naming nothing** `403 decision_names_nothing`, unless the
+    - refuses a service's issue or refusal **naming nothing** `403 decision_names_nothing`, unless the
       gateway sets `gateway_accept_unnamed_decisions` — one release only, each one answered counted (`/stats`
       `grant_decisions_unnamed`, `mycelium_gateway_decisions_unnamed_total{decision}`; `deprecations.md` §123).
 
@@ -211,8 +213,7 @@ This feature is turned on in code.
       start, 300 s at the default** — so a gateway's first start under `[persistence]` pays one fence window too, and
       so may a later one: since an empty journal remembers nothing, `before_start` refusals can rise for a gateway that
       answers rarely (each restart after its answers have been compacted away pays the window). A
-      refusal and a revocation are not fenced (replaying either is idempotent or on the denial side), nor is a bearer's
-      unsigned decision (no signature to replay). A memory whose start was never marked fences every signed issue.
+      refusal and a revocation are not fenced (replaying either is idempotent or on the denial side). A memory whose start was never marked fences every signed issue.
       `/stats` `grant_decision_memory.remembers` says which a node is.
     - **The fence is lifted for a request this process created** (#1068, PR 1; `deprecations.md` §249). No earlier
       process can have answered a request this one minted after its start — at `POST /gateway/grants/request` or at a
@@ -259,7 +260,7 @@ This feature is turned on in code.
     `an_issue_never_lowers_a_later_checkpoint` and `a_node_without_an_identity_cannot_verify_a_signed_decision`; I7-S's
     in [`src/agent/grant_shown_tests.rs`](../../src/agent/grant_shown_tests.rs):
     `a_record_another_member_rewrote_after_the_decider_read_it_is_refused_naming_the_field` (a second member rewrites
-    each field over gossip), `a_record_that_disagrees_with_itself_is_refused_signed_or_not` and
+    each field over gossip), `a_record_that_disagrees_with_itself_is_refused_whoever_carries_it` and
     `a_decision_naming_nothing_is_refused_by_default_and_admitted_counted_under_the_opt_out` and
     `an_answered_decision_re_sent_after_the_window_is_told_it_was_answered`; the vector's
     `the_shown_decision_vector_is_the_same_in_every_language`; I7-S's second PR's in
@@ -537,8 +538,7 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     record re-verifies once the node can judge it; above that, the SHA-256 of the decision as re-serialised (serde
     JSON; unknown fields dropped) and its identifying fields cut to 256 bytes — never a body whose strings a caller
     chose to make long.
-  - **The subject is the bearer that presented the decision, never the decider it names** (for an unsigned decision
-    they are one). A record's subject is the actor's history at the gateway, so a relay replaying a genuine signed
+  - **The subject is the bearer that presented the decision, never the decider it names**. A record's subject is the actor's history at the gateway, so a relay replaying a genuine signed
     decision, or presenting forged ones, would otherwise fill the decider's history with denials.
   - Every one is **counted** by code (`/stats` `grant_decisions_refused`, `mycelium_grant_decision_refusals_total{code}`)
     and **logged**, its detail a `Debug` field so a caller's newline forges no log line; the counters that counted some

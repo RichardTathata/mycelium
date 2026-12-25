@@ -543,7 +543,7 @@ pub(crate) enum DecisionRefusal {
     Stale,
     /// The decider does not hold `grant:issue` at this gateway.
     DeciderLacksScope,
-    /// A body without `signed`, carried by a bearer holding only `grant:relay`.
+    /// A body without `signed`, whichever scope its bearer holds (identity-and-lifecycle §9 O6).
     Unsigned,
     /// This node has no identity (`[tls]` unset), so it judges no client certificate.
     Unverifiable,
@@ -620,7 +620,7 @@ impl DecisionRefusal {
             Self::NotAddressedHere(node) => format!("the decision is addressed to {node}, not this node; deliver it there"),
             Self::Stale => "the decider's clock is outside the caller envelope's window".into(),
             Self::DeciderLacksScope => "the decider holds no grant:issue at this gateway".into(),
-            Self::Unsigned => "a bearer holding only grant:relay carries a decision a decider signed (`signed`)".into(),
+            Self::Unsigned => "a grant decision or revocation carries its decider's signature (`signed`), whichever scope the bearer holds: give the supervisor a client certificate and sign with it (deprecations.md §259)".into(),
             Self::Unverifiable => "this node has no identity ([tls]) and cannot judge a client certificate".into(),
             Self::IssuerUnset => "a signed decision needs this gateway's gateway_identity_issuer set: without it principals are qualified by the node id, which no client certificate names".into(),
             Self::ConsentUnread => "consent decisions are not read by this build: its gate for the grade extension's OID 1.3.6.1.4.1.67762.7.1 is closed, as for a provisional OID (identity-and-lifecycle I7)".into(),
@@ -631,7 +631,7 @@ impl DecisionRefusal {
             Self::GradeNotAccepted(why) => why.clone(),
             Self::ShownUngraded => "signed.shown follows a grade: a decision naming what its decider saw names its grade too (a service's is `service`)".into(),
             Self::ShownMissing => "a consent principal's decision names what it was shown (signed.shown: tool, resource, arguments_digest, request_expires_at_ms), inside the signature".into(),
-            Self::NamesNothing => "the decision names nothing of what its decider saw: sign it naming the request record's tool, resource, arguments_digest and expires_at_ms (signed.shown), or send them as `shown` beside a bearer's decision; gateway_accept_unnamed_decisions admits such a decision, counted, for one release (deprecations.md §123)".into(),
+            Self::NamesNothing => "the decision names nothing of what its decider saw: sign it naming the request record's tool, resource, arguments_digest and expires_at_ms (signed.shown); gateway_accept_unnamed_decisions admits such a decision, counted, for one release (deprecations.md §123)".into(),
             Self::ShownOnRevoke => "a revocation names the grant at its path; it carries no `shown`".into(),
         }
     }
@@ -696,9 +696,8 @@ impl DecisionRefusals {
 }
 
 /// What a decision's block refuses, before any key is used (identity-and-lifecycle I7-S): `shown` and `graded` say
-/// whether the body names a block and a grade, `consent` whether the decider is a consent principal; an unsigned
-/// bearer's decision is `graded`, `consent` false. A revocation names none; an issue or refusal naming a block names a
-/// grade; a consent decider's issue or refusal names one; a service's or a bearer's that names none is refused unless
+/// whether the body names a block and a grade, `consent` whether the decider is a consent principal. A revocation names none; an issue or refusal naming a block names a
+/// grade; a consent decider's issue or refusal names one; a service's that names none is refused unless
 /// this gateway accepts unnamed decisions (`gateway_accept_unnamed_decisions`, D2, counted where it is answered).
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) fn shown_refusal(ctx: &super::TaskCtx, shown: bool, graded: bool, consent: bool, decision: &str) -> Option<DecisionRefusal> {

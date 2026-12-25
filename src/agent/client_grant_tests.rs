@@ -4,6 +4,7 @@
 //! revokes it against the tool's provider.
 
 use crate::config::{AuthorityConfig, AuthorityTier, GatewayNamedToken, GrantEntitlement, GossipConfig, TlsConfig};
+use super::grant_test_signer;
 use crate::test_util::alloc_port;
 use crate::{GossipAgent, NodeId};
 use rustls::pki_types::pem::PemObject;
@@ -131,6 +132,7 @@ fn client_key_in(a: &GossipAgent, certs: &Path, out: &Path, name: &str) -> ed255
     {
         SIGNING.lock().unwrap().insert(port, key.clone());
     }
+    grant_test_signer::remember(certs, name, &key);
     key
 }
 
@@ -151,13 +153,19 @@ fn asked_block(request: &str) -> Option<crate::Shown> {
 /// remembered ([`ASKED`]), and an unsigned issue or refusal carrying no `shown` names the remembered block (I7-S, D4).
 /// [`http_raw`] sends the body as it is.
 async fn http(http_port: u16, bearer: &str, method: reqwest::Method, path: &str, mut body: Option<serde_json::Value>) -> (u16, serde_json::Value) {
-    let decision_on = path.strip_prefix("/gateway/grants/").filter(|p| !p.ends_with("/revoke") && !p.starts_with("request") && method == reqwest::Method::POST).and_then(|p| p.rsplit('/').next()).map(percent_decoded);
+    let decision_on = path.strip_prefix("/gateway/grants/").filter(|p| !p.ends_with("/revoke") && !p.starts_with("request") && method == reqwest::Method::POST).and_then(|p| p.rsplit('/').next()).map(grant_test_signer::percent_decoded);
     if let (Some(request), Some(b)) = (&decision_on, body.as_mut())
         && b.get("signed").is_none()
         && b.get("shown").is_none()
         && let Some(shown) = asked_block(request)
     {
         b["shown"] = serde_json::to_value(shown).unwrap();
+    }
+    // Then signed, as the supervisor the bearer names (§9 O6): the relay and the services sign nothing of their own.
+    if let Some(name @ ("treasurer" | "auditor")) = bearer.strip_suffix("-secret")
+        && method == reqwest::Method::POST
+    {
+        grant_test_signer::sign_body(http_port, name, path, &mut body).await;
     }
     let tool = body.as_ref().and_then(|b| b["tool"].as_str().map(str::to_string));
     let answer = http_raw(http_port, bearer, method, path, body).await;
@@ -167,21 +175,6 @@ async fn http(http_port: u16, bearer: &str, method: reqwest::Method, path: &str,
         ASKED.lock().unwrap().insert(answer.1["request"].as_str().unwrap_or_default().to_string(), shown);
     }
     answer
-}
-
-fn percent_decoded(segment: &str) -> String {
-    let bytes = segment.as_bytes();
-    let (mut out, mut i) = (Vec::new(), 0);
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() && let Ok(b) = u8::from_str_radix(&segment[i + 1..i + 3], 16) {
-            out.push(b);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 async fn http_raw(http_port: u16, bearer: &str, method: reqwest::Method, path: &str, body: Option<serde_json::Value>) -> (u16, serde_json::Value) {
@@ -263,6 +256,7 @@ async fn started_as(dir: &Path, http_port: u16, n: &Node, serves: bool) -> (Arc<
     let (id, cfg) = config(dir, http_port, n);
     let a = Arc::new(GossipAgent::new(id, cfg));
     a.start().await.expect("the node starts from its declaration");
+    grant_test_signer::register(&a, &n.certs);
     let ran = Arc::new(AtomicUsize::new(0));
     if serves {
         let r = Arc::clone(&ran);
@@ -1138,9 +1132,10 @@ async fn a_provider_that_does_not_yet_trust_the_gateway_gives_the_grant_back() {
 /// one signed with a key that is not the named decider's is refused (`not_the_decider`); one signed by a principal
 /// without `grant:issue` here is refused (`decider_lacks_scope`); a token holding neither scope is refused naming both.
 /// The honest relayed issue succeeds with the **treasurer** as the actor: the grant's purpose and the evidence record
-/// name the signer, the relay is named beside it, and the grant runs; the relayed signed revocation revokes it. An
-/// unsigned decision by the treasurer's own bearer still succeeds this release and is counted
-/// (`grant_decisions_unsigned`). Seen failing first, one build per plant: listed in the PR.
+/// name the signer, the relay is named beside it, and the grant runs; the relayed signed revocation revokes it. **An
+/// unsigned decision by the treasurer's own bearer, holding `grant:issue`, is refused as the relay's is** (§9 O6): an
+/// issue, a refusal and a revocation, each `decision_unsigned`, counted and changing nothing; signed, the same bearer's
+/// issue is answered. Seen failing first, one build per plant: listed in the PR.
 #[tokio::test]
 async fn a_signed_decision_relayed_under_grant_relay_is_the_signers() {
     use crate::agent::action_evaluator::{AeEvidence, RecordKind};
@@ -1185,7 +1180,17 @@ async fn a_signed_decision_relayed_under_grant_relay_is_the_signers() {
         Some(serde_json::json!({"reason": "season over", "signed": sign(&treasurer_key, TREASURER, &node, &req2, "revoke", None, Some("season over"))}))).await;
     let revocation: serde_json::Value = mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{}/{req2}/revoked", crate::agent::gateway_authority::grant_holder_segment(FORECASTER)))
         .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    // The treasurer's own bearer, unsigned: admitted this release, and counted.
+    // The treasurer's own bearer, unsigned: refused at every decision (§9 O6). Sent raw: `http` would sign it.
+    let raw = |path: String, body: serde_json::Value| async move { http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &path, Some(body)).await };
+    let at = |r: &str| format!("/gateway/grants/{}/{}", segment(FORECASTER), segment(r));
+    let own_unsigned = [
+        ("issue", raw(at(&req3), serde_json::json!({"decision": "issue", "ttl_secs": 60, "shown": asked_block(&req3)})).await),
+        ("refuse", raw(at(&req3), serde_json::json!({"decision": "refuse", "reason": "no", "shown": asked_block(&req3)})).await),
+        ("revoke", raw(format!("{}/revoke", at(&req1)), serde_json::json!({"reason": "season over"})).await),
+    ];
+    let changed: Vec<&str> = [("issued", &req3), ("refused", &req3), ("revoked", &req1)].into_iter()
+        .filter(|(m, r)| mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{}/{r}/{m}", crate::agent::gateway_authority::grant_holder_segment(FORECASTER))).is_some())
+        .map(|(m, _)| m).collect();
     let own = decide("treasurer-secret", req3.clone(), serde_json::json!({"decision": "issue", "ttl_secs": 60})).await;
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
     a.shutdown().await;
@@ -1210,8 +1215,13 @@ async fn a_signed_decision_relayed_under_grant_relay_is_the_signers() {
     assert!(!journal.iter().any(|r| evaluated(r) && r.operation == "grant.issue" && r.subject == "token:fleet/relay"), "the relay is never the actor of a decision the evaluator made");
     assert_eq!(revoked.0, 200, "REVOKE: {}", revoked.1);
     assert_eq!((revocation["issuer"].as_str(), revocation["relayed_by"].as_str()), (Some(TREASURER), Some("token:fleet/relay")), "{revocation}");
-    assert_eq!(own.0, 200, "{}", own.1);
-    assert_eq!(stats["grant_decisions_unsigned"].as_u64(), Some(1), "COUNTED: {stats}");
+    for (what, answer) in &own_unsigned {
+        assert_eq!(code(answer), (403, Some("decision_unsigned".into())), "OWN BEARER, {what}: {}", answer.1);
+    }
+    assert!(changed.is_empty(), "an unsigned decision was written: {changed:?}");
+    assert_eq!(own.0, 200, "SIGNED by its own bearer: {}", own.1);
+    assert_eq!(stats["grant_decisions_refused"]["decision_unsigned"].as_u64(), Some(4), "COUNTED: the relay's and the treasurer's three: {}", stats["grant_decisions_refused"]);
+    assert_eq!(stats["grant_decisions_unsigned"].as_u64(), Some(0), "kept at zero: none is answered");
 }
 
 // ── #754's review: signed decisions, the edges ─────────────────────────────────────────────────────────────────────
@@ -1286,7 +1296,7 @@ async fn concurrent_copies_of_one_decision_are_answered_once() {
     let n = 16;
     let issue = serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": signed_at(&treasurer, &node, &requests[0], "issue", Some(600), None, now)});
     let signed_issues = futures_util::future::join_all((0..n).map(|_| post_decision(http_port, "relay-secret", &requests[0], issue.clone()))).await;
-    let unsigned_issues = futures_util::future::join_all((0..n).map(|_| post_decision(http_port, "treasurer-secret", &requests[1], serde_json::json!({"decision": "issue", "ttl_secs": 60})))).await;
+    let own_issues = futures_util::future::join_all((0..n).map(|_| post_decision(http_port, "treasurer-secret", &requests[1], serde_json::json!({"decision": "issue", "ttl_secs": 60})))).await;
     let revoke = serde_json::json!({"reason": "season over", "signed": signed_at(&treasurer, &node, &requests[0], "revoke", None, Some("season over"), now)});
     let revokes = futures_util::future::join_all((0..n).map(|_| post_revoke(http_port, "relay-secret", &requests[0], revoke.clone()))).await;
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
@@ -1296,7 +1306,7 @@ async fn concurrent_copies_of_one_decision_are_answered_once() {
     a.shutdown().await;
     let journal = journal_of(&dir);
     let _ = std::fs::remove_dir_all(&dir);
-    for (name, batch, done) in [("SIGNED", &signed_issues, "already_answered"), ("UNSIGNED", &unsigned_issues, "already_answered"), ("REVOKE", &revokes, "already_revoked")] {
+    for (name, batch, done) in [("SIGNED", &signed_issues, "already_answered"), ("OWN BEARER", &own_issues, "already_answered"), ("REVOKE", &revokes, "already_revoked")] {
         let ok = batch.iter().filter(|r| r.0 == 200).count();
         let others: Vec<_> = batch.iter().filter(|r| r.0 != 200).map(code).collect();
         assert_eq!(ok, 1, "{name}: {ok} of {n} answered 200; the rest {others:?}");
@@ -1304,7 +1314,7 @@ async fn concurrent_copies_of_one_decision_are_answered_once() {
     }
     let decided = |op: &str| journal.iter().filter(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == op && r.subject == DECIDER).count();
     assert_eq!((decided("grant.issue"), decided("grant.revoke")), (2, 1), "EVIDENCE: one Decided record per answer");
-    assert_eq!(stats["grant_decisions_unsigned"].as_u64(), Some(1), "COUNTED once: {stats}");
+    assert_eq!(stats["grant_decisions_unsigned"].as_u64(), Some(0), "{stats}");
     assert_eq!(checkpoint["checkpoint"]["seq"].as_u64(), Some(2), "CHECKPOINT: the revocation's sequence stands: {checkpoint}");
 }
 
@@ -1516,7 +1526,8 @@ async fn a_relayed_signed_decision_the_policy_refuses_is_refused_with_the_decide
 
 /// **Every return after a permit records an execution** (#756's review, L1). A node with an execution authority and
 /// no identity (`[tls]` unset) decides an issue — the evaluator permits the treasurer — and cannot sign it: `403
-/// no_identity`, and the decision's execution is recorded `None`, nothing ran. Seen failing first with the return
+/// no_identity`, and the decision's execution is recorded `None`, nothing ran. Through the door the `grant` fault class
+/// uses: such a node judges no client certificate, so its route refuses a decision signed or not (checked too). Seen failing first with the return
 /// recording nothing.
 #[tokio::test]
 async fn an_issue_the_node_cannot_sign_records_that_nothing_ran() {
@@ -1537,11 +1548,20 @@ async fn an_issue_the_node_cannot_sign_records_that_nothing_ran() {
     });
     let shown = crate::Shown::from_record(&record).unwrap();
     assert!(a.kv().set(format!("grant/{agent}/{request}"), bytes::Bytes::from(serde_json::to_vec(&record).unwrap())));
-    let answer = http(http_port, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/{request}", segment(&agent)), Some(serde_json::json!({"decision": "issue", "ttl_secs": 60, "shown": shown}))).await;
+    let path = format!("/gateway/grants/{}/{request}", segment(&agent));
+    let unsigned = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &path, Some(serde_json::json!({"decision": "issue", "ttl_secs": 60, "shown": shown}))).await;
+    let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+    let signed = crate::sign_grant_decision_naming(&key, DECIDER, &a.node_id().to_string(), &agent, request, "issue", Some(60), None, mycelium_core::sim_seam::wall_now_ms(), &shown);
+    let signed = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &path, Some(serde_json::json!({"decision": "issue", "ttl_secs": 60, "signed": signed}))).await;
+    let treasurer = crate::agent::gateway_caller::ResolvedPrincipal { principal: DECIDER.into(), scopes: vec!["grant:issue".into()], subject_token: None };
+    let answer = crate::agent::http::decide_grant(&a.task_ctx, Some(&treasurer), None, Some(&shown), &agent, request, crate::agent::http::GrantDecision::Issue { ttl_secs: Some(60) }).await;
+    let answer = answer.err().map(|e| e.to_string()).unwrap_or_default();
     a.shutdown().await;
     let journal = journal_of(&dir);
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(code(&answer), (403, Some("no_identity".into())), "{}", answer.1);
+    assert_eq!(code(&unsigned), (403, Some("decision_unsigned".into())), "{}", unsigned.1);
+    assert_eq!(signed.1["error"], "decision_unverifiable", "{}", signed.1);
+    assert!(answer.contains("no_identity"), "{answer}");
     let decided = journal.iter().find(|r| r.kind == RecordKind::Decided && evaluated(r) && r.operation == "grant.issue").map(|r| r.operation_id.clone()).expect("the issue was decided");
     let executions: Vec<Execution> = journal.iter().filter(|r| r.kind == RecordKind::Execution && r.operation_id == decided).map(|r| r.execution).collect();
     assert_eq!(executions, vec![Execution::None], "RECORDED: nothing ran");

@@ -234,6 +234,9 @@ pub(crate) mod grant_decision;
 #[cfg(all(test, feature = "tls", feature = "gateway"))]
 mod client_sig_tests;
 #[cfg(all(test, feature = "compliance"))]
+#[path = "grant_signer_tests.rs"]
+mod grant_test_signer;
+#[cfg(all(test, feature = "compliance"))]
 mod client_grant_tests;
 #[cfg(all(test, feature = "tls"))]
 mod client_cert_tests;

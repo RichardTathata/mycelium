@@ -69,11 +69,11 @@ pub(super) struct GrantDecisionBody {
     /// A refusal's reason, shown to the agent.
     #[serde(default)]
     reason: Option<String>,
-    /// The decider's signature over this decision (identity-and-lifecycle I3, D3): required under `grant:relay`.
+    /// The decider's signature over this decision (identity-and-lifecycle I3, D3): required, whichever scope the bearer
+    /// holds (§9 O6). Optional here so its absence is refused by name (`decision_unsigned`), not as a parse error.
     #[serde(default)]
     signed: Option<crate::agent::grant_decision::SignedDecision>,
-    /// What a bearer's unsigned decision was made on (identity-and-lifecycle I7-S, D4): the request record's tool,
-    /// resource, arguments digest and expiry, compared with this node's record as a signed block is. A signed
+    /// Where a bearer's unsigned decision named what it was made on (identity-and-lifecycle I7-S, D4). A signed
     /// decision names its block inside `signed`, and a body carrying both is refused.
     #[serde(default)]
     shown: Option<crate::agent::grant_decision::Shown>,
@@ -139,16 +139,14 @@ impl VerifiedDecision {
 
 /// Who answers a decision route's request (identity-and-lifecycle I3, D3, D5).
 struct DecisionActor {
-    /// The actor the evaluator decides with: the decider of a signed body, the bearer of an unsigned one.
-    caller: Option<ResolvedPrincipal>,
-    /// The signed body and its relay, when signed.
-    relayed: Option<Relayed>,
-    /// An unsigned decision under `grant:issue`: counted once it is answered (#754's review, finding 3).
-    unsigned: bool,
+    /// The actor the evaluator decides with: the decider of the signed body.
+    caller: ResolvedPrincipal,
+    /// The signed body and the bearer that carried it.
+    relayed: Relayed,
     /// An issue or refusal naming nothing of what its decider saw, admitted under `gateway_accept_unnamed_decisions`
     /// (I7-S, D2): counted once it is answered.
     unnamed: bool,
-    /// What the decision names (I7-S): the signed block, or a bearer's unsigned one — compared with the record.
+    /// What the decision names (I7-S): the signed block, compared with the record.
     named: Option<crate::agent::grant_decision::Shown>,
 }
 
@@ -156,11 +154,11 @@ struct DecisionActor {
 ///
 /// A body carrying `signed` is the decider's: verified ([`grant_decision::verify`](crate::agent::grant_decision::verify)),
 /// the decider holding `grant:issue` at this gateway, and the decider the actor — the bearer, which needs only
-/// `grant:relay`, is named as the relay. A body without `signed` is the bearer's own, under `grant:issue`; under
-/// `grant:relay` alone it is refused `decision_unsigned`.
+/// `grant:relay`, is named as the relay. **A body without `signed` is refused `decision_unsigned`, whichever scope the
+/// bearer holds** (§9 O6, `deprecations.md` §259): a bearer is a credential anyone who holds it can present, and a
+/// grant's authority is a decider's own promise.
 ///
-/// What the decision names (identity-and-lifecycle I7-S): a signed body's block is inside `signed`; a bearer's
-/// unsigned one is the body's `shown` (D4). An issue or refusal naming none is refused `decision_names_nothing` unless
+/// What the decision names (identity-and-lifecycle I7-S) is the block inside `signed`. An issue or refusal naming none is refused `decision_names_nothing` unless
 /// this gateway sets `gateway_accept_unnamed_decisions` (D2); a revocation names none.
 ///
 /// A refusal on authority grounds is recorded, counted and logged ([`record_refusal`], #911), with the bearer that
@@ -255,8 +253,7 @@ pub(super) const GRANT_DECISION_BODY_LIMIT: usize = 64 * 1024;
 /// there (discovery, not authority — `docs/guide/20-authorising-actions.md`, act 5), a decision already in flight, or
 /// one after the preflight, which the preflight recorded.
 ///
-/// **The subject is the bearer that presented the decision, never the decider it names** — for an unsigned decision
-/// the two are one. The signed body, with the decider and (where its signature verified) `signed_with`, is in
+/// **The subject is the bearer that presented the decision, never the decider it names.** The signed body, with the decider and (where its signature verified) `signed_with`, is in
 /// `signed_decision`. A record's subject is history: the per-actor index observes every record at the point
 /// `gateway`, the same history the decider's own calls at `/mcp` and `/a2a` are counted in, and keeps at most
 /// `PER_ACTOR` entries per actor. Were a refusal written under the decider, a relay replaying one genuine signed
@@ -357,21 +354,7 @@ fn decision_actor_checked(
     let Some((_, holder)) = super::gateway_authority::grant_holder_from_path(agent) else {
         return Err(Box::new((GrantRefusal::door(StatusCode::BAD_REQUEST, "bad_request", format!("{agent} is neither a node principal, a client principal nor a client principal's hex segment")), None)));
     };
-    // Under `compliance` the route granted the scope that admitted the request: `grant:issue` or `grant:relay`.
-    #[cfg(feature = "compliance")]
-    let relay_only = caller.is_none_or(|c| !c.scopes.iter().any(|s| s == "grant:issue" || s == "*"));
-    #[cfg(not(feature = "compliance"))]
-    let relay_only = false;
-    let Some(signed) = signed else {
-        if relay_only {
-            return Err(refuse(DecisionRefusal::Unsigned));
-        }
-        // A bearer names no grade, and its block needs none: it signs nothing (D4).
-        if let Some(r) = gd::shown_refusal(ctx, body_shown.is_some(), true, false, decision) {
-            return Err(refuse(r));
-        }
-        return Ok(DecisionActor { caller: caller.cloned(), relayed: None, unsigned: true, unnamed: decision != "revoke" && body_shown.is_none(), named: body_shown.cloned() });
-    };
+    let Some(signed) = signed else { return Err(refuse(DecisionRefusal::Unsigned)) };
     if body_shown.is_some() {
         return Err(Box::new((GrantRefusal::door(StatusCode::BAD_REQUEST, "bad_request", "a signed decision names what its decider saw inside `signed` (signed.shown), never beside it"), None)));
     }
@@ -404,9 +387,8 @@ fn decision_actor_checked(
     }
     let relay = caller.map(|c| c.principal.clone()).unwrap_or_else(|| gateway_caller::PRINCIPAL_ANONYMOUS.to_string());
     Ok(DecisionActor {
-        caller: Some(ResolvedPrincipal { principal: signed.decider.clone(), scopes: vec!["grant:issue".to_string()], subject_token: None }),
-        relayed: Some(Relayed { signed: signed.clone(), signed_with, relay, decision, ttl_secs, reason: reason.map(str::to_string) }),
-        unsigned: false,
+        caller: ResolvedPrincipal { principal: signed.decider.clone(), scopes: vec!["grant:issue".to_string()], subject_token: None },
+        relayed: Relayed { signed: signed.clone(), signed_with, relay, decision, ttl_secs, reason: reason.map(str::to_string) },
         unnamed: decision != "revoke" && signed.shown.is_none(),
         named: signed.shown.clone(),
     })
@@ -490,8 +472,8 @@ fn write_absent(e: &ReceiptError) -> bool {
 
 /// The start fence (identity-and-lifecycle I7-S, PR 2): a **signed issue** an earlier process could have admitted, at a
 /// node that cannot remember what that process answered (no journal that existed before this start, or an entry that
-/// did not decode), is refused `409 decision_predates_start`, counted. A bearer's unsigned decision carries no
-/// signature to replay; a refusal and a revocation are not fenced — replaying either is idempotent or on the denial
+/// did not decode), is refused `409 decision_predates_start`, counted. The `grant` fault class passes no
+/// signature, so nothing to replay; a refusal and a revocation are not fenced — replaying either is idempotent or on the denial
 /// side (#886's review, D-b).
 ///
 /// **Lifted for a request this process minted** (#1068, PR 1; `deprecations.md` §249): a signed issue whose `shown`
@@ -668,11 +650,8 @@ pub(super) async fn gw_grant_decide(
         Err(refusal) => return *refusal,
     };
     let decision = if decision_word == "issue" { GrantDecision::Issue { ttl_secs: ttl } } else { GrantDecision::Refuse { reason } };
-    match decide_grant(&ctx.agent_ctx, actor.caller.as_ref(), actor.relayed.as_ref(), actor.named.as_ref(), &agent, &request, decision).await {
+    match decide_grant(&ctx.agent_ctx, Some(&actor.caller), Some(&actor.relayed), actor.named.as_ref(), &agent, &request, decision).await {
         Ok(outcome) => {
-            if actor.unsigned {
-                ctx.agent_ctx.unsigned_actions.note_decision(decision_word);
-            }
             if actor.unnamed {
                 ctx.agent_ctx.unsigned_actions.note_unnamed(decision_word);
             }
@@ -701,9 +680,9 @@ fn shown_field(shown: &crate::agent::grant_decision::Shown, field: &str) -> Stri
 /// records. One decision per request at a time on this node ([`DecisionClaim`]).
 ///
 /// **The record is checked against itself, and against what the decision names** (identity-and-lifecycle I7-S). For
-/// every decision, signed or not: the record's `request` and `agent` are the path's, and its resource is
+/// every decision: the record's `request` and `agent` are the path's, and its resource is
 /// `tool:{tool}@{node}` — else `409 unreadable_request`, naming the field. Then `named`, what the decider saw (the
-/// signed block, or a bearer's unsigned one), is compared field by field with the record — the digest byte for byte,
+/// signed block), is compared field by field with the record — the digest byte for byte,
 /// never recomputed — and a difference is `409 decision_names_another_request`, naming the field, counted; a block
 /// whose `request_expires_at_ms` has passed is `410 expired`, from the signed value. The route refuses a decision
 /// naming nothing before this, unless the gateway accepts one (D2); the `grant` fault class passes `None`.
@@ -939,8 +918,9 @@ async fn decide_grant_checked(
                 holder,
                 established_by,
                 purpose: match relayed {
-                    Some(r) => format!("grant issued by {issuer} (signed, relayed by {}) for request {request}", r.relay),
-                    None => format!("grant issued by {issuer} for request {request}"),
+                    // A decider that carried its own decision has no relay to name.
+                    Some(r) if r.relay != issuer => format!("grant issued by {issuer} (signed, relayed by {}) for request {request}", r.relay),
+                    _ => format!("grant issued by {issuer} for request {request}"),
                 },
                 scope: format!("{GRANT_SCOPE_PREFIX}{request}"),
                 // The resource this decision evaluated is signed beside the binding: the revocation evaluates the same
@@ -1322,7 +1302,7 @@ pub(super) struct GrantRevokeBody {
     /// Why, shown on the record.
     #[serde(default)]
     reason: Option<String>,
-    /// The decider's signature over this revocation (identity-and-lifecycle I3, D3): required under `grant:relay`.
+    /// The decider's signature over this revocation (identity-and-lifecycle I3, D3): required (§9 O6).
     #[serde(default)]
     signed: Option<crate::agent::grant_decision::SignedDecision>,
 }
@@ -1346,13 +1326,8 @@ pub(super) async fn gw_grant_revoke(
         Ok(a) => a,
         Err(refusal) => return *refusal,
     };
-    match revoke_grant(&ctx.agent_ctx, actor.caller.as_ref(), actor.relayed.as_ref(), &agent, &request, body.reason).await {
-        Ok(outcome) => {
-            if actor.unsigned {
-                ctx.agent_ctx.unsigned_actions.note_decision("revoke");
-            }
-            Json(outcome.receipt).into_response()
-        }
+    match revoke_grant(&ctx.agent_ctx, Some(&actor.caller), Some(&actor.relayed), &agent, &request, body.reason).await {
+        Ok(outcome) => Json(outcome.receipt).into_response(),
         Err(refusal) => refusal.into_response(),
     }
 }

@@ -386,7 +386,7 @@ checkpoint from the issuer naming the term. The decision record carries the gran
 
 ```text
 GET  /gateway/grants/pending                      grant:read   — the open requests, oldest first
-POST /gateway/grants/{agent}/{request}            grant:issue or grant:relay — {"decision": "issue"|"refuse", "ttl_secs", "reason", "shown" | "signed" (naming "shown")}
+POST /gateway/grants/{agent}/{request}            grant:issue or grant:relay — {"decision": "issue"|"refuse", "ttl_secs", "reason", "signed" (naming "shown")}
 POST /gateway/grants/{agent}/{request}/revoke     grant:issue or grant:relay — {"reason", "signed"?}, at the node that issued
 GET  /gateway/grants/stream                       grant:read   — SSE: grant_request once each, grant_answered on issue · refuse · revoke, grant_expired on a lapse
 ```
@@ -401,13 +401,14 @@ an answer the WAL or the journal will not take is `503 not_durable`. A revocatio
 `…/revoked` was removed is written again ([grants](../features/grants.md)).
 
 `shown` is what the decider read of the request — its record's `tool`, `resource`, `arguments_digest` and
-`expires_at_ms` as `request_expires_at_ms` (identity-and-lifecycle I7-S): beside a bearer's body, or inside `signed`. The
+`expires_at_ms` as `request_expires_at_ms`, inside `signed`. The
 node refuses a decision whose block its record contradicts (`409 decision_names_another_request`) and, by default, one
 naming none (`403 decision_names_nothing`; `gateway_accept_unnamed_decisions` admits it for one release). The SDKs'
-`grant_decide(record, …)` / `grantDecide(record, …)` send it from the pending row.
+`grant_decide(record, …)` / `grantDecide(record, …)` sign it from the pending row, given a `signer`.
 
 `signed` is a supervisor's own signature over its answer (identity-and-lifecycle I3): the node records the signer as
-the actor, and a client carrying it needs only `grant:relay` — under which an unsigned body is refused. See
+the actor, and a client carrying it needs only `grant:relay`. An unsigned body is refused `403 decision_unsigned`,
+whichever scope carries it, so every supervisor holds a client or consent certificate ([upgrade note](deprecations.md#259-a-grant-decision-without-its-deciders-signature-is-refused-whichever-scope-the-bearer-holds-2460-1068)). See
 [grants](../features/grants.md) for what is checked and what is kept.
 
 The raw KV routes refuse the `grant/` namespace: an answer is written through the door that decides it.

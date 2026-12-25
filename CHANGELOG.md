@@ -9,6 +9,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **A grant decision without its decider's signature is refused, whichever scope the bearer holds** (2026-12-25, #1068,
+  `deprecations.md` §259). An unsigned issue, refusal or revocation is `403 decision_unsigned`; under `grant:issue` it was
+  decided as the bearer's own and counted since 2.40.0. **Before upgrading, give every supervisor a client certificate
+  and pass the SDK's `signer`.** A supervisor known only through OIDC or a positional token, and any gateway without
+  `[tls]` or `gateway_identity_issuer`, can decide no grant until it has one. A gateway without `[persistence]` refuses
+  an issue on another node's request for the drift bound after each start. `grant_decisions_unsigned` stays at zero.
+
 ### Documentation, tests and CI
 
 - **The Eve fleet's grant smoke signs its supervisor's decisions** (2026-12-25, #1068). Example only; no library change.

@@ -676,10 +676,6 @@ pub(crate) struct UnsignedActions {
     pub(crate) tools_call: AtomicU64,
     #[cfg(feature = "gateway")]
     pub(crate) skill_invoke: AtomicU64,
-    /// Grant decisions (issue, refuse, revoke) answered under `grant:issue` with no decider's signature
-    /// (identity-and-lifecycle I3): counted now, refused at the refusal release (`deprecations.md` §95).
-    #[cfg(feature = "gateway")]
-    pub(crate) decisions: AtomicU64,
     /// Grant decisions answered naming nothing of what their decider saw, admitted only under
     /// `gateway_accept_unnamed_decisions` (identity-and-lifecycle I7-S, D2; `deprecations.md` §123).
     #[cfg(feature = "gateway")]
@@ -711,16 +707,6 @@ impl UnsignedActions {
         #[cfg(feature = "metrics")]
         metrics::counter!("mycelium_gateway_actions_unsigned_refused_total", "kind" => kind).increment(1);
         tracing::warn!(kind, "refused: a call from a principal with a client certificate on record carried no client signature (cs)");
-    }
-
-    /// Count one grant decision answered under `grant:issue` with no decider's signature (identity-and-lifecycle I3):
-    /// `decision` is `issue`, `refuse` or `revoke`. Counted once it is answered, never for an attempt refused first.
-    #[cfg(feature = "gateway")]
-    pub(crate) fn note_decision(&self, decision: &'static str) {
-        self.decisions.fetch_add(1, Ordering::Relaxed);
-        #[cfg(feature = "metrics")]
-        metrics::counter!("mycelium_gateway_decisions_unsigned_total", "decision" => decision).increment(1);
-        tracing::warn!(decision, "a grant decision was answered with no decider's signature (signed)");
     }
 
     /// Count one grant decision answered naming nothing of what its decider saw (I7-S, D2), under the opt-out.

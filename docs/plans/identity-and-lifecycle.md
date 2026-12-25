@@ -3840,16 +3840,16 @@ Items found while building a row that the row does not own. Each names its home,
       legacy digest and re-signed by the node's key — a grant as this node issued it in the window.
     - **Not built:** nothing of the row. The `/stats` fields and the deprecated items leave at a later release or 3.0.
       Independent review: the PR's.
-- **O6 · Refusing an unsigned grant decision** *(open — deferred to #1068, not in v2.44.0; I3's "an unsigned decision body counted then refused",
-  `deprecations.md` §95)*. Under `grant:issue`, a decision without `signed` is still decided as the bearer's own,
-  and counted once answered on `GET /stats` as `grant_decisions_unsigned` and as
-  `mycelium_gateway_decisions_unsigned_total{decision}`. The refusal waits a release in which the counter is
-  visible, as O3's does, so an operator sees whose decisions would be refused, and gives those supervisors a client
-  certificate, before anyone is refused. **Home:** the release after the one that carries I3's PR 2, as its own row. The
-  maintainer schedules it. **Watch before it lands:** `mycelium_gateway_decisions_unsigned_total` not rising on any
-  gateway — or `grant_decisions_unsigned` flat over a period with no restart, since that counter is in memory — while
-  supervisors are answering requests (an answered decision is what it counts, so silence without traffic proves
-  nothing).
+- **O6 · Refusing an unsigned grant decision** *(built 2026-12-25, #1068 PR 3, for v2.46.0; I3's "an unsigned decision body
+  counted then refused", `deprecations.md` §95, §259)*. A decision or revocation without `signed` is refused `403
+  decision_unsigned`, whichever scope the bearer holds, at the one check both routes share (`decision_actor`,
+  `src/agent/http/grants.rs`), before the request is read; recorded in the evidence journal and counted under its code
+  as every refusal on authority is. `grant_decisions_unsigned` stays on `/stats` at zero, and
+  `mycelium_gateway_decisions_unsigned_total` is no longer emitted (§40's precedent). It was counted from v2.40.0.
+  - *Surfaces:* `gw_grant_decide` and `gw_grant_revoke`. The `grant` fault class calls `decide_grant` directly, with
+    no gateway and no signature, and is unchanged.
+  - *Who it stops:* a supervisor known only through OIDC or a positional token, and any supervisor at a gateway without
+    `[tls]` or `gateway_identity_issuer`. Each needs a client or consent certificate.
   - **The fence first (#1068 PR 1, built, released in v2.45.0; `deprecations.md` §249).** With every decision signed, the start
     fence would have stopped every issue for the drift bound after each start of a gateway that cannot remember. A
     signed issue on a request this process minted after its start, under this start's tag, naming exactly what was
@@ -3857,7 +3857,7 @@ Items found while building a row that the row does not own. Each names its home,
     on another node (an agent on a member, decided at a gateway elsewhere) stays fenced for the drift bound after the
     gateway's start where it cannot remember; closing it needs the requesting node to sign its request. The
     eve-fleet smoke signs its treasurer's decisions and revocation, and fails if the gateway counts one unsigned
-    (PR 2, 2026-12-25). Still to come under #1068: the refusal itself (PR 3).
+    (PR 2, 2026-12-25). The refusal is PR 3, above.
 - **O7 · The private Cedar adapter's re-pin on I3** *(delivered 2026-11-12, private #34, merge `7491e61`, head
   `56b7798d`; I3's exit "the Cedar re-pin with a refusal case", moved when I3 closed)*. The private adapter pins the
   substrate by release tag only; v2.40.0 is the first tag carrying I3. Its three promises:

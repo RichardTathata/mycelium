@@ -18,7 +18,7 @@
 // carries `cs`/`cn` and a grant is presented with a possession proof.
 //
 // The supervisor: the treasurer holds a client certificate too, and signs every decision and revocation it sends. The
-// run checks that the gateway counted none as unsigned.
+// run also sends one unsigned, and checks that the gateway refuses it.
 //
 // Each step prints one line; the run ends with CLIENT GRANT OK and a JSON summary of the measured steps.
 
@@ -218,12 +218,6 @@ const treasurer = issueClient("treasurer", false);
 const treasurerPublished = await publish(treasurer.cert);
 const decider = new sdk.ClientSigner(treasurer.key, "token:fleet/treasurer");
 for (const p of [published, treasurerPublished]) console.log(`published: ${p.principal}, key ${p.key.slice(0, 16)}…`);
-// Every decision the gateway answers here is signed. The counter is in memory, so it is read before the gateway's
-// restart as well as at the end.
-async function noUnsignedDecision(when) {
-  const stats = await (await fetch(`${gw}/stats`)).json();
-  if (stats.grant_decisions_unsigned !== 0) fail(`${when}: the gateway counted ${stats.grant_decisions_unsigned} unsigned decisions`);
-}
 
 async function refusal(call) {
   try { await call(); } catch (e) { return e; }
@@ -272,6 +266,16 @@ expectReason(again, "action_denied", "the same grant again");
 if (!String(again.message).includes("already used")) fail(`the same grant again: ${again.message}`);
 console.log(`the same grant again: REFUSED — ${reason(again)}, already used at the gateway`);
 
+// ── The supervisor's decision without its signature, refused ────────────────
+const asked0 = await mcp.requestGrant("get_weather", { city: "Oslo" });
+await until("the unsigned request pending", async () => (await supervisor.grantsPending()).some((r) => r.request === asked0.request));
+const row0 = (await supervisor.grantsPending()).find((r) => r.request === asked0.request);
+const unsigned = await refusal(() => supervisor.grantDecide(row0, "issue"));
+if (!String(unsigned.message).includes("decision_unsigned")) fail(`an unsigned issue: ${unsigned.message}`);
+await supervisor.grantDecide(row0, "issue", { signer: decider });
+if (!g1.grant.mandate.purpose.includes("token:fleet/treasurer")) fail(`the grant names no signer: ${g1.grant.mandate.purpose}`);
+console.log("the treasurer's decision without its signature: REFUSED — decision_unsigned; signed, it is answered");
+
 // ── A foreign key's signature, refused at the gateway's own check ───────────
 const foreign = new sdk.ClientSigner(generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }), "token:fleet/forecaster");
 const foreignRefused = await refusal(() => new sdk.McpClient(gw, { token: "forecaster-token", signer: foreign }).callTool("get_weather", leeds));
@@ -287,7 +291,6 @@ const lyon = { city: "Lyon" };
 const g2 = await issued(paris);
 const g2b = await issued(lyon);
 measured.o2_timeouts = 0;
-await noUnsignedDecision("before the restart");
 const restarted = Date.now();
 const gwChild = children.get(1);
 const exited = new Promise((r) => gwChild.on("exit", r));
@@ -344,8 +347,6 @@ const g4 = await newMcp.waitForGrant(asked4.request, { timeoutMs: 30_000 });
 const ranNew = await callRetrying(newMcp, "get_weather", madrid, { grant: g4.grant });
 if (!text(ranNew).includes("Sunny")) fail(`the current key's call: ${JSON.stringify(ranNew)}`);
 console.log(`the current key, under its own grant: PERMITTED — ${text(ranNew)}`);
-await noUnsignedDecision("at the end");
-console.log("every decision and revocation signed by token:fleet/treasurer: the gateway counted none as unsigned");
 
 for (const c of children.values()) c.kill("SIGTERM");
 await server.close();

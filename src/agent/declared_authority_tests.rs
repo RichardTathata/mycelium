@@ -190,7 +190,9 @@ async fn the_provider_door_refuses_a_call_under_a_revoked_grant() {
     };
     assert!(until(|| pending(&a).is_some(), Duration::from_secs(5)).await, "the agent asks");
     let request = pending(&a).unwrap();
-    let treasurer = |method: reqwest::Method, path: String, body: Option<serde_json::Value>| async move {
+    super::grant_test_signer::register(&a, &dir.join("tls"));
+    let treasurer = |method: reqwest::Method, path: String, mut body: Option<serde_json::Value>| async move {
+        super::grant_test_signer::sign_body(http_port, "treasurer", &path, &mut body).await;
         let mut req = reqwest::Client::new().request(method, format!("http://127.0.0.1:{http_port}{path}")).bearer_auth("treasurer-secret");
         if let Some(b) = body {
             req = req.json(&b);

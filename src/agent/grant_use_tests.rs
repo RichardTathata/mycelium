@@ -65,6 +65,7 @@ async fn fleet_gateway(dir: &Path, http_port: u16, n: &Node) -> Arc<GossipAgent>
     }
     let a = Arc::new(GossipAgent::new(id, cfg));
     a.start().await.expect("the gateway starts from its declaration");
+    grant_test_signer::register(&a, &n.certs);
     a
 }
 
@@ -269,6 +270,7 @@ async fn a_marker_the_store_refuses_admits_nothing_and_a_release_is_written_only
     cfg.max_store_entries = CAP;
     let a = Arc::new(GossipAgent::new(id, cfg));
     a.start().await.expect("the node starts from its declaration");
+    grant_test_signer::register(&a, &dir.join("tls"));
     serve_tool(&a);
     let key = forecaster_key(&a, &dir);
     let ctx = Arc::clone(&a.task_ctx);

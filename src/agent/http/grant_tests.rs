@@ -125,6 +125,7 @@ async fn node_with(http_port: u16, opts: Opts) -> (Arc<GossipAgent>, std::path::
     a.with_execution_authority(Arc::new(ExecutionAuthority::new(gate, GrantVerifier::new(entitlements), TrustedExternalIssuers::new())));
     a.with_provider_enforcement();
     a.start().await.unwrap();
+    crate::agent::grant_test_signer::register(&a, &opts.cert_dir.clone().unwrap_or_else(|| dir.join("tls")));
     let ran = Arc::new(AtomicUsize::new(0));
     let (ran2, slow_ms) = (Arc::clone(&ran), opts.slow_ms);
     let handle = a.mcp().register_mcp_tool("deploy", serde_json::json!({"type": "object"}), move |_| {
@@ -184,6 +185,12 @@ async fn supervisor(http_port: u16, token: &str, method: reqwest::Method, path: 
             NAMED.lock().unwrap().insert(format!("{http_port}{path}"), s.clone());
             b["shown"] = s;
         }
+    }
+    // Then signed, as the supervisor the bearer names (§9 O6).
+    if let Some(name) = token.strip_suffix("-secret")
+        && method == reqwest::Method::POST
+    {
+        crate::agent::grant_test_signer::sign_body(http_port, name, path, &mut body).await;
     }
     let mut req = reqwest::Client::new().request(method, format!("http://127.0.0.1:{http_port}{path}")).bearer_auth(token);
     if let Some(b) = body {
@@ -693,7 +700,8 @@ async fn a_grant_is_issued_at_one_node_for_an_agent_on_another_and_revoked_there
     let args = serde_json::json!({"env": "prod", "replicas": 3});
     let (sm2, args2) = (Arc::clone(&sm), args.clone());
     let waiting = tokio::spawn(async move { sm2.transition_invoking("deploy", &args2).await });
-    // The request reaches A by gossip; the supervisor issues at A.
+    // The request reaches A by gossip; the supervisor issues at A, whose start fence is up for a request B minted.
+    crate::agent::grant_test_signer::past_the_start_fence(http_a);
     let request = issue_pending(Arc::clone(&a), http_a, agent_b.clone()).await;
     let mandate = waiting.await.unwrap().expect("B's agent verified A's grant").expect("a grant");
     assert_eq!(sm.state(), ExecutionState::Invoking { tool: "deploy".into() });
@@ -723,8 +731,8 @@ async fn a_grant_is_issued_at_one_node_for_an_agent_on_another_and_revoked_there
     // Issue and revoke at A in one breath: B's wait may see the grant first and the revocation a moment later, or
     // both at once; either way the outcome below is a refusal, because B's door re-feeds the checkpoint on every
     // assessment and the agent's wait checks the standing before it commits.
-    let (status, _) = supervisor(http_a, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_b}/{request2}"), Some(serde_json::json!({"decision": "issue", "ttl_secs": 60}))).await;
-    assert_eq!(status, 200);
+    let (status, body) = supervisor(http_a, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_b}/{request2}"), Some(serde_json::json!({"decision": "issue", "ttl_secs": 60}))).await;
+    assert_eq!(status, 200, "{body}");
     let (status, body) = supervisor(http_a, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_b}/{request2}/revoke"), Some(serde_json::json!({"reason": "freeze"}))).await;
     assert_eq!(status, 200, "{body}");
     let outcome = waiting.await.unwrap();
@@ -1053,6 +1061,7 @@ async fn a_grant_is_bound_to_its_policy_revision_and_consumed_by_its_commit() {
     a.with_execution_authority(Arc::new(ExecutionAuthority::new(gate, GrantVerifier::new(entitlements), TrustedExternalIssuers::new())));
     a.with_provider_enforcement();
     a.start().await.unwrap();
+    crate::agent::grant_test_signer::register(&a, &dir.join("tls"));
     let ran = Arc::new(AtomicUsize::new(0));
     let ran2 = Arc::clone(&ran);
     let handle = a.mcp().register_mcp_tool("deploy", serde_json::json!({"type": "object"}), move |_| {
@@ -1450,6 +1459,8 @@ async fn a_revoke_refuses_a_genuine_grant_copied_under_another_request() {
         let knows = |x: &GossipAgent, n: &NodeId| x.task_ctx.peer_keys.pin().get(n).is_some_and(|k| !k.is_empty());
         assert!(until(|| knows(&a, b.node_id()) && knows(&b, a.node_id()), Duration::from_secs(15)).await, "the two nodes learned each other's keys");
         let sm = b.agent_state_machine(policy(15_000));
+        // B mints the requests, so A's start fence is up for them.
+        crate::agent::grant_test_signer::past_the_start_fence(http_a);
         let agent_b = crate::agent::gateway_caller::node_principal(b.node_id());
         let mut grants = Vec::new();
         for replicas in [1, 2] {

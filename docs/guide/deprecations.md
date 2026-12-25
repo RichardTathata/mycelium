@@ -203,6 +203,7 @@ the notice.
 | 255 | anyone holding a replay bundle (`GOSSIP_RECORD_BUNDLE_DIR`) recorded before this change from a node built with `gateway` and `tls`; a tool that reads a bundle's `choices.trace` stream by stream | 2.45.0 (#913) | re-record the bundle with the new build; expect `stop(0ms)` on `ae/tally-heartbeat-grace` (or `ae/tally-heartbeat`) in a new trace | **No** — an old bundle diverges at run time, at the stop point, and does not replay wrongly ([§255](#255-shutdown-records-the-tally-heartbeats-stop-a-replay-bundle-of-a-gateway-and-tls-node-recorded-before-it-is-re-recorded-2450-913)) |
 | 251 | an operator who runs `mycelium doctor`, `mycelium-stem --doctor` or `doctor::run_attached` over a node with `[tls]` and `[persistence]`; a tool that reads `mycelium.doctor/1`'s `refusal`; a test or tool that asserts which of two refusals `start()` reports first | 2.45.0 (#1074) | nothing, to take the change; read a doctor `refusal` at stage `preflight`, field `persistence`, `the audit head journal cannot be read: …` as the refusal `start()` would give, and treat the file as audit.md's troubleshooting row says | **No** — a new doctor finding, and a refusal `start()` already gave now given earlier ([§251](#251-mycelium-doctor-names-an-unreadable-audit-head-journal-and-start-refuses-it-at-preflight-2450-1074)) |
 | 257 | code that builds a `SystemStats` by struct expression; a dashboard or alert on `GET /stats` or `mycelium_consensus_*`; an operator reading `commit_conflicts` as the only consensus tripwire | 2.45.0 (#1133 step 1) | add `consensus_split_decisions`, `consensus_split_decisions_pending` and `consensus_same_value_other_identity` to a `SystemStats` literal (or build with `..`); alert on `delta(mycelium_consensus_split_decisions[10m])` and read the evidence's cause before acting on it; read `consensus_split_undeterminable` as a report (honest failovers raise it) | **Yes** for the `SystemStats` literal; **no** otherwise — counters, gauges and a `warn!`, nothing refused ([§257](#257-a-split-decision-under-consensuslife-is-detected-counted-and-kept-2450-1133)) |
+| 259 | every supervisor that issues, refuses or revokes a grant with a bearer alone; a gateway without `[tls]` or `gateway_identity_issuer` whose supervisors decide grants; a supervisor known only through OIDC or a positional token; a gateway that restarts without `[persistence]` and decides requests other nodes created; a dashboard on `grant_decisions_unsigned` | 2.46.0 (#1068) | before upgrading, read `grant_decisions_unsigned` (flat while decisions are answered), give every supervisor a client certificate and pass the SDK's `signer`; run the gateway with `[persistence]`; alert on `grant_decisions_refused.decision_unsigned` | **No** — a refusal at run time ([§259](#259-a-grant-decision-without-its-deciders-signature-is-refused-whichever-scope-the-bearer-holds-2460-1068)) |
 | 247 | an application whose agent asks a grant (`AgentPolicy::require_grant_for`, `transition_invoking`) for a tool name over 1 KiB; a dashboard on `/stats` | 2.45.0 (#1089) | nothing: such a request could never be answered; keep a tool that needs a grant under 1 KiB; read the new `grant_requests_refused` counter | **No** — a refusal at once instead of a wait that ended in the same `GrantNotPresented`, and a new counter ([§247](#247-an-agents-grant-request-for-a-tool-name-over-1-kib-is-refused-at-once-tool_name_too_long-2450-1089)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -3120,7 +3121,7 @@ the signer as the decision's actor. A client carrying a signed decision needs on
   `grant_decisions_unsigned`, and as `mycelium_gateway_decisions_unsigned_total{decision}`.
   - Watch the counter, and give each supervisor a client certificate (`mycelium tls issue --client`) and a signing
     SDK (`signer=` / `{ signer }`) before the refusal release.
-  - The refusal is tracked as the identity plan's §9 O6.
+  - **Refused since 2.46.0** ([§259](#259-a-grant-decision-without-its-deciders-signature-is-refused-whichever-scope-the-bearer-holds-2460-1068)).
 - **Who may decide:** a signed decision's decider must hold `grant:issue` at the node it is addressed to, as a named
   token (`gateway_named_tokens`) of that gateway's issuer. A decider known only through OIDC or a positional token
   cannot sign a decision here.
@@ -5756,7 +5757,7 @@ fresh — up to 900 s of node time at the default `max_clock_drift_ms`. I7-S's s
 
 - Test: in `src/agent/grant_shown_tests.rs`,
   `a_record_another_member_rewrote_after_the_decider_read_it_is_refused_naming_the_field`,
-  `a_record_that_disagrees_with_itself_is_refused_signed_or_not`,
+  `a_record_that_disagrees_with_itself_is_refused_whoever_carries_it`,
   `a_decision_naming_nothing_is_refused_by_default_and_admitted_counted_under_the_opt_out`,
   `an_answered_decision_re_sent_after_the_window_is_told_it_was_answered`; in
   `src/agent/dev_consent_tests.rs`, `dev_names_what_it_showed_and_a_rewrite_after_its_second_read_is_refused`,
@@ -11723,6 +11724,57 @@ operator's quarantine come later.
 `an_acquire_whose_own_envelope_a_rival_committed_is_acquired` (`src/agent/lock_lifecycle_api_tests.rs`); and the
 carry-conflict pin in `a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_retirement_is_a_detected_conflict`
 (`src/lib_tests.rs`).
+
+Wire **v12** unchanged.
+
+## 259. A grant decision without its decider's signature is refused, whichever scope the bearer holds (2.46.0, #1068)
+
+**What changes.** `POST /gateway/grants/{agent}/{request}` and `.../revoke` refuse a body without `signed`: `403
+decision_unsigned`. Until now only a bearer holding `grant:relay` alone was refused; under `grant:issue` an unsigned issue,
+refusal or revocation was decided as the bearer's own, and counted since 2.40.0 ([§95](#95-grant-decisions-may-be-signed-and-relayed-under-grantrelay-an-unsigned-decision-is-counted-2400-identity-and-lifecycle-i3-pr-2)). The refusal comes before the
+request is read, and is counted and recorded as every refusal on authority is.
+
+**Why.** A bearer is a credential anyone who holds it can present, so a grant decided on one says only that somebody had
+the token. A signature is the decider's own promise, about this request, these terms and this node, and stays checkable
+from the record afterwards.
+
+**Who is affected.**
+- **Every supervisor that decides with a bearer token alone**, whether through the SDKs without a `signer` or by hand.
+- **A supervisor this gateway knows only through OIDC, or a positional token.** It has no certificate a gateway can check, so
+  it cannot sign. Give the person a [consent certificate](../features/consent-certificates.md) and an entry in
+  `gateway_consent_principals`, or decide through a named-token service principal that holds a client certificate.
+- **A gateway without `[tls]` or `gateway_identity_issuer`.** It can check no signature (`decision_unverifiable`,
+  `gateway_identity_issuer_unset`), so its routes answer no grant request at all until both are set.
+- **A gateway that cannot remember an earlier process, deciding requests that other nodes created.** Every issue is signed
+  now, so every issue meets the start fence: for `max_clock_drift_ms` (300 s at the default) after each start without
+  `[persistence]`, and after the first start with it, an issue on a request **another node** created is `409
+  decision_predates_start`. A request the gateway itself created is not fenced
+  ([§249](#249-the-start-fence-is-lifted-for-a-grant-request-this-process-created-its-id-ends-with-the-starts-tag-2450-1068)); a refusal and a revocation never are. Run such a gateway with `[persistence]`.
+- **A dashboard.** `/stats` `grant_decisions_unsigned` stays, at zero; `mycelium_gateway_decisions_unsigned_total` is no
+  longer emitted. Read `grant_decisions_refused.decision_unsigned` and
+  `mycelium_grant_decision_refusals_total{code="decision_unsigned"}`.
+
+`gateway_accept_unnamed_decisions` does not admit an unsigned decision: it is about what a signed one names. `mycelium dev
+consent` signs already. `mycelium test --faults grant` calls the decision without a gateway, and is unchanged.
+
+**One wording change.** A grant whose decider carried its own signed decision reads `grant issued by {decider} for request …`
+in its `purpose`; "(signed, relayed by …)" is written only where another bearer carried it.
+
+**Will the compiler tell me?** **No.** A refusal at run time.
+
+**What you do, in this order.**
+1. On 2.45, watch `grant_decisions_unsigned` at every gateway while supervisors are answering requests. A decision
+   answered is what it counts, so a flat reading with no traffic proves nothing, and it is in memory, so a restart clears it.
+2. Issue each supervisor a client certificate (`mycelium tls issue --client <name> --issuer <issuer>`) and publish it at
+   `POST /gateway/identity/client-cert`. Its principal must hold `grant:issue` as a named token.
+3. Pass the signer: `signer=ClientSigner(key, principal)` in Python, `{ signer }` in TypeScript, on both `grant_decide` /
+   `grantDecide` and `grant_revoke` / `grantRevoke`. Both SDKs have had it since 2.40.
+4. Upgrade the gateways.
+
+***Check:*** `cargo test --lib --features compliance,a2a -- a_signed_decision_relayed_under_grant_relay_is_the_signers grant_shown grant_refusal_evidence`;
+`examples/eve_weather/run_client_grant.mjs` sends an unsigned decision and expects the refusal.
+
+**Code:** `src/agent/http/grants.rs` (`decision_actor`), `src/agent/grant_decision.rs` (`DecisionRefusal::Unsigned`).
 
 Wire **v12** unchanged.
 

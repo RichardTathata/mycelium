@@ -90,8 +90,8 @@ fn key(holder: &str, request: &str) -> String {
 }
 
 /// **The refusals before the request is read** — `decision_actor`'s and `grant_decision::verify`'s, on the decision
-/// route. A bearer's issue naming nothing (`decision_names_nothing`, which nothing counted or logged before); a
-/// relay's unsigned issue; a decision signed by a key that is not the decider's; one signed by a decider without
+/// route. A signed issue naming nothing (`decision_names_nothing`, which nothing counted or logged before); an unsigned
+/// issue, the relay's and the treasurer's own; a decision signed by a key that is not the decider's; one signed by a decider without
 /// `grant:issue`; a stale one; one signed for another request; one addressed to another node; a signature that does not
 /// decode; a service naming a consent grade; a block without a grade. Each is answered as before and leaves one
 /// `Decided` record whose subject is the bearer that presented it — the relay, for every signed decision, whether its
@@ -113,7 +113,8 @@ async fn refusals_before_the_request_is_read_are_recorded_counted_and_attributed
     let signed_body = |s: crate::SignedDecision| serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": s});
     let issue = |t: u64| signed_at(&treasurer, &node, &r0, "issue", Some(600), None, t);
 
-    let unnamed = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &on(&r0), Some(serde_json::json!({"decision": "issue"}))).await;
+    let unnamed = post_decision(http_port, "relay-secret", &r0, signed_body(crate::sign_grant_decision(&treasurer, DECIDER, &node, FORECASTER, &r0, "issue", Some(600), None, now))).await;
+    let own_unsigned = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &on(&r0), Some(serde_json::json!({"decision": "issue", "shown": block}))).await;
     let unsigned = http_raw(http_port, "relay-secret", reqwest::Method::POST, &on(&r0), Some(serde_json::json!({"decision": "issue", "shown": block}))).await;
     let stranger = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
     let forged = post_decision(http_port, "relay-secret", &r0, signed_body(signed_at(&stranger, &node, &r0, "issue", Some(600), None, now))).await;
@@ -131,10 +132,10 @@ async fn refusals_before_the_request_is_read_are_recorded_counted_and_attributed
     ungraded.grade = None;
     let ungraded = post_decision(http_port, "relay-secret", &r0, signed_body(ungraded)).await;
     // Discovery and shape: no record.
-    let absent = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &on("no-such-request"), Some(serde_json::json!({"decision": "issue", "shown": block}))).await;
+    let absent = http(http_port, "treasurer-secret", reqwest::Method::POST, &on("no-such-request"), Some(serde_json::json!({"decision": "issue", "shown": block}))).await;
     let no_word = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &on(&r0), Some(serde_json::json!({"decision": "maybe", "shown": block}))).await;
     // A request segment that decodes to `r1/issued` (L3): refused for its shape before any refusal on authority, which
-    // would otherwise have recorded `decision_names_nothing` on a key of no request's shape.
+    // would otherwise have recorded `decision_unsigned` on a key of no request's shape.
     let slashed = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &on("r1/issued"), Some(serde_json::json!({"decision": "issue"}))).await;
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
     let issued = mycelium_core::ops::kv_get(&a.task_ctx, &format!("{}/issued", key(FORECASTER, &r0))).is_some();
@@ -147,8 +148,9 @@ async fn refusals_before_the_request_is_read_are_recorded_counted_and_attributed
     let resource = key(FORECASTER, &r0);
     let case = |name, answer, status, code, verdict, subject: &str, signed| Case { name, answer, status, code, verdict, operation: "grant.issue", subject: subject.into(), resource: resource.clone(), signed, count: 1, evaluated: None };
     let mut cases = vec![
-        case("NAMES NOTHING", unnamed, 403, "decision_names_nothing", DecisionKind::Deny, DECIDER, None),
-        case("UNSIGNED", unsigned, 403, "decision_unsigned", DecisionKind::Deny, RELAY, None),
+        case("NAMES NOTHING", unnamed, 403, "decision_names_nothing", DecisionKind::Deny, RELAY, Some(false)),
+        Case { count: 2, ..case("UNSIGNED", unsigned, 403, "decision_unsigned", DecisionKind::Deny, RELAY, None) },
+        Case { count: 2, ..case("OWN BEARER, UNSIGNED", own_unsigned, 403, "decision_unsigned", DecisionKind::Deny, DECIDER, None) },
         case("LACKS SCOPE", lacks, 403, "decider_lacks_scope", DecisionKind::Deny, RELAY, Some(true)),
         case("STALE", stale, 403, "stale", DecisionKind::Deny, RELAY, Some(true)),
         case("RETARGETED", retargeted, 403, "decision_retargeted", DecisionKind::Deny, RELAY, Some(true)),
@@ -191,7 +193,7 @@ async fn refusals_after_the_request_is_read_are_recorded_and_the_old_counters_st
     };
     let bearer = |r: &str, shown: Option<crate::Shown>| {
         let path = on(FORECASTER, r);
-        async move { http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &path, Some(serde_json::json!({"decision": "issue", "ttl_secs": 60, "shown": shown}))).await }
+        async move { http(http_port, "treasurer-secret", reqwest::Method::POST, &path, Some(serde_json::json!({"decision": "issue", "ttl_secs": 60, "shown": shown}))).await }
     };
 
     let mut other = asked_block(&requests[0]).unwrap();
@@ -208,8 +210,8 @@ async fn refusals_after_the_request_is_read_are_recorded_and_the_old_counters_st
     let shown_4 = rewrite(&requests[4], &|rec| rec["expires_at_ms"] = 1.into());
     let expired = bearer(&requests[4], shown_4).await;
     let block = asked_block(&requests[5]);
-    let stranger = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &on("token:fleet/nobody", "x1"), Some(serde_json::json!({"decision": "issue", "shown": block}))).await;
-    let consent = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &on("consent:fleet/richard", "x2"), Some(serde_json::json!({"decision": "issue", "shown": block}))).await;
+    let stranger = http(http_port, "treasurer-secret", reqwest::Method::POST, &on("token:fleet/nobody", "x1"), Some(serde_json::json!({"decision": "issue", "shown": block}))).await;
+    let consent = http(http_port, "treasurer-secret", reqwest::Method::POST, &on("consent:fleet/richard", "x2"), Some(serde_json::json!({"decision": "issue", "shown": block}))).await;
     // The fault class's door: no block, so the record's own expiry refuses it.
     let auditor = crate::agent::gateway_caller::ResolvedPrincipal { principal: "token:fleet/auditor".into(), scopes: vec!["grant:issue".into()], subject_token: None };
     let fault_door = crate::agent::http::decide_grant(&a.task_ctx, Some(&auditor), None, None, FORECASTER, &requests[4], crate::agent::http::GrantDecision::Issue { ttl_secs: None }).await;
@@ -227,7 +229,7 @@ async fn refusals_after_the_request_is_read_are_recorded_and_the_old_counters_st
     assert_eq!(code(&stranger), (409, Some("not_a_member".into())), "{}", stranger.1);
     assert!(refusals(&journal, "not_a_member").is_empty(), "DISCOVERY: a holder this node does not know was recorded");
     assert_eq!(refused(&stats, "not_a_member"), 1, "COUNTED: {}", stats["grant_decisions_refused"]);
-    let case = |name, answer, status, code, verdict, r: &str, count, on: &Option<String>| Case { name, answer, status, code, verdict, operation: "grant.issue", subject: DECIDER.into(), resource: key(FORECASTER, r), signed: None, count, evaluated: on.clone() };
+    let case = |name, answer, status, code, verdict, r: &str, count, on: &Option<String>| Case { name, answer, status, code, verdict, operation: "grant.issue", subject: DECIDER.into(), resource: key(FORECASTER, r), signed: Some(true), count, evaluated: on.clone() };
     let mut cases = vec![
         // N2: established only by comparing against the unsigned request record.
         case("ANOTHER", another, 409, "decision_names_another_request", DecisionKind::Indeterminate, &requests[0], 1, &on_tool),
@@ -244,6 +246,7 @@ async fn refusals_after_the_request_is_read_are_recorded_and_the_old_counters_st
     // The record's own expiry, which is unsigned: `Indeterminate` (L2).
     let mut fault = case("FAULT DOOR", fault_door, 410, "expired", DecisionKind::Indeterminate, &requests[4], 2, &on_tool);
     fault.subject = "token:fleet/auditor".into();
+    fault.signed = None;
     cases.push(fault);
     // Two records under `already_answered` and one subject: tell them apart by verdict.
     let answered = refusals(&journal, "already_answered");
@@ -308,7 +311,7 @@ async fn the_revoke_routes_refusals_before_the_preflight_are_recorded() {
     let journal = journal_of(&dir);
     let _ = std::fs::remove_dir_all(&dir);
 
-    let case = |name, answer, status, code, verdict, subject: &str, r: &str| Case { name, answer, status, code, verdict, operation: "grant.revoke", subject: subject.into(), resource: key(FORECASTER, r), signed: None, count: 1, evaluated: None };
+    let case = |name, answer, status, code, verdict, subject: &str, r: &str| Case { name, answer, status, code, verdict, operation: "grant.revoke", subject: subject.into(), resource: key(FORECASTER, r), signed: Some(true), count: 1, evaluated: None };
     // L2: what refuses it is unsigned `…/revoked` in the KV; the grant verified, so its resource is named (L4).
     let mut twice = case("TWICE", twice, 409, "already_revoked", DecisionKind::Indeterminate, DECIDER, &requests[0]);
     twice.count = 2; // and the older grant's, below
@@ -319,7 +322,7 @@ async fn the_revoke_routes_refusals_before_the_preflight_are_recorded() {
             case("UNREADABLE", unreadable, 409, "unreadable_grant", DecisionKind::Indeterminate, DECIDER, &requests[1]),
             // N2: `established_by` is read from unsigned `…/issued` bytes.
             case("NOT THE ISSUER", elsewhere, 409, "not_the_issuer", DecisionKind::Indeterminate, DECIDER, &requests[2]),
-            case("UNSIGNED", unsigned, 403, "decision_unsigned", DecisionKind::Deny, RELAY, &requests[2]),
+            Case { signed: None, ..case("UNSIGNED", unsigned, 403, "decision_unsigned", DecisionKind::Deny, RELAY, &requests[2]) },
         ],
         &journal,
         &stats,

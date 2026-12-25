@@ -55,7 +55,7 @@ async fn a_record_another_member_rewrote_after_the_decider_read_it_is_refused_na
     }
     let node = a.node_id().to_string();
     let now = mycelium_core::sim_seam::wall_now_ms();
-    // Signed (and, for the last, named beside a bearer's body) from the records as A serves them, before any rewrite.
+    // Signed (the last as it is sent, by its own bearer) from the records as A serves them, before any rewrite.
     let pending: Vec<serde_json::Value> = http(http_a, "relay-secret", reqwest::Method::GET, "/gateway/grants/pending", None).await.1["pending"].as_array().cloned().unwrap_or_default();
     let served = |request: &str| crate::Shown::from_record(pending.iter().find(|r| r["request"].as_str() == Some(request)).expect("served")).expect("a block");
     let bodies: Vec<serde_json::Value> = requests[..5]
@@ -102,7 +102,7 @@ async fn a_record_another_member_rewrote_after_the_decider_read_it_is_refused_na
 
     let mut answers = Vec::new();
     for (i, field, _) in &rewrites {
-        let answer = if *i == 5 { http_raw(http_a, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/{}", segment(FORECASTER), segment(&requests[5])), Some(bearer_body.clone())).await } else { post_decision(http_a, "relay-secret", &requests[*i], bodies[*i].clone()).await };
+        let answer = if *i == 5 { http(http_a, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/{}", segment(FORECASTER), segment(&requests[5])), Some(bearer_body.clone())).await } else { post_decision(http_a, "relay-secret", &requests[*i], bodies[*i].clone()).await };
         answers.push((*field, answer));
     }
     let untouched = post_decision(http_a, "relay-secret", &requests[4], bodies[4].clone()).await;
@@ -130,12 +130,12 @@ async fn a_record_another_member_rewrote_after_the_decider_read_it_is_refused_na
 /// **The record is checked against itself, for every decision** (I7-S; the owner-signed rule's body-against-path
 /// check). Four records written under the forecaster's request keys, each disagreeing with itself in one way — its
 /// `request` not the path's, its `agent` not the path's holder, its `resource` not `tool:{tool}@{node}`, its `node`
-/// absent — are refused `409 unreadable_request` naming the field, **signed or not**: a treasurer-signed issue and a
-/// bearer's issue, each naming exactly the record it was sent for, so nothing but the self-check refuses them. The
+/// absent — are refused `409 unreadable_request` naming the field, **whoever carries it**: an issue a relay carries and one
+/// the treasurer's own bearer does, each naming exactly the record it was sent for, so nothing but the self-check refuses them. The
 /// evaluator is never asked about a resource the grant would not bind. Seen failing first: before the change each was
 /// issued (the plant: the self-check in `decide_grant` removed).
 #[tokio::test]
-async fn a_record_that_disagrees_with_itself_is_refused_signed_or_not() {
+async fn a_record_that_disagrees_with_itself_is_refused_whoever_carries_it() {
     let (dir, http_port, a, _ran, treasurer, requests) = decision_fleet("self-check", 4).await;
     let node = a.node_id().to_string();
     let base = record_at(&a, &requests[0]);
@@ -157,7 +157,7 @@ async fn a_record_that_disagrees_with_itself_is_refused_signed_or_not() {
         let shown = crate::Shown::from_record(&rec).expect("a block");
         let signed = serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision_naming(&treasurer, DECIDER, &node, FORECASTER, request, "issue", Some(600), None, now, &shown)});
         let by_signature = post_decision(http_port, "relay-secret", request, signed).await;
-        let by_bearer = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/{}", segment(FORECASTER), segment(request)), Some(serde_json::json!({"decision": "issue", "shown": shown}))).await;
+        let by_bearer = http(http_port, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/{}", segment(FORECASTER), segment(request)), Some(serde_json::json!({"decision": "issue", "shown": shown}))).await;
         answers.push((*field, by_signature, by_bearer));
     }
     let issued = requests.iter().filter(|r| mycelium_core::ops::kv_get(&a.task_ctx, &format!("{}/issued", record_key(r))).is_some()).count();
@@ -176,16 +176,16 @@ async fn a_record_that_disagrees_with_itself_is_refused_signed_or_not() {
 
 /// **A decision naming nothing of what its decider saw is refused by default; the one-release opt-out admits it,
 /// counted** (I7-S, D2 and D4). At a gateway as configured by default:
-/// - a service's signed issue with no block, and a bearer's unsigned issue with no `shown`, are refused `403
-///   decision_names_nothing` — before any key is used, so the evaluator decides nothing (each refusal is recorded as
+/// - a service's signed issue with no block is refused `403 decision_names_nothing`, and a bearer's unsigned one
+///   `403 decision_unsigned` (§9 O6) — before any key is used, so the evaluator decides nothing (each refusal is recorded as
 ///   one before it, #911);
 /// - a body naming a block without a grade is refused `400 decision_shown_ungraded`; a signed body with `shown` beside
 ///   `signed` `400 bad_request`; a revocation naming a block `400 decision_shown_on_revoke`;
 /// - a relay that rewrites the signed block is refused `not_the_decider`: the block is inside the signature;
 /// - the honest decision, naming its block, is admitted and its evidence record keeps the block, which re-verifies.
 ///
-/// At a gateway setting `gateway_accept_unnamed_decisions`, the same two unnamed decisions are admitted and counted
-/// (`grant_decisions_unnamed` = 2), and a named one is not counted. Seen failing first: before the change both unnamed
+/// At a gateway setting `gateway_accept_unnamed_decisions`, two unnamed signed decisions are admitted and counted
+/// (`grant_decisions_unnamed` = 2), a named one is not counted, and an unsigned one is refused there too. Seen failing first: before the change both unnamed
 /// decisions were admitted at the default gateway (the plant: `shown_refusal`'s default arm returning `None`).
 #[tokio::test]
 async fn a_decision_naming_nothing_is_refused_by_default_and_admitted_counted_under_the_opt_out() {
@@ -212,7 +212,7 @@ async fn a_decision_naming_nothing_is_refused_by_default_and_admitted_counted_un
     let _ = std::fs::remove_dir_all(&dir);
 
     assert_eq!(code(&unnamed_signed), (403, Some("decision_names_nothing".into())), "SERVICE: {}", unnamed_signed.1);
-    assert_eq!(code(&unnamed_bearer), (403, Some("decision_names_nothing".into())), "BEARER: {}", unnamed_bearer.1);
+    assert_eq!(code(&unnamed_bearer), (403, Some("decision_unsigned".into())), "BEARER: {}", unnamed_bearer.1);
     assert_eq!(code(&ungraded), (400, Some("decision_shown_ungraded".into())), "UNGRADED: {}", ungraded.1);
     assert_eq!(code(&beside), (400, Some("bad_request".into())), "BESIDE: {}", beside.1);
     assert_eq!(code(&altered), (403, Some("not_the_decider".into())), "RELAY: a rewritten block still verified: {}", altered.1);
@@ -225,7 +225,8 @@ async fn a_decision_naming_nothing_is_refused_by_default_and_admitted_counted_un
     assert!(body.verify_signature("issue", Some(600), None), "RE-VERIFY: with the block, from the record alone");
     assert_eq!(journal.iter().filter(|r| r.kind == RecordKind::Decided && evaluated(r)).count(), 1, "the refused bodies were decided by no evaluator");
 
-    // The opt-out, for one release: the same two unnamed decisions admitted, each counted; a named one not counted.
+    // The opt-out, for one release: two unnamed signed decisions admitted, each counted; a named one not counted; an
+    // unsigned one refused, which this opt-out never covered.
     let dir = scratch("unnamed-opt-out");
     let http_port = alloc_port();
     let (id, mut cfg) = config(&dir, http_port, &Node { certs: dir.join("tls"), bootstrap: vec![], authority: true, port: None });
@@ -244,12 +245,14 @@ async fn a_decision_naming_nothing_is_refused_by_default_and_admitted_counted_un
     let node = a.node_id().to_string();
     let now = mycelium_core::sim_seam::wall_now_ms();
     let signed = post_decision(http_port, "relay-secret", &requests[0], serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision(&treasurer, DECIDER, &node, FORECASTER, &requests[0], "issue", Some(600), None, now)})).await;
-    let bearer = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/{}", segment(FORECASTER), segment(&requests[1])), Some(serde_json::json!({"decision": "refuse", "reason": "no"}))).await;
+    let unsigned = http_raw(http_port, "treasurer-secret", reqwest::Method::POST, &format!("/gateway/grants/{}/{}", segment(FORECASTER), segment(&requests[1])), Some(serde_json::json!({"decision": "refuse", "reason": "no"}))).await;
+    let refusal = post_decision(http_port, "treasurer-secret", &requests[1], serde_json::json!({"decision": "refuse", "reason": "no", "signed": crate::sign_grant_decision(&treasurer, DECIDER, &node, FORECASTER, &requests[1], "refuse", None, Some("no"), now)})).await;
     let named = post_decision(http_port, "relay-secret", &requests[2], serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": crate::sign_grant_decision_naming(&treasurer, DECIDER, &node, FORECASTER, &requests[2], "issue", Some(600), None, now, &shown(&requests[2]))})).await;
     let (_, stats) = http(http_port, "treasurer-secret", reqwest::Method::GET, "/stats", None).await;
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!((signed.0, bearer.0, named.0), (200, 200, 200), "OPT-OUT: {} / {} / {}", signed.1, bearer.1, named.1);
+    assert_eq!((signed.0, refusal.0, named.0), (200, 200, 200), "OPT-OUT: {} / {} / {}", signed.1, refusal.1, named.1);
+    assert_eq!(code(&unsigned), (403, Some("decision_unsigned".into())), "OPT-OUT, UNSIGNED: {}", unsigned.1);
     assert_eq!(stats["grant_decisions_unnamed"].as_u64(), Some(2), "COUNTED: each unnamed decision answered: {stats}");
 }
 

@@ -370,8 +370,9 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["gateway_actions_unsigned"] = json!({ "tools/call": 0, "skill.invoke": 0 });
         body["provider_actions_unsigned_refused"] = json!(u.at_provider.load(std::sync::atomic::Ordering::Relaxed));
         body["provider_actions_unsigned"] = json!(0);
-        // Identity-and-lifecycle I3: grant decisions answered under `grant:issue` with no decider's signature.
-        body["grant_decisions_unsigned"] = json!(u.decisions.load(std::sync::atomic::Ordering::Relaxed));
+        // Grant decisions answered with no decider's signature: none since §9 O6 refuses one, and kept at zero so a
+        // dashboard does not break on a missing key. The refusals are `grant_decisions_refused.decision_unsigned`.
+        body["grant_decisions_unsigned"] = json!(0);
         // Identity-and-lifecycle I7-S: decisions answered naming nothing (under the one-release opt-out), and those
         // refused because what they name is not this node's record.
         body["grant_decisions_unnamed"] = json!(u.decisions_unnamed.load(std::sync::atomic::Ordering::Relaxed));

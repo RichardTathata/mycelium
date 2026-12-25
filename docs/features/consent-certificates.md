@@ -311,7 +311,7 @@ gateway.
   request id other than its standard input (N4's and N7's); `dev` verifying its certificate's chain (the nodes
   judge it); attestation of a key's access control (none is open to an unmanaged binary);
   an environment form of `gateway_consent_principals`; `mycelium test --faults grant` under a rule naming
-  `signed_with` (it drives an unsigned decision). All are listed in
+  `signed_with` (it calls the decision directly, without a signature). All are listed in
   [identity and lifecycle § 8](../plans/identity-and-lifecycle.md#8--evidence), row I7.
 
 ## Go deeper
