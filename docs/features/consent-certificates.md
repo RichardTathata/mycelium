@@ -125,8 +125,7 @@ request and signs what is typed. The macOS Secure Enclave key and its Swift shim
     /gateway/grants/pending`, a bearer holding `grant:read`).
   - **It checks the record against itself before it shows anything**
     ([`PromptRecord::find`](../../src/dev_consent.rs)). The arguments must hash to the digest the record names,
-    which is what a grant binds: the RFC 8785 digest, or the older form for as long as the nodes still honour it
-    ([`deprecations.md` §93](../guide/deprecations.md)). The resource must be the record's tool at its node. A
+    which is what a grant binds: the RFC 8785 digest. The resource must be the record's tool at its node. A
     record that fails either prompts nothing (`arguments_unverified`, `record_unreadable`). So does a request whose
     arguments the record withholds (a data class the policy does not render) or cuts (over the 16 KiB rendering
     cap), and one whose arguments hold a number of magnitude 2^53 or more, which the digest does not pin exactly:

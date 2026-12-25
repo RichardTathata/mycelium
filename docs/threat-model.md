@@ -274,7 +274,7 @@ OIDC identity — or a federated principal within its export — is *authenticat
 - *Mitigations:* item 7 (shipped): the auth layer constructs a `GatewayCaller` — verified principal, the gateway
   as `via`, scopes as credential ∩ route — and the node attests it over the request digest; the provider verifies
   the signer against the keys it knows for `via` and refuses a forged, unsigned or mis-attributed context, never
-  falling back to the node; `authorized_callers` judges the *client's principal*. The secure profile refuses a
+  falling back to the node; `authorized_callers` judges the *client's principal*. The gateway refuses a
   provider that cannot enforce the context. AE0's evaluator (`docs/design/action-envelope-ae0.md`) then bounds
   *what* an authenticated client may do at the route, with `indeterminate ≠ permit`; AE2 moves that check inside
   the resource's effect boundary.

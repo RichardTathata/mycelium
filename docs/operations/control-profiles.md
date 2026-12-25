@@ -15,9 +15,8 @@ documented".*
 >
 > A node can run `secure-single-domain` with its governors at `Legacy`; a control profile at
 > `EnforceAllocated` says nothing about whether a given proposal used a majority quorum, nor about
-> whether the mesh is a federated domain. A deployment that needs each states each. Two per-component
-> modes are unrelated despite the word: `gateway_caller_profile` (`Secure` / `Legacy`, how the gateway
-> presents its caller to a provider) and the action evaluator's evidence profile (guide 20).
+> whether the mesh is a federated domain. A deployment that needs each states each. One per-component
+> mode is unrelated despite the word: the action evaluator's evidence profile (guide 20).
 
 A node runs its governors under **one control profile**, set at runtime and taking effect on each
 governor's next pass — no restart, no config-struct change:

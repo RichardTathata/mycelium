@@ -29,11 +29,11 @@ pub(super) async fn overlay_cluster_propose(
     slot:   &str,
     value:  Bytes,
     config: crate::consensus::ConsensusConfig,
-) -> crate::consensus::ConsensusResult {
+) -> crate::consensus::Proposed {
     let n_nodes = (ctx.peers.len() + 1).max(1);
     let quorum  = super::helpers::compute_quorum_size(config.quorum_size, n_nodes);
     overlay_make_engine(ctx, None)
-        .propose(
+        .propose_receipt(
             crate::signal::SignalScope::Cluster,
             Arc::from(slot),
             value,
@@ -52,14 +52,14 @@ pub(super) async fn overlay_exclusive_propose(
     slot:   &str,
     value:  Bytes,
     config: crate::consensus::ConsensusConfig,
-) -> crate::consensus::ConsensusResult {
+) -> crate::consensus::Proposed {
     let config = crate::consensus::ConsensusConfig { safety_sensitive: true, ..config };
     match super::electorate::exclusive_electorate(ctx) {
         Ok(Some(group)) => overlay_group_propose(ctx, &group, slot, value, config).await,
         Ok(None) => overlay_cluster_propose(ctx, slot, value, config).await,
-        Err(detail) => crate::consensus::ConsensusResult::ElectorateMismatch {
+        Err(detail) => Err(crate::consensus::ConsensusResult::ElectorateMismatch {
             slot: Arc::from(slot), group: None, detail: Arc::from(detail.as_str()),
-        },
+        }),
     }
 }
 
@@ -71,7 +71,7 @@ pub(super) async fn overlay_group_propose(
     slot:   &str,
     value:  Bytes,
     config: crate::consensus::ConsensusConfig,
-) -> crate::consensus::ConsensusResult {
+) -> crate::consensus::Proposed {
     let prefix  = crate::signal::grp_prefix(group);
     let members = crate::store::scan_kv_prefix(ctx.kv_state.as_ref(), &prefix);
     // The electorate must be established, not inferred from absence — the HTTP surface enforces
@@ -81,12 +81,12 @@ pub(super) async fn overlay_group_propose(
     match super::helpers::resolve_electorate(members.len(), declared_min) {
         super::helpers::Electorate::Established(_) => {}
         super::helpers::Electorate::Unavailable { observed, declared_min } =>
-            return crate::consensus::ConsensusResult::ElectorateUnavailable {
+            return Err(crate::consensus::ConsensusResult::ElectorateUnavailable {
                 slot:  Arc::from(slot),
                 group: Arc::from(group),
                 observed_members: observed,
                 declared_min,
-            },
+            }),
     }
     // NO `+ 1`: the `grp/{group}/` roster already includes self (a node joins by writing its own
     // member key), so `+ 1` double-counts self and over-sizes the quorum — a solo group `{self}`
@@ -95,7 +95,7 @@ pub(super) async fn overlay_group_propose(
     let n       = members.len().max(1);
     let quorum  = super::helpers::compute_quorum_size(config.quorum_size, n);
     overlay_make_engine(ctx, Some(group))
-        .propose(
+        .propose_receipt(
             crate::signal::SignalScope::Group(Arc::from(group)),
             Arc::from(slot),
             value,
@@ -123,7 +123,7 @@ pub(super) struct CrossGroupProposeBody {
 /// `POST /gateway/consensus/cross_group_propose` — multi-group proposal.
 ///
 /// Body: `{"slot": "S", "value_b64": "...", "groups": [{"group":"G","quorum":0.5,"veto":false}]}`
-/// Returns `{"ok":true}` on commit, or an error status.
+/// Returns `{"ok":true,"local_durability":"on_disk"}` on commit (`commit_json`), or an error status.
 ///
 /// The one **consensus** route whose caller names the slot, so the one that could propose in a family another
 /// door owns: an application slot only. (Not the only door that reaches a slot: the raw signal routes carry a
@@ -161,29 +161,18 @@ pub(super) async fn gw_cross_group_propose(
         crate::consensus::ConsensusConfig { safety_sensitive: body.safety_sensitive, ..crate::consensus::ConsensusConfig::default() },
     ).await;
 
-    let persisted = committed_bool(&result);
-    match super::consensus_handle::receipt_from(result, &ctx.agent_ctx) {
-        Ok(receipt) => Json(commit_json(persisted, &receipt.local_durability)).into_response(),
+    match super::consensus_handle::receipt_from(result) {
+        Ok(receipt) => Json(commit_json(&receipt.local_durability)).into_response(),
         Err(err) => commit_error_response(err),
     }
 }
 
-/// The v2.4.2 `"persisted"` bool, read off the result **before** it becomes a receipt so the
-/// old field is exactly what it always was — the receipt is added beside it, never derived back
-/// into it (the regression floor pins `persisted`; PR 7 must not move that pin).
+/// The commit's JSON — HTTP parity with [`CommitReceipt`](crate::CommitReceipt) (`docs/design/contracts-receipts.md`
+/// §5). `"local_durability"` is [`LocalDurability::tag`](crate::LocalDurability::tag), the names the SDKs read, and the
+/// only answer about this node's disk; `"local_durability_error"` is present **only** when it is `failed`.
 #[cfg(feature = "consensus")]
-pub(super) fn committed_bool(result: &crate::consensus::ConsensusResult) -> bool {
-    matches!(result, crate::consensus::ConsensusResult::Committed { persisted: true, .. })
-}
-
-/// The commit's JSON — HTTP parity with [`CommitReceipt`](crate::CommitReceipt) (item 1 PR 7,
-/// `docs/design/contracts-receipts.md` §5). `"persisted"` is unchanged; `"local_durability"` is
-/// [`LocalDurability::tag`](crate::LocalDurability::tag) beside it — the same four names the
-/// SDKs read — and `"local_durability_error"` is present **only** when the state is `failed`.
-/// JSON is additive-safe: a pre-2.8 client reads `persisted` and ignores the rest.
-#[cfg(feature = "consensus")]
-pub(super) fn commit_json(persisted: bool, durability: &crate::LocalDurability) -> serde_json::Value {
-    let mut body = json!({ "ok": true, "persisted": persisted, "local_durability": durability.tag() });
+pub(super) fn commit_json(durability: &crate::LocalDurability) -> serde_json::Value {
+    let mut body = json!({ "ok": true, "local_durability": durability.tag() });
     if let Some(reason) = durability.failure_reason() {
         body["local_durability_error"] = json!(reason);
     }
@@ -246,12 +235,11 @@ pub(super) async fn gw_overlay_consistent_set(
         crate::consensus::ConsensusConfig::default(),
     ).await;
 
-    let persisted = committed_bool(&result);
-    match super::consensus_handle::receipt_from(result, &ctx.agent_ctx) {
+    match super::consensus_handle::receipt_from(result) {
         Ok(receipt) => {
             let key_arc: Arc<str> = Arc::from(key.as_str());
             write_and_persist(&ctx.agent_ctx, key_arc, value, false);
-            Json(commit_json(persisted, &receipt.local_durability)).into_response()
+            Json(commit_json(&receipt.local_durability)).into_response()
         }
         Err(err) => commit_error_response(err),
     }
@@ -321,7 +309,7 @@ pub(super) async fn gw_overlay_lock_acquire(
     let started = mycelium_core::sim_seam::mono_instant();
     // #1116: hear whether this node's own acceptor accepts this acquire's envelope (the refusal path's evidence).
     let watch = crate::consensus::OwnClaimWatch::new(&ctx.agent_ctx.own_claim_watch, &slot, &value);
-    let result = overlay_exclusive_propose(&ctx.agent_ctx, &slot, value.clone(), cfg).await;
+    let result = crate::consensus::outcome(overlay_exclusive_propose(&ctx.agent_ctx, &slot, value.clone(), cfg).await);
 
     let ttl = std::time::Duration::from_secs(ttl_secs);
     // The same guard the library issues (row A): ours only if the slot's top decision record says so; the token is
@@ -428,10 +416,10 @@ pub(super) async fn gw_overlay_elect(
             |s| std::time::Duration::from_secs(s.clamp(1, 3600)),
         ))
     };
-    let result = overlay_group_propose(
+    let result = crate::consensus::outcome(overlay_group_propose(
         &ctx.agent_ctx, &body.group, &slot, value,
         crate::consensus::ConsensusConfig { committed_lease_secs: term.lease_secs(), ..crate::consensus::ConsensusConfig::default() },
-    ).await;
+    ).await);
 
     // #164 class: an optimistic `Committed` is NOT mutually exclusive — never return `self`.
     // Let the winning commit converge, then read the AUTHORITATIVE leader from the committed slot
@@ -844,7 +832,7 @@ pub(super) fn log_group_task(
         'acquire: loop {
             if tx.is_closed() || *shutdown.borrow() { return; }
             let won = matches!(
-                overlay_exclusive_propose(&task_ctx, &claim_slot, holder.clone(), mk_cfg()).await,
+                crate::consensus::outcome(overlay_exclusive_propose(&task_ctx, &claim_slot, holder.clone(), mk_cfg()).await),
                 crate::consensus::ConsensusResult::Committed { .. },
             );
             if won {

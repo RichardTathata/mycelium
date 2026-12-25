@@ -2,8 +2,10 @@
 //! Changes no behaviour: two test-only hooks count, per node, the frames its gossip shard hands to peer writers
 //! (`agent::tasks::send_tally`) and the consensus messages its engine decodes, each one a signature verification
 //! under `[tls]` (`ConsensusEngine::decode_verify`). A tap on `consensus.vote` at every node counts admissions. The
-//! measurement's other arm addresses the votes `Individual` to the proposer through the switch PR 2 added,
-//! `GossipConfig::consensus_votes_to_proposer` (PR 1 used a test-only hook in its place, removed with PR 2).
+//! measurement's scope arm keeps the votes at the proposal's scope through a test-only hook
+//! (`consensus::TEST_VOTES_AT_PROPOSAL_SCOPE`); until 3.0.0 that was a configuration switch. **The note's figures before
+//! 3.0.0 count two frames a vote**, the bound vote and an unbound second form; a node now sends the bound vote alone, so
+//! a run of this file reads about half of them.
 //!
 //! Two topologies, each with electorates of `g` = 3, 5 and 7:
 //! - a **full mesh**, `N = g` (every node a forwarding target of every other: `resolved_fanout` is all known peers up
@@ -58,7 +60,6 @@ fn decode_any(payload: &Bytes) -> Option<ConsensusMsg> {
 fn phase2(payload: &Bytes) -> Option<(&'static str, String)> {
     match decode_any(payload)? {
         ConsensusMsg::VoteForValue { slot, .. } => Some(("bound", slot.to_string())),
-        ConsensusMsg::VoteWithLocality { slot, .. } => Some(("legacy", slot.to_string())),
         _ => None,
     }
 }
@@ -153,7 +154,7 @@ struct Cell {
     /// Each group declares a verified electorate before the ballots (`declare_electorate`): routes open for an
     /// electorate's proposals, not for a plain roster group's ordinary slots (the maintainer's decision of 2026-12-16).
     /// Off: a roster group, the control where no route opens. A plain group's votes (here, and in a full mesh, which
-    /// declares no electorate) are forced `Individual` with the switch on (`consensus::TEST_VOTES_TO_PROPOSER_ON_PLAIN_GROUPS`),
+    /// declares no electorate) are forced `Individual` in an `Individual` arm (`consensus::TEST_VOTES_TO_PROPOSER_ON_PLAIN_GROUPS`),
     /// since a shipped node keeps a plain group's scope (§229).
     electorate: bool,
     /// The routes arm and the no-route arm alternate ballot by ballot on one mesh (the lead's decision for the
@@ -259,13 +260,15 @@ impl Mesh {
             let t = Arc::new(Tally { classify_frame, classify_decode, counts: papaya::HashMap::new() });
             TALLIES.pin().insert(ids[i].to_string(), Arc::clone(&t));
             match (cell.arm, cell.route_cap) {
-                (Arm::NoRoutes, _) => { crate::consensus::TEST_ROUTE_CAP.pin().insert(ids[i].to_string(), 0); }
+                (Arm::NoRoutes | Arm::Group, _) => { crate::consensus::TEST_ROUTE_CAP.pin().insert(ids[i].to_string(), 0); }
                 (_, Some(cap)) => { crate::consensus::TEST_ROUTE_CAP.pin().insert(ids[i].to_string(), cap); }
                 _ => {}
             }
-            cfg.consensus_votes_to_proposer = cell.arm.to_proposer();
-            // A plain group's votes stay at its scope with the switch on (#874 PR 4, `phase2_vote_scope`). Where this
-            // harness runs `Group` ballots on a plain group with the switch on — the full mesh (PR 1's model, which
+            if !cell.arm.to_proposer() {
+                crate::consensus::TEST_VOTES_AT_PROPOSAL_SCOPE.pin().insert(ids[i].to_string());
+            }
+            // A plain group's votes stay at its scope (#874 PR 4, `phase2_vote_scope`). Where this
+            // harness runs `Group` ballots on a plain group in an `Individual` arm — the full mesh (PR 1's model, which
             // declares no electorate) and the roster control — it measures the `Individual` address itself, so it
             // forces it there (test-only hook). A cluster cell needs none: `Cluster` votes go `Individual` anyway.
             if !(cell.electorate && !cell.full_mesh()) && !cell.cluster && cell.arm.to_proposer() {
@@ -378,6 +381,7 @@ impl Mesh {
             TALLIES.pin().remove(&a.node_id().to_string());
             crate::consensus::TEST_ROUTE_CAP.pin().remove(&a.node_id().to_string());
             crate::consensus::TEST_VOTES_TO_PROPOSER_ON_PLAIN_GROUPS.pin().remove(&a.node_id().to_string());
+            crate::consensus::TEST_VOTES_AT_PROPOSAL_SCOPE.pin().remove(&a.node_id().to_string());
         }
         for a in self.agents { a.shutdown().await; }
         for d in &self.dirs { let _ = std::fs::remove_dir_all(d); }
@@ -417,20 +421,19 @@ async fn settle(mesh: &Mesh, done: impl Fn(&Snapshot) -> bool) -> Option<Snapsho
 }
 
 /// Each node's answer to one slot's proposal, decided at `decided`, read where it was emitted (a frame entering its
-/// origin's shard): its `(bound, legacy, refusal at the decided ballot, refusal at any other)` frames. Only nodes that
+/// origin's shard): its `(vote, refusal at the decided ballot, refusal at any other)` frames. Only nodes that
 /// emitted one appear.
-fn answers(per_node: &Snapshot, slot: &str, decided: u64) -> BTreeMap<String, (u64, u64, u64, u64)> {
-    let mut out: BTreeMap<String, (u64, u64, u64, u64)> = BTreeMap::new();
+fn answers(per_node: &Snapshot, slot: &str, decided: u64) -> BTreeMap<String, (u64, u64, u64)> {
+    let mut out: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
     for (node, snap) in per_node {
         for (key, cnt) in snap {
             match key.split('|').collect::<Vec<_>>().as_slice() {
-                ["frame", "send", sl, form, _, origin] if *sl == slot && origin == node => {
-                    let e = out.entry(node.clone()).or_default();
-                    if *form == "bound" { e.0 += cnt; } else { e.1 += cnt; }
+                ["frame", "send", sl, _, _, origin] if *sl == slot && origin == node => {
+                    out.entry(node.clone()).or_default().0 += cnt;
                 }
                 ["frame", "refuse", sl, seen, _, origin] if *sl == slot && origin == node => {
                     let e = out.entry(node.clone()).or_default();
-                    if seen.parse::<u64>().ok() == Some(decided) { e.2 += cnt; } else { e.3 += cnt; }
+                    if seen.parse::<u64>().ok() == Some(decided) { e.1 += cnt; } else { e.2 += cnt; }
                 }
                 _ => {}
             }
@@ -439,14 +442,14 @@ fn answers(per_node: &Snapshot, slot: &str, decided: u64) -> BTreeMap<String, (u
     out
 }
 
-/// A whole answer: both vote forms (`voted`), or one refusal at the decided ballot (`refused`) — #951's case: the
+/// A whole answer: one vote (`voted`), or one refusal at the decided ballot (`refused`) — #951's case: the
 /// listener heard the proposal after its node had recorded the decided floor at that ballot, and `claim` refused it.
-/// `None` for anything else: half emitted, which the settle waits out, or a shape the model has no place for — a
-/// refusal at another ballot among them, which says something else refused — which it never settles on.
-fn answer((bound, legacy, refusal, other): (u64, u64, u64, u64)) -> Option<&'static str> {
-    match (bound, legacy, refusal, other) {
-        (1, 1, 0, 0) => Some("voted"),
-        (0, 0, 1, 0) => Some("refused"),
+/// `None` for anything else, a shape the model has no place for — a second vote, or a
+/// refusal at another ballot, which says something else refused — which the settle never settles on.
+fn answer((vote, refusal, other): (u64, u64, u64)) -> Option<&'static str> {
+    match (vote, refusal, other) {
+        (1, 0, 0) => Some("voted"),
+        (0, 1, 0) => Some("refused"),
         _ => None,
     }
 }
@@ -478,7 +481,7 @@ struct Cost {
     /// Mean number of nodes holding a member as a forwarding target, when the ballots start.
     in_degree:   f64,
     ballots:     usize,
-    /// Vote frames emitted (both forms, every voter, the proposer's own listener included).
+    /// Vote frames emitted (every voter, the proposer's own listener included).
     votes:       f64,
     /// Of which the proposer's own listener emitted.
     own_votes:   f64,
@@ -720,15 +723,15 @@ async fn measure_cell(cell: &Cell) -> Result<Cost, Lost> {
 }
 
 /// **Arms paired on one mesh** (the lead's decision of 2026-12-16): `arms` run one after another on the same nodes,
-/// so their in-degrees are the same mesh's, not two fresh meshes' (§6.2's unpaired limit). Only arms that share the
-/// switch can pair — `consensus_votes_to_proposer` is configuration, read at start — so the routes arm pairs with the
+/// so their in-degrees are the same mesh's, not two fresh meshes' (§6.2's unpaired limit). Only arms that address
+/// their votes alike pair — the hooks that choose the address are set at start — so the routes arm pairs with the
 /// no-route arm (`TEST_ROUTE_CAP` flipped between the halves: no-route first, so no route opens before its half),
 /// and the scope arm runs on a mesh of its own. Each arm's figures are its own ballots', and its counters' deltas over
 /// its half. Its settings (TLS, idle timeout, pacing, a forced cap) and faults (an undialable proposer for the whole
 /// run, a restart in each half) apply to every half.
 async fn measure_phases(cell: &Cell, arms: &[Arm]) -> Vec<Result<Cost, Lost>> {
     use std::sync::atomic::{AtomicU64, Ordering};
-    assert!(arms.iter().all(|a| a.to_proposer() == arms[0].to_proposer()), "arms on one mesh share the switch: {arms:?}");
+    assert!(arms.iter().all(|a| a.to_proposer() == arms[0].to_proposer()), "arms on one mesh address their votes alike: {arms:?}");
     let (n, g) = (cell.n, cell.g);
     let mut first = cell.clone();
     first.arm = arms[0];
@@ -939,9 +942,9 @@ async fn run_phase(mesh: &mut Mesh, cell: &Cell, arm: Arm, undialable: &Option<(
     }
     let run_secs = started.elapsed().as_secs_f64();
     // Structural end, per slot (`slot_settled`):
-    // - every node that answered the proposal has answered whole: both vote forms, or a refusal (`answer`);
+    // - every node that answered the proposal has answered whole: a vote, or a refusal (`answer`);
     // - the proposer's own listener has answered — it hears every proposal of its node, and answers after the
-    //   decision too, with a refusal (#951: the settle read the tally before it, and missed its two votes). Its answer
+    //   decision too, with a refusal (#951: the settle read the tally before it, and missed its vote). Its answer
     //   is counted where it is emitted, on the proposer's node, so no frame lost in transit can withhold it. Another
     //   member's late answer is not waited for (the quorum's are in, at the proposer): a frame lost on the wire
     //   under starvation would leave the conditions below unmet for good (#951's after-loop, at a load average of 200);
@@ -1118,7 +1121,7 @@ async fn run_phase(mesh: &mut Mesh, cell: &Cell, arm: Arm, undialable: &Option<(
             // could be handed, so the only ones that can make it redial.
             let frames: u64 = slots.iter().enumerate().filter(|(i, (_, sp, _))| *sp == pid && meta[*i].2)
                 .map(|(_, (slot, _, decided))| {
-                answers(&per_node, slot, *decided).get(&vid).map_or(0, |(b, l, r, o)| b + l + (b + l + r + o).min(1))
+                answers(&per_node, slot, *decided).get(&vid).map_or(0, |(v, r, o)| v + (v + r + o).min(1))
             }).sum();
             dials.push((v, d, frames));
         }
@@ -1313,7 +1316,7 @@ fn model_rows(to_proposer: bool, drop: &[(&str, &str, &str)]) -> Vec<(&'static s
     let scope = if to_proposer { "individual" } else { "group" };
     let mut rows = Vec::new();
     for origin in ["p", "a", "b"] {
-        for form in ["bound", "legacy"] {
+        for form in ["bound"] {
             rows.push((origin, format!("frame|send|s|{form}|{scope}|{origin}")));
             let receivers: Vec<&'static str> = if to_proposer {
                 if origin == "p" { vec![] } else { vec!["p"] }
@@ -1333,30 +1336,30 @@ fn model_rows(to_proposer: bool, drop: &[(&str, &str, &str)]) -> Vec<(&'static s
 fn slots() -> Vec<(String, String, u64)> { vec![("s".into(), "p".into(), 3)] }
 
 /// `shortfall` reads a pure loss as one: one frame missing at its receiver under `Individual`, two under `Group`
-/// (one member missing both of a voter's frames). The controls for the three below.
+/// (two members each missing the other's frame). The controls for the three below.
 #[test]
 fn shortfall_counts_a_pure_loss() {
-    assert_eq!(shortfall(&synthetic(&model_rows(true, &[("a", "legacy", "p")])), &slots(), true, 3, 3), Ok(1));
-    assert_eq!(shortfall(&synthetic(&model_rows(false, &[("a", "bound", "b"), ("a", "legacy", "b")])), &slots(), false, 3, 3), Ok(2));
+    assert_eq!(shortfall(&synthetic(&model_rows(true, &[("a", "bound", "p")])), &slots(), true, 3, 3), Ok(1));
+    assert_eq!(shortfall(&synthetic(&model_rows(false, &[("a", "bound", "b"), ("b", "bound", "a")])), &slots(), false, 3, 3), Ok(2));
 }
 
-/// **A misroute is not a loss** (#1012's review, round 2). Under `Individual`, `a`'s legacy vote routed to `b`
+/// **A misroute is not a loss** (#1012's review, round 2). Under `Individual`, `a`'s vote routed to `b`
 /// instead of `p`: the shard-entry and admission totals are the model's, only `p` is short. Seen failing first on the
 /// totals-only `shortfall`: `Ok(1)`, so a counted loss nearby waived a broken route.
 #[test]
 fn shortfall_refuses_a_vote_routed_to_the_wrong_member() {
-    let mut rows = model_rows(true, &[("a", "legacy", "p")]);
-    rows.push(("b", "frame|send|s|legacy|individual|a".into()));
-    rows.push(("b", "deliver|s|legacy|b|a".into()));
+    let mut rows = model_rows(true, &[("a", "bound", "p")]);
+    rows.push(("b", "frame|send|s|bound|individual|a".into()));
+    rows.push(("b", "deliver|s|bound|b|a".into()));
     let got = shortfall(&synthetic(&rows), &slots(), true, 3, 3);
     assert!(got.is_err(), "a misrouted vote read as a loss: {got:?}");
 }
 
-/// An excess hidden behind a shortfall: `a`'s bound vote enters `p`'s shard twice, `b`'s legacy vote not at all. The
+/// An excess hidden behind a shortfall: `a`'s vote enters `p`'s shard twice, `b`'s not at all. The
 /// totals balance. Seen failing first on the totals-only `shortfall`: `Ok(1)`.
 #[test]
 fn shortfall_refuses_an_excess_hidden_behind_a_shortfall() {
-    let mut rows = model_rows(true, &[("b", "legacy", "p")]);
+    let mut rows = model_rows(true, &[("b", "bound", "p")]);
     rows.push(("p", "frame|send|s|bound|individual|a".into()));
     let got = shortfall(&synthetic(&rows), &slots(), true, 3, 3);
     assert!(got.is_err(), "an excess netted against a shortfall: {got:?}");
@@ -1437,10 +1440,10 @@ fn print_table(rows: &[Cost]) {
 /// (the voter to the `g − 1` others, each of them on to the `g − 2` it is not the origin of), and every other member
 /// admits it. Under `Individual(proposer)` a remote voter's frame costs one send, the proposer's own costs none, and
 /// only the proposer admits. Every member answers each proposal once — the proposer's own listener too, over the wire
-/// — so a ballot's vote frames number up to `2g`, not the note's `2(g − 1)`: a member that hears the proposal only
+/// — so a ballot's vote frames number up to `g`, not `g − 1`: a member that hears the proposal only
 /// after the decision reached its node refuses it instead (`assert_the_model`; #951). That is the exception: across
 /// the run's 30 ballots the proposer's own listener votes on all but at most 5 of them (`assert_own_votes_carried`), so
-/// the figure is `2g`, not `2(g − 1)`. The decodes the proposer makes are not pinned: it stops reading at quorum.
+/// the figure is `g`, not `g − 1`. (Until 3.0.0 each vote was two frames, and the note's figures are double these.) The decodes the proposer makes are not pinned: it stops reading at quorum.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn vote_sends_in_a_full_mesh_are_the_models() {
     let mut results = Vec::new();
@@ -1466,7 +1469,7 @@ const OWN_REFUSALS_MAX: usize = 5;
 
 /// **The proposer's own listener votes on most ballots.** `assert_the_model` lets it refuse on any one ballot (#951's
 /// interleaving, a listener that ran late); this bounds how often, over the whole run, so that a listener that never
-/// votes — the note's `2(g − 1)` the measurement exists to refute — fails here (seen failing first with every ballot
+/// votes — `g − 1` frames a ballot, half the note's `2(g − 1)`, which the measurement exists to refute — fails here (seen failing first with every ballot
 /// held: 30 of 30 refused).
 #[track_caller]
 fn assert_own_votes_carried(rows: &[Cost]) {
@@ -1502,14 +1505,13 @@ async fn a_proposers_own_listener_that_hears_its_proposal_after_the_decision_ref
 fn assert_the_model(c: &Cost) {
     let (g, to_proposer) = (c.g, c.scope == "individual");
     let gf = g as f64;
-    // The proposer's own listener answers its proposal once (the settle waits for it): both vote forms, or a refusal
+    // The proposer's own listener answers its proposal once (the settle waits for it): its vote, or a refusal
     // when its node decided first. It hears the proposal from its queue, and the proposer counts itself, so `⌊g/2⌋`
-    // remote votes can decide before it — then `claim` refuses at the decided floor (#951; until then this pinned
-    // `own_votes == 2`).
-    assert_close(c.own_votes, 2.0 * (1.0 - c.own_refused),
-        format!("g={g} {}: the proposer's own listener votes both forms unless it refused: {c:?}", c.scope));
+    // remote votes can decide before it — then `claim` refuses at the decided floor (#951).
+    assert_close(c.own_votes, 1.0 - c.own_refused,
+        format!("g={g} {}: the proposer's own listener votes once unless it refused: {c:?}", c.scope));
     let remote = c.votes - c.own_votes;
-    assert!(remote >= 2.0 * (gf / 2.0).floor(), "g={g} {}: a quorum's remote votes at least: {c:?}", c.scope);
+    assert!(remote >= (gf / 2.0).floor(), "g={g} {}: a quorum's remote votes at least: {c:?}", c.scope);
     if to_proposer {
         assert_close(c.sends, remote, format!("g={g} individual: one send per remote vote frame: {c:?}"));
         assert_eq!(c.own_sends, 0.0, "g={g} individual: the proposer's own vote stays on its node: {c:?}");
@@ -1591,12 +1593,12 @@ fn verdict_word(pass: Option<bool>) -> &'static str {
 }
 
 /// An `Individual` arm's admissions: only the proposer admits, each remote vote frame once, and a ballot has at most
-/// `2(g − 1)` of them (fewer only by #951's refusals).
+/// `g − 1` of them (fewer only by #951's refusals).
 fn admissions(c: &Cost) -> (String, bool) {
     let ok = (c.deliveries - c.at_proposer).abs() < 1e-9
         && (c.at_proposer - c.remote_votes()).abs() < 1e-9
-        && c.remote_votes() <= 2.0 * (c.g as f64 - 1.0) + 1e-9;
-    (format!("{:.2} a ballot, all at the proposer (2(g − 1) = {})", c.deliveries, 2 * (c.g - 1)), ok)
+        && c.remote_votes() <= c.g as f64 - 1.0 + 1e-9;
+    (format!("{:.2} a ballot, all at the proposer (g − 1 = {})", c.deliveries, c.g - 1), ok)
 }
 
 fn describe(c: &Cost) -> String {
@@ -1672,7 +1674,7 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
     let mut cases: Vec<(String, usize, usize)> = Vec::new();
     let backoff = GossipConfig::default().reconnect_backoff_secs as f64;
 
-    // **Base**: sends ≤ the `Group` arm's in the same cell; admissions stay 2(g − 1).
+    // **Base**: sends ≤ the `Group` arm's in the same cell; admissions stay g − 1.
     // `MYCELIUM_VOTE_COST_G`, `_PLACE` (`first`, `last`) and `_FLIGHT` (`1`, `g`) narrow the base cells, to re-run one.
     let list = |var: &str, all: &str| -> Vec<String> {
         std::env::var(var).unwrap_or_else(|_| all.into()).split(',').map(|s| s.trim().to_string()).collect()
@@ -1692,7 +1694,7 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
                             a.grp.as_ref().map_or("—".into(), describe), a.nor.as_ref().map_or("—".into(), |c| format!("{:.1}", c.cost()))),
                         at_most(a.rte.as_ref().map(Cost::cost), a.grp.as_ref().map(Cost::cost)));
                     let adm = a.rte.as_ref().map(admissions);
-                    verdict(&mut out, &name, "admissions 2(g − 1)", adm.as_ref().map_or("—".into(), |m| m.0.clone()), adm.map(|m| m.1));
+                    verdict(&mut out, &name, "admissions g − 1", adm.as_ref().map_or("—".into(), |m| m.0.clone()), adm.map(|m| m.1));
                 }
             }
         }
@@ -1712,7 +1714,7 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
                     a.rte.as_ref().map_or("—".into(), |c| format!("{:.2}", c.route_floods))),
                 at_most(a.rte.as_ref().map(Cost::cost), a.grp.as_ref().map(Cost::cost)));
             let adm = a.rte.as_ref().map(admissions);
-            verdict(&mut out, &name, "admissions 2(g − 1)", adm.as_ref().map_or("—".into(), |m| m.0.clone()), adm.map(|m| m.1));
+            verdict(&mut out, &name, "admissions g − 1", adm.as_ref().map_or("—".into(), |m| m.0.clone()), adm.map(|m| m.1));
         }
         #[cfg(not(feature = "tls"))]
         verdict(&mut out, "TLS", "run with --features tls", "not run: built without tls".into(), Some(false));
@@ -1789,7 +1791,7 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
                 s.max_routes, s.cap, s.max_live, s.over, s.samples)),
             s.map(|s| s.samples > 0 && s.max_routes <= s.cap && s.over == 0));
         let adm = a.rte.as_ref().map(admissions);
-        verdict(&mut out, name, "admissions 2(g − 1)", adm.as_ref().map_or("—".into(), |m| m.0.clone()), adm.map(|m| m.1));
+        verdict(&mut out, name, "admissions g − 1", adm.as_ref().map_or("—".into(), |m| m.0.clone()), adm.map(|m| m.1));
     }
 
     // **Restart**: one proposer shut down and started again mid-run, in each half; ballots paced 250 ms so the run

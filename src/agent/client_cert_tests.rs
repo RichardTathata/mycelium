@@ -621,7 +621,7 @@ mod consent {
     /// and a P-256 consent certificate (`consent:fleet/forecaster`). In each issue order both keys stay `Current` and
     /// neither supersedes the other; the service key is fed to the execution authority's external issuers and proves
     /// possession there (`verify_client`, the one reader `GrantVerifier::check`, the gateway's preflight and the provider's
-    /// `reassess_arguments` use), and the consent key is never fed. Re-issuing the service key supersedes the old service
+    /// `assess_arguments` use), and the consent key is never fed. Re-issuing the service key supersedes the old service
     /// key and only it: the old key's possession proof is refused, the consent key stays `Current`. Seen failing first with
     /// the consent certificate's principal read as `token:` (the consent certificate superseded the service key), and
     /// with `feed_client_keys` feeding every principal (the consent principal had a fed key).

@@ -100,11 +100,12 @@ A pass at a bound says the bound holds, not that the change is right.
 
 ## Votes addressed to the proposer (#874 PR 2, 2026-12-07)
 
-The engine's `GossipConfig::consensus_votes_to_proposer` sends a phase-2 vote `Individual` to the proposer whose
-proposal it answers instead of at the proposal's scope. The slot model has its twin, `SlotModel::votes_to_proposer`
+The engine sends a phase-2 vote `Individual` to the proposer whose proposal it answers for a cluster proposal and for
+an electorate a route can carry, and at the proposal's scope for a plain group (`phase2_vote_scope`; a switch turned
+this off until 3.0.0). The slot model has its twin, `SlotModel::votes_to_proposer`
 (`with_votes_to_proposer()`): a vote names its proposer (`Msg::Vote { to: Some(p) }`) and is delivered to it alone;
-without the flag `to` is `None` and the vote is delivered to every proposer — the over-approximation CI pins. It is
-also the **mixed fleet**: a node with the switch off still broadcasts, so a run of the switch is one of its runs, and
+without the flag `to` is `None` and the vote is delivered to every proposer — the over-approximation CI pins. It also
+covers **every mix of the two addresses**: a run with the flag is one of its runs, and
 safety (`ONE_VALUE_PER_LIFE` and the rest) carries over without a run, since the network may lose any message.
 
 What could change is reachability, so the three message-grain configurations were run by hand with the flag
@@ -146,8 +147,8 @@ ledger row says why.
   a promise or an acceptance, and what a promise reports — so a fault in any of those reaches the model.
   `model_internals::phase1` composes three engine functions in the order `prepare_phase` does; only text ties
   the two (`tests/bridge.rs`, `the_phase_one_wrapper_composes_what_the_engines_prepare_phase_composes`).
-- **What the model writes again does not notice.** Where a vote is addressed (the listener's scope choice under
-  `consensus_votes_to_proposer`) is written again as `Msg::Vote { to }`. The order of a proposer's steps (`propose_inner`,
+- **What the model writes again does not notice.** Where a vote is addressed (the listener's scope choice,
+  `phase2_vote_scope`) is written again as `Msg::Vote { to }`. The order of a proposer's steps (`propose_inner`,
   `prepare_phase`), the acceptor's answers around the shared calls, the gate (`claim_gated`) and the migration's
   readiness checks (`successor_ready`, `migration_complete`, `carry_admissible`) are engine methods over a
   `TaskCtx`; the model has its own copy. A change there must be made in the model by hand — the reviewer's

@@ -53,8 +53,7 @@ impl OidcExchanger {
     /// #760's review M1); whether it runs an HTTP port decides nothing. With the endpoint set, start is refused by name
     /// when the audience or the client is unset or the endpoint is neither https nor loopback (`validate()`, the same
     /// names here), when the secret's variable is unset or empty, or when the egress allow-list does not permit the
-    /// endpoint. Under `gateway_caller_profile = legacy` a gateway frames no envelope, so it exchanges nothing: the
-    /// settings are not demanded, and the start says they are inert (#760's review, L6).
+    /// endpoint.
     pub(crate) fn load(cfg: &GossipConfig) -> Result<Option<Self>, GossipError> {
         Self::load_with(cfg, |var| std::env::var(var).ok())
     }
@@ -63,14 +62,6 @@ impl OidcExchanger {
     pub(crate) fn load_with(cfg: &GossipConfig, env: impl Fn(&str) -> Option<String>) -> Result<Option<Self>, GossipError> {
         let Some(oidc) = &cfg.oidc else { return Ok(None) };
         let Some(endpoint) = oidc.exchange_token_endpoint.clone() else { return Ok(None) };
-        if cfg.gateway_caller_profile == crate::config::GatewayCallerProfile::Legacy {
-            tracing::warn!(
-                %endpoint,
-                "oidc: exchange_token_endpoint is set under gateway_caller_profile = legacy, which frames no caller \
-                 envelope: no token is exchanged, and the exchange settings are inert"
-            );
-            return Ok(None);
-        }
         let Some(audience) = oidc.exchange_audience.clone() else {
             return Err(refused("oidc.exchange_audience", "oidc_exchange_audience_unset: with exchange_token_endpoint set, the audience the gateway asks the IdP for must be named".into()));
         };

@@ -165,64 +165,50 @@ async fn granted_scopes_are_the_intersection_never_the_wildcard() {
 
 /// Negative case 4 — **an older provider that cannot enforce the context is refused, not
 /// silently run as the node**: with the provider's `sys/caller-context/` marker absent, the
-/// secure gateway sends nothing — `/mcp` passes the provider over (`-32601`, #802) and a named target is
-/// refused `412 provider_without_caller_context`; the explicit `legacy` profile dispatches as before.
+/// gateway sends nothing — `/mcp` passes the provider over (`-32601`, #802) and a named target is
+/// refused `412 provider_without_caller_context`.
 #[tokio::test]
-async fn secure_profile_refuses_a_provider_without_the_marker_and_legacy_does_not() {
+async fn a_gateway_refuses_a_provider_without_the_marker() {
     let provider = node(None, vec![], |_| {});
     provider.start().await.unwrap();
     let boot = vec![provider.node_id().clone()];
-    let secure_port = alloc_port();
-    let legacy_port = alloc_port();
-    let secure = node(Some(secure_port), boot.clone(), |_| {});
-    let legacy = node(Some(legacy_port), boot, |c| c.gateway_caller_profile = crate::GatewayCallerProfile::Legacy);
-    secure.start().await.unwrap();
-    legacy.start().await.unwrap();
+    let http_port = alloc_port();
+    let gateway = node(Some(http_port), boot, |_| {});
+    gateway.start().await.unwrap();
     let (_tool, seen) = observing_tool(&provider);
 
-    // Structural readiness: both gateways see the provider's tool and its marker.
+    // Structural readiness: the gateway sees the provider's tool and its marker.
     let marker = format!("sys/caller-context/{}", provider.node_id());
     let tool_key = format!("tools/whoami/{}", provider.node_id());
-    assert!(poll_until(|| [&secure, &legacy].iter().all(|g|
-        g.kv().get(&tool_key).is_some() && g.kv().get(&marker).is_some()
-    ), Duration::from_secs(15)).await, "gateways learn the provider's tool and marker");
+    assert!(poll_until(|| gateway.kv().get(&tool_key).is_some() && gateway.kv().get(&marker).is_some(),
+                       Duration::from_secs(15)).await, "the gateway learns the provider's tool and marker");
 
-    // Both profiles reach the provider while the marker is present.
-    let body = tools_call(secure_port, None, serde_json::json!({"name": "whoami", "arguments": {}})).await;
-    assert!(body.get("error").is_none(), "secure dispatch with marker: {body}");
+    // The provider is reached while the marker is present.
+    let body = tools_call(http_port, None, serde_json::json!({"name": "whoami", "arguments": {}})).await;
+    assert!(body.get("error").is_none(), "dispatch with marker: {body}");
     assert!(matches!(seen.lock().unwrap().clone(), Some(RequestPrincipal::Client(_))));
 
     // Simulate a pre-item-7 provider: tombstone its marker (LWW, later HLC wins everywhere).
-    assert!(secure.kv().delete(marker.clone()));
-    assert!(poll_until(|| secure.kv().get(&marker).is_none() && legacy.kv().get(&marker).is_none(),
-                       Duration::from_secs(10)).await, "the tombstone reaches both gateways");
+    assert!(gateway.kv().delete(marker.clone()));
+    assert!(poll_until(|| gateway.kv().get(&marker).is_none(), Duration::from_secs(10)).await, "the gateway no longer holds the marker");
 
     // #802: `/mcp` chooses its provider, and passes over one whose marker it does not hold — the tool's only
     // provider is not one it can send to, so the call is answered as for a tool not advertised, and nothing is sent.
     *seen.lock().unwrap() = None;
-    let body = tools_call(secure_port, None, serde_json::json!({"name": "whoami", "arguments": {}})).await;
-    assert_eq!(body["error"]["code"], -32601, "secure profile does not send: {body}");
+    let body = tools_call(http_port, None, serde_json::json!({"name": "whoami", "arguments": {}})).await;
+    assert_eq!(body["error"]["code"], -32601, "the gateway does not send: {body}");
     assert!(seen.lock().unwrap().is_none(), "nothing reached the tool");
     // A target the client names is refused -32021 / 412, naming the provider.
     let resp = reqwest::Client::new()
-        .post(format!("http://127.0.0.1:{secure_port}/gateway/rpc/call"))
+        .post(format!("http://127.0.0.1:{http_port}/gateway/rpc/call"))
         .json(&serde_json::json!({"target": provider.node_id().to_string(), "method": "app.ping", "timeout_secs": 2}))
         .send().await.unwrap();
-    assert_eq!(resp.status(), 412, "secure profile refuses a named target without the marker");
+    assert_eq!(resp.status(), 412, "the gateway refuses a named target without the marker");
     let body: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(body["error"], "provider_without_caller_context", "{body}");
     assert_eq!(body["provider"], provider.node_id().to_string(), "the refusal names the provider");
 
-    // The explicit legacy profile still dispatches — as the node, which is what the
-    // provider (here: one that would strip nothing) then sees.
-    *seen.lock().unwrap() = None;
-    let body = tools_call(legacy_port, None, serde_json::json!({"name": "whoami", "arguments": {}})).await;
-    assert!(body.get("error").is_none(), "legacy dispatch: {body}");
-    assert_eq!(seen.lock().unwrap().clone(), Some(RequestPrincipal::Node(legacy.node_id().clone())),
-               "legacy = node-as-caller, exactly the pre-item-7 behaviour");
-
-    secure.shutdown().await;
-    legacy.shutdown().await;
+    gateway.shutdown().await;
     provider.shutdown().await;
 }
 
@@ -520,6 +506,117 @@ async fn token_identities_are_qualified_by_the_issuing_gateway() {
     let n1 = who(p1, "named", Arc::clone(&seen)).await;
     assert_eq!(n1, format!("token:{}/ci-bot", g1.node_id()));
     g1.shutdown().await; g2.shutdown().await; provider.shutdown().await;
+}
+
+/// **Every door that dispatches a client's call carries that client's caller context** (3.0.0, the node-as-caller mode
+/// removed): `/mcp`, `/a2a` (send and stream), `/gateway/rpc/call`, `/gateway/scatter`, `/gateway/overlay/emit_reliable`,
+/// `/gateway/llm/call` and `/gateway/llm/stream` each reach their provider as the bearer's principal, never the node's.
+/// A companion's route (`rpc_call_as`) with no resolved caller is refused before anything is sent. RPC-shaped bytes
+/// through `/gateway/shard/emit` reach no provider loop, as `raw_gateway_signal_cannot_pass_as_the_node` shows for
+/// `/gateway/signal/emit`. The reason router's two routes are in `mycelium-reason/tests/gateway.rs`. Seen failing
+/// first on 2.46.0 with the gateway in its node-as-caller mode: every door's provider saw the node.
+#[cfg(all(feature = "a2a", feature = "llm"))]
+#[tokio::test]
+async fn every_dispatching_door_carries_the_client_never_the_node() {
+    use base64::Engine as _;
+    let http_port = alloc_port();
+    let agent = {
+        let gossip_port = alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = gossip_port;
+        cfg.http_port = Some(http_port);
+        cfg.gateway_auth_token = Some("tok".into());
+        Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a())
+    };
+    agent.start().await.unwrap();
+    let me = agent.node_id().clone();
+    let expected = crate::legacy_token_principal(&me.to_string());
+
+    // One provider loop per kind, each recording who the call is from.
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    for kind in ["door.probe", "skill.invoke", "llm.invoke"] {
+        let (a, seen) = (Arc::clone(&agent), Arc::clone(&seen));
+        let mut rx = agent.service().rpc_rx(kind);
+        tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                let who = match a.request_principal(&req) {
+                    Ok(RequestPrincipal::Client(c)) => c.principal,
+                    Ok(RequestPrincipal::Node(n)) => format!("the node {n}"),
+                    Err(e) => format!("refused: {e}"),
+                };
+                seen.lock().unwrap().push(who);
+                a.service().rpc_respond(&req, br#"{"output":"ok"}"#.to_vec());
+            }
+        });
+    }
+    let (_tool, tool_seen) = observing_tool(&agent);
+    let mut held = Vec::new();
+    for (ns, name) in [("demo", "whoami"), ("llm", "echo")] {
+        held.push(agent.capabilities().advertise_capability(crate::capability::Capability::new(ns, name), Duration::from_secs(30)));
+        crate::agent::capability_ops::until_advertised(&agent.task_ctx, ns, name).await;
+    }
+
+    let http = reqwest::Client::new();
+    let post = |path: &str, body: serde_json::Value| {
+        let req = http.post(format!("http://127.0.0.1:{http_port}{path}")).bearer_auth("tok").json(&body);
+        async move {
+            let r = req.send().await.unwrap();
+            (r.status().as_u16(), r.text().await.unwrap())
+        }
+    };
+    let target = me.to_string();
+    let a2a = |method: &str, id: &str| serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": method,
+        "params": {"id": id, "skillId": "demo/whoami", "message": {"role": "user", "parts": [{"type": "text", "text": "?"}]}},
+    });
+    let llm = serde_json::json!({"ns": "llm", "name": "echo", "input": "x", "timeout_ms": 5000});
+    let mut wrong = Vec::new();
+    for (door, body) in [
+        ("/gateway/rpc/call", serde_json::json!({"target": target, "method": "door.probe", "timeout_secs": 5})),
+        ("/gateway/scatter", serde_json::json!({"targets": [target], "method": "door.probe", "min_ok": 1, "timeout_secs": 5})),
+        ("/gateway/overlay/emit_reliable", serde_json::json!({"target": target, "kind": "door.probe", "timeout_secs": 5})),
+        ("/a2a", a2a("tasks/send", "t-send")),
+        ("/a2a", a2a("tasks/sendSubscribe", "t-stream")),
+        ("/gateway/llm/call", llm.clone()),
+        ("/gateway/llm/stream", llm),
+    ] {
+        seen.lock().unwrap().clear();
+        let (status, answer) = post(door, body.clone()).await;
+        assert_eq!(status, 200, "{door}: {answer}");
+        let who = seen.lock().unwrap().clone();
+        if who != [expected.clone()] {
+            wrong.push(format!("{door} {}: {who:?}", body["method"]));
+        }
+    }
+    let (status, answer) = post("/mcp", serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "whoami", "arguments": {}}})).await;
+    assert_eq!(status, 200, "/mcp: {answer}");
+    let who = tool_seen.lock().unwrap().clone().expect("the tool ran");
+    if !matches!(&who, RequestPrincipal::Client(c) if c.principal == expected) {
+        wrong.push(format!("/mcp: {who:?}"));
+    }
+    assert_eq!(wrong, Vec::<String>::new(), "each door's provider sees {expected}");
+
+    // A companion route that hands on no resolved caller: refused, and nothing is sent.
+    seen.lock().unwrap().clear();
+    let refused = agent.service().rpc_call_as(None, me.clone(), "door.probe", b"x".to_vec(), Duration::from_secs(2)).await;
+    assert_eq!(refused, Err(crate::GatewayDispatchError::MissingContext));
+
+    // RPC-shaped bytes through a raw route: emitted, and refused at the provider's receive boundary.
+    let mut raw = 1234u64.to_le_bytes().to_vec();
+    raw.extend_from_slice(b"x");
+    let mut frames = agent.task_ctx.signal_handlers.register(Arc::from("door.probe"));
+    let (status, answer) = post("/gateway/shard/emit", serde_json::json!({
+        "ns": "demo", "name": "whoami", "shard_key": "k", "kind": "door.probe",
+        "payload_b64": base64::engine::general_purpose::STANDARD.encode(raw),
+    })).await;
+    assert_eq!(status, 200, "/gateway/shard/emit: {answer}");
+    let sig = tokio::time::timeout(Duration::from_secs(5), frames.recv()).await.expect("the emission arrives").unwrap();
+    assert_eq!(agent.gateway_caller(&crate::RpcRequest::from(sig)), Err(crate::CallerError::Missing));
+    // A genuine call after it, on the same loop: the only one the loop was handed.
+    let (status, _) = post("/gateway/rpc/call", serde_json::json!({"target": target, "method": "door.probe", "timeout_secs": 5})).await;
+    assert_eq!(status, 200);
+    assert_eq!(*seen.lock().unwrap(), [expected], "neither the refused dispatch nor the raw emission reached the provider loop");
+    agent.shutdown().await;
 }
 
 /// **A named token is a token model.** Found 2026-09-23 while adding the federation verbs'

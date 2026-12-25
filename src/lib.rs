@@ -149,7 +149,7 @@
 //! | `sys/identity-proof/{node}`        | identity-auth Phase 2 — `signer_key(32)‖sig(64)` authenticating the identity entry; peers accept a key only if the proof chains to a trusted key (`tls`) |
 //! | `sys/consensus-accepted/{node}/{slot}` | the acceptor's durable record — its promise and acceptance, `0x02‖promised‖promised_to‖accepted_ballot‖digest‖value?` (2.30.0; the pre-2.30.0 40-byte `ballot‖digest` still reads), so a restart cannot break a promise or vote twice at one ballot; self-owned, kept after commit (`consensus`) |
 //! | `sys/identity-signed/{node}`       | identity-auth Phase 3b — the **sealed** record: `version(1)‖history‖proof(96)` in ONE entry, so keys and proof can never arrive apart; preferred by readers, and the only form accepted under `require_identity_proofs` (`tls`) |
-//! | `sys/caller-context/{node}`        | v3 item 7 — the node strips + verifies the `GatewayCaller` envelope on its RPC receive path (value `b"1"`, the envelope version); a secure-profile gateway dispatches only to nodes carrying it. Written at start by every node; self-owned (`sys/` tripwire) |
+//! | `sys/caller-context/{node}`        | v3 item 7 — the node strips + verifies the `GatewayCaller` envelope on its RPC receive path (value `b"1"`, the envelope version); a gateway dispatches only to nodes carrying it. Written at start by every node; self-owned (`sys/` tripwire) |
 //! | `sys/caller-context-id/{node}`     | post-360 row E — the node's signed, dated statement that every caller envelope it frames carries an id; a provider honours it while signed by the node and fresh, and drops an id-less signed envelope in its name as a replay. Re-asserted every minute under `tls`, never tombstoned; self-owned (`sys/` tripwire) |
 //! | `sys/ae-tally/{node}/hb` · `sys/ae-tally/{node}/c/{counter}/{actor}` | post-360 row K2 — the **fleet tally** (`HistoryScope::FleetTally`): every node built with `gateway` and `tls` writes a heartbeat (`{"as_of": ms, "enforces": bool}`) from `start()`, re-asserted every third of `control_max_staleness_ms`, and at a graceful shutdown a last one with `"departed": true`; a node withdraws its own aged entries, and another node deletes a non-peer's keys each by its own times — an entry once every time is past its window plus the staleness and drift bounds, or at once if it holds only times from the future (past the drift bound: forged; an owner scrubs them from its own entries every tick), one that cannot be read with the heartbeat, and the heartbeat last, once none of the node's entries it holds is live and its `as_of` is past `MAX_FLEET_WINDOW_MS` plus both bounds — each at the stamp of the record it read (`ops::kv_delete_held`), so any newer write wins; an enforcement point writes, per counter (a digest of the policy's declared counter id with the kind of point) and actor (digested), the times of its recent permits (`{"w": window_ms, "t": [ms…]}`, the newest `limit`), withdrawn once every time has aged out. Unsigned; self-owned (`sys/` tripwire). The consensus scope's seats are decision records under `consensus/life/` (slot `ae-seat/{counter}/{actor}/{n}`, released by the holder a window after admission, leased for the window plus `SEAT_LEASE_MARGIN_MS` (19 225 ms) as the crash fallback, records kept for good) (`src/agent/fleet_history.rs`) |
 //! | `sys/ae-exposure/{node}` | adopter-surface Y5 — a node's **exposure summary** for the causal exposure policy's fleet tally: written on the tally heartbeat's tick by every node built with `gateway` and `tls` (`{"as_of": ms, "source": bool, "actors": {digest: {"unresolved": n, "oldest_at_ms": ms}}}`, at most 4 096 actors, `"truncated": true` past them — read as unknown coverage), and at a graceful shutdown a last one with `"departed": true`. One key per node, overwritten, never collected: bounded by the fleet's membership. Unsigned; self-owned (`sys/` tripwire) (`src/agent/exposure.rs`) |
@@ -492,7 +492,7 @@ pub use agent::guarantee::{
 };
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub use agent::gateway_authority::{
-    arguments_digest, legacy_arguments_digest, mandate_operation, possession_request, resource_key, Assessment, DigestForm,
+    arguments_digest, mandate_operation, possession_request, resource_key, Assessment,
     ExecutionAuthority, NamedStop, PresentedCallMandate, PresentedMandate, WorkGuard, MAX_CALL_WINDOWS, MAX_CALL_WINDOWS_PER_GATEWAY,
     RECLAIM_PER_HOLD,
 };
@@ -573,7 +573,7 @@ pub use mesh_manifest::{
     GroupManifest, GroupStatus, MeshManifest, MeshMeta, MeshStatus,
     manifest_keys, semver_gt,
 };
-pub use config::{AuthorityConfig, AuthorityTier, GrantEntitlement, CredentialBinding, CredentialForm, credential_placeholder, credential_placeholders_in, CREDENTIAL_PLACEHOLDER_MARKER, DomainProfile, EgressPolicy, PROFILE_NAMES, GatewayCallerProfile, GatewayNamedToken, GatewayConsentPrincipal, GatewayToken, GatewayTlsConfig, GossipConfig, GroupTopologyPolicy, McpBridgeConfig, PersistenceConfig, SyncMode, TlsConfig, TopologyEnforcement};
+pub use config::{AuthorityConfig, AuthorityTier, GrantEntitlement, CredentialBinding, CredentialForm, credential_placeholder, credential_placeholders_in, CREDENTIAL_PLACEHOLDER_MARKER, DomainProfile, EgressPolicy, PROFILE_NAMES, GatewayNamedToken, GatewayConsentPrincipal, GatewayToken, GatewayTlsConfig, GossipConfig, GroupTopologyPolicy, McpBridgeConfig, PersistenceConfig, SyncMode, TlsConfig, TopologyEnforcement};
 pub use persistence::DataAtRestCipher;
 /// Exclusive ownership of a persistence file (`<file>.lock`), the lock the KV WAL and the node-local
 /// journal hold — re-exported so a companion's own log is refused to a second owner the same way.
@@ -898,7 +898,7 @@ mod consensus_drop_tests;
 #[cfg(all(test, feature = "consensus"))]
 mod consensus_vote_cost_tests;
 
-/// #874 PR 2: phase-2 votes addressed to the proposer behind `GossipConfig::consensus_votes_to_proposer`.
+/// #874: where a phase-2 vote goes (`ConsensusEngine::phase2_vote_scope`).
 #[cfg(all(test, feature = "consensus"))]
 mod consensus_votes_to_proposer_tests;
 

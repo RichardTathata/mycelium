@@ -218,12 +218,11 @@ next proposal, not prevented. Live reconfiguration (versioned electorates with j
 
 ## Individual-scope routing: forwarding stays unconditional
 
-`SignalScope::Individual` carries RPC and a consensus acceptor's phase-1 promises and refusals, and — on a node with
-`consensus_votes_to_proposer` (#874; a switch since 2.42.0, on by default since 2.44.0, PR 4; `deprecations.md` §197, §229)
-— its phase-2 votes on a `Cluster` or `Groups` proposal and on a verified electorate's `Group` proposal when a route can carry
+`SignalScope::Individual` carries RPC and a consensus acceptor's phase-1 promises and refusals, and (#874; not
+optional since 3.0.0, `deprecations.md` §229 and §262) its phase-2 votes on a `Cluster` or `Groups` proposal and on a verified electorate's `Group` proposal when a route can carry
 them (at most `k` members, or a proposer already a forwarding target or pinned); a plain group's
-votes, and every vote on a node that opts out, go at the proposal's own scope (`src/consensus.rs`
-`ConsensusEngine::phase2_vote_scope`, the one place the vote's scope is chosen; `docs/design/consensus-votes-individual.md` §9). **The switch changes a vote's address, not its forwarding**: Layer III
+votes, and a large electorate's without a direct route, go at the proposal's own scope (`src/consensus.rs`
+`ConsensusEngine::phase2_vote_scope`, the one place the vote's scope is chosen; `docs/design/consensus-votes-individual.md` §9). **This chooses a vote's address, not its forwarding**: Layer III
 picks the scope at emit, and a vote to a proposer with no direct route floods and is relayed without being admitted,
 like any `Individual` frame; a proposer counts a vote whatever its scope. Do not read it as licence to route votes
 any other way. The gossip loop sends directly to
@@ -238,8 +237,7 @@ there is at most one per peer this node cannot dial. A pin outside the
 forwarding targets is handed its copy beside the flood, so its writer redials once its backoff ends (a writer dials
 only when it takes a frame); a forwarding target is in the flood anyway. With an empty forwarding set, a pin is still a
 route (direct unless backing off, else handed the copy to redial, counted); only an unpinned frame is dropped there.
-**A third kind of direct route, not a carve-out** (#874 PR 3a, `deprecations.md` §227): with the switch on (the default
-since 2.44.0), a node's consensus listener opens an **electorate route** to a proposer whose `Group` proposal it admitted, in a **verified electorate**
+**A third kind of direct route, not a carve-out** (#874 PR 3a, `deprecations.md` §227): a node's consensus listener opens an **electorate route** to a proposer whose `Group` proposal it admitted, in a **verified electorate**
 (`electorate_view`; a plain `grp/` group opens none) of at most `k` members, from a member in its `peers` that is not
 already a forwarding target or pinned, at most `k` routes (`src/agent/electorate_routes.rs`). A peer that is only routed takes its route **only
 while its writer is connected** (`route_connected!`), never while dialling: the route is warmed just ahead of the
@@ -257,7 +255,7 @@ bounded flood per frame. Gates: `shard_drop_tests::` (`src/agent/tasks.rs`) and 
 silent drop, which broke RPC and ballot voting in partial meshes. Only *admission* is scoped
 (`Boundary::admits`); forwarding never is. Regression gates:
 `test_individual_signal_reaches_unpeered_target_via_relay`,
-`test_individual_consumers_over_random_partial_meshes` (both in `src/lib_tests.rs`; the second pins the switch off); for votes with the switch on,
+`test_individual_consumers_over_random_partial_meshes` (both in `src/lib_tests.rs`); for votes to the proposer,
 `a_vote_reaches_an_unpeered_proposer_through_a_relay_that_does_not_admit_it` and
 `ballots_commit_over_random_partial_meshes_with_votes_to_the_proposer` (`src/consensus_votes_to_proposer_tests.rs`).
 
@@ -1191,7 +1189,7 @@ without waiting since PR 2 (the apply-then-append paragraph above).
 acknowledgement proves — and does not — is inventoried site by site in
 [`docs/design/contracts-receipts.md`](../../../design/contracts-receipts.md) §1, with the four receipts
 (local application · local sync · replica sync · destination commit) it commits PRs 2–4 to return. The
-**regression floor** pins today's meanings (`floor_committed_persisted_is_true_when_persistence_unconfigured`, plus the
+**regression floor** pins today's meanings (`floor_a_commit_with_no_persistence_reads_not_configured`, which replaced the pin on `persisted: true` in 3.0.0, plus the
 durability tests named here); the **golden on-disk fixtures** (`tests/fixtures/persistence/<format>/`, replayed by
 `golden_fixture_replays_every_released_on_disk_format`) pin that every released `wal.bin` /
 `snapshot.bin` still replays — one family, `fixint-v1`, since v1.0.0. Persist-first on the strong path
@@ -1204,8 +1202,8 @@ the WAL error is logged at `warn` (since Run 61, 2026-09-05 — it was silently 
 per-write receipt is the contracts plan's PR 2/3). Do not document `set_async`'s return as durability (`rx.await.unwrap_or(Ok(()))`
 was the pre-fix shape). `append_sync` forces `fdatasync` in every `SyncMode` (its doc always
 claimed so; the writer only synced in `Flush`). Consensus folds the result into
-`ConsensusResult::Committed { persisted }` — `false` is *committed cluster-wide, not on this
-node's stable storage* (logged at `error`; gateway JSON carries `"persisted"`). The
+the commit receipt's `LocalDurability` (`commit_decision`) — `Failed` is *committed cluster-wide, not established on this
+node's stable storage* (logged at `error`; gateway JSON `"local_durability"`). The
 Async/Os-mode `append` and `append_try` remain fire-and-forget by documented design.
 
 Gates (`persistence.rs::durability_tests`): `regression_snapshot_retains_wal_record_acked_before_local_apply`,
@@ -1216,8 +1214,9 @@ replay taken while it is alive — a clean shutdown would mask the loss), `snaps
 `regression_writer_dying_mid_request_is_an_error`, `append_sync_fdatasyncs_in_async_mode`,
 `a_failed_append_poisons_the_writer_until_a_snapshot_truncates_the_torn_tail`,
 `a_failed_snapshot_lowers_the_self_opacity_mark_and_the_next_timer_snapshot_runs`.
-Not gated: `Committed { persisted: false }` end-to-end (needs a writer death or disk fault inside
-a running agent — the unit path is covered by the closed-writer test).
+A commit the WAL refuses, end to end: `a_commit_whose_wal_refuses_the_decision_is_failed_at_every_door`
+(`src/lib_tests.rs`), which holds the voter, fails the proposer's WAL once its own acceptance is on disk, and lets the
+vote through. Failing the WAL earlier ends the ballot `unrecorded` instead, and nothing commits.
 
 ## A key that must be unique across writers names its writer; a drain filters before it checks for empty (2026-11-27, ER1)
 

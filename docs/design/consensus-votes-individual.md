@@ -15,6 +15,13 @@ it (the maintainer's decision of 2026-12-16, §9.1); a plain group's vote stays 
 from `origin/main` at `92bc6898`; §7 gives PR 2's own; §8's are at `d93b1d08`. Each fact is marked *code* (read in the
 tree), *measured* (run here) or *inferred* (reasoned, not run).
 
+**3.0.0 removed the switch and the second vote form (§5's options C and D, closed).** `phase2_vote_scope` always
+applies §9's rule, a configuration that still names the switch is refused at start, and a voter sends the bound
+`VoteForValue` alone. Every figure in §6 and §8 was measured with two frames a vote, so a vote costs half of what they
+say, at either scope; the ratios between arms are what they show. The measurement's scope arm now runs through a
+test-only hook (`TEST_VOTES_AT_PROPOSAL_SCOPE`). The sections below are the record as written
+([upgrade note](../guide/deprecations.md#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874)).
+
 **The question.** An acceptor's phase-1 promise and every refusal already go `Individual` to the proposer. Its phase-2
 vote goes at the scope of the proposal it answers: `Group(g)` for a group proposal, `Cluster` for a cluster proposal.
 Should the vote go `Individual` to the proposer as well?
@@ -931,7 +938,7 @@ and where the criterion can fail.
 - **`a_first_warm_to_an_undialable_proposer_still_floods_the_promise_and_the_votes`** (#1013's review, S1). The
   proposer is undialable before its first proposal warms the route; the promise and votes flood and the ballot commits
   at its first try. Planted: §226's rule for a route (direct while dialling), so the promise was lost with the dial.
-- **`the_listener_opens_a_route_only_with_the_switch_on_to_a_member_of_a_group_no_larger_than_k`** (#1013's review,
+- **`the_listener_opens_a_route_only_to_a_member_of_an_electorate_no_larger_than_k`** (its name since 3.0.0) (#1013's review,
   M1). `warm_electorate_route` itself: the switch, the scope, `g` and membership read from the electorate or the
   roster. Planted: each check removed in turn.
 - **`routes_open_only_to_admitted_members_of_groups_no_larger_than_k`.** No route opens for any of these: a proposer

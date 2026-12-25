@@ -353,20 +353,16 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
     entry in all three languages) was refused at use. `scripts/check-serde-float-roundtrip.sh` reads the shipped graph.
     An older node still parses inexactly: every node that assesses or re-reads arguments (a provider under
     `with_provider_enforcement` included) needs the fixed release.
-  - **The older digest is refused** (identity-and-lifecycle §9 O5, `deprecations.md` §241; it was honoured for one
-    release, 2.40.0 to 2.43.x, §93). A grant bound to the pre-I3 `serde_json` digest (`legacy_arguments_digest`) is
-    refused `BoundToOtherArguments` at a gateway door, at a provider and at the agent's wait; a possession proof made
-    over it is a possession mismatch; a standing request recorded with it is not reused by the request door or the
-    agent's wait, which write a new request naming the RFC 8785 digest; and an issue on such a record is refused `409
-    arguments_unverified` at the issue door, as `mycelium dev` refuses to show it — when the record shows its arguments
-    and they hash to no RFC 8785 digest it names (withheld or cut arguments are not checked there), counted on `/stats`
-    `grant_issues_arguments_unverified` and `mycelium_gateway_issues_arguments_unverified_total` (`a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the_door`,
-    `the_agents_wait_does_not_reuse_a_request_asked_before_i3`, `dev_refuses_a_request_recorded_under_the_legacy_digest`).
-    No evidence record's `checked` names a match. **The refusal is per node:** a gateway still on 2.43 in front of a
-    provider without `with_provider_enforcement` still runs a legacy grant, so upgrade every gateway and every enforcing
-    provider. The window's `GET /stats` fields `legacy_digest_matches`,
-    `provider_legacy_digest_matches` and `agent_legacy_digest_matches` are kept for one release, reading 0;
-    `mycelium_legacy_digest_matches_total` is no longer emitted.
+  - **No other digest is accepted.** A grant bound to anything but the RFC 8785 digest is refused
+    `BoundToOtherArguments` at a gateway door, at a provider and at the agent's wait; a possession proof made over
+    another digest is a possession mismatch; a standing request recorded with one is not reused by the request door or
+    the agent's wait, which write a new request; and an issue on such a record is refused `409 arguments_unverified` at
+    the issue door, as `mycelium dev` refuses to show it — when the record shows its arguments and they hash to no
+    digest it names (withheld or cut arguments are not checked there), counted on `/stats`
+    `grant_issues_arguments_unverified` and `mycelium_gateway_issues_arguments_unverified_total`
+    (`a_request_asked_before_i3_is_not_reused_and_its_grant_is_refused_at_the_door`,
+    `the_agents_wait_does_not_reuse_a_request_asked_before_i3`,
+    `the_agents_wait_refuses_a_grant_bound_to_other_arguments`, `dev_refuses_a_request_recorded_under_the_legacy_digest`).
   - **Large numbers:** arguments holding a number of magnitude 2^53 or more, `1e21` included, are refused where a
     mandate or grant binds them. This is deliberate (the maintainer's decision, 2026-11-09) and departs from plain RFC
     8785, which would write `1e21` as `1e+21`. Each door names the refusal differently: `400 unsafe_integer` at the request door

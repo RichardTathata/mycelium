@@ -290,8 +290,7 @@ async fn only_an_oidc_users_action_is_exchanged_for() {
 /// the endpoint set: the audience unset (`oidc_exchange_audience_unset`), the client unset (`oidc_exchange_client_unset`),
 /// an endpoint neither https nor loopback (`oidc_exchange_endpoint_insecure`, L2), the secret's variable unset or empty
 /// (`oidc_exchange_secret_unset`), an endpoint the egress allow-list does not permit. Without it, nothing is asked: a
-/// verifying node with an HTTP port starts with no secret, and so does an unchanged `[oidc]` gateway; under
-/// `gateway_caller_profile = legacy` the settings are inert and not demanded (L6). Seen failing first with each check
+/// verifying node with an HTTP port starts with no secret, and so does an unchanged `[oidc]` gateway. Seen failing first with each check
 /// removed, and (M1) with `http_port` deciding.
 #[tokio::test]
 async fn the_exchange_settings_are_refused_by_name_at_start() {
@@ -329,10 +328,6 @@ async fn the_exchange_settings_are_refused_by_name_at_start() {
         o.exchange_client_id = None;
         o.exchange_token_endpoint = None;
     }).await);
-    let legacy = started(node(&issuer, crate::test_util::alloc_port(), |c| {
-        unset_secret(c);
-        c.gateway_caller_profile = crate::config::GatewayCallerProfile::Legacy;
-    }).await);
     // An empty variable, through the loader's seam: no test sets one (`deny(unsafe_code)`).
     let mut cfg = GossipConfig::default();
     cfg.oidc = Some({
@@ -355,9 +350,9 @@ async fn the_exchange_settings_are_refused_by_name_at_start() {
     assert!(egress.contains("does not permit the token endpoint"), "EGRESS: {egress}");
     assert!(no_http_port_exchanges, "M1: a node without an HTTP port exchanges when its endpoint is set");
     assert_eq!(
-        (verifies_only.as_str(), unchanged.as_str(), legacy.as_str()),
-        ("", "", ""),
-        "a verifying node without an endpoint (an HTTP port, no secret), an [oidc] gateway without exchange_audience, and a legacy gateway, start"
+        (verifies_only.as_str(), unchanged.as_str()),
+        ("", ""),
+        "a verifying node without an endpoint (an HTTP port, no secret) and an [oidc] gateway without exchange_audience start"
     );
 }
 

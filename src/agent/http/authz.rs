@@ -863,8 +863,7 @@ impl crate::GossipAgent {
     /// whose promise it holds. Gossip can deliver a provider's advertisement before its marker, so a companion door that
     /// chooses among providers for [`ServiceHandle::rpc_call_as`](crate::ServiceHandle::rpc_call_as) passes over one
     /// this answers `false` for, as the node's own doors do, and answers its own "no provider" when none is left —
-    /// rather than send and be refused `provider_without_caller_context` (-32021). `true` for this node, and for every
-    /// node under `gateway_caller_profile = legacy`.
+    /// rather than send and be refused `provider_without_caller_context` (-32021). `true` for this node.
     pub fn gateway_sends_to(&self, node: &crate::NodeId) -> bool {
         crate::agent::gateway_caller::gateway_sends_to(&self.task_ctx, node)
     }
@@ -1275,13 +1274,7 @@ async fn ae_decide_verified(
             if let Some(p) = &presented {
                 super::gateway_authority::feed_grant_checkpoint(ctx, authority, &p.grant.mandate, now_ms);
             }
-            let at = if enforcement_point == crate::agent::provider_enforcement::ENFORCEMENT_POINT_PROVIDER {
-                super::gateway_authority::CountAt::Provider
-            } else {
-                super::gateway_authority::CountAt::Gateway
-            };
-            let (assessment, _form) = authority.assess_arguments_at(
-                at,
+            authority.assess_arguments(
                 &actor,
                 operation,
                 resource,
@@ -1289,8 +1282,7 @@ async fn ae_decide_verified(
                 presented.as_ref(),
                 now_ms,
                 &super::gateway_member_keys(ctx),
-            );
-            assessment
+            )
         }
         None => super::gateway_authority::Assessment { binding: None, valid_until_ms: None },
     };

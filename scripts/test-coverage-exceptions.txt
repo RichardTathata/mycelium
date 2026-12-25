@@ -23,16 +23,16 @@ rust src/lib.rs::mycelium::agent::call_soak_tests::the_call_mandates_costs_are_m
 rust src/lib.rs::mycelium::agent::call_soak_tests::the_memory_a_held_call_window_takes_is_measured_on_each_node — a measurement (#[ignore], I4): the process's resident set read by step, release only, run by hand; its figures are dated on docs/operations/what-is-proven.md
 rust src/lib.rs::mycelium::consensus_vote_cost_tests::measure_vote_cost_in_a_partial_mesh — a measurement (#[ignore], #874 PR 1): a partial mesh of 30 nodes or more, run by hand; its figures are recorded in docs/design/consensus-votes-individual.md § Measured
 rust src/lib.rs::mycelium::consensus_vote_cost_tests::vote_sends_with_electorate_routes_are_at_or_below_group_scope — a measurement (#[ignore], #874 PR 3b): design note §8.6's cells, meshes of 30 and 64 nodes, run by hand; its figures are recorded in docs/design/consensus-votes-individual.md §8.10
-rust tests/model.rs::model::with_votes_to_proposer_the_acceptor_decides_one_value_inside_a_life — the model of #874 PR 2's switch (#[ignore]), run by hand; CI pins the over-approximation, and the counts (equal to the CI pins) are recorded in docs/wiki/dev/testing/acceptor-model.md
-rust tests/model.rs::model::with_votes_to_proposer_a_slot_is_reused_after_a_lapsed_lease — the model of #874 PR 2's switch (#[ignore]), run by hand; CI pins the over-approximation, and the counts (equal to the CI pins) are recorded in docs/wiki/dev/testing/acceptor-model.md
-rust tests/model.rs::model::with_votes_to_proposer_a_slot_is_reused_after_a_release — the model of #874 PR 2's switch (#[ignore]), run by hand; CI pins the over-approximation, and the counts (equal to the CI pins) are recorded in docs/wiki/dev/testing/acceptor-model.md
+rust tests/model.rs::model::with_votes_to_proposer_the_acceptor_decides_one_value_inside_a_life — the model of #874's votes to the proposer (#[ignore]), run by hand; CI pins the over-approximation, and the counts (equal to the CI pins) are recorded in docs/wiki/dev/testing/acceptor-model.md
+rust tests/model.rs::model::with_votes_to_proposer_a_slot_is_reused_after_a_lapsed_lease — the model of #874's votes to the proposer (#[ignore]), run by hand; CI pins the over-approximation, and the counts (equal to the CI pins) are recorded in docs/wiki/dev/testing/acceptor-model.md
+rust tests/model.rs::model::with_votes_to_proposer_a_slot_is_reused_after_a_release — the model of #874's votes to the proposer (#[ignore]), run by hand; CI pins the over-approximation, and the counts (equal to the CI pins) are recorded in docs/wiki/dev/testing/acceptor-model.md
 rust src/lib.rs::mycelium::lib_tests::probe_constructing_an_agent_takes_milliseconds_not_a_minute — a wall-clock probe of first-launch page-in, which depends on the volume, not the code
 rust src/lib.rs::mycelium_core::persistence::durability_tests::regenerate_golden_fixture_fixint_v1 — writes the checked-in fixture; running it in CI would rewrite what the replay test checks
 
 # Illustrative fragments in module docs (`rust,ignore`): they show registration order against an agent
 # the snippet does not construct.
 rust doc:mycelium_agentfacts::mycelium-agentfacts/src/http.rs - http (line *) — illustrative fragment, not a program
-rust doc:mycelium_tuple_space::mycelium-tuple-space/src/http.rs - http (line 7) — illustrative fragment, not a program
-rust doc:mycelium::src/agent/rpc.rs - agent::rpc::RpcRequest::authority_lapsed (line 66) — illustrative fragment (`ignore`): a serve loop's select! against an agent the snippet does not build
-rust doc:mycelium::src/federation.rs - federation::TrustBundle::tls_pins_for (line 291) — illustrative fragment (`ignore`): one line of wiring
-rust doc:mycelium::src/federation/client.rs - federation::client::FederationClient::with_tls_pins (line 381) — illustrative fragment (`ignore`): one line of wiring
+rust doc:mycelium_tuple_space::mycelium-tuple-space/src/http.rs - http (line *) — illustrative fragment, not a program
+rust doc:mycelium::src/agent/rpc.rs - agent::rpc::RpcRequest::authority_lapsed (line *) — illustrative fragment (`ignore`): a serve loop's select! against an agent the snippet does not build
+rust doc:mycelium::src/federation.rs - federation::TrustBundle::tls_pins_for (line *) — illustrative fragment (`ignore`): one line of wiring
+rust doc:mycelium::src/federation/client.rs - federation::client::FederationClient::with_tls_pins (line *) — illustrative fragment (`ignore`): one line of wiring

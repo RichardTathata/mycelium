@@ -1,5 +1,6 @@
 /**
- * `consistentSet` / `crossGroupPropose` surface the gateway's `persisted` field (v2.4.2).
+ * `consistentSet` / `crossGroupPropose` surface the gateway's `local_durability`: what the commit established on the
+ * gateway node's own disk.
  * No node needed — `fetch` is stubbed with the JSON shapes the gateway emits.
  */
 import { MyceliumAgent } from "../src/agent";
@@ -16,36 +17,20 @@ function stub(body: Record<string, unknown>, status = 200): void {
 const groups = [{ group: "a", quorum: 0.5 }];
 
 test.each([
-  [{ ok: true, persisted: true }, true],
-  [{ ok: true, persisted: false }, false],
-  [{ ok: true }, null],                       // pre-v2.4.2 gateway: field absent
-])("persisted is surfaced: %j → %p", async (body, expected) => {
+  [{ ok: true, local_durability: "on_disk" }, "on_disk", null],
+  // No persistence on that node: nothing was promised. Not a failure, and not on disk.
+  [{ ok: true, local_durability: "not_configured" }, "not_configured", null],
+  // The node should have written it and could not say it had: a disk fault there, and a committed value.
+  [{ ok: true, local_durability: "failed", local_durability_error: "no ack" }, "failed", "no ack"],
+  // A 2.x gateway older than 2.8.0 says `persisted` alone, which cannot tell the first two apart: not read.
+  [{ ok: true, persisted: true }, null, null],
+])("local durability is the only durability answer: %j → %s", async (body, durability, error) => {
   stub(body);
   const a = new MyceliumAgent("127.0.0.1", 1, 1000);
-  const absent = { persisted: expected, localDurability: null, localDurabilityError: null };
-  expect(await a.consistentSet("k", Buffer.from("v"))).toEqual(absent);
-  expect(await a.crossGroupPropose("slot", Buffer.from("v"), groups)).toEqual(absent);
-});
-
-test.each([
-  // v2.8.0 gateway: the receipt vocabulary beside `persisted`.
-  [{ ok: true, persisted: true, local_durability: "on_disk" }, "on_disk", null],
-  // `persisted: true` also covers "nothing was promised" — the collapse the new field undoes.
-  [{ ok: true, persisted: true, local_durability: "not_configured" }, "not_configured", null],
-  [{ ok: true, persisted: false, local_durability: "failed", local_durability_error: "no ack" }, "failed", "no ack"],
-  [{ ok: true, persisted: true }, null, null],  // pre-v2.8.0 gateway: fields absent
-])("local durability is surfaced: %j → %s", async (body, durability, error) => {
-  stub(body);
-  const a = new MyceliumAgent("127.0.0.1", 1, 1000);
-  const results = [
-    await a.consistentSet("k", Buffer.from("v")),
-    await a.crossGroupPropose("slot", Buffer.from("v"), groups),
-  ];
-  for (const r of results) {
-    expect(r.localDurability).toBe(durability);
-    expect(r.localDurabilityError).toBe(error);
-    expect(r.persisted).toBe(body.persisted);   // the old field is untouched by the new one
-  }
+  // The whole result: a `persisted` beside these two would fail the comparison.
+  const want = { localDurability: durability, localDurabilityError: error };
+  expect(await a.consistentSet("k", Buffer.from("v"))).toStrictEqual(want);
+  expect(await a.crossGroupPropose("slot", Buffer.from("v"), groups)).toStrictEqual(want);
 });
 
 test("a failed commit still rejects", async () => {

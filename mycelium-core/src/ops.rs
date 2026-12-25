@@ -497,6 +497,9 @@ fn scope_label(scope: &SignalScope) -> &'static str {
     }
 }
 
+/// Why a node configured to persist established nothing: its log opens in `start()`.
+const LOG_NOT_OPEN: &str = "persistence is configured and its log is not open: the node is not started";
+
 // ── KV primitives usable from typed sub-handles ───────────────────────────────
 
 /// Returns the current value for `key`, or `None` if absent or tombstoned.
@@ -741,6 +744,9 @@ pub async fn kv_set_with_receipt(
     // 2026-09-15). The acknowledgement is of the *write*; whether it was also synced depends on the
     // mode, which is what separates `OnDisk` from `Buffered`.
     let local_durability = match ctx.wal.get() {
+        // Configured and not open (a node that was never started): nothing was written, and "not configured" would say
+        // nothing was promised.
+        None if ctx.config.persistence.is_some() => LocalDurability::Failed(LOG_NOT_OPEN.into()),
         None => LocalDurability::NotConfigured,
         Some(wal) => {
             let started = crate::sim_seam::mono_now_ns();
@@ -828,9 +834,10 @@ pub async fn kv_set_requiring_sync(
     }
 
     let Some(wal) = ctx.wal.get() else {
+        let persistence_configured = ctx.config.persistence.is_some();
         return Err(ReceiptError::DurabilityNotEstablished {
-            persistence_configured: false,
-            reason: "no WAL is attached to this node".to_string(),
+            persistence_configured,
+            reason: if persistence_configured { LOG_NOT_OPEN } else { "no WAL is attached to this node" }.to_string(),
         });
     };
 
@@ -858,7 +865,7 @@ pub async fn kv_set_requiring_sync(
     if let Err(e) = synced {
         return Err(ReceiptError::DurabilityNotEstablished {
             persistence_configured: true,
-            reason: e.to_string(),
+            reason: format!("{}; a written-but-unsynced record may still replay after a restart", e),
         });
     }
 
