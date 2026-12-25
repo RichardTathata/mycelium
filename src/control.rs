@@ -102,7 +102,11 @@ pub fn holds_on_uncertainty(class: ActionClass) -> bool {
 }
 
 /// What a governor requires of a [`ViewConfidence`] before it counts the view as *certain enough*.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `ConfidenceBound::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ConfidenceBound {
     /// The stalest heard peer may be at most this old.
     pub max_staleness_ms: u64,

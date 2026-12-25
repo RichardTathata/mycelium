@@ -54,7 +54,11 @@ mod git {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     /// Configuration for a [`GitMirror`].
+    ///
+    /// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+    /// `GitMirrorConfig::default()` and assign what differs (`docs/guide/deprecations.md` §266).
     #[derive(Debug, Clone)]
+    #[non_exhaustive]
     pub struct GitMirrorConfig {
         /// The mirror worktree. Created (and `git init`ed) if absent.
         pub dir: PathBuf,

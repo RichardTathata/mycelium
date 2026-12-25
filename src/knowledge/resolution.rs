@@ -88,7 +88,11 @@ impl ReleaseId {
 
 /// A reader's own policy. **Deterministic** — two readers with the same policy and the same records
 /// reach the same verdict, which is what makes a verdict worth recording.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `ReaderPolicy::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ReaderPolicy {
     /// How many **distinct issuers** must support the release at all.
     ///

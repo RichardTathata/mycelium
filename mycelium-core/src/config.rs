@@ -497,7 +497,11 @@ pub const CONSENT_PRINCIPAL_SCOPE: &str = "grant:issue";
 /// git mirror. Since 2.23.0 every redirect hop is checked too ([`Self::redirect_verdict`]:
 /// at most five, never https → http). A path your own code opens is yours; see the egress
 /// runbook (`docs/operations/crown-jewel.md` § 2) and threat model for the full posture.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `EgressPolicy::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct EgressPolicy {
     /// Permitted outbound hosts. Empty = allow all. An entry matches a host if it
     /// is equal, or — when the entry starts with `.` — if the host equals or is a
@@ -640,7 +644,11 @@ pub enum CredentialForm {
 /// ```
 ///
 /// Env `GOSSIP_EGRESS_CREDENTIALS` ([`parse_egress_credentials_env`]).
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `CredentialBinding::new(name, host, form)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CredentialBinding {
     /// The binding's name — what a placeholder names. `[A-Za-z0-9._-]+`, unique on the node. Not a secret.
     pub name: String,
@@ -700,6 +708,24 @@ impl std::fmt::Debug for CredentialBinding {
 }
 
 impl CredentialBinding {
+    /// A binding with **no value source yet**: assign one of [`value_env`](Self::value_env) or
+    /// [`value_file`](Self::value_file), and `header` or `username` where `form` needs it. [`validate`](Self::validate)
+    /// refuses a binding without them, as it refuses such an `[[egress_credentials]]` entry.
+    pub fn new(name: impl Into<String>, host: impl Into<String>, form: CredentialForm) -> Self {
+        Self {
+            name: name.into(),
+            host: host.into(),
+            path_prefix: None,
+            form,
+            header: None,
+            username: None,
+            value_env: None,
+            value_file: None,
+            allow_plaintext: false,
+            port: None,
+        }
+    }
+
     /// The placeholder that names this binding ([`credential_placeholder`]).
     pub fn placeholder(&self) -> String {
         credential_placeholder(&self.name)
@@ -1066,12 +1092,16 @@ pub fn host_of_url(url: &str) -> Option<String> {
 
 /// Controls if and how a node persists its KV store to local disk.
 ///
-/// Set `GossipConfig::persistence` to `Some(PersistenceConfig { .. })` to opt in.
+/// Set `GossipConfig::persistence` to `Some(PersistenceConfig::new(path))` to opt in.
 /// `None` (the default) keeps the current in-memory-only behaviour.
 ///
 /// Data is stored under `{base_path}/{node_id}/kv/`, giving collision-free layout
 /// when multiple nodes run on the same machine.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `PersistenceConfig::new(base_path)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PersistenceConfig {
     /// Root directory for persistence files.
     /// Actual data lives under `{base_path}/{node_id}/kv/`.
@@ -1101,6 +1131,19 @@ pub struct PersistenceConfig {
     /// since a fleet peer re-fills the rest by anti-entropy.
     #[serde(default)]
     pub on_unreadable: OnUnreadable,
+}
+
+impl PersistenceConfig {
+    /// Persistence under `base_path`, everything else as a `[persistence]` table naming only that key has it.
+    pub fn new(base_path: impl Into<PathBuf>) -> Self {
+        Self {
+            base_path: base_path.into(),
+            sync_mode: SyncMode::default(),
+            snapshot_wal_threshold: default_snapshot_wal_threshold(),
+            snapshot_interval_secs: default_snapshot_interval_secs(),
+            on_unreadable: OnUnreadable::default(),
+        }
+    }
 }
 
 /// What a node does with persisted state it cannot read at start (`persist.replay`, plan §8).
@@ -1155,8 +1198,12 @@ pub enum TopologyEnforcement {
 ///
 /// Validation: when `enforcement = Hard`, `spread_depth` must be `Some` and
 /// `spread_min_distinct` must be `>= 2`.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `GroupTopologyPolicy::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct GroupTopologyPolicy {
     pub prefer_shared_depth: usize,
     pub spread_depth:        Option<usize>,
@@ -2222,8 +2269,12 @@ pub struct GossipConfig {
 ///
 /// Unknown keys are refused (`deny_unknown_fields`), so a misspelt field fails the load by name rather
 /// than leaving a default in place.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `AuthorityConfig::new(declarations, unit, journal)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct AuthorityConfig {
     /// The declaration directory: every `*.toml` in it is a unit file (`mycelium wire-check`'s input).
     pub declarations: PathBuf,
@@ -2255,6 +2306,22 @@ pub struct AuthorityConfig {
     /// The scope of the resource the gate guards. Default: the unit's name.
     #[serde(default)]
     pub scope: Option<String>,
+}
+
+impl AuthorityConfig {
+    /// The three keys an `[authority]` table must name, everything else as such a table naming only those has it.
+    pub fn new(declarations: impl Into<PathBuf>, unit: impl Into<String>, journal: impl Into<PathBuf>) -> Self {
+        Self {
+            declarations: declarations.into(),
+            unit: unit.into(),
+            journal: journal.into(),
+            tier: AuthorityTier::default(),
+            freshness_ms: default_authority_freshness_ms(),
+            skew_ms: default_authority_skew_ms(),
+            entitle_grants: GrantEntitlement::default(),
+            scope: None,
+        }
+    }
 }
 
 /// `[authority].tier` — an execution gate's resource tier (`ResourceTier` in `mycelium::mandate`).

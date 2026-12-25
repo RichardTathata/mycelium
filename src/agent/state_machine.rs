@@ -114,7 +114,11 @@ mod state_timeout_keys {
 /// The active policy is written to `agent/{node}/policy` in the gossip KV store
 /// whenever it changes (construction or [`AgentStateMachine::set_policy`]), so
 /// supervisors and monitors can read the current rules from any mesh node.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `AgentPolicy::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AgentPolicy {
     /// The LLM turns (Planning→…→Reflecting cycles) a task has, **the last of them the final answer**
     /// (decision D5): a turn is counted when `Planning` is entered, and `→ Invoking` is refused
@@ -1469,7 +1473,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn the_state_machines_records_survive_an_abrupt_exit() {
-        use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+        use crate::config::{PersistenceConfig, SyncMode};
         use crate::{GossipAgent, GossipConfig, NodeId};
         let port = crate::test_util::alloc_port();
         let id = NodeId::new("127.0.0.1", port).unwrap();
@@ -1478,9 +1482,12 @@ mod tests {
         let dir = base.join(id.to_string()).join("kv");
         let mut cfg = GossipConfig::default();
         cfg.bind_port = port;
-        cfg.persistence = Some(PersistenceConfig {
-            base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000,
-            snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse,
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(base.clone());
+            persistence.sync_mode = SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 1_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
         let a = Arc::new(GossipAgent::new(id.clone(), cfg.clone()));
         a.start().await.unwrap();

@@ -87,7 +87,11 @@ pub struct AgentFacts {
 
 /// Operator-supplied facets the substrate doesn't itself know: the public edge URLs, an optional
 /// jurisdiction/locality string, the publish TTL, and (optionally) the revocation-log head.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `FactsOptions::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct FactsOptions {
     pub endpoints: Vec<String>,
     pub locality:  Option<String>,

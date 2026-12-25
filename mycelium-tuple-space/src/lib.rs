@@ -66,11 +66,9 @@
 //!     NodeId::new("127.0.0.1", 7100)?, GossipConfig::default()));
 //! agent.start().await?;
 //!
-//! let cfg = TupleConfig {
-//!     namespace: Arc::from("pipeline"),
-//!     role: TupleRole::Primary,
-//!     ..Default::default()
-//! };
+//! let mut cfg = TupleConfig::default();
+//! cfg.namespace = Arc::from("pipeline");
+//! cfg.role = TupleRole::Primary;
 //! let ts = TupleSpace::new(Arc::clone(&agent), cfg).await?;
 //!
 //! // Producer
@@ -128,10 +126,14 @@ pub enum BackpressureMode {
     Raise,
     /// `put()` retries with exponential backoff up to the given deadline,
     /// then surfaces the backpressure error.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `TupleConfig::default()` and assign what differs (`docs/guide/deprecations.md` §266).
     Block(Duration),
 }
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TupleConfig {
     /// Namespace, e.g. `"pipeline"`. Must not contain `/` (it becomes a
     /// capability name segment). Advertised as capability `tuple` /

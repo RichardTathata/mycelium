@@ -24,7 +24,11 @@ use crate::host::{HostState, Instance, WasmHost, WasmHostError};
 /// signer is an agent principal and its entries run under `agent_budget`. The classification rests
 /// on provenance, so it is meaningful only where provenance is required — the stem refuses an
 /// operator list without a trusted list, by name.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `FuelPolicy::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct FuelPolicy {
     pub operator_publishers: Vec<[u8; 32]>,
     pub agent_budget:        Option<u64>,

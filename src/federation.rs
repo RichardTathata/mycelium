@@ -183,7 +183,11 @@ impl DomainPolicy {
 }
 
 /// One partner, its current key, and anything in transition (item 2 PR 6).
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `PartnerTrust::new(domain, key)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PartnerTrust {
     /// Whose entry this is.
     pub domain: DomainId,
@@ -217,6 +221,14 @@ pub struct PartnerTrust {
     pub tls_spki_sha256: Vec<[u8; 32]>,
 }
 
+impl PartnerTrust {
+    /// `domain`, trusted under `key`: nothing retiring, not revoked, and **no TLS pin**
+    /// ([`tls_spki_sha256`](Self::tls_spki_sha256) says what that leaves open).
+    pub fn new(domain: DomainId, key: [u8; 32]) -> Self {
+        Self { domain, key, retiring: None, revoked: false, tls_spki_sha256: Vec::new() }
+    }
+}
+
 /// The partners this operator has chosen to trust, and their keys.
 ///
 /// **Bilateral operator configuration** — no registry, no trust-registry service (D25). A bundle is
@@ -234,13 +246,7 @@ impl TrustBundle {
         Self {
             partners: entries
                 .into_iter()
-                .map(|(domain, key)| PartnerTrust {
-                    domain,
-                    key,
-                    retiring: None,
-                    revoked: false,
-                    tls_spki_sha256: Vec::new(),
-                })
+                .map(|(domain, key)| PartnerTrust::new(domain, key))
                 .collect(),
         }
     }
