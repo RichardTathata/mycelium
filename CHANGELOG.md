@@ -9,6 +9,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **AgentFacts are signed over RFC 8785, beside the legacy form for one release** (2026-12-25, #1104, `deprecations.md`
+  §258). The edge document carries `signature_jcs_b64` and each field `signature_jcs`; the first signature stays over the
+  legacy form, so a reader on 2.45 or older verifies as before. A number of 2^53 or more, which RFC 8785 cannot bind, is
+  refused by name: `try_publish_field` and `try_signed_agent_facts` return `FactsSignError`, and a capability schema
+  holding one is carried in the document as its source text; counted by `unsafe_numbers`. The domain board serves a value
+  both signatures cover. **Source break:** `SignedFacts` and `SignedField` are `#[non_exhaustive]`; build with
+  `SignedFacts::from_served` and `SignedField::new`. **Deprecated:** `publish_field`, `signed_agent_facts`. `claim` record
+  ids change where the two forms differ. Refusing the legacy form is the release after.
+
 ### Documentation, tests and CI
 
 - **Two doc-vs-code checks become `make check` and CI gates, and two gates widen** (2026-12-23, #1147). Tooling only;

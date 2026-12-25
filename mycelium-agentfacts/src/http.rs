@@ -30,7 +30,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use mycelium::{DeclaredRoutes, GossipAgent};
 
-use crate::{signed_agent_facts, FactsOptions};
+use crate::{try_signed_agent_facts, FactsOptions, FactsSignError};
 
 /// The path of this node's own signed facts.
 pub const AGENT_FACTS_PATH: &str = "/.well-known/agent-facts.json";
@@ -81,8 +81,8 @@ async fn serve_domain(State(s): State<FactsState>) -> Response {
 }
 
 async fn serve_facts(State(s): State<FactsState>) -> Response {
-    match signed_agent_facts(&s.agent, &s.opts) {
-        Some(facts) => (
+    match try_signed_agent_facts(&s.agent, &s.opts) {
+        Ok(facts) => (
             [
                 (header::CONTENT_TYPE, "application/ld+json".to_string()),
                 (header::CACHE_CONTROL, format!("public, max-age={}", s.opts.ttl_secs)),
@@ -91,7 +91,8 @@ async fn serve_facts(State(s): State<FactsState>) -> Response {
         )
             .into_response(),
         // No tls identity ⇒ nothing to self-certify. 503 (not 500): the node is up but cannot emit.
-        None => (StatusCode::SERVICE_UNAVAILABLE, "agent-facts require a tls node identity").into_response(),
+        Err(FactsSignError::NoIdentity) => (StatusCode::SERVICE_UNAVAILABLE, "agent-facts require a tls node identity").into_response(),
+        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, format!("agent-facts were not signed: {e}")).into_response(),
     }
 }
 
@@ -149,12 +150,8 @@ mod tests {
         let body = body.expect("edge endpoint serves facts with the advertised capability");
 
         // Reconstruct SignedFacts from the served JSON and verify the self-signature.
-        let signed = crate::SignedFacts {
-            document:       body["document"].clone(),
-            alg:            "ed25519",
-            public_key_b64: body["public_key_b64"].as_str().unwrap().to_string(),
-            signature_b64:  body["signature_b64"].as_str().unwrap().to_string(),
-        };
+        let signed = crate::SignedFacts::from_served(&body).expect("a served document");
+        assert!(signed.signature_jcs_b64.is_some(), "served without its RFC 8785 signature");
         assert!(signed.verify(), "the publicly-served document verifies");
         assert_eq!(signed.document["certification"]["scheme"], "self-certified");
 
@@ -182,7 +179,7 @@ mod tests {
         agent.start().await.unwrap();
 
         // Publish per-field CRDT facts (M16-B); they should surface on the domain board at the edge.
-        assert!(crate::publish_field(&agent, "status", serde_json::json!("ready")));
+        crate::try_publish_field(&agent, "status", serde_json::json!("ready")).unwrap();
 
         let url = format!("http://127.0.0.1:{http_port}/.well-known/agent-facts/domain.json");
         let client = reqwest::Client::builder().timeout(Duration::from_millis(500)).build().unwrap();
