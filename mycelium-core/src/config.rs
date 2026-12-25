@@ -327,6 +327,13 @@ pub struct GatewayTlsConfig {
     pub bulk_ca_pem_path: Option<PathBuf>,
 }
 
+/// A key of a configuration file that the configuration does not read, with where it stands and what it was set to.
+struct UnknownEntry {
+    path:  String,
+    key:   String,
+    value: toml::Value,
+}
+
 /// The removed `gateway_caller_profile` setting, by its key and its variable. Its `legacy` value had a gateway make its
 /// clients' calls as itself; every gateway call now carries its client's caller context, and there is nothing to set.
 const REMOVED_CALLER_PROFILE: &str = "gateway_caller_profile";
@@ -3884,7 +3891,13 @@ impl GossipConfig {
     /// newer release must still start a node rolled back to an older one. The tables that refuse an unknown key
     /// (`[authority]`, `[[mcp_bridge]]`, `[[gateway_consent_principals]]`) fail the parse before this is reached.
     pub fn unknown_keys(text: &str, parsed: &GossipConfig) -> Vec<String> {
-        fn walk(prefix: &str, file: &toml::Value, known: &toml::Value, out: &mut Vec<String>) {
+        Self::unknown_entries(text, parsed).into_iter().map(|e| e.path).collect()
+    }
+
+    /// [`unknown_keys`](Self::unknown_keys), each with its own key and value: a dotted path cannot be read back into
+    /// them, since a key may hold a dot and a table may sit in an array.
+    fn unknown_entries(text: &str, parsed: &GossipConfig) -> Vec<UnknownEntry> {
+        fn walk(prefix: &str, file: &toml::Value, known: &toml::Value, out: &mut Vec<UnknownEntry>) {
             match (file, known) {
                 (toml::Value::Table(f), toml::Value::Table(k)) => {
                     for (key, fv) in f {
@@ -3895,7 +3908,7 @@ impl GossipConfig {
                         }
                         match k.get(key) {
                             Some(kv) => walk(&path, fv, kv, out),
-                            None => out.push(path),
+                            None => out.push(UnknownEntry { path, key: key.clone(), value: fv.clone() }),
                         }
                     }
                 }
@@ -3921,14 +3934,14 @@ impl GossipConfig {
     /// [`load_from_file`](Self::load_from_file) and by `mycelium doctor`, which reports the list.
     pub fn parse_file_text(text: &str) -> Result<(Self, Vec<String>), GossipError> {
         let config: Self = toml::from_str(text).map_err(GossipError::Toml)?;
-        let mut unknown = Self::unknown_keys(text, &config);
-        // At any depth: a key written after a table header belongs to that table, and asks for the same thing.
-        while let Some(i) = unknown.iter().position(|k| k.rsplit('.').next() == Some(REMOVED_CALLER_PROFILE)) {
-            let path = unknown.remove(i);
-            let file = text.parse::<toml::Value>().map_err(GossipError::Toml)?;
-            let value = path.split('.').try_fold(&file, |v, part| v.get(part)).and_then(toml::Value::as_str);
-            check_removed_caller_profile(&path, value)?;
+        // In any table this node reads, not only the root: a key written after a table header belongs to that table, and
+        // asks for the same thing. (Not in a table nothing here reads, which may be the application's.)
+        let (removed, unknown): (Vec<_>, Vec<_>) =
+            Self::unknown_entries(text, &config).into_iter().partition(|e| e.key == REMOVED_CALLER_PROFILE);
+        for e in &removed {
+            check_removed_caller_profile(&e.path, e.value.as_str())?;
         }
+        let unknown: Vec<String> = unknown.into_iter().map(|e| e.path).collect();
         for key in &unknown {
             tracing::warn!("unknown key in the node configuration, ignored: `{key}` (misspelt, or a newer release's)");
         }
@@ -5619,8 +5632,17 @@ ops = ["kv:read"]
             refused(&format!("file {value}"), load(value));
         }
         // Written after a table header, the key belongs to that table: refused there too.
-        std::fs::write(&path, "bind_port = 7000\n[tls]\nauto_cert_dir = \"x\"\ngateway_caller_profile = \"legacy\"\n").unwrap();
-        refused("file, under [tls]", GossipConfig::load_from_file(&path));
+        // `secure` starts wherever it stands. Seen failing first: refused as "not a string" in an array table and under a
+        // name holding a dot, where the value was looked up by the printed path.
+        let row = "[[gateway_named_tokens]]\nname = \"ci\"\ntoken = \"t0ken-of-some-length\"\nscopes = [\"kv:read\"]\n";
+        for table in ["[tls]\nauto_cert_dir = \"x\"\n", row, "[topology_policies.\"eu.west\"]\n"] {
+            let parse = |value: &str| GossipConfig::parse_file_text(&format!("bind_port = 7000\n{table}gateway_caller_profile = \"{value}\"\n")).map(|(c, _)| c);
+            refused(&format!("file, under {table}"), parse("legacy"));
+            assert!(parse("secure").is_ok(), "`secure` under {table}: {:?}", parse("secure").err());
+        }
+        // Another key that ends in the name is another key.
+        let (_, unknown) = GossipConfig::parse_file_text("\"app.gateway_caller_profile\" = \"legacy\"\n").expect("not the removed key");
+        assert_eq!(unknown, ["app.gateway_caller_profile"], "warned about as any unknown key is");
         let mut loaded = None;
         let warned = warnings_during(|| loaded = Some(load("\"secure\"")));
         assert_eq!(loaded.expect("ran").expect("`secure` still loads").bind_port, 7000);

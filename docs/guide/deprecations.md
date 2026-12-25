@@ -11939,12 +11939,11 @@ their promises, no longer read the setting, and move to revision 2: `gw.caller_p
 1. Delete `gateway_caller_profile` from every node's file and `GOSSIP_GATEWAY_CALLER_PROFILE` from its environment.
 2. If any gateway ran `legacy`, find each provider allow-list (`authorized_callers`, an evaluator rule) that names a
    **gateway node** to admit HTTP clients of the doors that dispatch (`/mcp`, `/a2a`, `/gateway/rpc/call`,
-   `/gateway/scatter`, `/gateway/overlay/emit_reliable`, `/gateway/llm/*`), and list the clients' principals instead
+   `/gateway/scatter`, `/gateway/overlay/emit_reliable`, `/gateway/llm/*`, `/gateway/reason/route`, `/gateway/reason/v1/chat/completions`), and list the clients' principals instead
    ([rbac § 7](../operations/rbac.md#7-gateway-caller-identity--who-a-provider-sees-behind-a-gateway-call)). An entry
    for the node still admits the node's own calls, and no client of those doors.
 3. **Keep the gateway node** where a companion's peer decides: a wiki `Membership::Allowlist`, which holds node ids and
-   nothing else, and an evaluator rule on `tuple.*`, `blackboard.*`, `wiki.*` or a blob kind at an enforcing provider.
-   There the entry admits every client the gateway's route scope lets through (*Not covered*).
+   nothing else. There the entry admits every client the gateway's route scope lets through (*Not covered*).
 
 **SDK users.** No verb changes. Behind a gateway that ran `legacy`, a served request now carries
 `RpcRequest.caller` with the client's principal, where it was `None` / absent; and a call to a target whose marker
@@ -11954,7 +11953,7 @@ the gateway does not hold is refused `412 provider_without_caller_context`.
 
 - A companion's own call behind its HTTP route (tuple space, blackboard, wiki ingest, reason blobs),
   `/gateway/explain` and `POST /gateway/kv/quorum` name the gateway node to the peer they ask, in its signed envelope.
-  Where that peer decides again, it decides on the gateway node.
+  The wiki's curator decides again, on the gateway node.
 - A provider that does not hold the gateway's marker, because it has not arrived or a member deleted it, admits a bare
   RPC-shaped frame a client emits through a raw route (`mesh:write`) as the gateway node's own call.
 

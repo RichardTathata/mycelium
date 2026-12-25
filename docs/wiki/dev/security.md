@@ -75,7 +75,7 @@ Four layers, all additive/opt-in (`src/agent/rbac.rs`, gateway middleware in
    the `sys/caller-context/{node}` marker (`-32021` / HTTP 412, naming it, for a named target; a door that
    chooses its provider passes it over and answers its "no provider" — #802, the gateway sends only on a promise it
    holds). What still names the node: a companion's own RPC behind its HTTP route (tuple space, blackboard, wiki
-   ingest, reason blobs) and `/gateway/explain`, in the node's self envelope — decided at the gateway's door, the
+   ingest, reason blobs) `/gateway/explain` and `/gateway/kv/quorum`, in the node's self envelope — decided at the gateway's door, the
    client unseen by the peer (`docs/features/gateway-caller-identity.md`).
    Gates: `gateway_caller_tests` (`src/agent/http/gateway_caller_tests.rs` — the four negative cases, the
    `authorized_callers` gate under `tls`+`compliance` with a mesh forgery, `/a2a` principal

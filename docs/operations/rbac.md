@@ -493,7 +493,7 @@ The cases are CI-gated (`gateway_caller_tests`, `src/agent/http/gateway_caller_t
 | a gateway asserting more scope than the credential holds | the auth layer | `scopes` is the intersection; `*` is never carried |
 | a provider whose promise to enforce the context the gateway does not hold — no `sys/caller-context/{provider}` marker here: not yet arrived (gossip may deliver a tool or capability first), or never (an older provider) | the gateway, before dispatch | a door that **chooses** its provider (`/mcp`, the grant door, `/a2a`, the LLM doors, the reason router's client routes) passes it over and, with none left, answers its own "no provider" (`-32601 tool not found`, `skill not found`, `404 no_provider`, with `data.reason` `provider_not_promised`), counted on `/stats` as `providers_passed_over_unpromised` by door — #802, `deprecations.md` §115; a **named** target (`/gateway/rpc/call`, `/gateway/overlay/emit_reliable`, `rpc_call_as`) is `-32021` / HTTP `412` `provider_without_caller_context`, naming the provider; `/gateway/scatter` lists such targets under `refused` |
 | a malformed or oversized frame (truncated header, length over 8 KiB, unsupported version, bad envelope) | the provider's receive boundary | `CallerError::Malformed` — refused, never read as an unframed node call; the producer refuses a principal or scope set that would not fit (`-32023` / HTTP `413` `caller_context_too_large`) rather than truncating |
-| RPC-shaped bytes through a raw emission route | the provider's receive boundary | `CallerError::Missing` — the gateway node promised an envelope on every RPC; a bare frame from it is not its action |
+| RPC-shaped bytes through a raw emission route | the provider's receive boundary | `CallerError::Missing` while the provider holds the gateway's marker — the gateway node promised an envelope on every RPC; a bare frame from it is not its action. Without the marker it is read as the node's |
 | a replayed or re-dated envelope — issued more than 300 s (`CALLER_CONTEXT_MAX_AGE_MS`) plus `max_clock_drift_ms` before the provider reads it, or more than `max_clock_drift_ms` ahead (`max_clock_drift_ms = 0`, no drift bound: the 300 s alone, and at most 300 s ahead) | the provider's receive boundary | `CallerError::Stale` (code `stale`) — the issue time is inside the signature under `tls`, so it cannot be moved (post-360 row E, `a_stale_or_future_envelope_is_refused`) |
 | a replay — the same signed envelope received again inside the freshness window, one signed for another provider, or one with its id stripped from a gateway whose signed, fresh `sys/caller-context-id/` marker the provider holds | the provider's receive boundary (`gateway_caller::verify_received`: `rpc_rx`, the MCP tool loop and bridge, the SDK serve stream, `llm.invoke`, the explain responder; `GossipAgent::receive_gateway_caller` for an embedder's own loop) | `CallerError::Replayed` / `Misaddressed` / `IdStripped` — dropped **unanswered** and counted (`caller_envelopes_replayed`); the id and target are signed (`a_captured_envelope_is_refused_at_another_provider_and_stripped`). An id-less envelope from a gateway without the marker (2.34 or earlier) is served and counted (`caller_envelopes_without_id`) for one release; an unsigned mesh keeps no window |
 
@@ -507,8 +507,9 @@ names `legacy`, or any value but `secure`, does not start, and says why; `secure
 accepted and logged as having no effect. Metric:
 `mycelium_gateway_caller_refusals_total{reason}`.
 
-**Deployments to re-check:** any provider allowlist that named the *gateway node* to admit HTTP clients.
-That listing was the impersonation; replace it with the clients' principals.
+**Deployments to re-check:** any provider allowlist that named the *gateway node* to admit HTTP clients of the
+doors in the list above. Replace it with the clients' principals. **Keep the gateway node in a wiki
+`Membership::Allowlist`:** it holds node ids only, and the curator sees the gateway node behind `/gateway/wiki/ingest`.
 
 ## 8. The action evaluator — authorising *what* a verified caller may do
 
