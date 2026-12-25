@@ -25,7 +25,7 @@ the notice.
 | 1 | `system_propose` | 2.1.0 | `cluster_propose` | **Yes** — `#[deprecated]` |
 | 2 | `cluster_name` as an isolation boundary | — | `DomainId` (item 2) | No — it stays as a display label |
 | 3 | the inferred `>=` ack in `set_with_min_acks` | — | exact-identity (`content_hash`) ack | **Yes** — `#[deprecated]` *(resolved 2026-09-15)* |
-| 4 | `ConsensusResult::Committed { persisted: bool }` | 2.4.2 | `cluster_propose_receipt` / `group_propose_receipt` | No |
+| 4 | `ConsensusResult::Committed { persisted: bool }` | 2.4.2; **removed in 3.0.0** ([§TBD-persisted](#tbd-persisted)) | `cluster_propose_receipt` / `group_propose_receipt` | No on 2.x; from 3.0.0 **yes** |
 | 5 | node-as-caller gateway dispatch (`GatewayCallerProfile::Legacy`) | 2.5.0 | `GatewayCaller` (item 7) | No — a `warn!` at startup |
 | 6 | `BoardConfig` not `#[non_exhaustive]` | 2.8.0 | `..Default::default()` | No — it breaks at 3.0.0 |
 | 7 | `GossipConfig` (and sibling config structs) not `#[non_exhaustive]` | — | `default()` plus assignment | **Resolved in 2.41.0** for `GossipConfig`, `TlsConfig`, `GatewayTlsConfig` and `OidcConfig` — `#[non_exhaustive]`, §109; the other config structs as below |
@@ -207,6 +207,7 @@ the notice.
 | 259 | every supervisor that issues, refuses or revokes a grant with a bearer alone; a gateway without `[tls]` or `gateway_identity_issuer` whose supervisors decide grants; a supervisor known only through OIDC or a positional token; a gateway that restarts without `[persistence]` and decides requests other nodes created; a dashboard on `grant_decisions_unsigned` | 2.46.0 (#1068) | before upgrading, read `grant_decisions_unsigned` (flat while decisions are answered), give every supervisor a client certificate and pass the SDK's `signer`; run the gateway with `[persistence]`; alert on `grant_decisions_refused.decision_unsigned` | **No** — a refusal at run time ([§259](#259-a-grant-decision-without-its-deciders-signature-is-refused-whichever-scope-the-bearer-holds-2460-1068)) |
 | 247 | an application whose agent asks a grant (`AgentPolicy::require_grant_for`, `transition_invoking`) for a tool name over 1 KiB; a dashboard on `/stats` | 2.45.0 (#1089) | nothing: such a request could never be answered; keep a tool that needs a grant under 1 KiB; read the new `grant_requests_refused` counter | **No** — a refusal at once instead of a wait that ended in the same `GrantNotPresented`, and a new counter ([§247](#247-an-agents-grant-request-for-a-tool-name-over-1-kib-is-refused-at-once-tool_name_too_long-2450-1089)) |
 | TBD-votes | a node whose configuration file names `consensus_votes_to_proposer`, or whose environment sets `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, at any value; code that sets or reads `GossipConfig::consensus_votes_to_proposer`; an operator who opted out because an electorate's voters cannot dial its proposer; a dashboard on the rate of `consensus.vote` signals | 3.0.0 (#874) | delete the key and the variable before upgrading; make an electorate's proposer reachable from its voters; re-baseline `gossip_signals_delivered_total{kind="consensus.vote"}` (about half) | **Yes** for the field; **no** for the file and the environment, which refuse the start by name ([§TBD-votes](#tbd-votes)) |
+| TBD-persisted | Rust code that names `persisted` in a `ConsensusResult::Committed` pattern or builds the variant; an HTTP client of `POST /gateway/overlay/consistent/set` or `POST /gateway/consensus/cross_group_propose` that reads `"persisted"`; a Python caller of `CommitResult.persisted` or `if result:`; a TypeScript caller of `CommitResult.persisted` | 3.0.0 | the receipt: `cluster_propose_receipt`, `group_propose_receipt`, `cross_group_propose_receipt`, `exclusive_propose_receipt`; `"local_durability"`; `local_durability` / `on_disk`; `localDurability` | **Yes** in Rust and TypeScript; Python raises where the old name or the truth value is used; **no** for a raw HTTP client or plain JavaScript, where the field is absent ([§TBD-persisted](#tbd-persisted)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -265,6 +266,8 @@ needed, because the success path a flag would have preserved turned out to be un
 [chapter 18](18-contracts-and-receipts.md) and `docs/design/contracts-receipts.md` §1a.
 
 ## 4. `Committed { persisted: bool }` → the receipt verbs
+
+**Closed in 3.0.0:** the field is removed, from Rust, the gateway's JSON and both SDKs ([§TBD-persisted](#tbd-persisted)).
 
 A `bool` cannot distinguish *"the bytes are on disk"* from *"the write was queued and nothing is
 promised"*, and the field's own documentation has to spend a paragraph saying so. Ask for a receipt
@@ -11966,3 +11969,47 @@ covered:** a program that deserialises `GossipConfig` itself, through neither `G
   `mycelium doctor node.toml`.
 - **Code:** `mycelium-core/src/config.rs` (`REMOVED_SETTINGS`, `parse_file_text`, `apply_env_overrides`);
   `src/consensus.rs` (`ConsensusEngine::phase2_vote_scope`, `ConsensusMsg::Retired4`, `decode_consensus_msg`).
+
+<a id="tbd-persisted"></a>
+## TBD-persisted. A commit's durability is on its receipt alone: `persisted` is removed (3.0.0)
+
+**What changes.** `persisted` was `true` both when the committed slot was on this node's disk and when the node has no
+persistence and promised nothing ([§4](#4-committed--persisted-bool---the-receipt-verbs)). It is gone, and the receipt
+beside it since 2.5.0 is the only answer:
+
+| Where | Was | Now |
+|---|---|---|
+| Rust | `ConsensusResult::Committed { slot, value, ballot, persisted }` | `Committed { slot, value, ballot }`; ask `cluster_propose_receipt`, `group_propose_receipt`, `exclusive_propose_receipt`, or the new **`cross_group_propose_receipt`** for `CommitReceipt::local_durability` |
+| Gateway, `POST /gateway/overlay/consistent/set` and `POST /gateway/consensus/cross_group_propose` | `{"ok", "persisted", "local_durability", …}` | `{"ok", "local_durability", "local_durability_error"?}` |
+| Python | `CommitResult.persisted`; `bool(result)` was `persisted is True` | `local_durability`, `on_disk`; `bool(result)` raises `TypeError` |
+| TypeScript | `CommitResult.persisted` | `localDurability` |
+
+**How to translate.**
+
+| `persisted` | `local_durability` |
+|---|---|
+| `true` | `on_disk`, **or** `not_configured`: that node has no `[persistence]` |
+| `false` | `failed`: committed and applied, and durability on that node was not established |
+
+A check for a disk fault, `if !persisted`, becomes `failed`, not *anything but `on_disk`*: the second would also fire on
+every node that has no persistence.
+
+**One answer is corrected.** A commit on a node configured to persist whose log is not open, one that was never started,
+read `persisted: true` and `OnDisk`. Nothing had been written. It is `Failed`.
+
+**Why Python's truth value raises.** `if result:` meant `persisted is True`. With the field gone, a result with no truth
+value of its own is always true, a failed write included, and nothing would say so. The call still returns only after a
+commit; the error is in reading the answer, not in making it.
+
+**What you do.** Move each reader to the receipt before upgrading: every name in the right-hand column but
+`cross_group_propose_receipt` exists on 2.x. An SDK older than this release reads `None` / `null` for `persisted` from a
+3.0.0 gateway, and Python's `bool(result)` is then `False` on a healthy commit: upgrade the SDKs with the gateways. In
+plain JavaScript, search for `.persisted`.
+
+- ***Check:*** `cargo test --lib --features gateway -- floor_a_commit_with_no_persistence
+  a_commit_whose_wal_refuses_the_decision a_commit_with_persistence_configured_and_no_wal_open
+  gateway_consistent_set_answers_local_durability commit_json_renders_the_receipt_alone`; `pytest
+  mycelium-py/tests/test_commit_result.py`; `npx jest tests/commit_result.test.ts`.
+- **Code:** `src/consensus.rs` (`ConsensusEngine::commit_decision`, `Proposed`, `outcome`);
+  `src/agent/consensus_handle.rs` (the receipt verbs); `src/agent/http/overlay.rs` (`commit_json`);
+  `mycelium-py/src/mycelium/agent.py`, `mycelium-ts/src/types.ts` (`CommitResult`).

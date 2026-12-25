@@ -638,7 +638,7 @@ late joiners automatically via the existing KV mechanism.
 #### API
 
 ```rust
-use mycelium::{ConsensusConfig, ConsensusResult};
+use mycelium::{ConsensusConfig, ConsensusResult, LocalDurability};
 use bytes::Bytes;
 
 // Every node that should vote calls this once (the `mycelium` binary does, after `start()`).
@@ -647,13 +647,8 @@ let _listener = agent.consensus().start_consensus_listener(ConsensusConfig::defa
 // Propose within a group — blocks until quorum or timeout.
 let cfg = ConsensusConfig { quorum_size: 0, ..ConsensusConfig::default() };
 match agent.consensus().group_propose("workers", "coordinator", Bytes::from("node-7"), cfg).await {
-    ConsensusResult::Committed { slot, value, ballot, persisted, .. } => {
+    ConsensusResult::Committed { slot, value, ballot, .. } => {
         println!("committed: {} = {:?} @ ballot {}", slot, value, ballot);
-        if !persisted {
-            // Committed cluster-wide and applied here, but this node's WAL append failed
-            // (writer stopped / disk error) — after a restart it recovers only via anti-entropy.
-            eprintln!("slot {slot} committed but not on local stable storage");
-        }
     }
     ConsensusResult::Timeout { ballots_tried, votes_last_ballot, quorum_required, .. } => {
         println!("no quorum after {} ballots; last ballot got {}/{} votes",
@@ -676,14 +671,21 @@ match agent.consensus().group_propose("workers", "coordinator", Bytes::from("nod
     _ => eprintln!("consensus: unrecognised outcome — treating as not committed"),
 }
 
-// `persisted` (since v2.4.2) reports *local* durability of the committed slot: the WAL append is
-// forced to fdatasync in every SyncMode; `false` means the cluster commit stands but this node did
-// not get it onto disk (logged at error). Match with `..` if you don't need it. The gateway's
-// propose / overlay/consistent/set JSON carries the same field as "persisted" — and, since v2.8.0,
-// "local_durability" beside it: the receipt's `LocalDurability` as "on_disk" · "buffered" ·
-// "not_configured" · "failed" (+ "local_durability_error" for the last), which separates *on disk*
-// from *nothing was promised* — two states `persisted` folds into one `true`. In Rust, ask
-// `cluster_propose_receipt` / `group_propose_receipt` for the same receipt instead of the bool.
+// `Committed` says what the electorate decided, not what is on this node's disk. Ask a receipt verb for that —
+// `cluster_propose_receipt`, `group_propose_receipt`, `cross_group_propose_receipt`, `exclusive_propose_receipt`:
+let cfg = ConsensusConfig::default();
+match agent.consensus().group_propose_receipt("workers", "shift", Bytes::from("early"), cfg).await {
+    Ok(receipt) => match receipt.local_durability {
+        LocalDurability::OnDisk => {}            // forced to fdatasync, in every SyncMode
+        LocalDurability::NotConfigured => {}     // no [persistence] here: nothing was promised
+        // Committed cluster-wide and applied here, but this node did not establish it on disk
+        // (writer stopped, disk error; logged at error). After a restart its peers repair it.
+        other => eprintln!("slot {} committed, not on this node's disk: {other:?}", receipt.slot),
+    },
+    Err(refused) => eprintln!("not committed, or unknown: {refused}"),
+}
+// The gateway's `consistent/set` and `cross_group_propose` answer the same receipt as "local_durability":
+// "on_disk" · "not_configured" · "failed" (+ "local_durability_error").
 
 // System-wide proposal (all known peers vote).
 let _ = agent.consensus().cluster_propose("global/epoch", Bytes::from("42"), ConsensusConfig::default()).await;

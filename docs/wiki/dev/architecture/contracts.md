@@ -49,7 +49,7 @@ resource that performed an effect can report whether it happened there.
   the first place.
 - **`Failed` is not "the record is absent".** The log writes before it syncs, so the bytes may or
   may not be there and a replay may restore them. Nothing is promised in either direction.
-- **`NotConfigured` is the state the old `persisted: true` hid**: no persistence here, so nothing
+- **`NotConfigured` is the state the `persisted: true` removed in 3.0.0 hid**: no persistence here, so nothing
   was promised and nothing is claimed. Two very different operational facts had one value.
 
 ## A timeout is `DeliveryUnknown`, never a negative
@@ -83,9 +83,10 @@ snapshot of today.
 
 ## Where the contract shows up outside core
 
-- **The gateway** renders the receipt beside the old bool (`src/agent/http/overlay.rs::commit_json`) —
-  `persisted` is exactly what it always was, and `local_durability` is *added* beside it, never
-  derived back into it.
+- **The engine** builds a commit's receipt where it writes the records (`ConsensusEngine::commit_decision`), and
+  `ConsensusResult::Committed` carries no durability at all (3.0.0). **A node configured to persist with no WAL open is
+  `Failed`**: `persist_sync` answers `true` when there is no WAL, which is not the same as having written.
+- **The gateway** renders that receipt (`src/agent/http/overlay.rs::commit_json`), and nothing beside it.
 - **Both SDKs** carry the vocabulary (`CommitResult.local_durability` / `localDurability`) and now
   explain it, not only carry it (their READMEs, §12.2).
 - **The composed effect is enforced at the destination** — a `mycelium-effects` destination's

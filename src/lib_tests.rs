@@ -11133,11 +11133,6 @@ async fn a_cipher_attached_after_start_is_rejected_and_the_report_says_so() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// Regression floor (contracts axis item 1 PR 1, `docs/design/contracts-receipts.md` §8): with
-/// **no persistence configured**, `Committed { persisted }` reads `true` — "nothing was promised" is
-/// collapsed into the same bool as "fsynced" (D24). PR 2 adds `local_durability: NotConfigured`
-/// beside it; this pin is what that PR changes, in the open.
-#[cfg(feature = "consensus")]
 /// `persist.replay` (plan §8): a node with persisted state it cannot read **refuses to start** by
 /// default, naming the file — it used to start from the WAL alone and overwrite the unreadable
 /// snapshot at its next snapshot. Under `on_unreadable = "quarantine"` it moves the file aside (never
@@ -11537,26 +11532,131 @@ async fn a_second_agent_on_one_persistence_path_refuses_to_start_naming_the_owne
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// Regression floor (contracts axis item 1 PR 1, `docs/design/contracts-receipts.md` §8): with
-/// **no persistence configured**, `Committed { persisted }` reads `true` — "nothing was promised" is
-/// collapsed into the same bool as "fsynced" (D24). PR 2 adds `local_durability: NotConfigured`
-/// beside it; this pin is what that PR changes, in the open.
+/// Regression floor (`docs/design/contracts-receipts.md` §8): with **no persistence configured**, a commit's receipt
+/// reads `NotConfigured` — nothing was promised — on every proposing verb, and never `OnDisk` or `Failed`. **The pin moved
+/// in 3.0.0, in the open:** until then this floor pinned `Committed { persisted: true }`, one `true` for "nothing was
+/// promised" and for "fsynced" (D24); the field is gone and the receipt is the answer (`deprecations.md` §TBD-persisted).
 #[cfg(feature = "consensus")]
 #[tokio::test]
-async fn floor_committed_persisted_is_true_when_persistence_unconfigured() {
-    use crate::{ConsensusConfig, ConsensusResult};
+async fn floor_a_commit_with_no_persistence_reads_not_configured() {
+    use crate::{ConsensusConfig, GroupQuorum, LocalDurability};
     let port = alloc_port();
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
     assert!(cfg.persistence.is_none(), "precondition: no persistence");
     let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
     a.start().await.unwrap();
-    let _listener = a.consensus().start_consensus_listener(ConsensusConfig::default());
-    let solo = ConsensusConfig { quorum_size: 1, ..ConsensusConfig::default() };
-    let r = a.consensus().cluster_propose("floor/unconfigured", Bytes::from_static(b"v"), solo).await;
-    assert!(matches!(r, ConsensusResult::Committed { persisted: true, .. }),
-        "today: unconfigured persistence reports persisted: true (nothing promised); got {r:?}");
+    let c = a.consensus();
+    let _listener = c.start_consensus_listener(ConsensusConfig::default());
+    a.mesh().join_group("floor");
+    let solo = || ConsensusConfig { quorum_size: 1, ..ConsensusConfig::default() };
+    let v = || Bytes::from_static(b"v");
+    let groups = vec![GroupQuorum { group: "floor".into(), quorum: 0.5, veto: false }];
+    for (verb, r) in [
+        ("cluster", c.cluster_propose_receipt("floor/cluster", v(), solo()).await),
+        ("group", c.group_propose_receipt("floor", "floor/group", v(), solo()).await),
+        ("cross-group", c.cross_group_propose_receipt("floor/cross", v(), groups, solo()).await),
+        ("exclusive", c.exclusive_propose_receipt("floor/exclusive", v(), solo()).await),
+    ] {
+        assert_eq!(r.unwrap_or_else(|e| panic!("{verb}: {e}")).local_durability, LocalDurability::NotConfigured, "{verb}");
+    }
     a.shutdown().await;
+}
+
+/// **A commit whose record this node's WAL refuses is `Failed`, at every door that answers for a commit's durability** —
+/// decided, and not on this node's disk, which is a different answer from `NotConfigured`. Two nodes; the proposer has
+/// `[persistence]` and its peer's vote decides. The peer's listener is held until the proposer's own acceptance is on
+/// disk and its WAL has then failed (`poison_for_test`), so the commit finds the WAL refusing — a disk that fills
+/// between a ballot's vote and its commit. The library's receipt verbs, and the gateway's two routes:
+/// `"local_durability": "failed"` with the reason, on a `200`, because the value is committed. The poison lasts until a
+/// snapshot truncates the log, so each door has a pair of its own. Seen failing first (2026-12-25) with
+/// `commit_decision`'s `Failed` arm planted as `NotConfigured`.
+#[cfg(all(feature = "gateway", feature = "consensus"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_commit_whose_wal_refuses_the_decision_is_failed_at_every_door() {
+    use crate::{ConsensusConfig, ConsensusResult, GroupQuorum, LocalDurability};
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Door { Cluster, Group, CrossGroup, Exclusive, Outcome, ConsistentSetRoute, CrossGroupRoute }
+    use Door::*;
+    for door in [Cluster, Group, CrossGroup, Exclusive, Outcome, ConsistentSetRoute, CrossGroupRoute] {
+        let (pa, pb, http) = (alloc_port(), alloc_port(), alloc_port());
+        let base = std::env::temp_dir().join(format!("myc-commit-failed-{pa}"));
+        let _ = std::fs::remove_dir_all(&base);
+        let (ia, ib) = (NodeId::new("127.0.0.1", pa).unwrap(), NodeId::new("127.0.0.1", pb).unwrap());
+        let mut ca = GossipConfig::default();
+        ca.bind_port = pa;
+        ca.http_port = Some(http);
+        ca.bootstrap_peers = vec![ib.clone()];
+        ca.health_check_max_jitter_ms = 50;
+        ca.persistence = Some(PersistenceConfig {
+            base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000_000,
+            snapshot_interval_secs: 3_600, on_unreadable: Default::default(),
+        });
+        let mut cb = GossipConfig::default();
+        cb.bind_port = pb;
+        cb.bootstrap_peers = vec![ia.clone()];
+        cb.health_check_max_jitter_ms = 50;
+        let (a, b) = (Arc::new(GossipAgent::new(ia, ca)), Arc::new(GossipAgent::new(ib, cb)));
+        a.start().await.unwrap();
+        b.start().await.unwrap();
+        // The proposer runs no listener: its own acceptance is its proposer role's, on disk before its PROPOSE leaves.
+        let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
+        for n in [&a, &b] { n.mesh().join_group("g"); }
+        // The cross-group proposal's one group is B alone: a cross-group proposer's own vote comes from its listener,
+        // and A runs none.
+        b.mesh().join_group("voter");
+        poll_until(|| crate::test_util::peered(&a, &b) && [&a, &b].iter().all(|n| {
+            n.mesh().group_members("g").len() == 2 && n.mesh().group_members("voter").len() == 1
+        }), 10_000).await;
+        // `consistent/set` proposes on its own slot family; the others on the slot named here.
+        let slot = if door == ConsistentSetRoute { "consistent/k" } else { "failed/k" };
+        let held = crate::consensus::hold_proposals(b.node_id(), slot);
+        let (agent, url) = (Arc::clone(&a), format!("http://127.0.0.1:{http}/gateway"));
+        let proposal = tokio::spawn(async move {
+            // One ballot, long enough that the hold is released well inside it.
+            let cfg = ConsensusConfig { quorum_size: 2, phase1_timeout: Duration::from_secs(20), max_ballots: 1, ..ConsensusConfig::default() };
+            let gq = || vec![GroupQuorum { group: "voter".into(), quorum: 0.5, veto: false }];
+            let v = Bytes::from_static(b"v");
+            let c = agent.consensus();
+            let route = |path: &str, body: serde_json::Value| {
+                let req = reqwest::Client::new().post(format!("{url}{path}")).json(&body);
+                async move {
+                    let r = req.send().await.unwrap();
+                    (r.status().as_u16(), r.json::<serde_json::Value>().await.unwrap())
+                }
+            };
+            match door {
+                Cluster => Ok(c.cluster_propose_receipt("failed/k", v, cfg).await.unwrap().local_durability),
+                Group => Ok(c.group_propose_receipt("g", "failed/k", v, cfg).await.unwrap().local_durability),
+                CrossGroup => Ok(c.cross_group_propose_receipt("failed/k", v, gq(), cfg).await.unwrap().local_durability),
+                Exclusive => Ok(c.exclusive_propose_receipt("failed/k", v, cfg).await.unwrap().local_durability),
+                // The verb that says only what was decided: committed, whatever this node's disk did.
+                Outcome => {
+                    let r = c.cluster_propose("failed/k", v, cfg).await;
+                    assert!(matches!(r, ConsensusResult::Committed { .. }), "{r:?}");
+                    Ok(LocalDurability::Failed("not said here".into()))
+                }
+                ConsistentSetRoute => Err(route("/overlay/consistent/set", serde_json::json!({ "key": "k", "value_b64": "dg==" })).await),
+                CrossGroupRoute => Err(route("/consensus/cross_group_propose", serde_json::json!({
+                    "slot": "failed/k", "value_b64": "dg==", "groups": [{ "group": "voter", "quorum": 0.5, "veto": false }] })).await),
+            }
+        });
+        // B's listener has the proposal, so A's own acceptance is on disk; now A's disk fails, and B votes.
+        poll_until(|| held.reached() >= 1, 15_000).await;
+        a.task_ctx.wal.get().expect("the node persists").poison_for_test("the disk is gone").await.unwrap();
+        drop(held);
+        match proposal.await.unwrap() {
+            Ok(d) => assert!(matches!(&d, LocalDurability::Failed(why) if !why.is_empty()), "{door:?}: {d:?}"),
+            Err((status, body)) => {
+                assert_eq!((status, &body["ok"], &body["local_durability"]), (200, &serde_json::json!(true), &serde_json::json!("failed")), "{door:?}: {body}");
+                assert!(body["local_durability_error"].as_str().is_some_and(|e| !e.is_empty()), "{door:?}: {body}");
+                assert!(body.get("persisted").is_none(), "{door:?}: {body}");
+            }
+        }
+        a.shutdown_with_timeout(Duration::from_secs(5)).await;
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
 
 /// ER29 (R11-06): re-proposing the value a slot is already decided for, with no lease, is a distinct outcome —
@@ -11587,14 +11687,14 @@ async fn an_identical_reproposal_is_already_decided_not_superseded() {
 }
 
 /// Review 2026-09-05 finding 3: consensus discarded the committed-slot WAL result and reported
-/// `Committed` regardless. With persistence on, the commit must report `persisted: true`, the
+/// `Committed` regardless. With persistence on, the commit's receipt must read `OnDisk`, the
 /// forced-fsync append must actually land (`append_sync` in *Async* mode — the mode that used to
 /// skip the sync), and the slot must survive a restart via replay — including a leased commit's
-/// lease record (folded into the same flag).
+/// lease record (folded into the same receipt).
 #[tokio::test]
 #[cfg(feature = "consensus")]
-async fn consensus_commit_reports_persisted_and_survives_restart() {
-    use crate::{ConsensusConfig, ConsensusResult, PersistenceConfig, SyncMode};
+async fn a_commit_receipt_on_disk_survives_a_restart() {
+    use crate::{ConsensusConfig, LocalDurability, PersistenceConfig, SyncMode};
 
     let port = alloc_port();
     let id = NodeId::new("127.0.0.1", port).unwrap();
@@ -11618,12 +11718,10 @@ async fn consensus_commit_reports_persisted_and_survives_restart() {
     let permanent = ConsensusConfig { quorum_size: 1, ..ConsensusConfig::default() };
     let leased    = ConsensusConfig { quorum_size: 1, committed_lease_secs: Some(3_600), ..ConsensusConfig::default() };
 
-    let r1 = a1.consensus().cluster_propose("durable/perm", Bytes::from_static(b"v-perm"), permanent).await;
-    assert!(matches!(r1, ConsensusResult::Committed { persisted: true, .. }),
-        "permanent commit with a live writer must report persisted: true; got {r1:?}");
-    let r2 = a1.consensus().cluster_propose("durable/leased", Bytes::from_static(b"v-leased"), leased).await;
-    assert!(matches!(r2, ConsensusResult::Committed { persisted: true, .. }),
-        "leased commit (slot + lease record) must report persisted: true; got {r2:?}");
+    let r1 = a1.consensus().cluster_propose_receipt("durable/perm", Bytes::from_static(b"v-perm"), permanent).await.expect("committed");
+    assert_eq!(r1.local_durability, LocalDurability::OnDisk, "a permanent commit with a live writer");
+    let r2 = a1.consensus().cluster_propose_receipt("durable/leased", Bytes::from_static(b"v-leased"), leased).await.expect("committed");
+    assert_eq!(r2.local_durability, LocalDurability::OnDisk, "a leased commit (slot and lease record)");
     a1.shutdown_with_timeout(Duration::from_secs(5)).await;
 
     // Restart: both slots come back from disk (replay), the leased one still live.
@@ -13187,16 +13285,14 @@ async fn probe_gateway_auth_gates_the_wire() {
     agent.shutdown_with_timeout(Duration::from_secs(5)).await;
 }
 
-/// Item 1 PR 7 — HTTP parity with the commit receipt: `POST /gateway/overlay/consistent/set`
-/// answers `"local_durability"` beside `"persisted"`, and the two say different things. A node
-/// **without** persistence reports `persisted: true` *and* `"not_configured"` — the collapse
-/// `persisted` folds into one `true`, undone beside it; a node with `Flush` persistence reports
-/// `persisted: true` *and* `"on_disk"`. No `"local_durability_error"` in either. What this does
-/// **not** show: the `failed` shape (a stopped WAL writer is not inducible from outside) — that
-/// rendering is pinned by `commit_json`'s unit test and `LocalDurability::tag`'s.
+/// HTTP parity with the commit receipt: `POST /gateway/overlay/consistent/set` answers `"local_durability"`, and that
+/// alone, about this node's disk. A node **without** persistence says `"not_configured"`, one with `Flush` persistence
+/// `"on_disk"`, and no `"local_durability_error"` in either. Until 3.0.0 a `"persisted"` bool sat beside it and read
+/// `true` for both: seen failing first (2026-12-25) with the bool still rendered. The `failed` shape is
+/// [`a_commit_whose_wal_refuses_the_decision_is_failed_at_every_door`].
 #[cfg(all(feature = "gateway", feature = "consensus"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn gateway_consistent_set_reports_local_durability_beside_persisted() {
+async fn gateway_consistent_set_answers_local_durability_and_no_persisted_bool() {
     let client = reqwest::Client::new();
 
     for expected_tag in ["not_configured", "on_disk"] {
@@ -13228,8 +13324,7 @@ async fn gateway_consistent_set_reports_local_durability_beside_persisted() {
             .send().await.unwrap().json().await.unwrap();
 
         assert_eq!(body["ok"], true, "{expected_tag}: {body}");
-        // The old field, exactly as before: `true` on both nodes — which is the point.
-        assert_eq!(body["persisted"], true, "{expected_tag}: {body}");
+        assert!(body.get("persisted").is_none(), "the bool that read `true` for both is gone: {body}");
         assert_eq!(body["local_durability"], expected_tag, "{body}");
         assert!(body.get("local_durability_error").is_none(),
             "no error field unless the state is `failed`: {body}");
@@ -13315,7 +13410,7 @@ mod receipt_tests {
     }
 
     /// With no persistence configured the receipt says `NotConfigured` — *nothing was promised* —
-    /// and never `OnDisk`. This is the distinction `persisted: bool` collapses (D24).
+    /// and never `OnDisk`. This is the distinction a `persisted: bool` collapses (D24).
     #[tokio::test]
     async fn an_unpersisted_node_promises_nothing() {
         let a = agent_with(None);
@@ -13662,6 +13757,21 @@ mod receipt_tests {
             other => panic!("a timeout must read as DeliveryUnknown, got {other:?}"),
         }
         a.shutdown().await;
+    }
+
+    /// **Persistence configured, no WAL open: a commit is `Failed`, not `OnDisk`** — nothing was written anywhere. Here a
+    /// node that was never started; the receipt was read off a bool that is `true` when there is no WAL to fail, and the
+    /// configuration then named it on disk. Seen failing first (2026-12-25): `OnDisk`.
+    #[cfg(feature = "consensus")]
+    #[tokio::test]
+    async fn a_commit_with_persistence_configured_and_no_wal_open_is_not_on_disk() {
+        use crate::ConsensusConfig;
+        let (cfg, base) = persistence("no-wal", SyncMode::Flush);
+        let a = agent_with(Some(cfg));
+        let solo = ConsensusConfig { quorum_size: 1, ..ConsensusConfig::default() };
+        let r = a.consensus().cluster_propose_receipt("receipt/no-wal", Bytes::from_static(b"v"), solo).await.expect("committed");
+        assert!(matches!(r.local_durability, LocalDurability::Failed(_)), "nothing reached a disk: {:?}", r.local_durability);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// The keys `dir` would give a restart (its `snapshot.bin` and `wal.bin`, through the production `replay`), read

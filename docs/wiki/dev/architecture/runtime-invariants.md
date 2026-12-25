@@ -1191,7 +1191,7 @@ acknowledgement proves — and does not — is inventoried site by site in
 (local application · local sync · replica sync · destination commit) it commits PRs 2–4 to return. The
 **regression floor** pins today's meanings (`observe_counts_only_this_exact_payload`, which replaced
 `floor_observe_counts_any_update_at_or_after_write_ts` in PR 4a by changing the pin in the open —
-`src/agent/kv_quorum.rs` `floor_tests` —, `floor_committed_persisted_is_true_when_persistence_unconfigured`, plus the
+`src/agent/kv_quorum.rs` `floor_tests` —, `floor_a_commit_with_no_persistence_reads_not_configured`, which replaced the pin on `persisted: true` in 3.0.0, plus the
 durability tests named here); the **golden on-disk fixtures** (`tests/fixtures/persistence/<format>/`, replayed by
 `golden_fixture_replays_every_released_on_disk_format`) pin that every released `wal.bin` /
 `snapshot.bin` still replays — one family, `fixint-v1`, since v1.0.0. Persist-first on the strong path
@@ -1204,8 +1204,8 @@ the WAL error is logged at `warn` (since Run 61, 2026-09-05 — it was silently 
 per-write receipt is the contracts plan's PR 2/3). Do not document `set_async`'s return as durability (`rx.await.unwrap_or(Ok(()))`
 was the pre-fix shape). `append_sync` forces `fdatasync` in every `SyncMode` (its doc always
 claimed so; the writer only synced in `Flush`). Consensus folds the result into
-`ConsensusResult::Committed { persisted }` — `false` is *committed cluster-wide, not on this
-node's stable storage* (logged at `error`; gateway JSON carries `"persisted"`). The
+the commit receipt's `LocalDurability` (`commit_decision`) — `Failed` is *committed cluster-wide, not established on this
+node's stable storage* (logged at `error`; gateway JSON `"local_durability"`). The
 Async/Os-mode `append` and `append_try` remain fire-and-forget by documented design.
 
 Gates (`persistence.rs::durability_tests`): `regression_snapshot_retains_wal_record_acked_before_local_apply`,
@@ -1216,8 +1216,9 @@ replay taken while it is alive — a clean shutdown would mask the loss), `snaps
 `regression_writer_dying_mid_request_is_an_error`, `append_sync_fdatasyncs_in_async_mode`,
 `a_failed_append_poisons_the_writer_until_a_snapshot_truncates_the_torn_tail`,
 `a_failed_snapshot_lowers_the_self_opacity_mark_and_the_next_timer_snapshot_runs`.
-Not gated: `Committed { persisted: false }` end-to-end (needs a writer death or disk fault inside
-a running agent — the unit path is covered by the closed-writer test).
+A commit the WAL refuses, end to end: `a_commit_whose_wal_refuses_the_decision_is_failed_at_every_door`
+(`src/lib_tests.rs`), which holds the voter, fails the proposer's WAL once its own acceptance is on disk, and lets the
+vote through. Failing the WAL earlier ends the ballot `unrecorded` instead, and nothing commits.
 
 ## A key that must be unique across writers names its writer; a drain filters before it checks for empty (2026-11-27, ER1)
 

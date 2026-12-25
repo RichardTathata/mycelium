@@ -212,17 +212,16 @@ What a write acknowledgement means is the one operator decision:
 
 | `sync_mode` | Meaning of an acked write | Cost |
 |---|---|---|
-| `Flush` | the write returns after the record's `fdatasync`; a stopped WAL writer or disk error is **logged at `warn`** — plain `set`/`set_async` do not surface it (their `bool` is the gossip-queue result). Consensus commits and leases *do* surface it via `persisted`, and **since v2.5.0 any write can ask for a receipt** — see below. Records the node *receives* are synced too, by the writer's batch, but its connection reader does not wait for that sync before the next frame (`deprecations.md` §207) | ~1 ms/write on SSD |
+| `Flush` | the write returns after the record's `fdatasync`; a stopped WAL writer or disk error is **logged at `warn`** — plain `set`/`set_async` do not surface it (their `bool` is the gossip-queue result). Consensus commits and leases *do* surface it, on the commit's receipt, and **any write can ask for a receipt** — see below. Records the node *receives* are synced too, by the writer's batch, but its connection reader does not wait for that sync before the next frame | ~1 ms/write on SSD |
 | `Async` (default) | OS-buffered; the last few writes can be lost on power failure | none |
 | `Os` | no explicit sync — development only; the writer treats it exactly as `Async`, so the guarantee `persist.sync_mode` reads `not_configured` and `secure-single-domain` refuses it | none |
 
 In every mode: **consensus committed slots and leases are fsynced** (`append_sync` forces it) and
-the commit result carries `persisted` (gateway JSON `"persisted"`; `false` = committed
-cluster-wide but not on this node's disk — logged at `error`, repaired from peers by anti-entropy
-after a restart; treat a run of `false` as a disk or writer fault on that node). Since v2.8.0 the
-JSON also carries `"local_durability"` (`on_disk` · `buffered` · `not_configured` · `failed`, with
-`"local_durability_error"` for the last): `"persisted": true` on a node **without** persistence
-means *nothing was promised*, and only `"on_disk"` says the slot is on that node's disk. A snapshot merges
+the commit's receipt says so (`LocalDurability`; gateway JSON `"local_durability"`): `on_disk`; `failed`, with
+`"local_durability_error"` — committed cluster-wide but not established on this node's disk, logged at `error`,
+repaired from peers by anti-entropy after a restart: treat a run of them as a disk or writer fault on that node; or
+`not_configured`, on a node **without** persistence, which promised nothing. Only `on_disk` says the slot is on that
+node's disk. A snapshot merges
 the on-disk WAL tail before truncating, so it never discards a record, and the snapshot rename is
 fsynced at the directory before the WAL is truncated, so a power loss cannot leave an old snapshot
 beside an emptied WAL; replay is last-writer-wins over every record. **Storage assumptions:** directory

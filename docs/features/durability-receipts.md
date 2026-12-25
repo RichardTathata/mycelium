@@ -60,7 +60,14 @@ what it proves, run in CI.
   `507 store_full` with `application: refused`, and a 200 from `POST /gateway/kv`, `/gateway/kv/quorum`,
   `govern/topology-override` and the prompt `PUT` names rung 1 as `application`.
 - No guarantee or rule id of its own: rung 2's meaning under each sync mode is
-  [`persist.sync_mode`](../reference/guarantee-catalogue.md#persist.sync_mode), on the [persistence](persistence.md) page, and the regression floor pins today's `bool`s and `persisted`.
+  [`persist.sync_mode`](../reference/guarantee-catalogue.md#persist.sync_mode), on the [persistence](persistence.md) page, and the regression floor pins today's `bool`s.
+- **A commit's receipt keeps three answers apart** ([`cluster_propose_receipt`](../../src/agent/consensus_handle.rs),
+  its group, cross-group and exclusive siblings, and the gateway's `consistent/set` and `cross_group_propose`):
+  `on_disk`; `failed`, committed but not established on this node's disk, a node configured to persist whose WAL is not
+  open included; and `not_configured`, nothing was promised. `ConsensusResult::Committed` says only what was decided
+  ([upgrade note](../guide/deprecations.md#tbd-persisted)). Tests:
+  `a_commit_whose_wal_refuses_the_decision_is_failed_at_every_door`,
+  `floor_a_commit_with_no_persistence_reads_not_configured` (`src/lib_tests.rs`).
 - **Not built:** a receipt never proves that a lower rung implies a higher one, that an operation did not happen,
   that a silent peer refused, or that the business effect landed
   ([guide 18 § What a receipt never proves](../guide/18-contracts-and-receipts.md#what-a-receipt-never-proves)).

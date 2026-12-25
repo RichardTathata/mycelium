@@ -662,52 +662,44 @@ class KvReceipt:
 class CommitResult:
     """Outcome of a consensus-backed write (``consistent_set``, ``cross_group_propose``).
 
-    The commit itself is cluster-wide — the call only returns after quorum. ``persisted``
-    reports whether the committed slot also reached **the gateway node's own stable
-    storage** (its WAL append is forced to ``fdatasync`` in every ``sync_mode``):
-
-    * ``True``  — on disk on that node.
-    * ``False`` — committed and applied, but that node's WAL append failed (writer
-      stopped / disk error; logged at ``error`` there). After a restart it recovers the
-      slot only from peers via anti-entropy — treat a run of ``False`` as a disk fault on
-      the node you are talking to.
-    * ``None``  — the gateway predates v2.4.2 and did not report the field.
-
-    ``persisted`` folds two states into ``True`` — *on disk* and *nothing was promised* (no
-    persistence configured on that node). ``local_durability`` (v2.8.0, the receipt vocabulary of
-    ``docs/design/contracts-receipts.md``) separates them, with the same names the Rust
-    ``LocalDurability`` uses:
+    The commit itself is cluster-wide — the call only returns after quorum, and raises on a failed
+    commit. ``local_durability`` says what the commit established on **the gateway node's own
+    disk** (the receipt vocabulary of ``docs/design/contracts-receipts.md``, the names the Rust
+    ``LocalDurability`` uses):
 
     * ``"on_disk"``        — the forced fdatasync returned; the one state that establishes durability.
     * ``"buffered"``       — accepted by the WAL, not yet synced (never produced by a consensus
       commit, which forces the sync; named so the vocabulary is complete).
     * ``"not_configured"`` — that node has no persistence; nothing was promised, nothing is claimed.
-    * ``"failed"``         — durability was not established; ``local_durability_error`` says why.
-    * ``None``             — the gateway predates v2.8.0.
+    * ``"failed"``         — committed and applied, and durability on that node was not established;
+      ``local_durability_error`` says why. After a restart it recovers the slot from its peers:
+      treat a run of these as a disk fault on the node you are talking to.
+    * ``None``             — the gateway did not say (older than v2.8.0).
 
-    Truthiness is *not* the commit status (the method raises on a failed commit); it is
-    ``persisted is True``. ``on_disk`` is the stricter question.
+    There is no ``persisted`` field (removed for gateway 3.0.0: it was ``True`` both for *on disk* and
+    for *nothing was promised*), and a result has no truth value: ``if result:`` raises
+    ``TypeError``. Ask ``on_disk``, or compare ``local_durability``.
     """
-    persisted: Optional[bool]
     local_durability: Optional[str] = None
     local_durability_error: Optional[str] = None
 
     def __bool__(self) -> bool:
-        return self.persisted is True
+        raise TypeError(
+            "a CommitResult has no truth value: the value is committed (a failed commit raises); "
+            "read .local_durability or .on_disk for the gateway node's disk"
+        )
 
     @property
     def on_disk(self) -> bool:
-        """``True`` only when the gateway node established the slot on its own disk — never for
-        ``"not_configured"``, which ``persisted`` also reports as ``True``."""
+        """``True`` only when the gateway node established the slot on its own disk — not for
+        ``"not_configured"``, and not for ``"failed"``."""
         return self.local_durability == "on_disk"
 
     @staticmethod
     def _from_json(data: dict) -> "CommitResult":
-        p = data.get("persisted")
         d = data.get("local_durability")
         e = data.get("local_durability_error")
         return CommitResult(
-            persisted=None if p is None else bool(p),
             local_durability=None if d is None else str(d),
             local_durability_error=None if e is None else str(e),
         )
@@ -1943,8 +1935,8 @@ class MyceliumAgent:
         Of two concurrent writes of different values to one key, at most one succeeds (substrate >= 2.30.0).
         ``consistent_get`` is a local read and may lag by up to one anti-entropy round.
 
-        Returns a :class:`CommitResult` — ``.persisted`` says whether the committed slot also
-        reached the gateway node's own disk (since 0.2.4; ``None`` from a pre-v2.4.2 node).
+        Returns a :class:`CommitResult` — ``.local_durability`` says what the commit established on
+        the gateway node's own disk.
         Raises :class:`SupersededError` when the slot was decided for another value (409, 0.2.8); a plain
         ``httpx.HTTPStatusError`` for 409 ``topology_unsatisfied`` or a 504 timeout (which does not mean the
         value lost: read the key); and :class:`ProtectedKeyError` for a key in an owned namespace, as
@@ -2015,8 +2007,8 @@ class MyceliumAgent:
         groups: list[dict],
     ) -> CommitResult:
         """Propose ``value`` for ``slot`` requiring independent quorum from each group.
-        Returns a :class:`CommitResult` (``.persisted`` — local durability on the gateway node;
-        since 0.2.4). Raises ``RuntimeError`` if the commit failed.
+        Returns a :class:`CommitResult` (``.local_durability`` — on the gateway node's own disk).
+        Raises ``RuntimeError`` if the commit failed.
 
         Application slots only: raises :class:`ProtectedSlotError` for a slot in a family a component or
         one of the substrate's own verbs proposes in (``cn/``, ``clog/``, ``electorate/``, ``ae-seat/``,

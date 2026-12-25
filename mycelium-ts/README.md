@@ -424,8 +424,7 @@ rcpt.localDurability;    // rung 2: "on_disk" | "buffered" | "not_configured" | 
 
 const res = await agent.consistentSet("config/endpoint", Buffer.from("https://api.v2/"));
 
-res.persisted;            // rung 2, the v2.4.2 bool — folds "on disk" and "nothing was promised"
-res.localDurability;      // rung 2, unfolded: "on_disk" | "buffered" | "not_configured" | "failed"
+res.localDurability;      // rung 2: "on_disk" | "buffered" | "not_configured" | "failed"
 res.localDurabilityError; // why, when it is "failed"
 ```
 
@@ -434,8 +433,8 @@ Read each state precisely, because each is a different operational fact:
 - **`on_disk`** — the forced `fdatasync` returned. Durability established.
 - **`buffered`** — the log took it and the bytes are in the OS page cache: it **survives a process
   crash and is lost to a power failure**. Not a softer way of saying `on_disk`.
-- **`not_configured`** — that node has no persistence. Nothing was promised, so nothing is claimed
-  — and this is the state `persisted: true` quietly hides.
+- **`not_configured`** — that node has no persistence. Nothing was promised, so nothing is claimed.
+  Not a failure, and not on disk.
 - **`failed`** — durability was **not established**, which is not the same as *the record is
   absent*: the log writes before it syncs, so a replay may restore it. Nothing is promised either
   way.
@@ -453,13 +452,14 @@ Linearizable KV: runs a consensus round before writing.
 ```typescript
 const res = await agent.consistentSet("config/endpoint", Buffer.from("https://api.v2/"));
 const val = await agent.consistentGet("config/endpoint");
-res.persisted;  // true: on the gateway node's disk · false: committed but that node's WAL
-                // append failed (anti-entropy repairs it after a restart) · null: pre-v2.4.2 node
+res.localDurability;  // "on_disk" · "not_configured": that node promises nothing · "failed": committed, but
+                      // that node's WAL append failed (its peers repair it after a restart)
 ```
 
-`consistentSet` and `crossGroupPropose` resolve to a `CommitResult` (since 0.1.1; both resolved
-`void` before, so existing callers are unaffected). The commit is cluster-wide either way —
-`persisted` is the *gateway node's* local durability, the same flag the Rust API reports.
+`consistentSet` and `crossGroupPropose` resolve to a `CommitResult`. The commit is cluster-wide either
+way: `localDurability` is the *gateway node's* disk, the same receipt the Rust API reports. The `persisted` field is
+gone ([upgrade note](../docs/guide/deprecations.md#tbd-persisted)): TypeScript names each use of it, and in plain
+JavaScript a leftover `res.persisted` reads `undefined`, so search for it.
 
 Of two concurrent writes of different values to one key, at most one succeeds; the other throws
 `SupersededError` (409 `superseded`, 0.2.4 — a plain `Error` before) or times out (504, a `TimeoutError`),

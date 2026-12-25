@@ -221,21 +221,15 @@ pub struct GroupQuorum {
 #[non_exhaustive]
 pub enum ConsensusResult {
     /// Quorum reached and the value was committed to the KV store.
+    ///
+    /// This says what the electorate decided, and nothing about **this node's disk**: the commit's local durability is
+    /// on the receipt, [`cluster_propose_receipt`](crate::ConsensusHandle::cluster_propose_receipt) and its siblings
+    /// for a group, a cross-group and an exclusive proposal, as [`LocalDurability`](crate::LocalDurability). A failed
+    /// write is also logged at `error` with the slot.
     Committed {
         slot:   Arc<str>,
         value:  Bytes,
         ballot: u64,
-        /// `true` when the committed slot (and its lease, if any) reached stable
-        /// storage on this node — the forced-`fdatasync` WAL append succeeded, or
-        /// persistence is not configured (nothing was promised). `false` means the
-        /// value **is committed cluster-wide and applied locally**, but its local
-        /// durability was **not established** (writer stopped, write or sync error):
-        /// the WAL record is written before it is synced, so the bytes may or may not
-        /// be on disk — a restart may restore it by local replay or via anti-entropy
-        /// from peers, and nothing is promised. Never read `false` as "absent from the
-        /// WAL". Logged at `error` with the slot; a caller that requires local
-        /// durability must check this flag (`docs/design/contracts-receipts.md` §1).
-        persisted: bool,
     },
     /// All ballot attempts timed out without reaching quorum.
     Timeout {
@@ -1855,6 +1849,27 @@ impl ConsensusEngine {
     /// reported as [`Superseded`](ConsensusResult::Superseded). The slot was decided, and not for
     /// what the caller asked; a caller acting on `Committed` would otherwise act on its own value
     /// while the slot holds another (second review, M3).
+    ///
+    /// Answers with the commit's receipt, for a caller that reports this node's durability; [`propose`](Self::propose)
+    /// is the same proposal for one that does not.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn propose_receipt(
+        &self,
+        scope:             SignalScope,
+        slot:              Arc<str>,
+        value:             Bytes,
+        quorum_size:       usize,
+        config:            ConsensusConfig,
+        opaque_recompute:  Option<OpaqueRecompute>,
+    ) -> Proposed {
+        let asked = value.clone();
+        own_or_superseded(
+            self.propose_inner(scope, slot, value, quorum_size, config, opaque_recompute, None).await,
+            &asked,
+        )
+    }
+
+    /// [`propose_receipt`](Self::propose_receipt), answering with the outcome alone.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn propose(
         &self,
@@ -1865,11 +1880,7 @@ impl ConsensusEngine {
         config:            ConsensusConfig,
         opaque_recompute:  Option<OpaqueRecompute>,
     ) -> ConsensusResult {
-        let asked = value.clone();
-        own_or_superseded(
-            self.propose_inner(scope, slot, value, quorum_size, config, opaque_recompute, None).await,
-            &asked,
-        )
+        outcome(self.propose_receipt(scope, slot, value, quorum_size, config, opaque_recompute).await)
     }
 
     /// **A carry ballot** (migration step 3, `agent::migration`): proposes `envelope` — a predecessor's acceptance,
@@ -1883,13 +1894,13 @@ impl ConsensusEngine {
         &self, group: &str, predecessor: &str, slot: &Arc<str>, envelope: Bytes, quorum: usize, above: u64,
     ) -> ConsensusResult {
         let asked = envelope.clone();
-        own_or_superseded(
+        outcome(own_or_superseded(
             self.propose_inner(
                 SignalScope::Group(Arc::from(group)), Arc::clone(slot), envelope, quorum,
                 crate::agent::electorate::decision_config(), None, Some((predecessor, above)),
             ).await,
             &asked,
-        )
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1902,7 +1913,7 @@ impl ConsensusEngine {
         config:            ConsensusConfig,
         opaque_recompute:  Option<OpaqueRecompute>,
         carry_ballot:      Option<(&str, u64)>,
-    ) -> ConsensusResult {
+    ) -> Proposed {
         // A carry ballot starts above every ballot the manifests reported promised or accepted in the predecessor
         // (review 5): the gossiped ballot and decided keys may lag what a retired member holds.
         let (carry_ballot, carry_above) = match carry_ballot { Some((p, above)) => (Some(p), above), None => (None, 0) };
@@ -1919,7 +1930,7 @@ impl ConsensusEngine {
             let my_key = format!("{}{}", grp_prefix(group), self.task_ctx.node_id);
             if self.get(&my_key).is_none() {
                 tracing::warn!(slot = %slot, group = %group, "consensus: refusing to propose to a group this node is not in");
-                return ConsensusResult::NotAMember { slot, group: Arc::clone(group) };
+                return Err(ConsensusResult::NotAMember { slot, group: Arc::clone(group) });
             }
         }
 
@@ -1936,11 +1947,11 @@ impl ConsensusEngine {
         let mut opaque_recompute = opaque_recompute;
         let tag = match self.electorate_door(&scope, &slot, &value, &config, carry_ballot) {
             Ok(tag) => tag,
-            Err(refused) => return refused.into_result(slot),
+            Err(refused) => return Err(refused.into_result(slot)),
         };
         // A carry ballot is only ever a proposal on an electorate group (the door refuses it elsewhere).
         if carry_ballot.is_some() && tag.is_none() {
-            return DoorRefusal::mismatch(None, "a carry ballot needs an electorate group").into_result(slot);
+            return Err(DoorRefusal::mismatch(None, "a carry ballot needs an electorate group").into_result(slot));
         }
         if let Some(t) = &tag {
             // The quorum is a strict majority of the members (a genesis: all of them), whatever the caller
@@ -1951,7 +1962,7 @@ impl ConsensusEngine {
         // This node's own promise and vote count toward the quorum below; on a slot whose forgotten promise was
         // detected they are withheld like any other answer (`acceptor_guard`).
         if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-            return crate::agent::acceptor_guard::withheld_timeout(slot, 0, quorum_size);
+            return Err(crate::agent::acceptor_guard::withheld_timeout(slot, 0, quorum_size));
         }
         // Register for BOUNDARY_TRANSPARENT signals so we can re-evaluate quorum
         // mid-ballot when previously-opaque members become available.
@@ -1984,7 +1995,7 @@ impl ConsensusEngine {
         // Above the slot's decided ballot too: the ballot key is no longer reset at commit, but it is
         // gossiped and may lag what this node knows was decided.
         let Some(mut ballot) = next_ballot(self.read_ballot(&ballot_key).max(self.floor(&slot)).max(carry_above)) else {
-            return self.ballots_exhausted(slot, 0, quorum_size);
+            return Err(self.ballots_exhausted(slot, 0, quorum_size));
         };
         let mut votes_last_ballot: usize = 0;
         // How the latest attempt ended — what a timeout is labelled by (doc-coverage run 22, gap 3).
@@ -2012,7 +2023,7 @@ impl ConsensusEngine {
         // is proposed as it is.
         let carry = if carry_ballot.is_some() {
             let Some(own) = crate::consensus_life::Envelope::decode(&value).filter(|e| e.slot == *slot) else {
-                return DoorRefusal::mismatch(None, "a carry ballot proposes a decision envelope for its slot").into_result(slot);
+                return Err(DoorRefusal::mismatch(None, "a carry ballot proposes a decision envelope for its slot").into_result(slot));
             };
             Carry { own, renewing: None, legacy_term: crate::consensus_life::Term::Permanent }
         } else {
@@ -2035,12 +2046,12 @@ impl ConsensusEngine {
         for _attempt in 0..config.max_ballots {
             // Re-checked per ballot: a slot withheld while this proposal ran ends it here, before its own promise.
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-                return crate::agent::acceptor_guard::withheld_timeout(slot, _attempt, quorum_size);
+                return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt, quorum_size));
             }
             if let Some(existing) = self.live_digest(&slot)
                 && superseded_by_live(&existing, &value) {
                     let ballot = self.read_ballot(&ballot_key);
-                    return live_decision_refusal(slot, &existing, &value, ballot);
+                    return Err(live_decision_refusal(slot, &existing, &value, ballot));
                 }
 
             // Early exit when all members are opaque — waiting for votes is futile.
@@ -2050,12 +2061,12 @@ impl ConsensusEngine {
                     #[cfg(feature = "metrics")]
                     metrics::counter!("mycelium_consensus_timeouts_total", "reason" => "all_opaque")
                         .increment(1);
-                    return ConsensusResult::Timeout {
+                    return Err(ConsensusResult::Timeout {
                         slot,
                         ballots_tried: 0,
                         votes_last_ballot: 0,
                         quorum_required: quorum_size,
-                    };
+                    });
                 }
             }
 
@@ -2089,10 +2100,10 @@ impl ConsensusEngine {
                     None
                 }
                 Phase1::DecidedOtherwise => {
-                    return ConsensusResult::Superseded {
+                    return Err(ConsensusResult::Superseded {
                         slot,
                         ballot: self.read_ballot(&ballot_key),
-                    };
+                    });
                 }
                 Phase1::Ready(Phase1Choice::Blocked) => {
                     last = LastAttempt::Blocked;
@@ -2106,14 +2117,14 @@ impl ConsensusEngine {
                     last = LastAttempt::Contended;
                     Some(seen)
                 }
-                Phase1::Unrecorded => return self.unrecorded(slot, _attempt + 1, quorum_size),
-                Phase1::Stale(seen) => return stale_result(slot, &scope, tag.as_ref(), seen),
-                Phase1::Closed => return gate_refused(slot, tag.as_ref()),
+                Phase1::Unrecorded => return Err(self.unrecorded(slot, _attempt + 1, quorum_size)),
+                Phase1::Stale(seen) => return Err(stale_result(slot, &scope, tag.as_ref(), seen)),
+                Phase1::Closed => return Err(gate_refused(slot, tag.as_ref())),
             };
             if let Some(floor) = retry_floor {
                 ballot_retry_pause(config.ballot_retry_jitter_ms).await;
                 let Some(next) = next_ballot(floor.max(self.read_ballot(&ballot_key)).max(ballot)) else {
-                    return self.ballots_exhausted(slot, _attempt + 1, quorum_size);
+                    return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_size));
                 };
                 ballot = next;
                 continue;
@@ -2135,12 +2146,12 @@ impl ConsensusEngine {
             if let Some(existing) = self.live_digest(&slot)
                 && superseded_by_live(&existing, &value) {
                     let ballot = self.read_ballot(&ballot_key);
-                    return live_decision_refusal(slot, &existing, &value, ballot);
+                    return Err(live_decision_refusal(slot, &existing, &value, ballot));
                 }
             let floor = self.floor(&slot);
             // And before this node's own vote: withheld since the prepare phase began means no vote (finding 5).
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-                return crate::agent::acceptor_guard::withheld_timeout(slot, _attempt + 1, quorum_size);
+                return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt + 1, quorum_size));
             }
             // Through the electorate's gate, inside the same `compute` as the claim (P2 round 2, finding 1): a
             // superseding genesis adopted here since the door ends this proposal, by name.
@@ -2156,14 +2167,14 @@ impl ConsensusEngine {
                 })
             };
             if claimed.is_none() && tag.is_some() {
-                return gate_refused(slot, tag.as_ref());
+                return Err(gate_refused(slot, tag.as_ref()));
             }
             if claimed != Some(true) {
                 // Already committed to a different value at this ballot. Cannot win here; move up
                 // rather than emit a proposal we are not entitled to support.
                 last = LastAttempt::Contended;
                 let Some(next) = next_ballot(ballot.max(self.read_ballot(&ballot_key))) else {
-                    return self.ballots_exhausted(slot, _attempt + 1, quorum_size);
+                    return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_size));
                 };
                 ballot = next;
                 continue;
@@ -2175,7 +2186,7 @@ impl ConsensusEngine {
             // vote leaves: a proposal is an acceptance, and an acceptance a restart forgets is one
             // this node can contradict.
             if !self.persist_acceptor(&slot).await {
-                return self.unrecorded(slot, _attempt + 1, quorum_size);
+                return Err(self.unrecorded(slot, _attempt + 1, quorum_size));
             }
 
             self.raise_ballot(&ballot_key, ballot).await;
@@ -2248,7 +2259,7 @@ impl ConsensusEngine {
             let mut nack_ballot = 0u64;
             match outcome {
                 BallotOutcome::Committed(res) => return res,
-                BallotOutcome::Stale(seen) => return stale_result(slot, &scope, tag.as_ref(), seen),
+                BallotOutcome::Stale(seen) => return Err(stale_result(slot, &scope, tag.as_ref(), seen)),
                 BallotOutcome::NackHigher(b, reported) => {
                     // Refused at this ballot: another proposer is ahead — contention, however few
                     // votes had arrived (the review of #579).
@@ -2274,7 +2285,7 @@ impl ConsensusEngine {
             if let Some(existing) = self.live_digest(&slot)
                 && superseded_by_live(&existing, &value) {
                     let ballot = self.read_ballot(&ballot_key);
-                    return live_decision_refusal(slot, &existing, &value, ballot);
+                    return Err(live_decision_refusal(slot, &existing, &value, ballot));
                 }
 
             votes_last_ballot = voters.len();
@@ -2290,7 +2301,7 @@ impl ConsensusEngine {
 
             ballot_retry_pause(config.ballot_retry_jitter_ms).await;
             let Some(next) = next_ballot(nack_ballot.max(self.read_ballot(&ballot_key)).max(ballot)) else {
-                return self.ballots_exhausted(slot, _attempt + 1, quorum_size);
+                return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_size));
             };
             ballot = next;
         }
@@ -2299,7 +2310,7 @@ impl ConsensusEngine {
         // when the last attempt reached quorum but failed the gate — the caller
         // needs to distinguish "not enough voters" from "voters not diverse enough."
         if let Some((distinct, required, depth)) = topology_failed {
-            return ConsensusResult::TopologyUnsatisfied {
+            return Err(ConsensusResult::TopologyUnsatisfied {
                 slot,
                 ballot,
                 voters_seen:      votes_last_ballot,
@@ -2307,7 +2318,7 @@ impl ConsensusEngine {
                 distinct_domains: distinct,
                 domains_required: required,
                 spread_depth:     depth,
-            };
+            });
         }
 
         // This proposer's own vote is in `voters`; the label asks whether anyone *else* answered.
@@ -2317,12 +2328,12 @@ impl ConsensusEngine {
             .increment(1);
         #[cfg(not(feature = "metrics"))]
         let _ = last;
-        ConsensusResult::Timeout {
+        Err(ConsensusResult::Timeout {
             slot,
             ballots_tried: config.max_ballots,
             votes_last_ballot,
             quorum_required: quorum_size,
-        }
+        })
     }
 
     /// **The scope this node's phase-2 vote goes at** — the one place it is chosen, for every proposal its listener
@@ -3596,7 +3607,7 @@ impl ConsensusEngine {
         value:  Bytes,
         groups: &[GroupQuorum],
         config: ConsensusConfig,
-    ) -> ConsensusResult {
+    ) -> Proposed {
         let asked = value.clone();
         own_or_superseded(self.cross_propose_inner(slot, value, groups, config).await, &asked)
     }
@@ -3607,15 +3618,15 @@ impl ConsensusEngine {
         value:  Bytes,
         groups: &[GroupQuorum],
         config: ConsensusConfig,
-    ) -> ConsensusResult {
+    ) -> Proposed {
         if groups.is_empty() {
             #[cfg(feature = "metrics")]
             metrics::counter!("mycelium_consensus_timeouts_total", "reason" => "empty_groups")
                 .increment(1);
-            return ConsensusResult::Timeout {
+            return Err(ConsensusResult::Timeout {
                 slot,
                 ballots_tried: 0, votes_last_ballot: 0, quorum_required: 0,
-            };
+            });
         }
 
         // P2, as at `propose_inner`'s door: an electorate group decides only through its own electorate, so a
@@ -3623,7 +3634,7 @@ impl ConsensusEngine {
         // electorate, and is refused when the node requires one.
         let scope_groups = SignalScope::Groups(groups.iter().map(|g| Arc::from(g.group.as_str())).collect());
         if let Err(refused) = self.electorate_door(&scope_groups, &slot, &value, &config, None) {
-            return refused.into_result(slot);
+            return Err(refused.into_result(slot));
         }
 
         // Per-group state (rebuilt from KV once before the ballot loop).
@@ -3648,7 +3659,7 @@ impl ConsensusEngine {
             .sum();
 
         if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-            return crate::agent::acceptor_guard::withheld_timeout(slot, 0, quorum_required);
+            return Err(crate::agent::acceptor_guard::withheld_timeout(slot, 0, quorum_required));
         }
 
         let ballot_key = format!("{}{}", consensus_ns::BALLOT,    &*slot);
@@ -3669,7 +3680,7 @@ impl ConsensusEngine {
         if let Some(existing) = self.live_digest(&slot)
             && !(lease_ms.is_some() && existing == value_digest(&value)) {
                 let ballot = self.read_ballot(&ballot_key);
-                return live_decision_refusal(slot, &existing, &value, ballot);
+                return Err(live_decision_refusal(slot, &existing, &value, ballot));
             }
 
         // Pre-compute voter → group membership for O(1) lookup during vote collection.
@@ -3692,7 +3703,7 @@ impl ConsensusEngine {
         );
 
         let Some(mut ballot) = next_ballot(self.read_ballot(&ballot_key).max(self.floor(&slot))) else {
-            return self.ballots_exhausted(slot, 0, quorum_required);
+            return Err(self.ballots_exhausted(slot, 0, quorum_required));
         };
         // Row A: the decision envelope (design §2.1), as in `propose`.
         let carry = self.build_carry(&slot, &value, lease_ms, ballot);
@@ -3701,7 +3712,7 @@ impl ConsensusEngine {
 
         for _attempt in 0..config.max_ballots {
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-                return crate::agent::acceptor_guard::withheld_timeout(slot, _attempt, quorum_required);
+                return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt, quorum_required));
             }
             for gs in group_states.values_mut() { gs.begin_attempt(); }
 
@@ -3722,7 +3733,7 @@ impl ConsensusEngine {
                     None
                 }
                 Phase1::DecidedOtherwise => {
-                    return ConsensusResult::Superseded { slot, ballot: self.read_ballot(&ballot_key) };
+                    return Err(ConsensusResult::Superseded { slot, ballot: self.read_ballot(&ballot_key) });
                 }
                 Phase1::Ready(Phase1Choice::Blocked) => {
                     last = LastAttempt::Blocked;
@@ -3736,15 +3747,15 @@ impl ConsensusEngine {
                     last = LastAttempt::Contended;
                     Some(seen)
                 }
-                Phase1::Unrecorded => return self.unrecorded(slot, _attempt + 1, quorum_required),
+                Phase1::Unrecorded => return Err(self.unrecorded(slot, _attempt + 1, quorum_required)),
                 // Unreachable: a cross-group proposal carries no electorate. Refused all the same.
-                Phase1::Stale(seen) => return stale_result(slot, &scope, None, seen),
-                Phase1::Closed => return gate_refused(slot, None),
+                Phase1::Stale(seen) => return Err(stale_result(slot, &scope, None, seen)),
+                Phase1::Closed => return Err(gate_refused(slot, None)),
             };
             if let Some(floor) = retry_floor {
                 ballot_retry_pause(config.ballot_retry_jitter_ms).await;
                 let Some(next) = next_ballot(floor.max(self.read_ballot(&ballot_key)).max(ballot)) else {
-                    return self.ballots_exhausted(slot, _attempt + 1, quorum_required);
+                    return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_required));
                 };
                 ballot = next;
                 continue;
@@ -3763,13 +3774,13 @@ impl ConsensusEngine {
             if !claim_envelope_in(&self.task_ctx.consensus_accepted, &slot, ballot, &value, self.task_ctx.node_id.id_hash(), floor, self.made_in(None)) {
                 last = LastAttempt::Contended;
                 let Some(next) = next_ballot(ballot.max(self.read_ballot(&ballot_key))) else {
-                    return self.ballots_exhausted(slot, _attempt + 1, quorum_required);
+                    return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_required));
                 };
                 ballot = next;
                 continue;
             }
             if !self.persist_acceptor(&slot).await {
-                return self.unrecorded(slot, _attempt + 1, quorum_required);
+                return Err(self.unrecorded(slot, _attempt + 1, quorum_required));
             }
             self.raise_ballot(&ballot_key, ballot).await;
 
@@ -3829,11 +3840,11 @@ impl ConsensusEngine {
                             // to clobber a different live commitment.
                             if let Some(existing) = self.live_digest(&slot)
                                 && raw_of(&value).map(|r| value_digest(&r)) != Some(existing) {
-                                    return ConsensusResult::Superseded {
+                                    return Err(ConsensusResult::Superseded {
                                         slot, ballot: self.read_ballot(&ballot_key),
-                                    };
+                                    });
                                 }
-                            return self.commit_decision(&scope, &slot, ballot, &value, &commit_key, lease_ms).await;
+                            return Ok(self.commit_decision(&scope, &slot, ballot, &value, &commit_key, lease_ms).await);
                         }
                     }
                     Some(sig) = nack_rx.recv() => {
@@ -3864,7 +3875,7 @@ impl ConsensusEngine {
             if let Some(existing) = self.live_digest(&slot)
                 && superseded_by_live(&existing, &value) {
                     let ballot = self.read_ballot(&ballot_key);
-                    return live_decision_refusal(slot, &existing, &value, ballot);
+                    return Err(live_decision_refusal(slot, &existing, &value, ballot));
                 }
 
             ballot_retry_pause(config.ballot_retry_jitter_ms).await;
@@ -3877,7 +3888,7 @@ impl ConsensusEngine {
                     value = env;
                 }
             let Some(next) = next_ballot(nack_ballot.max(self.read_ballot(&ballot_key)).max(ballot)) else {
-                return self.ballots_exhausted(slot, _attempt + 1, quorum_required);
+                return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_required));
             };
             ballot = next;
         }
@@ -3891,12 +3902,12 @@ impl ConsensusEngine {
             .increment(1);
         #[cfg(not(feature = "metrics"))]
         let _ = last;
-        ConsensusResult::Timeout {
+        Err(ConsensusResult::Timeout {
             slot,
             ballots_tried:     config.max_ballots,
             votes_last_ballot,
             quorum_required,
-        }
+        })
     }
 
     /// **Phase 1.** Promise `ballot` locally, ask `scope` to promise it, and collect promises until
@@ -4082,7 +4093,7 @@ impl ConsensusEngine {
     /// Evaluates quorum-by-count + topology gate. When both pass, dispatches
     /// the commit (emit `COMMIT`, write `consensus/committed/{slot}` and the
     /// `consensus/lease/{slot}` window when leased, record the decided ballot under
-    /// `consensus/decided/{slot}`) and returns `Some(ConsensusResult::Committed)`.
+    /// `consensus/decided/{slot}`) and returns its receipt, `Some(Ok(..))`.
     /// Returns `None` when either gate fails — caller keeps collecting.
     ///
     /// Refuses to clobber a *different* live commitment that landed between the
@@ -4102,17 +4113,17 @@ impl ConsensusEngine {
         commit_key:  &str,
         lease_ms:    Option<u64>,
         cert:        Option<&[Bytes]>,
-    ) -> Option<ConsensusResult> {
+    ) -> Option<Proposed> {
         if voters.len() < quorum_size { return None; }
         let (passes, _, _) = self.topology_check(voters, group_name);
         if !passes { return None; }
 
         if let Some(existing) = self.live_digest(slot)
             && raw_of(value).map(|r| value_digest(&r)) != Some(existing) {
-                return Some(ConsensusResult::Superseded {
+                return Some(Err(ConsensusResult::Superseded {
                     slot:   Arc::clone(slot),
                     ballot: self.read_ballot(ballot_key),
-                });
+                }));
             }
         // A genesis, a retirement or a completion: its certificate — the decided envelope and the signed votes
         // for it — goes into the store **before** the COMMIT leaves, so a node that learns the commit can verify
@@ -4126,7 +4137,7 @@ impl ConsensusEngine {
             let upd = self.set_async(&key, Bytes::from(encoded)).await;
             let _ = self.persist_sync(slot, &upd, "electorate certificate").await;
         }
-        Some(self.commit_decision(scope, slot, ballot, value, commit_key, lease_ms).await)
+        Some(Ok(self.commit_decision(scope, slot, ballot, value, commit_key, lease_ms).await))
     }
 
     /// **Commit the decision envelope `envelope` at `ballot`** (design §3) — both commit paths
@@ -4137,7 +4148,13 @@ impl ConsensusEngine {
     /// 8-byte `lease`, `decided`); then the `CommitTerm` signal, which carries the whole envelope, and
     /// the legacy `Commit` for older learners. A learner therefore never holds the decision without
     /// its window: the window is a field of the record, and every way the decision travels carries it.
-    /// Returns `Committed` with the **envelope** as its value; `propose` / `cross_propose` translate.
+    /// Returns the commit's receipt with the **envelope** as its value; `propose_receipt` / `cross_propose` translate.
+    ///
+    /// **What it claims about this node's disk** (`LocalDurability`), over every record above: `OnDisk` when each was
+    /// written and synced; `Failed` when one was not, which says nothing was established and never that the bytes are
+    /// absent; `NotConfigured` when the node has no `[persistence]`, so nothing was promised. A node configured to
+    /// persist whose WAL is not open wrote nothing, and is `Failed`: `persist_sync` answers `true` there, since it has no
+    /// write to fail.
     async fn commit_decision(
         &self,
         scope:      &SignalScope,
@@ -4146,7 +4163,10 @@ impl ConsensusEngine {
         envelope:   &Bytes,
         commit_key: &str,
         lease_ms:   Option<u64>,
-    ) -> ConsensusResult {
+    ) -> crate::CommitReceipt {
+        use crate::LocalDurability;
+        // Read before the first write: a WAL that opens during this commit did not take all of it.
+        let wal_open = self.task_ctx.wal.get().is_some();
         let env = crate::consensus_life::Envelope::decode(envelope);
         let raw = env.as_ref().and_then(|e| e.value.clone()).unwrap_or_default();
         let mut persisted = true;
@@ -4193,20 +4213,27 @@ impl ConsensusEngine {
         self.emit_async(
             Arc::from(consensus_kind::COMMIT), scope.clone(), self.sign_payload(encode_consensus_msg(&commit)),
         ).await;
-        ConsensusResult::Committed {
-            slot:   Arc::clone(slot),
-            value:  envelope.clone(),
-            ballot,
-            persisted,
-        }
+        let durability = match (self.task_ctx.config.persistence.is_some(), wal_open, persisted) {
+            (false, ..) => LocalDurability::NotConfigured,
+            // The commit path forces `append_sync`, which fsyncs in every `SyncMode`, so this is genuinely on disk —
+            // unlike the ordinary write path, where `Async`/`Os` leaves the record `Buffered`.
+            (true, true, true) => LocalDurability::OnDisk,
+            (true, true, false) => LocalDurability::Failed(
+                "the commit's WAL append did not acknowledge; durability not established".into(),
+            ),
+            (true, false, _) => LocalDurability::Failed(
+                "persistence is configured but this node's WAL is not open; nothing was written".into(),
+            ),
+        };
+        crate::CommitReceipt::new(Arc::clone(slot), envelope.clone(), ballot, durability)
     }
 
     /// Forces an already-applied record to stable storage (`append_sync` — `fdatasync` in every
     /// `SyncMode`); `what` names it in the log. Returns `false` on failure, which a commit
-    /// surfaces as `Committed { persisted: false }` rather than swallowing: the cluster commit
+    /// surfaces as `LocalDurability::Failed` on its receipt rather than swallowing: the cluster commit
     /// already happened (COMMIT emitted, value applied), so the honest report is "committed, not
     /// locally durable" — and which an acceptor answers by **not answering** (`persist_acceptor`).
-    /// `true` when persistence is not configured — no promise was made.
+    /// `true` when there is no WAL to write to — no promise was made here, and `commit_decision` says which case it is.
     async fn persist_sync(&self, slot: &str, upd: &crate::framing::GossipUpdate, what: &str) -> bool {
         let Some(wal) = self.task_ctx.wal.get() else { return true; };
         match wal.append_sync(sync_entry_from(upd)).await {
@@ -4258,7 +4285,7 @@ impl ConsensusEngine {
     /// leased commitment, so the new permanent commit cannot be expired by it.
     ///
     /// Returns whether the lease record reached stable storage (`true` when there
-    /// is nothing to persist) — folded into `Committed::persisted`.
+    /// is nothing to persist) — folded into the commit receipt's `LocalDurability`.
     async fn write_lease(&self, slot: &Arc<str>, lease_ms: Option<u64>) -> bool {
         let lease_key = format!("{}{}", consensus_ns::LEASE, &**slot);
         match lease_ms {
@@ -4533,22 +4560,31 @@ fn timeout_reason(last: LastAttempt, others: usize) -> &'static str {
     }
 }
 
-/// A `Committed` for a value other than `asked` becomes `Superseded` — see `ConsensusEngine::propose`.
+/// A commit of a value other than `asked` becomes `Superseded` — see `ConsensusEngine::propose_receipt`.
 ///
 /// Row A: the committed value is a decision envelope; what the caller receives is the value inside it,
 /// and "its own" means that value is the one it asked for (an adoption of another's value is
 /// `Superseded`; a bare value — a test's — is compared as it is).
-fn own_or_superseded(result: ConsensusResult, asked: &Bytes) -> ConsensusResult {
-    match result {
-        ConsensusResult::Committed { slot, value, ballot, persisted } => {
-            let raw = raw_of(&value).unwrap_or(value);
-            if raw != *asked {
-                ConsensusResult::Superseded { slot, ballot }
-            } else {
-                ConsensusResult::Committed { slot, value: raw, ballot, persisted }
-            }
-        }
-        other => other,
+fn own_or_superseded(proposed: Proposed, asked: &Bytes) -> Proposed {
+    let mut receipt = proposed?;
+    let raw = raw_of(&receipt.value).unwrap_or_else(|| receipt.value.clone());
+    if raw != *asked {
+        return Err(ConsensusResult::Superseded { slot: receipt.slot, ballot: receipt.ballot });
+    }
+    receipt.value = raw;
+    Ok(receipt)
+}
+
+/// What a proposal came to inside the engine: the commit's receipt, or the outcome that is **not** a commit. The error
+/// is never [`ConsensusResult::Committed`]: a commit is built in one place, `ConsensusEngine::commit_decision`, and it
+/// builds a receipt — so no path can report one without saying what it established on this node's disk.
+pub(crate) type Proposed = Result<crate::CommitReceipt, ConsensusResult>;
+
+/// A proposal's outcome without the receipt's durability, for the verbs that answer a [`ConsensusResult`].
+pub(crate) fn outcome(proposed: Proposed) -> ConsensusResult {
+    match proposed {
+        Ok(r) => ConsensusResult::Committed { slot: r.slot, value: r.value, ballot: r.ballot },
+        Err(other) => other,
     }
 }
 
@@ -4608,8 +4644,8 @@ enum Phase1 {
 
 /// Outcome of `ConsensusEngine::collect_one_ballot`.
 enum BallotOutcome {
-    /// Quorum + topology gate satisfied; commit dispatched.
-    Committed(ConsensusResult),
+    /// Quorum + topology gate satisfied: the commit dispatched, or refused at a live decision of another value.
+    Committed(Proposed),
     /// A refusal arrived with a strictly higher seen_ballot. Caller must
     /// re-issue at `>= seen_ballot + 1` to win on the next attempt — and, if the refusal was a
     /// [`Promise`](ConsensusMsg::Promise) reporting an accepted value, must **adopt that value**
@@ -7241,11 +7277,9 @@ mod consensus_msg_auth_tests {
     fn a_commit_of_an_adopted_value_reports_superseded() {
         let mine = Bytes::from_static(b"mine");
         let theirs = Bytes::from_static(b"theirs");
-        let committed = |v: &Bytes| ConsensusResult::Committed {
-            slot: Arc::from("s"), value: v.clone(), ballot: 4, persisted: true,
-        };
-        assert!(matches!(own_or_superseded(committed(&theirs), &mine), ConsensusResult::Superseded { ballot: 4, .. }));
-        assert!(matches!(own_or_superseded(committed(&mine), &mine), ConsensusResult::Committed { .. }));
+        let committed = |v: &Bytes| Ok(crate::CommitReceipt::new(Arc::from("s"), v.clone(), 4, crate::LocalDurability::OnDisk));
+        assert!(matches!(own_or_superseded(committed(&theirs), &mine), Err(ConsensusResult::Superseded { ballot: 4, .. })));
+        assert_eq!(own_or_superseded(committed(&mine), &mine).expect("its own value").local_durability, crate::LocalDurability::OnDisk);
     }
 
     /// **A promise shortfall is not counted as a partition** (doc-coverage run 22, code gap 3). A

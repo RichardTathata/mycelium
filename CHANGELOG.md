@@ -18,6 +18,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER` first. There is no opt-out: an electorate whose voters cannot dial its proposer
   pays the flood. A voter sends one frame a vote, `VoteForValue`; `VoteWithLocality` is gone and its number on the wire
   is not reused. **Source break:** the `GossipConfig` field.
+- **`persisted` is removed from a consensus commit: the receipt is the only durability answer** (2026-12-25,
+  `deprecations.md` §TBD-persisted). Gone from `ConsensusResult::Committed`, from the JSON of
+  `POST /gateway/overlay/consistent/set` and `POST /gateway/consensus/cross_group_propose`, and from `CommitResult` in
+  both SDKs. Read `local_durability`: `on_disk`, `failed`, or `not_configured`, which the bool's `true` hid. **Source
+  breaks:** the variant's field; the SDK fields; in Python, `if result:` raises `TypeError`. **Upgrade the SDKs with the
+  gateways:** an older Python SDK reads a 3.0.0 gateway's healthy commit as false.
+
+### Added
+
+- **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
+
+### Fixed
+
+- **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
+  never started wrote nothing, and its receipt named the disk.
 
 ## [2.46.0] — 2026-12-25
 

@@ -47,16 +47,13 @@ function fromb64(s: string): Buffer {
 }
 
 /**
- * Reads the gateway's `"persisted"` field (absent on a pre-v2.4.2 node → `null`) and, beside it,
- * `"local_durability"` / `"local_durability_error"` (absent on a pre-v2.8.0 node → `null`).
+ * Reads the gateway's `"local_durability"` / `"local_durability_error"` (absent on a pre-v2.8.0 node → `null`).
  */
 function commitResult(data: {
-  persisted?: boolean;
   local_durability?: string;
   local_durability_error?: string;
 }): CommitResult {
   return {
-    persisted: typeof data.persisted === "boolean" ? data.persisted : null,
     localDurability: typeof data.local_durability === "string" ? data.local_durability : null,
     localDurabilityError:
       typeof data.local_durability_error === "string" ? data.local_durability_error : null,
@@ -1464,15 +1461,15 @@ export class MyceliumAgent {
    * Ballot-serialized (consensus-durable) write: runs a consensus round before writing.
    * Concurrent writes to the same key are totally ordered by ballot number.
    * `consistentGet` is a local read and may lag by up to one anti-entropy round.
-   * Resolves to a {@link CommitResult} — `.persisted` says whether the committed slot also
-   * reached the gateway node's own disk (since 0.1.1; `null` from a pre-v2.4.2 node).
+   * Resolves to a {@link CommitResult} — `.localDurability` says what the commit
+   * established on the gateway node's own disk.
    * Rejects if the commit itself failed.
    */
   async consistentSet(key: string, value: Buffer | Uint8Array): Promise<CommitResult> {
     const data = await this._post("/gateway/overlay/consistent/set", {
       key,
       value_b64: b64(value),
-    }, { key }) as { persisted?: boolean };
+    }, { key }) as { local_durability?: string; local_durability_error?: string };
     return commitResult(data);
   }
 
@@ -1520,7 +1517,7 @@ export class MyceliumAgent {
    * @param slot   - Consensus slot name (namespaced by the caller).
    * @param value  - Payload bytes to commit.
    * @param groups - Per-group quorum requirements.
-   * @returns a {@link CommitResult} (`.persisted` — local durability on the gateway node).
+   * @returns a {@link CommitResult} (`.localDurability` — on the gateway node's own disk).
    * @throws {@link ProtectedSlotError} for a slot in a family a component or one of the substrate's own verbs
    *   proposes in (`cn/`, `clog/`, `electorate/`, `ae-seat/`, `capauthz/`, `lock/`, `leader/`, `consistent/`):
    *   the gateway's `403 protected_slot`, whose message names the route to use (0.2.10).
@@ -1546,7 +1543,7 @@ export class MyceliumAgent {
         quorum: g.quorum ?? 0.5,
         veto:   g.veto   ?? false,
       })),
-    }, { slot }) as { persisted?: boolean };
+    }, { slot }) as { local_durability?: string; local_durability_error?: string };
     return commitResult(data);
   }
 

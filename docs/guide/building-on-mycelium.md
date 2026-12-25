@@ -183,7 +183,7 @@ inherits the contract without reading everything:
   where a gateway lists an origin.
 - **One compatibility rule, Rust's definition.** The substrate ships compatible additions on the
   2.x line: a public field or type never changes shape. When a verb's answer gains meaning (the
-  contracts axis: a typed receipt beside today's `bool` / `persisted`), the new representation is
+  contracts axis: a typed receipt beside today's `bool`), the new representation is
   added *beside* the old and removal waits for the `3.0.0` ledger. Read the entry, adopt the
   replacement, keep compiling. **Do not rely on the compiler to tell you**: only some of the ledger
   is marked `#[deprecated]`, so the notice is [the deprecations page](deprecations.md) rather than a

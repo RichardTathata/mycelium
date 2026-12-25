@@ -1,7 +1,6 @@
 """
-`consistent_set` / `cross_group_propose` surface the gateway's `persisted` field (v2.4.2:
-whether the committed slot reached the gateway node's own disk). No node needed — a stub
-answers with the JSON shapes the gateway emits.
+`consistent_set` / `cross_group_propose` surface the gateway's `local_durability`: what the commit established on the
+gateway node's own disk. No node needed — a stub answers with the JSON shapes the gateway emits.
 """
 
 from __future__ import annotations
@@ -17,7 +16,7 @@ from mycelium import CommitResult, MyceliumAgent
 
 class _Stub(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    reply: dict = {"ok": True, "persisted": True}
+    reply: dict = {"ok": True, "local_durability": "on_disk"}
 
     def do_POST(self) -> None:  # noqa: N802
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
@@ -46,32 +45,16 @@ def port():
 GROUPS = [{"group": "a", "quorum": 0.5}]
 
 
-@pytest.mark.parametrize("reply,expected", [
-    ({"ok": True, "persisted": True}, True),
-    ({"ok": True, "persisted": False}, False),
-    ({"ok": True}, None),                       # pre-v2.4.2 gateway: field absent
-])
-def test_persisted_is_surfaced(port, reply, expected):
-    _Stub.reply = reply
-    with MyceliumAgent("127.0.0.1", port) as agent:
-        r1 = agent.consistent_set("k", b"v")
-        r2 = agent.cross_group_propose("slot", b"v", GROUPS)
-    for r in (r1, r2):
-        assert isinstance(r, CommitResult)
-        assert r.persisted is expected
-        assert bool(r) is (expected is True)
-
-
 @pytest.mark.parametrize("reply,durability,error,on_disk", [
-    # v2.8.0 gateway: the receipt vocabulary beside `persisted`.
-    ({"ok": True, "persisted": True, "local_durability": "on_disk"}, "on_disk", None, True),
-    # `persisted: True` also covers "nothing was promised" — the collapse the new field undoes.
-    ({"ok": True, "persisted": True, "local_durability": "not_configured"},
-     "not_configured", None, False),
-    ({"ok": True, "persisted": False, "local_durability": "failed",
+    ({"ok": True, "local_durability": "on_disk"}, "on_disk", None, True),
+    # No persistence on that node: nothing was promised. Not a failure, and not on disk.
+    ({"ok": True, "local_durability": "not_configured"}, "not_configured", None, False),
+    # The node should have written it and could not say it had: a disk fault there, and a committed value.
+    ({"ok": True, "local_durability": "failed",
       "local_durability_error": "the commit's WAL append did not acknowledge"},
      "failed", "the commit's WAL append did not acknowledge", False),
-    ({"ok": True, "persisted": True}, None, None, False),   # pre-v2.8.0 gateway: fields absent
+    # A 2.x gateway older than 2.8.0 says `persisted` alone, which cannot tell the first two apart: not read.
+    ({"ok": True, "persisted": True}, None, None, False),
 ])
 def test_local_durability_is_surfaced(port, reply, durability, error, on_disk):
     _Stub.reply = reply
@@ -79,10 +62,21 @@ def test_local_durability_is_surfaced(port, reply, durability, error, on_disk):
         r1 = agent.consistent_set("k", b"v")
         r2 = agent.cross_group_propose("slot", b"v", GROUPS)
     for r in (r1, r2):
+        assert isinstance(r, CommitResult)
         assert r.local_durability == durability
         assert r.local_durability_error == error
         assert r.on_disk is on_disk
-        assert r.persisted is reply["persisted"]   # the old field is untouched by the new one
+
+
+@pytest.mark.parametrize("durability", ["on_disk", "not_configured", "failed"])
+def test_a_commit_result_has_no_persisted_and_no_truth_value(durability):
+    """``persisted`` is gone, and so is the truth value that was ``persisted is True``: with neither defined, every
+    result, a failed one included, would be true. Seen failing first (2026-12-25) with the field still there."""
+    r = CommitResult(local_durability=durability)
+    with pytest.raises(AttributeError):
+        r.persisted  # noqa: B018
+    with pytest.raises(TypeError, match="local_durability"):
+        bool(r)
 
 
 def test_failed_commit_still_raises(port):

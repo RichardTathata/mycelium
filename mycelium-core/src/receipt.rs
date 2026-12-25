@@ -406,11 +406,8 @@ impl WriteReceipt {
 
 /// What a consensus commit established on **this** node.
 ///
-/// This is the receipt-shaped answer that replaces reading `ConsensusResult::Committed`'s
-/// `persisted: bool`. It is a **new type returned by a new verb**, not a new field on that
-/// variant: the variant's fields are not `#[non_exhaustive]`, so adding one would break every
-/// exhaustive destructure and construction — not additive by Rust's rules, whatever the intent
-/// (D24, corrected after review 2026-09-14).
+/// The only answer about a commit's durability. `ConsensusResult::Committed` says what was decided and carried a
+/// `persisted: bool` until 3.0.0, which read `true` both for a record on disk and for a node that promised nothing.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitReceipt {

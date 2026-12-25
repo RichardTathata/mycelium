@@ -146,21 +146,19 @@ export interface DemandStatus {
 /** Held while a distributed lock is acquired. Use as async context manager. */
 /**
  * Outcome of a consensus-backed write (`consistentSet`, `crossGroupPropose`). The commit is
- * cluster-wide — the call resolves only after quorum. `persisted` reports whether the committed
- * slot also reached **the gateway node's own stable storage** (its WAL append is forced to
- * fdatasync in every sync mode): `true` = on disk there; `false` = committed and applied, but
- * that node's WAL append failed (writer stopped / disk error — logged at error there; recovered
- * from peers by anti-entropy after a restart — treat a run of `false` as a disk fault on the node
- * you are talking to); `null` = the gateway predates v2.4.2 and did not report the field.
+ * cluster-wide — the call resolves only after quorum, and rejects on a failed commit.
  *
- * `persisted` folds two states into `true` — *on disk* and *nothing was promised* (no persistence
- * configured on that node). `localDurability` (v2.8.0, the receipt vocabulary of
- * `docs/design/contracts-receipts.md`) separates them with the same names the Rust
- * `LocalDurability` uses; `localDurabilityError` is set only for `"failed"`; both are `null` when
- * the gateway predates v2.8.0.
+ * `localDurability` says what the commit established on **the gateway node's own disk**, in the
+ * names the Rust `LocalDurability` uses ({@link LocalDurability}). `"not_configured"` (no
+ * persistence on that node: nothing was promised) and `"failed"` (committed and applied, durability
+ * there not established; `localDurabilityError` says why, and a run of them is a disk fault on the
+ * node you are talking to) are different answers; only `"on_disk"` establishes durability. Both
+ * fields are `null` when the gateway did not say (older than v2.8.0).
+ *
+ * There is no `persisted` field (removed for gateway 3.0.0): it was `true` both for *on disk* and
+ * for *nothing was promised*. In plain JavaScript a leftover `result.persisted` reads `undefined`.
  */
 export interface CommitResult {
-  persisted: boolean | null;
   localDurability: LocalDurability | null;
   localDurabilityError: string | null;
 }
