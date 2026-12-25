@@ -59,7 +59,7 @@ every node that reads it.
 
 [`examples/eve_weather/run_client_grant.mjs`](../../examples/eve_weather/run_client_grant.mjs) runs a service end to
 end on three nodes, the gateway the `mycelium` binary with `[authority]`. It issues and publishes the service's
-certificate, asks for a grant on Eve's weather tool, has the treasurer issue it, calls under it through `McpClient`
+certificate, asks for a grant on Eve's weather tool, has the treasurer issue it with a decision signed under its own certificate, calls under it through `McpClient`
 with a `ClientSigner`, restarts the gateway and calls under a second grant, revokes a third, and supersedes the key.
 The [example index](../../examples/README.md#the-capability-matrix) lists its tool's provider,
 [`eve_fleet_node`](../../examples/README.md#the-capability-matrix) ([`examples/eve_fleet_node.rs`](../../examples/eve_fleet_node.rs)). It ends with

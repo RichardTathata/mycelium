@@ -3855,9 +3855,9 @@ Items found while building a row that the row does not own. Each names its home,
     signed issue on a request this process minted after its start, under this start's tag, naming exactly what was
     minted, is now admitted past the fence and counted (`fence_lifted_minted_here`). **Not built:** a request created
     on another node (an agent on a member, decided at a gateway elsewhere) stays fenced for the drift bound after the
-    gateway's start where it cannot remember; closing it needs the requesting node to sign its request. Still to come
-    under #1068: the eve-fleet smoke signing its treasurer's decisions and revocation (PR 2), then the refusal itself
-    (PR 3, the release after).
+    gateway's start where it cannot remember; closing it needs the requesting node to sign its request. The
+    eve-fleet smoke signs its treasurer's decisions and revocation, and fails if the gateway counts one unsigned
+    (PR 2, 2026-12-25). Still to come under #1068: the refusal itself (PR 3).
 - **O7 · The private Cedar adapter's re-pin on I3** *(delivered 2026-11-12, private #34, merge `7491e61`, head
   `56b7798d`; I3's exit "the Cedar re-pin with a refusal case", moved when I3 closed)*. The private adapter pins the
   substrate by release tag only; v2.40.0 is the first tag carrying I3. Its three promises:
