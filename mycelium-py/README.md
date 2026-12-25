@@ -193,7 +193,7 @@ See [guide 10 — Declaring a unit file](../docs/guide/10-language-bridges.md#de
 
 Fires a signal into the mesh.
 
-- `scope`: `"cluster"` (default), `"group:NAME"`, or `"node:IP:PORT"` (`"system"` is a deprecated alias for `"cluster"`)
+- `scope`: `"cluster"` (default), `"group:NAME"`, or `"node:IP:PORT"`
 - Returns `True` if queued for gossip; `False` if the gossip shard was full (local delivery still occurred).
 
 #### `on_signal(kind) → AsyncIterator[Signal]`

@@ -91,7 +91,7 @@ stem reads, refuses by name (422) what an SDK agent cannot hold — `[hosts]`, `
 `[[activation]]`, `[[serve]]` — and holds the rest under one handle with the lease above
 (`declare_from` in `mycelium-py`, `declareUnits` in `mycelium-ts`). **Publishing an artifact is a
 separate door with its own scope:** `POST /gateway/artifacts/publish` (`artifact:publish`, served by
-`mycelium-wasm-host`'s `artifact_router`, feature `gateway`, plan A3) adds a signed entry to the
+`mycelium-wasm-host`'s `artifact_router_with_bindings`, feature `gateway`, plan A3) adds a signed entry to the
 library's manifest; the operator's walk is [artifacts](../../operations/artifacts.md) and the scope
 row is in [rbac](../../operations/rbac.md).
 

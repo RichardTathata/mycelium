@@ -198,11 +198,6 @@ pub enum PolicyViolation {
     ToolBudgetExceeded,
     ToolNotAllowed(String),
     ToolDenied(String),
-    /// Never produced: `await_approval` returns `Ok` on silence — the veto mode approves an absent supervisor.
-    /// Kept so a `match` on the 2.x line compiles; the grant mode's refusal on silence is
-    /// [`GrantNotPresented`](Self::GrantNotPresented) (`deprecations.md` §59).
-    #[deprecated(since = "2.38.0", note = "never produced: the veto mode approves on silence; the grant mode refuses with GrantNotPresented")]
-    ApprovalTimedOut(String),
     ApprovalVetoed(String),
     /// A tool in `require_grant_for` was invoked and no grant was presented within the window — or `transition`
     /// was called with no arguments to bind (adopter-surface X3). Default-deny: silence refuses.
@@ -219,8 +214,6 @@ impl std::fmt::Display for PolicyViolation {
             PolicyViolation::ToolBudgetExceeded           => write!(f, "tool budget exceeded"),
             PolicyViolation::ToolNotAllowed(t)            => write!(f, "tool not in allow-list: {t}"),
             PolicyViolation::ToolDenied(t)                => write!(f, "tool is denied: {t}"),
-            #[allow(deprecated)]
-            PolicyViolation::ApprovalTimedOut(t)          => write!(f, "approval timed out for: {t}"),
             PolicyViolation::ApprovalVetoed(t)            => write!(f, "approval vetoed for: {t}"),
             PolicyViolation::GrantNotPresented(t)         => write!(f, "no grant presented for: {t}"),
             PolicyViolation::GrantRefused(why)            => write!(f, "grant refused: {why}"),
@@ -247,8 +240,6 @@ pub struct AgentStateMachine {
     turn_count:     AtomicUsize,
     /// Incremented on every `→ Invoking` transition; reset on Done/Failed/Idle.
     call_count:     AtomicUsize,
-    /// Task identifier used to namespace `agent/{node}/task/{id}/turn|calls` KV keys.
-    task_id:        Mutex<Arc<str>>,
     /// Back-reference used by the state-timeout executor task to call `transition`.
     weak_self:      Weak<Self>,
     /// Handle for the active state-timeout task; replaced on every committed transition.
@@ -263,7 +254,6 @@ impl AgentStateMachine {
             current:        Mutex::new(ExecutionState::Idle),
             turn_count:     AtomicUsize::new(0),
             call_count:     AtomicUsize::new(0),
-            task_id:        Mutex::new(Arc::from("current")),
             weak_self:      Weak::clone(weak),
             timeout_handle: Mutex::new(None),
         });
@@ -284,16 +274,6 @@ impl AgentStateMachine {
     /// Read a snapshot of the current policy.
     pub fn policy(&self) -> AgentPolicy {
         self.policy.read().clone()
-    }
-
-    /// Set the task identifier used in the gossip KV counter keys
-    /// (`agent/{node}/task/{id}/turn` and `agent/{node}/task/{id}/calls`).
-    ///
-    /// Call before transitioning to `Planning` to namespace a new task's counters.
-    /// Defaults to `"current"` if never set.
-    #[deprecated(since = "2.33.0", note = "no caller, test, SDK or document in the repository references it (post-360 hardening row J, 2026-10-12); kept on the 2.x line — open an issue if you use it and it will be undeprecated")]
-    pub fn set_task_id(&self, id: impl Into<Arc<str>>) {
-        *self.task_id.lock() = id.into();
     }
 
     /// Current state — O(1) in-memory read.
@@ -878,8 +858,7 @@ impl AgentStateMachine {
     }
 
     fn write_counter_kv(&self, suffix: &str, value: usize) {
-        let task_id = self.task_id.lock().clone();
-        let key: Arc<str> = format!("agent/{}/task/{}/{}", self.ctx.node_id, task_id, suffix).into();
+        let key: Arc<str> = format!("agent/{}/task/current/{}", self.ctx.node_id, suffix).into();
         self.write_own(key, Bytes::from(value.to_string()));
     }
 

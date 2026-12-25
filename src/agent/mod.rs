@@ -20,7 +20,6 @@ use tokio::{sync::{mpsc, watch}, task::JoinSet};
 pub(crate) mod lifecycle;
 mod introspect;
 mod topology;
-pub(crate) mod kv_quorum;
 pub(crate) mod replica_sync;
 mod kv_quorum_ext;
 // kv_handle + mesh_handle moved to mycelium-core (v2 M3); the GossipAgent-driven
@@ -550,8 +549,6 @@ pub use audit::{checkpoint_key, AuditCheckpoint, SignedAuditCheckpoint, AUDIT_CH
 pub use transparency::{leaf_hash, merkle_root, verify_inclusion, ProofStep};
 #[cfg(feature = "compliance")]
 pub use oidc::OidcConfig;
-pub use kv_quorum::QuorumError;
-pub use kv_quorum_ext::KvQuorumExt;
 pub use mycelium_core::{KvHandle, LogEntry, MeshHandle};
 pub use overlay_reliable::AckResult;
 pub use sharding::ShardError;

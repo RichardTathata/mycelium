@@ -11,6 +11,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
+- **The plain items 2.x deprecated** (`deprecations.md` §260): `system_propose` and the `"system"` scope, `KvQuorumExt` /
+  `set_with_min_acks`, `kv_require_signed_frames`, `publish_field`, `signed_agent_facts`, `provision_for`,
+  `resolve_trusted`, `artifact_router`, `unbound_installs`, `ApprovalTimedOut`, and the unused
+  items of §37 but `with_credential_lifetime`, which is kept. **Source breaks**, each named by the compiler; the scope
+  string answers HTTP 400.
 - **Breaking: a gateway never makes a client's call as itself.** `GatewayCallerProfile` and
   `GossipConfig::gateway_caller_profile` are removed, with the `legacy` mode (`deprecations.md` §261, §5): a
   client's call through a door that dispatches carries that client's caller context, or is refused. A node whose file or

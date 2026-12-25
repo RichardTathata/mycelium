@@ -79,7 +79,7 @@ pub struct TransportBounds {
     /// `kv_unsigned_frames_accepted`; the refusals are [`Self::kv_unsigned_refused`].
     pub kv_unsigned_accepted: AtomicU64,
     /// Unsigned KV `Data` frames this TLS node refused — every one but a self-authenticating identity
-    /// or certificate record, since row F2 whatever `kv_require_signed_frames` says.
+    /// or certificate record.
     /// `GET /stats` `kv_unsigned_frames_refused`.
     pub kv_unsigned_refused: AtomicU64,
     /// KV `SignedData` frames refused because they carry a bare (pre-2.33) signature that verifies only

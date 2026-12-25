@@ -58,7 +58,7 @@ async def main() -> None:
               f"(providers={status.providers}, requirers={status.requirers})")
 
         # Emit a signal to the mesh to announce readiness.
-        agent.emit("planner.ready", json.dumps({"lang": "python"}).encode(), scope="system")
+        agent.emit("planner.ready", json.dumps({"lang": "python"}).encode(), scope="cluster")
         print("[mesh] emitted planner.ready")
 
         # Listen for incoming planning requests.

@@ -11,39 +11,6 @@ use std::sync::{
 use tokio::sync::watch;
 use tracing::warn;
 
-/// Core-side observer of quorum-ack evidence for a key — the Layer-I hook for the
-/// consistency overlay. `apply_and_notify` calls [`observe`](QuorumObserver::observe)
-/// on each registered observer for every incoming update on the tracked key. The
-/// upper `kv_quorum` layer implements this on its `QuorumAckTracker`; core holds only
-/// the trait object, never the concrete type ("consistency as a service": the overlay
-/// lives above; core provides the notification mechanism, not the ack-counting law).
-pub trait QuorumObserver: Send + Sync {
-    /// Record that `sender` (an `id_hash`) confirmed the tracked key at `timestamp`.
-    ///
-    /// `sender` is the update's **originating** node, preserved unchanged across every
-    /// forwarding hop — not the peer that relayed it. That distinction is what
-    /// [`observe_update`](Self::observe_update) exists to make visible; see its note.
-    fn observe(&self, sender: u64, timestamp: u64);
-
-    /// Record an observation carrying the update's **identity**: its origin, HLC stamp,
-    /// dedup nonce, and the [`content_hash`](crate::receipt::content_hash) of the payload
-    /// that was applied.
-    ///
-    /// `apply_and_notify` calls this; the default delegates to [`observe`](Self::observe)
-    /// so implementations written before the contracts axis keep compiling and behaving
-    /// exactly as they did. An observer that needs to tell *this* payload from a newer
-    /// overwrite of the same key overrides it (contracts axis item 1 PR 4a).
-    fn observe_update(&self, sender: u64, timestamp: u64, nonce: u64, content_hash: u64) {
-        let _ = (nonce, content_hash);
-        self.observe(sender, timestamp);
-    }
-}
-
-/// Copy-on-write list of quorum observers for one key, stored in
-/// [`KvStore::quorum_trackers`]. `kv_quorum`'s install/remove replace it atomically
-/// via `compute`, so `apply_and_notify` reads a coherent snapshot in one lookup.
-pub type QuorumTrackerList = Arc<Vec<Arc<dyn QuorumObserver>>>;
-
 /// Layer II watch-channel map. Maps a key to a `watch::Sender` that fires whenever
 /// the key's value changes in the store. Written by `GossipAgent::subscribe` (Layer II)
 /// and notified by `apply_and_notify` (Layer I/II bridge). Co-located in `KvState`
@@ -138,12 +105,6 @@ pub struct KvStore {
     /// `cap/{node_id}/locality/self` writes. Used on hot gossip-forwarding paths
     /// (locality-aware fan-out scoring) without re-decoding the KV entry per message.
     pub peer_localities: Arc<papaya::HashMap<NodeId, LocalityPath>>,
-    /// Per-key durability trackers installed by `set_with_min_acks`. Each key
-    /// holds a copy-on-write *list* so concurrent same-key callers coexist;
-    /// `apply_and_notify` calls `observe(sender, timestamp)` on every tracker
-    /// in the list for every incoming update. Mutate only via
-    /// `kv_quorum::{install_tracker, remove_tracker}`.
-    pub quorum_trackers: Arc<papaya::HashMap<Arc<str>, QuorumTrackerList>>,
 }
 
 /// Bundled KV-path state shared across connection handlers, consensus tasks,
@@ -225,7 +186,6 @@ impl KvState {
                 prefix_predicate_watchers: Arc::new(papaya::HashMap::new()),
                 next_pred_watcher_id:      Arc::new(AtomicU64::new(0)),
                 peer_localities:           Arc::new(papaya::HashMap::new()),
-                quorum_trackers:           Arc::new(papaya::HashMap::new()),
             },
             subscriptions: Arc::new(papaya::HashMap::new()),
         })
@@ -1134,18 +1094,6 @@ fn apply_and_notify_inner(kv: &KvState, update: &GossipUpdate, slot_held: bool) 
                 _ => Operation::Abort(()),
             });
         }
-        // Notify all in-flight set_with_min_acks waiters tracking this key
-        // (concurrent same-key callers each hold their own tracker).
-        if let Some(trackers) = kv.quorum_trackers.pin().get(&update.key) {
-            // Hash once for the whole list, and only when someone is actually tracking
-            // this key — the overwhelming majority of updates have no tracker.
-            let content = crate::receipt::content_hash(
-                update.key.as_ref(), update.value.as_ref(), update.is_tombstone,
-            );
-            for tracker in trackers.iter() {
-                tracker.observe_update(update.sender, update.timestamp, update.nonce, content);
-            }
-        }
         #[cfg(feature = "metrics")]
         set_entry_gauges(kv);
     }
@@ -1866,10 +1814,6 @@ mod tests {
             .filter(|(k, v)| k.starts_with("log/s/") && v.data.is_some()).count();
         assert_eq!(live, 2, "both same-HLC cross-node appends must survive (no key collision)");
     }
-
-    // `concurrent_quorum_trackers_coexist_and_remove_only_self` moved to the upper
-    // crate (`agent::kv_quorum` tests) with the quorum overlay — it exercises
-    // `install_tracker`/`remove_tracker`, which live there (ROADMAP §v2.0 M1 Stage 3b).
 
     /// Concurrent-stress coverage for `apply_and_notify` beyond the single
     /// tombstone/insert pair (M2 Run-18 improvement target #2): 8 threads of

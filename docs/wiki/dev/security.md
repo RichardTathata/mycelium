@@ -163,7 +163,7 @@ soft-state advertiser), so a refusal would have dropped a fleet's own traffic. E
 `framing::local_kv_wire_msg`, `scripts/check-signed-dispatch.sh` keeps a bare dispatch from returning, and
 `kv_require_signed_frames` refused the frame (default off for 2.33.0: applied and counted as
 `kv_unsigned_frames_accepted`). **Row F2 flipped it:** a TLS node refuses an unsigned frame and a bare KV signature
-whatever the setting says, the setting is a retired no-op, and the two window counters stay at zero
+with no setting to change it (the setting went at 3.0.0), and the two window counters stay at zero
 (`deprecations.md` §40); the two self-authenticating records (sealed identity, CA-verified certificate) stay exempt. The review's first finding was worse than the unsigned
 frame: a **signed** frame's `signer` was never bound to its `sender`, so a member's own valid signature carried a
 write attributed to anyone — now refused (`kv_signer_mismatch`). Anti-entropy is the stated residual — a
@@ -1136,11 +1136,11 @@ substrate prevents (the guest is foreign code in the node's process — `myceliu
   left live installs serving — **closed by SR7** (2026-12-20): after a provisioner's first round `require_provenance`
   and `require_reviewers` are refused by name (`TrustListError::FixedAfterFirstRound`, `fixed_after_first_round`), so a
   library's list is fixed for the process as a stem's is, and a change of list is a new `Provisioner` (in process, with
-  an availability gap while it re-installs, or on restart), which re-decides; `WasmHost::provision_for` and the hand-wired install the operations guide shows chose before they
-  checked — **closed by SR8** (2026-12-20): `InstallableCatalog::resolve_trusted(filter, trusted, reviewers)` keeps only
+  an availability gap while it re-installs, or on restart), which re-decides; a hand-wired install chose before it
+  checked — **closed by SR8** (2026-12-20): `InstallableCatalog::resolve_bound(filter, trusted, bindings, reviewers)` keeps only
   lines whose provenance verifies and that are loadable, and none in a `.shadow` or substrate name, before it takes the
   cheapest (an empty trust list chooses nothing), so a member's cheaper unsigned line is never the one chosen; the guide
-  and the coop demos choose through it, `provision_for` is deprecated (removed at 3.0.0) and `resolve_best` is
+  and the coop demos choose through it, the unchecked host method went at 3.0.0, and `resolve_best` is
   documented as checking nothing; substrate namespaces were closed unevenly — **closed by SR9** (2026-12-19): a catalogue line in
   `llm-meta`, `schedule`, `prov-shed`, `artifact` or `locality` (`SUBSTRATE_NAMESPACES`), or claiming a plumbing mark
   (`is_plumbing_capability`: `{x}.primary` and its kin, a provisioning tier, `reason/blob-cache`; `src/capability.rs`),

@@ -816,7 +816,7 @@ export class MyceliumAgent {
 
   /**
    * Fires a signal into the mesh.
-   * @param scope `"cluster"` (every node; default), `"group:NAME"`, or `"node:IP:PORT"`. `"system"` is a deprecated alias.
+   * @param scope `"cluster"` (every node; default), `"group:NAME"`, or `"node:IP:PORT"`.
    * @returns the gateway's `ok`: `true` when the signal was handed to local delivery and queued for
    *   gossip fan-out; `false` when the gossip queue was full (local delivery still occurred). It does
    *   not say any subscriber ran.

@@ -565,7 +565,7 @@
       "tests": [
         "test_two_node_propagation",
         "lww_equal_timestamp_concurrent_data_converges",
-        "an_unsigned_data_frame_is_refused_whatever_the_setting_says",
+        "an_unsigned_data_frame_is_refused",
         "a_bare_2_32_kv_signature_is_refused",
         "codec_matches_golden_wire_bytes"
       ],

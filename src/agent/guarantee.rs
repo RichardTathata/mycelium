@@ -988,11 +988,11 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               { let _ = c; Resolution::NotInBuild { feature: "tls" } }
           }),
         // Rev 2 (post-360 plan row F2): the refusal is unconditional under `[tls]` — rev 1 resolved on
-        // `kv_require_signed_frames`, row F's one-release opt-in, now a retired no-op — and it covers a
+        // row F's one-release opt-in setting, since removed — and it covers a
         // bare (pre-2.33) KV signature as well as an unsigned frame.
         g("mesh.signed_writes", 2, "transport", Node,
           "an unsigned KV write frame, or one signed in the bare pre-2.33 form, is refused (a self-authenticating sealed identity record or CA-verified certificate record excepted), so a member cannot write as another by not signing — anti-entropy state replies excepted, and another member's identity stays writable under the writer's own signature unless `require_identity_proofs`",
-          "`tls`; `[tls]` (unconditional since post-360 row F2; `kv_require_signed_frames` is retired)",
+          "`tls`; `[tls]` (unconditional)",
           &["connection::handle_connection (Data arm)", "connection::handle_connection (SignedData arm)"], "docs/guide/deprecations.md",
           always,
           |c| {
@@ -1555,7 +1555,7 @@ mod tests {
     }
 
     /// **`mesh.signed_writes` is enforced wherever `[tls]` is** (post-360 plan row F2): the refusal of an
-    /// unsigned KV frame no longer waits on `kv_require_signed_frames`, so the guarantee resolves on the
+    /// unsigned KV frame waits on no setting, so the guarantee resolves on the
     /// transport alone. Seen failing first on 4251d50a: `not_configured` under `[tls]` with the default.
     #[cfg(feature = "tls")]
     #[test]

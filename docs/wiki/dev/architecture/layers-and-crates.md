@@ -60,5 +60,5 @@ The former 22-field God Object is split: `mycelium_core::CoreCtx`
 `task_handles`, `spawn_task`, `soft_state_advertised`); `src/agent/mod.rs::TaskCtx` holds
 `core: Arc<CoreCtx>` plus Layer III+ fields (`rpc_pending`, `commit_conflicts`,
 `audit_chain`, LLM state…) and `Deref`s to core, so `ctx.<core-field>` call sites are
-unchanged. The three core↔upper couplings are `None`-safe hooks (`reply_interceptor`,
-`QuorumObserver`, `SnapshotDeferHook`) — pure-core embeds run without them.
+unchanged. The two core↔upper couplings are `None`-safe hooks (`reply_interceptor`,
+`SnapshotDeferHook`) — pure-core embeds run without them.
