@@ -323,9 +323,6 @@ impl MeshArtifactSource {
     }
 }
 
-impl MeshArtifactSource {
-}
-
 impl ArtifactSource for MeshArtifactSource {
     fn fetch(&self, id: &ArtifactId) -> Option<Bytes> {
         self.cache.lock().unwrap().get(id).cloned()

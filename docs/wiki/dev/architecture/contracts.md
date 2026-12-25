@@ -7,8 +7,7 @@ crate: [companions/effects.md](../companions/effects.md)
 
 Canon: `mycelium-core/src/receipt.rs` (the vocabulary), `mycelium-core/src/kv_handle.rs` (the
 verbs), `mycelium-core/src/ops.rs` (`kv_set_with_receipt`, `kv_set_requiring_sync`),
-`src/agent/kv_quorum_ext.rs` (`set_with_replica_sync`), `src/agent/kv_quorum.rs` (the tracker and
-its floor tests).
+`src/agent/kv_quorum_ext.rs` (`set_with_replica_sync`).
 
 ## Why this page exists
 
@@ -65,7 +64,7 @@ SDKs raise a *distinct exception type* for it so it cannot be caught alongside o
 
 ## The floor is how a meaning gets changed
 
-`src/agent/kv_quorum.rs::floor_tests` and the golden on-disk fixtures under
+The `floor_*` tests and the golden on-disk fixtures under
 `tests/fixtures/persistence/` (replayed by
 `persistence.rs::golden_fixture_replays_every_released_on_disk_format`) are **executable pins of
 what today's acknowledgements mean**. The discipline they exist for is visible in their own

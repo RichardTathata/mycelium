@@ -105,19 +105,21 @@ pub trait SemanticLinter: Send + Sync {
     async fn lint(&self, pages: &[Page]) -> Vec<LintFinding>;
 }
 
+/// The most tokens one answer may take.
+const MAX_TOKENS: u32 = 1024;
+
 /// A cross-section self-consistency check via a [`mycelium::LlmBackend`]: render the corpus, ask the
 /// model for contradictions, one finding per reported line. A backend error yields no findings — a lint
 /// outage is silent, never a failure (detection is advisory).
 #[cfg(feature = "llm")]
 pub struct LlmSemanticLinter {
     backend:    std::sync::Arc<dyn mycelium::LlmBackend>,
-    max_tokens: u32,
 }
 
 #[cfg(feature = "llm")]
 impl LlmSemanticLinter {
     pub fn new(backend: std::sync::Arc<dyn mycelium::LlmBackend>) -> Self {
-        Self { backend, max_tokens: 1024 }
+        Self { backend }
     }
 
     const SYSTEM: &'static str = "You are auditing a group's shared wiki for self-consistency. You are \
@@ -141,7 +143,7 @@ impl LlmSemanticLinter {
 impl SemanticLinter for LlmSemanticLinter {
     async fn lint(&self, pages: &[Page]) -> Vec<LintFinding> {
         let corpus = Self::render_corpus(pages);
-        match self.backend.complete(Self::SYSTEM, &corpus, self.max_tokens, 0.0).await {
+        match self.backend.complete(Self::SYSTEM, &corpus, MAX_TOKENS, 0.0).await {
             Ok(r) => r.output.lines()
                 .map(str::trim)
                 .filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("none"))

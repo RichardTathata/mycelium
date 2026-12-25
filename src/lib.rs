@@ -130,8 +130,8 @@
 //! | `tools/{name}/{node}`              | Layer IV MCP tool registrations (value: JSON Schema bytes). Written by the node only — `register_mcp_tool*`, a bridge, a hosted component, or a gateway client's `POST /gateway/mcp/provide` stream (scope `mcp:provide`, #974), which the node registers for the client, marks `x-mycelium-gateway-hosted` (callable only through that node's gateway) and withdraws when the stream ends; the raw KV routes refuse the prefix (§19) |
 //! | `agent/{node}/state`               | Layer V agent state machine — current state string (gossips to mesh) |
 //! | `agent/{node}/policy`              | Layer V serialised AgentPolicy (readable by monitors/supervisors) |
-//! | `agent/{node}/task/{id}/turn`      | Layer V turn counter for `max_turns` enforcement              |
-//! | `agent/{node}/task/{id}/calls`     | Layer V tool-call counter for `tool_budget` enforcement       |
+//! | `agent/{node}/task/current/turn`   | Layer V turn counter for `max_turns` enforcement              |
+//! | `agent/{node}/task/current/calls`  | Layer V tool-call counter for `tool_budget` enforcement       |
 //! | `grant/{agent}/{request}`          | adopter-surface X3 — a grant request the agent's state machine wrote (tool, arguments digest and rendering, policy revision, expiry); route-owned: the raw KV routes refuse the prefix, to read as to write, and leave its names out of the listing. Unsigned: a decision names its tool, resource, digest and expiry (`Shown`, identity-and-lifecycle I7-S), and the addressed node refuses one this record contradicts, and a record that disagrees with itself |
 //! | `grant/{agent}/{request}/issued`   | the signed grant (`SignedMandateGrant`, scope `grant:{request}`) written by `POST /gateway/grants/{agent}/{request}` (`grant:issue`) |
 //! | `grant/{agent}/{request}/refused`  | a supervisor's refusal, with the issuer and reason |

@@ -241,7 +241,6 @@ pub struct AgentStateMachine {
     /// Incremented on every `→ Invoking` transition; reset on Done/Failed/Idle.
     call_count:     AtomicUsize,
     /// Task identifier used to namespace `agent/{node}/task/{id}/turn|calls` KV keys.
-    task_id:        Mutex<Arc<str>>,
     /// Back-reference used by the state-timeout executor task to call `transition`.
     weak_self:      Weak<Self>,
     /// Handle for the active state-timeout task; replaced on every committed transition.
@@ -256,7 +255,6 @@ impl AgentStateMachine {
             current:        Mutex::new(ExecutionState::Idle),
             turn_count:     AtomicUsize::new(0),
             call_count:     AtomicUsize::new(0),
-            task_id:        Mutex::new(Arc::from("current")),
             weak_self:      Weak::clone(weak),
             timeout_handle: Mutex::new(None),
         });
@@ -861,8 +859,7 @@ impl AgentStateMachine {
     }
 
     fn write_counter_kv(&self, suffix: &str, value: usize) {
-        let task_id = self.task_id.lock().clone();
-        let key: Arc<str> = format!("agent/{}/task/{}/{}", self.ctx.node_id, task_id, suffix).into();
+        let key: Arc<str> = format!("agent/{}/task/current/{}", self.ctx.node_id, suffix).into();
         self.write_own(key, Bytes::from(value.to_string()));
     }
 

@@ -6011,11 +6011,8 @@ mod tests {
         assert!(prov.is_hosted(&first_bytes) && !prov.is_hosted(&second_bytes), "the bound key's line, not the unbound one's");
         agent.shutdown().await;
 
-        // The hand-wired chooser: no binding chooses nothing; the deprecated no-binding chooser likewise.
+        // The hand-wired chooser: no binding chooses nothing.
         assert_eq!(catalog.resolve_bound(&filter, &trusted, &PublisherBindings::new(), &[]), None, "resolve_bound chose an unbound key's line");
-        #[allow(deprecated)]
-        let none = catalog.resolve_bound(&filter, &trusted, &PublisherBindings::new(), &[]);
-        assert_eq!(none, None, "with no binding, every trusted key is unbound");
 
         // The gateway's publish route: 403 namespace_not_bound, nothing written.
         #[cfg(feature = "gateway")]

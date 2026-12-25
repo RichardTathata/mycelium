@@ -350,6 +350,13 @@ impl FederationClient {
         self.egress.get().is_none_or(|p| p.permits_url(base_url))
     }
 
+    /// How long a minted credential is valid for (60 s unless set). Must be within the partner's
+    /// `CallPolicy::max_lifetime` or every call is refused `LifetimeTooLong`.
+    pub fn with_credential_lifetime(mut self, lifetime: Duration) -> Self {
+        self.credential_lifetime = lifetime;
+        self
+    }
+
     /// Require every catalogue to be signed under the partner's key (item 2 PR 10a). An unsigned,
     /// forged, misaddressed or wrong-domain catalogue is refused and leaves the link `Down`.
     pub fn with_partner_key(mut self, key: [u8; 32]) -> Self {
@@ -788,6 +795,25 @@ mod issue_time_tests {
         assert!(minted.windows(2).all(|w| w[1].issued_at_ms > w[0].issued_at_ms), "issue times strictly increase");
         let signed: std::collections::HashSet<String> = minted.iter().map(PresentedCall::to_header_value).collect();
         assert_eq!(signed.len(), 1_000, "no two credentials are the same signed bytes");
+    }
+
+    /// **A client can meet a partner that honours only short credentials**: what it mints claims the lifetime it was set,
+    /// 60 s unless set. Without the setter, a partner whose `CallPolicy::max_lifetime` is under 60 s refuses every call
+    /// (`LifetimeTooLong`).
+    #[test]
+    fn a_minted_credential_claims_the_lifetime_the_client_was_given() {
+        let client = || FederationClient::new(
+            DomainId::new("beta.example").unwrap(),
+            "svc/billing",
+            ed25519_dalek::SigningKey::from_bytes(&[3; 32]),
+            DomainId::new("alpha.example").unwrap(),
+            vec![GatewayEndpoint { id: "gw".into(), base_url: "https://127.0.0.1:1".into() }],
+            1,
+            Duration::from_secs(30),
+        );
+        let claims = |c: FederationClient| { let p = c.present("svc/billing", "demo/whoami", None); p.expires_at_ms - p.issued_at_ms };
+        assert_eq!(claims(client()), 60_000, "the default");
+        assert_eq!(claims(client().with_credential_lifetime(Duration::from_secs(20))), 20_000, "the lifetime set");
     }
 
     /// **Two clients of one domain never mint one credential** (#696's review). Same origin, same

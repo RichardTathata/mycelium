@@ -162,7 +162,7 @@ soft-state advertiser), so a refusal would have dropped a fleet's own traffic. E
 `framing::local_kv_wire_msg`, `scripts/check-signed-dispatch.sh` keeps a bare dispatch from returning, and
 `kv_require_signed_frames` refused the frame (default off for 2.33.0: applied and counted as
 `kv_unsigned_frames_accepted`). **Row F2 flipped it:** a TLS node refuses an unsigned frame and a bare KV signature
-whatever the setting says, the setting is a retired no-op, and the two window counters stay at zero
+with no setting to change it (the setting went at 3.0.0), and the two window counters stay at zero
 (`deprecations.md` §40); the two self-authenticating records (sealed identity, CA-verified certificate) stay exempt. The review's first finding was worse than the unsigned
 frame: a **signed** frame's `signer` was never bound to its `sender`, so a member's own valid signature carried a
 write attributed to anyone — now refused (`kv_signer_mismatch`). Anti-entropy is the stated residual — a

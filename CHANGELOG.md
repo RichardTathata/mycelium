@@ -13,7 +13,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The plain items 2.x deprecated** (`deprecations.md` §260): `system_propose` and the `"system"` scope, `KvQuorumExt` /
   `set_with_min_acks`, `kv_require_signed_frames`, `publish_field`, `signed_agent_facts`, `provision_for`,
-  `resolve_trusted`, `artifact_router`, `unbound_installs`, `ApprovalTimedOut`, and the unused items of §37. **Source
+  `resolve_trusted`, `artifact_router`, `unbound_installs`, `ApprovalTimedOut`, and the unused items of §37 but `with_credential_lifetime`, which is kept. **Source
   breaks**, each named by the compiler; the scope string answers HTTP 400.
 
 ## [2.46.0] — 2026-12-25

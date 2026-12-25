@@ -94,11 +94,11 @@ taken:
   a busy or degraded peer answers *not established* for any record, never *persisted* for the wrong
   one.
 
-The verb moved up a layer to get there. `set_with_min_acks` is an extension trait on `KvHandle`,
+The verb moved up a layer to get there. `set_with_min_acks` was an extension trait on `KvHandle`,
 which holds only `CoreCtx` — and core knows nothing about RPC, deliberately. "Consistency as a
 service, not a foundation" had put the verb one layer *below* the protocol it needed. The
 replacement, `GossipAgent::set_with_replica_sync`, lives where both halves are reachable and returns
-a receipt naming who answered; the old verb is `#[deprecated]` and still cannot succeed.
+a receipt naming who answered; the old verb went at 3.0.0.
 
 The PR 4a pin was replaced by `a_peer_holding_the_write_acknowledges_it`, in the open, which is what
 that pin existed for.
@@ -213,9 +213,8 @@ the same way on new verbs (`set_with_receipt`, …). `ConsensusResult::Committed
 **unchanged in shape**; `persisted` is documented as the collapsed bool and `#[deprecated]` in favour of
 the receipt API; the gateway JSON gains `"local_durability"` beside `"persisted"` (JSON is additive-safe);
 the SDKs expose the new state (they already model absence). Adding the field to the variant itself is
-scheduled for the `3.0.0` ledger with the removal of `persisted` (§6.6). `set_with_min_acks` keeps its
-signature; its *meaning* tightens in PR 4a (exact identity) with the `>=` behaviour kept behind a legacy
-flag until then.
+scheduled for the `3.0.0` ledger with the removal of `persisted` (§6.6). `set_with_min_acks` kept its
+signature on 2.x and went at 3.0.0.
 
 > **Landed 2026-09-18 (PR 7, gateway/SDK parity).** The two consensus-backed gateway verbs
 > (`overlay/consistent/set`, `cross_group_propose`) answer `"local_durability"` beside `"persisted"`,

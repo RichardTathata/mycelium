@@ -180,6 +180,9 @@ impl Reconciler for DirectReconciler {
 
 // ── the LLM curator (feature `llm`) ─────────────────────────────────────────────
 
+/// The most tokens one answer may take.
+const MAX_TOKENS: u32 = 2048;
+
 /// A real 3-way merge via a [`mycelium::LlmBackend`]. The LLM curates the section **body**; the heading
 /// and attributes are merged structurally (code-controlled — the model does not get to invent join
 /// keys). Any backend error → [`DirectReconciler`]'s append-merge, so an LLM outage degrades curation
@@ -187,13 +190,12 @@ impl Reconciler for DirectReconciler {
 #[cfg(feature = "llm")]
 pub struct LlmReconciler {
     backend:    std::sync::Arc<dyn mycelium::LlmBackend>,
-    max_tokens: u32,
 }
 
 #[cfg(feature = "llm")]
 impl LlmReconciler {
     pub fn new(backend: std::sync::Arc<dyn mycelium::LlmBackend>) -> Self {
-        Self { backend, max_tokens: 2048 }
+        Self { backend }
     }
 
     /// The curator's system prompt — merge, don't rewrite; preserve meaning; body only.
@@ -223,7 +225,7 @@ impl Reconciler for LlmReconciler {
         &self, _page: &str, section: &SectionId, current: Option<&Section>, proposals: &[ProposalEdit],
     ) -> Reconciled {
         let user = Self::user_prompt(section, current, proposals);
-        match self.backend.complete(Self::SYSTEM, &user, self.max_tokens, 0.2).await {
+        match self.backend.complete(Self::SYSTEM, &user, MAX_TOKENS, 0.2).await {
             Ok(r) => Reconciled {
                 heading:    merge_heading(current, proposals),
                 body:       strip_blank_lines(&r.output).to_string(), // as the append-merge stores (ER42)
