@@ -14,4 +14,4 @@ warning and the three places that branched on it (the dispatch, `promises_envelo
   envelope, unchanged by this removal. Open: whether those should carry the client.
 
 Pages: `security.md`, `docs/features/gateway-caller-identity.md`, `docs/operations/rbac.md` §7, `deprecations.md`
-§TBD-caller.
+§261.

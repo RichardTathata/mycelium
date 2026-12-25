@@ -26,7 +26,7 @@ the notice.
 | 2 | `cluster_name` as an isolation boundary | — | `DomainId` (item 2) | No — it stays as a display label |
 | 3 | the inferred `>=` ack in `set_with_min_acks` | — | exact-identity (`content_hash`) ack | **Yes** — `#[deprecated]` *(resolved 2026-09-15)* |
 | 4 | `ConsensusResult::Committed { persisted: bool }` | 2.4.2 | `cluster_propose_receipt` / `group_propose_receipt` | No |
-| 5 | node-as-caller gateway dispatch (`GatewayCallerProfile::Legacy`) | 2.5.0 — **removed in 3.0.0** (§TBD-caller) | `GatewayCaller` (item 7) | **Yes**, in 3.0.0 — the enum and the field are gone; a file or variable naming `legacy` refuses the start |
+| 5 | node-as-caller gateway dispatch (`GatewayCallerProfile::Legacy`) | 2.5.0 — **removed in 3.0.0** (§261) | `GatewayCaller` (item 7) | **Yes**, in 3.0.0 — the enum and the field are gone; a file or variable naming `legacy` refuses the start |
 | 6 | `BoardConfig` not `#[non_exhaustive]` | 2.8.0 | `..Default::default()` | No — it breaks at 3.0.0 |
 | 7 | `GossipConfig` (and sibling config structs) not `#[non_exhaustive]` | — | `default()` plus assignment | **Resolved in 2.41.0** for `GossipConfig`, `TlsConfig`, `GatewayTlsConfig` and `OidcConfig` — `#[non_exhaustive]`, §109; the other config structs as below |
 | 8 | exhaustive `match` on `RecordKind` | 2.10.0 | add a `_` arm | **Yes** — `#[non_exhaustive]` from 2.10.0 |
@@ -206,7 +206,7 @@ the notice.
 | 258 | code that calls `publish_field` or `signed_agent_facts`, or builds a `SignedFacts` or `SignedField` by struct expression; a publisher of a field, or a capability schema, holding a number of 2^53 or more; a tool joining `claim` records by id | 2.46.0 (#1104) | call `try_publish_field` and `try_signed_agent_facts`; build with `SignedFacts::from_served` or `SignedField::new`; send such a number as a string; upgrade every AgentFacts signer, every node that serves a domain board and every fetcher before the release that refuses the legacy form | **Partly** — the struct expressions and, under `-D warnings`, the deprecated calls; not the refusal or the record ids ([§258](#258-agentfacts-are-signed-over-rfc-8785-beside-the-legacy-form-a-number-of-253-or-more-is-refused-by-name-2460-1104)) |
 | 259 | every supervisor that issues, refuses or revokes a grant with a bearer alone; a gateway without `[tls]` or `gateway_identity_issuer` whose supervisors decide grants; a supervisor known only through OIDC or a positional token; a gateway that restarts without `[persistence]` and decides requests other nodes created; a dashboard on `grant_decisions_unsigned` | 2.46.0 (#1068) | before upgrading, read `grant_decisions_unsigned` (flat while decisions are answered), give every supervisor a client certificate and pass the SDK's `signer`; run the gateway with `[persistence]`; alert on `grant_decisions_refused.decision_unsigned` | **No** — a refusal at run time ([§259](#259-a-grant-decision-without-its-deciders-signature-is-refused-whichever-scope-the-bearer-holds-2460-1068)) |
 | 247 | an application whose agent asks a grant (`AgentPolicy::require_grant_for`, `transition_invoking`) for a tool name over 1 KiB; a dashboard on `/stats` | 2.45.0 (#1089) | nothing: such a request could never be answered; keep a tool that needs a grant under 1 KiB; read the new `grant_requests_refused` counter | **No** — a refusal at once instead of a wait that ended in the same `GrantNotPresented`, and a new counter ([§247](#247-an-agents-grant-request-for-a-tool-name-over-1-kib-is-refused-at-once-tool_name_too_long-2450-1089)) |
-| TBD-caller | a node whose file or environment sets `gateway_caller_profile`; Rust code naming `GatewayCallerProfile` or the field; a provider whose allow-list names the gateway node to admit HTTP clients | 3.0.0 | delete the setting; delete the line of code; list the clients' principals | **Yes** for Rust code; for a configuration, `legacy` refuses the start by name |
+| 261 | a node whose file or environment sets `gateway_caller_profile`; Rust code naming `GatewayCallerProfile` or the field; a provider whose allow-list names the gateway node to admit HTTP clients | 3.0.0 | delete the setting; delete the line of code; list the clients' principals | **Yes** for Rust code; for a configuration, `legacy` refuses the start by name |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -307,7 +307,7 @@ now receives a verified `GatewayCaller`: the originating principal, the gateway 
 the scopes granted for that request.
 
 On 2.x the old behaviour survived under an explicit profile, `gateway_caller_profile = "legacy"`, for a
-rolling-upgrade window. **3.0.0 removes it** (§TBD-caller): a node asked for it does not start.
+rolling-upgrade window. **3.0.0 removes it** (§261): a node asked for it does not start.
 
 **Migration:** remove the setting. A gateway refuses to dispatch to a provider that has
 not published its `sys/caller-context/{self}` marker, rather than silently falling back. Note that `authorized_callers` now
@@ -11904,7 +11904,7 @@ unanswerable request harms only the party that wrote it. A tool's name is not bo
 
 Wire **v12** unchanged.
 
-## TBD-caller. A gateway never makes a client's call as itself: `gateway_caller_profile` is removed (3.0.0)
+## 261. A gateway never makes a client's call as itself: `gateway_caller_profile` is removed (3.0.0)
 
 **What changes.** `GatewayCallerProfile` and `GossipConfig::gateway_caller_profile` are gone, and with them the
 `legacy` mode, in which a gateway dispatched its clients' calls as the node (§5). What `secure`, the default since
