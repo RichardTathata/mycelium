@@ -472,7 +472,7 @@ crate and in every companion. The built-in MCP tool task, the LLM prompt skills 
 responder verify the same way. What stays the loop's job is authorising the **verified** principal
 (`request_authorized`).
 
-**A gateway node's own RPCs carry a self envelope.** A node that runs a gateway in the secure profile
+**A gateway node's own RPCs carry a self envelope.** A node that runs a gateway
 publishes `sys/caller-context/{self} = "2"` ("every RPC I originate carries an envelope") and wraps
 its own `rpc_call`s in a signed `node:{self}` envelope, which providers map back to the node. So a
 **raw emission** through `/gateway/signal/emit`, `/gateway/shard/emit` or `/gateway/mailbox/deliver`
@@ -482,9 +482,8 @@ shipped). Plain signal consumers are unaffected: those routes emit exactly the b
 without a gateway publishes `"1"` ("I verify on receive") and its bare RPCs are its own actions, as
 before.
 
-**The secure profile refuses rather than impersonates** (`gateway_caller_profile = secure`, the
-default; env `GOSSIP_GATEWAY_CALLER_PROFILE`). Four cases are CI-gated
-(`gateway_caller_tests`, `src/agent/http/gateway_caller_tests.rs`):
+**The gateway refuses rather than impersonates.** There is no mode in which it dispatches a client's call as the node.
+The cases are CI-gated (`gateway_caller_tests`, `src/agent/http/gateway_caller_tests.rs`):
 
 | Case | Where | Answer |
 |---|---|---|
@@ -498,14 +497,14 @@ default; env `GOSSIP_GATEWAY_CALLER_PROFILE`). Four cases are CI-gated
 | a replay — the same signed envelope received again inside the freshness window, one signed for another provider, or one with its id stripped from a gateway whose signed, fresh `sys/caller-context-id/` marker the provider holds | the provider's receive boundary (`gateway_caller::verify_received`: `rpc_rx`, the MCP tool loop and bridge, the SDK serve stream, `llm.invoke`, the explain responder; `GossipAgent::receive_gateway_caller` for an embedder's own loop) | `CallerError::Replayed` / `Misaddressed` / `IdStripped` — dropped **unanswered** and counted (`caller_envelopes_replayed`); the id and target are signed (`a_captured_envelope_is_refused_at_another_provider_and_stripped`). An id-less envelope from a gateway without the marker (2.34 or earlier) is served and counted (`caller_envelopes_without_id`) for one release; an unsigned mesh keeps no window |
 
 Every node running this release writes `sys/caller-context/{self} = b"1"` at start (self-owned under the
-`sys/` tripwire, §5). The marker is what a secure gateway checks: it sends a client's call only to a provider whose marker it holds
+`sys/` tripwire, §5). The marker is what a gateway checks: it sends a client's call only to a provider whose marker it holds
 (#802). A node without it is a pre-item-7 provider that would hand the framed bytes to its handler as if they were
 the payload — or a current one whose marker has not reached this gateway yet.
 
-**Rolling upgrade.** Upgrade providers before gateways, or run the gateways with
-`gateway_caller_profile = legacy` (node-as-caller, exactly the old behaviour; `warn!` at start) until every
-provider publishes its marker, then switch to `secure`. `legacy` is a `3.0.0` removal-ledger entry
-(plan §6.6). Metric: `mycelium_gateway_caller_refusals_total{reason}`.
+**`gateway_caller_profile` is not a setting.** A node whose file or environment (`GOSSIP_GATEWAY_CALLER_PROFILE`)
+names `legacy`, or any value but `secure`, does not start, and says why; `secure` is what every gateway does, so it is
+accepted and logged as having no effect. Metric:
+`mycelium_gateway_caller_refusals_total{reason}`.
 
 **Deployments to re-check:** any provider allowlist that named the *gateway node* to admit HTTP clients.
 That listing was the impersonation; replace it with the clients' principals.

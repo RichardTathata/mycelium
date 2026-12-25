@@ -69,17 +69,18 @@ Four layers, all additive/opt-in (`src/agent/rbac.rs`, gateway middleware in
    Providers authorise with **`request_authorized`** (a client by *principal* — listing the
    gateway node admits nothing; a node by id/roles as before); guardrails `check_caller` /
    `guarded_rpc_serve` and SkillRunner use it, and denial seals name the principal + `via`.
-   **Secure profile** (`gateway_caller_profile`, default) refuses rather than impersonates:
+   **The gateway refuses rather than impersonates, and has no other mode** (`gateway_caller_profile` was removed in 3.0.0; `legacy` in a file or the environment refuses the start):
    forged context (ignored at the gateway / `CallerError` at the provider), missing context
    (`-32020`), over-scoped assertion (intersection by construction), and a provider without
    the `sys/caller-context/{node}` marker (`-32021` / HTTP 412, naming it, for a named target; a door that
    chooses its provider passes it over and answers its "no provider" — #802, the gateway sends only on a promise it
-   holds); `legacy` =
-   node-as-caller for a rolling-upgrade window, `warn!` at start, plan §6.6 removal-ledger entry.
+   holds). What still names the node: a companion's own RPC behind its HTTP route (tuple space, blackboard, wiki
+   ingest, reason blobs) and `/gateway/explain`, in the node's self envelope — decided at the gateway's door, the
+   client unseen by the peer (`docs/features/gateway-caller-identity.md`).
    Gates: `gateway_caller_tests` (`src/agent/http/gateway_caller_tests.rs` — the four negative cases, the
    `authorized_callers` gate under `tls`+`compliance` with a mesh forgery, `/a2a` principal
    resolution) + `agent::gateway_caller::tests` (framing, sign/verify, tamper, unknown signer).
-   **Review-hardened before merge (2026-09-14, four findings):** a secure-profile gateway node
+   **Review-hardened before merge (2026-09-14, four findings):** a gateway node
    publishes marker `"2"` and wraps its own RPCs in a signed `node:{self}` envelope, so a raw
    `/gateway/signal/emit` of RPC-shaped bytes is `Missing`, never the node; principals are
    issuer-qualified (`token:{issuer}/…`, `oidc:{idp}/{sub}`; `gateway_identity_issuer`,

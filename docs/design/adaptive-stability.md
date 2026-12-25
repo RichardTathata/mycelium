@@ -182,7 +182,7 @@ queue owns the deficit (§3).
 ## 7. Profiles — shadow before enforcement
 
 `legacy` · `observe` · `enforce-local` · `enforce-allocated`, in that order of adoption, the same discipline as
-item 7's `gateway_caller_profile` and the AE slice's observe mode:
+the AE slice's observe mode:
 
 - **`legacy`** — today's governors, untouched. The default until an operator opts in.
 - **`observe`** — the ledger records what *would* have been refused, and the confidence predicate records what

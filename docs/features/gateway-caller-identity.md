@@ -20,10 +20,10 @@ stale.
 
 It is on by default in a build with `gateway`; it is signed in a build with `tls` and a `[tls]` identity.
 
-- [`gateway_caller_profile`](../reference/configuration.md#gateway_caller_profile): `secure` (the default) carries a
-  caller context on every dispatch and sends only to a provider whose promise to enforce it — its
-  `sys/caller-context/{node}` marker — the gateway holds; `legacy` dispatches as the node, for a rolling upgrade only,
-  and warns at start.
+- There is no setting for it, and no way to turn it off: a gateway carries a caller context on every client call it
+  dispatches, and sends only to a provider whose promise to enforce it — its `sys/caller-context/{node}` marker — the
+  gateway holds. A configuration that asks for `gateway_caller_profile = "legacy"` is
+  [refused at load](../reference/configuration.md#gateway_caller_profile).
 - [`gateway_identity_issuer`](../reference/configuration.md#gateway_identity_issuer): the issuer that qualifies this
   gateway's token principals; without it, the gateway's node id, so two gateways never mint the same identity by
   accident.
@@ -39,7 +39,8 @@ No runnable example exists: the [example index](../../examples/README.md#the-cap
 its own, and [`auditor_questions`](../../examples/README.md#the-capability-matrix) asks "who actually did this?" as
 one of three questions. The end-to-end run is a test in
 [`src/agent/http/gateway_caller_tests.rs`](../../src/agent/http/gateway_caller_tests.rs):
-`authorized_callers_judges_the_client_not_the_gateway_node`.
+`authorized_callers_judges_the_client_not_the_gateway_node`. Every door that dispatches is driven by
+`every_dispatching_door_carries_the_client_never_the_node`, beside it.
 
 ## What it guarantees, and what it does not
 
@@ -66,6 +67,11 @@ one of three questions. The end-to-end run is a test in
   [`marker_race_tests.rs`](../../src/agent/http/marker_race_tests.rs).
 - **Not built:** a provider that never publishes its marker is invisible at a choosing door, not named: its
   advertisement is held and its calls answered "no provider" (§115 says how an operator finds it).
+- **Not built: a companion's own calls behind its HTTP routes name the node.** The tuple space, the blackboard, the
+  wiki's ingest and the reason crate's blob fetch decide a client's request at the gateway's door, by its scope and,
+  where one is configured, an exposure rule; the call they then make to their own primary, curator or blob holder is
+  the companion's, in the gateway node's signed `node:{id}` envelope. That peer sees the gateway node, not the client.
+  `GET /gateway/explain` asks its peers the same way.
 - **Not built:** the gateway attests who its client is; it does not authenticate the client beyond the credential it
   presented, and the presented mandate rides beside the context, carried, not verified, until the provider verifies
   it ([rbac § 7](../operations/rbac.md#7-gateway-caller-identity--who-a-provider-sees-behind-a-gateway-call)).

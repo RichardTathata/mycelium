@@ -9,6 +9,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking: a gateway never makes a client's call as itself.** `GatewayCallerProfile` and
+  `GossipConfig::gateway_caller_profile` are removed, with the `legacy` mode (`deprecations.md` §TBD-caller, §5): every
+  client call a gateway dispatches carries that client's caller context, or is refused. A node whose file or
+  environment (`GOSSIP_GATEWAY_CALLER_PROFILE`) still names `legacy` does not start, and says what replaced it;
+  `secure` starts and is logged as having no effect. A provider allow-list that named the gateway node to admit HTTP
+  clients must list the clients' principals.
+
 ## [2.46.0] — 2026-12-25
 
 **A MINOR. Wire v12, unchanged: a rolling upgrade from 2.45.** What an operator does:

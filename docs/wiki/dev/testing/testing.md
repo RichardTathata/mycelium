@@ -629,7 +629,7 @@ receipt: it can be lost on its own, and a frame keyed for one peer is routed by 
 **Poll the predicate you actually depend on.** A structural poll is only as good as what it
 proves, and the easy mistake is gating on the readiest signal rather than the needed one. CI's
 reason-node job waited for `/health` and then dispatched through the gateway: `/health` proves the
-HTTP server is up, while a secure-profile gateway refuses to route to a provider whose
+HTTP server is up, while a gateway refuses to route to a provider whose
 `sys/caller-context/` marker it cannot see yet (item 7), correctly answering HTTP 412 rather than
 running the call as the node. That marker is published lazily and must then gossip, so between
 "healthy" and "dispatchable" every call is a 412 — which reddened the Python SDK job on 2026-09-15.
@@ -867,7 +867,7 @@ scan only recognises node ids, not foreign slots.
 - **TLS formation needs fast pings.** Peer registration happens on Ping receipt; under TLS with default
   intervals the meshes did not form inside an 8 s poll. `reconnect_backoff_secs = 1` and
   `health_check_interval_secs = 1`, as the WS1 TLS test sets them.
-- **A secure-profile gateway dispatches only to a provider whose `sys/caller-context` marker it has seen**
+- **A gateway dispatches only to a provider whose `sys/caller-context` marker it has seen**
   (item 7), and the marker reaches it by gossip like the capability does. Poll for both before the first call;
   the first draft polled only for the capability and got `-32021` (since #802, `skill not found`: the door passes
   over an unpromised provider — `gateway_sends_to` is the predicate to poll).
