@@ -8,11 +8,12 @@
 # first_stem_fleet (--record; the recorder exits non-zero unless the floor is met, a provider stops and another
 # stem restores it, with every walkthrough step seen in order), and runs the generic renderer's seek test over the
 # scene and the recording.
-# Then it builds the site with `mkdocs build --strict` (a missing snippet region, a broken link or a missing anchor
-# fails it) and uploads it as the `docs-prototype-site` artifact. Recorded traces are generated here and never
-# committed: the artifact is the record. The path filter includes the libraries the recordings run and the scene's
-# anchors, so a library change re-records here; the Blackboard and wasm-host jobs in ci.yml also record on every
-# change, which is what the matrix rows (✓) for microgrid_viz and first_stem_fleet count.
+# Then it builds the site twice from the one mkdocs.yml, each strictly (a missing snippet region, a broken link or a
+# missing anchor fails it): with MkDocs and Material, the fallback, and with Zensical, the record, which it uploads
+# as the `docs-prototype-site` artifact. Recorded traces are generated here and never committed: the artifact is
+# the record. The path filter includes the libraries the recordings run and the scene's anchors, so a library change
+# re-records here; the Blackboard and wasm-host jobs in ci.yml also record on every change, which is what the
+# matrix rows (✓) for microgrid_viz and first_stem_fleet count.
 name: Docs prototype
 
 on:
@@ -24,6 +25,7 @@ on:
       - 'mycelium-wasm-host/examples/first_stem_fleet.rs'
       - 'scripts/check-scene-names.py'
       - 'scripts/test-check-scene-names.py'
+      - 'scripts/check-docs-site.mjs'
       - '.github/workflows/docs-prototype.yml'
       # The libraries a recording runs (plan D20: a library change re-runs the recording).
       - 'mycelium-blackboard/src/**'
@@ -51,6 +53,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      # Node 22: the browser check (scripts/check-docs-site.mjs) uses its built-in WebSocket.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       # Provenance names the commit actually built: on a pull request, actions/checkout checks out the merge
       # commit (GITHUB_SHA, which `git rev-parse HEAD` reads back). The PR's head is recorded beside it.
       - name: Name the commit and dependency set the trace is recorded from
@@ -58,6 +64,8 @@ jobs:
           echo "MYCELIUM_TRACE_GIT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "MYCELIUM_TRACE_PR_HEAD_SHA=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_ENV"
           echo "MYCELIUM_TRACE_CARGO_LOCK_SHA256=$(sha256sum Cargo.lock | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          # The commit the site's links into the repository point at (docs/ext/outlinks.py).
+          echo "MYCELIUM_DOCS_REF=${{ github.event.pull_request.head.sha || github.sha }}" >> "$GITHUB_ENV"
       # Re-recorded on every run: the recorder's assertions (steps in order, reads remove nothing, a claimed fact
       # leaves the readable pool, no fact handed out twice, consumed equals posted) run against this commit's
       # library, config and dependencies.
@@ -92,10 +100,23 @@ jobs:
           head -1 docs/examples/traces/first-stem-fleet.jsonl | python3 -c 'import json,sys; h=json.load(sys.stdin); [print(s["n"], s["t"], s["alt"]) for s in h["steps"]]; print(h["config"])'
       - name: Install the pinned docs tools
         run: python3 -m pip install -r docs/requirements-docs.txt
-      - name: Build the site, strictly
+      # The outlinks extension (docs/ext/outlinks.py) is on PYTHONPATH for both builds.
+      - name: Test the outlinks extension (unit, and a strict build with each generator)
+        run: PYTHONPATH=docs/ext python3 -m pytest docs/ext -v -p no:cacheprovider
+      - name: Build the site with MkDocs and Material, strictly (the fallback)
         env:
           NO_MKDOCS_2_WARNING: "1"
-        run: mkdocs build --strict
+          PYTHONPATH: docs/ext
+        run: mkdocs build --strict -d site-material
+      # Zensical has no -d flag: it writes to mkdocs.yml's site_dir, site/.
+      - name: Build the site with Zensical, strictly (the record)
+        env:
+          PYTHONPATH: docs/ext
+        run: zensical build --strict -f mkdocs.yml
+      # In headless Chrome at 360 px: no overflow, the 11 px floor, one diagram at a time, the reduced-motion
+      # fallback and disclosure, and (--self-test) the fallback shown when the renderer throws before its first frame.
+      - name: Check the built site in a browser
+        run: node scripts/check-docs-site.mjs site --self-test
       - name: Upload the built site
         uses: actions/upload-artifact@v4
         with:

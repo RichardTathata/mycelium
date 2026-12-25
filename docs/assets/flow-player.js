@@ -339,6 +339,7 @@ export class FlowPlayer {
     }
     this.lastNow = now;
     this.tl.draw(this.ctx, { palette: this.R.paletteFrom(this.root), motion: !this.reduced.matches });
+    markPainted(this.root);
     requestAnimationFrame((n) => this.tick(n));
   }
 }
@@ -558,6 +559,7 @@ export class ScenePlayer {
     this.svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
     this.svg.setAttribute('data-layout', layout);
     this.svg.innerHTML = this.R.toSVG(list, layout);
+    markPainted(this.root);
     this.scrub.value = String(Math.round(this.tl.t));
     this.scrub.setAttribute('aria-valuetext', `${(this.tl.t / 1000).toFixed(1)} seconds of ${(this.tl.duration / 1000).toFixed(1)}`);
     this.clock.textContent = `${(this.tl.t / 1000).toFixed(1)} s`;
@@ -614,6 +616,12 @@ async function mountScene(root) {
   const lead = Math.max(0, sources.findIndex((s) => s.kind === want));
   root.flowPlayer = new ScenePlayer(root, sources, R, { lead, refused });
   return root.flowPlayer;
+}
+
+/** The first frame has drawn: the page's static figure may now step aside (`flow-player--ready` only says that the
+ *  player started, and a renderer can still throw before anything is drawn). */
+function markPainted(root) {
+  if (!root.classList.contains('flow-player--painted')) root.classList.add('flow-player--painted');
 }
 
 function showMissing(root, why, title = 'Trace not built.') {

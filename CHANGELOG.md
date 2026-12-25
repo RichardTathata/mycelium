@@ -59,6 +59,31 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   authored scene names is in the code, reading the library rather than the example's own copies.
   `docs-prototype.yml` runs both, records the trace, and runs the renderer's seek test
   (`docs/assets/viz/generic.test.mjs`) over the scene and the recording.
+- **Docs prototype: built with Zensical, in the brand** (2026-12-23, #1151). Zensical builds the site
+  (`zensical==0.1.7`, `zensical-ui==0.0.46`, `theme.variant: classic`, pinned in `docs/requirements-docs.txt` beside
+  the MkDocs and Material pins); MkDocs with Material builds the same `mkdocs.yml` as the fallback, and
+  `docs-prototype.yml` runs both strictly and uploads the Zensical site. A Python-Markdown extension,
+  `docs/ext/outlinks.py`, carries the site's links into the repository. Repository Markdown outside `docs/` is linked
+  by its GitHub URL at `main` (`https://github.com/RichardTathata/mycelium/blob/main/ROADMAP.md`): the extension fails
+  the build when the path does not exist and pins the link to the commit being built (`MYCELIUM_DOCS_REF`). A relative
+  `.md` link that climbs out of `docs/` (`../../README.md`) does not work under Zensical, whose strict check reads the
+  Markdown source, clamps the `../` at `docs/` and checks the wrong file; nor does a custom scheme such as `repo:`,
+  which it reads as a page link. Other repository files may be linked relatively (`../../src/lib.rs`): the extension
+  resolves each from its page's directory and points one that leaves `docs/` at the file on GitHub at that commit,
+  where Zensical would ship it dead. It reads Markdown and raw-HTML links and images; it does not read CSS `url()`,
+  `srcset` or script-built links, and leaves a raw-HTML link that resolves inside `docs/` as written. Its tests
+  (`docs/ext/test_outlinks.py`, pytest) include strict builds with each generator. The site takes the brand
+  (`docs/brand/`): Martian Mono titles and headings (semi-condensed below 560 px), IBM Plex Sans and Mono, ink on
+  olive-biased neutrals, the olive accent only on the mark's tip, the hero thread's tip, the current-page marker and
+  the focus ring; the Thread mark inlined as the logo (`docs/overrides/partials/logo.html`), the 16 px cut as the
+  favicon, and the hero thread growing in once on the home page. The diagrams' meaning colours stay their own; their
+  neutrals are mapped from the brand. Once a player has drawn its first frame (`flow-player--painted`) and while
+  motion is allowed, the Mermaid figure is hidden visually and kept for assistive technology; it shows under reduced
+  motion and when the player fails to mount or to draw. The player's per-step text sits behind a "Text description"
+  disclosure, closed while motion is allowed and open under reduced motion (`docs/assets/flow-text.js`).
+  `scripts/check-docs-site.mjs` checks the built site in headless Chrome at 360 px in CI: no overflow, the 11 px
+  floor, one diagram at a time on both players' pages, the reduced-motion fallback and disclosure, and, with a fault
+  planted in each renderer, the fallback shown.
 
 ## [2.45.0] — 2026-12-24
 

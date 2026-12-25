@@ -1,105 +1,242 @@
-/* Documentation site look and feel: one sans-serif, one monospace, a grey base with one moss-green accent,
-   dark code blocks in both themes, and the flow player. Colours are CSS variables, so both schemes work. */
+@import url("https://fonts.googleapis.com/css2?family=Martian+Mono:wdth,wght@87.5..100,400..600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap");
+
+/* Documentation site look and feel: the brand (docs/brand/README.md), ink on olive-biased neutrals with one olive
+   accent, Martian Mono for display, IBM Plex Sans for body, IBM Plex Mono for code; then the flow player.
+   The --brand-* values are copied from docs/brand/tokens.css, keyed here to the theme's scheme attribute
+   (data-md-color-scheme on body, which the scheme toggle sets) rather than to tokens.css's data-theme on :root.
+   The diagram tokens are separate blocks below: their meaning colours (--l-*, --refusal, the microgrid's roles) are
+   the diagrams' own and the chrome never reads them; their neutrals (stage, surface, ink, muted text, idle lines) are
+   mapped from the brand tokens, so a diagram sits in the page as one material. */
 
 :root {
-  --md-text-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --md-code-font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --brand-font-display: "Martian Mono", "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --brand-font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --brand-font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --brand-display-width: 100%;
+  /* The theme builds its font stacks from these two names. */
+  --md-text-font: "IBM Plex Sans";
+  --md-code-font: "IBM Plex Mono";
 }
 
-/* ── Palette: light ─────────────────────────────────────── */
+/* Narrow screens: the display face sets semi-condensed, the same family at its 87.5% width. 34.99em is 560 px at the
+   default 16 px font size. */
+@media (max-width: 34.99em) {
+  :root { --brand-display-width: 87.5%; }
+}
+
+/* ── Brand tokens: light ────────────────────────────────── */
 [data-md-color-scheme="default"] {
-  --md-primary-fg-color: #1f2421;
-  --md-primary-fg-color--light: #3a413c;
-  --md-primary-fg-color--dark: #121513;
-  --md-accent-fg-color: #2f7d4a;
-  --md-default-bg-color: #fafaf9;
-  --md-typeset-a-color: #2f6f42;
-
-  /* Flow player and canvas renderer (docs/assets/viz/*.js read the --mg-* names). */
-  --flow-surface: #f2f3f1;
-  --flow-border: #d5d9d3;
-  --mg-bus: #c3c8c1;
-  --mg-muted: #5c635b;
-  --mg-node: #ffffff;
-  --mg-reader: #2f6fb5;
-  --mg-battery: #2a8a3e;
-  --mg-charger: #8a4fc4;
-  --mg-inverter: #b8641a;
+  --brand-paper: #f4f5f0; --brand-surface: #e9ebe3; --brand-raised: #fafbf7; --brand-line: #cdd1c4;
+  --brand-ink: #191b16; --brand-muted: #53584c; --brand-link-rule: #828778; --brand-accent: #7f7e3b;
+  --brand-on-ink: #f4f5f0; --brand-focus: #7f7e3b;
+  color-scheme: light;
 }
 
-/* ── Palette: dark ──────────────────────────────────────── */
+/* ── Brand tokens: dark ─────────────────────────────────── */
 [data-md-color-scheme="slate"] {
-  --md-hue: 140;
-  --md-primary-fg-color: #1a1e1b;
-  --md-primary-fg-color--light: #2c322e;
-  --md-primary-fg-color--dark: #0e110f;
-  --md-accent-fg-color: #6cc183;
-  --md-default-bg-color: #121513;
-  --md-typeset-a-color: #7fcb93;
-
-  --flow-surface: #161b18;
-  --flow-border: #2c332e;
-  --mg-bus: #30363d;
-  --mg-muted: #8b949e;
-  --mg-node: #1c2128;
-  --mg-reader: #58a6ff;
-  --mg-battery: #3fb950;
-  --mg-charger: #d2a8ff;
-  --mg-inverter: #ffa657;
+  --brand-paper: #11130f; --brand-surface: #1a1d17; --brand-raised: #171a13; --brand-line: #2e3329;
+  --brand-ink: #e3e6dc; --brand-muted: #9da394; --brand-link-rule: #646a5b; --brand-accent: #9c9c65;
+  --brand-on-ink: #11130f; --brand-focus: #9c9c65;
+  color-scheme: dark;
 }
 
-/* ── The visual vocabulary's colour tokens (docs-visual-vocabulary §2.3), read by docs/assets/viz/generic.js ──
-   Every layer colour is >= 4.5:1 on both the background and the surface, in both schemes. Red is refusal only. */
+/* ── The theme's variables, from the brand tokens ───────── */
+[data-md-color-scheme="default"],
+[data-md-color-scheme="slate"] {
+  --md-hue: 116;
+  --md-default-bg-color: var(--brand-paper);
+  --md-default-fg-color: var(--brand-ink);
+  --md-default-fg-color--light: var(--brand-muted);
+  --md-default-fg-color--lighter: var(--brand-link-rule);
+  --md-default-fg-color--lightest: var(--brand-line);
+  --md-primary-fg-color: var(--brand-paper);
+  --md-primary-fg-color--light: var(--brand-surface);
+  --md-primary-fg-color--dark: var(--brand-paper);
+  --md-primary-bg-color: var(--brand-ink);
+  --md-primary-bg-color--light: var(--brand-muted);
+  /* The theme's "accent" colours hovers and links; in the brand those are ink. The brand accent is used below,
+     by name, for its four uses only. */
+  --md-accent-fg-color: var(--brand-ink);
+  --md-accent-fg-color--transparent: color-mix(in srgb, var(--brand-ink) 8%, transparent);
+  --md-accent-bg-color: var(--brand-paper);
+  --md-typeset-color: var(--brand-ink);
+  --md-typeset-a-color: var(--brand-ink);
+  --md-code-bg-color: var(--brand-surface);
+  --md-code-fg-color: var(--brand-ink);
+  --md-footer-bg-color: var(--brand-surface);
+  --md-footer-bg-color--dark: var(--brand-surface);
+  --md-footer-fg-color: var(--brand-ink);
+  --md-footer-fg-color--light: var(--brand-muted);
+  --md-footer-fg-color--lighter: var(--brand-muted);
+  --md-shadow-z1: none;
+  --md-shadow-z2: none;
+  --md-shadow-z3: none;
+  background-color: var(--brand-paper);
+
+  /* Flow player chrome. */
+  --flow-surface: var(--brand-paper);
+  --flow-border: var(--brand-line);
+
+  /* Diagram neutrals, from the brand. The stage is `raised`: every layer colour is >= 4.5:1 on it in both schemes
+     (light: 4.68 at the lowest, Layer II; dark: 5.23), where light `paper` would leave Layer II at 4.44. */
+  --bg: var(--brand-raised);
+  --surface: var(--brand-surface);
+  --ink: var(--brand-ink);
+  --muted: var(--brand-muted);
+  --line: var(--brand-line);
+  --mg-bus: var(--brand-line);
+  --mg-muted: var(--brand-muted);
+  --mg-node: var(--brand-raised);
+}
+
+/* ── Diagram meaning colours: the microgrid canvas renderer (docs/assets/viz/microgrid.js reads the --mg-* names;
+   its neutrals --mg-bus, --mg-muted and --mg-node are mapped from the brand above) ── */
 [data-md-color-scheme="default"] {
-  --bg: #ffffff; --surface: #f6f8fa; --ink: #1f2328; --muted: #59636e; --line: #d0d7de;
+  --mg-reader: #2f6fb5; --mg-battery: #2a8a3e; --mg-charger: #8a4fc4; --mg-inverter: #b8641a;
+}
+[data-md-color-scheme="slate"] {
+  --mg-reader: #58a6ff; --mg-battery: #3fb950; --mg-charger: #d2a8ff; --mg-inverter: #ffa657;
+}
+
+/* ── Diagram meaning colours: the visual vocabulary (docs-visual-vocabulary §2.3), read by docs/assets/viz/generic.js;
+   its neutrals (--bg, --surface, --ink, --muted, --line) are mapped from the brand above. Red is refusal only. */
+[data-md-color-scheme="default"] {
   --l-I: #0969da; --l-II: #9a6700; --l-III: #1a7f37; --l-IV: #8250df;
   --l-companion: #1b7c83; --l-gateway: #59636e; --l-audit: #bf3989; --refusal: #cf222e;
 }
 [data-md-color-scheme="slate"] {
-  --bg: #0d1117; --surface: #161b22; --ink: #e6edf3; --muted: #8b949e; --line: #30363d;
   --l-I: #58a6ff; --l-II: #d29922; --l-III: #3fb950; --l-IV: #a78bfa;
   --l-companion: #39c5bb; --l-gateway: #8b949e; --l-audit: #db61a2; --refusal: #f85149;
 }
-.flow-player--scene { --flow-mono: var(--md-code-font-family); --flow-body: var(--md-text-font-family); }
+.flow-player--scene { --flow-mono: var(--brand-font-mono); --flow-body: var(--brand-font-body); }
 
-/* The one accent: navigation highlights and the active tab. */
-.md-nav__link--active, .md-nav__link:hover { color: var(--md-accent-fg-color); }
+/* ── Header and tabs: paper, ink, one hairline ──────────── */
+.md-header, .md-tabs {
+  background-color: var(--brand-paper);
+  color: var(--brand-ink);
+}
+.md-header { border-bottom: 1px solid var(--brand-line); box-shadow: none; }
+.md-header--shadow { box-shadow: none; }
+.md-tabs { border-bottom: 1px solid var(--brand-line); }
+.md-header__topic:first-child { font-family: var(--brand-font-display); font-stretch: var(--brand-display-width); font-weight: 500; letter-spacing: -0.01em; text-transform: lowercase; }
+.md-tabs__link { opacity: 1; color: var(--brand-muted); }
+.md-tabs__link:hover { color: var(--brand-ink); }
+.md-tabs__item--active .md-tabs__link { color: var(--brand-ink); }
+.md-tabs__item--active { box-shadow: inset 0 -2px 0 var(--brand-ink); }
+.md-search__form { background-color: var(--brand-surface); }
+.md-search__form:hover { background-color: var(--brand-raised); }
+.md-search__input { color: var(--brand-ink); }
+.md-search__input::placeholder { color: var(--brand-muted); }
+.md-search__icon { color: var(--brand-muted); }
 
-/* ── Dark code blocks in both themes ────────────────────── */
+/* The mark (docs/overrides/partials/logo.html inlines it). */
+.brand-mark { width: 1.5rem; height: 1.5rem; display: block; overflow: visible; }
+.brand-mark__ink { fill: none; stroke: var(--brand-ink); stroke-linecap: round; stroke-linejoin: round; }
+.brand-mark__tip { fill: none; stroke: var(--brand-accent); stroke-linecap: round; }
+/* The header lockup (docs/brand/README.md): a 24 px mark, the floor for its accent tip, 6 px (a third of the 18 px
+   wordmark's em) from the word. The logo shows in the header only on wide screens. */
+.md-header__button.md-logo { padding: 0.3rem 0 0.3rem 0.3rem; margin: 0.2rem 0 0.2rem 0.4rem; }
+.md-header__button.md-logo .brand-mark { width: 24px; height: 24px; }
+@media screen and (min-width: 76.25em) {
+  .md-header__button.md-logo ~ .md-header__title { margin-left: 6px; }
+}
+.md-nav__button.md-logo .brand-mark { width: 2.4rem; height: 2.4rem; }
+.md-nav--primary .md-nav__title { background-color: var(--brand-paper); color: var(--brand-ink); }
+.md-nav--primary .md-nav__title[for="__drawer"] { font-family: var(--brand-font-display); font-stretch: var(--brand-display-width); font-weight: 500; text-transform: lowercase; }
+
+/* ── Navigation: muted links, ink when current, the accent marks the current page ── */
+.md-nav__link { color: var(--brand-muted); }
+.md-nav__link:hover, .md-nav__link:focus { color: var(--brand-ink); }
+.md-nav__link--active, .md-nav__item .md-nav__link--active { color: var(--brand-ink); font-weight: 600; }
+.md-nav--primary .md-nav__link--active { box-shadow: inset 2px 0 0 var(--brand-accent); padding-left: 0.5rem; margin-left: -0.6rem; }
+.md-nav--secondary .md-nav__link--active { box-shadow: none; padding-left: 0; margin-left: 0; }
+
+/* ── Type: Martian Mono for titles and section headings ── */
+.md-typeset h1, .md-typeset h2, .md-typeset h3 {
+  font-family: var(--brand-font-display);
+  font-stretch: var(--brand-display-width);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--brand-ink);
+  text-wrap: balance;
+}
+.md-typeset h1 { font-size: clamp(1.15rem, 0.95rem + 1.4vw, 1.8rem); line-height: 1.2; }
+.md-typeset h2 { font-size: 1.2rem; line-height: 1.25; }
+.md-typeset h3 { font-size: 1rem; line-height: 1.3; }
+.md-typeset { color: var(--brand-ink); }
+
+/* ── Links: ink, with a thread underline that darkens on hover ── */
+.md-typeset a {
+  color: var(--brand-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--brand-link-rule);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.md-typeset a:hover, .md-typeset a:focus { color: var(--brand-ink); text-decoration-color: var(--brand-ink); }
+.md-typeset .headerlink { text-decoration: none; color: var(--brand-link-rule); }
+.md-typeset .headerlink:hover, .md-typeset .headerlink:focus { color: var(--brand-ink); }
+
+/* ── The focus ring: the accent ─────────────────────────── */
+:focus-visible { outline: 2px solid var(--brand-focus); outline-offset: 3px; }
+.md-typeset a:focus-visible, .md-nav__link:focus-visible, .md-tabs__link:focus-visible { outline: 2px solid var(--brand-focus); outline-offset: 3px; }
+
+/* ── Code: mono on the surface, a hairline frame and an ink spine ── */
 .md-typeset pre > code,
 .md-typeset .highlight code {
-  background-color: #16191d;
-  color: #e6edf3;
+  background-color: var(--brand-surface);
+  color: var(--brand-ink);
+}
+.md-typeset .highlight pre, .md-typeset pre {
+  border: 1px solid var(--brand-line);
+  border-left: 2px solid var(--brand-ink);
 }
 .md-typeset .highlight span.filename {
-  background-color: #23282e;
-  color: #c9d1d9;
-  border-bottom: 1px solid #30363d;
-  font-family: var(--md-code-font-family);
+  background-color: var(--brand-raised);
+  color: var(--brand-muted);
+  border: 1px solid var(--brand-line);
+  border-bottom: 0;
+  font-family: var(--brand-font-mono);
   font-size: 0.75em;
 }
-.md-typeset .highlight .k, .md-typeset .highlight .kd, .md-typeset .highlight .kn { color: #ff7b72; }
-.md-typeset .highlight .s, .md-typeset .highlight .s2, .md-typeset .highlight .sb { color: #a5d6ff; }
-.md-typeset .highlight .c, .md-typeset .highlight .c1, .md-typeset .highlight .cm { color: #8b949e; }
-.md-typeset .highlight .nf, .md-typeset .highlight .fm { color: #d2a8ff; }
-.md-typeset .highlight .mi, .md-typeset .highlight .mf { color: #79c0ff; }
-.md-typeset .highlight .nb, .md-typeset .highlight .bp { color: #ffa657; }
-.md-typeset .md-clipboard { color: #8b949e; }
-.md-typeset :not(pre) > code { font-size: 0.85em; }
+.md-typeset .md-clipboard { color: var(--brand-muted); }
+.md-typeset :not(pre) > code { font-size: 0.85em; background-color: var(--brand-surface); color: var(--brand-ink); }
+.md-typeset table:not([class]) { border: 1px solid var(--brand-line); border-radius: 0; box-shadow: none; }
+.md-typeset table:not([class]) th { background-color: var(--brand-surface); }
+.md-typeset table:not([class]) td { border-top: 1px solid var(--brand-line); }
+.md-typeset hr { border-bottom: 1px solid var(--brand-line); }
+.md-typeset .admonition, .md-typeset details { border-radius: 0; box-shadow: none; }
+
+/* ── The home hero: the thread grows in once, on load ───── */
+.brand-hero { margin: 0 0 1.6rem; }
+.brand-hero__label { font-family: var(--brand-font-mono); font-size: 0.65rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--brand-muted); }
+.md-typeset .brand-hero h1 { margin: 0.4rem 0 0.8rem; max-width: 34ch; font-size: clamp(1.15rem, 0.95rem + 1.05vw, 1.6rem); }
+.md-typeset .brand-hero__sub { color: var(--brand-muted); max-width: 62ch; }
+.brand-thread { display: block; width: 100%; height: auto; margin: 0.8rem 0; overflow: visible; }
+.brand-thread--wide { aspect-ratio: 1000 / 110; }
+.brand-thread--narrow { aspect-ratio: 400 / 110; display: none; }
+@media (max-width: 34.99em) { .brand-thread--wide { display: none; } .brand-thread--narrow { display: block; } }
+.brand-thread path { fill: none; stroke: var(--brand-ink); stroke-width: 1.4; stroke-linecap: round; }
+.brand-thread path.brand-thread__tip { stroke: var(--brand-accent); stroke-width: 2.4; }
+@media (prefers-reduced-motion: no-preference) {
+  .brand-thread path { stroke-dasharray: 1; animation: brand-draw 600ms cubic-bezier(.3, 0, .2, 1) both; }
+  .brand-thread path.brand-thread__main { animation-duration: 1.8s; animation-timing-function: linear; animation-delay: .2s; }
+}
+@keyframes brand-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 
 /* ── The flow player ────────────────────────────────────── */
 .flow-player {
   margin: 1em 0 1.5em;
   border: 1px solid var(--flow-border, #d5d9d3);
-  border-radius: 10px;
+  border-radius: 0;
   background: var(--flow-surface, #f2f3f1);
   padding: 0.6rem;
 }
 .flow-player:focus { outline: none; }
-.flow-player:focus-visible { outline: 2px solid var(--md-accent-fg-color); outline-offset: 2px; }
+.flow-player:focus-visible { outline: 2px solid var(--brand-focus); outline-offset: 2px; }
 .flow-player__provenance { margin: 0 0 0.4rem; font-size: 0.72rem; font-weight: 600; color: var(--md-default-fg-color--light); }
 .md-typeset p.flow-honesty { font-size: 0.72rem; color: var(--md-default-fg-color--light); margin-top: -0.8em; }
-.flow-player__canvas { width: 100%; height: auto; display: block; border-radius: 6px; }
+.flow-player__canvas { width: 100%; height: auto; display: block; }
 .flow-player__controls,
 .flow-player__steps {
   display: flex;
@@ -116,7 +253,7 @@
   min-height: 2rem;
   padding: 0 0.6rem;
   border: 1px solid var(--flow-border, #d5d9d3);
-  border-radius: 6px;
+  border-radius: 0;
   background: var(--md-default-bg-color);
   color: var(--md-default-fg-color);
   cursor: pointer;
@@ -124,11 +261,11 @@
 .flow-player button:hover { border-color: var(--md-accent-fg-color); }
 .flow-player button:focus-visible,
 .flow-player select:focus-visible,
-.flow-player input:focus-visible { outline: 2px solid var(--md-accent-fg-color); outline-offset: 1px; }
+.flow-player input:focus-visible { outline: 2px solid var(--brand-focus); outline-offset: 1px; }
 .flow-player button[aria-pressed="true"] {
   background: var(--md-accent-fg-color);
   border-color: var(--md-accent-fg-color);
-  color: #fff;
+  color: var(--brand-on-ink);
 }
 .flow-player__scrub { flex: 1 1 10rem; accent-color: var(--md-accent-fg-color); }
 .flow-player__clock { font-family: var(--md-code-font-family); color: var(--md-default-fg-color--light); min-width: 4rem; text-align: right; }
@@ -136,20 +273,20 @@
 .flow-player__summary { margin: 0.2rem 0 0; font-size: 0.72rem; color: var(--md-default-fg-color--light); }
 .flow-player__stills { display: grid; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); gap: 0.6rem; margin-top: 0.8rem; }
 .flow-player__stills figure { margin: 0; }
-.flow-player__stills canvas { width: 100%; height: auto; border: 1px solid var(--flow-border, #d5d9d3); border-radius: 6px; }
+.flow-player__stills canvas { width: 100%; height: auto; border: 1px solid var(--flow-border, #d5d9d3); }
 .flow-player__stills figcaption { font-size: 0.7rem; margin-top: 0.2rem; }
 .flow-player--missing p { margin: 0.4rem; }
 .flow-player--missing code { word-break: break-all; }
 
 /* The scene player (version-2 traces, the generic renderer): an SVG stage that fits its container at every
    width (no sideways scroll), 40×40 px targets, and each step's text alternative as a visible list. */
-.flow-player__stage { width: 100%; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--bg); }
+.flow-player__stage { width: 100%; border: 1px solid var(--brand-line); overflow: hidden; background: var(--bg); }
 .flow-player__svg { display: block; width: 100%; height: auto; }
 .flow-player--scene button, .flow-player--scene select { min-width: 40px; min-height: 40px; }
 .flow-player--scene .flow-player__scrub { min-width: 0; height: 24px; }
 .flow-player__sources { display: flex; gap: 0.4rem; margin: 0 0 0.5rem; font-size: 0.75rem; }
 .flow-player__note { font-weight: 400; }
-.flow-player__alts { margin: 0.6rem 0 0 1.2rem; padding: 0; font-size: 0.75rem; color: var(--md-default-fg-color--light); }
+.flow-player__alts { margin: 0.4rem 0 0 1.2rem; padding: 0; font-size: 0.75rem; color: var(--md-default-fg-color--light); }
 .flow-player__alts li { margin: 0.15rem 0; }
 .flow-player__alts li.flow-player__alt--current { color: var(--md-default-fg-color); }
 .flow-player__alts li.flow-player__alt--current::marker { font-weight: 700; color: var(--md-accent-fg-color); }
@@ -161,4 +298,38 @@
 
 @media (prefers-reduced-motion: reduce) {
   .flow-player * { transition: none !important; animation: none !important; }
+}
+
+/* The step text, behind a "Text description" disclosure (docs/assets/flow-text.js wraps the player's list). */
+.md-typeset details.flow-player__text {
+  margin: 0.5rem 0 0; padding: 0; font-size: 0.75rem;
+  border: 0; border-top: 1px solid var(--brand-line); border-radius: 0; background: none; box-shadow: none;
+}
+.md-typeset details.flow-player__text > summary {
+  margin: 0; padding: 0.4rem 1.6rem 0 0; background: none; border: 0; border-radius: 0;
+  cursor: pointer; color: var(--brand-muted); font-family: var(--brand-font-mono); font-weight: 400;
+}
+.md-typeset details.flow-player__text > summary::before { display: none; }
+.md-typeset details.flow-player__text > summary::after { top: 0.45rem; right: 0; background-color: var(--brand-muted); }
+.md-typeset details.flow-player__text > summary:hover,
+.md-typeset details.flow-player__text > summary:hover::after { color: var(--brand-ink); background-color: var(--brand-ink); }
+.md-typeset details.flow-player__text > summary:hover { background: none; }
+
+/* The Mermaid figure is the fallback: for GitHub, reduced motion and screen readers. Once the player has drawn its
+   first frame (flow-player--painted) and while motion is allowed, it is hidden visually and kept for assistive
+   technology; it shows when the player fails to mount or to draw, and under reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .flow-player--painted + .mermaid,
+  .flow-player--painted + .flow-honesty + .mermaid {
+    position: absolute !important;
+    width: 1px !important;
+    height: 1px !important;
+    margin: -1px !important;
+    padding: 0 !important;
+    overflow: hidden !important;
+    clip: rect(0 0 0 0) !important;
+    clip-path: inset(50%) !important;
+    white-space: nowrap !important;
+    border: 0 !important;
+  }
 }
