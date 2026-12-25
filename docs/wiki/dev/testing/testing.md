@@ -534,6 +534,16 @@ construction. The test drains both queues before the next send. The subscriber's
 delivery's evidence is queued there before the drain, and the drain (`ttl960_relayed`, `try_recv` until empty) leaves
 it at 0 (the housekeeping PR #978; before, a `try_recv` after that drain was the check, and could not fail).
 
+## A record's first copy may come by anti-entropy (2026-12-25)
+
+Two linked nodes have two routes for one write: the gossiped frame, and an anti-entropy pull from whoever holds it. A
+node pulls when a peer joins its set and then once per window, so a pull can answer with a record before the frame that
+carries it is read. A test that asserts *which* route a record took (the split detector's door, for one) is asserting
+the winner of that race. Accept the pull as an answer, offer a fresh key, and require the gossiped copy to win within a
+bound; any third answer still fails
+(`agent::split_decision_tests::a_relayed_commit_names_its_signer_where_verified_and_a_copier_elsewhere`, failed once in
+CI on #1142, a docs-only change). A test of what a record *does* on arrival needs none of this.
+
 ## A held hook models the fault, not more than it
 
 A test hook that holds a path must hold what the fault it stands for would hold, and no more (2026-12-17). The M4
