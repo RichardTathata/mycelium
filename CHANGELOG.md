@@ -15,6 +15,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `set_with_min_acks`, `kv_require_signed_frames`, `publish_field`, `signed_agent_facts`, `provision_for`,
   `resolve_trusted`, `artifact_router`, `unbound_installs`, `ApprovalTimedOut`, and the unused items of §37 but `with_credential_lifetime`, which is kept. **Source
   breaks**, each named by the compiler; the scope string answers HTTP 400.
+- **The legacy `serde_json` signing form** (#1104, #933, `deprecations.md` §265). An AgentFacts document or field has one
+  signature, over RFC 8785, in `signature_b64` and `signature`; a record signed over `serde_json`'s rendering, or holding a
+  number of 2^53 or more, does not verify, and is counted (`refused_records`,
+  `mycelium_agentfacts_records_refused_total{record}`). `mycelium-reason`'s `verify_anchor` refuses an anchor that does not
+  name `"form":"raw"`. Gone: `FactsForm`, `signature_jcs_b64`, `signature_jcs`, `legacy_form_verified` and its metric,
+  `TraceDigestForm`. A 2.45 or 2.46 fetcher reads a 3.0 document. **Source breaks**, each named by the compiler.
 
 ## [2.46.0] — 2026-12-25
 

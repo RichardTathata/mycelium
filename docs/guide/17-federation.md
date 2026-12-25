@@ -100,8 +100,8 @@ let body = reqwest::get(&a_facts_url).await?.text().await?;
 let v: serde_json::Value = serde_json::from_str(&body)?;
 let signed = mycelium_agentfacts::SignedFacts::from_served(&v).expect("a served document");
 
-assert!(signed.verify());                                  // verifies against its OWN embedded key
-let caps = signed.document["capabilities"].as_array().unwrap();
+let doc = signed.verified_document().expect("verifies");      // against its OWN embedded key: what was signed
+let caps = doc["capabilities"].as_array().unwrap();
 if caps.iter().any(|c| c["id"] == "route/optimize") {
     // discovered + verified across a trust boundary → route overflow here
 }
