@@ -177,12 +177,6 @@ pub fn try_publish_field(agent: &GossipAgent, field: &str, value: Value) -> Resu
     if agent.kv().set(field_key(&agent.node_id().to_string(), field), sf.encode()) { Ok(()) } else { Err(FactsSignError::NotQueued) }
 }
 
-/// [`try_publish_field`], with every refusal read as `false`.
-#[deprecated(since = "2.46.0", note = "use try_publish_field, which says why a field was not published")]
-pub fn publish_field(agent: &GossipAgent, field: &str, value: Value) -> bool {
-    try_publish_field(agent, field, value).is_ok()
-}
-
 /// The verifying keys this node **trusts for `node` now** — `GossipAgent::trusted_identity_keys`
 /// (post-360 plan row Q): for a node with a certificate record, its anchored keys it has not
 /// revoked; for a legacy node, its retained identity keys minus any revocation. Every verify path
@@ -339,7 +333,7 @@ mod tests {
         assert!(!restamped.verify(&pk), "a JCS-signed field verified under another stamp");
     }
 
-    /// **A field signed over the legacy form still verifies, once, and is counted** (#933) — what `publish_field` signs
+    /// **A field signed over the legacy form still verifies, once, and is counted** (#933) — what `try_publish_field` signs
     /// in this release, and 2.44 did. Seen failing with the legacy branch of `candidate_forms` planted out.
     #[test]
     fn a_field_signed_over_the_legacy_form_still_verifies_and_is_counted() {

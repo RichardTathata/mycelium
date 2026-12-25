@@ -114,7 +114,7 @@ class TestSignalGateway:
         assert ok is True
 
     def test_emit_with_attributes(self, agent: MyceliumAgent) -> None:
-        ok = agent.emit("test.probe", b'{"action":"ping"}', scope="system")
+        ok = agent.emit("test.probe", b'{"action":"ping"}', scope="cluster")
         assert ok is True
 
     @pytest.mark.asyncio

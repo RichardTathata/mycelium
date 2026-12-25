@@ -125,7 +125,7 @@ describe_("MyceliumAgent — live node tests", () => {
   it_("emit returns a boolean", async () => {
     // Since the SDK reads the gateway's `ok` (it read `queued`, which is never sent).
     const queued = await a.emit("ts-test-signal", Buffer.from("hello"), {
-      scope: "system",
+      scope: "cluster",
     });
     expect(typeof queued).toBe("boolean");
   });

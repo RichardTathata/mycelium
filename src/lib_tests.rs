@@ -174,7 +174,6 @@ fn spawn_handler_on(
             prefix_predicate_watchers: Arc::new(papaya::HashMap::new()),
             next_pred_watcher_id:      Arc::new(AtomicU64::new(0)),
             peer_localities:           Arc::new(papaya::HashMap::new()),
-            quorum_trackers:           Arc::new(papaya::HashMap::new()),
         },
         subscriptions: Arc::new(papaya::HashMap::new()),
     });
@@ -2342,47 +2341,6 @@ async fn a_signature_under_another_tag_is_not_a_kv_signature() {
     assert!(store.pin().get("other-tag/k").is_none(), "a consensus-tagged signature is not a KV signature");
 }
 
-/// **A TLS node that still sets the retired `kv_require_signed_frames` refuses an unsigned `Data` frame
-/// exactly as one that does not** (post-360 plan rows F and F2). Before 2.33.0 the `Data` arm of the
-/// connection handler applied a frame whatever the node's posture, so under `[tls]` a member could write
-/// any key under any other member's `sender` hash by not signing (row F, seen failing first: the unsigned
-/// key was applied). Since row F2 the setting is a no-op: a 2.33 configuration that set it loads and
-/// refuses the same — [`an_unsigned_data_frame_is_refused_whatever_the_setting_says`] is the default.
-#[cfg(feature = "tls")]
-#[tokio::test]
-#[allow(deprecated)]
-async fn a_tls_node_that_sets_the_retired_setting_refuses_an_unsigned_data_frame() {
-    use ed25519_dalek::SigningKey;
-    let (mut writer, reader) = loopback_pair().await;
-    let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
-    let (tx, _rx) = mpsc::channel(10);
-    let me = NodeId::new("127.0.0.1", 7311).unwrap();
-    let peer = NodeId::new("127.0.0.1", 7312).unwrap();
-    let (tls, dir) = test_tls_identity("unsigned-refused", &me);
-    let sk = SigningKey::from_bytes(&[73u8; 32]);
-    let mut config = GossipConfig::default();
-    config.kv_require_signed_frames = true;
-    let opts = HandlerOpts { config, tls: Some(tls), peer_keys: vec![(peer.clone(), vec![sk.verifying_key().to_bytes()])], ..Default::default() };
-    let bounds = Arc::clone(&opts.bounds);
-    let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
-                               Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl, opts);
-
-    let mut forged = data_update("unsigned/k", b"forged", 7311, false);
-    forged.sender = peer.id_hash();
-    send_wire(&mut writer, &WireMessage::Data(forged)).await;
-    // A signed control frame behind it, so "absent" means refused rather than not yet read.
-    let mut probe = data_update("unsigned/probe", b"p", 7312, false);
-    probe.sender = peer.id_hash();
-    let canonical = crate::framing::canonical_sign_bytes(&probe);
-    send_wire(&mut writer, &signed_data_over(probe, peer.id_hash(), &sk, &crate::framing::kv_signing_message(&canonical))).await;
-
-    let s = Arc::clone(&store);
-    poll_until(|| s.pin().get("unsigned/probe").is_some(), 500).await;
-    assert!(store.pin().get("unsigned/k").is_none(), "an unsigned write is not applied by a node that requires signatures");
-    assert_eq!(bounds.kv_unsigned_refused.load(Ordering::Relaxed), 1, "and the refusal is counted");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// A sealed identity record (`version ‖ history ‖ signer ‖ sig`) for `sk`'s key, signed by `signer`.
 #[cfg(feature = "tls")]
 fn sealed_record(history_keys: &[[u8; 32]], signer: &ed25519_dalek::SigningKey) -> Vec<u8> {
@@ -2401,8 +2359,8 @@ fn sealed_record(history_keys: &[[u8; 32]], signer: &ed25519_dalek::SigningKey) 
 /// whose proof verifies under a key in its own history and — when this node already holds keys for
 /// `n` — under one of those. Everything else in the family is refused like any unsigned frame, and
 /// the exempt frames are counted. Seen failing first: garbage in the sealed slot, a bare identity, a
-/// proof alone and a tombstone were all applied. Since row F2 it runs with `kv_require_signed_frames` at its
-/// default — seen failing first on 4251d50a, where the default applied all five refused frames.
+/// proof alone and a tombstone were all applied. Seen failing first on 4251d50a, which
+/// applied all five refused frames.
 #[cfg(feature = "tls")]
 #[tokio::test]
 async fn only_a_self_authenticating_sealed_identity_is_exempt_from_the_refusal() {
@@ -3055,8 +3013,8 @@ async fn an_identity_record_chained_through_a_revoked_key_is_not_merged() {
 
 /// **A sealed record signed by a revoked key is not exempt from the unsigned-frame refusal** (row Q).
 /// `connection::self_authenticating_identity` exempted a sealed record whose signer was any key held
-/// for the node, so a holder of C's revoked key could send one unsigned, under
-/// `kv_require_signed_frames`, and replace C's record at B. Seen failing first on 7c967ba3:
+/// for the node, so a holder of C's revoked key could send one unsigned
+/// and replace C's record at B. Seen failing first on 7c967ba3:
 /// "REVOKED KEY: a sealed record signed by C's revoked key was exempt at B".
 #[cfg(all(feature = "tls", feature = "compliance"))]
 #[tokio::test]
@@ -4919,13 +4877,11 @@ fn a_panicking_soft_state_payload_does_not_wedge_shutdown() {
     assert!(rx.recv_timeout(Duration::from_secs(10)).is_ok(), "shutdown did not return after a soft-state payload panicked");
 }
 
-/// **A TLS node refuses an unsigned `Data` frame whatever `kv_require_signed_frames` says** (post-360
-/// plan row F2). Row F's window applied the frame and counted it unless the node opted in; F2 makes
-/// the refusal the default and the setting a retired no-op (`docs/guide/deprecations.md` §40).
-/// Seen failing first on 4251d50a: with the setting at its default the unsigned key was applied.
+/// **A TLS node refuses an unsigned `Data` frame** (post-360 plan row F2); no setting changes it since 3.0.0.
+/// Seen failing first on 4251d50a: the unsigned key was applied.
 #[cfg(feature = "tls")]
 #[tokio::test]
-async fn an_unsigned_data_frame_is_refused_whatever_the_setting_says() {
+async fn an_unsigned_data_frame_is_refused() {
     use ed25519_dalek::SigningKey;
     let (mut writer, reader) = loopback_pair().await;
     let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
@@ -4934,7 +4890,6 @@ async fn an_unsigned_data_frame_is_refused_whatever_the_setting_says() {
     let peer = NodeId::new("127.0.0.1", 7314).unwrap();
     let (tls, dir) = test_tls_identity("unsigned-unconditional", &me);
     let sk = SigningKey::from_bytes(&[80u8; 32]);
-    // The default configuration — the setting untouched.
     let opts = HandlerOpts { tls: Some(tls), peer_keys: vec![(peer.clone(), vec![sk.verifying_key().to_bytes()])], ..Default::default() };
     let bounds = Arc::clone(&opts.bounds);
     let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
@@ -4949,7 +4904,7 @@ async fn an_unsigned_data_frame_is_refused_whatever_the_setting_says() {
     send_wire(&mut writer, &signed_data_over(probe, peer.id_hash(), &sk, &crate::framing::kv_signing_message(&canonical))).await;
     let s = Arc::clone(&store);
     poll_until(|| s.pin().get("unconditional/probe").is_some(), 500).await;
-    assert!(store.pin().get("unconditional/k").is_none(), "an unsigned write is refused by a TLS node with the setting at its default");
+    assert!(store.pin().get("unconditional/k").is_none(), "an unsigned write is refused by a TLS node");
     assert_eq!(bounds.kv_unsigned_refused.load(Ordering::Relaxed), 1, "and the refusal is counted");
     assert_eq!(bounds.kv_unsigned_accepted.load(Ordering::Relaxed), 0, "the window's counter no longer rises");
     let _ = std::fs::remove_dir_all(&dir);
@@ -5976,7 +5931,6 @@ async fn test_subscribe_notified_via_gossip() {
                 prefix_predicate_watchers: Arc::new(papaya::HashMap::new()),
                 next_pred_watcher_id:      Arc::new(AtomicU64::new(0)),
                 peer_localities:           Arc::new(papaya::HashMap::new()),
-                quorum_trackers:           Arc::new(papaya::HashMap::new()),
             },
             subscriptions: subs,
         });
@@ -8037,7 +7991,7 @@ async fn test_consensus_simultaneous_proposers_resolve() {
 
 /// Regression gate for #149 (`subscribe_log_group` exact-once). The gateway consumer-group
 /// endpoint picks a **single active consumer** by claiming a slot under a lease and reading the
-/// **converged committed holder** — `system_propose` commits *optimistically* (two
+/// **converged committed holder** — `cluster_propose` commits *optimistically* (two
 /// near-simultaneous proposers can both return `Committed`), so the propose return is NOT mutual
 /// exclusion; but commit-keys are LWW-by-HLC, so exactly one holder converges. The old bare-LWW
 /// "lock" handed every consumer a guard (no exclusion) → 100% double-delivery.
@@ -8092,7 +8046,7 @@ async fn test_leased_claim_converges_to_single_active_holder() {
 
 #[tokio::test]
 #[cfg(feature = "consensus")]
-async fn test_system_propose_commits() {
+async fn a_single_node_cluster_propose_commits() {
     let agent = make_agent();
     let _listener = agent.consensus().start_consensus_listener(ConsensusConfig::default());
 
@@ -8101,7 +8055,7 @@ async fn test_system_propose_commits() {
 
     assert!(
         matches!(result, ConsensusResult::Committed { .. }),
-        "single-node system propose must commit; got {:?}", result
+        "a single-node cluster propose must commit; got {:?}", result
     );
     assert_eq!(agent.consensus().consensus_get("sys_sl"), Some(Bytes::from_static(b"sys_v")));
 }

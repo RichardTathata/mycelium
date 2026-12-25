@@ -284,7 +284,7 @@ This is a genuine agent in Holland's sense: a component that holds its own recep
 
 ### 7.4 Layer III — Consensus: Addressing the Coordinator Bottleneck
 
-**The layer.** Layer III provides epidemic consensus — `group_propose`, `cluster_propose` (formerly `system_propose`, kept as a deprecated alias), and `cross_group_propose` — implemented entirely through the signal mesh. `PROPOSE`, `VOTE`, and `COMMIT` are signal payloads riding ordinary Layer II `Signal` frames. The commitment semantics — ballot numbering, quorum checking, KV write on commit — are logic that the proposer applies to the signal stream. Layer II has no concept of "agreement." The substrate is unaware that consensus is happening.
+**The layer.** Layer III provides epidemic consensus — `group_propose`, `cluster_propose`, and `cross_group_propose` — implemented entirely through the signal mesh. `PROPOSE`, `VOTE`, and `COMMIT` are signal payloads riding ordinary Layer II `Signal` frames. The commitment semantics — ballot numbering, quorum checking, KV write on commit — are logic that the proposer applies to the signal stream. Layer II has no concept of "agreement." The substrate is unaware that consensus is happening.
 
 **Cross-group consensus.** `cross_group_propose` supports ballots where multiple named capability groups act as independent voting blocs. A proposal commits only when every group independently reaches its required quorum fraction. This supports multi-AZ durability requirements (quorum from `az-east` AND `az-west`), compliance ratification (a `compliance` group with veto rights), and hierarchical AI pipelines (coordinators and workers must both agree). All without a coordinator — each group's quorum is computed locally from KV-advertised membership.
 

@@ -120,7 +120,7 @@ its binding (`bound:args:`, `bound:policy:`) inside the signed operations; `asse
 no resource gate, revocation standing kept) and the preflight refuses a decision under another policy revision. The
 agent asks through `AgentStateMachine::transition_invoking`, which writes `grant/{agent}/{request}`, waits on the
 wall clock and verifies with the node's own authority; the supervisor answers through `POST /gateway/grants/…`, an
-action the evaluator decides with the issuer as actor. `ApprovalTimedOut` was never produced and is deprecated.
+action the evaluator decides with the issuer as actor.
 **Fleet-wide history scopes (post-360 row K2, 2026-10-17):** a rule may name `HistoryScope::FleetConsensus` or
 `FleetTally` (`Rule::at_most(..).scoped(..)`, the policy choosing per rule; per-point stays the default). The evaluator
 names the counter its deciding rule relies on (`fleet_counters`), the point reads it into `HistoryView::fleet`

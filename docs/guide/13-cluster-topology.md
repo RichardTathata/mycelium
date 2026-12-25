@@ -65,12 +65,8 @@ group's size, governed or not) to monitor.
 **Monitoring the whole cluster** is `/stats` · `/metrics` · `/gateway/fleet` · `/gateway/diagnose`
 → [operations/observability](../operations/observability.md).
 
-> **Note on "system".** Before 2026-07-10 cluster-scope was called `System` (`SignalScope::System`,
-> `system_propose`, scope string `"system"`) — renamed to `Cluster` because it kept getting
-> confused with the *cluster*. The old names still work: `system_propose` is a `#[deprecated]`
-> alias, and the gateway/SDKs still accept `"system"`. The **one** surviving "system" is
-> `system_stats()` — that is deliberate: it reports *this node's* runtime/protocol state, which is
-> node-local, not a scope.
+> **Note on "system".** `system_stats()` reports *this node's* runtime and protocol state. It is
+> node-local, not a scope: the scope that reaches every node is `Cluster`.
 
 ---
 

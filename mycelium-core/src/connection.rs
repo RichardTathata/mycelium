@@ -1171,7 +1171,7 @@ pub async fn handle_connection(
                 // Post-360 plan row F: a TLS node signs every KV write it originates, so an unsigned
                 // `Data` frame at a TLS node is either a peer still on 2.32 (whose agent sent its own
                 // writes unsigned) or a member writing under another's `sender` hash by not signing.
-                // Row F2: refused and counted, whatever the retired `kv_require_signed_frames` says
+                // Row F2: refused and counted, with no setting that changes it
                 // (`docs/guide/deprecations.md` §40) — row F's one-release window (§35) is closed.
                 #[cfg(feature = "tls")]
                 let identity_frame = if tls.is_some() { self_authenticating_identity(&task_ctx, &update) } else { IdentityFrame::Other };

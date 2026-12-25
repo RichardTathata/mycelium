@@ -56,9 +56,7 @@ Sign entries where the key is, with the `mycelium-artifact` binary, and list the
 - To choose a line to install by hand, [`InstallableCatalog::resolve_bound(filter, trusted, bindings, reviewers)`](../../mycelium-wasm-host/src/catalog.rs):
   it checks before it chooses — only lines a trusted key signed inside its binding, and no proposal a listed reviewer
   has not accepted — then takes the cheapest, so a cheaper unsigned line any member gossips is never the one chosen.
-  `resolve_trusted`, which reads no binding, chooses nothing and is deprecated ([upgrade note](../guide/deprecations.md#243-a-trusted-publisher-key-no-binding-names-is-refused-2450-1060-sr5)). `resolve_best` checks
-  nothing; `WasmHost::provision_for`, which installs what `resolve_best` picks, is deprecated
-  ([deprecations § 239](../guide/deprecations.md#239-wasmhostprovision_for-is-deprecated-choose-with-resolve_trusted-2440-sr8)).
+  `resolve_best` checks nothing: it ranks lines already checked.
 - `POST /gateway/artifacts/publish` announces an already-signed line to a running cluster, on a stem built with
   `gateway`, with an `http_port`, whose `[hosts]` names trusted publishers, under `artifact:publish`
   ([artifacts § Publishing through a gateway](../operations/artifacts.md#publishing-through-a-gateway-a3)).

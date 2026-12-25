@@ -462,7 +462,7 @@ exchange rides the existing RPC layer), **no retained operation status** (the pe
 state), and **no per-entry durability tracking** (records append in order to one file, so one
 `fdatasync` covers everything already appended — `WalHandle::sync`). The verb had to move up a layer
 to do it: `KvHandle` holds only `CoreCtx`, and core knows nothing about RPC by design, so
-`GossipAgent::set_with_replica_sync` replaces the deprecated `set_with_min_acks`. A peer that does
+`GossipAgent::set_with_replica_sync` replaced `set_with_min_acks` (removed at 3.0.0). A peer that does
 not answer is **unknown**, never "does not hold it".
 
 ## KV floods the cluster — a group is not a data-isolation boundary
@@ -1191,9 +1191,7 @@ without waiting since PR 2 (the apply-then-append paragraph above).
 acknowledgement proves — and does not — is inventoried site by site in
 [`docs/design/contracts-receipts.md`](../../../design/contracts-receipts.md) §1, with the four receipts
 (local application · local sync · replica sync · destination commit) it commits PRs 2–4 to return. The
-**regression floor** pins today's meanings (`observe_counts_only_this_exact_payload`, which replaced
-`floor_observe_counts_any_update_at_or_after_write_ts` in PR 4a by changing the pin in the open —
-`src/agent/kv_quorum.rs` `floor_tests` —, `floor_committed_persisted_is_true_when_persistence_unconfigured`, plus the
+**regression floor** pins today's meanings (`floor_committed_persisted_is_true_when_persistence_unconfigured`, plus the
 durability tests named here); the **golden on-disk fixtures** (`tests/fixtures/persistence/<format>/`, replayed by
 `golden_fixture_replays_every_released_on_disk_format`) pin that every released `wal.bin` /
 `snapshot.bin` still replays — one family, `fixint-v1`, since v1.0.0. Persist-first on the strong path

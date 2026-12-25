@@ -52,7 +52,7 @@ pub(super) async fn signal_sse_handler(
 /// `POST /gateway/signal/emit`
 ///
 /// Fires a signal into the mesh. `scope` is `"cluster"` (every node; default), `"group:NAME"`,
-/// or `"node:IP:PORT"`. `"system"` is still accepted as a deprecated alias for `"cluster"`.
+/// or `"node:IP:PORT"`; anything else is refused 400.
 /// `payload_b64` is the base64-encoded signal payload.
 pub(super) async fn gw_signal_emit(
     State(ctx): State<Arc<HttpCtx>>,
@@ -74,8 +74,7 @@ pub(super) async fn gw_signal_emit(
     }
 
     let scope_str = body["scope"].as_str().unwrap_or("cluster");
-    // "cluster" is the name; "system" stays accepted as a deprecated alias (2026-07-10 rename).
-    let scope = if scope_str == "cluster" || scope_str == "system" {
+    let scope = if scope_str == "cluster" {
         SignalScope::Cluster
     } else if let Some(rest) = scope_str.strip_prefix("group:") {
         SignalScope::Group(Arc::from(rest))

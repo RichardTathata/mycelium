@@ -49,18 +49,7 @@ pub struct ArtifactGateway {
 /// refuses every entry, so nothing passes by default. `librarian_publisher` is the key a
 /// librarian on this node manages, if any — entries under it are refused (409).
 ///
-/// It reads no publisher binding. **From 2.45.0 a trusted key no binding names is refused** (#1060,
-/// `deprecations.md` §243), so with no binding every signed line is refused 403 `namespace_not_bound`: it is
-/// deprecated for [`artifact_router_with_bindings`], which the stem binary mounts.
-#[deprecated(
-    since = "2.45.0",
-    note = "it reads no publisher binding, and a trusted key no binding names is refused from 2.45.0 (deprecations.md §243), so it refuses every line: mount `artifact_router_with_bindings(agent, trusted, bindings, librarian_publisher)` with the operator's `PublisherBindings`"
-)]
-pub fn artifact_router(agent: Arc<GossipAgent>, trusted: Vec<[u8; 32]>, librarian_publisher: Option<[u8; 32]>) -> Router {
-    artifact_router_with_bindings(agent, trusted, PublisherBindings::default(), librarian_publisher)
-}
-
-/// [`artifact_router`], reading the node's publisher bindings (SR5, `[hosts].publisher_namespaces`): a line whose
+/// It reads the node's publisher bindings (SR5, `[hosts].publisher_namespaces`): a line whose
 /// verified signer is bound, but not to the line's namespace or name — or (#1060, `deprecations.md` §243) bound
 /// nowhere — is refused **403**, `namespace_not_bound`: the line the node's provisioner would refuse at both passes is
 /// not written to the catalogue through this door. Counted `mycelium_artifact_namespace_not_bound_total{pass="publish"}`,

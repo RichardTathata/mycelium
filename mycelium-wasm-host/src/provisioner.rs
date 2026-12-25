@@ -261,11 +261,6 @@ pub enum TrustListError {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BindingCounts {
-    /// **Retired: always 0 from 2.45.0.** In 2.44.0, the installs started from a line whose trusted signer no binding
-    /// named (§240); from 2.45.0 such a line is refused, counted in [`unbound_refused`](Self::unbound_refused)
-    /// (`deprecations.md` §243). Kept so a reader built against 2.44.0 still compiles; removed at 3.0.
-    #[deprecated(since = "2.45.0", note = "always 0: a trusted key no binding names is refused from 2.45.0, not installed; read `unbound_refused` (deprecations.md §243)")]
-    pub unbound_installs: u64,
     /// Lines refused `namespace_not_bound` because their trusted signer is bound nowhere (#1060, §243) — a subset of
     /// [`namespace_not_bound`](Self::namespace_not_bound), which counts every such refusal.
     pub unbound_refused: u64,
@@ -753,12 +748,6 @@ impl Provisioner {
         self.resource_policy = Some((probe, headroom.clamp(f64::MIN_POSITIVE, 1.0)));
     }
 
-    /// Disable resource-aware eligibility entirely (kind + budget checks remain).
-    #[deprecated(since = "2.33.0", note = "no caller, test, SDK or document in the repository references it (post-360 hardening row J, 2026-10-12); kept on the 2.x line — open an issue if you use it and it will be undeprecated")]
-    pub fn disable_resource_policy(&mut self) {
-        self.resource_policy = None;
-    }
-
     /// Requirements reserved by in-flight installs (the `Installing` states).
     fn reserved_requirements(&self) -> ResourceRequirements {
         let map = &self.hosted().map;
@@ -916,9 +905,7 @@ impl Provisioner {
     /// `namespace_not_bound`, and of those how many because their key is bound nowhere (`unbound_refused`) — events,
     /// once per line per round.
     pub fn binding_counts(&self) -> BindingCounts {
-        #[allow(deprecated)] // the retired field, kept at 0 for 2.44.0's readers
         BindingCounts {
-            unbound_installs: 0,
             unbound_refused: self.unbound_refused.load(Ordering::Relaxed),
             contested: self.contested.load(Ordering::Relaxed),
             namespace_not_bound: self.not_bound.load(Ordering::Relaxed),
@@ -1059,12 +1046,6 @@ impl Provisioner {
             profile: report.profile.as_ref().map(|p| (p.name.to_string(), p.revision)),
         }));
         self
-    }
-
-    /// The attached decision sink, if any.
-    #[deprecated(since = "2.33.0", note = "no caller, test, SDK or document in the repository references it (post-360 hardening row J, 2026-10-12); kept on the 2.x line — open an issue if you use it and it will be undeprecated")]
-    pub fn decision_trace(&self) -> Option<Arc<DecisionSink>> {
-        self.trace.as_ref().map(|t| Arc::clone(&t.sink))
     }
 
     fn round_trace(&self) -> Option<RoundTrace<'_>> {
@@ -5974,7 +5955,7 @@ mod tests {
     /// bound, each sign a line providing `text/echo` — **refused `namespace_not_bound` at every door**: the presence pass
     /// and the demand pass install nothing and trace the reason, a stem's staging pulls neither line's bytes, the
     /// gateway's publish route answers 403 by the same name and writes nothing, and the hand-wired chooser
-    /// (`resolve_bound`, and the deprecated `resolve_trusted`) chooses nothing. Counted as `namespace_not_bound` and, as
+    /// (`resolve_bound`) chooses nothing. Counted as `namespace_not_bound` and, as
     /// an unbound key's, `unbound_refused` (`mycelium_artifact_publisher_unbound_total{at}`). The control: the same
     /// catalogue with the first key bound to `text` installs its line. (Was
     /// `an_unbound_trusted_publisher_still_installs_this_release_and_is_counted`.) Seen failing first per door with
@@ -6030,11 +6011,8 @@ mod tests {
         assert!(prov.is_hosted(&first_bytes) && !prov.is_hosted(&second_bytes), "the bound key's line, not the unbound one's");
         agent.shutdown().await;
 
-        // The hand-wired chooser: no binding chooses nothing; the deprecated no-binding chooser likewise.
+        // The hand-wired chooser: no binding chooses nothing.
         assert_eq!(catalog.resolve_bound(&filter, &trusted, &PublisherBindings::new(), &[]), None, "resolve_bound chose an unbound key's line");
-        #[allow(deprecated)]
-        let none = catalog.resolve_trusted(&filter, &trusted, &[]);
-        assert_eq!(none, None, "resolve_trusted reads no binding, so every trusted key is unbound");
 
         // The gateway's publish route: 403 namespace_not_bound, nothing written.
         #[cfg(feature = "gateway")]
@@ -6084,9 +6062,9 @@ mod tests {
         prov.bind_publishers(bindings).expect("before the first round");
     }
 
-    /// SR5's counts as `binding_counts` reads them, the retired `unbound_installs` at 0.
+    /// SR5's counts as `binding_counts` reads them.
     fn counts(unbound_refused: u64, contested: u64, namespace_not_bound: u64) -> BindingCounts {
-        BindingCounts { unbound_refused, contested, namespace_not_bound, ..BindingCounts::default() }
+        BindingCounts { unbound_refused, contested, namespace_not_bound }
     }
 
     fn sr5_bind(pairs: &[([u8; 32], &[&str])]) -> PublisherBindings {

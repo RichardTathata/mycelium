@@ -1696,18 +1696,6 @@ pub mod kv_ns {
     /// without waiting for the next advertise tick.
     pub const ADVERTISE: &str = "svc/";
 
-    /// **Reserved** for scoped mandates (v3 item 5 PR 1, `docs/design/scoped-mandates.md`).
-    ///
-    /// Key: `mandate/{scope}`. Value: `(holder, authority epoch)`.
-    ///
-    /// **A mandate here is an announcement, not the enforcement point.** The check that matters
-    /// happens inside the protected resource's own atomic boundary — for `GitStore`, the mandate ref
-    /// and the content ref move in one `update-ref` transaction. A mandate that lived only in KV
-    /// would be a fact everyone agrees on and nothing enforces, which is the failure the record's
-    /// decisive invariant is written against.
-    #[deprecated(since = "2.33.0", note = "no caller, test, SDK or document in the repository references it (post-360 hardening row J, 2026-10-12); kept on the 2.x line — open an issue if you use it and it will be undeprecated")]
-    pub const MANDATE: &str = "mandate/";
-
     /// **Reserved** for durable wiki proposals (v3 item 5 PR 1) — a stream under [`LOG`]'s
     /// `log/{stream}/{hlc_hex}` shape, written with the existing `KvHandle::append` verb.
     ///
@@ -1850,25 +1838,6 @@ pub mod kv_ns {
     /// lexicographic order equals time order. Written by `GossipAgent::append`;
     /// compacted by `GossipAgent::compact_log`.
     pub const LOG: &str = "log/";
-
-    /// Consumer group positions (`crate::log_cursor`).
-    ///
-    /// Keys: `clog/{stream}/{group}/cursor` — the last entry handed on, as its key after
-    /// `log/{stream}/` (`{hlc:016x}/{node}`), the `(hlc, key)` position; and
-    /// `clog/{stream}/{group}/offset` — a 16-char hex HLC one below that entry's, the legacy
-    /// HLC-only position older nodes read. Written by `subscribe_log_group` and the gateway's
-    /// log-group stream after each entry is handed on (post-360 row E); the consensus claim is
-    /// `clog/{stream}/{group}/claim`.
-    #[deprecated(since = "2.33.0", note = "no caller, test, SDK or document in the repository references it (post-360 hardening row J, 2026-10-12); kept on the 2.x line — open an issue if you use it and it will be undeprecated")]
-    pub const CONSUMER_LOG: &str = "clog/";
-
-    /// Distributed lock state.
-    ///
-    /// Key: `lock/{name}`. Value: JSON `{"holder":"ip:port","token":u64,"expires_ms":u64}`.
-    /// Written by `GossipAgent::distributed_lock`; tombstoned when the returned
-    /// `LockGuard` is dropped.
-    #[deprecated(since = "2.33.0", note = "no caller, test, SDK or document in the repository references it (post-360 hardening row J, 2026-10-12); kept on the 2.x line — open an issue if you use it and it will be undeprecated")]
-    pub const LOCK: &str = "lock/";
 
     /// Prompt template namespace.
     ///

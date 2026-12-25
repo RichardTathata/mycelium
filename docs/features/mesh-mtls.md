@@ -36,7 +36,7 @@ sets `[tls]` with a certificate issued off-node.
   `mycelium.tls/1`, of paths and SPKI fingerprints only — never a key
   ([the CLI's JSON documents](../reference/cli-json.md#mycelium-tls----format-json--myceliumtls1);
   `each_tls_subcommand_as_json_matches_its_golden_and_carries_no_secret` in [`tests/cli_json.rs`](../../tests/cli_json.rs)).
-- `an_unsigned_data_frame_is_refused_whatever_the_setting_says`, in [`src/lib_tests.rs`](../../src/lib_tests.rs).
+- `an_unsigned_data_frame_is_refused`, in [`src/lib_tests.rs`](../../src/lib_tests.rs).
 - `the_mesh_negotiates_the_hybrid_group_both_ways` and `a_classical_only_peer_still_connects_on_x25519`, in
   [`mycelium-core/src/tls/provider_tests.rs`](../../mycelium-core/src/tls/provider_tests.rs), and
   [`mycelium-core/tests/tls_process_default.rs`](../../mycelium-core/tests/tls_process_default.rs) (a classical process

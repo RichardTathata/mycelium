@@ -1598,24 +1598,6 @@ pub(super) async fn run_gc_task(ctx: GcContext) {
                     }
                 }
 
-                // Evict quorum trackers whose caller future was dropped mid-wait
-                // (Arc::strong_count == 1 means only the map holds the reference).
-                {
-                    let qt_guard = kv_state.quorum_trackers.pin();
-                    let orphaned: Vec<Arc<str>> = qt_guard
-                        .iter()
-                        .filter_map(|(k, v)| {
-                            if Arc::strong_count(v) == 1 { Some(Arc::clone(k)) } else { None }
-                        })
-                        .collect();
-                    for key in orphaned {
-                        qt_guard.compute(key, |existing| match existing {
-                            Some((_, v)) if Arc::strong_count(v) == 1 => papaya::Operation::Remove,
-                            _ => papaya::Operation::Abort(()),
-                        });
-                    }
-                }
-
                 let half_window = wall_ts.saturating_sub(
                     (default_ttl as u64)
                         .saturating_mul(propagation_window)
