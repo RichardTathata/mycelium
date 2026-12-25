@@ -327,41 +327,35 @@ pub struct GatewayTlsConfig {
     pub bulk_ca_pem_path: Option<PathBuf>,
 }
 
-/// How the HTTP gateway identifies the **originating client** to the provider it dispatches
-/// to (v3 contracts axis, item 7 — `docs/plans/v3-contracts-axis.md` §6.4, D27).
-///
-/// Every gateway-originated RPC (`POST /mcp` `tools/call`, `POST /a2a`, `/gateway/rpc/call`,
-/// `/gateway/scatter`, `/gateway/overlay/emit_reliable`, `/gateway/llm/*`) used to run under
-/// the **node's** identity, so a provider's `authorized_callers` saw the gateway node and never
-/// the client — a confused deputy. Under the secure profile the auth layer constructs a
-/// `GatewayCaller` (resolved principal · this node as the gateway · the scopes granted for the
-/// request) and the node attests it over the request digest; the provider verifies it and
-/// authorises the *client*, never the node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum GatewayCallerProfile {
-    /// **Default.** Every gateway dispatch carries a caller context. The gateway refuses
-    /// (rather than silently running as the node) when it cannot: it sends only to a provider whose
-    /// `sys/caller-context/{provider}` marker it holds. A door that chooses its provider passes one
-    /// without it over (#802) and answers its own "no provider"; a target the client named is answered
-    /// with an explicit error naming the provider (`provider_without_caller_context`).
-    #[default]
-    Secure,
-    /// Node-as-caller dispatch, exactly as before item 7. **Only for a rolling upgrade window**
-    /// (gateways upgraded before their providers); logged at `warn!` on start. A §6.6 removal-ledger
-    /// entry: it never silently preserves impersonation in the secure profile.
-    Legacy,
+/// A key of a configuration file that the configuration does not read, with where it stands and what it was set to.
+struct UnknownEntry {
+    path:  String,
+    key:   String,
+    value: toml::Value,
 }
 
-impl std::str::FromStr for GatewayCallerProfile {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "secure" => Ok(Self::Secure),
-            "legacy" => Ok(Self::Legacy),
-            other => Err(format!("unknown gateway caller profile '{other}' (expected 'secure' or 'legacy')")),
-        }
+/// The removed `gateway_caller_profile` setting, by its key and its variable. Its `legacy` value had a gateway make its
+/// clients' calls as itself; every gateway call now carries its client's caller context, and there is nothing to set.
+const REMOVED_CALLER_PROFILE: &str = "gateway_caller_profile";
+
+/// What is said of a configuration that still sets [`REMOVED_CALLER_PROFILE`], read from `source` (the key, or the
+/// variable). An unknown key is only warned about, so one that asks for the removed mode would start a gateway that
+/// behaves otherwise: `value` is refused by name unless it is `secure`, which names what every gateway does and is
+/// logged as having no effect. `None` is a value that is not a string.
+fn check_removed_caller_profile(source: &str, value: Option<&str>) -> Result<(), GossipError> {
+    if value.is_some_and(|v| v.trim().eq_ignore_ascii_case("secure")) {
+        tracing::warn!("`{source}` has no effect and can be deleted: it was removed in 3.0.0, and every gateway does what `secure` named");
+        return Ok(());
     }
+    Err(GossipError::InvalidField {
+        field:  REMOVED_CALLER_PROFILE,
+        reason: format!(
+            "`{source}` = {} is refused: the setting was removed in 3.0.0. A gateway no longer dispatches a \
+             client's call as itself; the call carries that client's caller context. Delete the setting, and read \
+             docs/guide/deprecations.md section 261 for the allow-lists to change and the ones to keep",
+            value.map_or_else(|| "(not a string)".to_string(), |v| format!("{v:?}")),
+        ),
+    })
 }
 
 /// Whether this node runs under the **enforced domain profile** (v3 contracts axis, item 2 PR 1 —
@@ -2065,14 +2059,6 @@ pub struct GossipConfig {
     #[serde(default = "default_require_identity_proofs")]
     pub require_identity_proofs: bool,
 
-    /// Gateway caller identity profile (item 7). `Secure` (default): every gateway-originated
-    /// dispatch carries an auth-layer-constructed, node-attested `GatewayCaller`, and a provider
-    /// that cannot enforce it is refused explicitly. `Legacy`: the pre-item-7 node-as-caller
-    /// dispatch, for a rolling-upgrade window only. Set via `GOSSIP_GATEWAY_CALLER_PROFILE`
-    /// (`secure` | `legacy`). See `docs/operations/rbac.md` §7.
-    #[serde(default)]
-    pub gateway_caller_profile: GatewayCallerProfile,
-
     /// **Protected RPC kinds, beyond the built-in ones** (Boundary H closure plan C1). A protected
     /// kind is work that has a door of its own, where authority is checked: `mcp.invoke` (the `/mcp`
     /// route), `skill.invoke` (`/a2a`) and `llm.invoke` (`/gateway/llm/call`) are always protected.
@@ -2089,7 +2075,7 @@ pub struct GossipConfig {
     /// checkpoint; the checkpoint and a signed `window` record are written durably under `call/{gateway}/c{n}/` before the
     /// envelope is sent. A provider registers the call's work under it, so the gateway can cancel the call. **What a
     /// cancellable rule needs** (`cancellable = true`): without a mint, an enforcing provider refuses every call such a
-    /// rule permits. Refused by `validate()` under `gateway_caller_profile = legacy` (a legacy call has no envelope).
+    /// rule permits.
     /// Default `false`. Env `GOSSIP_GATEWAY_MINT_CALL_MANDATES`.
     #[serde(default)]
     pub gateway_mint_call_mandates: bool,
@@ -2619,7 +2605,6 @@ impl Default for GossipConfig {
             gateway_accept_unnamed_decisions: false,
             gateway_identity_issuer:       None,
             require_identity_proofs:       true,
-            gateway_caller_profile:        GatewayCallerProfile::Secure,
             protected_rpc_kinds:           Vec::new(),
             gateway_mint_call_mandates:    false,
             call_mandate_ttl_secs:         default_call_mandate_ttl_secs(),
@@ -3219,12 +3204,6 @@ impl GossipConfig {
             })?;
         }
         // Identity-and-lifecycle I4: the `call:` mandate's settings.
-        if self.gateway_mint_call_mandates && self.gateway_caller_profile == GatewayCallerProfile::Legacy {
-            return Err(GossipError::InvalidField {
-                field:  "gateway_mint_call_mandates",
-                reason: "set under gateway_caller_profile = legacy: a legacy call carries no envelope, so there is nowhere to put a call: mandate".into(),
-            });
-        }
         if self.call_mandate_ttl_secs == 0 || self.call_mandate_ttl_secs > GRANT_TTL_CAP_SECS {
             return Err(GossipError::InvalidField {
                 field:  "call_mandate_ttl_secs",
@@ -3340,11 +3319,12 @@ impl GossipConfig {
     pub const ENV_PREFIX: &'static str = "GOSSIP_";
 
     /// The `GOSSIP_*` variables read somewhere other than [`apply_env_overrides`](Self::apply_env_overrides): the
-    /// `mycelium` binary's recording switches (`src/main.rs`, builds with `sim`). Known, so never reported by
+    /// `mycelium` binary's recording switches (`src/main.rs`, builds with `sim`), and the removed
+    /// `GOSSIP_GATEWAY_CALLER_PROFILE`, which is read only to be refused or said to have no effect. Known, so never reported by
     /// [`unknown_env_vars`](Self::unknown_env_vars). `every_gossip_env_var_read_in_the_workspace_is_known` (in the
     /// `mycelium` crate's `doctor` tests) scans the workspace's sources and holds every `"GOSSIP_…"` name they read to
     /// this list or `ENV_OVERRIDES`: a new reader outside `apply_env_overrides` is added here.
-    pub const ENV_READ_ELSEWHERE: &'static [&'static str] = &["GOSSIP_RECORD_BUNDLE_DIR", "GOSSIP_RECORD_SEED"];
+    pub const ENV_READ_ELSEWHERE: &'static [&'static str] = &["GOSSIP_GATEWAY_CALLER_PROFILE", "GOSSIP_RECORD_BUNDLE_DIR", "GOSSIP_RECORD_SEED"];
 
     /// Whether `name` is a `GOSSIP_*` variable some reader consumes ([`ENV_OVERRIDES`](Self::ENV_OVERRIDES) or
     /// [`ENV_READ_ELSEWHERE`](Self::ENV_READ_ELSEWHERE)).
@@ -3440,7 +3420,6 @@ impl GossipConfig {
     ("GOSSIP_REQUIRE_IDENTITY_PROOFS", "require_identity_proofs"),
     ("GOSSIP_MEMBERSHIP_COOLDOWN_SECS", "membership_cooldown_secs"),
     ("GOSSIP_GATEWAY_IDENTITY_ISSUER", "gateway_identity_issuer"),
-    ("GOSSIP_GATEWAY_CALLER_PROFILE", "gateway_caller_profile"),
     ("GOSSIP_CONTROL_MAX_STALENESS_MS", "control_max_staleness_ms"),
     ("GOSSIP_CONTROL_MIN_PEERS_HEARD", "control_min_peers_heard"),
     ("GOSSIP_GATEWAY_NAMED_TOKENS", "gateway_named_tokens"),
@@ -3468,6 +3447,15 @@ impl GossipConfig {
     ("GOSSIP_GATEWAY_A2A", "gateway_a2a"),
     ("GOSSIP_GATEWAY_A2A_DEFAULT_SKILL", "gateway_a2a_default_skill"),
     ];
+
+    /// The environment's half of the removed `gateway_caller_profile` ([`check_removed_caller_profile`]).
+    fn refuse_removed_env() -> Result<(), GossipError> {
+        const VAR: &str = "GOSSIP_GATEWAY_CALLER_PROFILE";
+        match env::var_os(VAR) {
+            Some(v) => check_removed_caller_profile(VAR, Some(&v.to_string_lossy())),
+            None => Ok(()),
+        }
+    }
 
     /// Applies `GOSSIP_*` environment variable overrides to this config in-place.
     ///
@@ -3502,8 +3490,10 @@ impl GossipConfig {
     ///
     /// A set `GOSSIP_*` variable that no reader consumes — misspelt, or a newer release's — is logged once per call at
     /// `warn!` by name and ignored ([`unknown_env_vars`](Self::unknown_env_vars); `deprecations.md` §221): never refused,
-    /// so a node rolled back to an older release still starts in a newer release's environment.
+    /// so a node rolled back to an older release still starts in a newer release's environment. The one exception is the
+    /// removed `GOSSIP_GATEWAY_CALLER_PROFILE`: any value but `secure` is refused, naming what a gateway does instead.
     pub fn apply_env_overrides(&mut self) -> Result<(), GossipError> {
+        Self::refuse_removed_env()?;
         for var in Self::unknown_env_vars() {
             tracing::warn!("unknown environment variable for the node configuration, ignored: `{var}` (misspelt, or a newer release's)");
         }
@@ -3707,12 +3697,6 @@ impl GossipConfig {
         if let Ok(v) = env::var("GOSSIP_GATEWAY_IDENTITY_ISSUER") {
             self.gateway_identity_issuer = Some(v);
         }
-        if let Ok(v) = env::var("GOSSIP_GATEWAY_CALLER_PROFILE") {
-            self.gateway_caller_profile = v.parse().map_err(|reason| GossipError::InvalidField {
-                field:  "gateway_caller_profile",
-                reason,
-            })?;
-        }
         if let Ok(v) = env::var("GOSSIP_CONTROL_MAX_STALENESS_MS") {
             self.control_max_staleness_ms = v.parse().map_err(GossipError::Parse)?;
         }
@@ -3860,7 +3844,13 @@ impl GossipConfig {
     /// newer release must still start a node rolled back to an older one. The tables that refuse an unknown key
     /// (`[authority]`, `[[mcp_bridge]]`, `[[gateway_consent_principals]]`) fail the parse before this is reached.
     pub fn unknown_keys(text: &str, parsed: &GossipConfig) -> Vec<String> {
-        fn walk(prefix: &str, file: &toml::Value, known: &toml::Value, out: &mut Vec<String>) {
+        Self::unknown_entries(text, parsed).into_iter().map(|e| e.path).collect()
+    }
+
+    /// [`unknown_keys`](Self::unknown_keys), each with its own key and value: a dotted path cannot be read back into
+    /// them, since a key may hold a dot and a table may sit in an array.
+    fn unknown_entries(text: &str, parsed: &GossipConfig) -> Vec<UnknownEntry> {
+        fn walk(prefix: &str, file: &toml::Value, known: &toml::Value, out: &mut Vec<UnknownEntry>) {
             match (file, known) {
                 (toml::Value::Table(f), toml::Value::Table(k)) => {
                     for (key, fv) in f {
@@ -3871,7 +3861,7 @@ impl GossipConfig {
                         }
                         match k.get(key) {
                             Some(kv) => walk(&path, fv, kv, out),
-                            None => out.push(path),
+                            None => out.push(UnknownEntry { path, key: key.clone(), value: fv.clone() }),
                         }
                     }
                 }
@@ -3892,11 +3882,19 @@ impl GossipConfig {
 
     /// Parses a configuration file's text — no environment applied, not validated — and returns the configuration with
     /// the keys it does not read ([`unknown_keys`](Self::unknown_keys)), each logged once at `warn!` with its dotted
-    /// path. An unknown key is warned about, never refused (`deprecations.md` §221). Read by
+    /// path. An unknown key is warned about, never refused (`deprecations.md` §221); the removed
+    /// `gateway_caller_profile` is refused unless it is `secure`, and is not in the list. Read by
     /// [`load_from_file`](Self::load_from_file) and by `mycelium doctor`, which reports the list.
     pub fn parse_file_text(text: &str) -> Result<(Self, Vec<String>), GossipError> {
         let config: Self = toml::from_str(text).map_err(GossipError::Toml)?;
-        let unknown = Self::unknown_keys(text, &config);
+        // In any table this node reads, not only the root: a key written after a table header belongs to that table, and
+        // asks for the same thing. (Not in a table nothing here reads, which may be the application's.)
+        let (removed, unknown): (Vec<_>, Vec<_>) =
+            Self::unknown_entries(text, &config).into_iter().partition(|e| e.key == REMOVED_CALLER_PROFILE);
+        for e in &removed {
+            check_removed_caller_profile(&e.path, e.value.as_str())?;
+        }
+        let unknown: Vec<String> = unknown.into_iter().map(|e| e.path).collect();
         for key in &unknown {
             tracing::warn!("unknown key in the node configuration, ignored: `{key}` (misspelt, or a newer release's)");
         }
@@ -4496,7 +4494,6 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         };
-        assert_eq!(refused(&|c| { c.gateway_mint_call_mandates = true; c.gateway_caller_profile = GatewayCallerProfile::Legacy; }), "gateway_mint_call_mandates");
         assert_eq!(refused(&|c| c.call_mandate_ttl_secs = 0), "call_mandate_ttl_secs");
         assert_eq!(refused(&|c| c.call_mandate_ttl_secs = GRANT_TTL_CAP_SECS + 1), "call_mandate_ttl_secs");
         assert_eq!(refused(&|c| c.grant_retention_secs = GRANT_TTL_CAP_SECS - 1), "grant_retention_secs");
@@ -5544,6 +5541,63 @@ ops = ["kv:read"]
         let _ = std::fs::remove_file(&path);
         assert_eq!(loaded.expect("ran").expect("load_from_file warns and loads").bind_port, 7000);
         assert_eq!(named(&warned), 1, "load_from_file warns once, by name: {warned:?}");
+    }
+
+    /// **A configuration that names the removed node-as-caller mode is refused, never ignored** (3.0.0). Without its
+    /// field, `gateway_caller_profile` would be an unknown key, warned about and passed over — so a file or an
+    /// environment that asks for `legacy` would start a gateway that behaves otherwise. Refused by name through both
+    /// doors a node reads its configuration by, the message naming the replacement; so is any other value.
+    /// `secure` names the one behaviour there is: the node starts, and says the setting does nothing. Seen failing
+    /// first on 2.46.0: both doors accepted `legacy`.
+    #[test]
+    fn the_removed_gateway_caller_profile_is_refused_by_name() {
+        let lock = env_test_lock();
+        let var = "GOSSIP_GATEWAY_CALLER_PROFILE";
+        let _g = EnvGuard(&lock, var, std::env::var(var).ok());
+        set_test_env(&lock, var, None);
+        let path = std::env::temp_dir().join(format!("mycelium-caller-profile-{}.toml", std::process::id()));
+        let load = |value: &str| {
+            std::fs::write(&path, format!("bind_port = 7000\ngateway_caller_profile = {value}\n")).unwrap();
+            GossipConfig::load_from_file(&path)
+        };
+        let refused = |door: &str, r: Result<GossipConfig, GossipError>| match r {
+            Err(GossipError::InvalidField { field: "gateway_caller_profile", reason }) => {
+                assert!(reason.contains("removed in 3.0.0") && reason.contains("caller context"), "{door}: {reason}");
+            }
+            other => panic!("{door}: refused by name, got {:?}", other.map(|c| c.bind_port)),
+        };
+        for value in ["\"legacy\"", "\"Legacy\"", "\"lgeacy\"", "\"\"", "true"] {
+            refused(&format!("file {value}"), load(value));
+        }
+        // Written after a table header, the key belongs to that table: refused there too.
+        // `secure` starts wherever it stands. Seen failing first: refused as "not a string" in an array table and under a
+        // name holding a dot, where the value was looked up by the printed path.
+        let row = "[[gateway_named_tokens]]\nname = \"ci\"\ntoken = \"t0ken-of-some-length\"\nscopes = [\"kv:read\"]\n";
+        for table in ["[tls]\nauto_cert_dir = \"x\"\n", row, "[topology_policies.\"eu.west\"]\n"] {
+            let parse = |value: &str| GossipConfig::parse_file_text(&format!("bind_port = 7000\n{table}gateway_caller_profile = \"{value}\"\n")).map(|(c, _)| c);
+            refused(&format!("file, under {table}"), parse("legacy"));
+            assert!(parse("secure").is_ok(), "`secure` under {table}: {:?}", parse("secure").err());
+        }
+        // Another key that ends in the name is another key.
+        let (_, unknown) = GossipConfig::parse_file_text("\"app.gateway_caller_profile\" = \"legacy\"\n").expect("not the removed key");
+        assert_eq!(unknown, ["app.gateway_caller_profile"], "warned about as any unknown key is");
+        let mut loaded = None;
+        let warned = warnings_during(|| loaded = Some(load("\"secure\"")));
+        assert_eq!(loaded.expect("ran").expect("`secure` still loads").bind_port, 7000);
+        let named = |w: &[String]| w.iter().filter(|m| m.contains("gateway_caller_profile") && m.contains("no effect")).count();
+        assert_eq!(named(&warned), 1, "said once, as a removed setting: {warned:?}");
+        assert!(!warned.iter().any(|m| m.contains("misspelt")), "not as a misspelt key: {warned:?}");
+
+        std::fs::write(&path, "bind_port = 7000\n").unwrap();
+        for value in ["legacy", " LEGACY ", "lgeacy", ""] {
+            set_test_env(&lock, var, Some(value));
+            refused(&format!("env {value:?}"), GossipConfig::load_from_file(&path));
+            refused(&format!("env {value:?}, no file"), GossipConfig::default().apply_env_overrides().map(|()| GossipConfig::default()));
+        }
+        set_test_env(&lock, var, Some("secure"));
+        let warned = warnings_during(|| GossipConfig::default().apply_env_overrides().expect("`secure` still applies"));
+        assert_eq!(warned.iter().filter(|m| m.contains(var) && m.contains("no effect")).count(), 1, "{warned:?}");
+        let _ = std::fs::remove_file(&path);
     }
 
     /// The `warn!` messages logged while `f` runs on this thread: a minimal subscriber, so the test needs no logging

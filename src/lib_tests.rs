@@ -14858,7 +14858,7 @@ mod federation_transport {
         let cap_key = format!("cap/{}/demo/whoami", a1.node_id());
         let cap_key_secret = format!("cap/{}/demo/secret", a1.node_id());
         // The gateway dispatches only to a provider whose caller-context marker it has seen
-        // (item 7's secure profile); the capabilities and the marker all reach it by gossip.
+        // (item 7); the capabilities and the marker all reach it by gossip.
         let marker_key = format!("sys/caller-context/{}", a1.node_id());
         let gateway_ready = |gw: &GossipAgent| {
             gw.kv().get(&cap_key).is_some() && gw.kv().get(&cap_key_secret).is_some() && gw.kv().get(&marker_key).is_some()
@@ -15928,7 +15928,7 @@ mod federation_gateway_verbs {
         });
 
         // The gateway dispatches only to a provider whose capability *and* caller-context marker
-        // it has seen (item 7's secure profile). Here they are the same node, so both are local.
+        // it has seen (item 7). Here they are the same node, so both are local.
         let cap_keys: Vec<String> = skills.iter().map(|s| format!("cap/{}/{s}", a.node_id())).collect();
         let marker = format!("sys/caller-context/{}", a.node_id());
         poll_until(

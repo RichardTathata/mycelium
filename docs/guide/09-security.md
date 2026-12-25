@@ -212,7 +212,7 @@ listing the gateway node admits none of its clients (that was the confused deput
 `/mcp` finding exposed). `caller_authorized(req.sender(), …)` still exists for direct calls;
 `request_authorized` is the one to use anywhere a gateway can reach. SkillRunner wires
 this in automatically from the `[policy] authorized_callers` field of a `.skill.toml`;
-`docs/operations/rbac.md` §7 has the profile and the rolling-upgrade rule.
+`docs/operations/rbac.md` §7 has the refusals.
 
 **3. OAuth2 scope gateway ACLs.** Map bearer tokens to `resource:verb` scopes;
 each `/gateway/**` route requires one (deny-by-default → `admin`):

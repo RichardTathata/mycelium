@@ -67,11 +67,11 @@
     },
     {
       "id": "id.oidc_exchange",
-      "revision": 1,
+      "revision": 2,
       "subsystem": "identity",
       "kind": "node_enforced",
       "promise": "this gateway exchanges an OIDC user's token at the IdP for every action it dispatches for them, for one DPoP-bound to its node key (identity-and-lifecycle I5): a node exchanges iff `exchange_token_endpoint` is set",
-      "needs": "`compliance`; `[oidc] exchange_token_endpoint` + `exchange_audience` + `exchange_client_id` + the secret's variable; `[tls]`; `gateway_caller_profile = secure`",
+      "needs": "`compliance`; `[oidc] exchange_token_endpoint` + `exchange_audience` + `exchange_client_id` + the secret's variable; `[tls]`",
       "enforcement_points": [
         "oidc_exchange::OidcExchanger"
       ],
@@ -103,11 +103,11 @@
     },
     {
       "id": "gw.caller_profile",
-      "revision": 1,
+      "revision": 2,
       "subsystem": "gateway",
       "kind": "node_enforced",
       "promise": "a provider sees the gateway's client as the caller, attested by the gateway's identity",
-      "needs": "`tls`; `[tls]`; `gateway_caller_profile = secure` (the default)",
+      "needs": "`tls`; `[tls]`",
       "enforcement_points": [
         "gateway_caller::attest",
         "gateway_caller::verify"

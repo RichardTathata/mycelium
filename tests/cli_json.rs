@@ -693,3 +693,42 @@ fn doctor_names_an_unknown_gossip_env_var() {
     assert!(text.contains("unknown environment variables (1, ignored — misspelt, or a newer release's): GOSSIP_BIND_PROT"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// **A node asked for the removed node-as-caller gateway mode does not start** (3.0.0): from its file or its environment,
+/// the binary exits non-zero naming `gateway_caller_profile` and what replaced it, and `doctor` reports the same refusal.
+/// Run against the binary, so the environment is the child's own. Seen failing first on 2.46.0: `doctor` reported no
+/// refusal.
+#[test]
+fn a_node_asked_for_the_removed_caller_profile_is_refused() {
+    let dir = std::env::temp_dir().join(format!("mycelium-cli-json-caller-profile-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (clean, legacy) = (dir.join("clean.toml"), dir.join("legacy.toml"));
+    std::fs::write(&clean, "bind_port = 7933\n").unwrap();
+    std::fs::write(&legacy, "bind_port = 7933\ngateway_caller_profile = \"legacy\"\n").unwrap();
+    let run = |args: &[&str], env: Option<&str>| {
+        let mut cmd = mycelium();
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy().starts_with("GOSSIP_") {
+                cmd.env_remove(&k);
+            }
+        }
+        if let Some(v) = env {
+            cmd.env("GOSSIP_GATEWAY_CALLER_PROFILE", v);
+        }
+        cmd.args(args).output().expect("the mycelium binary runs")
+    };
+    for (config, env, stage) in [(&legacy, None, "load"), (&clean, Some("legacy"), "environment")] {
+        let o = run(&["doctor", config.to_str().unwrap(), "--format", "json"], env);
+        let doc: Value = serde_json::from_str(&stdout(&o)).unwrap_or_else(|e| panic!("stdout is not one JSON document ({e}):\n{}", stdout(&o)));
+        assert_eq!(doc["refusal"]["stage"], stage, "{}", doc["refusal"]);
+        let reason = doc["refusal"].to_string();
+        assert!(reason.contains("gateway_caller_profile") && reason.contains("removed in 3.0.0"), "{reason}");
+        // The node itself, reached only once `doctor` refuses: before the removal it would have started and stayed up.
+        let o = run(&["-c", config.to_str().unwrap()], env);
+        assert!(!o.status.success(), "{stage}: the node does not start");
+        let said = format!("{}{}", stdout(&o), String::from_utf8_lossy(&o.stderr));
+        assert!(said.contains("gateway_caller_profile") && said.contains("removed in 3.0.0"), "{stage}: {said}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

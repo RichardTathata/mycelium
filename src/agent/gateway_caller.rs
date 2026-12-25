@@ -41,8 +41,8 @@
 //! **verified at the receive boundary** by `ServiceHandle::rpc_rx`, which answers a refusal itself
 //! and never yields a request whose context failed (so every companion loop is covered).
 //!
-//! **A gateway node's own RPCs carry a self envelope.** A node that runs a gateway in the secure
-//! profile publishes marker [`MARKER_PROMISES_ENVELOPES`] and wraps its own `rpc_call`s in a signed
+//! **A gateway node's own RPCs carry a self envelope.** A node that runs a gateway
+//! publishes marker [`MARKER_PROMISES_ENVELOPES`] and wraps its own `rpc_call`s in a signed
 //! `node:{self}` envelope ([`frame_self`]); providers map it back to [`RequestPrincipal::Node`]. That
 //! is what makes RPC-shaped bytes sent through a *raw* emission route (`/gateway/signal/emit`)
 //! distinguishable from the node's action: they arrive bare from a node that promised an envelope
@@ -52,11 +52,10 @@
 //!
 //! **The older-provider case.** A node that does not strip the envelope would hand the framed
 //! bytes to its handler as if they were the application payload. Every node that enforces the
-//! context writes `sys/caller-context/{self} = b"1"` at start; a secure-profile gateway
+//! context writes `sys/caller-context/{self} = b"1"` at start; a gateway
 //! dispatches to a provider **only** when that marker is present and answers an explicit error
-//! otherwise (`GatewayDispatchError::ProviderWithoutContext`). The `legacy` profile
-//! ([`GatewayCallerProfile::Legacy`](crate::config::GatewayCallerProfile)) is the one way to get
-//! node-as-caller dispatch back, for a rolling-upgrade window, logged at `warn!`.
+//! otherwise (`GatewayDispatchError::ProviderWithoutContext`). No setting turns this off: a client's call is never
+//! dispatched as the node.
 //!
 //! **Promise strength** (guardrails tier vocabulary). Under `tls`: *HardPrevention* at the
 //! provider — a forged or missing attestation is refused where the work happens. Without a `tls`
@@ -69,7 +68,7 @@
 //! the gateway node's identity key is the one peers know for it (identity-auth), and the auth
 //! layer is the only constructor. *Enforcing component:* [`verify`] on the provider's receive
 //! path, reached through `request_principal` / `request_authorized`. *Failure behaviour:* deny
-//! with a [`CallerError`]; the secure gateway refuses a provider without the marker. *Detecting
+//! with a [`CallerError`]; the gateway refuses a provider without the marker. *Detecting
 //! test:* `gateway_caller_tests` in `src/agent/http/gateway_caller_tests.rs` — the four negative cases and the
 //! `authorized_callers` gate.
 
@@ -102,7 +101,7 @@ pub const MARKER_VERIFIES: &[u8] = b"1";
 /// carries an envelope — a client's, or its own signed *self* envelope. A bare RPC-shaped frame from
 /// such a node is therefore never the node's own action (review finding 1: a raw `/gateway/signal/emit`
 /// of nonce-prefixed bytes used to reach a provider as the gateway node). Written by nodes that run a
-/// gateway in the secure profile.
+/// gateway.
 pub const MARKER_PROMISES_ENVELOPES: &[u8] = b"2";
 
 /// Frame magic after the RPC nonce: a leading NUL (no JSON or text payload starts with one),
@@ -308,7 +307,7 @@ pub enum CallerError {
     /// The signature does not verify over the request digest.
     BadSignature,
     /// No envelope, from a sender whose `sys/caller-context` marker promises one on every RPC it
-    /// originates (a secure-profile gateway node): a raw emission shaped like an RPC, never the
+    /// originates (a gateway node): a raw emission shaped like an RPC, never the
     /// node's own action.
     Missing,
     /// The sending node has been removed from the mesh by an operator (closure plan C5).
@@ -539,13 +538,13 @@ pub(crate) fn provider_enforces_context(ctx: &TaskCtx, node: &NodeId) -> bool {
 /// and the reason router's `call_as` (through [`GossipAgent::gateway_sends_to`](crate::GossipAgent::gateway_sends_to))
 /// — so a client whose only provider is unseen is answered the door's own "no provider" (with `data.reason`
 /// `provider_not_promised` where the answer has a data field), never -32021. Whether a client retries it is the
-/// client's: neither SDK retries it today. Under `legacy` there is no envelope to enforce: every provider is one to send to. The dispatch itself
+/// client's: neither SDK retries it today. The dispatch itself
 /// ([`gateway_rpc_call_with_mandate`]) still refuses -32021 for a target it does not hold the marker of — a target the
 /// client named (`/gateway/rpc/call`, `/gateway/scatter`, `/gateway/overlay/emit_reliable`,
 /// `ServiceHandle::rpc_call_as`), or one whose marker was withdrawn between the choice and the send.
 #[cfg(any(feature = "gateway", test))]
 pub(crate) fn gateway_sends_to(ctx: &TaskCtx, node: &NodeId) -> bool {
-    ctx.config.gateway_caller_profile == crate::config::GatewayCallerProfile::Legacy || provider_enforces_context(ctx, node)
+    provider_enforces_context(ctx, node)
 }
 
 /// `data.reason` of a choosing door's "no provider" answer when it passed over at least one provider whose
@@ -701,10 +700,10 @@ fn withdrawn_at_send(_ctx: &TaskCtx, _target: &NodeId) -> bool {
     }
 }
 
-/// Is this node one whose every originated RPC carries an envelope — a gateway in the secure
-/// profile? Decides the marker value it publishes and whether `rpc_call` wraps a self envelope.
+/// Is this node one whose every originated RPC carries an envelope — a gateway?
+/// Decides the marker value it publishes and whether `rpc_call` wraps a self envelope.
 pub(crate) fn promises_envelopes(config: &crate::config::GossipConfig) -> bool {
-    config.http_port.is_some() && config.gateway_caller_profile == crate::config::GatewayCallerProfile::Secure
+    config.http_port.is_some()
 }
 
 /// The `sys/caller-context/{self}` value this node publishes.
@@ -813,10 +812,10 @@ fn sender_promises_envelopes(ctx: &TaskCtx, sender: &NodeId) -> bool {
 pub enum GatewayDispatchError {
     /// The provider replied nothing in time.
     Rpc(RpcError),
-    /// Secure profile, but no caller context reached the dispatch site — a handler outside the
+    /// No caller context reached the dispatch site — a handler outside the
     /// auth layer tried to dispatch. Refused rather than run as the node.
     MissingContext,
-    /// Secure profile, and this gateway holds no `sys/caller-context/{node}` marker for the target: it has not seen
+    /// This gateway holds no `sys/caller-context/{node}` marker for the target: it has not seen
     /// the target promise to enforce the caller context — not yet (the marker is still in flight), or never (a
     /// provider from before the marker, or a marker tombstoned). Refused; the message names the provider. A door that
     /// chooses its provider passes such a provider over instead (#802,
@@ -910,13 +909,12 @@ impl std::fmt::Display for GatewayDispatchError {
         match self {
             GatewayDispatchError::Rpc(e) => write!(f, "{e}"),
             GatewayDispatchError::MissingContext => f.write_str(
-                "gateway caller context missing: the secure profile refuses to dispatch as the node",
+                "gateway caller context missing: a gateway does not dispatch a client's call as the node",
             ),
             GatewayDispatchError::ProviderWithoutContext(n) => write!(
                 f,
                 "provider {n} is not known to enforce the gateway caller context (this gateway holds no \
-                 sys/caller-context marker for it): retry once its marker arrives, upgrade it if it predates the marker, \
-                 or set gateway_caller_profile = legacy for the rolling-upgrade window"
+                 sys/caller-context marker for it): retry once its marker arrives, or upgrade it if it predates the marker"
             ),
             GatewayDispatchError::ContextTooLarge => f.write_str(
                 "gateway caller context exceeds the envelope bound (principal or scopes too long)",
@@ -943,8 +941,7 @@ impl std::error::Error for GatewayDispatchError {}
 
 /// The one dispatch path for every gateway-originated RPC.
 ///
-/// `Secure` (default): requires a resolved principal, refuses a provider without the marker,
-/// frames and attests the context, then calls. `Legacy`: node-as-caller, as before item 7.
+/// Requires a resolved principal, refuses a provider without the marker, frames and attests the context, then calls.
 #[cfg(any(feature = "gateway", test))]
 pub(crate) async fn gateway_rpc_call(
     ctx: &TaskCtx,
@@ -958,7 +955,6 @@ pub(crate) async fn gateway_rpc_call(
 }
 
 /// [`gateway_rpc_call`], carrying the mandate the caller presented to the provider (closure plan C2).
-/// Under the `Legacy` profile there is no envelope, so nothing is carried.
 #[cfg(any(feature = "gateway", test))]
 #[allow(clippy::too_many_arguments)] // one call's facts: who, where, what, and under which mandate
 pub(crate) async fn gateway_rpc_call_with_mandate(
@@ -972,89 +968,79 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
     resource: Option<&str>,
     client: Option<&(super::client_sig::ClientSignature, super::client_sig::ClientNonce)>,
 ) -> Result<Bytes, GatewayDispatchError> {
-    use crate::config::GatewayCallerProfile;
-    match ctx.config.gateway_caller_profile {
-        // Legacy: a bare frame — the node's own action, as before item 7. `rpc_call_framed` (not
-        // `rpc_call_ctx`) so no self envelope is attached either: legacy is legacy.
-        GatewayCallerProfile::Legacy => super::rpc::rpc_call_framed(ctx, target, kind, payload, timeout)
-            .await
-            .map_err(dispatch_error),
-        GatewayCallerProfile::Secure => {
-            let Some(caller) = caller else {
-                refused("caller_context_missing");
-                return Err(GatewayDispatchError::MissingContext);
-            };
-            // A door that chose `target` asked `gateway_sends_to` first (#802); this is the named target's check.
-            if !provider_enforces_context(ctx, &target) || withdrawn_at_send(ctx, &target) {
-                refused("provider_without_caller_context");
-                return Err(GatewayDispatchError::ProviderWithoutContext(target));
-            }
-            // I5: an OIDC user's action carries a token exchanged for it, once per call; any other call is unchanged.
-            let ot = match exchanged_token_for(ctx, caller, &kind).await {
-                Ok(ot) => ot,
-                Err(reason) => {
-                    refused(reason);
-                    return Err(GatewayDispatchError::Exchange(reason));
-                }
-            };
-            let now = ctx.hlc.decision_now_ms();
-            // I4, PR 2: under `gateway_mint_call_mandates`, a protected call carries the gateway's `call:` mandate for
-            // it, minted once the envelope's id is drawn (the term is `c{n}`); its two records are on disk before the
-            // envelope is sent, or nothing is sent.
-            #[cfg(all(feature = "gateway", feature = "tls"))]
-            let (framed, minted) =
-                frame_minting_with_id(ctx, &target, &caller.principal, &caller.scopes, &kind, payload, mandate, resource, client, ot.as_deref(), now);
-            #[cfg(not(all(feature = "gateway", feature = "tls")))]
-            let framed = frame_envelope_at_with_id(ctx, &target, &caller.principal, &caller.scopes, payload, mandate, resource, client, ot.as_deref(), now);
-            // Past the cap, nothing is written: the records are written only for an envelope that will be sent.
-            let Some((framed, envelope_id)) = framed else {
-                refused("caller_context_too_large");
-                return Err(GatewayDispatchError::ContextTooLarge);
-            };
-            #[cfg(all(feature = "gateway", feature = "tls"))]
-            let minted_term = minted.as_ref().map(|m| m.term.clone());
-            #[cfg(all(feature = "gateway", feature = "tls"))]
-            if let Some(minted) = minted {
-                let term = minted.term.clone();
-                if let Err(e) = super::call_issuer::record(ctx, minted).await {
-                    if matches!(e, mycelium_core::receipt::ReceiptError::StoreFull { .. }) {
-                        tracing::warn!(target = %target, "the call's call: mandate records were refused by the store, so the call is not sent: {e}");
-                        refused("store_full");
-                        return Err(GatewayDispatchError::StoreFull);
-                    }
-                    tracing::warn!(target = %target, "the call's call: mandate is not on disk, so the call is not sent: {e}");
-                    refused("call_mandate_not_durable");
-                    return Err(GatewayDispatchError::CallNotDurable);
-                }
-                // I4, PR 3: the door that dispatches this call learns its term here; one that cancelled it already has
-                // it revoked now, and the call is not sent.
-                if super::call_cancel::cancelled_before_sent(ctx, &term).await {
-                    refused("cancelled_before_sent");
-                    return Err(GatewayDispatchError::CancelledBeforeSent);
-                }
-                // #952: the control lane its cancel would ride opens with the call, so a cancel does not wait for the
-                // lane's connect — on a runtime saturated by the gateway's own work, seconds inside bound 1. Only beside
-                // a connected data writer to `target`, so it never races the call's own connection; it queues nothing.
-                let _ = ctx.control_lane.warm(ctx, &target);
-            }
-            // #974's fifth review: an `mcp.invoke` to this node is recorded while this dispatch waits, and no longer.
-            #[cfg(feature = "gateway")]
-            let _waiting = SelfDispatch::record(ctx, &target, &kind, envelope_id, timeout);
-            let sent = super::rpc::rpc_call_framed(ctx, target, kind, framed, timeout).await.map_err(dispatch_error);
-            // #864: a call that never left this node will not run; its term is revoked on disk, as one cancelled before
-            // it was sent is, so the window it opened does not admit it later. Nothing to forward: nothing was sent.
-            // §9 O17: `not_sent` is true whether or not the revocation is on disk yet, so the answer waits for it no
-            // longer than the cancel bound; the write runs on.
-            #[cfg(all(feature = "gateway", feature = "tls"))]
-            if let (Err(GatewayDispatchError::NotSent), Some(term)) = (&sent, &minted_term) {
-                super::call_cancel::revoke_within_bound(ctx, term, "not_sent").await;
-            }
-            if matches!(sent, Err(GatewayDispatchError::NotSent)) {
-                refused("not_sent");
-            }
-            sent
-        }
+    let Some(caller) = caller else {
+        refused("caller_context_missing");
+        return Err(GatewayDispatchError::MissingContext);
+    };
+    // A door that chose `target` asked `gateway_sends_to` first (#802); this is the named target's check.
+    if !provider_enforces_context(ctx, &target) || withdrawn_at_send(ctx, &target) {
+        refused("provider_without_caller_context");
+        return Err(GatewayDispatchError::ProviderWithoutContext(target));
     }
+    // I5: an OIDC user's action carries a token exchanged for it, once per call; any other call is unchanged.
+    let ot = match exchanged_token_for(ctx, caller, &kind).await {
+        Ok(ot) => ot,
+        Err(reason) => {
+            refused(reason);
+            return Err(GatewayDispatchError::Exchange(reason));
+        }
+    };
+    let now = ctx.hlc.decision_now_ms();
+    // I4, PR 2: under `gateway_mint_call_mandates`, a protected call carries the gateway's `call:` mandate for
+    // it, minted once the envelope's id is drawn (the term is `c{n}`); its two records are on disk before the
+    // envelope is sent, or nothing is sent.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    let (framed, minted) =
+        frame_minting_with_id(ctx, &target, &caller.principal, &caller.scopes, &kind, payload, mandate, resource, client, ot.as_deref(), now);
+    #[cfg(not(all(feature = "gateway", feature = "tls")))]
+    let framed = frame_envelope_at_with_id(ctx, &target, &caller.principal, &caller.scopes, payload, mandate, resource, client, ot.as_deref(), now);
+    // Past the cap, nothing is written: the records are written only for an envelope that will be sent.
+    let Some((framed, envelope_id)) = framed else {
+        refused("caller_context_too_large");
+        return Err(GatewayDispatchError::ContextTooLarge);
+    };
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    let minted_term = minted.as_ref().map(|m| m.term.clone());
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    if let Some(minted) = minted {
+        let term = minted.term.clone();
+        if let Err(e) = super::call_issuer::record(ctx, minted).await {
+            if matches!(e, mycelium_core::receipt::ReceiptError::StoreFull { .. }) {
+                tracing::warn!(target = %target, "the call's call: mandate records were refused by the store, so the call is not sent: {e}");
+                refused("store_full");
+                return Err(GatewayDispatchError::StoreFull);
+            }
+            tracing::warn!(target = %target, "the call's call: mandate is not on disk, so the call is not sent: {e}");
+            refused("call_mandate_not_durable");
+            return Err(GatewayDispatchError::CallNotDurable);
+        }
+        // I4, PR 3: the door that dispatches this call learns its term here; one that cancelled it already has
+        // it revoked now, and the call is not sent.
+        if super::call_cancel::cancelled_before_sent(ctx, &term).await {
+            refused("cancelled_before_sent");
+            return Err(GatewayDispatchError::CancelledBeforeSent);
+        }
+        // #952: the control lane its cancel would ride opens with the call, so a cancel does not wait for the
+        // lane's connect — on a runtime saturated by the gateway's own work, seconds inside bound 1. Only beside
+        // a connected data writer to `target`, so it never races the call's own connection; it queues nothing.
+        let _ = ctx.control_lane.warm(ctx, &target);
+    }
+    // #974's fifth review: an `mcp.invoke` to this node is recorded while this dispatch waits, and no longer.
+    #[cfg(feature = "gateway")]
+    let _waiting = SelfDispatch::record(ctx, &target, &kind, envelope_id, timeout);
+    let sent = super::rpc::rpc_call_framed(ctx, target, kind, framed, timeout).await.map_err(dispatch_error);
+    // #864: a call that never left this node will not run; its term is revoked on disk, as one cancelled before
+    // it was sent is, so the window it opened does not admit it later. Nothing to forward: nothing was sent.
+    // §9 O17: `not_sent` is true whether or not the revocation is on disk yet, so the answer waits for it no
+    // longer than the cancel bound; the write runs on.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    if let (Err(GatewayDispatchError::NotSent), Some(term)) = (&sent, &minted_term) {
+        super::call_cancel::revoke_within_bound(ctx, term, "not_sent").await;
+    }
+    if matches!(sent, Err(GatewayDispatchError::NotSent)) {
+        refused("not_sent");
+    }
+    sent
 }
 
 /// The dispatch's error for an RPC error: `NotSent` is the gateway's own fact (#864); every other is the provider's
@@ -1485,7 +1471,7 @@ fn frame_envelope_with_id(
     Some((buf.freeze(), id))
 }
 
-/// The **self envelope** a secure-profile gateway node wraps around its own RPCs
+/// The **self envelope** a gateway node wraps around its own RPCs
 /// (`principal = node:{self}`, no scopes): what makes a bare RPC-shaped frame from that node
 /// distinguishable from its own action. Falls back to the bare payload only if the envelope
 /// cannot be built (it cannot exceed the bound: a node id is short).
@@ -2481,7 +2467,7 @@ mod tests {
         assert_eq!(request_principal(&a.task_ctx, &bare).unwrap(), RequestPrincipal::Node(a.node_id().clone()));
     }
 
-    /// Review finding 1: a node that promises envelopes (a secure-profile gateway) is judged
+    /// Review finding 1: a node that promises envelopes (a gateway) is judged
     /// only by them — its own RPCs carry a self envelope that maps back to `Node`; a bare
     /// RPC-shaped frame from it (what a raw `/gateway/signal/emit` produces) is `Missing`, never
     /// the node's own action.
@@ -2490,7 +2476,7 @@ mod tests {
         let port = crate::test_util::alloc_port();
         let mut cfg = GossipConfig::default();
         cfg.bind_port = port;
-        cfg.http_port = Some(crate::test_util::alloc_port()); // a gateway node, secure by default
+        cfg.http_port = Some(crate::test_util::alloc_port()); // a gateway node
         let g = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
         assert!(promises_envelopes(&g.task_ctx.config));
         assert_eq!(marker_value(&g.task_ctx.config), MARKER_PROMISES_ENVELOPES);

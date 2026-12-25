@@ -630,7 +630,7 @@ impl InferenceRouter {
     /// route in every evidence record (`gateway:reason/route`). Per attempt, the gateway's action
     /// preflight runs for `llm.invoke` on `prompt:llm/{model}@{provider}` — a refusal is
     /// [`RouteError::Refused`] and nothing is dispatched; a permit is dispatched with the client's
-    /// caller context (`ServiceHandle::rpc_call_as`: under `gateway_caller_profile = secure` the
+    /// caller context (`ServiceHandle::rpc_call_as`: the
     /// provider's `request_principal` is `Client(<the bearer's principal>)`, never this node) and
     /// its outcome recorded. Before this the façade called `rpc_call`, so the provider saw the
     /// gateway node as the caller and no evaluator was consulted.

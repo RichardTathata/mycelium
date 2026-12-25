@@ -1003,7 +1003,7 @@ mod remainder_tests;
 mod schedule_run_tests;
 
 /// Item 7 gates (`docs/plans/v3-contracts-axis.md` §6.4, D27): the four negative cases the
-/// secure profile must refuse, the `authorized_callers` gate, and the `/a2a` principal.
+/// gateway must refuse, the `authorized_callers` gate, and the `/a2a` principal.
 #[cfg(test)]
 mod gateway_caller_tests;
 

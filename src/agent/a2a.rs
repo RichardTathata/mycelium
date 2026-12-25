@@ -1925,7 +1925,7 @@ pub(crate) async fn a2a_jsonrpc_full(
     };
     // Item 7: inserted by the gateway's `/a2a` optional-auth layer (a bearer's principal, or
     // `anonymous`); a handler reached without it (a bare router in a unit test) dispatches with
-    // no context and is refused by the secure profile.
+    // no context and is refused at the dispatch.
     let caller = caller.map(|Extension(c)| c);
     #[cfg(feature = "tls")]
     let federated = federated.map(|Extension(f)| f);
