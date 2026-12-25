@@ -898,7 +898,7 @@ mod consensus_drop_tests;
 #[cfg(all(test, feature = "consensus"))]
 mod consensus_vote_cost_tests;
 
-/// #874 PR 2: phase-2 votes addressed to the proposer behind `GossipConfig::consensus_votes_to_proposer`.
+/// #874: where a phase-2 vote goes (`ConsensusEngine::phase2_vote_scope`).
 #[cfg(all(test, feature = "consensus"))]
 mod consensus_votes_to_proposer_tests;
 

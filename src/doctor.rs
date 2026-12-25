@@ -1149,7 +1149,9 @@ mod tests {
                     match rest[len..].chars().next() {
                         Some('"') if len > 0 => {
                             let var = format!("GOSSIP_{}", &rest[..len]);
-                            if !GossipConfig::is_known_env_var(&var) {
+                            // A removed setting's variable is read to be refused by name, never warned about.
+                            let removed = GossipConfig::REMOVED_SETTINGS.iter().any(|(_, v, _)| *v == var);
+                            if !removed && !GossipConfig::is_known_env_var(&var) {
                                 unknown.push(format!("{var} at {at}"));
                             }
                             seen.insert(var);

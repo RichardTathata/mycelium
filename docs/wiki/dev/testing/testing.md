@@ -474,7 +474,7 @@ A proposer counts itself (`voters.insert(self…)`), commits on `⌊g/2⌋` remo
 `PROPOSE` from its listener's queue, so it can hear it after the floor reached its node. That happens through the
 proposer's own store, the gossiped `consensus/decided/` key or the commit. Then `claim` (`ballot > floor`) refuses it:
 a `PromiseTerm` and a `Nack` to the proposer, no vote. A test that waits for a member's votes after the commit waits
-for an answer that may never be a vote. Wait for **an answer**, either both vote forms or the `Nack`, and assert on the
+for an answer that may never be a vote. Wait for **an answer**, either the vote or the `Nack`, and assert on the
 votes that came. Only the quorum the proposer needed is sure to have voted. `hold_proposals`
 (`src/consensus.rs`, test-only) holds a node's listener before its claim and forces the order. Under load,
 `vote_sends_in_a_full_mesh_are_the_models` missed its proposer's own two vote frames in 6 of 58 runs. Its settle now
@@ -491,7 +491,7 @@ test that pins "the refusal ends the ballot" pins one interleaving. Assert what 
 in `with_the_group_unrecorded_a_recarry_…`. Its refusal path ended *not decided*, and the vote path ended
 `Superseded` at the live record, so the migration completed with a conflict. `hold_proposals` on the proposer's own
 node forces the vote-first order (`…_whose_own_refusal_is_late_…`). Dropping the remote member's vote frames at the
-proposer (a frame filter on `VoteForValue`, `VoteWithLocality` and `Vote`, letting its promises through) forces the
+proposer (a frame filter on `VoteForValue` and `Vote`, letting its promises through) forces the
 refusal-first order (`…_whose_own_refusal_is_first_…`). Forcing only one order leaves the other unpinned.
 
 ### The ballot key is an LWW liveness aid, not a max-register (#876, 2026-12-22)

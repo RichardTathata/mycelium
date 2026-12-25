@@ -693,3 +693,56 @@ fn doctor_names_an_unknown_gossip_env_var() {
     assert!(text.contains("unknown environment variables (1, ignored — misspelt, or a newer release's): GOSSIP_BIND_PROT"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// **A node does not start from a file or an environment that names a removed setting** (3.0.0, `deprecations.md`
+/// §TBD-votes): the binary's own three ways in — `-c` with the key, `-c` with a clean file and the variable set, and no
+/// `-c` with the variable set — exit non-zero, naming the setting as it was written. `mycelium doctor` reports the
+/// refusal, and does not also list the variable as ignored. A node that ignored the setting would run until killed, so
+/// each run is given a bound and killed at it.
+#[test]
+fn a_node_does_not_start_while_a_removed_setting_is_named() {
+    let dir = std::env::temp_dir().join(format!("mycelium-cli-removed-setting-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (stale, clean) = (dir.join("stale.toml"), dir.join("clean.toml"));
+    std::fs::write(&stale, "consensus_votes_to_proposer = false\n").unwrap();
+    std::fs::write(&clean, "").unwrap();
+    let (key, var) = ("consensus_votes_to_proposer", "GOSSIP_CONSENSUS_VOTES_TO_PROPOSER");
+    let command = |args: &[&str], set: bool| {
+        let mut cmd = mycelium();
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy().starts_with("GOSSIP_") {
+                cmd.env_remove(&k);
+            }
+        }
+        cmd.args(args).env_remove("RUST_LOG");
+        if set {
+            cmd.env(var, "true");
+        }
+        cmd
+    };
+    for (args, set, named) in [
+        (vec!["-c", stale.to_str().unwrap()], false, key),
+        (vec!["-c", clean.to_str().unwrap()], true, var),
+        (vec![], true, var),
+    ] {
+        let mut child = command(&args, set)
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+            .spawn().expect("the mycelium binary runs");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let ran_on = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        let o = child.wait_with_output().unwrap();
+        let said = format!("{}{}", stdout(&o), String::from_utf8_lossy(&o.stderr));
+        assert!(!ran_on, "{args:?}: the node started with {named} set:\n{said}");
+        assert!(!o.status.success() && said.contains(named) && said.contains("removed in 3.0.0"), "{args:?}: {:?}\n{said}", o.status);
+    }
+    let o = command(&["doctor", clean.to_str().unwrap(), "--format", "json"], true).output().unwrap();
+    let doc: Value = serde_json::from_str(&stdout(&o)).expect("one JSON document");
+    assert!(doc["refusal"].to_string().contains(var), "the doctor names the refusal: {}", doc["refusal"]);
+    assert_eq!(doc["unknown_env_vars"], serde_json::json!([]), "refused, so not listed as ignored");
+    let _ = std::fs::remove_dir_all(&dir);
+}

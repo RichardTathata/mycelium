@@ -584,25 +584,19 @@ pub(crate) enum ConsensusMsg {
         slot:        Arc<str>,
         seen_ballot: u64,
     },
-    /// Voter response carrying the voter's `LocalityPath` so the proposer can
-    /// evaluate topology gates (Hard enforcement). Voters that have no
-    /// configured locality send `locality: None`; their vote still counts
-    /// toward quorum but contributes zero topology diversity.
-    ///
-    /// Added after `Nack` so old proposers (which decode unknown variants as
-    /// `None` and drop the message) silently lose these votes rather than
-    /// misinterpreting them. Mixed-version clusters cannot run Hard policies.
-    VoteWithLocality {
-        slot:     Arc<str>,
-        ballot:   u64,
-        voter:    NodeId,
-        locality: Option<LocalityPath>,
-    },
-    /// Voter response **bound to the value it voted for** — the only form a proposer counts.
+    /// **Never sent, never read: it holds variant number 4 on the wire.** Until 3.0.0 this was `VoteWithLocality`, an
+    /// unbound vote sent beside [`VoteForValue`](Self::VoteForValue) for a proposer older than 2.14.0 (`deprecations.md`
+    /// §TBD-votes). A variant's number is its place in this enum, so taking the place away would give 4 to
+    /// `VoteForValue` and move every later message. [`decode_consensus_msg`] answers `None` for it, whatever follows the
+    /// number. Do not give the number to another message; add a new one at the end.
+    Retired4,
+    /// A voter's vote, **bound to the value it voted for** — the only vote a node sends or counts. It carries the
+    /// voter's `LocalityPath`, from which the proposer evaluates a Hard topology gate; a voter with no configured
+    /// locality sends `None`, and its vote counts toward quorum but adds no topology diversity.
     ///
     /// ## Why this variant exists
     ///
-    /// [`Vote`](Self::Vote) and [`VoteWithLocality`](Self::VoteWithLocality) name a `(slot,
+    /// [`Vote`](Self::Vote), and the `VoteWithLocality` form removed in 3.0.0, name a `(slot,
     /// ballot)` and a voter, and **nothing else**. A proposer collecting votes matched on `(slot,
     /// ballot)` alone and then committed **its own** value. Ballots are drawn from a shared KV key
     /// (`read_ballot + 1`), so concurrent proposers pick the *same* ballot by construction, and
@@ -620,14 +614,6 @@ pub(crate) enum ConsensusMsg {
     ///
     /// `value_digest` closes it: a vote is evidence for **one** value, and a proposer counts only
     /// evidence for the value it proposed.
-    ///
-    /// ## Compatibility
-    ///
-    /// Added **after** `VoteWithLocality`, so a proposer predating it decodes an unknown variant as
-    /// `None` and drops the message — the same rolling-upgrade shape that variant used. Voters emit
-    /// this **and** the legacy form, so old proposers keep working exactly as before. New proposers
-    /// count only this one, which means a mixed cluster **times out rather than committing two
-    /// values**: fail-closed, and visible.
     VoteForValue {
         slot:         Arc<str>,
         ballot:       u64,
@@ -1270,7 +1256,7 @@ pub(crate) struct ConsensusEngine {
     pub(crate) max_abstain_ballots: u32,
     /// This node's locality, captured at engine-construction time from
     /// `GossipConfig::locality_path`. Used by the voter task to populate
-    /// `VoteWithLocality`. `None` when the node has no configured locality.
+    /// `VoteForValue`. `None` when the node has no configured locality.
     pub(crate) self_locality:       Option<LocalityPath>,
     /// Per-group topology policy for the proposer side. `None` means no
     /// policy: ballots commit on quorum without a diversity check.
@@ -2339,12 +2325,11 @@ impl ConsensusEngine {
         }
     }
 
-    /// **The scope this node's phase-2 votes go at** — the one place it is chosen, for both vote forms
-    /// (`VoteForValue`, `VoteWithLocality`) of every proposal its listener votes on (#874; design note §9, deprecations
-    /// §229). Phase-1 promises, refusals and carry manifest pages always go `Individual` and do not come here.
+    /// **The scope this node's phase-2 vote goes at** — the one place it is chosen, for every proposal its listener
+    /// votes on (#874; design note §9, deprecations §229 and §TBD-votes). Phase-1 promises, refusals and carry manifest
+    /// pages always go `Individual` and do not come here.
     ///
-    /// With `consensus_votes_to_proposer` off, the scope the proposal arrived with, as before #874. With it on (the
-    /// default since 2.44.0), `Individual(proposer)` only where that is measured cheaper (the maintainer's decision of
+    /// `Individual(proposer)` only where that is measured cheaper (the maintainer's decision of
     /// 2026-12-16; §6.4's precondition, "no electorate pays more than today"):
     /// - a `Cluster` proposal (§8.10's Cluster cell: 4 794 sends against 17 148), and a `Groups` one, which forwards as
     ///   `ForwardHint::All` like a `Cluster` frame (`mycelium_core::ops`), so the same comparison applies (*inferred*);
@@ -2361,17 +2346,16 @@ impl ConsensusEngine {
     /// A `Group` proposal on a plain `grp/` roster keeps the group's scope: no route opens for it (§227), and an
     /// unrouted `Individual` vote measured dearer than the group's scope on a low-in-degree group (§6.2, §8.10's no-route
     /// arms). The choice is the voter's own, from its own view: the proposer counts a vote whatever its scope
-    /// (`collect_one_ballot`, `cross_propose_inner`), so a voter whose electorate view differs from the proposer's, or
-    /// a node with the switch off, still has its vote counted.
+    /// (`collect_one_ballot`, `cross_propose_inner`), so a voter whose electorate view differs from the proposer's still
+    /// has its vote counted.
     pub(crate) fn phase2_vote_scope(&self, scope: &SignalScope, proposer: &NodeId) -> SignalScope {
-        if !self.task_ctx.config.consensus_votes_to_proposer { return scope.clone(); }
+        #[cfg(test)]
+        if TEST_VOTES_AT_PROPOSAL_SCOPE.pin().contains(&self.task_ctx.node_id.to_string()) { return scope.clone(); }
         let to_proposer = match scope {
             SignalScope::Cluster | SignalScope::Groups(_) => true,
             SignalScope::Group(g) => {
                 #[cfg(test)]
                 if TEST_VOTES_TO_PROPOSER_ON_PLAIN_GROUPS.pin().contains(&self.task_ctx.node_id.to_string()) { return SignalScope::Individual(proposer.clone()); }
-                #[cfg(test)]
-                if TEST_NO_ELECTORATE_VIEW_FOR_VOTES.pin().contains(&self.task_ctx.node_id.to_string()) { return scope.clone(); }
                 self.electorate_view(g).is_some_and(|d| {
                     *proposer == self.task_ctx.node_id // the proposer's own listener: a vote to itself is local
                         || crate::agent::electorate_routes::group_fits(d.members.len(), self.route_fanout())
@@ -2391,7 +2375,7 @@ impl ConsensusEngine {
 
     /// **Warms an electorate route to `proposer`** (#874 PR 3a, `docs/design/consensus-votes-individual.md` §8.2,
     /// deprecations §227), once its `PREPARE*` or `PROPOSE*` passed `electorate_admits` (and, under `[tls]`, its signer
-    /// is the proposer it names: `decode_verify`). Only while `consensus_votes_to_proposer` is on, for a `Group(g)`
+    /// is the proposer it names: `decode_verify`). Only for a `Group(g)`
     /// proposal of a verified electorate (`electorate_view`; a group with none opens no route, and the `grp/{g}/` roster
     /// is never read here) whose members number no more than this node's resolved fan-out `k` (as resolved now: the entry keeps its slot if `k` later falls), from a member in this
     /// node's `peers` (`electorate_routes::route_wanted`). The set
@@ -2407,7 +2391,7 @@ impl ConsensusEngine {
     /// Plain-group routes wait for proposals that carry a signed group and freshness.
     pub(crate) fn warm_electorate_route(&self, scope: &SignalScope, proposer: &NodeId) {
         let cfg = &self.task_ctx.config;
-        if !cfg.consensus_votes_to_proposer || *proposer == self.task_ctx.node_id { return; }
+        if *proposer == self.task_ctx.node_id { return; }
         let SignalScope::Group(group) = scope else { return };
         let peers = &self.task_ctx.peers;
         let k = self.route_fanout();
@@ -4292,8 +4276,8 @@ impl ConsensusEngine {
         }
     }
 
-    /// Drives one ballot's `'collect` loop: accept votes (Vote or
-    /// VoteWithLocality, with optional trust-slice filtering), accept
+    /// Drives one ballot's `'collect` loop: accept votes (`VoteForValue`,
+    /// with optional trust-slice filtering), accept
     /// nacks, re-evaluate quorum on opacity recompute, all until
     /// `deadline` expires. Returns the outcome.
     ///
@@ -4330,16 +4314,16 @@ impl ConsensusEngine {
             tokio::select! { biased;
                 _ = &mut sleep => return BallotOutcome::Timeout,
                 Some(sig) = vote_rx.recv() => {
-                    // **Only a vote bound to this value counts.** `Vote` and `VoteWithLocality`
-                    // name a (slot, ballot) and a voter and nothing else, so counting one risks
+                    // **Only a vote bound to this value counts.** The unbound `Vote`
+                    // names a (slot, ballot) and a voter and nothing else, so counting one risks
                     // counting a vote cast for a *different* value at the same ballot — which two
                     // concurrent proposers reach by construction, because ballots are drawn from a
                     // shared KV key and a vote can reach a proposer it was not cast for. Sent at the
-                    // proposal's scope (`consensus_votes_to_proposer` off), it reaches every member with a
-                    // proposal in flight. Sent to the proposer (the default since 2.44.0, #874) it still
+                    // proposal's scope (a plain group's, `phase2_vote_scope`), it reaches every member with a
+                    // proposal in flight. Sent to the proposer (#874) it still
                     // reaches every other proposal in flight on that node — they share the kind's
-                    // stream — and a voter with the switch off, or a relay rewriting the scope (a
-                    // frame field, not signed), still broadcasts one. Addressing narrows who receives
+                    // stream — and a relay rewriting the scope (a
+                    // frame field, not signed) still broadcasts one. Addressing narrows who receives
                     // a vote; only the digest makes counting it safe. The acceptor's `may_cast_vote` stops a
                     // voter accepting twice; it cannot stop the counting, because an unbound vote does
                     // not say what was accepted. See `ConsensusMsg::VoteForValue`.
@@ -4646,7 +4630,11 @@ pub(crate) fn encode_consensus_msg(msg: &ConsensusMsg) -> Bytes {
 }
 
 pub(crate) fn decode_consensus_msg(bytes: &Bytes) -> Option<ConsensusMsg> {
-    mycelium_core::serde_fixint::from_slice(bytes).ok()
+    match mycelium_core::serde_fixint::from_slice(bytes).ok()? {
+        // The number of a message this release no longer has: no message, as an unknown number is.
+        ConsensusMsg::Retired4 => None,
+        msg => Some(msg),
+    }
 }
 
 /// Binds a signed consensus message's claimed authority to the verified signer: a node may only
@@ -4673,7 +4661,7 @@ pub(crate) fn decode_consensus_msg(bytes: &Bytes) -> Option<ConsensusMsg> {
 fn signer_authorized(msg: &ConsensusMsg, signer: &NodeId) -> bool {
     match msg {
         ConsensusMsg::Vote { voter, .. }             => voter == signer,
-        ConsensusMsg::VoteWithLocality { voter, .. } => voter == signer,
+        ConsensusMsg::Retired4                       => false,
         ConsensusMsg::VoteForValue { voter, .. }     => voter == signer,
         ConsensusMsg::Propose { proposer, .. }       => proposer == signer,
         ConsensusMsg::Prepare { proposer, .. }       => proposer == signer,
@@ -5535,10 +5523,11 @@ impl ConsensusRefused {
 pub(crate) static TEST_VOTES_TO_PROPOSER_ON_PLAIN_GROUPS: std::sync::LazyLock<papaya::HashSet<String>> =
     std::sync::LazyLock::new(papaya::HashSet::new);
 
-/// Test hook, per voter node: its vote-scope choice reads no electorate view, as a voter that has not adopted the
-/// electorate yet would (`ConsensusEngine::phase2_vote_scope`); its electorate gate and routes are unchanged.
+/// Test hook, per voter node: its votes go at the proposal's own scope (`ConsensusEngine::phase2_vote_scope`). For a
+/// `Group` proposal that is a voter that has not adopted the electorate yet; for a `Cluster` one it is the measurement's
+/// comparison arm (§8.10), which no shipped node runs. Its electorate gate and routes are unchanged.
 #[cfg(test)]
-pub(crate) static TEST_NO_ELECTORATE_VIEW_FOR_VOTES: std::sync::LazyLock<papaya::HashSet<String>> =
+pub(crate) static TEST_VOTES_AT_PROPOSAL_SCOPE: std::sync::LazyLock<papaya::HashSet<String>> =
     std::sync::LazyLock::new(papaya::HashSet::new);
 
 /// Test hook, per voter node: the cap its electorate route set is held to in place of `k` — `2` for §8.6's Cap cell,
@@ -6041,12 +6030,9 @@ pub(crate) async fn run_consensus_listener(
                         encode_ballot(ballot),
                     );
                     ctx.wal_try(&ballot_upd);
-                    // Both vote forms carry this node's locality (`None` when none is configured).
-                    // A current proposer counts only `VoteForValue`, and the Hard topology gate
-                    // reads the locality from it; the legacy `VoteWithLocality` below is for a
-                    // proposer predating `VoteForValue`, and an upgraded proposer ignores it.
-                    // The **bound** vote: evidence for one value, which is the only form a
-                    // current proposer counts. Emitted first so it is the one that races ahead.
+                    // The **bound** vote: evidence for one value, and the only vote there is. It carries
+                    // this node's locality (`None` when none is configured), which the proposer's Hard
+                    // topology gate reads.
                     let bound = ConsensusMsg::VoteForValue {
                         slot:         Arc::clone(&slot),
                         ballot,
@@ -6055,27 +6041,11 @@ pub(crate) async fn run_consensus_listener(
                         locality:     ctx.self_locality.clone(),
                     };
                     // **Where the vote goes**: [`ConsensusEngine::phase2_vote_scope`], the one place it is chosen
-                    // (#874; design note §9). Both forms below take it.
-                    let vote_scope = ctx.phase2_vote_scope(&sig.scope, &proposer);
+                    // (#874; design note §9).
                     ctx.emit(
                         Arc::from(consensus_kind::VOTE),
-                        vote_scope.clone(),
+                        ctx.phase2_vote_scope(&sig.scope, &proposer),
                         ctx.sign_payload(encode_consensus_msg(&bound)),
-                    );
-                    // And the legacy form, so a proposer predating `VoteForValue` still sees a
-                    // vote it understands. It is unbound and therefore unsafe to count — which is
-                    // no worse than before this change, and strictly better once the proposer is
-                    // upgraded, because an upgraded proposer ignores it.
-                    let vote = ConsensusMsg::VoteWithLocality {
-                        slot:     Arc::clone(&slot),
-                        ballot,
-                        voter:    ctx.task_ctx.node_id.clone(),
-                        locality: ctx.self_locality.clone(),
-                    };
-                    ctx.emit(
-                        Arc::from(consensus_kind::VOTE),
-                        vote_scope,
-                        ctx.sign_payload(encode_consensus_msg(&vote)),
                     );
                 }
             }
@@ -6302,8 +6272,7 @@ mod topology_tests {
 
     #[test]
     fn evaluate_gate_hard_legacy_vote_doesnt_contribute_diversity() {
-        // A voter with locality: None (sent via legacy ConsensusMsg::Vote on a
-        // mixed-version cluster) cannot contribute to the diversity count.
+        // A voter with locality: None (it has no configured locality) cannot contribute to the diversity count.
         let mut voters: AHashMap<NodeId, Option<LocalityPath>> = AHashMap::new();
         voters.insert(nid(1), Some(loc(&["eu"])));
         voters.insert(nid(2), None);
@@ -6520,7 +6489,7 @@ mod consensus_msg_auth_tests {
     /// **A vote for A cannot authorise B** — the single-decree safety property, as a decision over
     /// the exact predicate the collector uses.
     ///
-    /// The defect this pins: `Vote`/`VoteWithLocality` name a `(slot, ballot)` and a voter and
+    /// The defect this pins: `Vote` (and the `VoteWithLocality` removed in 3.0.0) name a `(slot, ballot)` and a voter and
     /// nothing else, and the collector matched on `(slot, ballot)` alone before committing **its
     /// own** value. Ballots come from a shared KV key (`read_ballot + 1`), so two concurrent
     /// proposers pick the same ballot **by construction**; votes go to the group scope, so both
@@ -6556,15 +6525,34 @@ mod consensus_msg_auth_tests {
             "a vote for A must NOT contribute to B's quorum, even at the same slot and ballot",
         );
 
-        // The legacy forms carry no value, so they can never satisfy the predicate — which is the
-        // mechanism by which an upgraded proposer refuses to count evidence it cannot bind. In a
-        // mixed cluster this costs liveness (a timeout) and buys safety; the trade is deliberate.
-        let unbound = ConsensusMsg::VoteWithLocality {
-            slot: Arc::clone(&slot), ballot: 1, voter: voter.clone(), locality: None,
-        };
+        // The unbound form carries no value, so it can never satisfy the predicate — which is the
+        // mechanism by which a proposer refuses to count evidence it cannot bind.
+        let unbound = ConsensusMsg::Vote { slot, ballot: 1, voter };
         assert!(!counts_for(&unbound, &v_a), "an unbound vote is not evidence for any value");
-        let ancient = ConsensusMsg::Vote { slot, ballot: 1, voter };
-        assert!(!counts_for(&ancient, &v_a), "nor is the oldest form");
+    }
+
+    /// **Each message keeps its place on the wire, and the retired vote's place stays empty** (3.0.0). A message's first
+    /// four bytes are its variant's index, so removing a variant would hand its number to the next one: bytes that meant
+    /// an unbound vote would read as a bound one. The numbers of the variants after the retired one are pinned, and a
+    /// payload carrying the retired number — the shape a 2.x node sent — decodes to nothing. Seen failing first
+    /// (2026-12-25) with the unbound vote still read: `Some(VoteWithLocality { .. })`.
+    #[test]
+    fn the_retired_votes_number_is_not_reused_and_decodes_to_nothing() {
+        let index = |m: &ConsensusMsg| u32::from_le_bytes(encode_consensus_msg(m)[..4].try_into().unwrap());
+        let (slot, v): (Arc<str>, Bytes) = (Arc::from("s"), Bytes::from_static(b"v"));
+        assert_eq!(index(&ConsensusMsg::Propose { slot: Arc::clone(&slot), ballot: 1, value: v.clone(), proposer: id(1) }), 0);
+        assert_eq!(index(&ConsensusMsg::Vote { slot: Arc::clone(&slot), ballot: 1, voter: id(1) }), 1);
+        assert_eq!(index(&ConsensusMsg::Commit { slot: Arc::clone(&slot), ballot: 1, value: v.clone() }), 2);
+        assert_eq!(index(&ConsensusMsg::Nack { slot: Arc::clone(&slot), seen_ballot: 1 }), 3);
+        assert_eq!(index(&ConsensusMsg::VoteForValue {
+            slot: Arc::clone(&slot), ballot: 1, voter: id(1), value_digest: value_digest(&v), locality: None }), 5);
+        assert_eq!(index(&ConsensusMsg::Promise {
+            slot: Arc::clone(&slot), seen_ballot: 1, accepted_ballot: 0, accepted_value: None }), 6);
+        assert_eq!(index(&ConsensusMsg::Prepare { slot: Arc::clone(&slot), ballot: 1, proposer: id(1) }), 7);
+
+        // `VoteWithLocality { slot, ballot, voter, locality: None }` as 2.x encoded it.
+        let old = Bytes::from(mycelium_core::serde_fixint::to_vec(&(4u32, slot, 1u64, id(1), None::<LocalityPath>)).unwrap());
+        assert!(decode_consensus_msg(&old).is_none(), "the retired vote decoded: {:?}", decode_consensus_msg(&old));
     }
 
     /// **A node casts at most one vote per ballot, whichever role it is playing.**
@@ -6755,9 +6743,7 @@ mod consensus_msg_auth_tests {
         assert!(signer_authorized(&vote, &b), "a node may vote as itself");
         assert!(!signer_authorized(&vote, &a), "a node may NOT vote as another identity");
 
-        let vwl = ConsensusMsg::VoteWithLocality { slot: "s".into(), ballot: 1, voter: b.clone(), locality: None };
-        assert!(signer_authorized(&vwl, &b));
-        assert!(!signer_authorized(&vwl, &a), "VoteWithLocality impersonation must be rejected too");
+        assert!(!signer_authorized(&ConsensusMsg::Retired4, &a), "a retired message authorises nothing");
 
         let prop = ConsensusMsg::Propose { slot: "s".into(), ballot: 1, value: Bytes::from_static(b"v"), proposer: b.clone() };
         assert!(signer_authorized(&prop, &b));

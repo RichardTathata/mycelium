@@ -2215,33 +2215,6 @@ pub struct GossipConfig {
     /// `#[serde(default)]`: a file that does not name the key takes the struct's default, whatever it becomes.
     pub consensus_record_acceptance_group: bool,
 
-    /// **Address this node's phase-2 votes to the proposer where that is cheaper** (#874,
-    /// `docs/design/consensus-votes-individual.md` §9, option C). When `true`, this node's consensus listener sends both
-    /// vote forms it casts — the bound `VoteForValue` and the legacy `VoteWithLocality` — `SignalScope::Individual(proposer)`,
-    /// the scope its phase-1 promises and its refusals already use, **for a `Cluster` or `Groups` proposal, and for a
-    /// `Group(g)` proposal when this node holds a verified electorate for `g` whose vote a route can carry (at most `k`
-    /// members, or a proposer already a forwarding target or pinned)**; a `Group` proposal on a plain `grp/`
-    /// roster keeps the group's scope, where an unrouted `Individual` vote measured dearer (the maintainer's decision of
-    /// 2026-12-16; `ConsensusEngine::phase2_vote_scope`). Only the vote's address changes: forwarding stays
-    /// unconditional (a voter with no direct route to the proposer floods, and relays carry it without admitting it), no
-    /// signed byte changes, and the proposer counts a vote however it is addressed, so a fleet may mix nodes with it on
-    /// and off. Where a vote goes `Individual`, the other members stop admitting it (none reads it),
-    /// `individual_flood_fallbacks` counts the votes that had no direct route, and
-    /// `gossip_signals_delivered_total{kind="consensus.vote"}` falls on every node but the proposer. With it on, this
-    /// node also opens an **electorate route** — a direct route, used while its writer is connected — to the proposer of
-    /// a `Group(g)` proposal of a verified electorate it admitted when `g` is no larger than its resolved fan-out `k`
-    /// and the proposer is a member in this node's `peers` (at most `k` routes). A direct route always wins: no
-    /// electorate route opens to a proposer that is already a forwarding target or pinned here, whichever condition
-    /// sent the vote `Individual`, and the proposer's own vote is addressed to itself and stays local. The route keeps
-    /// the vote at about one send in a partial mesh (`deprecations.md` §227). Where no
-    /// route holds — a proposer its voters cannot dial, a full route set — the vote floods, which can cost more than the
-    /// group's scope (about 1.7× for an undialable proposer in the note's §8.10). **`true` by default since 2.44.0**
-    /// (#874 PR 4, `deprecations.md` §229; `false` in 2.42.0 and 2.43.0, when it sent every vote `Individual`).
-    /// `false` opts out: every vote goes at the proposal's scope, as before #874, and no route opens
-    /// (`deprecations.md` §197). Env `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`. No field-level `#[serde(default)]`: a file
-    /// that does not name the key takes the struct's default (`true`), not `bool::default()`.
-    pub consensus_votes_to_proposer: bool,
-
     /// **The electorate group the cluster-scoped exclusive verbs decide in** — `distributed_lock`,
     /// `LockService`, `consistent_set`, `/gateway/overlay/lock/acquire`, `/gateway/overlay/consistent/set`
     /// and the `/gateway/overlay/log/group/subscribe` claim. `None` (default) proposes to the whole
@@ -2665,7 +2638,6 @@ impl Default for GossipConfig {
             profile:                       None,
             consensus_require_electorate:  false,
             consensus_record_acceptance_group: false,
-            consensus_votes_to_proposer:   true,
             consensus_electorate:          None,
             egress:                        EgressPolicy::default(),
             egress_credentials:            Vec::new(),
@@ -3387,6 +3359,24 @@ impl GossipConfig {
     /// this list or `ENV_OVERRIDES`: a new reader outside `apply_env_overrides` is added here.
     pub const ENV_READ_ELSEWHERE: &'static [&'static str] = &["GOSSIP_RECORD_BUNDLE_DIR", "GOSSIP_RECORD_SEED"];
 
+    /// Settings a release removed, each `(file key, environment variable, what a node does now)`. One that is still
+    /// named refuses the start: the file key at [`parse_file_text`](Self::parse_file_text), the variable at
+    /// [`apply_env_overrides`](Self::apply_env_overrides), whatever its value. An unknown key is only warned about
+    /// (`deprecations.md` §221), because it may be a newer release's; a removed one is known, and a node that ignored it
+    /// would run in a way its operator opted out of. A program that deserialises `GossipConfig` itself, through neither
+    /// door, keeps serde's tolerance of a key the struct does not have.
+    pub const REMOVED_SETTINGS: &'static [(&'static str, &'static str, &'static str)] = &[(
+        "consensus_votes_to_proposer",
+        "GOSSIP_CONSENSUS_VOTES_TO_PROPOSER",
+        "removed in 3.0.0: a node always sends its phase-2 votes as `true`, the default since 2.44.0, did, and there is \
+         no opt-out; delete it (docs/guide/deprecations.md, §TBD-votes)",
+    )];
+
+    /// The refusal for a removed setting, naming it as it was written (`field`: the file key or the variable).
+    fn removed_setting(field: &'static str, why: &str) -> GossipError {
+        GossipError::InvalidField { field, reason: why.to_string() }
+    }
+
     /// Whether `name` is a `GOSSIP_*` variable some reader consumes ([`ENV_OVERRIDES`](Self::ENV_OVERRIDES) or
     /// [`ENV_READ_ELSEWHERE`](Self::ENV_READ_ELSEWHERE)).
     pub fn is_known_env_var(name: &str) -> bool {
@@ -3394,7 +3384,8 @@ impl GossipConfig {
     }
 
     /// Of `names`, those with the [`ENV_PREFIX`](Self::ENV_PREFIX) that no reader consumes, sorted and deduplicated —
-    /// a misspelt variable (`GOSSIP_BIND_PROT`), or one only a newer release reads. Pure: it reads no environment and
+    /// a misspelt variable (`GOSSIP_BIND_PROT`), or one only a newer release reads. A removed setting's variable is not
+    /// listed: it is refused, not ignored ([`REMOVED_SETTINGS`](Self::REMOVED_SETTINGS)). Pure: it reads no environment and
     /// logs nothing. A name is compared as it is spelt, except on Windows, whose environment is case-insensitive and
     /// whose `env::var` reads `Gossip_Bind_Port` as `GOSSIP_BIND_PORT`: there it is compared upper-cased.
     pub fn unknown_env_vars_in<I, S>(names: I) -> Vec<String>
@@ -3407,7 +3398,9 @@ impl GossipConfig {
             .map(|n| n.as_ref().to_string_lossy().into_owned())
             .filter(|n| {
                 let n = if cfg!(windows) { n.to_ascii_uppercase() } else { n.clone() };
-                n.starts_with(Self::ENV_PREFIX) && !Self::is_known_env_var(&n)
+                n.starts_with(Self::ENV_PREFIX)
+                    && !Self::is_known_env_var(&n)
+                    && !Self::REMOVED_SETTINGS.iter().any(|(_, var, _)| *var == n)
             })
             .collect();
         out.sort();
@@ -3491,7 +3484,6 @@ impl GossipConfig {
     ("GOSSIP_PROFILE", "profile"),
     ("GOSSIP_CONSENSUS_REQUIRE_ELECTORATE", "consensus_require_electorate"),
     ("GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP", "consensus_record_acceptance_group"),
-    ("GOSSIP_CONSENSUS_VOTES_TO_PROPOSER", "consensus_votes_to_proposer"),
     ("GOSSIP_CONSENSUS_ELECTORATE", "consensus_electorate"),
     ("GOSSIP_DOMAIN_PROFILE", "domain_profile"),
     ("GOSSIP_LOCALITY_PATH", "locality_path"),
@@ -3544,8 +3536,14 @@ impl GossipConfig {
     ///
     /// A set `GOSSIP_*` variable that no reader consumes — misspelt, or a newer release's — is logged once per call at
     /// `warn!` by name and ignored ([`unknown_env_vars`](Self::unknown_env_vars); `deprecations.md` §221): never refused,
-    /// so a node rolled back to an older release still starts in a newer release's environment.
+    /// so a node rolled back to an older release still starts in a newer release's environment. A variable whose
+    /// setting was removed is refused by name ([`REMOVED_SETTINGS`](Self::REMOVED_SETTINGS)).
     pub fn apply_env_overrides(&mut self) -> Result<(), GossipError> {
+        for (_, var, why) in Self::REMOVED_SETTINGS {
+            if env::var_os(var).is_some() {
+                return Err(Self::removed_setting(var, why));
+            }
+        }
         for var in Self::unknown_env_vars() {
             tracing::warn!("unknown environment variable for the node configuration, ignored: `{var}` (misspelt, or a newer release's)");
         }
@@ -3789,9 +3787,6 @@ impl GossipConfig {
         if let Ok(v) = env::var("GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP") {
             self.consensus_record_acceptance_group = matches!(v.trim(), "1" | "true" | "yes" | "on");
         }
-        if let Ok(v) = env::var("GOSSIP_CONSENSUS_VOTES_TO_PROPOSER") {
-            self.consensus_votes_to_proposer = matches!(v.trim(), "1" | "true" | "yes" | "on");
-        }
         if let Ok(v) = env::var("GOSSIP_CONSENSUS_ELECTORATE") {
             let v = v.trim();
             self.consensus_electorate = (!v.is_empty()).then(|| v.to_string());
@@ -3939,9 +3934,17 @@ impl GossipConfig {
 
     /// Parses a configuration file's text — no environment applied, not validated — and returns the configuration with
     /// the keys it does not read ([`unknown_keys`](Self::unknown_keys)), each logged once at `warn!` with its dotted
-    /// path. An unknown key is warned about, never refused (`deprecations.md` §221). Read by
+    /// path. An unknown key is warned about, never refused (`deprecations.md` §221); a key whose setting was removed is
+    /// refused by name ([`REMOVED_SETTINGS`](Self::REMOVED_SETTINGS)). Read by
     /// [`load_from_file`](Self::load_from_file) and by `mycelium doctor`, which reports the list.
     pub fn parse_file_text(text: &str) -> Result<(Self, Vec<String>), GossipError> {
+        if let Ok(toml::Value::Table(file)) = text.parse::<toml::Value>() {
+            for (key, _, why) in Self::REMOVED_SETTINGS {
+                if file.contains_key(*key) {
+                    return Err(Self::removed_setting(key, why));
+                }
+            }
+        }
         let config: Self = toml::from_str(text).map_err(GossipError::Toml)?;
         let unknown = Self::unknown_keys(text, &config);
         for key in &unknown {
@@ -4802,57 +4805,43 @@ mod tests {
         assert!(format!("{}", cfg.validate().unwrap_err()).contains("control_min_peers_heard"));
     }
 
-    /// **`GOSSIP_CONSENSUS_VOTES_TO_PROPOSER` sets `consensus_votes_to_proposer`** (#874 PR 2), read as its sibling
-    /// `GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP` is: `1`, `true`, `yes`, `on` turn it on; any other value turns it
-    /// off; unset leaves the file's value, either way. On by default since 2.44.0 (#874 PR 4; seen failing first with
-    /// the default still `false`), and a node opts out with the variable or the field. Seen failing first with the
-    /// variable not read.
+    /// **A setting this release removed is refused by name, from the file and from the environment** (3.0.0,
+    /// `deprecations.md` §TBD-votes), at every value: the one that asked for what the node now always does as well as the
+    /// one that opted out. An unknown key is only warned about (§221), which would let a node that opted out start and
+    /// vote the other way with one log line. The controls: a misspelt key and an unrelated newer one are still warned
+    /// about, and a file that names neither loads. Seen failing first (2026-12-25) with the removal alone: the file
+    /// loaded, the key listed as unknown.
     #[test]
-    fn the_votes_to_proposer_switch_comes_from_the_environment() {
+    fn a_removed_setting_is_refused_by_name_from_the_file_and_from_the_environment() {
         let _lock = env_test_lock();
         let var = "GOSSIP_CONSENSUS_VOTES_TO_PROPOSER";
         let _guard = EnvGuard(&_lock, var, std::env::var(var).ok());
         set_test_env(&_lock, var, None);
-        assert!(GossipConfig::default().consensus_votes_to_proposer, "on by default since 2.44.0");
-        for file in [true, false] {
-            let mut cfg = GossipConfig::default();
-            cfg.consensus_votes_to_proposer = file;
-            cfg.apply_env_overrides().unwrap();
-            assert_eq!(cfg.consensus_votes_to_proposer, file, "unset leaves the file's value");
+        for text in ["consensus_votes_to_proposer = false\n", "bind_port = 7946\nconsensus_votes_to_proposer = true\n"] {
+            let e = GossipConfig::parse_file_text(text).map(|(_, unknown)| unknown).expect_err("a removed key was not refused").to_string();
+            assert!(e.contains("'consensus_votes_to_proposer'") && e.contains("removed in 3.0.0"), "{e}");
         }
-        for (v, want) in [("1", true), ("true", true), ("yes", true), ("on", true), ("0", false), ("false", false), ("off", false)] {
+        for v in ["false", "true", "0", ""] {
             set_test_env(&_lock, var, Some(v));
-            let mut cfg = GossipConfig::default();
-            cfg.consensus_votes_to_proposer = !want;
-            cfg.apply_env_overrides().expect("a boolean applies");
-            assert_eq!(cfg.consensus_votes_to_proposer, want, "{v}");
+            let e = GossipConfig::default().apply_env_overrides().expect_err("a removed variable was not refused").to_string();
+            assert!(e.contains(&format!("'{var}'")) && e.contains("removed in 3.0.0"), "{v:?}: {e}");
+            assert_eq!(GossipConfig::unknown_env_vars_in([var]), Vec::<String>::new(), "refused, so not also listed as ignored");
         }
+        set_test_env(&_lock, var, None);
+        GossipConfig::default().apply_env_overrides().expect("unset, nothing is refused");
+        let (_, unknown) = GossipConfig::parse_file_text("consensus_votes_to_propose = false\nlater_key = 1\n").expect("a misspelt key is not refused");
+        assert_eq!(unknown, ["consensus_votes_to_propose", "later_key"]);
     }
 
     /// **An empty configuration file is `GossipConfig::default()`, field for field** (#1003's review, finding 5). The
     /// struct's `#[serde(default)]` fills every missing key from `GossipConfig::default()`; a field-level
     /// `#[serde(default)]` would fill its key from the field type's own default instead, so a field whose `Default`
-    /// value differs from its type's (a `bool` that defaults to `true`, as `consensus_votes_to_proposer` does since
-    /// 2.44.0) would read differently from a file that never names it. This holds every field at once, including the
+    /// value differs from its type's (a `bool` that defaults to `true`, as `require_identity_proofs` does) would read differently from a file that never names it. This holds every field at once, including the
     /// ones whose default flips later.
     #[test]
     fn an_empty_configuration_file_is_the_default_configuration() {
         let parsed: GossipConfig = toml::from_str("").expect("an empty file parses");
         assert_eq!(parsed, GossipConfig::default());
-    }
-
-    /// **A configuration file keeps `consensus_votes_to_proposer`'s default when it does not name the key, and opts out
-    /// when it says `false`** (#874 PR 4). The struct's `#[serde(default)]` fills a missing key from
-    /// `GossipConfig::default()`; a field-level `#[serde(default)]` would fill it from `bool::default()`, so a file that
-    /// never mentions the switch would have kept it off after the default flipped. Seen failing first with the default
-    /// still `false`, and again with the field-level attribute put back.
-    #[test]
-    fn a_file_without_the_votes_to_proposer_key_keeps_the_default_and_a_file_can_opt_out() {
-        let (cfg, _) = GossipConfig::parse_file_text("bind_port = 7946\n").expect("parses");
-        assert!(cfg.consensus_votes_to_proposer, "a file that does not name the key keeps the default, on");
-        let (cfg, unknown) = GossipConfig::parse_file_text("consensus_votes_to_proposer = false\n").expect("parses");
-        assert!(!cfg.consensus_votes_to_proposer, "a file opts out");
-        assert!(unknown.is_empty(), "{unknown:?}");
     }
 
     /// The three new variables are applied, and a malformed named-token entry refuses the

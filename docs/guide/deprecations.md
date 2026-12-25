@@ -206,6 +206,7 @@ the notice.
 | 258 | code that calls `publish_field` or `signed_agent_facts`, or builds a `SignedFacts` or `SignedField` by struct expression; a publisher of a field, or a capability schema, holding a number of 2^53 or more; a tool joining `claim` records by id | 2.46.0 (#1104) | call `try_publish_field` and `try_signed_agent_facts`; build with `SignedFacts::from_served` or `SignedField::new`; send such a number as a string; upgrade every AgentFacts signer, every node that serves a domain board and every fetcher before the release that refuses the legacy form | **Partly** — the struct expressions and, under `-D warnings`, the deprecated calls; not the refusal or the record ids ([§258](#258-agentfacts-are-signed-over-rfc-8785-beside-the-legacy-form-a-number-of-253-or-more-is-refused-by-name-2460-1104)) |
 | 259 | every supervisor that issues, refuses or revokes a grant with a bearer alone; a gateway without `[tls]` or `gateway_identity_issuer` whose supervisors decide grants; a supervisor known only through OIDC or a positional token; a gateway that restarts without `[persistence]` and decides requests other nodes created; a dashboard on `grant_decisions_unsigned` | 2.46.0 (#1068) | before upgrading, read `grant_decisions_unsigned` (flat while decisions are answered), give every supervisor a client certificate and pass the SDK's `signer`; run the gateway with `[persistence]`; alert on `grant_decisions_refused.decision_unsigned` | **No** — a refusal at run time ([§259](#259-a-grant-decision-without-its-deciders-signature-is-refused-whichever-scope-the-bearer-holds-2460-1068)) |
 | 247 | an application whose agent asks a grant (`AgentPolicy::require_grant_for`, `transition_invoking`) for a tool name over 1 KiB; a dashboard on `/stats` | 2.45.0 (#1089) | nothing: such a request could never be answered; keep a tool that needs a grant under 1 KiB; read the new `grant_requests_refused` counter | **No** — a refusal at once instead of a wait that ended in the same `GrantNotPresented`, and a new counter ([§247](#247-an-agents-grant-request-for-a-tool-name-over-1-kib-is-refused-at-once-tool_name_too_long-2450-1089)) |
+| TBD-votes | a node whose configuration file names `consensus_votes_to_proposer`, or whose environment sets `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, at any value; code that sets or reads `GossipConfig::consensus_votes_to_proposer`; an operator who opted out because an electorate's voters cannot dial its proposer; a dashboard on the rate of `consensus.vote` signals | 3.0.0 (#874) | delete the key and the variable before upgrading; make an electorate's proposer reachable from its voters; re-baseline `gossip_signals_delivered_total{kind="consensus.vote"}` (about half) | **Yes** for the field; **no** for the file and the environment, which refuse the start by name ([§TBD-votes](#tbd-votes)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8147,6 +8148,8 @@ successor again with `tls commit` from a fresh CA (a CA commits once).
 
 ## 197. Phase-2 votes addressed to the proposer, behind `consensus_votes_to_proposer`; off by default (2.42.0, #874)
 
+**Closed in 3.0.0:** the switch and the legacy vote are removed ([§TBD-votes](#tbd-votes)).
+
 **What changes.** A consensus acceptor answers a proposal it accepts with two phase-2 votes, the bound `VoteForValue`
 and the legacy `VoteWithLocality`. Until now both went at the scope the proposal arrived with: `Group(g)` for a group
 proposal, `Groups(…)` for a cross-group one, `Cluster` for a cluster one. So every member admitted every other
@@ -9907,6 +9910,8 @@ writer has failed: the frames flood through relays instead of being lost.
 
 ## 227. Electorate routes: a voter holds a direct route to a proposer it heard, while `consensus_votes_to_proposer` is on (2.44.0)
 
+**Amended in 3.0.0:** the switch is removed, so every node opens these routes ([§TBD-votes](#tbd-votes)).
+
 **What changes.** With [`consensus_votes_to_proposer`](#197-phase-2-votes-addressed-to-the-proposer-behind-consensus_votes_to_proposer-off-by-default-2420-874)
 on, a node's phase-2 votes go `Individual` to the proposer, and a vote with no direct route floods. A node now opens an
 **electorate route** to a proposer: a third kind of direct route for an `Individual` frame, beside a forwarding target
@@ -10034,6 +10039,8 @@ Turning `consensus_record_acceptance_group` on at the carrier prevents it.
 - **Code:** `src/agent/migration.rs` (`carry_slot`, `own_acceptance_above_differs`).
 
 ## 229. `consensus_votes_to_proposer` is on by default; votes go to the proposer only for a `Cluster` or `Groups` proposal, or a verified electorate (2.44.0, #874)
+
+**Amended in 3.0.0:** the rule below stands and the opt-out is removed ([§TBD-votes](#tbd-votes)).
 
 **What changes.** `GossipConfig::consensus_votes_to_proposer`, a switch since 2.42.0 and off by default in 2.42.0 and
 2.43.0 ([§197](#197-phase-2-votes-addressed-to-the-proposer-behind-consensus_votes_to_proposer-off-by-default-2420-874)),
@@ -11907,3 +11914,55 @@ unanswerable request harms only the party that wrote it. A tool's name is not bo
   (`/stats`).
 
 Wire **v12** unchanged.
+
+<a id="tbd-votes"></a>
+## TBD-votes. `consensus_votes_to_proposer` is removed: a vote always goes where 2.44.0's default sent it, and there is one vote form (3.0.0, #874)
+
+**What changes.**
+
+- **The switch is gone.** `GossipConfig::consensus_votes_to_proposer` and `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER` no longer
+  exist. Every node does what `true`, the default since 2.44.0, did ([§229](#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)),
+  no more and no less:
+
+  | Proposal | Where this node's phase-2 vote goes |
+  |---|---|
+  | `Cluster`, `Groups` | to the proposer |
+  | `Group(g)`, `g` a verified electorate this node holds, of at most `k` members | to the proposer; a route opens to it ([§227](#227-electorate-routes-a-voter-holds-a-direct-route-to-a-proposer-it-heard-while-consensus_votes_to_proposer-is-on-2440)) |
+  | the same, more than `k` members, the proposer a forwarding target or pinned here | to the proposer |
+  | the same, more than `k` members, no direct route to the proposer | at the group's scope |
+  | `Group(g)`, a plain `grp/` group, or an electorate this node does not hold | at the group's scope |
+
+  The proposer's own listener answers itself locally for an electorate of any size. A vote to a proposer with no direct
+  route still floods: forwarding is unconditional.
+- **A configuration that still names it is refused at start**, whatever the value: `Configuration error: field
+  'consensus_votes_to_proposer' — removed in 3.0.0: …`, and the same for the variable, by its own name. It is not one
+  more unknown key, warned about and ignored ([§221](#221-an-unknown-key-in-the-node-configuration-is-warned-about-by-its-dotted-path-2430)):
+  a node that had opted out would start and vote the other way. `mycelium doctor` reports the refusal. The removed
+  settings are listed in `GossipConfig::REMOVED_SETTINGS`.
+- **The second vote form is gone.** A voter sent two frames for each vote: `VoteForValue`, bound to the value it
+  accepted, and the unbound `VoteWithLocality`, for a proposer older than 2.14.0. No proposer since 2.14.0 counts the
+  second, and the voter's locality, which a Hard topology policy reads, travels in the first. Only `VoteForValue` is
+  sent now. The old message's number on the wire stays reserved: it decodes to nothing and is not given to another
+  message.
+
+**Why.** The switch existed so that a fleet could turn the new address on one node at a time, and off again; the second
+form existed for proposers that predate the bound vote. A 3.0 fleet has neither.
+
+**Who is affected.** The table's row above. An operator who opted out because an electorate's voters cannot dial its
+proposer loses that remedy: such votes flood, at about 1.7× the group scope's sends as measured (§229's degraded
+cases). Fix the path or the proposer's connection caps, or propose from a member the others can dial
+([tuning § electorate routes](../operations/tuning.md#electorate-routes)).
+
+**What you do.** Delete the key and the variable from every node's configuration before starting 3.0.0. Halve what you
+expect of `gossip_signals_delivered_total{kind="consensus.vote"}`, and of the votes' share of
+`individual_flood_fallbacks` and `electorate_route_floods`.
+
+**Will the compiler tell me?** Yes for the field; no for a file or the environment, which refuse the start. **Not
+covered:** a program that deserialises `GossipConfig` itself, through neither `GossipConfig::parse_file_text` nor
+`apply_env_overrides`: serde ignores a key the struct does not have, as it always has.
+
+- ***Check:*** `cargo test -p mycelium-core --lib -- a_removed_setting_is_refused_by_name`; `cargo test --lib --
+  consensus_votes_to_proposer_tests:: electorate_routes:: the_retired_votes_number_is_not_reused`; on a node's own file,
+  `mycelium doctor node.toml`.
+- **Code:** `mycelium-core/src/config.rs` (`REMOVED_SETTINGS`, `parse_file_text`, `apply_env_overrides`);
+  `src/consensus.rs` (`ConsensusEngine::phase2_vote_scope`, `ConsensusMsg::Retired4`, `decode_consensus_msg`).

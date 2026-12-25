@@ -6961,9 +6961,9 @@ async fn test_individual_signal_reaches_unpeered_target_via_relay() {
 /// Topology-class generalization of the line-relay canary above: across
 /// RANDOM connected partial meshes, all three Individual-scope consumers —
 /// targeted signal delivery, RPC round-trip, and consensus ballots (phase-1
-/// promises and refusals go Individual to the proposer; the phase-2 vote goes
-/// at the proposal's scope, here Cluster, with `consensus_votes_to_proposer` pinned off here — its twin with the switch
-/// on is `consensus_votes_to_proposer_tests::ballots_commit_over_random_partial_meshes_with_votes_to_the_proposer`,
+/// promises, refusals and, for this Cluster proposal, phase-2 votes go
+/// Individual to the proposer; where the votes land is checked by
+/// `consensus_votes_to_proposer_tests::ballots_commit_over_random_partial_meshes_with_votes_to_the_proposer`,
 /// #874) — must work between deliberately NON-adjacent
 /// node pairs via the flood fallback. Topology was the dimension no prior
 /// test varied (M2 post-mortem, 2026-06-12): every existing topology
@@ -7018,9 +7018,6 @@ async fn test_individual_consumers_over_random_partial_meshes() {
             // pin the legacy TCP-forwarding/relay path it is written for. (RPC/delivery over
             // SWIM partial meshes at scale is covered by the G3 resilience test.)
             cfg.swim_failure_detector = false;
-            // Votes at the proposal's scope: the path this gate covers. Pinned since the default became `true`
-            // (2.44.0, #874 PR 4); its twin with votes to the proposer is named in the doc comment above.
-            cfg.consensus_votes_to_proposer = false;
             let agent = Arc::new(GossipAgent::new(id(i), cfg));
             agent.start().await.unwrap();
             agents.push(agent);
@@ -7109,8 +7106,7 @@ async fn test_individual_consumers_over_random_partial_meshes() {
             .unwrap_or_else(|e| panic!("graph_seed={graph_seed}: rpc {src}->{dst} failed: {e:?}"));
         assert_eq!(&reply[..], b"ping");
 
-        // (c) Ballot from src: its promises return Individual over the same relays; its votes go Cluster (the switch
-        // is off here).
+        // (c) Ballot from src: its promises and its votes return Individual over the same relays.
         match agents[src]
             .consensus()
             .cluster_propose("prop/slot", Bytes::from_static(b"v"), ConsensusConfig::default())
@@ -22589,7 +22585,7 @@ fn arrange_order(n1: &GossipAgent, n3: &GossipAgent, slot: &str, order: Order) -
             n3.task_ctx.kv_state.frame_filter.pin().insert(9, Arc::new(move |v: &FrameView<'_>| match v {
                 FrameView::Signal { kind, sender, payload } if *sender == h1 && *kind == consensus_kind::VOTE && names_contended_slot(payload) =>
                     matches!(decode_consensus_msg(&Bytes::copy_from_slice(payload)),
-                        Some(ConsensusMsg::VoteForValue { .. } | ConsensusMsg::VoteWithLocality { .. } | ConsensusMsg::Vote { .. })),
+                        Some(ConsensusMsg::VoteForValue { .. } | ConsensusMsg::Vote { .. })),
                 _ => false,
             }));
             None

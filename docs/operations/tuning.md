@@ -520,10 +520,9 @@ WARN Individual-scoped frame has no forwarding targets and its pin's writer is i
 Otherwise the frame is dropped (`Individual-scoped frame dropped: no peers at all …`). The remedy there is
 membership, not pinning: check that the node has discovered its peers (`GossipAgent::peers()`, the bootstrap list).
 
-### Electorate routes (`consensus_votes_to_proposer`)
+### Electorate routes
 
-With `consensus_votes_to_proposer` on (the default since 2.44.0, [deprecations
-§229](../guide/deprecations.md#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)), a node's phase-2 votes go `Individual` to the proposer for a `Cluster` or `Groups`
+A node's phase-2 votes go `Individual` to the proposer for a `Cluster` or `Groups`
 proposal and for a verified electorate's `Group` proposal when a route can carry them — at most `k` members, or a
 proposer already a forwarding target or pinned (a plain group's stay at the group's scope, and so do those of an
 electorate larger than `k` at a voter with no direct route: §8.10's g > k cells measured 2 618 against 8 003 first
@@ -559,11 +558,12 @@ keep a connection to. Check:
 **What it costs when routes do not hold.** Every vote floods. Measured (design note §8.10, N = 30, g = 5): a proposer
 all four voters cannot dial cost about 21 700 sends over 12 ballots against 12 527 at the group's scope, **about
 1.7×**, the scope arm unpaired; a full route set (the Cap cell, cap forced to 2) cost 1 646 sends a ballot against
-1 585, about 4 % more. If the cause cannot be fixed, opt the electorate's members out with
-`consensus_votes_to_proposer = false`: their votes go at the group's scope again and they open no route.
+1 585, about 4 % more. Those runs sent two frames a vote; a node
+sends one, so read the ratios, not the counts. No setting turns this off: fix the cause above, or move the proposing to
+a member the others can dial.
 
-**How it reads beside `individual_flood_fallbacks`.** With the switch on and routes holding, `individual_flood_fallbacks`
-falls for consensus traffic, so re-baseline it when you turn the switch on. Every route flood is also a fallback.
+**How it reads beside `individual_flood_fallbacks`.** With routes holding, `individual_flood_fallbacks`
+stays low for consensus traffic. Every route flood is also a fallback.
 `individual_flood_fallbacks − electorate_route_floods` counts the rest, which is more than the frames with no route:
 - frames with no direct route at all: votes in groups larger than `k` (the fleet-wide `consensus_electorate`
   included), `Cluster` and `Groups` proposals, votes whose route was refused because the set was full
@@ -662,7 +662,7 @@ seconds, raise `propagation_window_secs` rather than relying on this multiplier.
 | `system_stats().gc_alive` | `true` | `false` — GC task crashed |
 | `GET /ready` | 200 | non-200 — caps advertised or dead shards |
 | `GET /stats` `dropped_frames` | same as above | — |
-| `system_stats().electorate_route_floods` (`consensus_votes_to_proposer` on) | a few as routes warm, then flat | a sustained rise beside `individual_flood_fallbacks` — undialable proposers or their connection caps ([electorate routes](#electorate-routes-consensus_votes_to_proposer)) |
+| `system_stats().electorate_route_floods` | a few as routes warm, then flat | a sustained rise beside `individual_flood_fallbacks` — undialable proposers or their connection caps ([electorate routes](#electorate-routes)) |
 | `system_stats().active_bulk_handlers` | 0 or low | at `max_concurrent_bulk_handlers` ceiling — raise limit or reduce bulk call rate |
 | Warn log `Write to X failed` | occasional on restart | persistent — peer unreachable |
 | Warn log `Gossip shard N full` | none | writer_channel_depth or gossip_channel_capacity too small |

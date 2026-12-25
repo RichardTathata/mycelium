@@ -9,6 +9,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Removed
+
+- **`consensus_votes_to_proposer` and the unbound second vote** (2026-12-25, #874, `deprecations.md` §TBD-votes). A
+  phase-2 vote always goes where the default since 2.44.0 sent it: to the proposer for a `Cluster` or `Groups` proposal
+  and for a verified electorate a route can carry, at the group's scope otherwise. **A configuration file or an
+  environment that still names the switch refuses the start, at any value:** delete `consensus_votes_to_proposer` and
+  `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER` first. There is no opt-out: an electorate whose voters cannot dial its proposer
+  pays the flood. A voter sends one frame a vote, `VoteForValue`; `VoteWithLocality` is gone and its number on the wire
+  is not reused. **Source break:** the `GossipConfig` field.
+
 ## [2.46.0] — 2026-12-25
 
 **A MINOR. Wire v12, unchanged: a rolling upgrade from 2.45.** What an operator does:
