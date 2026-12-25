@@ -40,6 +40,25 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   owner-signed, ack-rung and sim-seam invariants on security cells, and principles judged against
   `docs/philosophy.md#principles`. The gates are preconditions, an auditor never judges a page it wrote, and the
   skill gives the method for `RELEASING.md` § 6b's capability-map check and fresh-reader run.
+- **Docs prototype B: a generic renderer and an authored scene (first stem fleet)** (2026-12-23, #1142). A second
+  prototype page, `docs/examples/first-stem-fleet.md`, for an example with no dashboard of its own. Its diagram
+  is drawn by a generic SVG renderer, `docs/assets/viz/generic.js`, from the visual vocabulary: glyphs by
+  component kind, motions by message kind, colour tokens per layer in both schemes, the elected chevron, step
+  numerals, two layouts (landscape, and portrait below 560 px), an 11 px text floor and a 12-glyph cap. Seeking
+  is a pure function of the trace and the time, and a keyframe that is not the fold of the events before it is
+  refused. The flow trace format gains version 2 (components, messages and state changes;
+  `docs/examples/traces/FORMAT.md`), and the flow player plays it, leading with a recording when the build has
+  one and with the authored scene, `docs/examples/scenes/first-stem-fleet.scene.jsonl`, otherwise, with reduced
+  motion, keyboard control and each step's text as a visible list. `first_stem_fleet` gains `--record <path>`:
+  it taps each stem's provisioning decisions (`StemOptions::trace`), the catalogue entries in each stem's KV and
+  the seed's providers, with no library change, and exits non-zero, leaving no trace, unless the floor is met, a
+  provider stops, another stem restores the floor, and every step is seen in order; its tests feed those checks
+  runs that go wrong, and the `wasm-host` job runs them and the example with `--record`. The trace names the
+  commit built. `scripts/check-scene-names.py` (with `scripts/test-check-scene-names.py`, which also renames names
+  in a copy of the code) checks that every rule id, reason (paired with its rule), key path and capability the
+  authored scene names is in the code, reading the library rather than the example's own copies.
+  `docs-prototype.yml` runs both, records the trace, and runs the renderer's seek test
+  (`docs/assets/viz/generic.test.mjs`) over the scene and the recording.
 
 ## [2.45.0] — 2026-12-24
 

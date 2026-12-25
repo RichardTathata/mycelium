@@ -1,0 +1,32 @@
+{"format":"mycelium-flow-trace","version":2,"source":"authored","example":"first_stem_fleet","crate":"mycelium-wasm-host","title":"A stem fleet grows the capability it lacks, and re-heals it","patterns":["P12","P13"],"concepts":[{"tag":"IV","name":"stem","gloss":"a generic host that installs a signed capability when its declaration is unmet"},{"tag":"I","name":"gossip KV","gloss":"the catalogue entry and each advertisement travel as KV entries"}],"anchors":["mycelium-wasm-host/examples/first_stem_fleet.rs","mycelium-wasm-host/src/provisioner.rs","mycelium-wasm-host/src/catalog.rs","src/capability.rs"],"run":"cargo run -p mycelium-wasm-host --example first_stem_fleet","duration_ms":16500,"components":[{"id":"seed","kind":"node","label":"seed · caller","layer":"I","x":0.14,"y":0.26,"x2":0.78,"y2":0.5},{"id":"cat","kind":"store","label":"signed catalogue","layer":"IV","sealed":true,"x":0.14,"y":0.72,"x2":0.78,"y2":0.14},{"id":"s0","kind":"node","label":"stem-0","layer":"IV","x":0.56,"y":0.22,"x2":0.26,"y2":0.3,"decorations":[{"deco":"chip","name":"demo/echo","fill":"none"}]},{"id":"s1","kind":"node","label":"stem-1","layer":"IV","x":0.56,"y":0.5,"x2":0.26,"y2":0.52,"decorations":[{"deco":"chip","name":"demo/echo","fill":"none"}]},{"id":"s2","kind":"node","label":"stem-2","layer":"IV","x":0.56,"y":0.78,"x2":0.26,"y2":0.74,"decorations":[{"deco":"chip","name":"demo/echo","fill":"none"}]}],"groups":[{"id":"stems","label":"stems ×3 · one unit file","layer":"IV","members":["s0","s1","s2"],"decorations":[{"deco":"floor","name":"demo/echo","floor":2,"ceiling":2,"count":0}]}],"edges":[{"id":"c0","from":"cat","to":"s0"},{"id":"c1","from":"cat","to":"s1"},{"id":"c2","from":"cat","to":"s2"},{"id":"a0","from":"s0","to":"seed"},{"id":"a1","from":"s1","to":"seed"},{"id":"a2","from":"s2","to":"seed"}],"steps":[{"n":1,"label":"publish","t":0,"at":"cat","alt":"One unit file declares a floor of two demo/echo providers on three stems. The seed's librarian publishes the signed demo/echo entry to the catalogue in the KV, and it gossips to every stem as installable/demo/echo/{artifact-hex}."},{"n":2,"label":"self-elect","t":2400,"at":"s0","alt":"No provider is live, so the fleet is below its floor. stem-0 and stem-1 each elect themselves to answer it (prov.self_election: elected)."},{"n":3,"label":"signed install","t":4200,"at":"s1","alt":"Each elected stem resolves the entry, signed by a trusted publisher bound to demo/echo, and starts installing it. The unit file also declares a requirement for demo/echo, and no provider is live, so the demand pass starts the install (prov.demand_response: unmet_demand_live) before the floor pass would. The chip is dashed while it installs."},{"n":4,"label":"serve","t":6400,"at":"seed","alt":"Each install completes and its probe passes, so the chip fills (prov.install: completed). The advertisement cap/{node_id}/demo/echo gossips to the seed, which resolves two providers: the floor is met. The seed calls demo/echo by discovery and stem-0 echoes hello stem."},{"n":5,"label":"provider stops","t":10400,"at":"s0","alt":"stem-0 stops. Its advertisement leaves the seed's view, and the seed resolves one provider: the fleet is below its floor of two again."},{"n":6,"label":"re-heal","t":12500,"at":"s2","alt":"stem-2, the standby, elects itself and installs the same signed entry. One provider is still live, so the demand is met and the floor pass starts it (prov.presence_floor: below_floor). Its advertisement reaches the seed and the floor of two is met again; no operator acted."}]}
+{"t":0,"seq":1,"ev":"step","n":1}
+{"t":200,"seq":2,"ev":"msg","kind":"gossip","from":"cat","to":"s0","label":"installable/demo/echo/{artifact-hex}"}
+{"t":320,"seq":3,"ev":"msg","kind":"gossip","from":"cat","to":"s1","label":"installable/demo/echo/{artifact-hex}"}
+{"t":440,"seq":4,"ev":"msg","kind":"gossip","from":"cat","to":"s2","label":"installable/demo/echo/{artifact-hex}"}
+{"t":2400,"seq":5,"ev":"step","n":2}
+{"t":2500,"seq":6,"ev":"state","on":"s0","set":{"elected":true},"rule":"prov.self_election","reason":"elected"}
+{"t":2700,"seq":7,"ev":"state","on":"s1","set":{"elected":true},"rule":"prov.self_election","reason":"elected"}
+{"t":4200,"seq":8,"ev":"step","n":3}
+{"t":4300,"seq":9,"ev":"msg","kind":"install","from":"cat","to":"s0","label":"demo/echo","rule":"prov.demand_response","reason":"unmet_demand_live"}
+{"t":4420,"seq":10,"ev":"msg","kind":"install","from":"cat","to":"s1","label":"demo/echo","rule":"prov.demand_response","reason":"unmet_demand_live"}
+{"t":5050,"seq":11,"ev":"state","on":"s0","deco":"chip","set":{"fill":"installing"}}
+{"t":5170,"seq":12,"ev":"state","on":"s1","deco":"chip","set":{"fill":"installing"}}
+{"t":6400,"seq":13,"ev":"step","n":4}
+{"t":6500,"seq":14,"ev":"state","on":"s0","deco":"chip","set":{"fill":"filled"},"rule":"prov.install","reason":"completed"}
+{"t":6620,"seq":15,"ev":"state","on":"s1","deco":"chip","set":{"fill":"filled"},"rule":"prov.install","reason":"completed"}
+{"t":6700,"seq":16,"ev":"msg","kind":"gossip","from":"s0","to":"seed","label":"cap/{node_id}/demo/echo"}
+{"t":6820,"seq":17,"ev":"msg","kind":"gossip","from":"s1","to":"seed","label":"cap/{node_id}/demo/echo"}
+{"t":7570,"seq":18,"ev":"state","on":"stems","deco":"floor","set":{"count":2}}
+{"t":7700,"seq":19,"ev":"msg","kind":"call","from":"seed","to":"s0","label":"hello stem"}
+{"t":8450,"seq":20,"ev":"msg","kind":"receipt","from":"s0","to":"seed","label":"hello stem"}
+{"t":10400,"seq":21,"ev":"step","n":5}
+{"t":10500,"seq":22,"ev":"state","on":"s0","set":{"dead":true,"elected":false}}
+{"t":10500,"seq":23,"ev":"state","on":"s0","deco":"chip","set":{"fill":"none"}}
+{"t":11300,"seq":24,"ev":"state","on":"stems","deco":"floor","set":{"count":1}}
+{"t":12500,"seq":25,"ev":"step","n":6}
+{"t":12600,"seq":26,"ev":"state","on":"s2","set":{"elected":true},"rule":"prov.self_election","reason":"elected"}
+{"t":13100,"seq":27,"ev":"msg","kind":"install","from":"cat","to":"s2","label":"demo/echo","rule":"prov.presence_floor","reason":"below_floor"}
+{"t":13850,"seq":28,"ev":"state","on":"s2","deco":"chip","set":{"fill":"installing"}}
+{"t":14400,"seq":29,"ev":"state","on":"s2","deco":"chip","set":{"fill":"filled"},"rule":"prov.install","reason":"completed"}
+{"t":14500,"seq":30,"ev":"msg","kind":"gossip","from":"s2","to":"seed","label":"cap/{node_id}/demo/echo"}
+{"t":15250,"seq":31,"ev":"state","on":"stems","deco":"floor","set":{"count":2}}

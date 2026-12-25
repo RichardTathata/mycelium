@@ -1,11 +1,17 @@
-# Flow trace format, version 1
+# Flow trace format, versions 1 and 2
 
 `mycelium-flow-trace` is the documentation site's format for an example's animated diagram, whatever its
-source: a run an example recorded, or (from version 2) a scene written by hand. The flow player
-(`docs/assets/flow-player.js`) plays a version-1 trace back through the example's own canvas renderer
-(`docs/assets/viz/<name>.js`). Playing a trace back re-runs nothing: the page labels it "Recorded
-illustration of one run; not a replay." CI records each trace from the example at the commit it builds;
-traces are not committed (`docs/examples/traces/*.jsonl` is ignored by git).
+source: a run an example recorded, or a scene written by hand. **Version 1** is a recorded run as `/state`
+snapshots, played back through the example's own canvas renderer (`docs/assets/viz/<name>.js`). **Version 2**
+is a scene in the visual vocabulary — components, messages and state changes — drawn by the generic renderer
+(`docs/assets/viz/generic.js`); it is either **authored** (a hand-written illustration of the pattern, checked
+in under `docs/examples/scenes/`) or **recorded** (written by an example's `--record` mode). Playing a trace back
+re-runs nothing: a recording is labelled "Recorded illustration of one run; not a replay." CI records each
+recorded trace from the example at the commit it builds; recorded traces are not committed
+(`docs/examples/traces/*.jsonl` is ignored by git). The player (`docs/assets/flow-player.js`) refuses any other
+version.
+
+Version 1 follows; [version 2](#version-2-a-scene-for-the-generic-renderer) is below it.
 
 A trace is UTF-8 JSON lines: one JSON object per line. Blank lines are ignored. The first line is the
 **header**; every later line is a **snapshot**.
@@ -70,3 +76,64 @@ shows, and it leaves no trace at the path (it writes beside it and renames only 
 readable pool; a fact was handed out twice, or acked without being held; a fact is still held at the end;
 or the posted and consumed counts differ once the pool has drained. Its tests feed each of these checks a
 run that goes wrong (`cargo test -p mycelium-blackboard --examples`).
+
+## Version 2: a scene for the generic renderer
+
+Every line is a JSON object. Line 1 is the header; every later line is an **event**.
+
+### The header
+
+| Field | Type | Meaning |
+|---|---|---|
+| `format`, `version` | string, integer | `"mycelium-flow-trace"`, `2`. |
+| `source` | string | `"authored"` (captioned *Illustration of the pattern.*) or `"recorded"` (captioned *Recorded illustration of one run; not a replay.*, with the commit). |
+| `example`, `crate`, `title` | string | The example, its crate, and the diagram's accessible name. |
+| `patterns` | array of strings | The vocabulary's pattern ids the scene draws (`"P12"`). |
+| `concepts` | array | Optional `{tag, name, gloss}`, as an example's concepts box. |
+| `anchors` | array of paths | Authored: the source files whose names the scene uses; `scripts/check-scene-names.py` greps them. |
+| `build` | object | Recorded: `commit`, the commit built (as version 1's `git_sha`: `MYCELIUM_TRACE_GIT_SHA`, else `GITHUB_SHA`, so the merge commit on a pull request; null only outside CI with neither set), `pr_head` (the pull request's head, or null), `version`, `features` (the crate features the example was built with), `target`, `rustc` (null). A label only; nothing reads it to judge freshness. |
+| `config` | object | Recorded: string → string, what fixed the run. |
+| `run` | string | The command that produced it. |
+| `duration_ms` | number | The scene's length. |
+| `components` | array | `{id, kind, label, layer, x, y, x2?, y2?, sealed?, hidden?, decorations?}`. `kind` is a glyph kind (`node`, `gateway`, `provider`, `capability`, `store`, `operator`, `client`); `layer` a colour token (`I`, `II`, `III`, `IV`, `companion`, `gateway`, `audit`); `x, y` the landscape position and `x2, y2` the portrait one, as fractions of the stage (portrait is derived by swapping the axes when absent); `decorations` from the closed table (below). At most 12 on stage at once. |
+| `groups` | array | `{id, label, layer, members, decorations?}`: a ring around its members; it carries only the `floor` decoration. *An addition to the vocabulary, which names the ring but gives it no id.* |
+| `edges` | array | `{id, from, to}`: the routes the scene uses, drawn idle until a glide is on them. |
+| `steps` | array | `{n, label, t, at?, alt}`, numbered from 1, in time order; `alt` (required) is the step's text alternative and the caption; `at` is the component whose numeral marks the step. |
+
+### Events
+
+Every event has `t` (ms of scene time), `seq` (rising through the file) and `ev`. **`t` never falls in `seq`
+order**, so a keyframe's state is the fold of every event before it. Unknown fields are ignored (a recording
+keeps `obs_ms`, the recorder's own elapsed ms when it saw the event).
+
+| `ev` | Fields | Meaning |
+|---|---|---|
+| `msg` | `kind`, `from`, `to`, `outcome?`, `label?`, `layer?`, `rule?`, `reason?` | A glide of 750 ms. `kind` is one of the 14 motions (`kv_write`, `gossip`, `anti_entropy`, `signal`, `propose`, `vote`, `decide`, `install`, `call`, `receipt`, `seal`, `deposit`, `withdraw`, `command`); `outcome` one of `delivered` (default), `refused`, `superseded`, `suppressed`, `timeout`, `empty`. |
+| `state` | `on`, `set`, `deco?`, `rule?`, `reason?` | Without `deco`: glyph properties `value`, `held`, `suspect`, `dead`, `ttl_ms`, `elected`. With `deco`: that decoration's properties. A `rule` is shown beside `on` until the step ends. |
+| `add`, `remove` | `on` | A component appears or leaves. |
+| `step` | `n` | Step `n` begins; its `t` equals the header's. |
+| `keyframe` | `state` | Optional: the folded state so far, so a seek need not fold from 0. The renderer refuses a keyframe whose state is not the fold of the events before it. |
+| `note` | `text` | Overrides the caption until the step ends. |
+
+Decorations (`deco`) and their properties: `chip` (`name`, `fill`: `none`, `hollow`, `installing`, `filled`),
+`slot`, `quorum`, `mandate`, `chain`, `buckets`, `trace`, `cards`, `bins`, `gauge`, `floor` (`name`, `floor`,
+`ceiling`, `count`), `cert`, `offers` — the vocabulary's closed table, with `name` added to `floor` so the ring
+can show the capability it counts, and `none` added to `chip` for no chip. The renderer refuses anything else.
+
+### Drawing is a pure function of time
+
+`frameAt(scene, t)` folds, from the latest keyframe at or before `t` (or the header), every event with a higher
+`seq` and `t_e ≤ t`; and draws every `msg` with `t − 750 < t_e ≤ t` from the whole file at `(t − t_e) / 750` of
+the way along its edge. `docs/assets/viz/generic.test.mjs` checks that a frame drawn from a keyframe equals the
+frame drawn from 0, at every step start, event, glide midpoint, keyframe and 50 seeded points, in both layouts.
+
+### What `first_stem_fleet --record` checks
+
+It exits non-zero, and leaves no trace at the path, unless the six walkthrough steps are seen in order (the catalogue reaches the stems; a stem
+elects itself; an install starts; an install completes; a stem is stopped; another stem elects itself), the seed
+resolves two providers before the stop, a stem other than the stopped one completes an install after it, the
+seed ends with two providers and neither is the stopped one, and every rule the trace names is in the wasm
+host's rule table. Before it notes the call and the stop, it takes every decision the stems have made so far, so
+a decision made before the stop cannot be read as an answer to it. Its tests feed these checks runs that go wrong
+(`cargo test -p mycelium-wasm-host --examples`). Its components, positions and step labels come from the authored
+scene, so the two share a picture.

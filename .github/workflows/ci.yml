@@ -534,10 +534,13 @@ jobs:
       # The object-store adapter against that bucket, plus clippy with every feature.
       - run: cargo test -p mycelium-wasm-host --features object_store,stem object_store_source -- --nocapture
       - run: cargo clippy -p mycelium-wasm-host --all-targets --features object_store,stem -- -D warnings
+      # The recorder's checks, fed runs that go wrong (no node starts); the run below then records for real.
+      - run: cargo test -p mycelium-wasm-host --examples
       - name: Beginner stem fleet and declaration consumer
         run: |
           export_dir="$RUNNER_TEMP/first-stem-fleet"
-          scripts/example-case.sh cargo run -p mycelium-wasm-host --example first_stem_fleet -- "$export_dir"
+          # --record: the docs page's flow trace, and the recorder's outcome checks (docs-examples prototype B).
+          scripts/example-case.sh cargo run -p mycelium-wasm-host --example first_stem_fleet -- --record "$RUNNER_TEMP/first-stem-fleet.flow.jsonl" "$export_dir"
           python3 scripts/check-stem-observations.py "$export_dir"
       # S1's resident-memory gate owns the process (it measures RSS), so it runs alone.
       - run: cargo test -p mycelium-wasm-host --lib a_large_blob_stages_to_disk_within_a_memory_bound -- --ignored
