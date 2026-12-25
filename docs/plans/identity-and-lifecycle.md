@@ -3843,8 +3843,10 @@ Items found while building a row that the row does not own. Each names its home,
 - **O6 · Refusing an unsigned grant decision** *(built 2026-12-25, #1068 PR 3, #1166, released in v2.46.0; I3's "an unsigned decision body
   counted then refused", `deprecations.md` §95, §259)*. A decision or revocation without `signed` is refused `403
   decision_unsigned`, whichever scope the bearer holds, at the one check both routes share (`decision_actor`,
-  `src/agent/http/grants.rs`), before the request is read; recorded in the evidence journal and counted under its code
-  as every refusal on authority is. `grant_decisions_unsigned` stays on `/stats` at zero, and
+  `src/agent/http/grants.rs`), before the request is read; counted under its code as every refusal on authority is, and
+  recorded in the evidence journal where an action evaluator is attached. *Tests:*
+  `a_signed_decision_relayed_under_grant_relay_is_the_signers` (an unsigned issue, refusal and revocation each refused
+  and counted, nothing written) and `src/agent/grant_refusal_evidence_tests.rs` (the record). `grant_decisions_unsigned` stays on `/stats` at zero, and
   `mycelium_gateway_decisions_unsigned_total` is no longer emitted (§40's precedent). It was counted from v2.40.0.
   - *Surfaces:* `gw_grant_decide` and `gw_grant_revoke`. The `grant` fault class calls `decide_grant` directly, with
     no gateway and no signature, and is unchanged.

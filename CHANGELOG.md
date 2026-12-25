@@ -14,8 +14,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 **A MINOR. Wire v12, unchanged: a rolling upgrade from 2.45.** What an operator does:
 
 - **Every supervisor that decides grants needs a certificate and a `signer`.** An unsigned decision is refused from this
-  release (`deprecations.md` §259, which gives the order). *Check:* `grant_decisions_unsigned` on `GET /stats` stays flat
-  while grants are being decided.
+  release (`deprecations.md` §259, which gives the order). *Check, before upgrading:* `grant_decisions_unsigned` on
+  `GET /stats` stays flat at every gateway while grants are being decided. *After:* that counter always reads 0; watch
+  `grant_decisions_refused.decision_unsigned` instead.
 - **AgentFacts: upgrade every signer, every node that serves a domain board and every reader before the release after
   this one**, which refuses the legacy form (§258).
 
