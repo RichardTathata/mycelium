@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use mycelium::GossipAgent;
-use mycelium_agentfacts::{mount_agent_facts, publish_field, FactsOptions};
+use mycelium_agentfacts::{mount_agent_facts, try_publish_field, FactsOptions};
 use serde_json::json;
 
 /// Mount the AgentFacts edge endpoint on `agent`'s gateway. `http_port` is the agent's gateway
@@ -29,6 +29,6 @@ pub fn mount(agent: &Arc<GossipAgent>, zone: &str, http_port: u16) {
 /// Publish this depot's baseline self-signed facts onto the intra-domain CRDT board. Call after
 /// `start()`. Best-effort (a node without a tls identity simply publishes nothing).
 pub fn publish_baseline(agent: &GossipAgent, zone: &str) {
-    let _ = publish_field(agent, "status", json!("ready"));
-    let _ = publish_field(agent, "zone", json!(zone));
+    let _ = try_publish_field(agent, "status", json!("ready"));
+    let _ = try_publish_field(agent, "zone", json!(zone));
 }

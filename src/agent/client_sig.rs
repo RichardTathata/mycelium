@@ -119,7 +119,8 @@ pub fn client_arguments_digest(arguments: &serde_json::Value) -> [u8; 32] {
 ///
 /// This is the one implementation in the workspace: the client signature's arguments digest and the AgentFacts
 /// signatures (`mycelium-agentfacts`, #933) read it. A value signed over it does not depend on `serde_json`'s number formatter (which changed in 1.0.157, `deprecations.md` §201). Where the
-/// bytes bind a value a reader acts on, use [`canonical_json_exact`]: this form writes two integers beyond ±2^53 alike.
+/// bytes bind a value a reader acts on, refuse one [`holds_unsafe_integer`] finds first (or use [`canonical_json_exact`],
+/// which refuses integer literals only): this form writes two integers beyond ±2^53 alike.
 pub fn canonical_json(value: &serde_json::Value) -> String {
     let mut out = String::new();
     write_jcs(value, &mut out);

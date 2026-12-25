@@ -14,7 +14,7 @@
 use std::time::Duration;
 
 use coop::common::{alloc_ports, spawn_depot, DepotOpts};
-use mycelium_agentfacts::{publish_field, read_verified_fields};
+use mycelium_agentfacts::{try_publish_field, read_verified_fields};
 use serde_json::json;
 
 async fn wait_until(secs: u64, mut cond: impl FnMut() -> bool) -> bool {
@@ -58,7 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         && depot_b.agent.kv().get(&format!("sys/identity/{a_id}")).is_some()).await;
 
     // ── Phase 1 — A publishes a CRDT fact (signed by its CURRENT key) ───────────
-    assert!(publish_field(&depot_a.agent, "status", json!("accepting-donations")),
+    assert!(try_publish_field(&depot_a.agent, "status", json!("accepting-donations")).is_ok(),
         "depot-a publishes a signed facts field");
     let old_key = depot_a.agent.identity_public_key().expect("a has a tls identity");
 
@@ -88,7 +88,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("[phase 2] depot-b STILL verifies the old-key-signed field after the rotation ✓ (retained-key set)");
 
     // ── Phase 3 — A signs a fresh field with the NEW key; B verifies that too ───
-    assert!(publish_field(&depot_a.agent, "status", json!("draining-for-handover")),
+    assert!(try_publish_field(&depot_a.agent, "status", json!("draining-for-handover")).is_ok(),
         "depot-a publishes an updated field with the new key");
     let seen_new = wait_until(20, || {
         read_verified_fields(&depot_b.agent, &a_id, 120_000).get("status") == Some(&json!("draining-for-handover"))
