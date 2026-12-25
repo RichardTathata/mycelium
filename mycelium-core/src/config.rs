@@ -343,10 +343,9 @@ fn check_removed_caller_profile(source: &str, value: Option<&str>) -> Result<(),
     Err(GossipError::InvalidField {
         field:  REMOVED_CALLER_PROFILE,
         reason: format!(
-            "`{source}` = {} is refused: the setting was removed in 3.0.0. A gateway no longer makes a client's call as \
-             itself; every call it dispatches carries that client's caller context. Delete the setting, and where a \
-             provider's allow-list names the gateway node to admit its clients, list the clients' principals instead \
-             (docs/operations/rbac.md section 7)",
+            "`{source}` = {} is refused: the setting was removed in 3.0.0. A gateway no longer dispatches a \
+             client's call as itself; the call carries that client's caller context. Delete the setting, and read \
+             docs/guide/deprecations.md section 261 for the allow-lists to change and the ones to keep",
             value.map_or_else(|| "(not a string)".to_string(), |v| format!("{v:?}")),
         ),
     })
@@ -3923,10 +3922,12 @@ impl GossipConfig {
     pub fn parse_file_text(text: &str) -> Result<(Self, Vec<String>), GossipError> {
         let config: Self = toml::from_str(text).map_err(GossipError::Toml)?;
         let mut unknown = Self::unknown_keys(text, &config);
-        if let Some(i) = unknown.iter().position(|k| k == REMOVED_CALLER_PROFILE) {
-            unknown.remove(i);
+        // At any depth: a key written after a table header belongs to that table, and asks for the same thing.
+        while let Some(i) = unknown.iter().position(|k| k.rsplit('.').next() == Some(REMOVED_CALLER_PROFILE)) {
+            let path = unknown.remove(i);
             let file = text.parse::<toml::Value>().map_err(GossipError::Toml)?;
-            check_removed_caller_profile(REMOVED_CALLER_PROFILE, file.get(REMOVED_CALLER_PROFILE).and_then(toml::Value::as_str))?;
+            let value = path.split('.').try_fold(&file, |v, part| v.get(part)).and_then(toml::Value::as_str);
+            check_removed_caller_profile(&path, value)?;
         }
         for key in &unknown {
             tracing::warn!("unknown key in the node configuration, ignored: `{key}` (misspelt, or a newer release's)");
@@ -5617,6 +5618,9 @@ ops = ["kv:read"]
         for value in ["\"legacy\"", "\"Legacy\"", "\"lgeacy\"", "\"\"", "true"] {
             refused(&format!("file {value}"), load(value));
         }
+        // Written after a table header, the key belongs to that table: refused there too.
+        std::fs::write(&path, "bind_port = 7000\n[tls]\nauto_cert_dir = \"x\"\ngateway_caller_profile = \"legacy\"\n").unwrap();
+        refused("file, under [tls]", GossipConfig::load_from_file(&path));
         let mut loaded = None;
         let warned = warnings_during(|| loaded = Some(load("\"secure\"")));
         assert_eq!(loaded.expect("ran").expect("`secure` still loads").bind_port, 7000);

@@ -72,7 +72,7 @@ impl ServiceHandle {
     /// (closure plan C3) derives the resource from the payload where it can (an MCP tool call names
     /// its tool) and otherwise uses this, after confirming it names itself.
     ///
-    /// Always framed, whatever this node's gateway profile: a mandate needs an envelope to travel
+    /// Always framed, whether or not this node runs a gateway: a mandate needs an envelope to travel
     /// in. `Err(RpcError::ContextTooLarge)` if it would not fit; nothing is sent.
     pub async fn rpc_call_with_mandate(
         &self,

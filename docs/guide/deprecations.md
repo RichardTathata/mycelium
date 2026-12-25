@@ -11914,8 +11914,9 @@ Wire **v12** unchanged.
 - a call with no resolved caller is refused `caller_context_missing` (`-32020` / HTTP `412`), and nothing is sent;
 - a provider whose `sys/caller-context/{node}` marker the gateway does not hold is not sent to
   (`provider_without_caller_context`, or the door's own "no provider", §115);
-- every RPC a gateway node makes for itself is in its own signed envelope, so a bare frame from it is refused
-  `missing` at the provider, whatever it is shaped like.
+- every RPC a gateway node makes for itself is in its own signed envelope, so a provider that holds the gateway's
+  `sys/caller-context/{node}` marker refuses a bare frame from it as `missing`. A provider that does not hold the marker
+  yet cannot tell, and reads the frame as the node's own (*Not covered*, below).
 
 **A configuration that still names it.** An unknown key is only warned about (§221), so this one is refused by name:
 
@@ -11931,23 +11932,31 @@ know, this one included.
 **Also gone, with the mode:** the start-up warning; `validate()`'s refusal of `gateway_mint_call_mandates` under it
 (§110); the start's leave to run an `[oidc]` exchange with incomplete settings under it (§96) — the settings are
 demanded wherever `exchange_token_endpoint` is set. `gw.caller_profile` and `id.oidc_exchange` keep their names and
-their promises, and no longer read the setting: `gw.caller_profile` resolves on `[tls]`.
+their promises, no longer read the setting, and move to revision 2: `gw.caller_profile` resolves on `[tls]`.
 
 **What an operator does**, before upgrading:
 
 1. Delete `gateway_caller_profile` from every node's file and `GOSSIP_GATEWAY_CALLER_PROFILE` from its environment.
 2. If any gateway ran `legacy`, find each provider allow-list (`authorized_callers`, an evaluator rule) that names a
-   **gateway node** to admit HTTP clients, and list the clients' principals instead
+   **gateway node** to admit HTTP clients of the doors that dispatch (`/mcp`, `/a2a`, `/gateway/rpc/call`,
+   `/gateway/scatter`, `/gateway/overlay/emit_reliable`, `/gateway/llm/*`), and list the clients' principals instead
    ([rbac § 7](../operations/rbac.md#7-gateway-caller-identity--who-a-provider-sees-behind-a-gateway-call)). An entry
-   for the node still admits the node's own calls, and admits no client.
+   for the node still admits the node's own calls, and no client of those doors.
+3. **Keep the gateway node** where a companion's peer decides: a wiki `Membership::Allowlist`, which holds node ids and
+   nothing else, and an evaluator rule on `tuple.*`, `blackboard.*`, `wiki.*` or a blob kind at an enforcing provider.
+   There the entry admits every client the gateway's route scope lets through (*Not covered*).
 
 **SDK users.** No verb changes. Behind a gateway that ran `legacy`, a served request now carries
 `RpcRequest.caller` with the client's principal, where it was `None` / absent; and a call to a target whose marker
 the gateway does not hold is refused `412 provider_without_caller_context`.
 
-**Not covered.** A companion's own call behind its HTTP route (tuple space, blackboard, wiki ingest, reason blobs) and
-`/gateway/explain` still name the gateway node to the peer they ask, in its signed envelope, as they did under
-`secure` ([gateway caller identity](../features/gateway-caller-identity.md)).
+**Not covered**, as under `secure` ([gateway caller identity](../features/gateway-caller-identity.md)):
+
+- A companion's own call behind its HTTP route (tuple space, blackboard, wiki ingest, reason blobs),
+  `/gateway/explain` and `POST /gateway/kv/quorum` name the gateway node to the peer they ask, in its signed envelope.
+  Where that peer decides again, it decides on the gateway node.
+- A provider that does not hold the gateway's marker, because it has not arrived or a member deleted it, admits a bare
+  RPC-shaped frame a client emits through a raw route (`mesh:write`) as the gateway node's own call.
 
 **Will the compiler tell me?** **Yes** for Rust code that names the enum or the field: delete the line. No for a
 configuration file: the node refuses to start.

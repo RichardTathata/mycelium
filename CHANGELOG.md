@@ -12,11 +12,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Removed
 
 - **Breaking: a gateway never makes a client's call as itself.** `GatewayCallerProfile` and
-  `GossipConfig::gateway_caller_profile` are removed, with the `legacy` mode (`deprecations.md` §261, §5): every
-  client call a gateway dispatches carries that client's caller context, or is refused. A node whose file or
+  `GossipConfig::gateway_caller_profile` are removed, with the `legacy` mode (`deprecations.md` §261, §5): a
+  client's call through a door that dispatches carries that client's caller context, or is refused. A node whose file or
   environment (`GOSSIP_GATEWAY_CALLER_PROFILE`) still names `legacy` does not start, and says what replaced it;
-  `secure` starts and is logged as having no effect. A provider allow-list that named the gateway node to admit HTTP
-  clients must list the clients' principals.
+  `secure` starts and is logged as having no effect. A provider allow-list that named the gateway node to admit those
+  clients must list their principals; a companion's peer still sees the gateway node (§261, *Not covered*).
 
 ## [2.46.0] — 2026-12-25
 

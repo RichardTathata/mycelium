@@ -449,7 +449,7 @@ direct in-mesh call) and authorise with **`agent.request_authorized(&req, &allow
 // inside a provider's rpc_rx serve loop — replaces caller_authorized(req.sender(), …)
 match agent.request_authorized(&req, &authorized_callers) {
     Ok(true)  => { /* serve */ }
-    Ok(false) => { /* deny: principal not listed (a gateway node being listed admits no client) */ }
+    Ok(false) => { /* deny: principal not listed */ }
     Err(e)    => { /* deny: forged / unsigned / mis-attributed context — never fall back to the node */ }
 }
 ```
@@ -477,12 +477,13 @@ publishes `sys/caller-context/{self} = "2"` ("every RPC I originate carries an e
 its own `rpc_call`s in a signed `node:{self}` envelope, which providers map back to the node. So a
 **raw emission** through `/gateway/signal/emit`, `/gateway/shard/emit` or `/gateway/mailbox/deliver`
 that happens to be RPC-shaped arrives with **no** envelope from a node that promised one — refused as
-`CallerError::Missing`, never admitted as the node (an external review found that bypass before this
-shipped). Plain signal consumers are unaffected: those routes emit exactly the bytes given. A node
+`CallerError::Missing`. **This rests on the provider holding the gateway's marker:** while it has not arrived, or after a
+member deleted it and before the gateway writes it back (within 60 s; longer for a deletion stamped ahead), the provider
+reads the bare frame as the node's own call. Grant `mesh:write` accordingly. Plain signal consumers are unaffected: those routes emit exactly the bytes given. A node
 without a gateway publishes `"1"` ("I verify on receive") and its bare RPCs are its own actions, as
 before.
 
-**The gateway refuses rather than impersonates.** There is no mode in which it dispatches a client's call as the node.
+**The gateway refuses rather than impersonates.** No setting makes a door in the list above dispatch a client's call as the node.
 The cases are CI-gated (`gateway_caller_tests`, `src/agent/http/gateway_caller_tests.rs`):
 
 | Case | Where | Answer |

@@ -570,8 +570,8 @@ async fn facade_requests_share_one_router_and_spread_across_providers() {
     let _rb = serve_model(&agent_b, ModelProfile::new("fable-mini"), template(), slow()).await.unwrap();
 
     // Wait until A's router sees both providers (both cap ads gossiped + B live in SWIM) — and
-    // B's caller-context marker: the façade dispatches for the HTTP client (0.8.0), and under the
-    // secure profile a provider whose marker has not arrived is refused rather than called as the
+    // B's caller-context marker: the façade dispatches for the HTTP client (0.8.0), and
+    // a provider whose marker has not arrived is refused rather than called as the
     // node, which would fail every attempt over to A.
     let filter = mycelium::CapFilter::new("llm", "fable-mini");
     let marker_b = format!("{}{}", mycelium::signal::kv_ns::CALLER_CONTEXT, agent_b.node_id());

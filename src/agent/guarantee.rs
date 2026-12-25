@@ -920,7 +920,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               #[cfg(not(feature = "compliance"))]
               { let _ = c; Resolution::NotInBuild { feature: "compliance" } }
           }),
-        g("id.oidc_exchange", 1, "identity", Node,
+        g("id.oidc_exchange", 2, "identity", Node,
           "this gateway exchanges an OIDC user's token at the IdP for every action it dispatches for them, for one DPoP-bound to its node key (identity-and-lifecycle I5): a node exchanges iff `exchange_token_endpoint` is set",
           "`compliance`; `[oidc] exchange_token_endpoint` + `exchange_audience` + `exchange_client_id` + the secret's variable; `[tls]`",
           &["oidc_exchange::OidcExchanger"], "docs/features/gateway-sso.md",
@@ -963,7 +963,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               #[cfg(not(feature = "tls"))]
               { let _ = c; Resolution::NotInBuild { feature: "tls" } }
           })),
-        g("gw.caller_profile", 1, "gateway", Node,
+        g("gw.caller_profile", 2, "gateway", Node,
           "a provider sees the gateway's client as the caller, attested by the gateway's identity",
           "`tls`; `[tls]`",
           &["gateway_caller::attest", "gateway_caller::verify"], "docs/guide/20-authorising-actions.md",

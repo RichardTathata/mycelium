@@ -71,7 +71,13 @@ one of three questions. The end-to-end run is a test in
   wiki's ingest and the reason crate's blob fetch decide a client's request at the gateway's door, by its scope and,
   where one is configured, an exposure rule; the call they then make to their own primary, curator or blob holder is
   the companion's, in the gateway node's signed `node:{id}` envelope. That peer sees the gateway node, not the client.
-  `GET /gateway/explain` asks its peers the same way.
+  `GET /gateway/explain` and `POST /gateway/kv/quorum` ask their peers the same way. Where the peer decides again, it
+  decides on the gateway node: a wiki `Membership::Allowlist` entry, or an evaluator rule at an enforcing provider, that
+  names the gateway admits every client the route's scope lets through.
+- **Not built: a raw emission before the marker arrives.** A provider refuses a bare RPC-shaped frame from a gateway only
+  while it holds that gateway's caller-context marker. Without it — not yet arrived, or deleted by a member until the
+  gateway writes it back — it reads a frame a client sent through `/gateway/signal/emit` or `/gateway/shard/emit`
+  (`mesh:write`) as the gateway node's own call. Kinds the raw routes refuse are not affected.
 - **Not built:** the gateway attests who its client is; it does not authenticate the client beyond the credential it
   presented, and the presented mandate rides beside the context, carried, not verified, until the provider verifies
   it ([rbac § 7](../operations/rbac.md#7-gateway-caller-identity--who-a-provider-sees-behind-a-gateway-call)).

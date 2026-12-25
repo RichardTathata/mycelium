@@ -51,7 +51,7 @@ federation: this node faces no federation partner — no edge and no client atta
   fed.clock_agreement: not_applicable — no federation edge or client attached: this node faces no partner → docs/operations/federation.md → matrix: Cross-domain access (federated domains) (CC6)
 confinement: unmet: audit_sink
 persistence: data/foodbank-1/kv — exists
-effective configuration (83 fields):
+effective configuration (84 fields):
   bind_address = "127.0.0.1"   # default
   bind_port = 7962   # file
   bootstrap_peers = ["127.0.0.1:7961"]   # file
@@ -69,6 +69,7 @@ effective configuration (83 fields):
   epidemic_extra_peers = 3   # default
   gateway_allow_unauthenticated = false   # default
   gateway_auth_token = unset   # default
+  gateway_caller_profile = "secure"   # default
   gateway_cors_origins = []   # default
   gateway_identity_issuer = unset   # default
   gateway_named_tokens = []   # default

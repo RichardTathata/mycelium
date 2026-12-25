@@ -1811,8 +1811,8 @@ pub mod kv_ns {
 
     /// Gateway caller-context marker (v3 item 7). Key: `sys/caller-context/{node}`, value: the
     /// envelope version this node enforces (`b"1"`). Written once at start by every node that
-    /// strips and verifies the `GatewayCaller` envelope on its RPC receive path; a gateway in the
-    /// secure profile dispatches to a provider **only** if the marker is present — a node without
+    /// strips and verifies the `GatewayCaller` envelope on its RPC receive path; a gateway
+    /// dispatches to a provider **only** if the marker is present — a node without
     /// it is a pre-item-7 provider that would run the call as the gateway node, and the call is
     /// refused instead. Self-owned (`sys/` tripwire), never written for another node.
     pub const CALLER_CONTEXT: &str = "sys/caller-context/";

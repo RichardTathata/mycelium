@@ -45,7 +45,7 @@ enforced: none
   fed.non_merger: not_applicable — no federation edge or client attached: this node faces no partner → docs/design/federated-domains.md → matrix: Cross-domain access (federated domains) (CC6)
   fed.clock_agreement: not_applicable — no federation edge or client attached: this node faces no partner → docs/operations/federation.md → matrix: Cross-domain access (federated domains) (CC6)
 confinement: unmet: egress_allow_list, identity_proofs_required, audit_sink, action_evaluator, evidence_journal, ca_key_off_node
-effective configuration (76 fields):
+effective configuration (77 fields):
   bind_address = "127.0.0.1"   # default
   bind_port = 7999   # file
   bootstrap_peers = []   # default
@@ -63,6 +63,7 @@ effective configuration (76 fields):
   epidemic_extra_peers = 3   # default
   gateway_allow_unauthenticated = false   # default
   gateway_auth_token = unset   # default
+  gateway_caller_profile = "secure"   # default
   gateway_cors_origins = []   # default
   gateway_identity_issuer = unset   # default
   gateway_named_tokens = []   # default
