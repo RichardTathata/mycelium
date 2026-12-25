@@ -15,8 +15,8 @@ checks each from the fleet's own records, then prints ``STRANDS FLEET OK``:
 2. the planner tries to dispatch a van. Dispatching is a role the co-op's authority appointed the courier to, and
    the authority signs the planner no grant: the gateway refuses, and the refusal is in the hub's evidence journal;
 3. the courier, holding the dispatch appointment, sends the first van through the hub;
-4. the hub is stopped; the courier is resumed through the depot node from its stored session, with the
-   conversation it had, and sends the second van — and the swarm's plan is readable there too.
+4. the hub is stopped, once the depot holds both sessions; the courier is resumed through the depot node from its
+   stored session, with the conversation it had, and sends the second van — and the swarm's plan is readable there too.
 
 What the run shows and what it does not: ``examples/strands_fleet/README.md``.
 """
@@ -312,14 +312,35 @@ def run(work: Path, procs: dict[str, subprocess.Popen]) -> None:
 
     # ── 4. the hub stops; the work resumes on the depot from the stored session ──
     step("4. the hub is stopped; the courier resumes through the depot")
+    # A session write is acknowledged by the hub alone, and rows gossip independently. Stopped before any peer holds a
+    # row, the hub leaves the fleet without it, so the wait comes before the stop, and compares every row.
+    on_depot = MyceliumAgent("127.0.0.1", NODES["depot"][1], token=tokens["courier"])
+    on_hub = MyceliumAgent("127.0.0.1", NODES["hub"][1], token=tokens["courier"])
+
+    def rows(client: MyceliumAgent) -> dict[str, bytes | None]:
+        """Every row of both sessions, as this node holds it."""
+        return {k: client.get(k) for sid in (courier_session, swarm_session) for k in client.keys(prefix=f"strands/{sid}/")}
+
+    count = json.loads(on_hub.get(f"strands/{courier_session}/agent/courier/count") or b'{"count":0}')["count"]
+    check(count == len(courier.messages), f"the hub holds the courier's conversation ({count} messages)")
+    try:
+        until(lambda: rows(on_depot) == rows(on_hub), what="the hub's sessions on the depot")
+    except SystemExit:
+        for name in ("depot", "kitchen"):  # a peer that cannot answer must not hide the failure, or the other peer
+            try:
+                with MyceliumAgent("127.0.0.1", NODES[name][1], token=tokens["courier"]) as peer:
+                    held, here = rows(on_hub), rows(peer)
+                print(f"--- {name} differs from the hub at: {sorted(k for k in held.keys() | here.keys() if held.get(k) != here.get(k))}")
+            except Exception as e:  # noqa: BLE001
+                print(f"--- {name}: its rows could not be compared: {e}")
+        raise
+    check(True, "the depot holds every row of both sessions")
+    on_hub.close()
     procs["hub"].terminate()
     procs["hub"].wait(timeout=30)
     swarm_manager.close()
     courier_manager.close()
     check(True, "hub stopped")
-    on_depot = MyceliumAgent("127.0.0.1", NODES["depot"][1], token=tokens["courier"])
-    until(lambda: json.loads(on_depot.get(f"strands/{courier_session}/agent/courier/count") or b'{"count":0}')["count"] >= len(courier.messages),
-          what="the courier's session on the depot")
     callers["courier"].repoint(depot)
     resumed_manager = MyceliumSessionManager(courier_session, host="127.0.0.1", port=NODES["depot"][1],
                                              token=tokens["courier"], writer="courier")

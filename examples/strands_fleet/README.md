@@ -49,9 +49,11 @@ not_appointed`.
 3. **The courier dispatches van 1 through the hub.** It presents its grant with a possession proof
    bound to this call, signed with a key only the courier holds. The evidence record names the
    appointment it relied on: `mandate scope=dispatch holder=token:fleet/courier term=t1 epoch=1`.
-4. **The hub is stopped.** The courier is resumed through the **depot** from its stored session, with
-   the conversation it had, van 1 included, and dispatches van 2. The swarm's plan is readable on the
-   depot too, and the depot's own journal records its decision on the second dispatch.
+4. **The hub is stopped**, once the depot holds every row of both sessions: a session write is
+   acknowledged by the hub alone, so the driver waits for the copy. The courier is resumed through
+   the **depot** from its stored session, with the conversation it had, van 1 included, and dispatches
+   van 2. The swarm's plan is readable on the depot too, and the depot's own journal records its
+   decision on the second dispatch.
 
 ## What Strands provides, and what Mycelium adds
 
@@ -81,6 +83,8 @@ not_appointed`.
 - **Authentication between processes beyond the loopback.** All four processes run on one host. The
   mesh runs TLS, with the fleet CA's key on every node (the development profile).
 - **A node failing mid-call.** The hub is stopped between two turns, not in the middle of one.
+- **A node lost before its last writes have gossiped.** The driver waits for them on the depot first. A
+  write only the stopped node held is unavailable to the fleet until that node returns.
 - **Revocation.** The authority's checkpoints revoke nothing here; `authority_drain` and the
   confined-fleet suite show a revocation stopping work.
 - **Strands' own A2A server or client classes.** The agents call `/a2a` with the A2A 1.0 JSON-RPC
