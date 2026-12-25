@@ -114,6 +114,23 @@ fn only_row(a: &GossipAgent, slot: &str) -> SplitEvidence {
     mine.into_iter().next().unwrap()
 }
 
+/// How many fresh slots a test offers before it says no gossiped copy ever came first. An anti-entropy pull wins at most
+/// a slot or two: a node pulls when a peer joins its set and then once per window, not once per write.
+#[cfg(feature = "tls")]
+const GOSSIP_FIRST_TRIES: usize = 10;
+
+/// Whether `row`'s upper record reached its node first as `copier`'s signed gossip. An anti-entropy pull from the same
+/// holder can deliver the record before the gossiped frame does, and the evidence then rightly names `AntiEntropy`
+/// (the door is the **first** copy's): `false`, and the caller offers a fresh slot. Any other door fails the test.
+#[cfg(feature = "tls")]
+fn came_by_gossip_from(row: &SplitEvidence, copier: &GossipAgent) -> bool {
+    match row.hi_arrival.as_ref().map(|r| &r.door) {
+        Some(Door::SignedCopy { copier: c }) if *c == copier.node_id().id_hash() => true,
+        Some(Door::AntiEntropy) => false,
+        _ => panic!("neither {}'s signed copy nor an anti-entropy pull: {row:?}", copier.node_id()),
+    }
+}
+
 fn no_split(a: &GossipAgent) {
     assert_eq!(det(a).confirmed_total(), 0, "a split was confirmed: {:?}", rows(a));
     assert_eq!(det(a).pending(), 0, "a split is pending: {:?}", rows(a));
@@ -240,15 +257,20 @@ async fn a_signed_gossip_record_above_a_live_record_names_its_copier() {
     let a = GossipAgent::new(other(pa), mk(pa, &[pb]));
     a.start().await.unwrap();
     crate::test_util::until_linked(&a, &b, Duration::from_secs(20)).await.expect("the TLS pair never linked");
-    let slot = "e3/slot";
-    plant(&a, slot, 1, &env(slot, b"x", Term::Permanent, 1, other(2), 1));
-    let forged = env(slot, b"forged", Term::Permanent, 2, other(9), 2);
-    let _ = b.kv().set(life::record_key(slot, 2), forged.encode().to_vec());
-    assert!(until(|| !rows(&a).is_empty(), 20_000).await, "A never judged the signed record");
-    let row = only_row(&a, slot);
-    assert_eq!(row.kind, SplitKind::AboveLive);
-    assert_eq!(row.hi_arrival.as_ref().map(|a| a.door.clone()), Some(Door::SignedCopy { copier: b.node_id().id_hash() }));
-    assert!(row.commit.is_none(), "a KV copy carries no author");
+    let mut gossip_first = false;
+    for i in 0..GOSSIP_FIRST_TRIES {
+        let slot = format!("e3/slot{i}");
+        plant(&a, &slot, 1, &env(&slot, b"x", Term::Permanent, 1, other(2), 1));
+        let forged = env(&slot, b"forged", Term::Permanent, 2, other(9), 2);
+        let _ = b.kv().set(life::record_key(&slot, 2), forged.encode().to_vec());
+        assert!(until(|| rows(&a).iter().any(|r| *r.slot == *slot), 20_000).await, "A never judged the signed record");
+        let row = only_row(&a, &slot);
+        assert_eq!(row.kind, SplitKind::AboveLive);
+        assert!(row.commit.is_none(), "a KV copy carries no author");
+        gossip_first = came_by_gossip_from(&row, &b);
+        if gossip_first { break; }
+    }
+    assert!(gossip_first, "no gossiped copy came first in {GOSSIP_FIRST_TRIES} slots: {:?}", rows(&a));
     a.shutdown().await;
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -811,24 +833,29 @@ async fn a_relayed_commit_names_its_signer_where_verified_and_a_copier_elsewhere
         crate::test_util::until_linked(x, y, Duration::from_secs(20)).await.expect("the TLS trio never linked");
     }
     let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
-    let slot = "l5/relay";
-    plant(&c, slot, 1, &env(slot, b"x", Term::Permanent, 1, other(2), 1));
-    assert!(until(|| life::held_record(&b.task_ctx.kv_state, slot, 1).is_some(), 15_000).await, "B never held the live record");
-    let forged = env(slot, b"forged", Term::Permanent, 2, a.node_id().clone(), 2);
     let engine = super::helpers::make_consensus_engine_ctx(&a.task_ctx, false, false, 0, None);
-    let signed = engine.sign_payload(encode_consensus_msg(&commit(slot, 2, &forged)));
-    let has_row = |n: &GossipAgent| rows(n).iter().any(|r| &*r.slot == slot);
-    for _ in 0..200 {
-        let _ = a.mesh().emit(consensus_kind::COMMIT, SignalScope::Cluster, signed.clone());
-        if has_row(&b) && has_row(&c) { break; }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut gossip_first = false;
+    for i in 0..GOSSIP_FIRST_TRIES {
+        let slot = format!("l5/relay{i}");
+        plant(&c, &slot, 1, &env(&slot, b"x", Term::Permanent, 1, other(2), 1));
+        assert!(until(|| life::held_record(&b.task_ctx.kv_state, &slot, 1).is_some(), 15_000).await, "B never held the live record");
+        let forged = env(&slot, b"forged", Term::Permanent, 2, a.node_id().clone(), 2);
+        let signed = engine.sign_payload(encode_consensus_msg(&commit(&slot, 2, &forged)));
+        let has_row = |n: &GossipAgent| rows(n).iter().any(|r| *r.slot == *slot);
+        for _ in 0..200 {
+            let _ = a.mesh().emit(consensus_kind::COMMIT, SignalScope::Cluster, signed.clone());
+            if has_row(&b) && has_row(&c) { break; }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let at_b = only_row(&b, &slot);
+        assert!(matches!(at_b.hi_arrival.as_ref().map(|r| &r.door), Some(Door::Committed { signer: Some(s), .. }) if s == a.node_id()), "{at_b:?}");
+        assert!(at_b.commit.as_ref().is_some_and(|p| p.verified && p.signer.as_ref() == Some(a.node_id())));
+        let at_c = only_row(&c, &slot);
+        assert!(at_c.commit.is_none(), "a KV copy carries no author");
+        gossip_first = came_by_gossip_from(&at_c, &b);
+        if gossip_first { break; }
     }
-    let at_b = only_row(&b, slot);
-    assert!(matches!(at_b.hi_arrival.as_ref().map(|r| &r.door), Some(Door::Committed { signer: Some(s), .. }) if s == a.node_id()), "{at_b:?}");
-    assert!(at_b.commit.as_ref().is_some_and(|p| p.verified && p.signer.as_ref() == Some(a.node_id())));
-    let at_c = only_row(&c, slot);
-    assert_eq!(at_c.hi_arrival.as_ref().map(|r| r.door.clone()), Some(Door::SignedCopy { copier: b.node_id().id_hash() }), "{at_c:?}");
-    assert!(at_c.commit.is_none(), "a KV copy carries no author");
+    assert!(gossip_first, "no gossiped copy came first in {GOSSIP_FIRST_TRIES} slots: {:?}", rows(&c));
     for n in [&a, &b, &c] { n.shutdown().await; }
     let _ = std::fs::remove_dir_all(&dir);
 }

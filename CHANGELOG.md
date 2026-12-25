@@ -11,6 +11,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Documentation, tests and CI
 
+- **Two split-detector tests no longer assume gossip beats anti-entropy** (2026-12-25). Tests only; no library change.
+  Each asserted that a record reached a node first as its peer's signed gossip, but an anti-entropy pull from the same
+  peer can deliver it sooner, and the detector then rightly names that door. They now offer a fresh slot when a pull
+  wins, and still fail on any other door or copier.
 - **Two doc-vs-code checks become `make check` and CI gates, and two gates widen** (2026-12-23, #1147). Tooling only;
   no library change. `scripts/check-lock-order.py`: every `Mutex` or `RwLock` field, tuple field, `static` or lock alias
   in the library crates has a row in the wiki's lock-order table, every field a row names exists, and every row still
