@@ -213,6 +213,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cert_dir);
     }
 
+    /// **A document that cannot be signed answers `503` and says why** (#1104): a `ttl_secs` of 2^53 or more has no RFC
+    /// 8785 form. The domain board, which signs nothing, still answers.
+    #[tokio::test]
+    async fn an_unsignable_document_answers_503_with_the_reason() {
+        let (gossip_port, http_port) = (alloc_port(), alloc_port());
+        let id = NodeId::new("127.0.0.1", gossip_port).unwrap();
+        let cert_dir = std::env::temp_dir().join(format!("myc-af-503-{gossip_port}"));
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = gossip_port;
+        cfg.http_port = Some(http_port);
+        cfg.tls = Some({
+            let mut tls = mycelium::config::TlsConfig::default();
+            tls.auto_cert_dir = cert_dir.clone();
+            tls
+        });
+        let agent = Arc::new(GossipAgent::new(id, cfg));
+        mount_agent_facts(&agent, FactsOptions { ttl_secs: 1 << 53, ..Default::default() });
+        agent.start().await.unwrap();
+        let get = |path: &str| reqwest::get(format!("http://127.0.0.1:{http_port}{path}"));
+        let facts = get(AGENT_FACTS_PATH).await.unwrap();
+        let (status, body) = (facts.status().as_u16(), facts.text().await.unwrap());
+        let board = get(DOMAIN_FACTS_PATH).await.unwrap().status().as_u16();
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        assert_eq!((status, board), (503, 200), "{body}");
+        assert!(body.contains("2^53"), "the reason is not named: {body}");
+    }
+
     /// SR1: the route table this crate hands the gateway — every route it mounts, each declared public with a reason.
     #[test]
     fn every_route_is_declared_public_with_a_reason() {

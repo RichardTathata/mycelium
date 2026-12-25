@@ -55,17 +55,21 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
 - **Read the value the verified bytes say:** JCS writes `2` and `2.0` alike, so
   [`read_verified_fields`](../../mycelium-agentfacts/src/crdt.rs) and
   [`SignedField::verified_value`](../../mycelium-agentfacts/src/crdt.rs) return the value parsed from them, and
-  [`SignedFacts::verified_document`](../../mycelium-agentfacts/src/lib.rs) the document: `2` for either. The board
+  [`SignedFacts::verified_document`](../../mycelium-agentfacts/src/lib.rs) the document: `2` for either where the JCS
+  signature verified. A record carrying the legacy one alone reads back as signed, so read a number with `as_f64`. The board
   serves the value as stored where the legacy signature covers it, so both signatures verify for whoever pulls it.
 - **Watch the legacy count go flat:** [`legacy_form_verified`](../../mycelium-agentfacts/src/lib.rs) and
   `mycelium_agentfacts_legacy_form_verified_total{record,reason}`, a rate of verifications. `reason="legacy_signed"` is a
-  signer that has not been upgraded; `reason="no_jcs_form"` a value holding a number of 2^53 or more, which only an older
+  record with no JCS signature: a signer that has not been upgraded, or a node that has not, serving the board and
+  dropping the member it does not know. Flat does not prove every signer upgraded, since a record whose two forms are the
+  same bytes is never counted; `reason="no_jcs_form"` a value holding a number of 2^53 or more, which only an older
   signer signs. Tests, in [`lib.rs`](../../mycelium-agentfacts/src/lib.rs) and
   [`crdt.rs`](../../mycelium-agentfacts/src/crdt.rs): `publishing_signs_both_forms_and_refuses_an_unsafe_number`,
   `a_dual_signed_document_verifies_over_jcs_and_for_an_older_fetcher`,
   `a_dual_signed_field_verifies_over_jcs_and_for_an_older_reader`,
   `the_board_serves_a_value_the_legacy_signature_covers`,
   `an_unsafe_schema_is_embedded_as_text_and_an_unsafe_ttl_refuses_the_document`,
+  `an_unsignable_document_answers_503_with_the_reason` (in [`http.rs`](../../mycelium-agentfacts/src/http.rs)),
   `a_signed_integer_rewritten_as_a_float_is_read_as_the_integer`,
   `a_jcs_signature_does_not_verify_a_swapped_unsafe_integer`.
 

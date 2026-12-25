@@ -230,8 +230,10 @@ pub enum FactsSignError {
     /// The value holds a number of magnitude 2^53 or more, which RFC 8785 cannot bind exactly: send it as a string.
     /// The rule is the client signature's ([`mycelium::holds_unsafe_integer`]). Counted ([`unsafe_numbers`]).
     UnsafeNumber,
-    /// The store refused the write (over the size limit, for one).
-    NotWritten,
+    /// The field was signed but not queued for gossip (`KvHandle::set` answered `false`). Either nothing was stored (over
+    /// the size limit, or the store's entry cap refused it), or it **is** stored here and the gossip queue was full, and
+    /// peers get it by anti-entropy. Publishing again is safe in both.
+    NotQueued,
 }
 
 impl std::fmt::Display for FactsSignError {
@@ -239,7 +241,7 @@ impl std::fmt::Display for FactsSignError {
         f.write_str(match self {
             FactsSignError::NoIdentity => "this node has no tls identity to sign with",
             FactsSignError::UnsafeNumber => "a number of magnitude 2^53 or more cannot be signed exactly: send it as a string",
-            FactsSignError::NotWritten => "the store refused the write",
+            FactsSignError::NotQueued => "not queued for gossip: refused by the store, or stored on this node only until anti-entropy spreads it",
         })
     }
 }
@@ -309,9 +311,10 @@ pub(crate) fn thread_legacy_counts() -> [u64; 4] {
 /// number of records: a record read ten times counts ten. Process-wide, since start.
 ///
 /// - `legacy_signed` (`document`, `field`): the record's legacy bytes differ from its RFC 8785 bytes and it verified
-///   over the legacy ones alone — its signer signed no JCS form, as 2.45 and older do not. A record this release signs
-///   verifies over its JCS signature and is not counted, so this must go flat once every signer is upgraded, and before
-///   the release that refuses the legacy form.
+///   over the legacy ones alone: it carried no JCS signature. Its signer is on 2.45 or older, **or a board served by a
+///   node on 2.45 or older relayed it**, which drops the member it does not know. So this goes flat once every signer and
+///   every node serving a board is upgraded, and must before the release that refuses the legacy form. Flat is necessary,
+///   not proof: a record whose two forms are the same bytes verifies as JCS and is never counted, whoever signed it.
 /// - `no_jcs_form` (`document_no_jcs_form`, `field_no_jcs_form`): the value holds a number of magnitude 2^53 or more,
 ///   which has no JCS form here, so only its legacy form was tried. An older signer's: this release refuses to sign one
 ///   ([`FactsSignError::UnsafeNumber`]).
@@ -392,7 +395,8 @@ pub struct UnsafeNumbers {
     pub field_refused: u64,
     /// Documents [`try_signed_agent_facts`] refused: a number outside a schema, such as a `ttl_secs` of `u64::MAX`.
     pub document_refused: u64,
-    /// Capability schemas a document carried as their source text.
+    /// Capability schemas a document carried as their source text because they hold such a number (one that does not parse
+    /// is carried as text too, and not counted).
     pub schema_as_text: u64,
 }
 
@@ -425,17 +429,21 @@ pub(crate) fn first_verified(
 }
 
 impl SignedFacts {
-    /// Rebuild a document from the JSON an edge endpoint served, for a fetcher to [`verify`](Self::verify). `None` if a
-    /// member is missing or is not the string it must be. Both signatures are read, so a fetcher that uses this needs no
-    /// change when the legacy one goes.
+    /// Rebuild a document from the JSON an edge endpoint served, for a fetcher to [`verify`](Self::verify). `None` if it
+    /// has no `document`, no `public_key_b64` or neither signature. One signature is enough, so a fetcher that uses this
+    /// needs no change when a signer stops sending the legacy one; a signature that is not a string is read as absent.
     pub fn from_served(body: &Value) -> Option<Self> {
         let text = |k: &str| body.get(k)?.as_str().map(str::to_string);
+        let (signature_b64, signature_jcs_b64) = (text("signature_b64"), text("signature_jcs_b64"));
+        if signature_b64.is_none() && signature_jcs_b64.is_none() {
+            return None;
+        }
         Some(Self {
             document: body.get("document")?.clone(),
             alg: "ed25519",
             public_key_b64: text("public_key_b64")?,
-            signature_b64: text("signature_b64")?,
-            signature_jcs_b64: text("signature_jcs_b64"),
+            signature_b64: signature_b64.unwrap_or_default(),
+            signature_jcs_b64,
         })
     }
 
@@ -673,6 +681,13 @@ mod tests {
         assert_eq!(served.verified_form(), Some(FactsForm::Jcs), "the served JSON lost the JCS signature");
         let older = SignedFacts::from_served(&serde_json::from_str(&legacy.to_json()).unwrap()).expect("an older node's document");
         assert_eq!((older.signature_jcs_b64.is_none(), older.verified_form()), (true, Some(FactsForm::Legacy)));
+        // A signer that has stopped sending the legacy signature is read by this release's fetcher unchanged.
+        let mut body: Value = serde_json::from_str(&dual.to_json()).unwrap();
+        body.as_object_mut().unwrap().remove("signature_b64");
+        let jcs_only = SignedFacts::from_served(&body).expect("one signature is enough");
+        assert_eq!(jcs_only.verified_form(), Some(FactsForm::Jcs));
+        body["signature_jcs_b64"] = json!(7);
+        assert!(SignedFacts::from_served(&body).is_none(), "no signature at all was read as a document");
         let mut tampered = dual;
         tampered.document["a"] = json!(3.0);
         assert_eq!(tampered.verified_form(), None);

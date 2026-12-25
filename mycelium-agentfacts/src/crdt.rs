@@ -44,12 +44,19 @@ pub struct SignedField {
     pub value:        Value,
     pub issued_at_ms: u64,
     /// 64-byte Ed25519 signature over the canonical bytes of the tuple `{"f","t","v"}` by the node identity, in either
-    /// form ([`FactsForm`]); [`try_publish_field`] signs the legacy form here, for a reader on 2.45 or older.
+    /// form ([`FactsForm`]); [`try_publish_field`] signs the legacy form here, for a reader on 2.45 or older. Empty when
+    /// the record has none, so this release reads a field signed over JCS alone.
+    #[serde(default)]
     pub signature:    Vec<u8>,
     /// The same over the RFC 8785 form, tried first (#1104). An older reader ignores the member; `None` on a field an
-    /// older node signed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// older node signed, or an older node's board relayed. A malformed one is read as absent, as on the edge document,
+    /// so it does not cost a reader the field its first signature covers.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "absent_if_malformed")]
     pub signature_jcs: Option<Vec<u8>>,
+}
+
+fn absent_if_malformed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).unwrap_or_default())
 }
 
 impl SignedField {
@@ -152,7 +159,8 @@ impl SignedField {
 
 /// Publish (or update) one self-signed AgentFacts `field` for **this** node. Writes
 /// `facts/{self}/{field}` — gossiped like any KV value, LWW-merged by HLC. Updating the same field again supersedes it
-/// (newest HLC wins); distinct fields never conflict. Signed over both forms ([`FactsForm`]), so a reader on 2.45 or
+/// (newest HLC wins); distinct fields never conflict. `Ok` says it is stored here and queued for gossip; see
+/// [`FactsSignError::NotQueued`] for what the other answer leaves. Signed over both forms ([`FactsForm`]), so a reader on 2.45 or
 /// older verifies it too (#1104). A value holding a number of magnitude 2^53 or more is refused
 /// ([`FactsSignError::UnsafeNumber`]) and nothing is written: only its owner can say how it should be sent, usually as
 /// a string.
@@ -166,7 +174,7 @@ pub fn try_publish_field(agent: &GossipAgent, field: &str, value: Value) -> Resu
     let signature = sign(&SignedField::canonical_legacy(field, &value, issued_at_ms))?;
     let signature_jcs = Some(sign(&jcs)?);
     let sf = SignedField { field: field.to_string(), value, issued_at_ms, signature, signature_jcs };
-    if agent.kv().set(field_key(&agent.node_id().to_string(), field), sf.encode()) { Ok(()) } else { Err(FactsSignError::NotWritten) }
+    if agent.kv().set(field_key(&agent.node_id().to_string(), field), sf.encode()) { Ok(()) } else { Err(FactsSignError::NotQueued) }
 }
 
 /// [`try_publish_field`], with every refusal read as `false`.
@@ -430,7 +438,19 @@ mod tests {
         assert_eq!(tampered.verified_form_any(&keys), None);
         let crossed = SignedField { signature_jcs: dual(&sk, json!("other")).signature_jcs, signature: vec![0; 64], ..f };
         assert_eq!(crossed.verified_form_any(&keys), None, "another value's JCS signature verified this one");
-        assert!(SignedField::decode(br#"{"field":"x","value":1,"issued_at_ms":7,"signature":[]}"#).is_some(), "an older node's field did not decode");
+        // On the wire: no JCS signature (an older signer), no legacy one (a later signer), a malformed JCS one.
+        let wire = |edit: fn(&mut serde_json::Map<String, Value>)| {
+            let mut v: Value = serde_json::from_slice(&dual(&sk, divergent_value()).encode()).unwrap();
+            edit(v.as_object_mut().unwrap());
+            SignedField::decode(&serde_json::to_vec(&v).unwrap()).expect("decodes").verified_form_any(&keys)
+        };
+        assert_eq!(wire(|m| { m.remove("signature_jcs"); }), Some(FactsForm::Legacy), "an older signer's field");
+        assert_eq!(wire(|m| { m.remove("signature"); }), Some(FactsForm::Jcs), "a JCS-only field");
+        for bad in [|m: &mut serde_json::Map<String, Value>| { m.insert("signature_jcs".into(), json!("x")); },
+                    |m: &mut serde_json::Map<String, Value>| { m.insert("signature_jcs".into(), json!([256])); },
+                    |m: &mut serde_json::Map<String, Value>| { m.insert("signature_jcs".into(), json!(null)); }] {
+            assert_eq!(wire(bad), Some(FactsForm::Legacy), "a malformed JCS signature cost the reader the field");
+        }
     }
 
     /// **What the board serves still verifies for a puller that reads only the legacy signature** (#1104). The JCS bytes

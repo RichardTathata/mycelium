@@ -11723,7 +11723,9 @@ Wire **v12** unchanged.
 - **Two signatures, for one release.** The edge document gains `signature_jcs_b64` and each field `signature_jcs`, over the
   RFC 8785 (JCS) form. `signature_b64` and `signature` stay over the legacy form, so a fetcher or board puller on 2.45 or
   older verifies as before: it ignores the new member. A reader on this release tries the JCS signature first, and still
-  accepts a record that carries the legacy one alone.
+  accepts a record that carries the legacy one alone. It accepts one that carries the JCS signature alone too, so a
+  reader on this release needs no change when signers stop sending the other. **A node on 2.45 or older that serves the
+  board drops `signature_jcs`** from every field it relays, its upgraded peers' included.
 - **One number rule, the client signature's.** A number of magnitude 2^53 or more, an integer or a float such as `1e16`
   or `6.022e23`, has no JCS form here (`mycelium::holds_unsafe_integer`; §248 refused only integer literals). So a bare
   large integer in verified bytes is always the integer its signer wrote, and nothing needs re-reading when the legacy
@@ -11737,8 +11739,11 @@ Wire **v12** unchanged.
 - **Counted:** `unsafe_numbers()` and `mycelium_agentfacts_unsafe_number_total{outcome="field_refused"|"document_refused"|"schema_as_text"}`.
 - **The board serves the value as stored where the legacy signature covers it.** The JCS bytes of a signed `2.0` say `2`,
   which the legacy signature does not cover, so serving the parsed value would have cost an older puller the field.
-- **A signed `2.0` reads back `2`** from `read_verified_fields` and `verified_document`, since JCS writes both alike.
-  `as_f64` answers for either; `as_u64` answers now where it did not.
+- **A signed `2.0` reads back `2`** from `read_verified_fields` and `verified_document` where the JCS signature verified,
+  since JCS writes both alike; a record with the legacy signature alone still reads back `2.0`, so during the upgrade one
+  field can read either way by path. `as_f64` answers for both.
+- **The largest field is a little smaller**: the second signature takes about 250 bytes of the store's write limit
+  (10.4 MB), and a field in that band now answers `FactsSignError::NotQueued`.
 - **`claim` record ids change** where the two forms differ: the record's body is the bytes that verified, now the JCS
   ones.
 
@@ -11758,10 +11763,13 @@ float; a fetcher that reads `inputSchema` or `outputSchema` as an object; a tool
 behind `publish_field`, which answers `false`: read `unsafe_numbers`.
 
 **What you do.** Rebuild a pulled document with `SignedFacts::from_served` and a single-signature field with
-`SignedField::new`. Send a number of 2^53 or more as a string. Then upgrade every signer, and ask the fetchers you depend on
-to upgrade, before the release that refuses the legacy form; `legacy_signed` (§248) should be flat on every reader first.
+`SignedField::new`. Send a number of 2^53 or more as a string. Then upgrade **every signer and every node that serves a
+domain board**, and ask the fetchers you depend on to upgrade, before the release that refuses the legacy form. A field an
+upgraded node signed, pulled through a board that was not upgraded, carries the legacy signature alone and would read as
+absent then. `legacy_signed` (§248) should be flat on every reader first; that is necessary, not proof, since a record
+whose two forms are the same bytes is never counted.
 
-- ***Check:*** `cargo test -p mycelium-agentfacts --lib -- dual signs_both unsafe the_board_serves`.
+- ***Check:*** `cargo test -p mycelium-agentfacts --lib -- dual signs_both unsafe unsignable the_board_serves`.
 - **Code:** `mycelium-agentfacts/src/lib.rs` (`try_signed_agent_facts`, `FactsSignError`, `jcs_canonical`,
   `embedded_schema`, `unsafe_numbers`, `SignedFacts::from_served`), `src/crdt.rs` (`try_publish_field`,
   `SignedField::served`).
