@@ -92,16 +92,16 @@ are decided at strictly increasing ballots). It is **ended** iff a release marke
 names it — a separate key no record write can remove — or the lease is past on **the reader's wall clock** (HLC
 drift can only lengthen a lease). `consensus/decided/` is a refusal and draw floor only, never read for liveness.
 The committer writes the record (fsynced) before it emits `CommitTerm`, which carries the whole envelope; an
-upgraded learner writes the record from it and **ignores the legacy `Commit`**. A release names its lineage and
+learner writes the record from it; it is the only COMMIT there is. A release names its lineage and
 proposer, no ballot, and tombstones nothing, so it ends that decision and every renewal of its lineage and nothing
 else. Renewal is explicit: only the original proposer renews, keeping the lineage. Slots are escaped and record
 remainders must match exactly, so a slot named `lock/a/<16 hex>` cannot inject a record into `lock/a`. Only a slot
 with no record and no **sentinel** (`…/s`, written with the first record, never collected) falls back to the legacy
 reading. A reader fetches a slot's keys through Layer I's scope index (`KvStore::scope_index`, a read index for
 `consensus/life/{esc}/`), O(the slot's keys). A renewal keeps its own envelope only when the highest reported
-acceptance is its lineage; `decided` sets aside only acceptances reported raw (a legacy proposer's), and only when
+acceptance is its lineage; `decided` sets aside only acceptances reported raw (a bare value, not an envelope), and only when
 the legacy reading says that decision is over — never an envelope; an adopted legacy value is wrapped in a lease,
-never as permanent (the implementation reviews' D1, D2 and finding 1). A `CommitTerm` above a live decision of another identity is written and counted (D5). Older nodes keep receiving the legacy keys and `Commit`; an upgraded
+never as permanent (the implementation reviews' D1, D2 and finding 1). A `CommitTerm` above a live decision of another identity is written and counted (D5). The legacy keys are still written; an upgraded
 proposer times out until a quorum is upgraded.
 
 **Acceptor memory is not erased on commit; it shrinks to a node-owned floor once its decision is over** (2.30.0,

@@ -244,7 +244,7 @@
       </div>
       <div class="badges">
         <span class="badge"><span class="dot dot-g"></span>13 crates CI-tested · 13/13 scenarios passing</span>
-        <span class="badge"><span class="dot dot-b"></span>Wire v12 · Ed25519 signed</span>
+        <span class="badge"><span class="dot dot-b"></span>Wire v13 · Ed25519 signed</span>
         <span class="badge"><span class="dot dot-p"></span>A2A · MCP · Prompt Skills · Python · TypeScript</span>
         <span class="badge"><span class="dot dot-m"></span>NANDA-federable</span>
       </div>
@@ -1171,7 +1171,7 @@ providers = agent.<span class="cs">resolve_capability</span>(<span class="cv">"c
         </div>
         <div class="card card-accent-blue">
           <div class="card-title">Wire version policy</div>
-          <div class="card-body">Wire v12 current (Merkle anti-entropy; <code>bincode</code> retired for an in-tree codec). <code>PREV_WIRE_VERSION = 11</code> — the rolling-upgrade window keeps gossip, signals and the capability ring online across a version transition; one note applies to consensus (2.14.0, restated in 2.30.0) — proposals from an upgraded proposer time out until a quorum of its group's acceptors is upgraded.</div>
+          <div class="card-body">Wire v13 (Merkle anti-entropy, an in-tree codec). A node speaks one version and refuses every other by name, before anything of the peer's is read. Releases that share a wire version upgrade node by node; for another, the fleet is stopped.</div>
         </div>
         <div class="card card-accent-purple">
           <div class="card-title">Durable persistence</div>
@@ -1503,7 +1503,7 @@ agent.<span class="cs">set_with_replica_sync</span>(<span class="cv">"key"</span
         </div>
         <div class="card card-accent-orange">
           <div class="card-title">Ordered delivery</div>
-          <div class="card-body"><code>emit_ordered()</code> — HLC sequence numbers on the wire (<code>hlc_seq</code>, wire v12). Reorder buffer on receiver reconstructs causal order across gossiped signals.</div>
+          <div class="card-body"><code>emit_ordered()</code> — HLC sequence numbers on the wire (<code>hlc_seq</code>). Reorder buffer on receiver reconstructs causal order across gossiped signals.</div>
         </div>
       </div>
       <div>

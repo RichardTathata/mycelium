@@ -174,16 +174,14 @@ be merged.
 
 ## Wire protocol
 
-Changing the wire format requires a version bump. See the rolling-upgrade policy in
-`mycelium-core/src/framing.rs` (the `WIRE_VERSION` block comment). The steps:
+A node speaks one version of the mesh's frames. When a frame's bytes may change, and when that takes a new number, is
+written at `WIRE_VERSION` in `mycelium-core/src/framing.rs`: read it first.
 
-1. Add a `WireMessageVN` struct with the *old* field layout.
-2. Increment `WIRE_VERSION`; set `PREV_WIRE_VERSION` to the old value.
-3. Implement `From<WireMessageVN>` → `WireMessage` with sensible defaults for new fields.
-4. Test that a v(N-1) frame decodes correctly via the shim path.
-
-Do not change field order or types in existing `WireMessage` variants without a version
-bump — bincode fixed-int encoding is not self-describing.
+1. Change `tests/fixtures/wire/generate.py`, which lays out every frame, datagram and consensus message without using
+   Mycelium's code, and run it. The encoding is not self-describing: a field's order and type are the format.
+2. Change the code until the tests that read `tests/fixtures/wire/13.txt` pass:
+   `cargo test -p mycelium-core --lib -- pinned_bytes` and `cargo test --lib -- pinned_bytes`.
+3. For a released version, add a refusal test for the one before, as `src/wire_refusal_tests.rs` is for 2.46.0.
 
 ## Scale tests (optional)
 

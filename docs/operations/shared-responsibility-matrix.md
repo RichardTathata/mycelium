@@ -66,7 +66,7 @@ board. Mycelium contributes only as a well-documented **vendor** in your CC9 ven
 
 | Control | Who | Mycelium provides | You own |
 |---|---|---|---|
-| Wire/protocol change | **M** | `WIRE_VERSION` + documented N→N+1 rolling-upgrade policy, test-gated | Roll upgrades within the window |
+| Wire/protocol change | **M** | `WIRE_VERSION`: one version spoken, every other refused and counted, test-gated; the release notes say when it changes | Roll a release of the same wire version node by node; stop the fleet for another |
 | Schema evolution | **M** | Registered migrations (`schema_evolution`), never silent coercion; `schema_mismatch` tripwire | Register your migrations |
 | Application change management | **D** | — | Your SDLC, approvals, deploy pipeline |
 | Stem activation commands (`[[activation]]`) | **D** | The stem runs the argv a unit file declares after a blob is placed, and its probe, with a timeout (default 300 s) — by default with the stem process's own privileges (the WASM sandbox covers components, not these commands). With an `[activation.confine]` profile it runs them under OS confinement (Seatbelt on macOS; Landlock and seccomp on Linux): the placement directory and declared paths, declared TCP ports or no network; a profile the node cannot apply refuses the activation, never runs it unconfined; `stem.activation_confined` in the guarantee report says which applies. Not limited: metadata reads, CPU and memory, and on Linux below Landlock ABI 6 signals to the stem user's processes | Review unit files as code; run the stem as a least-privileged user; name a confinement profile for each activation and keep it to the runtime you intend → [unit-file reference](../reference/unit-file.md#activationconfine) |

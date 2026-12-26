@@ -163,6 +163,16 @@ Set aside for records that do not exist in this form, and signable by nothing: `
 `mesh/bulk-ticket`, `swim/datagram`, `group/join`, `grant/request`, `catalogue/withdrawal`, `operator/setting`,
 `audit/anchor`.
 
+## The substrate's records
+
+| Domain | What is signed | Where it travels |
+|---|---|---|
+| `consensus/message` | the encoded message, as `tests/fixtures/wire/13.txt` lays out each | a `consensus.*` signal's payload: the message, the signer's address, the signature |
+
+The reader allows the keys it trusts for the signer, and refuses a vote, a promise or a proposal whose signer is not the
+node it names. The bytes hold no scope and no time, so a member can send a genuine message again
+([ledger](../operations/what-is-proven.md#signed-consensus-frame-replay)). The other domains are not in use yet.
+
 ## An application's own data
 
 [`GossipAgent::sign_app`](../../src/agent/mod.rs) signs an application's bytes with the node's identity key as

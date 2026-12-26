@@ -6,8 +6,8 @@ see *Publishing* below). This runbook is the contract; follow it top to bottom.
 ## 1. Decide the version (SemVer)
 
 - **PATCH** (`x.y.Z`) — backwards-compatible bug fixes only.
-- **MINOR** (`x.Y.0`) — backwards-compatible new public API / features. Wire version *may* bump
-  as long as `PREV_WIRE_VERSION` still covers the previous release (rolling upgrade holds).
+- **MINOR** (`x.Y.0`) — backwards-compatible new public API / features. The wire version is the previous release's: a node
+  speaks one version only, so a fleet is upgraded node by node only between releases that share it.
 - **MAJOR** (`X.0.0`) — a breaking change to the public API **or** a wire break (a node at the new
   version can no longer talk to the previous release).
 
@@ -101,44 +101,31 @@ none of them ran the job that mattered. Look at the branch, not at what fed it.
 If the latest `main` run is still in progress, **wait for it**. A release is the one place where
 "probably fine" costs a tag that cannot be honestly rewritten.
 
-## 3. Rolling-upgrade check (wire compatibility)
+## 3. Wire check
 
-The claim every release makes — *"backwards-compatible rolling upgrade"* — is backed by a
-**deterministic gate**; run it every release:
+The notes of every release say one of two things: *same wire version, upgrade node by node*, or *another wire version, stop
+the fleet*. Find out which:
 
 ```bash
-# Two commands, not one: `cargo test` takes a SINGLE filter, so the old one-liner
-# (`cargo test -p mycelium-core rolling prev_wire_version`) errored with
-# "unexpected argument" and had never run — found cutting 2.10.0.
-cargo test -p mycelium-core rolling             # 3 rolling_upgrade_* tests
-cargo test -p mycelium-core prev_wire_version   # 2 prev_wire_version_* / read_frame tests
+git diff <previous tag> -- mycelium-core/src/framing.rs mycelium-core/src/swim.rs | grep -E '^[-+]pub const (WIRE|SWIM_DATAGRAM)_VERSION'
+git diff --stat <previous tag> -- tests/fixtures/wire/
 ```
-Expect **3** and **2**. If either prints `0 passed`, the filter has drifted from the test names —
-list them with `-- --list` before trusting a green run.
-These prove, against real `PREV_WIRE_VERSION`-encoded bytes: `read_frame` accepts both versions
-within the window (and rejects older), a `PREV`-version KV write **decodes and converges** into a
-current store, forwarding **re-encodes at `WIRE_VERSION`**, and the v(prev)↔v(cur) KV round-trip is
-lossless. (`mycelium-core/src/framing.rs` `tests`.)
 
-**If you bumped `WIRE_VERSION`,** also do the live two-binary check (the deterministic gate covers
-the codec/apply boundary; this covers real TCP + gossip + anti-entropy end-to-end):
+- **Nothing in either:** the same wire. Say so in the notes.
+- **The number did not change and a released version's fixture did:** stop. A released version's bytes do not change
+  (`WIRE_VERSION` in `mycelium-core/src/framing.rs`): it needs a new number.
+- **The number changed:** a MAJOR. Say in the notes that the whole fleet stops, and run the two releases side by side
+  as below, with the previous release's binary.
+
+**For 3.0.0** the previous release is 2.46.0, and CI runs this on every push:
 
 ```bash
-PREV=<last-commit-at-the-previous-wire-version>          # e.g. the parent of the WIRE_VERSION-bump commit
-git worktree add /tmp/myc-prev "$PREV"
-( cd /tmp/myc-prev && CARGO_TARGET_DIR=/tmp/myc-prev-target cargo build --bin mycelium )
 cargo build --bin mycelium
-# Node A = previous wire, node B = current, peered:
-/tmp/myc-prev-target/debug/mycelium --port 8091 &                                   # A (prev)
-target/debug/mycelium --port 8092 --http-port 9092 --peers 127.0.0.1:8091 &         # B (cur)
-# Write on A (its stdin REPL: `set k v`), then confirm it converged on B
-# (B's gateway: curl 'http://127.0.0.1:9092/gateway/kv?key=k', or B's node log).
-# Then reverse. Tear the nodes down; `git worktree remove /tmp/myc-prev`.
+scripts/test-wire-refusal.py --new target/debug/mycelium     # downloads 2.46.0, checks its digest, runs both
 ```
-> Note: a *much older* previous binary may predate the HTTP gateway (`--http-port`) — read that
-> node via its stdout/logs or the interactive REPL. This live check is a **manual** pre-release
-> step, not CI: it builds an old commit (which can drift) and drives an interactive REPL — the
-> deterministic gate above is the automated regression guard.
+
+It passes when each refuses the other, both releases still gossip among themselves, and no node holds a key or a record of
+the other's.
 
 ## 4. Bump versions
 

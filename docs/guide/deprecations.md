@@ -215,6 +215,7 @@ the notice.
 | 266 | Rust code outside the defining crate that builds one of the settings types §266 lists with a struct expression, or destructures one without `..` | 3.0.0 | `X::default()`, or `X::new(…)` where a field is required, then assign what differs | **Yes** — `E0639`, or `E0638` for a pattern ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) |
 | 267 | an application that passes `GossipAgent::sign_with_identity`, or a software consent key's `sign`, bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why; the consent key answers `consent_key_envelope` ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
 | 268 | **every fleet with `[tls]`**: its CA, every node's key and certificate, every client's certificate and every consent key; a CA made with another tool; a node that holds a CA's certificate and not its key, without `cert_pem`; a node whose `cert_pem` is not its own; code that calls `mint_ca_at` or `fleet_ca_subject`, or matches `HandshakeRefusal` or `CaCommitError` | 3.0.0 | make a new CA with `mycelium tls ca` and issue everything again under it ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
+| 276 | **every fleet that has a node before 3.0.0**; Rust code that names `PREV_WIRE_VERSION`, `FrameVersion`, `decode_wire_v11` or `UnsupportedWireVersion`'s `prev`, uses what `read_frame` returns, builds `SystemStats` or `CoreCtx` with a literal, or reads one of three `TransportBounds` fields; a dashboard on `kv_untagged_signatures`, `kv_unsigned_frames_accepted` or `kv_untagged_signatures_refused` | 3.0.0 | stop the whole fleet and start it on 3.0; read `wire_version_refused` | **Yes** for Rust; **no** for a node left behind: it is refused, counted and logged ([§276](#276-a-node-speaks-wire-version-13-and-no-other-and-a-consensus-message-counts-in-its-own-fleet-only-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12062,8 +12063,8 @@ Wire: this change alters no frame.
 - **The second vote form is gone.** A voter sent two frames for each vote: `VoteForValue`, bound to the value it
   accepted, and the unbound `VoteWithLocality`, for a proposer older than 2.14.0. No proposer since 2.14.0 counts the
   second, and the voter's locality, which a Hard topology policy reads, travels in the first. Only `VoteForValue` is
-  sent now. The old message's number on the wire stays reserved: it decodes to nothing and is not given to another
-  message.
+  sent now. (The numbers of the messages start again at wire version 13,
+  [§276](#276-a-node-speaks-wire-version-13-and-no-other-and-a-consensus-message-counts-in-its-own-fleet-only-300).)
 
 **Why.** The switch existed so that a fleet could turn the new address on one node at a time, and off again; the second
 form existed for proposers that predate the bound vote. A 3.0 fleet has neither.
@@ -12455,3 +12456,69 @@ what to type.
 - **Code:** `mycelium-core/src/tls/fleet_profile.rs` (`fleet_profile`, `first_fleet_id`), `mycelium-core/src/tls/key_file.rs`
   (`PairKey`), `mycelium-core/src/tls.rs` (`root_profile`, `check_identity_files`, `roots_close_legacy`);
   `src/agent/revocation.rs` (`own_certificate_frame`), `mycelium-core/src/context.rs` (`is_key_revoked`); `src/tls_show.rs`.
+
+## 276. A node speaks wire version 13 and no other, and a consensus message counts in its own fleet only (3.0.0)
+
+**What changes.**
+
+- **One wire version.** 2.x read its own version and the one before. A 3.0 node speaks 13 and refuses every other from a
+  frame's first five bytes: it closes the connection and decodes nothing. 2.46.0 refuses 13 the same way. The failure
+  detector's datagrams have a version byte of their own; it goes from 2 to 3, and a datagram with another is dropped. No node
+  of one release stores, answers or passes on anything of the other's.
+- **A refusal is counted and named.** `GET /stats` `wire_version_refused`, with `wire_version_refused_by_door` (`frame`,
+  `datagram`); `SystemStats::wire_version_refused`; the metric `gossip_wire_version_refused_total{door}`. The log names the
+  address and says what to do, at most once a minute for the node. With `[tls]`, a 2.x node fails the handshake first,
+  because its CA is not this fleet's ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)).
+- **A consensus message is signed in the signing envelope**, as `consensus/message`
+  ([signatures.md](../reference/signatures.md)), so the signature covers the fleet's id and the key's. A vote, a promise or a
+  proposal made in another fleet is refused, whatever its key and address, and counted in `consensus_messages_refused.unverified`.
+- **What only a 2.x peer sent or read is gone:** the reader of version 11; the consensus messages `Propose`, `Prepare`,
+  `PrepareAck`, `Promise`, `Vote` and `Commit`, and the number kept free for the vote removed in
+  [§262](#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874);
+  the check that told a KV signature of 2.32's form from a bad one, with its counter, and two counters that always read 0.
+  The messages that remain are numbered from 0 again. A decision is announced by one COMMIT, not two.
+
+**Why.** A 3.0 fleet has no 2.x node in it, and reads no 2.x data, so every form kept for one was a second way in. A vote that did
+not name its fleet counted in any fleet that knew the key.
+
+**Who is affected.** Every fleet: **there is no rolling upgrade from 2.x to 3.0.**
+
+**What you do.** Stop every node, then start the fleet on 3.0 as [§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)
+says. Then look for one left behind:
+
+```bash
+curl -s $NODE/stats | jq '{wire_version_refused, wire_version_refused_by_door}'     # 0 on every node
+```
+
+If it climbs, the log line beside it has the address:
+
+```
+WARN … refused a peer of another wire version: the peer runs Mycelium 2.x or is not a Mycelium node; no 2.x node joins a 3.0 fleet: stop it, and start it again on this release (…) from=10.0.0.7:7946 door="datagram" received=2 spoken=3
+```
+
+On the 2.x node the log says `Unsupported wire version 13 (expected 12 or 11; peer is running a newer version)`.
+
+| Rust, before | Now |
+|---|---|
+| `framing::PREV_WIRE_VERSION`, `framing::FrameVersion`, `codec::decode_wire_v11` | none: one version is read |
+| `read_frame(..)` answers `FrameVersion` | answers `()`; another version is the error |
+| `GossipError::UnsupportedWireVersion { received, current, prev, hint }` | no `prev` |
+| `TransportBounds::{kv_untagged_signatures, kv_unsigned_accepted, kv_untagged_refused}` | none; `kv_unsigned_refused` stays |
+| a `SystemStats` literal; a `CoreCtx` literal | `wire_version_refused`; `sig_keys` (`tls`) |
+
+The `/stats` fields `kv_untagged_signatures`, `kv_unsigned_frames_accepted` and `kv_untagged_signatures_refused` are gone, with the metric
+`mycelium_kv_untagged_refused_total`. One signal less for each decision, of kind `consensus.commit`: re-baseline
+`gossip_signals_delivered_total{kind="consensus.commit"}` to half.
+
+**Not covered.** The signed bytes of a consensus message hold no scope and no time, so inside its fleet a member can still send a
+genuine one again ([what-is-proven](../operations/what-is-proven.md#signed-consensus-frame-replay)). **Until 3.0.0 is
+released**, two builds of `main` can differ in version 13's bytes: run one build across a test fleet.
+
+**Will the compiler tell me?** Yes for the Rust items. No for a node left behind, which is refused as above.
+
+- ***Check:*** `cargo test --lib --features tls -- consensus_fleet_tests wire_refusal_tests pinned_bytes`;
+  `cargo test -p mycelium-core --lib -- pinned_bytes every_other_version`;
+  `scripts/test-wire-refusal.py --new target/debug/mycelium`, which runs a released 2.46.0 beside this build.
+- **Code:** `mycelium-core/src/framing.rs` (`WIRE_VERSION`, `read_frame`), `mycelium-core/src/swim.rs` (`SWIM_DATAGRAM_VERSION`),
+  `mycelium-core/src/bounds.rs` (`refuse_wire_version`), `src/consensus.rs` (`ConsensusMsg`, `sign_payload`, `decode_verify`). The
+  bytes: `tests/fixtures/wire/13.txt`.

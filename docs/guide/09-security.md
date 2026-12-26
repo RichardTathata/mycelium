@@ -30,7 +30,7 @@ graph LR
     KP --> SIGN
     KP --> ID
     ID -->|gossip| VK
-    SIGN -->|wire v12| VER
+    SIGN -->|SignedData frame| VER
     VK --> VER
     VER --> HLC
 ```
@@ -135,16 +135,17 @@ let keys = agent.trusted_identity_keys(&target_node_id);
 
 Never read `sys/identity/{node}` for it. That record holds a node's key history, and any member can write it.
 
-The same keypair signs consensus proposals (`SignedConsensusMsg` in
-`src/consensus.rs`), ensuring that a consensus vote cannot be forged by a
-node that doesn't hold the private key.
+The same keypair signs every consensus message (`SignedConsensusMsg` in
+`src/consensus.rs`), in the [signing envelope](../reference/signatures.md) as `consensus/message` of the node's fleet. So a
+vote cannot be forged by a node that doesn't hold the private key, and one made in another fleet does not count here, even
+from a node with the same key and address. It does not stop a replay within the fleet: a member can send a genuine message
+again.
 
 ---
 
-## Wire-level KV signing (v10)
+## Wire-level KV signing
 
-Wire version 10 added `WireMessage::SignedData` (the wire is at **v12** now; signing has
-been present since v10). When a node that holds a `tls` identity writes a KV entry, the wire message
+When a node that holds a `tls` identity writes a KV entry, the wire message
 includes:
 
 ```
@@ -512,11 +513,9 @@ could only do with the other's certificate record in hand.
 nothing yet to check it against. Nothing is trusted now because of it, but audit records under such a key verify, whenever they
 were written: verify a node's audit chain at a node that has met it.
 
-**Rolling upgrade window.** Each wire version is backward-compatible with the previous one:
-`read_frame` accepts both `WIRE_VERSION` and `PREV_WIRE_VERSION` (currently **12** and **11**
-in `mycelium-core/src/framing.rs`), so nodes one step apart interoperate. A node that receives a frame type or
-version it can't decode simply drops it — it doesn't crash or corrupt its state (this back-compat
-is regression-gated: `decode_wire_v11_*`). Operator procedure:
+**A node of another wire version is refused.** A node speaks one version of the mesh's frames (`WIRE_VERSION` in
+`mycelium-core/src/framing.rs`) and refuses any other from the first five bytes: nothing it sends is decoded, stored or
+passed on, and the refusal is counted and logged. Operator procedure:
 [operations/deployment.md § Rolling upgrades](../operations/deployment.md#rolling-upgrades).
 
 **Audit retention.** SkillRunner audit records are ordinary KV entries with no
