@@ -735,6 +735,11 @@ impl Blackboard {
     /// board takes nothing new: it finishes the claims it handed out, sends the rest, and is a mirror once the winner
     /// has confirmed every fact. If the winner goes and no other primary is left, it serves again with all it had.
     async fn give_way(self: &Arc<Self>, to: NodeId) -> bool {
+        if self.store_expect().holds_unsendable() {
+            tracing::error!(ns = %self.cfg.namespace, %to,
+                "blackboard: another primary stands, but a fact here is too large to send to it; still serving, so nothing is lost");
+            return false;
+        }
         if ring_handover::hello(&self.agent, &self.exchange(), &to).await.is_err() || !self.gate.shift(Phase::Serving, Phase::Draining) {
             return false;
         }
@@ -804,7 +809,10 @@ impl Blackboard {
                 tracing::error!(id, error = %e, "blackboard: a fact another primary completed: its ack is not logged");
             }
             told.insert(*id);
-            self.replicate(rpc::enc_replicate_ack(*id));
+            // This board's own mirrors, while it still has any: a mirror joining a primary speaks for nobody.
+            if self.gate.phase() == Phase::Draining {
+                self.replicate(rpc::enc_replicate_ack(*id));
+            }
         }
         Ok(round)
     }
@@ -870,11 +878,15 @@ impl Blackboard {
         shared && store.follow_terms(terms).is_ok()
     }
 
-    /// Whether this mirror applies `from`'s records, sent under `term`.
-    pub(crate) fn mirrors(&self, from: &NodeId, term: u64) -> bool {
-        if self.gate.phase() != Phase::Mirroring || self.following.lock().as_ref() != Some(from) {
-            return false;
-        }
+    /// Enter to apply what `from` sent: only while this node mirrors, and follows it. An answer that comes back after the
+    /// mirror promoted, or was emptied into another primary's, is of another history and must not land in this one.
+    pub(crate) fn enter_to_apply(&self, from: &NodeId) -> Option<ring_handover::Pass<'_>> {
+        let pass = self.gate.enter_to_mirror()?;
+        (self.following.lock().as_ref() == Some(from)).then_some(pass)
+    }
+
+    /// Whether this mirror knows the `term` its primary sends under; if not, it joins the primary again.
+    pub(crate) fn knows_term(&self, term: u64) -> bool {
         let known = self.store().is_some_and(|s| s.terms().iter().any(|t| t.token == term));
         if !known {
             self.rejoin.store(true, Ordering::Release);
@@ -925,6 +937,7 @@ impl Blackboard {
         let role = self.role_gen.fetch_add(1, Ordering::SeqCst) + 1;
         *self.following.lock() = None;
         self.rejoin.store(false, Ordering::Release);
+        self.rivals.rivals.store(0, Ordering::Relaxed);
         let mut tasks = Vec::new();
         if !self.mirror_handlers.swap(true, Ordering::SeqCst) {
             tasks = rpc::spawn_mirror_handlers(self);
@@ -1190,10 +1203,9 @@ impl Blackboard {
     /// caller retries until this drains once, so a primary that does not answer cannot leave a partial mirror (audit
     /// 2026-07-15 pass 3).
     async fn sync_from(self: &Arc<Self>, primary: NodeId) -> bool {
-        match self.fetch_snapshot(primary).await {
-            Some(resp) => self.apply_snapshot(&resp),
-            None => false,
-        }
+        let Some(resp) = self.fetch_snapshot(primary.clone()).await else { return false };
+        let Some(_pass) = self.enter_to_apply(&primary) else { return false };
+        self.apply_snapshot(&resp)
     }
 
     /// A full snapshot from `primary`, or `None` if it did not answer.
@@ -1209,6 +1221,7 @@ impl Blackboard {
     /// not merely in flight) — or `None` if no sync was applied.
     async fn digest_resync(self: &Arc<Self>, primary: &NodeId, floor: u64) -> Option<u64> {
         let resp = self.fetch_snapshot(primary.clone()).await?;
+        let _pass = self.enter_to_apply(primary)?;
         self.apply_snapshot_counted(&resp, floor)
     }
 
@@ -1226,6 +1239,7 @@ impl Blackboard {
             return Probe::Unknown;
         };
         let Ok(decoded) = rpc::dec_snapshot_resp(&resp) else { return Probe::Unknown };
+        let Some(_pass) = self.enter_to_apply(primary) else { return Probe::Unknown };
         let Some(digest) = decoded.digest else {
             self.apply_snapshot(&resp);
             return Probe::Legacy;
@@ -2187,6 +2201,61 @@ mod wal_role_tests {
             assert_eq!(a.rivals().taken_over - taken, 1, "only the fact the winner lacked was sent: {}", dump(&a));
         }
         assert_eq!(b.rivals().stepped_down, 4);
+        a.shutdown().await;
+        b.shutdown().await;
+    }
+
+    /// With two primaries in the ring each replicates to every secondary. A mirror applies only what the one it follows
+    /// sends, and only under a term it knows: a new one makes it join again. An answer from before is refused too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_mirror_applies_only_the_primary_it_follows() {
+        let (a, b) = primary_and_mirror("one-source").await;
+        let held = payloads(&b);
+        let stranger = {
+            let port = mycelium::test_util::alloc_port();
+            let mut cfg = GossipConfig::default();
+            cfg.bind_port = port;
+            cfg.bootstrap_peers = vec![b.agent.node_id().clone()];
+            let g = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+            g.start().await.unwrap();
+            g
+        };
+        let term = a.store().unwrap().term();
+        let post = rpc::enc_replicate_post(&fact(1 << 50));
+        let kind = rpc::rpc_kind("one-source", "replicate");
+        for _ in 0..100 {
+            if stranger.connected_peers().contains(b.agent.node_id()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let refused = Bytes::from(vec![ring_handover::ST_NOT_SERVING]);
+        let answer = stranger.service().rpc_call(b.agent.node_id().clone(), Arc::clone(&kind), rpc::enc_replicate(term, &post), Duration::from_secs(10)).await;
+        assert_eq!(answer, Ok(refused.clone()), "another primary's record, under the right term");
+        let answer = a.agent.service().rpc_call(b.agent.node_id().clone(), kind, rpc::enc_replicate(term ^ 1, &post), Duration::from_secs(10)).await;
+        assert_eq!(answer, Ok(refused), "the followed primary's, under a term this mirror does not know");
+        assert_eq!(payloads(&b), held);
+        settled(&a, &b, "it joins again, and follows", || !b.rejoin.load(Ordering::SeqCst) && b.following.lock().as_ref() == Some(a.agent.node_id())).await;
+        assert!(b.enter_to_apply(stranger.node_id()).is_none() && b.enter_to_apply(a.agent.node_id()).is_some());
+        a.blind.store(true, Ordering::SeqCst);
+        assert!(b.become_primary());
+        assert!(b.enter_to_apply(a.agent.node_id()).is_none(), "a late answer from the primary it used to follow");
+        a.shutdown().await;
+        b.shutdown().await;
+        stranger.shutdown().await;
+    }
+
+    /// A fact that cannot be sent to the winner keeps the loser serving: stepping down would lose it, and starting to
+    /// would leave the facts already sent on two primaries.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_fact_too_large_to_send_keeps_its_board_serving() {
+        let (a, b) = primary_and_mirror("too-large").await;
+        a.blind.store(true, Ordering::SeqCst);
+        assert!(b.become_primary());
+        b.serve_post(BTreeMap::new(), Bytes::from(vec![0u8; (9 << 20) + 1])).unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(b.is_primary(), "{}", dump(&b));
+        assert_eq!((b.rivals().detected, b.rivals().rivals, b.rivals().handed_over), (1, 1, 0), "seen and counted: {}", dump(&b));
         a.shutdown().await;
         b.shutdown().await;
     }

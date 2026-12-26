@@ -228,6 +228,10 @@ const TERM_GAP: u64 = 1 << 20;
 /// The most of one adopt request: well inside a frame, and an item larger than it goes alone.
 const ADOPT_BYTES: usize = 1 << 20;
 
+/// The largest payload an adopt request can carry: a gossip frame is 10 MiB, less room for the item's names and the
+/// request's own envelope. Only a put made on the primary itself can be larger.
+const SENDABLE_BYTES: usize = 9 << 20;
+
 // ─── TupleStore ──────────────────────────────────────────────────────────────
 
 pub(crate) struct TupleStore {
@@ -1019,6 +1023,12 @@ impl TupleStore {
                 Err(e) => tracing::error!(id, error = %e, "tuple-space: mirror ack not logged"),
             }
         }
+    }
+
+    /// Whether an item here is too large to send to another primary.
+    pub(crate) fn holds_unsendable(&self) -> bool {
+        self.queued().iter().any(|(.., payload, _)| payload.len() > SENDABLE_BYTES)
+            || self.inflight.lock().values().any(|i| i.payload.len() > SENDABLE_BYTES)
     }
 
     /// Every item queued, each lane and key in its order.

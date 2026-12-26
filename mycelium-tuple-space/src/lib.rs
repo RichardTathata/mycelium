@@ -696,6 +696,11 @@ impl TupleSpace {
     /// space takes nothing new: parked takes are woken, the items workers hold are finished here, the rest is sent, and
     /// it is a mirror once the winner has confirmed every item. If the winner goes and no other primary is left, it serves again with all it had.
     async fn give_way(self: &Arc<Self>, to: NodeId) -> bool {
+        if self.store_expect().holds_unsendable() {
+            tracing::error!(ns = %self.cfg.namespace, %to,
+                "tuple-space: another primary stands, but an item here is too large to send to it; still serving, so nothing is lost");
+            return false;
+        }
         if ring_handover::hello(&self.agent, &self.exchange(), &to).await.is_err() || !self.gate.shift(Phase::Serving, Phase::Draining) {
             return false;
         }
@@ -767,8 +772,11 @@ impl TupleSpace {
         for id in &round.completed {
             store.discard(*id);
             told.insert(*id);
-            self.clear_inflight_key(*id);
-            self.replicate(Record::Ack { id: *id });
+            // This space's own mirrors, while it still has any: a mirror joining a primary speaks for nobody.
+            if self.gate.phase() == Phase::Draining {
+                self.clear_inflight_key(*id);
+                self.replicate(Record::Ack { id: *id });
+            }
         }
         Ok(round)
     }
@@ -833,11 +841,15 @@ impl TupleSpace {
         shared && store.follow_terms(terms).is_ok()
     }
 
-    /// Whether this mirror applies `from`'s records, sent under `term`.
-    pub(crate) fn mirrors(&self, from: &NodeId, term: u64) -> bool {
-        if self.gate.phase() != Phase::Mirroring || self.following.lock().as_ref() != Some(from) {
-            return false;
-        }
+    /// Enter to apply what `from` sent: only while this node mirrors, and follows it. An answer that comes back after the
+    /// mirror promoted, or was emptied into another primary's, is of another history and must not land in this one.
+    pub(crate) fn enter_to_apply(&self, from: &NodeId) -> Option<ring_handover::Pass<'_>> {
+        let pass = self.gate.enter_to_mirror()?;
+        (self.following.lock().as_ref() == Some(from)).then_some(pass)
+    }
+
+    /// Whether this mirror knows the `term` its primary sends under; if not, it joins the primary again.
+    pub(crate) fn knows_term(&self, term: u64) -> bool {
         let known = self.store().is_some_and(|s| s.terms().iter().any(|t| t.token == term));
         if !known {
             self.rejoin.store(true, Ordering::Release);
@@ -1005,6 +1017,7 @@ impl TupleSpace {
         let role = self.role_gen.fetch_add(1, Ordering::SeqCst) + 1;
         *self.following.lock() = None;
         self.rejoin.store(false, Ordering::Release);
+        self.rivals.rivals.store(0, Ordering::Relaxed);
         let mut tasks = Vec::new();
         if !self.mirror_handlers.swap(true, Ordering::SeqCst) {
             tasks = rpc::spawn_mirror_handlers(self);
@@ -1075,7 +1088,7 @@ impl TupleSpace {
                     };
                     let drained = me
                         .drive_wal_replay(primary.clone(), 0, 0, |chunk| {
-                            if let Some(records) = chunk {
+                            if let (Some(records), Some(_pass)) = (chunk, me.enter_to_apply(&primary)) {
                                 me.apply_records(&records);
                             }
                         })
@@ -1325,8 +1338,9 @@ impl TupleSpace {
         };
         let Some(target) = old_primary else { return };
         let (epoch, offset) = self.promotion_replay_cursor();
+        let from = target.clone();
         let apply = |chunk: Option<Vec<Record>>| {
-            if let Some(records) = chunk {
+            if let (Some(records), Some(_pass)) = (chunk, self.enter_to_apply(&from)) {
                 self.apply_records(&records);
             }
         };
@@ -2547,6 +2561,23 @@ mod wal_role_tests {
         }
         a.shutdown().await;
         b.shutdown().await;
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A mirror restarted from its log is replicated its primary's log from the start: each item is there once. Before,
+    /// every one that the mirror's own log had restored was queued a second time.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restarted_mirror_does_not_queue_its_items_twice() {
+        let path = temp_wal("restarted-mirror");
+        let records = [("a", 5u64), ("b", 6)].map(|(p, id)| Record::Put { id, stage: Arc::from("s"), payload: Bytes::from(p), key: None });
+        for life in ["first", "second"] {
+            let ts = TupleSpace::new(agent().await, mirror_cfg("restarted-mirror", true, path.clone())).await.unwrap();
+            ts.apply_records(&records);
+            assert_eq!(queue_of(&ts, "s"), 2, "the {life} life");
+            assert!(ts.enter_to_apply(ts.agent.node_id()).is_none(), "it follows nobody yet");
+            ts.shutdown().await;
+            ts.agent.shutdown().await;
+        }
         let _ = std::fs::remove_file(&path);
     }
 

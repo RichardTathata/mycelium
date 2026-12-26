@@ -459,6 +459,13 @@ impl BoardStore {
         fenced.map(|_| ())
     }
 
+    /// Whether a fact here is too large to send to another primary.
+    pub(crate) fn holds_unsendable(&self) -> bool {
+        let g = self.inner.lock();
+        let large = |f: &Fact| f.payload.len() > SENDABLE_BYTES;
+        g.available.values().any(large) || g.inflight.values().any(|i| large(&i.fact))
+    }
+
     /// Take a primary's terms: this store is its mirror, and names facts as it does.
     pub(crate) fn follow_terms(&self, terms: Vec<Term>) -> Result<(), BlackboardError> {
         self.has_history.store(true, Ordering::Relaxed);
@@ -812,6 +819,10 @@ const TERM_GAP: u64 = 1 << 20;
 
 /// The most of one adopt request: well inside a frame, and a fact larger than it goes alone.
 const ADOPT_BYTES: usize = 1 << 20;
+
+/// The largest payload an adopt request can carry: a gossip frame is 10 MiB, less room for the fact's attributes and the
+/// request's own envelope. Only a post made on the primary itself can be larger.
+const SENDABLE_BYTES: usize = 9 << 20;
 
 impl HandOver for BoardStore {
     fn held(&self) -> Vec<(u64, bool)> {

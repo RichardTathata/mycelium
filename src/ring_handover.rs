@@ -324,6 +324,11 @@ impl Gate {
         self.enter_if(|p| matches!(p, Phase::Serving | Phase::Draining))
     }
 
+    /// Enter to apply a primary's record to a mirror.
+    pub fn enter_to_mirror(&self) -> Option<Pass<'_>> {
+        self.enter_if(|p| p == Phase::Mirroring)
+    }
+
     fn enter_if(&self, allowed: impl Fn(Phase) -> bool) -> Option<Pass<'_>> {
         // Counted first, then checked, both `SeqCst`: a phase change either is seen here or sees this count.
         self.active.fetch_add(1, Ordering::SeqCst);

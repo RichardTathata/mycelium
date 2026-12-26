@@ -552,13 +552,15 @@ pub(crate) fn spawn_mirror_handlers(
     vec![tokio::spawn(async move {
         while let Some(req) = rx.recv().await {
             let p = req.payload();
+            let pass = me.enter_to_apply(req.sender());
             let status = match p.get(..8).and_then(|s| s.try_into().ok()).map(u64::from_le_bytes) {
-                Some(term) if me.mirrors(req.sender(), term) => {
+                Some(term) if pass.is_some() && me.knows_term(term) => {
                     me.apply_records(&decode_records(&p[8..]));
                     ST_OK
                 }
                 _ => ST_NOT_SERVING,
             };
+            drop(pass);
             me.agent().service().rpc_respond(&req, Bytes::from(vec![status]));
         }
     })]
