@@ -69,7 +69,7 @@ does not depend on membership).
 - **An `Individual` frame skips a direct route whose writer is backing off** ([deprecations §226](../guide/deprecations.md)):
   a frame to a forwarding target or a pinned peer (`connect_peer`) goes to that peer's writer alone, as before, while
   the writer is connected or still dialling (a first contact does not flood), and also when its last try found the peer's
-  process gone: its port refused, or it closed the connection. When the last dial ended any other way — it timed out, or the
+  process gone: its port refused or reset the dial, or it closed the connection. When the last dial ended any other way — it timed out, or the
   handshake was refused — the peer may be alive and reached by others, so the frame floods to every forwarding target and
   `individual_flood_fallbacks` counts it; the peer's writer is given a `Ping` to redial for, or the frame itself when no relay
   took it. A peer passes for gone as long as this node may take to declare it dead (29 s at the defaults, 50 s without SWIM);

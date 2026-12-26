@@ -351,6 +351,13 @@ fn declared_dead_within(cfg: &crate::config::GossipConfig) -> Duration {
     }
 }
 
+/// Whether a TCP connect that failed so was answered by the peer's host with no process behind the port: refused, or reset
+/// because the listener went away as it was dialled, which a node that is stopping does.
+fn answered_by_no_process(e: std::io::ErrorKind) -> bool {
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionRefused, ConnectionReset};
+    matches!(e, ConnectionRefused | ConnectionReset | ConnectionAborted)
+}
+
 /// The least a connection lasts that was made to a process, not merely accepted and closed.
 const LIVED: Duration = Duration::from_millis(250);
 
@@ -857,7 +864,7 @@ pub async fn run_peer_writer(
                 #[cfg(not(all(test, target_os = "linux")))]
                 let dialled = TcpStream::connect(peer.to_socket_addr()).await;
                 let dialled = dialled.map_err(|e| {
-                    nobody.store(e.kind() == std::io::ErrorKind::ConnectionRefused, std::sync::atomic::Ordering::Relaxed);
+                    nobody.store(answered_by_no_process(e.kind()), std::sync::atomic::Ordering::Relaxed);
                     format!("Connect to {peer} failed: {e}")
                 })?;
                 // #895: a dial to a closed port on this host can connect to itself (TCP simultaneous open with its own
@@ -2977,6 +2984,16 @@ mod tests {
         assert_eq!(within("the node's own frame", next_frame(&mut s)).await, Some(individual_signal(21)), "TWICE: a relayed frame waited");
         assert_eq!(b.individual_drops.at(crate::bounds::IndividualDoor::RelayLate), 1);
         let _ = w.sd.send(true);
+    }
+
+    /// **A dial the host answers for a process that is not there says so, whichever way**: a listener that closes as it is
+    /// dialled resets the connection. Taken for a peer that may be alive, the first call after the restart was left to relays
+    /// that had no route either. A host that does not answer, or cannot be reached, says nothing.
+    #[test]
+    fn a_reset_dial_finds_the_process_gone_as_a_refused_one_does() {
+        use std::io::ErrorKind as K;
+        for k in [K::ConnectionRefused, K::ConnectionReset, K::ConnectionAborted] { assert!(answered_by_no_process(k), "{k:?}"); }
+        for k in [K::TimedOut, K::HostUnreachable, K::NetworkUnreachable, K::AddrNotAvailable, K::PermissionDenied] { assert!(!answered_by_no_process(k), "{k:?}"); }
     }
 
     /// **A peer passes for gone until it would have been declared dead**, by the configuration it runs under. Shorter, and the
