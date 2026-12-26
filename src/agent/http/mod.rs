@@ -136,7 +136,7 @@ mod mcp_provide;
 pub(crate) mod grants;
 #[cfg(all(feature = "tls", feature = "compliance"))]
 pub(crate) use grants::{decide_grant, GrantDecision, GrantRefusal};
-#[cfg(test)]
+#[cfg(all(test, feature = "compliance"))]
 pub(crate) use grants::hold_issue_after_checkpoint;
 #[cfg(all(test, feature = "tls", feature = "consensus"))]
 pub(crate) use mcp_bridge::{TEST_DISPATCH_TIMEOUT_MS, TEST_LAST_TIMEOUT};

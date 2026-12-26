@@ -1005,7 +1005,7 @@ async fn decide_grant_checked(
             };
             // On disk or `503 not_durable` (#713's review, round 2), by the path the checkpoint above took — the
             // checkpoint guards this write: a writer that refuses appends refuses it first, and no grant is issued.
-            #[cfg(test)]
+            #[cfg(all(test, feature = "compliance"))]
             test_hold_issue(&ctx.node_id).await;
             let written = write_record_durable(ctx, format!("{key}/issued"), bytes).await;
             // The execution record says what the write did (#673's review, finding 8).
@@ -1621,18 +1621,18 @@ fn tombstone_applied(ctx: &TaskCtx, key: &str) -> mycelium_core::framing::SyncEn
 }
 
 /// Test hook: an issue at this node waits between its checkpoint and its grant while the guard lives.
-#[cfg(test)]
+#[cfg(all(test, feature = "compliance"))]
 static TEST_HOLD_ISSUE: std::sync::LazyLock<papaya::HashMap<String, tokio::sync::watch::Receiver<()>>> = std::sync::LazyLock::new(papaya::HashMap::new);
 
 /// Hold issues at `node` ([`TEST_HOLD_ISSUE`]) until the sender is dropped.
-#[cfg(test)]
+#[cfg(all(test, feature = "compliance"))]
 pub(crate) fn hold_issue_after_checkpoint(node: &crate::node_id::NodeId) -> tokio::sync::watch::Sender<()> {
     let (tx, rx) = tokio::sync::watch::channel(());
     TEST_HOLD_ISSUE.pin().insert(node.to_string(), rx);
     tx
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compliance"))]
 async fn test_hold_issue(node: &crate::node_id::NodeId) {
     let held = TEST_HOLD_ISSUE.pin().get(&node.to_string()).cloned();
     if let Some(mut held) = held {

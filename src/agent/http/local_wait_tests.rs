@@ -357,15 +357,16 @@ async fn a_commit_on_a_full_queue_says_so_and_the_next_one_hands_the_sentinel_ov
     let writer = tokio::spawn({
         let moving = Arc::clone(&moving);
         async move {
-            let (mut go, mut stopped) = (moving.subscribe(), false);
+            let (mut go, mut acceptances) = (moving.subscribe(), 0);
             loop {
                 let _ = go.wait_for(|g| *g).await;
                 let Some(WalMsg::Append { entry, ack, .. }) = rx.recv().await else { return };
-                // The ballot is the last record before the commit's own.
-                if !stopped && entry.key.starts_with("consensus/ballot/") {
-                    stopped = true;
+                // The promise, then the acceptance: the last record waited for before the commit's own. The queue's one place is
+                // taken before it is answered, so the sentinel, the commit's first record, finds none.
+                acceptances += usize::from(entry.key.starts_with("sys/consensus-accepted/"));
+                if acceptances == 2 {
+                    acceptances += 1;
                     moving.send_replace(false);
-                    // The queue's one place is taken, so the sentinel, the commit's first record, finds none.
                     wal.append_try(mycelium_core::framing::SyncEntry { key: Arc::from("s1152/fills"), value: bytes::Bytes::new(), timestamp: 1, is_tombstone: false });
                 }
                 let _ = seen.send(entry.key.to_string());
@@ -390,6 +391,7 @@ async fn a_commit_on_a_full_queue_says_so_and_the_next_one_hands_the_sentinel_ov
     moving.send_replace(true);
     let released = crate::consensus::release_decision_durable(&a.task_ctx, "s1152/sentinel", &bytes::Bytes::from_static(b"one")).await;
     assert_eq!(released, crate::consensus::ReleaseOutcome::Released);
+    while let Ok(k) = handed.try_recv() { assert_ne!(k, sentinel, "nothing is tested: the log held it all along"); }
     let r = propose(b"two").await.expect("bounded").expect("committed");
     assert_eq!(r.local_durability.tag(), "on_disk", "{r:?}");
     let mut second = Vec::new();
