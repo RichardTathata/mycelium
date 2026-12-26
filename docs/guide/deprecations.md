@@ -12374,15 +12374,17 @@ application's own, and check it with `sig::verify_app`.
   `federation/call`, `federation/catalogue` and `federation/descriptor`. A signature in the older form is refused.
 - **Every call binds its body.** `CallPolicy::require_body_binding` is removed, and a call without the digest is refused as
   `BodyNotBound`. The catalogue request has no body and carries none.
-- **A client relies only on a catalogue its partner signed.** `FederationClient::new` takes the partner's public key and
-  answers `PartnerKeyUnusable` for one that is no key; `with_partner_key` is gone. An unsigned catalogue is
+- **A client relies only on a catalogue its partner signed.** `FederationClient::new` takes the partner's
+  `PartnerTrust` entry, as a trust bundle holds it: its key, a retiring key until its deadline, and its TLS pins. It answers
+  `PartnerRefused` for a key that is none, for this domain's own, and for a revoked entry; `with_partner_key` is gone. An unsigned catalogue is
   `ClientError::Catalogue(Unsigned)`, one signed by another key `BadSignature`, one filtered for another domain `NotForUs`,
-  one from another domain, reported before as `Transport`, `WrongDomain`. Each leaves the link down and is counted in
-  `federation_catalogues_refused` on `GET /stats`. There is no opt-out.
+  one from another domain, reported before as `Transport`, `WrongDomain`. Each is counted in
+  `federation_catalogues_refused` on `GET /stats` and the partner's next gateway is asked; with none good the link is down. There is no opt-out.
 - **An edge has a signing key.** `FederationEdge::new` takes it; `with_signing_key` and `signs_catalogue` are gone.
   `fed.catalogue_signed` is met by any edge or client.
 - **A signed catalogue must be an answer to the request.** One dated more than 30 seconds before the client asked, or after
-  the answer came, is `Catalogue(NotCurrent)`. Two domains whose clocks differ by more could connect one way before.
+  the answer came, is `Catalogue(NotCurrent)`; `FederationClient::with_clock_tolerance` sets another bound. Two domains whose
+  clocks differ by more could connect one way before. `fed.clock_agreement` (rev 2) names both tolerances.
 - **An unusable key in a trust bundle is named.** It is logged when the edge is built. A partner left with no usable key is
   refused as `KeyUnusable`, not as its `BadSignature`.
 - **`FederationEdge::claim` is not public.** It checks nothing itself; `authorize_and_claim` does both.
@@ -12401,8 +12403,8 @@ domain without a signing key needs one.
 **What you do.**
 
 1. **Before the window: every domain has an Ed25519 signing key, and every partner holds its public half.** A domain that only
-   provides may never have made one: it served unsigned catalogues. Make it, and send the public half over a channel other
-   than the link. A domain that calls has one already, and its partners hold it in their trust bundles.
+   provides may never have made one: it served unsigned catalogues. Make it ([one command](../operations/federation.md#standing-a-partner-up)),
+   and send the public half over a channel other than the link. A domain that calls has one already, and its partners hold it in their trust bundles.
 2. Agree one window with every partner and upgrade every gateway and every process that holds a `FederationClient`
    ([runbook](../operations/federation.md#partners-upgrade-together)). The Python and TypeScript SDKs need no change: the
    node signs.
@@ -12428,9 +12430,9 @@ let credential = FederatedCaller {
 let signature = credential.sign(&signing_key);                 // `DomainDescriptor::sign` likewise
 let trust = PartnerKeys::read(bundle);                         // once: it reads every key
 verify_federated_call(&credential, &signature, &this_domain, export, body, &trust, &policy, &calls, now)?;
-reply.verify(&partner, &us, &sig::PublicKey::from_bytes(sig::Suite::Ed25519, &key_bytes)?)?;
+reply.verify(&partner, &us, &trust, now)?;
 let edge = FederationEdge::new(domain, our_key, exports, policy, bundle, calls);
-let client = FederationClient::new(origin, principal, our_key, partner, key_bytes, endpoints, 4, freshness)?;
+let client = FederationClient::new(origin, principal, our_key, PartnerTrust::new(partner, key_bytes), endpoints, 4, freshness)?;
 ```
 
 `PresentedCall::signature_bytes` is `PresentedCall::read_signature`. A signer outside this library builds the bytes in

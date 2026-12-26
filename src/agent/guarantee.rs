@@ -1457,8 +1457,9 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           &[], "docs/design/federated-domains.md",
           fed_role,
           external("a fact about both domains — the two-mesh suite (`make test-federation`) shows it for its topology; a node sees only its own admissions")),
-        g("fed.clock_agreement", 1, "federation", Ext,
-          "the partner's clock agrees with this node's within `CallPolicy::skew_tolerance`, which every credential window across the edge assumes",
+        // Rev 2: a catalogue is held to the clock too, by a tolerance of the client's own.
+        g("fed.clock_agreement", 2, "federation", Ext,
+          "the partner's clock agrees with this node's within `CallPolicy::skew_tolerance` for the credentials an edge accepts and within `FederationClient::with_clock_tolerance` for the catalogues a client relies on, 30 s each unless set",
           "time-sync on both sides of the edge",
           &[], "docs/operations/federation.md",
           fed_role,
@@ -2020,8 +2021,7 @@ mod tests {
             CallPolicy { max_in_flight_per_partner: if drop == FedDrop::Slots { 0 } else { 4 }, ..CallPolicy::default() },
         );
         let mut client = FederationClient::new(
-            alpha, "alpha-gw", key(1), beta.clone(),
-            key(2).verifying_key().to_bytes(),
+            alpha, "alpha-gw", key(1), crate::federation::PartnerTrust::new(beta.clone(), key(2).verifying_key().to_bytes()),
             vec![GatewayEndpoint { id: "b1".into(), base_url: "https://beta.example:8443".into() }],
             4, Duration::from_secs(30),
         ).unwrap();

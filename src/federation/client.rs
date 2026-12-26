@@ -32,7 +32,7 @@ use super::catalog::{CatalogObservation, RemoteResolver, ResolveFailure};
 use super::edge::{now_ms, CatalogRefusal, CatalogReply, PresentedCall, CATALOG_EXPORT, CATALOG_PATH, HEADER_FEDERATED_CALL};
 use super::gateway::{on_gateway_silent, CallOutcome, GatewayPool, Repeatability};
 use super::session::{LinkRefusal, LinkState, PartnerLink};
-use super::DomainId;
+use super::{DomainId, PartnerKeys, PartnerTrust, TrustBundle};
 use mycelium_core::sig::{KeyRefused, PublicKey, SecretKey, Suite};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -208,9 +208,11 @@ pub struct FederationClient {
     principal: String,
     signing_key: SecretKey,
     partner: DomainId,
-    /// The partner's public key (its descriptor's `public_key`), read once. A catalogue is relied on only if it
-    /// verifies under it.
-    partner_key: PublicKey,
+    /// The partner's entry, its keys read once. A catalogue is relied on only if it verifies under a key the entry
+    /// accepts now: [`TrustBundle::acceptable_keys`], the rule for a call.
+    trust: PartnerKeys,
+    /// How far a catalogue's date may be from this client's clock ([`Self::with_clock_tolerance`]).
+    clock_tolerance: Duration,
     endpoints: Vec<GatewayEndpoint>,
     credential_lifetime: Duration,
     /// The transport anchor (item 2 row 11). Empty: no pinning, and `http://` endpoints are read by
@@ -239,28 +241,50 @@ pub struct FederationClient {
     catalogues_refused: std::sync::atomic::AtomicU64,
 }
 
-/// The public key given for a partner is no usable key, so there is no [`FederationClient`] for it.
+/// Why there is no [`FederationClient`] for the partner entry given.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PartnerKeyUnusable {
-    /// The partner the key was given for.
-    pub partner: DomainId,
-    /// What is wrong with the key.
-    pub why: KeyRefused,
+#[non_exhaustive]
+pub enum PartnerRefused {
+    /// The entry's key is no usable public key.
+    KeyUnusable {
+        /// The partner the key was given for.
+        partner: DomainId,
+        /// What is wrong with the key.
+        why: KeyRefused,
+    },
+    /// The entry holds this domain's own public key as the partner's.
+    OwnKey {
+        /// The partner the key was given for.
+        partner: DomainId,
+    },
+    /// The entry is revoked.
+    Revoked {
+        /// The partner.
+        partner: DomainId,
+    },
 }
 
-impl std::fmt::Display for PartnerKeyUnusable {
+impl std::fmt::Display for PartnerRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "no federation client for {:?}: {}. Ask that partner for the public half of its federation signing key and \
-             check that all 32 bytes were copied",
-            self.partner.as_str(),
-            self.why
-        )
+        match self {
+            Self::KeyUnusable { partner, why } => write!(
+                f,
+                "no federation client for {:?}: {why}. This may be the private half, which is also 32 bytes and must never \
+                 be sent. Ask that partner for the public half of its federation signing key",
+                partner.as_str()
+            ),
+            Self::OwnKey { partner } => write!(
+                f,
+                "no federation client for {:?}: the key given for it is this domain's own public key. Ask that partner for \
+                 the public half of its federation signing key",
+                partner.as_str()
+            ),
+            Self::Revoked { partner } => write!(f, "no federation client for {:?}: its trust entry is revoked", partner.as_str()),
+        }
     }
 }
 
-impl std::error::Error for PartnerKeyUnusable {}
+impl std::error::Error for PartnerRefused {}
 
 /// The bytes of one `tasks/send` for `export`, **serialised once**: the digest has to be over the
 /// bytes that actually go on the wire, so the body is encoded here and those same bytes are both
@@ -323,35 +347,49 @@ fn http_client(connect: Duration, request: Duration, tls_pins: &[[u8; 32]]) -> r
 
 impl FederationClient {
     /// `slots_per_partner` is the fixed per-gateway quota (PR 5); `freshness` is how long a
-    /// catalogue observation may be relied on (PR 3). `partner` is the name the partner's edge was given: every
-    /// credential this client mints is made for it, and no other domain accepts one. `partner_key` is the public half of
-    /// that domain's signing key: only a catalogue it signed is relied on, so without a usable one there is no client.
+    /// catalogue observation may be relied on (PR 3). `partner` is its entry, as a [`TrustBundle`] holds one:
+    ///
+    /// - `domain` is the name the partner's edge was given: every credential this client mints is made for it, and no
+    ///   other domain accepts one.
+    /// - `key` is the public half of that domain's signing key: only a catalogue it signed is relied on, so without a
+    ///   usable one there is no client. `retiring` is accepted beside it until its deadline, so a partner can change keys.
+    /// - `tls_spki_sha256` are the pins, as [`Self::with_tls_pins`] sets them.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         origin: DomainId,
         principal: impl Into<String>,
         signing_key: ed25519_dalek::SigningKey,
-        partner: DomainId,
-        partner_key: [u8; 32],
+        partner: PartnerTrust,
         endpoints: Vec<GatewayEndpoint>,
         slots_per_partner: usize,
         freshness: Duration,
-    ) -> Result<Self, PartnerKeyUnusable> {
-        let partner_key = PublicKey::from_bytes(Suite::Ed25519, &partner_key)
-            .map_err(|why| PartnerKeyUnusable { partner: partner.clone(), why })?;
+    ) -> Result<Self, PartnerRefused> {
+        let (entry, partner) = (partner.clone(), partner.domain);
+        if entry.revoked {
+            return Err(PartnerRefused::Revoked { partner });
+        }
+        let ours = signing_key.verifying_key().to_bytes();
+        if entry.key == ours || entry.retiring.is_some_and(|(old, _)| old == ours) {
+            return Err(PartnerRefused::OwnKey { partner });
+        }
+        if let Err(why) = PublicKey::from_bytes(Suite::Ed25519, &entry.key) {
+            return Err(PartnerRefused::KeyUnusable { partner, why });
+        }
+        let tls_pins = entry.tls_spki_sha256.clone();
         let pool = GatewayPool::new(endpoints.iter().map(|e| e.id.clone()), slots_per_partner);
         Ok(Self {
             origin,
             principal: principal.into(),
             signing_key: SecretKey::ed25519(&signing_key),
             partner: partner.clone(),
-            partner_key,
+            trust: PartnerKeys::read(TrustBundle { partners: vec![entry] }),
+            clock_tolerance: super::call::DEFAULT_SKEW_TOLERANCE,
             endpoints,
             credential_lifetime: Duration::from_secs(60),
-            tls_pins: Vec::new(),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
-            http: http_client(DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, &[]),
+            http: http_client(DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, &tls_pins),
+            tls_pins,
             egress: std::sync::OnceLock::new(),
             state: Mutex::new(ClientState {
                 link: PartnerLink::new(partner),
@@ -388,6 +426,15 @@ impl FederationClient {
     /// `CallPolicy::max_lifetime` or every call is refused `LifetimeTooLong`.
     pub fn with_credential_lifetime(mut self, lifetime: Duration) -> Self {
         self.credential_lifetime = lifetime;
+        self
+    }
+
+    /// How far a partner's catalogue may be dated from this client's clock: before it asked, or after the answer came.
+    /// 30 s unless set. The partner's edge has a tolerance of its own for this client's credentials
+    /// ([`CallPolicy::skew_tolerance`](super::call::CallPolicy::skew_tolerance)); where one side raises its own because a clock
+    /// cannot be kept, the other must too. An earlier signed catalogue can be served again within it.
+    pub fn with_clock_tolerance(mut self, tolerance: Duration) -> Self {
+        self.clock_tolerance = tolerance;
         self
     }
 
@@ -460,10 +507,10 @@ impl FederationClient {
         self.catalogues_refused.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Refuse a catalogue: counted, and the link is down.
-    fn refuse_catalogue(&self, why: CatalogRefusal) -> ClientError {
+    /// Refuse a gateway's catalogue: counted, and logged, since another gateway's may be relied on instead.
+    fn refuse_catalogue(&self, gateway: &str, why: CatalogRefusal) -> ClientError {
         self.catalogues_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).link.disconnected();
+        tracing::warn!(partner = %self.partner, gateway, %why, "federation: a gateway's catalogue was refused");
         ClientError::Catalogue(why)
     }
 
@@ -533,7 +580,8 @@ impl FederationClient {
     }
 
     /// Fetch the catalogue from the first gateway that answers, and bring the link to `Ready`.
-    /// Returns the exports this domain has been granted. A transport failure on every gateway
+    /// Returns the exports this domain has been granted. A gateway whose catalogue is refused is counted and the next is
+    /// asked; the first such refusal is the answer only when none is good. A transport failure on every gateway
     /// leaves the link `Down`; a refusal (revoked, untrusted, expired) leaves it `Down` too and
     /// says why.
     pub async fn connect(&self) -> Result<Vec<String>, ClientError> {
@@ -547,6 +595,7 @@ impl FederationClient {
         // carries the configured principal even when a call made through it will not.
         let presented = self.present(&self.principal, CATALOG_EXPORT, None);
         let mut last: Option<ClientError> = None;
+        let mut refused: Option<ClientError> = None;
         for gw in &self.endpoints {
             if !self.egress_permits(&gw.base_url) {
                 // Refused locally: the policy does not permit the host, so nothing is dialled.
@@ -577,25 +626,30 @@ impl FederationClient {
                 }
             };
             let status = resp.status().as_u16();
-            let body = resp.text().await.map_err(|e| ClientError::Transport(e.to_string()))?;
+            let body = resp.text().await.map_err(|e| refused.take().unwrap_or(ClientError::Transport(e.to_string())))?;
             if status != 200 {
                 let message = serde_json::from_str::<serde_json::Value>(&body)
                     .ok()
                     .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
                     .unwrap_or(body);
-                let err = ClientError::Refused { status, code: None, message };
+                let err = refused.take().unwrap_or(ClientError::Refused { status, code: None, message });
                 self.state.lock().unwrap_or_else(|e| e.into_inner()).link.disconnected();
                 return Err(err);
             }
             let reply: CatalogReply =
-                serde_json::from_str(&body).map_err(|e| ClientError::Transport(format!("catalogue reply: {e}")))?;
-            reply
-                .verify(&self.partner, &self.origin, &self.partner_key)
-                .and_then(|()| reply.is_answer_to(presented.issued_at_ms, now_ms()))
-                .map_err(|why| self.refuse_catalogue(why))?;
+                serde_json::from_str(&body).map_err(|e| refused.take().unwrap_or(ClientError::Transport(format!("catalogue reply: {e}"))))?;
+            let now = now_ms();
+            let good = reply
+                .verify(&self.partner, &self.origin, &self.trust, now)
+                .and_then(|()| reply.is_answer_to(presented.issued_at_ms, now, self.clock_tolerance));
+            if let Err(why) = good {
+                let why = self.refuse_catalogue(&gw.id, why);
+                refused.get_or_insert(why);
+                continue;
+            }
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
 
-            // Inside the drift allowed, an old signed reply still verifies. The revision is what
+            // Inside the tolerance, an old signed reply still verifies. The revision is what
             // orders those, and the rule is the consumer's to keep: never accept a lower one than it
             // has already accepted. Checked *after* the signature and the domain, so a replay is
             // reported as a replay rather than as whichever check came first.
@@ -603,7 +657,9 @@ impl FederationClient {
                 && reply.policy_revision < seen
             {
                 drop(s);
-                return Err(self.refuse_catalogue(CatalogRefusal::StaleRevision { seen, offered: reply.policy_revision }));
+                let why = self.refuse_catalogue(&gw.id, CatalogRefusal::StaleRevision { seen, offered: reply.policy_revision });
+                refused.get_or_insert(why);
+                continue;
             }
             s.highest_revision = Some(reply.policy_revision);
 
@@ -621,7 +677,7 @@ impl FederationClient {
             return Ok(reply.exports);
         }
         self.state.lock().unwrap_or_else(|e| e.into_inner()).link.disconnected();
-        Err(last.unwrap_or(ClientError::Transport("no gateway configured".to_string())))
+        Err(refused.or(last).unwrap_or(ClientError::Transport("no gateway configured".to_string())))
     }
 
     /// Mark the link down: discovery is forgotten, and the next call is refused with no HTTP until
@@ -807,8 +863,7 @@ mod issue_time_tests {
             origin,
             "svc/billing",
             ed25519_dalek::SigningKey::from_bytes(&[3; 32]),
-            partner,
-            ed25519_dalek::SigningKey::from_bytes(&[90; 32]).verifying_key().to_bytes(),
+            crate::federation::PartnerTrust::new(partner, ed25519_dalek::SigningKey::from_bytes(&[90; 32]).verifying_key().to_bytes()),
             vec![GatewayEndpoint { id: "gw".into(), base_url: "https://127.0.0.1:1".into() }],
             1,
             Duration::from_secs(30),
@@ -828,8 +883,7 @@ mod issue_time_tests {
             DomainId::new("beta.example").unwrap(),
             "svc/billing",
             ed25519_dalek::SigningKey::from_bytes(&[3; 32]),
-            DomainId::new("alpha.example").unwrap(),
-            ed25519_dalek::SigningKey::from_bytes(&[90; 32]).verifying_key().to_bytes(),
+            crate::federation::PartnerTrust::new(DomainId::new("alpha.example").unwrap(), ed25519_dalek::SigningKey::from_bytes(&[90; 32]).verifying_key().to_bytes()),
             vec![GatewayEndpoint { id: "gw".into(), base_url: "https://127.0.0.1:1".into() }],
             1,
             Duration::from_secs(30),

@@ -197,7 +197,7 @@ impl DomainPolicy {
 pub struct PartnerTrust {
     /// Whose entry this is.
     pub domain: DomainId,
-    /// The key currently in force.
+    /// The key currently in force. Its credentials verify under it, and so do its catalogues.
     pub key: [u8; 32],
     /// A key being **retired**, still accepted until the given epoch-millisecond deadline.
     ///
@@ -446,7 +446,7 @@ impl PartnerKeys {
             for key in std::iter::once(p.key).chain(p.retiring.map(|(old, _)| old)) {
                 read.entry(key).or_insert_with(|| {
                     mycelium_core::sig::PublicKey::from_bytes(mycelium_core::sig::Suite::Ed25519, &key).inspect_err(|why| {
-                        tracing::warn!(partner = %p.domain, %why, "federation: a key in the trust bundle cannot be used, so nothing it signs is accepted");
+                        tracing::warn!(partner = %p.domain, %why, "federation: a key held for a partner cannot be used, so nothing it signs is accepted; it may be the private half");
                     })
                 });
             }

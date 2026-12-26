@@ -78,7 +78,17 @@ leaving it stale makes a real change invisible to the far side.
 of a key that cannot be used, and of a policy whose domain is not the edge's own name.
 
 **Every domain has a signing key, one that only provides included**, and gives its public half to each partner before the
-first connection. Read `federation_catalogues_refused` on `GET /stats` at the consumer: it rises when a partner's
+first connection. The two-domain scaffold makes one, with nothing else set up:
+
+```bash
+mycelium init fed-keys --template two-domains && cd fed-keys
+cargo run -- keys shop.example      # prints the public halves; writes secrets/shop.example.seed (hex, owner-only) and exchange/shop.example.pub
+```
+
+`shop.example.seed` is the seed `ed25519_dalek::SigningKey::from_bytes` takes; it stays on your gateway. Send partners the
+**signing** key's public half, over a channel that is not the link, and never the seed: both are 32 bytes. (The command
+also makes an operator key, for mandates, which federation does not use.)
+ Read `federation_catalogues_refused` on `GET /stats` at the consumer: it rises when a partner's
 catalogue is not signed by the key you were given.
 
 ## Letting local clients call a partner (the consumer side)
@@ -89,8 +99,8 @@ TypeScript verbs, which have no other way to reach a partner.
 
 ```rust
 let client = FederationClient::new(
-    our_domain.clone(), "svc/discovery", our_signing_key, partner_domain.clone(),
-    partner_public_key,                                     // only a catalogue it signed is relied on
+    our_domain.clone(), "svc/discovery", our_signing_key,
+    PartnerTrust::new(partner_domain.clone(), partner_public_key),   // only a catalogue it signed is relied on
     vec![GatewayEndpoint { id: "gw-1".into(), base_url: "https://gw1.partner.example".into() }],
     /* slots per partner */ 2, Duration::from_secs(60),
 )?                                                          // no usable partner key, no client: the error names the partner
@@ -272,13 +282,28 @@ older gateway answers the newer caller HTTP 401, *signature does not verify*, wh
 
 ## Rotation (signing keys)
 
+One key signs a domain's credentials **and** its catalogues, so changing it touches every partner, whichever of the two
+sides it is on. A partner entry holds two keys for a while: the current one, and the retiring one until a deadline. The
+edge's trust bundle and the client take the same entry, so one change serves both.
+
 ```rust
-bundle.rotate(&partner_domain, new_key, overlap_until_ms);
+bundle.rotate(&partner_domain, new_key, overlap_until_ms);          // before the edge and the client are built from it
+let entry = bundle.partners.iter().find(|p| p.domain == partner_domain).expect("a known partner").clone();
+let client = FederationClient::new(our_domain, "svc/discovery", our_signing_key, entry, endpoints, 2, freshness)?;
 ```
 
-Rotation is **overlapping by design**: `acceptable_keys` returns both the old and new key until
-`overlap_until_ms` passes. Set the overlap wider than the partner's deployment window, or calls
-signed with the old key fail during their rollout.
+In order:
+
+1. The domain that changes its key makes the new one and sends its public half to every partner. It goes on signing with
+   the old one.
+2. Every partner rotates its entry, with a deadline past step 3, and restarts its gateways: edges and clients read the
+   entry when they are built.
+3. **Only when every partner has said so**, the domain restarts its gateways with the new key, one at a time. Partners
+   accept both, so nothing is refused.
+4. After the deadline the old key verifies nothing. Partners drop `retiring` at their next change.
+
+Doing 3 before 2 is the outage: that partner refuses the catalogue as `BadSignature` and your calls to it are refused the
+same way. For a key that was stolen there is no overlap: every partner replaces the entry at once.
 
 This is a different key from the TLS pin above and rotates independently: one signs credentials and
 catalogues, the other terminates connections, and an operator may well hold them in different
@@ -350,12 +375,16 @@ Refusals are typed so they route you to the right file. Two pairs matter most:
 - **`KeyUnusable { partner, why }`** is **your** configuration: your trust bundle holds no usable public key for that
   partner, usually because it was mistyped. The caller is told only that the fault is at your side; the reason is in your
   log, written when the edge is built. While the partner has another key that works, an unusable one beside it is only
-  logged, and a wrong signature is `BadSignature`. On the consumer's side the same mistake is `PartnerKeyUnusable`, and the client is not made.
+  logged, and a wrong signature is `BadSignature`. On the consumer's side the same mistake is `PartnerRefused::KeyUnusable`, and the client is not made. It may be the private half: if it is, that
+  partner must make a new key.
 - **`Catalogue(Unsigned)`** and **`Catalogue(BadSignature)`**: the answer is not your partner's word. Compare the key you
   hold with the partner over another channel. If they match, something else is answering at that endpoint; if not, one side
   has changed its key.
-- **`Catalogue(NotCurrent)`** is a signed catalogue dated more than 30 seconds before you asked or after the answer came:
-  one kept from another time, or two clocks too far apart. Check both clocks first.
+- **`Catalogue(NotCurrent)`** is a signed catalogue dated further before you asked, or after the answer came, than your
+  client allows: 30 seconds, or `FederationClient::with_clock_tolerance`. The text states the difference. It is one kept
+  from another time, or two clocks too far apart: check both clocks first. The provider's `CallPolicy::skew_tolerance` is
+  another setting, for your credentials: a partner whose clock runs 40 seconds ahead accepts your calls while you refuse
+  its catalogue. Where a clock cannot be corrected, raise both.
 - **`BodyNotBound`** is a caller that minted a credential without the body's digest. `FederationClient` always sets it, so
   this is a hand-written signer: set `body_sha256`.
 - **HTTP 400, *the federation credential does not name the domain it is made for*** — the calling domain runs an

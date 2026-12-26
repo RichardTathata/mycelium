@@ -56,7 +56,7 @@ Schema `mycelium.guarantees/1` · 49 core guarantees.
 | <a id="clock.sync"></a>`clock.sync` | 1 | deployment | ExternalPrerequisite | this node's wall clock is within the bound every expiry and freshness check assumes | deployment time-sync (NTP or equivalent) |  | `docs/threat-model.md` |
 | <a id="fed.partner_posture"></a>`fed.partner_posture` | 1 | federation | ExternalPrerequisite | the partner domain runs its side of the edge as this one does: pinned, body-bound, metered, signing its catalogue | the partner's own report — its `GET /gateway/guarantees` under `secure-multi-domain`, exchanged out of band |  | `docs/operations/federation.md` |
 | <a id="fed.non_merger"></a>`fed.non_merger` | 1 | federation | ExternalPrerequisite | the two domains stay two meshes: no node of one is admitted to the other's gossip | separate CAs and networks per domain; the edge the only path between them |  | `docs/design/federated-domains.md` |
-| <a id="fed.clock_agreement"></a>`fed.clock_agreement` | 1 | federation | ExternalPrerequisite | the partner's clock agrees with this node's within `CallPolicy::skew_tolerance`, which every credential window across the edge assumes | time-sync on both sides of the edge |  | `docs/operations/federation.md` |
+| <a id="fed.clock_agreement"></a>`fed.clock_agreement` | 2 | federation | ExternalPrerequisite | the partner's clock agrees with this node's within `CallPolicy::skew_tolerance` for the credentials an edge accepts and within `FederationClient::with_clock_tolerance` for the catalogues a client relies on, 30 s each unless set | time-sync on both sides of the edge |  | `docs/operations/federation.md` |
 
 ## The state matrix
 

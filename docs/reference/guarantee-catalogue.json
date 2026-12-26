@@ -597,10 +597,10 @@
     },
     {
       "id": "fed.clock_agreement",
-      "revision": 1,
+      "revision": 2,
       "subsystem": "federation",
       "kind": "external_prerequisite",
-      "promise": "the partner's clock agrees with this node's within `CallPolicy::skew_tolerance`, which every credential window across the edge assumes",
+      "promise": "the partner's clock agrees with this node's within `CallPolicy::skew_tolerance` for the credentials an edge accepts and within `FederationClient::with_clock_tolerance` for the catalogues a client relies on, 30 s each unless set",
       "needs": "time-sync on both sides of the edge",
       "enforcement_points": [],
       "docs": "docs/operations/federation.md"

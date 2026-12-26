@@ -33,9 +33,10 @@ published node mounts neither `/a2a` nor an edge.
   `with_a2a().with_federation_edge(edge)`
   before `start()`. `CallPolicy::max_in_flight_per_partner` caps a partner's concurrent calls. The edge accepts only
   credentials made for the domain it was given, so tell partners that name exactly.
-- [`FederationClient::new`](../../src/federation/client.rs) on the consumer: `partner` is that name and `partner_key` the
-  public half of that domain's signing key. Without a usable key there is no client: `new` answers `PartnerKeyUnusable`,
-  naming the partner. Add `.with_tls_pins` to refuse an endpoint that is not the partner's.
+- [`FederationClient::new`](../../src/federation/client.rs) on the consumer: it takes the partner's `PartnerTrust`
+  entry, the one a trust bundle holds: that name, the public half of that domain's signing key, and the TLS pins that refuse
+  an endpoint that is not the partner's. Without a usable key there is no client: `new` answers `PartnerRefused`, naming the
+  partner. `.with_clock_tolerance` (30 seconds unless set) bounds a catalogue's date.
 - `with_federation_clients` exposes the client to SDKs under `federation:read` and `federation:invoke` — scopes checked
   only in a build with `compliance`; without it any valid bearer reaches those routes. The credential names the local
   caller, never the node.
@@ -68,11 +69,15 @@ prints each decision and asserts none, so its checks are the tests, `three_domai
   exports the same name. The name is all it goes by: a second deployment with the same domain name and a bundle holding
   the same key accepts it too, so give each environment its own name and keys.
 - **A client relies only on a catalogue its partner signed, for it, in answer to its request.** One that is unsigned
-  (`Unsigned`), signed by another key (`BadSignature`), from or for another domain, dated more than 30 seconds before the
-  client asked or after the answer came (`NotCurrent`), or of an older policy revision than one already accepted
-  (`StaleRevision`) is refused by that name, leaves the link down, and is counted in `federation_catalogues_refused` on
-  `GET /stats`. No setting relaxes it, and no edge exists without a signing key. Within those 30 seconds an earlier
-  catalogue of the same revision can be served again.
+  (`Unsigned`), signed by another key (`BadSignature`), from or for another domain, dated further before the client
+  asked, or after the answer came, than its clock tolerance (`NotCurrent`), or of an older policy revision than one already accepted
+  (`StaleRevision`) is refused by that name, is counted in `federation_catalogues_refused` on `GET /stats`,
+  and sends the client to the partner's next gateway; with no good one the link is down. A reply that is no catalogue at all
+  is a transport error, not counted here. No setting relaxes it, and no edge exists without a signing key. Within the
+  tolerance an earlier catalogue of the same revision can be served again.
+- **A domain changes its signing key without an outage.** An entry accepts the old key beside the new one until a deadline,
+  for the partner's credentials and its catalogues alike ([the order of
+  steps](../operations/federation.md#rotation-signing-keys)).
 - **Every call binds its body.** The credential carries the digest of the bytes sent; a call without one is refused
   (`BodyNotBound`), and so is a body changed on the way (`BodyMismatch`).
 - **Each signature is about one thing.** Credentials, catalogues and descriptors are signed in the

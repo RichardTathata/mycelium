@@ -189,7 +189,7 @@ impl Fleet {
             // The principal named here is a fallback for calls made in code; a call through `/gateway/federation/call`
             // names the authenticated local caller instead (`fed.caller_named`).
             Arc::new(
-                FederationClient::new(me.clone(), format!("node:{node}"), seed.clone(), domain_id(partner), hex32(&p.key_file), endpoints, 8, Duration::from_secs(60))
+                FederationClient::new(me.clone(), format!("node:{node}"), seed.clone(), mycelium::federation::PartnerTrust::new(domain_id(partner), hex32(&p.key_file)), endpoints, 8, Duration::from_secs(60))
                     .unwrap_or_else(|e| refuse(&format!("{}: {e}", p.key_file.display())))
                     .with_tls_pins(vec![hex32(&p.pin_file)]),
             )
@@ -205,7 +205,7 @@ impl Fleet {
 /// credentials: its seed is for the gateway alone (`secrets/<domain>.seed`), its public half for the partner
 /// (`exchange/<domain>.pub`). The **operator** key is the root the domain's own mandates verify under: its seed stays
 /// with the operator (`secrets/<domain>.operator.seed`) and no node reads it; every node reads its public half
-/// (`exchange/<domain>.operator.pub`).
+/// (`exchange/<domain>.operator.pub`). Prints each public half.
 pub fn keys(domain: &str) -> i32 {
     std::fs::create_dir_all("secrets").and_then(|_| std::fs::create_dir_all("exchange")).unwrap_or_else(|e| refuse(&e.to_string()));
     for (what, seed) in [("signing", format!("secrets/{domain}.seed")), ("operator", format!("secrets/{domain}.operator.seed"))] {
@@ -214,8 +214,9 @@ pub fn keys(domain: &str) -> i32 {
         let key = SigningKey::from_bytes(&secret);
         write_secret(&PathBuf::from(&seed), &hex(&key.to_bytes()));
         let public = seed.replace("secrets/", "exchange/").replace(".seed", ".pub");
-        std::fs::write(&public, hex(&key.verifying_key().to_bytes())).unwrap_or_else(|e| refuse(&e.to_string()));
-        println!("{domain}: {what} key {seed} (secret) and {public}");
+        let value = hex(&key.verifying_key().to_bytes());
+        std::fs::write(&public, &value).unwrap_or_else(|e| refuse(&e.to_string()));
+        println!("{domain}: {what} key {seed} (secret) and {public}, its public half: {value}");
     }
     0
 }

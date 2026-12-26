@@ -885,9 +885,11 @@ The decisions that carry the boundary, each a checked thing rather than a senten
   No mixed mode with 2.x; a header without `destination` is answered with what to do. Every call binds its body; the
   switch that made it optional is gone.
 - **No code path relies on an unverified catalogue (3.0.0).** The keys are constructor arguments, not settings:
-  `FederationEdge::new` takes the signing key, `FederationClient::new` the partner's, so *unsigned* is a refusal and not a
+  `FederationEdge::new` takes the signing key, `FederationClient::new` the partner's `PartnerTrust` entry, so *unsigned* is a refusal and not a
   posture. Before it, one unsigned reply with the highest policy revision there is made a client refuse every later
   catalogue: **remember nothing from what was not verified**, and compare a signed answer with the time of the request.
+  The entry is the bundle's own type, so `TrustBundle::acceptable_keys` is the one rule for credentials and catalogues: with
+  a single key in the client, a provider could not change its key without an outage at every consumer.
 - **D7 — no `federation/` KV prefix.** Foreign state never enters the gossip medium. `scripts/check-kv-namespaces.sh`
   (`make check`, CI) fails on a forbidden prefix literal in production code — the plan had claimed this sweep
   existed; it was built at PR 1 when it turned out not to.

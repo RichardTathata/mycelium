@@ -19,6 +19,8 @@
 - **Unsigned catalogues are refused altogether** (decided 2026-12-26). The keys became constructor arguments of the edge and
   the client: a mistake is then a compile error or a refusal at construction, not a partner's failure at the first connect.
   `fed.catalogue_signed` is met by construction, as `fed.body_bound` is.
+- **Making a check mandatory makes its key's lifecycle mandatory too.** The first version took one key, and rotation, which
+  calls had, was missing for catalogues. A new check needs a clock setting and a next-gateway rule as well: found in review.
 - **Pin every layout.** Moving a field in the catalogue's bytes broke no test: signer and reader share the function.
 - **Enumerating with one search was not enough:** `require_body_binding` was a transition switch with a guarantee, a
   template and a Docker probe built on it. The search that found all of it was for the setting, not for the signature.

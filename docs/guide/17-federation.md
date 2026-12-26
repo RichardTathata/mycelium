@@ -200,8 +200,8 @@ let agent = GossipAgent::new(id, cfg).with_a2a().with_federation_edge(edge); // 
 Call one from another domain:
 
 ```rust
-let client = FederationClient::new(beta, "svc/billing", beta_signing_key, alpha,
-    alpha_public_key,                     // only a catalogue alpha signed, for us, is relied on
+let client = FederationClient::new(beta, "svc/billing", beta_signing_key,
+    PartnerTrust::new(alpha.clone(), alpha_public_key),   // only a catalogue alpha signed, for us, is relied on
     vec![GatewayEndpoint { id: "gw-1".into(), base_url: "https://alpha-gw-1:8443".into() }],
     /* slots per partner */ 4, /* catalogue freshness */ Duration::from_secs(60))?
     .with_tls_pins(bundle.tls_pins_for(&alpha).to_vec()); // and require the endpoint to be alpha's

@@ -114,10 +114,12 @@ async fn catalog_handler(
     let Some(Extension(identity)) = identity else {
         return refuse(StatusCode::UNAUTHORIZED, "a federation credential is required");
     };
-    match edge.catalog_for(&identity.presented, now_ms()) {
+    let answer = match edge.catalog_for(&identity.presented, now_ms()) {
         Ok(reply) => Json(reply).into_response(),
         Err(refusal) => refuse(StatusCode::FORBIDDEN, format!("catalogue refused: {refusal}")),
-    }
+    };
+    // One partner's answer to one request: a cache in between would serve it to the next, who refuses it.
+    ([(header::CACHE_CONTROL, "no-store")], answer).into_response()
 }
 
 pub(crate) fn federation_router(edge: Arc<FederationEdge>) -> Router {

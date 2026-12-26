@@ -246,13 +246,16 @@ pub enum CatalogRefusal {
     /// The reply was filtered for someone else.
     NotForUs { expected: DomainId, got: DomainId },
     /// The reply is signed and genuine, and its issue time is not that of an answer to this request: before the client
-    /// asked or after the answer came, by more than [`DEFAULT_SKEW_TOLERANCE`](super::call::DEFAULT_SKEW_TOLERANCE). A
-    /// catalogue kept from another time, or two clocks too far apart.
+    /// asked or after the answer came, by more than the client's clock tolerance
+    /// ([`DEFAULT_SKEW_TOLERANCE`](super::call::DEFAULT_SKEW_TOLERANCE) unless set). A catalogue kept from another time,
+    /// or two clocks too far apart.
     NotCurrent {
         /// What the reply is dated.
         issued_at_ms: u64,
-        /// When this client asked, by its own clock.
-        asked_at_ms: u64,
+        /// This client's clock: when it asked, for a date before that, and when the answer came, for one after.
+        clock_ms: u64,
+        /// How far apart the client allows the two to be.
+        tolerance_ms: u64,
     },
     /// The reply carries an **older** policy revision than one this client has already seen.
     ///
@@ -287,10 +290,12 @@ impl std::fmt::Display for CatalogRefusal {
             Self::BadSignature => write!(f, "catalogue signature does not verify under the partner's key"),
             Self::WrongDomain { expected, got } => write!(f, "catalogue is for domain {got}, expected {expected}"),
             Self::NotForUs { expected, got } => write!(f, "catalogue was filtered for {got}, not for {expected}"),
-            Self::NotCurrent { issued_at_ms, asked_at_ms } => write!(
+            Self::NotCurrent { issued_at_ms, clock_ms, tolerance_ms } => write!(
                 f,
-                "catalogue was issued at {issued_at_ms} and this client asked at {asked_at_ms}: it answers another \
-                 request, or the two domains' clocks are too far apart"
+                "catalogue is dated {issued_at_ms}, {} ms {} this client's clock, which allows {tolerance_ms} ms: it answers \
+                 another request, or the two domains' clocks are too far apart",
+                issued_at_ms.abs_diff(*clock_ms),
+                if issued_at_ms < clock_ms { "behind" } else { "ahead of" }
             ),
         }
     }
@@ -330,20 +335,25 @@ impl CatalogReply {
         self
     }
 
-    /// Was this issued between the asking and the answer, give or take the drift two domains are allowed? Only a verified
-    /// reply's date means anything.
+    /// Was this issued between the asking and the answer, give or take `tolerance`? Only a verified reply's date means
+    /// anything.
     #[cfg(feature = "gateway")]
-    pub(crate) fn is_answer_to(&self, asked_at_ms: u64, answered_at_ms: u64) -> Result<(), CatalogRefusal> {
-        let skew = super::call::DEFAULT_SKEW_TOLERANCE.as_millis() as u64;
-        if self.issued_at_ms.saturating_add(skew) < asked_at_ms || self.issued_at_ms > answered_at_ms.saturating_add(skew) {
-            return Err(CatalogRefusal::NotCurrent { issued_at_ms: self.issued_at_ms, asked_at_ms });
+    pub(crate) fn is_answer_to(&self, asked_at_ms: u64, answered_at_ms: u64, tolerance: std::time::Duration) -> Result<(), CatalogRefusal> {
+        let tolerance_ms = tolerance.as_millis() as u64;
+        let refused = |clock_ms| Err(CatalogRefusal::NotCurrent { issued_at_ms: self.issued_at_ms, clock_ms, tolerance_ms });
+        if self.issued_at_ms.saturating_add(tolerance_ms) < asked_at_ms {
+            return refused(asked_at_ms);
+        }
+        if self.issued_at_ms > answered_at_ms.saturating_add(tolerance_ms) {
+            return refused(answered_at_ms);
         }
         Ok(())
     }
 
-    /// Is this the catalogue `partner` issued to `us`, signed under `partner_key`? Checks the
-    /// bindings before the signature so a refusal names the cheaper reason first.
-    pub fn verify(&self, partner: &DomainId, us: &DomainId, partner_key: &sig::PublicKey) -> Result<(), CatalogRefusal> {
+    /// Is this the catalogue `partner` issued to `us`, signed under a key `trust` accepts for it at `now_ms`: the current
+    /// one, or a retiring one inside its window, as for a call? Checks the bindings before the signature so a refusal
+    /// names the cheaper reason first.
+    pub fn verify(&self, partner: &DomainId, us: &DomainId, trust: &PartnerKeys, now_ms: u64) -> Result<(), CatalogRefusal> {
         if &self.domain != partner {
             return Err(CatalogRefusal::WrongDomain { expected: partner.clone(), got: self.domain.clone() });
         }
@@ -352,8 +362,8 @@ impl CatalogReply {
         }
         let Some(signature) = &self.signature else { return Err(CatalogRefusal::Unsigned) };
         let signature = Signature::from_base64(signature).map_err(|_| CatalogRefusal::BadSignature)?;
-        sig::verify(&sig::domain::FEDERATION_CATALOGUE, (), std::slice::from_ref(partner_key), &self.canonical_bytes(), &signature)
-            .map(|_| ())
+        trust
+            .verify(&sig::domain::FEDERATION_CATALOGUE, partner, now_ms, &self.canonical_bytes(), &signature)
             .map_err(|_| CatalogRefusal::BadSignature)
     }
 }
@@ -1049,6 +1059,31 @@ mod tests {
         );
     }
 
+    /// **The bound, to the millisecond.** A catalogue may be dated as far before the asking, or after the answer, as the
+    /// client allows, and no further; between the two, however long the answer took. The refusal states the difference.
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn a_catalogue_is_dated_within_the_tolerance_of_its_request() {
+        let (asked, answered) = (1_789_000_000_000, 1_789_000_050_000); // an answer that took 50 s
+        let dated = |issued_at_ms, tolerance| CatalogReply {
+            domain: DomainId::new("alpha.example").unwrap(),
+            for_partner: DomainId::new("beta.example").unwrap(),
+            policy_revision: 1, issued_at_ms, exports: vec![], signature: None,
+        }.is_answer_to(asked, answered, std::time::Duration::from_secs(tolerance));
+        for good in [asked - 30_000, asked - 29_000, asked, asked + 25_000, answered, answered + 29_000, answered + 30_000] {
+            assert_eq!(dated(good, 30), Ok(()), "{good}");
+        }
+        for (bad, clock_ms, says) in [
+            (asked - 30_001, asked, "30001 ms behind"), (asked - 31_000, asked, "31000 ms behind"),
+            (answered + 30_001, answered, "30001 ms ahead of"), (answered + 31_000, answered, "31000 ms ahead of"),
+        ] {
+            let refusal = dated(bad, 30).unwrap_err();
+            assert_eq!(refusal, CatalogRefusal::NotCurrent { issued_at_ms: bad, clock_ms, tolerance_ms: 30_000 });
+            assert!(refusal.to_string().contains(says) && refusal.to_string().contains("allows 30000 ms"), "{refusal}");
+            assert_eq!(dated(bad, 59), Ok(()), "a client that allows more");
+        }
+    }
+
     /// **Every door of the edge asks whom the credential is for**: the auth layer's, the handler's, the combined one and
     /// the catalogue's. Each refusal is counted, and nothing enters the replay window.
     #[test]
@@ -1119,7 +1154,7 @@ mod tests {
         let (beta_sk, beta_vk) = keypair(7);
         let (_, alpha_vk) = keypair(8);
         let (_, other_vk) = keypair(9);
-        let key = |raw: &[u8; 32]| sig::PublicKey::from_bytes(sig::Suite::Ed25519, raw).unwrap();
+        let key = |raw: &[u8; 32]| PartnerKeys::read(TrustBundle::trusting([(DomainId::new("alpha.example").unwrap(), *raw)]));
         let (alpha_vk, other_vk) = (key(&alpha_vk), key(&other_vk));
         let now = 1_789_000_000_000;
         let alpha = DomainId::new("alpha.example").unwrap();
@@ -1128,24 +1163,24 @@ mod tests {
 
         let reply = edge(beta_vk).catalog_for(&presented(&beta_sk, CATALOG_EXPORT, now), now).unwrap();
         assert_eq!((&reply.for_partner, reply.issued_at_ms), (&beta, now));
-        assert_eq!(reply.verify(&alpha, &beta, &alpha_vk), Ok(()));
-        assert_eq!(reply.verify(&alpha, &beta, &other_vk), Err(CatalogRefusal::BadSignature));
-        assert_eq!(CatalogReply { signature: None, ..reply.clone() }.verify(&alpha, &beta, &alpha_vk), Err(CatalogRefusal::Unsigned));
-        assert!(matches!(reply.verify(&gamma, &beta, &alpha_vk), Err(CatalogRefusal::WrongDomain { .. })));
-        assert!(matches!(reply.verify(&alpha, &gamma, &alpha_vk), Err(CatalogRefusal::NotForUs { .. })));
+        assert_eq!(reply.verify(&alpha, &beta, &alpha_vk, now), Ok(()));
+        assert_eq!(reply.verify(&alpha, &beta, &other_vk, now), Err(CatalogRefusal::BadSignature));
+        assert_eq!(CatalogReply { signature: None, ..reply.clone() }.verify(&alpha, &beta, &alpha_vk, now), Err(CatalogRefusal::Unsigned));
+        assert!(matches!(reply.verify(&gamma, &beta, &alpha_vk, now), Err(CatalogRefusal::WrongDomain { .. })));
+        assert!(matches!(reply.verify(&alpha, &gamma, &alpha_vk, now), Err(CatalogRefusal::NotForUs { .. })));
 
         let mut tampered = reply.clone();
         tampered.exports.push("ledger.audit".into());
-        assert_eq!(tampered.verify(&alpha, &beta, &alpha_vk), Err(CatalogRefusal::BadSignature));
+        assert_eq!(tampered.verify(&alpha, &beta, &alpha_vk, now), Err(CatalogRefusal::BadSignature));
         let mut readdressed = reply.clone();
         readdressed.for_partner = gamma.clone();
-        assert!(matches!(readdressed.verify(&alpha, &gamma, &alpha_vk), Err(CatalogRefusal::BadSignature)), "re-addressing a reply breaks its signature");
+        assert!(matches!(readdressed.verify(&alpha, &gamma, &alpha_vk, now), Err(CatalogRefusal::BadSignature)), "re-addressing a reply breaks its signature");
 
         // The same bytes signed by the same key as another record are no catalogue signature.
         let (alpha_sk, _) = keypair(8);
         let elsewhere = sign_as(&sig::domain::FEDERATION_CALL, &SecretKey::ed25519(&alpha_sk), &reply.canonical_bytes());
         let relabelled = CatalogReply { signature: Some(elsewhere.to_base64()), ..reply.clone() };
-        assert_eq!(relabelled.verify(&alpha, &beta, &alpha_vk), Err(CatalogRefusal::BadSignature));
+        assert_eq!(relabelled.verify(&alpha, &beta, &alpha_vk, now), Err(CatalogRefusal::BadSignature));
     }
 
 

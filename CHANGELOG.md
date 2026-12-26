@@ -80,9 +80,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Credentials, catalogues and descriptors are signed in the signing envelope. **There is no mixed mode:** a release before
   3.0 and this one refuse each other's, a 3.0 gateway saying to upgrade the caller, so agree one window with every partner.
   Keys, names, pins and policies stay; the SDKs need no change. Give a staging deployment its own domain name and keys.
-  **A client relies only on a catalogue its partner signed**, for it, within 30 seconds of its request; any other is refused
-  by name and counted (`federation_catalogues_refused`). `FederationEdge::new` takes the domain's signing key and
-  `FederationClient::new` the partner's public key, answering `PartnerKeyUnusable` for one that is no key. **Before the window,
+  **A client relies only on a catalogue its partner signed**, for it, within 30 seconds of its request
+  (`with_clock_tolerance`); any other is refused by name and counted (`federation_catalogues_refused`), and the next gateway is
+  asked. `FederationEdge::new` takes the domain's signing key and
+  `FederationClient::new` the partner's `PartnerTrust` entry, so a key being rotated is accepted beside the new one for
+  catalogues as for calls; an entry without a usable key is `PartnerRefused`. **Before the window,
   every domain needs a signing key and every partner its public half**, a domain that only provides included. A partner with
   no usable key in the trust bundle is refused as `KeyUnusable` rather than for a bad signature. **Source breaks**, each named by the compiler:
   `FederatedCaller` literals, `verify_federated_call`, `verify_federated_credential`, `verify_descriptor`,
