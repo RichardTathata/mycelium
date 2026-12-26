@@ -72,6 +72,7 @@ refs/heads/           # mycelium-wiki git_store.rs: a git branch ref
 
 # ── relative segments matched after a row's prefix has been stripped
 pressure/             # mycelium-tuple-space http.rs: the tail of sys/tuple/{node}/{ns}/pressure/{stage}
+sync/                 # mycelium-tuple-space http.rs: the tail of sys/tuple/{node}/{ns}/sync/{failures,oversized}
 stage/                # mycelium-tuple-space http.rs: the tail of sys/tuple/{node}/{ns}/stage/{stage}/{metric}
 provision/            # agent/http/authz.rs: the tail of agent/{node}/provision/{item}/error
 mycelium.closure/1    # closure.rs: the schema tag printed at the head of an explain --correlation / --closure rendering (X4), not a key
