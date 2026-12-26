@@ -101,7 +101,11 @@ pub fn cap_invoke_kind(namespace: &str, name: &str) -> String {
 pub type ProgressFn = Arc<dyn Fn(u64, u64) + Send + Sync>;
 
 /// What a runtime needs from the node to bring an artifact live.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a field added later breaks no caller: outside this crate, start from
+/// `RuntimeCtx::new(agent, install_token)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct RuntimeCtx {
     pub agent: Arc<GossipAgent>,
     /// The decision trace this install records into, when the provisioner has one (plan I5/I6):
@@ -117,6 +121,14 @@ pub struct RuntimeCtx {
     /// runtime that gives an install state confines a shadow's to `{ns}.shadow`
     /// ([`shadow_namespace`](crate::shadow_namespace)), as the WASM runtime does.
     pub shadow: bool,
+}
+
+impl RuntimeCtx {
+    /// The context of a **real** install under `install_token`, recording into no trace. Assign
+    /// [`shadow`](Self::shadow) for a shadow one.
+    pub fn new(agent: Arc<GossipAgent>, install_token: u64) -> Self {
+        Self { agent, trace: None, install_token, shadow: false }
+    }
 }
 
 /// The decision trace's sink and the stamps every record carries, taken once from the startup

@@ -71,6 +71,10 @@ pub trait LlmBackend: Send + Sync {
 
 /// OpenAI-compatible REST API backend (Claude API, OpenAI, Mistral, Ollama).
 /// Model is baked in at construction — not read from `PromptTemplate`.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a field added later breaks no caller: outside this crate, start from
+/// `OpenAiBackend::new(base_url, api_key, model)` and assign what differs (`docs/guide/deprecations.md` §266).
+#[non_exhaustive]
 pub struct OpenAiBackend {
     pub base_url: String,
     pub api_key:  String,
@@ -96,6 +100,8 @@ impl std::fmt::Debug for OpenAiBackend {
 }
 
 impl OpenAiBackend {
+    /// `model` at `base_url`, sending `api_key` as written, following no redirect. See
+    /// [`with_egress`](Self::with_egress) and [`with_credentials`](Self::with_credentials).
     pub fn new(base_url: impl Into<String>, api_key: impl Into<String>, model: impl Into<String>) -> Self {
         Self {
             base_url: base_url.into(),

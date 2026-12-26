@@ -126,12 +126,13 @@ pub enum BackpressureMode {
     Raise,
     /// `put()` retries with exponential backoff up to the given deadline,
     /// then surfaces the backpressure error.
-///
-/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
-/// `TupleConfig::default()` and assign what differs (`docs/guide/deprecations.md` §266).
     Block(Duration),
 }
 
+/// A tuple space's settings: its namespace, this node's role in it, and its bounds.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `TupleConfig::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct TupleConfig {

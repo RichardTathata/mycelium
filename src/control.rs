@@ -314,7 +314,11 @@ impl std::fmt::Display for ActionId {
 /// One governor's declared contract — §3. What it observes and touches, and the loop-breakers it
 /// commits to. The existing hysteresis and cooldown stay where they are; these are the two that
 /// are new.
+///
+/// `#[non_exhaustive]` since 3.0.0: outside this crate, build one with `ControlSpec::new(…)`, which takes every
+/// promise (`docs/guide/deprecations.md` §266).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ControlSpec {
     /// The governor.
     pub governor: String,
@@ -329,6 +333,21 @@ pub struct ControlSpec {
     pub bound: ConfidenceBound,
     /// Which promises are in force.
     pub profile: Profile,
+}
+
+impl ControlSpec {
+    /// `governor`'s contract for `actuator`. Every field is an argument: each is a promise the governor's author
+    /// makes, so none is filled in here. For the operator's configured bound, [`ConfidenceBound::from_config`].
+    pub fn new(
+        governor: impl Into<String>,
+        actuator: impl Into<String>,
+        spacing_ms: u64,
+        settle_timeout_ms: u64,
+        bound: ConfidenceBound,
+        profile: Profile,
+    ) -> Self {
+        Self { governor: governor.into(), actuator: actuator.into(), spacing_ms, settle_timeout_ms, bound, profile }
+    }
 }
 
 /// **Spacing.** May the actuator be touched again at `now_ms`, given when it was last touched?

@@ -2,7 +2,7 @@
 //! That they keep `#[non_exhaustive]` is checked in the root crate's `tests/settings_types.rs`.
 
 use mycelium_wasm_host::activation_egress::{ProxyLimits, ProxyOptions};
-use mycelium_wasm_host::{FuelPolicy, LibrarianConfig, StemOptions, SupervisionPolicy};
+use mycelium_wasm_host::{FuelPolicy, LibrarianConfig, RuntimeCtx, StemOptions, SupervisionPolicy};
 use std::time::Duration;
 
 #[test]
@@ -27,6 +27,12 @@ fn the_stems_required_choices_are_taken_in_new() {
     let mut keep = SupervisionPolicy::new(mycelium::CapFilter::new("llm", "m"), 2);
     assert_eq!((keep.min_providers, keep.max_providers), (2, None));
     keep.max_providers = Some(3);
+
+    let id = mycelium::NodeId::new("127.0.0.1", 1).unwrap();
+    let agent = std::sync::Arc::new(mycelium::GossipAgent::new(id, mycelium::GossipConfig::default()));
+    let mut install = RuntimeCtx::new(agent, 7);
+    assert!(install.install_token == 7 && install.trace.is_none() && !install.shadow, "a real install unless it says so");
+    install.shadow = true;
 
     let (decl, egress) = (mycelium::EgressDecl::default(), mycelium::EgressPolicy::default());
     let mut proxy = ProxyOptions::new("data/pack", &decl, &egress);

@@ -17,7 +17,8 @@ use mycelium::{
     MandateDecl, NodeCapabilityConfig, PersistenceConfig, PresenceDecl, ServeDecl, SyncMode,
 };
 
-/// Every settings type, by the file that defines it. A new one is added here.
+/// Every settings type, by the file that defines it. A new one whose name ends as [`SETTINGS_NAMES`] do is found without
+/// being added here; one named otherwise is added.
 const SETTINGS: &[(&str, &[&str])] = &[
     (
         "mycelium-core/src/config.rs",
@@ -30,7 +31,8 @@ const SETTINGS: &[(&str, &[&str])] = &[
     ("mycelium-core/src/decision.rs", &["SinkConfig"]),
     ("mycelium-core/src/signal.rs", &["OpacityHint"]),
     ("src/agent/action_evaluator.rs", &["Rule"]),
-    ("src/agent/host_policy.rs", &["HostPolicy"]),
+    ("src/agent/host_policy.rs", &["HostPolicy", "WasiGrants"]),
+    ("src/agent/llm.rs", &["OpenAiBackend"]),
     ("src/agent/state_machine.rs", &["AgentPolicy"]),
     (
         "src/capability_config.rs",
@@ -41,7 +43,7 @@ const SETTINGS: &[(&str, &[&str])] = &[
         ],
     ),
     ("src/consensus.rs", &["ConsensusConfig"]),
-    ("src/control.rs", &["ConfidenceBound"]),
+    ("src/control.rs", &["ConfidenceBound", "ControlSpec"]),
     ("src/declare.rs", &["WatchConfig"]),
     ("src/faults.rs", &["Options"]),
     ("src/federation.rs", &["PartnerTrust"]),
@@ -56,12 +58,147 @@ const SETTINGS: &[(&str, &[&str])] = &[
     ("mycelium-wasm-host/src/activation_egress.rs", &["ProxyLimits", "ProxyOptions"]),
     ("mycelium-wasm-host/src/librarian.rs", &["LibrarianConfig"]),
     ("mycelium-wasm-host/src/provisioner.rs", &["SupervisionPolicy"]),
-    ("mycelium-wasm-host/src/runtime.rs", &["FuelPolicy"]),
+    ("mycelium-wasm-host/src/runtime.rs", &["FuelPolicy", "RuntimeCtx"]),
     ("mycelium-wasm-host/src/stem.rs", &["StemOptions"]),
     ("mycelium-wiki/src/agent.rs", &["WikiConfig", "CuratorBrain"]),
     ("mycelium-wiki/src/git_store.rs", &["GitStoreConfig"]),
     ("mycelium-wiki/src/sink.rs", &["GitMirrorConfig"]),
 ];
+
+/// How a settings type is named. A public struct with public fields named so is marked, or in [`EXEMPT`].
+const SETTINGS_NAMES: &[&str] = &["Config", "Options", "Policy", "Decl", "Limits", "Rules", "Spec", "Backend"];
+
+/// The types named like settings and left unmarked, each with why. An entry that matches none fails the test.
+const EXEMPT: &[(&str, &str, &str)] = &[
+    ("mycelium-core/src/context.rs", "HotConfig", "internal: the node's own runtime-changeable values, built by the agent"),
+    ("src/agent/capauthz.rs", "CapAuthzPolicy", "the content of a signed record in the gossip KV"),
+    ("src/capability_config.rs", "LaneDecl", "closed: a lane is a name and a side, and nothing more"),
+    ("src/capability_config.rs", "RankingDecl", "closed: an attribute and an order"),
+    ("src/federation.rs", "DomainPolicy", "signed content: a revision and the grants it permits"),
+    ("src/mandate/authority.rs", "FreshnessPolicy", "closed: the three terms of the freshness bound, each stated by its author"),
+];
+
+/// The public structs of `source` that have a public field and a settings name, each with whether it is marked.
+fn settings_named(source: &str) -> Vec<(String, bool)> {
+    let lines: Vec<&str> = source.lines().map(str::trim).collect();
+    let mut found = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        let Some(rest) = line.strip_prefix("pub struct ") else { continue };
+        let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        if !SETTINGS_NAMES.iter().any(|s| name.ends_with(s)) {
+            continue;
+        }
+        let has_public_field = match rest.find(['{', '(', ';']).map(|i| rest.as_bytes()[i]) {
+            Some(b';') => false,
+            Some(b'(') => rest.contains("(pub ") || rest.contains(", pub "),
+            // A brace, on this line or, after a `where`, a later one: a field to the item's closing brace.
+            _ => {
+                rest.contains("{ pub ")
+                    || (!rest.ends_with('}') && lines[at + 1..].iter().take_while(|l| **l != "}").any(|l| l.starts_with("pub ")))
+            }
+        };
+        if has_public_field {
+            found.push((name, marked_at(&lines, at)));
+        }
+    }
+    found
+}
+
+/// Every `.rs` file under `dir`.
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|x| x == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// The library crates are found, not listed: the root's `src/`, and each `mycelium-*/` that has a `src/lib.rs`.
+#[test]
+fn a_type_named_like_settings_is_marked_or_exempt() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    rust_files(&root.join("src"), &mut files);
+    let mut crates = 0;
+    for entry in std::fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        let named = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("mycelium-"));
+        if named && path.join("src/lib.rs").is_file() {
+            rust_files(&path.join("src"), &mut files);
+            crates += 1;
+        }
+    }
+    let (mut marked, mut wrong, mut used) = (0, Vec::new(), vec![false; EXEMPT.len()]);
+    for path in &files {
+        let file = path.strip_prefix(root).unwrap().to_str().unwrap().replace('\\', "/");
+        for (name, is_marked) in settings_named(&std::fs::read_to_string(path).unwrap()) {
+            if is_marked {
+                marked += 1;
+            } else if let Some(i) = EXEMPT.iter().position(|(f, n, _)| *f == file && *n == name) {
+                used[i] = true;
+            } else {
+                wrong.push(format!("{file}: `{name}` is named like settings and is not #[non_exhaustive]: mark it, or exempt it here with a reason"));
+            }
+        }
+    }
+    for ((file, name, _), used) in EXEMPT.iter().zip(used) {
+        if !used {
+            wrong.push(format!("{file}: the exemption of `{name}` matches no unmarked type: remove it"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(crates >= 9 && marked >= 40, "the scan read {crates} companion crates and found {marked} marked types: it has stopped seeing them");
+}
+
+/// The scan's own check: what it finds, and what it leaves alone.
+#[test]
+fn the_scan_finds_an_unmarked_settings_type() {
+    let source = "\
+#[derive(Clone)]
+pub struct PlantedConfig {
+    /// Doc.
+    pub a: u8,
+}
+
+#[non_exhaustive]
+pub struct MarkedOptions<'a> {
+    pub a: &'a str,
+}
+
+pub struct InnerPolicy {
+    a: u8,
+}
+
+mod m {
+    pub struct NestedLimits {
+        pub(crate) a: u8,
+        pub b: u8,
+    }
+}
+
+pub struct OneLineSpec { pub a: u8 }
+
+pub struct TupleRules(pub u8);
+
+pub struct UnitBackend;
+
+pub struct Report {
+    pub a: u8,
+}
+";
+    let found = settings_named(source);
+    let found: Vec<(&str, bool)> = found.iter().map(|(n, m)| (n.as_str(), *m)).collect();
+    assert_eq!(found, [("PlantedConfig", false), ("MarkedOptions", true), ("NestedLimits", false), ("OneLineSpec", false), ("TupleRules", false)]);
+}
+
+/// Is the item declared at `lines[at]` under a `#[non_exhaustive]` line of its own: among the attributes and doc lines
+/// above it, up to the blank line or closing brace that ends the item before?
+fn marked_at(lines: &[&str], at: usize) -> bool {
+    lines[..at].iter().rev().take_while(|l| !l.is_empty() && !l.starts_with('}')).any(|l| *l == "#[non_exhaustive]")
+}
 
 /// Is `pub struct {name}` in `source` under a `#[non_exhaustive]` line of its own? `None`: no such struct.
 fn is_non_exhaustive(source: &str, name: &str) -> Option<bool> {
@@ -72,8 +209,7 @@ fn is_non_exhaustive(source: &str, name: &str) -> Option<bool> {
             .is_some_and(|r| r.starts_with([' ', '<', '{', '(', ';']))
     };
     let at = lines.iter().position(|l| declares(l))?;
-    // The attributes and doc lines above it, up to the blank line or closing brace that ends the item before.
-    Some(lines[..at].iter().rev().take_while(|l| !l.is_empty() && !l.starts_with('}')).any(|l| *l == "#[non_exhaustive]"))
+    Some(marked_at(&lines, at))
 }
 
 #[test]
@@ -148,6 +284,17 @@ fn a_type_with_a_default_is_built_by_assignment() {
     node.egress = egress;
     node.topology_policies.insert("g".into(), topology);
     assert!(node.egress.permits_host("a.internal") && !node.egress.permits_host("example.com"));
+}
+
+/// A governor's contract states every promise; nothing is filled in.
+#[test]
+fn a_control_spec_takes_every_promise() {
+    use mycelium::control::{ConfidenceBound, ControlSpec, Profile};
+    let bound = ConfidenceBound::default();
+    let spec = ControlSpec::new("provisioner", "capacity", 1_500, 4_000, bound.clone(), Profile::Observe);
+    assert_eq!((spec.governor.as_str(), spec.actuator.as_str()), ("provisioner", "capacity"));
+    assert_eq!((spec.spacing_ms, spec.settle_timeout_ms), (1_500, 4_000));
+    assert_eq!((spec.bound, spec.profile), (bound, Profile::Observe));
 }
 
 /// Those behind a feature.

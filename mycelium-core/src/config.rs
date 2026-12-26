@@ -1159,6 +1159,9 @@ pub struct PersistenceConfig {
 
 impl PersistenceConfig {
     /// Persistence under `base_path`, everything else as a `[persistence]` table naming only that key has it.
+    ///
+    /// **Writes are then [`SyncMode::Async`]: the last ones can be lost on a power failure**, though acknowledged.
+    /// Assign `sync_mode = SyncMode::Flush` where an acknowledged write must survive one.
     pub fn new(base_path: impl Into<PathBuf>) -> Self {
         Self {
             base_path: base_path.into(),
