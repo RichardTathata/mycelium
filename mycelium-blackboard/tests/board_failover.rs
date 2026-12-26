@@ -365,12 +365,16 @@ async fn a_returning_mirror_retires_facts_completed_during_its_absence() {
     drop(mirror);
     let secondaries = mycelium::CapFilter::new("blackboard", "r1101.secondary");
     wait_for("the primary sees no secondary", || a.capabilities().resolve(&secondaries).is_empty()).await;
+    // A node that asked to sync is replicated to for two `cap_refresh` more. Past that, only its sync can bring what follows.
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
 
     assert_eq!(claim_and_ack(&primary, "done-while-away").await, retired);
     let marker = primary.post(item("posted-while-away"), Bytes::from("posted-while-away")).await.unwrap();
 
     let returning = Blackboard::new(Arc::clone(&b), persist_cfg("r1101", BoardRole::Secondary, &mwal)).await.unwrap();
     wait_for("the snapshot in the returning mirror's WAL", || wal_holds(&mwal, "posted-while-away")).await;
+    // The sync applies what it brings before it retires what was completed.
+    wait_for("the sync to retire the completed fact", || returning.mirror_retired() == 1).await;
     assert!(!returning.is_primary());
     primary.shutdown().await;
     a.shutdown().await;

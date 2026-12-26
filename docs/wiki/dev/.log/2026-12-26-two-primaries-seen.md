@@ -18,4 +18,7 @@
 - **A node's own old `primary` advertisement kept a mirror from being sent anything**: `mirrors()` leaves out a node that seems
   to be a primary. A node takes back what its earlier life advertised as it starts.
 - **A mirror of the other side of a split** has to be restarted (tuple space) to hold what the kept side stored before.
+- **A fact in a mirror's log does not show that its sync ran**: a node that asked to sync is replicated to for two
+  `cap_refresh` more, so a mirror back within that gets new facts before its sync has retired the completed ones. If the primary
+  dies then, the mirror serves a completed fact again (at-least-once; for the redesign). A test waits for `mirror_retired()`.
 - Pages: `docs/operations/companions.md`, both feature pages, [companions/tuple-space](../companions/tuple-space.md).
