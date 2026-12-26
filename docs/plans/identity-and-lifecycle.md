@@ -3743,7 +3743,9 @@ Items found while building a row that the row does not own. Each names its home,
     power, which closes nothing: the caller times out, and neither frame is counted, since a node cannot tell what its peer
     read. The first call to a peer whose *host* was away, when every node's dials timed out: each leaves the frame to the
     others (`left_to_relays`) until one connects. And a peer whose port refuses only this node: its calls wait for this node's
-    own dial until the peer would have been declared dead (29 s at the defaults), then go by relay. The evidence, with its bounds:
+    own dial until the peer would have been declared dead (29 s at the defaults), then go by relay. **In a fleet larger than the forwarding set** (eight at that size): a call to a peer in no
+    node's set, a newcomer above all, floods to nodes that cannot hand it over, and ends uncounted. With one relay and
+    providers joining one by one, 30 of 60 first calls were lost, all from the eighth provider on (2026-12-26). The evidence, with its bounds:
     [what-is-proven](../operations/what-is-proven.md#requests-and-replies-reach-a-restarted-peer).
 - **O3 · Refusing an unsigned call from a certificate holder** *(**built 2026-12-20, closed on evidence below**, scheduled by the maintainer for v2.44.0; I1's "then refused"; `deprecations.md` §87, closed by §242)*. A `token:` principal with
   a client certificate on record calling without `cs` is counted (`gateway_actions_unsigned`, `provider_actions_unsigned`)

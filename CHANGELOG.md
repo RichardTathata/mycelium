@@ -78,13 +78,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **A request or a reply to a peer that restarted reaches it, in a fleet of any size** (2026-12-26, #746, #817, #990;
+- **A request or a reply to a peer that restarted reaches it** (2026-12-26, #746, #817, #990;
   identity-and-lifecycle §9 O2). At default settings such calls were lost for 2 to 8 s after a restart. A writer now sees its
   peer close the connection and writes the frame on a new one; a frame addressed to a peer that was down dials again after
   about 100 ms, and at gaps that grow to a second, whatever is left of the reconnect backoff; and a node with no route to a
   caller, a seed or one just restarted, holds its reply up to 10 s for one, and a request while its caller waits. Nothing
   already written is sent again, and a frame the relays were given is not also queued for the peer, where its next process
   could run it a second time. A peer whose host does not answer at all is left to the relays until a dial gets through.
+  Tested in fleets of two to six, where every node forwards to every other. Past about nine nodes a call to a peer that is in
+  no node's forwarding set yet, a newcomer above all, can still be lost until a health tick, and no counter names it.
 - **A health tick no longer closes a healthy connection in a small fleet** (#990). With every member already a forwarding
   target, each tick evicted one writer and opened it again, and lost the call it carried. A peer that does leave the
   forwarding set now gets what was already accepted for it.
