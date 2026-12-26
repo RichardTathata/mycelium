@@ -1289,7 +1289,7 @@ mod tests {
         let leaf_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut leaf_p = rcgen::CertificateParams::new(vec![]).unwrap();
         leaf_p.subject_alt_names = sans;
-        let leaf = leaf_p.signed_by(&leaf_key, &ca, &ca_key).unwrap();
+        let leaf = leaf_p.signed_by(&leaf_key, &rcgen::Issuer::from_params(&ca_p, &ca_key)).unwrap();
         let (ca_path, cert_path, key_path) = (dir.join(format!("{tag}-ca.pem")), dir.join(format!("{tag}-gw.pem")), dir.join(format!("{tag}-gw.key")));
         std::fs::write(&ca_path, ca.pem()).unwrap();
         std::fs::write(&cert_path, leaf.pem()).unwrap();
@@ -1491,7 +1491,7 @@ mod tests {
         let leaf_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut leaf_p = rcgen::CertificateParams::new(vec![]).unwrap();
         leaf_p.subject_alt_names = vec![rcgen::SanType::IpAddress("127.0.0.1".parse().unwrap())];
-        let leaf = leaf_p.signed_by(&leaf_key, &ca, &ca_key).unwrap();
+        let leaf = leaf_p.signed_by(&leaf_key, &rcgen::Issuer::from_params(&ca_p, &ca_key)).unwrap();
         let (cert, key) = (dir.join("gw.pem"), dir.join("gw.key"));
         std::fs::write(&cert, leaf.pem()).unwrap();
         std::fs::write(&key, leaf_key.serialize_pem()).unwrap();

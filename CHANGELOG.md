@@ -60,6 +60,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
 
+### Changed
+
+- **Certificates are issued with rcgen 0.14** (0.13.2 → 0.14.12, 2026-12-26). Nothing changes for a user, so there is no
+  upgrade note: every certificate and CA key file is byte for byte what 0.13 wrote for the same key, serial and dates
+  (pinned in `mycelium-core/tests/fixtures/certs/`), and certificates already issued stay valid.
+
 ### Fixed
 
 - **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
