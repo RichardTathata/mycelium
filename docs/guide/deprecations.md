@@ -12379,10 +12379,13 @@ application's own, and check it with `sig::verify_app`.
   `BodyNotBound`. The catalogue request has no body and carries none.
 - **A client relies only on a catalogue its partner signed.** `FederationClient::new` takes the partner's
   `PartnerTrust` entry, as a trust bundle holds it: its key, a retiring key until its deadline, and its TLS pins. It answers
-  `PartnerRefused` for a key that is none, for this domain's own, and for a revoked entry; `with_partner_key` is gone. An unsigned catalogue is
+  `PartnerRefused` for a key that is none, for this domain's own, and for a revoked entry; `with_partner_key` is gone,
+  and so is `with_tls_pins`: the pins are the entry's `tls_spki_sha256`, so no later call can drop them. An unsigned catalogue is
   `ClientError::Catalogue(Unsigned)`, one signed by another key `BadSignature`, one filtered for another domain `NotForUs`,
   one from another domain, reported before as `Transport`, `WrongDomain`. Each is counted in
   `federation_catalogues_refused` on `GET /stats` and the partner's next gateway is asked; with none good the link is down. There is no opt-out.
+- **Every failed connect takes the link down**, and an HTTP error or a reply that is no catalogue sends the client to the next
+  gateway too. The answer returned is the most telling one of all.
 - **An edge has a signing key.** `FederationEdge::new` takes it; `with_signing_key` and `signs_catalogue` are gone.
   `fed.catalogue_signed` is met by any edge or client.
 - **A signed catalogue must be an answer to the request.** One dated more than 30 seconds before the client asked, or after
@@ -12423,7 +12426,8 @@ calls.require_body_binding = true;
 verify_federated_call(&credential, &signature_bytes, export, body, &bundle, &policy, &calls, now)?;
 reply.verify(&partner, &us, &key_bytes)?;
 let edge = FederationEdge::new(domain, exports, policy, bundle, calls).with_signing_key(our_key);
-let client = FederationClient::new(origin, principal, our_key, partner, endpoints, 4, freshness).with_partner_key(key_bytes);
+let client = FederationClient::new(origin, principal, our_key, partner, endpoints, 4, freshness)
+    .with_partner_key(key_bytes).with_tls_pins(pins);
 
 // after
 let credential = FederatedCaller {
@@ -12435,7 +12439,9 @@ let trust = PartnerKeys::read(bundle);                         // once: it reads
 verify_federated_call(&credential, &signature, &this_domain, export, body, &trust, &policy, &calls, now)?;
 reply.verify(&partner, &us, &trust, now)?;
 let edge = FederationEdge::new(domain, our_key, exports, policy, bundle, calls);
-let client = FederationClient::new(origin, principal, our_key, PartnerTrust::new(partner, key_bytes), endpoints, 4, freshness)?;
+let mut entry = PartnerTrust::new(partner, key_bytes);         // or the partner's entry in your bundle, which has both
+entry.tls_spki_sha256 = pins;
+let client = FederationClient::new(origin, principal, our_key, entry, endpoints, 4, freshness)?;
 ```
 
 `PresentedCall::signature_bytes` is `PresentedCall::read_signature`. A signer outside this library builds the bytes in

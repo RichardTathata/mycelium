@@ -627,16 +627,7 @@ async fn run_probe() {
         signing: signing.clone(),
         http: reqwest::Client::new(),
     };
-    let mut client = FederationClient::new(
-        origin,
-        principal,
-        signing,
-        mycelium::federation::PartnerTrust::new(partner, hex32(&must("FED_PARTNER_KEY"))),
-        endpoints,
-        env_or("FED_SLOTS", "2").parse().expect("FED_SLOTS"),
-        Duration::from_secs(env_or("FED_FRESHNESS_SECS", "60").parse().expect("FED_FRESHNESS_SECS")),
-    )
-    .unwrap_or_else(|e| refuse(&format!("FED_PARTNER_KEY: {e}")));
+    let mut entry = mycelium::federation::PartnerTrust::new(partner, hex32(&must("FED_PARTNER_KEY")));
     // The partner's gateways serve HTTPS on their node identity; pin each one's SPKI, as the
     // partner publishes them (`fed.pinned`). The `pki` role writes one `.pin` per gateway.
     if let Some(dir) = env("FED_PINS_DIR") {
@@ -654,8 +645,18 @@ async fn run_probe() {
             .timeout(Duration::from_secs(30))
             .build()
             .expect("pinned HTTP client");
-        client = client.with_tls_pins(pins);
+        entry.tls_spki_sha256 = pins;
     }
+    let client = FederationClient::new(
+        origin,
+        principal,
+        signing,
+        entry,
+        endpoints,
+        env_or("FED_SLOTS", "2").parse().expect("FED_SLOTS"),
+        Duration::from_secs(env_or("FED_FRESHNESS_SECS", "60").parse().expect("FED_FRESHNESS_SECS")),
+    )
+    .unwrap_or_else(|e| refuse(&format!("FED_PARTNER_KEY: {e}")));
     let client = Arc::new(client);
     let app = Router::new()
         .route("/ready", get(|| async { "ok" }))

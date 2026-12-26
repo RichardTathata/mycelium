@@ -30,7 +30,8 @@ This feature is turned on in code.
   `CallPolicy` that sets `max_in_flight_per_partner`. Any edge and any client
   meets `fed.body_bound` and `fed.catalogue_signed`: neither can be built otherwise.
 - [`with_federation_clients`](../../src/agent/mod.rs): one client per partner, each with its pins and the partner's key.
-- [`with_tls_pins`](../../src/federation/client.rs): the partner's TLS key pinned from the trust bundle.
+- [`PartnerTrust`](../../src/federation.rs): the partner's entry, which its client is built from, with its TLS key pinned in
+  `tls_spki_sha256`.
 - [`egress`](../reference/configuration.md#egress): `allow_hosts` names every partner endpoint's host.
 - [`SECURE_MULTI_DOMAIN`](../../src/agent/guarantee.rs): the required set, rev 4 (rev 2 added `gw.extra_routes_auth`, SR1; rev 3 the capability host's three `host.*` ids and the stem's two `stem.activation_*` ids, SR3; rev 4 `host.install_namespaced`, #1076). Attach the edge and the clients
   **before** `start()`: under this profile — and only this one — one attached after it is ignored with a warning, and

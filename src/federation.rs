@@ -296,12 +296,8 @@ impl TrustBundle {
     /// itself is refused before any byte is sent (`PartnerLink::admit`), and it is the reason this
     /// returns the same emptiness for *unknown*, *revoked* and *unpinned*: a transport anchor is
     /// not the place to express revocation, and a second place to express it is a second place to
-    /// get it wrong. See [`FederationClient::with_tls_pins`](crate::federation::client::FederationClient::with_tls_pins)
-    /// for the wiring, which is one line:
-    ///
-    /// ```ignore
-    /// let client = FederationClient::new(..).with_tls_pins(bundle.tls_pins_for(&partner).to_vec());
-    /// ```
+    /// get it wrong. A [`FederationClient`](crate::federation::client::FederationClient) takes its pins from the partner's
+    /// entry, not from here, and there is none for a revoked one.
     pub fn tls_pins_for(&self, domain: &DomainId) -> &[[u8; 32]] {
         match self.entry(domain) {
             Some(p) if !p.revoked => &p.tls_spki_sha256,

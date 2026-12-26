@@ -201,10 +201,9 @@ Call one from another domain:
 
 ```rust
 let client = FederationClient::new(beta, "svc/billing", beta_signing_key,
-    PartnerTrust::new(alpha.clone(), alpha_public_key),   // only a catalogue alpha signed, for us, is relied on
+    alpha_entry,                          // alpha's PartnerTrust in our bundle: its signing key, and its TLS pins
     vec![GatewayEndpoint { id: "gw-1".into(), base_url: "https://alpha-gw-1:8443".into() }],
-    /* slots per partner */ 4, /* catalogue freshness */ Duration::from_secs(60))?
-    .with_tls_pins(bundle.tls_pins_for(&alpha).to_vec()); // and require the endpoint to be alpha's
+    /* slots per partner */ 4, /* catalogue freshness */ Duration::from_secs(60))?;
 let granted = client.connect().await?;                       // the catalogue is the grant
 let reply = client.call("invoice.submit", text, Repeatability::AtMostOnce).await?;
 ```
@@ -307,7 +306,8 @@ is far larger than the bilateral one) or an exchange of private CAs (more machin
 let pin = federation::pinning::ed25519_spki_sha256(&partner_identity_key);
 
 bundle.pin_tls(&alpha, pin);                                  // beside the signing key
-let client = FederationClient::new(..).with_tls_pins(bundle.tls_pins_for(&alpha).to_vec());
+let alpha_entry = bundle.partners.iter().find(|p| p.domain == alpha).expect("a known partner").clone();
+let client = FederationClient::new(beta, "svc/billing", beta_signing_key, alpha_entry, endpoints, 4, freshness)?;
 ```
 
 The field is a **list**, for the reason key rotation is a list: one pin makes a TLS key change a flag

@@ -72,8 +72,10 @@ prints each decision and asserts none, so its checks are the tests, `three_domai
   (`Unsigned`), signed by another key (`BadSignature`), from or for another domain, dated further before the client
   asked, or after the answer came, than its clock tolerance (`NotCurrent`), or of an older policy revision than one already accepted
   (`StaleRevision`) is refused by that name, is counted in `federation_catalogues_refused` on `GET /stats`,
-  and sends the client to the partner's next gateway; with no good one the link is down. A reply that is no catalogue at all
-  is a transport error, not counted here. No setting relaxes it, and no edge exists without a signing key. Within the
+  and sends the client to the partner's next gateway. So does an HTTP error, and a reply that is no catalogue at all; neither
+  is counted here. With no good catalogue the link is down, and the answer is the first of the most telling kind: a refused
+  catalogue, an HTTP error, a reply that is no catalogue, no reply. A gateway with a TLS key that is not pinned ends the
+  search at once. No setting relaxes it, and no edge exists without a signing key. Within the
   tolerance an earlier catalogue of the same revision can be served again.
 - **A domain changes its signing key without an outage.** An entry accepts the old key beside the new one until a deadline,
   for the partner's credentials and its catalogues alike ([the order of

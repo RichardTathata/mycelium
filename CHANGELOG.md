@@ -82,7 +82,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Keys, names, pins and policies stay; the SDKs need no change. Give a staging deployment its own domain name and keys.
   **A client relies only on a catalogue its partner signed**, for it, within 30 seconds of its request
   (`with_clock_tolerance`); any other is refused by name and counted (`federation_catalogues_refused`), and the next gateway is
-  asked. `FederationEdge::new` takes the domain's signing key and
+  asked, as it is after an HTTP error or a reply that is no catalogue. A failed connect always takes the link down. The TLS
+  pins are the entry's: `with_tls_pins`, which an empty list turned into no pinning, is gone. `FederationEdge::new` takes the domain's signing key and
   `FederationClient::new` the partner's `PartnerTrust` entry, so a key being rotated is accepted beside the new one for
   catalogues as for calls; an entry without a usable key is `PartnerRefused`. **Before the window,
   every domain needs a signing key and every partner its public half**, a domain that only provides included. A partner with

@@ -218,12 +218,9 @@ pub struct FederationClient {
     /// The transport anchor (item 2 row 11). Empty: no pinning, and `http://` endpoints are read by
     /// anyone on the path. Non-empty: only an endpoint holding one of these keys is talked to.
     ///
-    /// Held here rather than only inside `http` because **two builder methods rebuild the client**,
-    /// and a setting that lives only in the built object is a setting the next builder call drops.
-    /// `the_builder_order_does_not_decide_whether_tls_is_pinned` is the gate on that.
+    /// The partner entry's, set once. Held here rather than only inside `http` because [`Self::with_timeouts`] builds
+    /// that anew, and a setting that lives only in the built object is one the next builder call drops.
     tls_pins: Vec<[u8; 32]>,
-    connect_timeout: Duration,
-    request_timeout: Duration,
     http: reqwest::Client,
     /// The outbound allow-list this client is held to (`report.egress`, plan §8). Unset: allow all
     /// — the agent sets its own policy on a client it is handed ([`Self::set_egress`]), and a client
@@ -353,7 +350,10 @@ impl FederationClient {
     ///   other domain accepts one.
     /// - `key` is the public half of that domain's signing key: only a catalogue it signed is relied on, so without a
     ///   usable one there is no client. `retiring` is accepted beside it until its deadline, so a partner can change keys.
-    /// - `tls_spki_sha256` are the pins, as [`Self::with_tls_pins`] sets them.
+    /// - `tls_spki_sha256` are the pins. With any, the partner's certificate is trusted **only** if its
+    ///   `SubjectPublicKeyInfo` hashes to one of them, no certificate authority is consulted, and an `http://` endpoint is
+    ///   refused ([`TlsRefusal::PlaintextEndpoint`]). With none there is no pinning. Nothing changes them after this. See
+    ///   [`crate::federation::pinning`] for what a completed handshake proves and how to compute the value.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         origin: DomainId,
@@ -386,8 +386,6 @@ impl FederationClient {
             clock_tolerance: super::call::DEFAULT_SKEW_TOLERANCE,
             endpoints,
             credential_lifetime: Duration::from_secs(60),
-            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
-            request_timeout: DEFAULT_REQUEST_TIMEOUT,
             http: http_client(DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, &tls_pins),
             tls_pins,
             egress: std::sync::OnceLock::new(),
@@ -443,39 +441,8 @@ impl FederationClient {
     /// blackholed partner never refuses, and an unbounded wait cannot produce the `DeliveryUnknown`
     /// the contract promises.
     pub fn with_timeouts(mut self, connect: Duration, request: Duration) -> Self {
-        self.connect_timeout = connect;
-        self.request_timeout = request;
-        self.rebuild_http();
+        self.http = http_client(connect, request, &self.tls_pins);
         self
-    }
-
-    /// Dial this partner over TLS terminated by a key the trust bundle pins (item 2 row 11).
-    ///
-    /// ```ignore
-    /// let client = FederationClient::new(..).with_tls_pins(bundle.tls_pins_for(&partner).to_vec());
-    /// ```
-    ///
-    /// With pins set, the partner's certificate is trusted **only** if its `SubjectPublicKeyInfo`
-    /// hashes to one of them — no certificate authority is consulted, because this design has none
-    /// to consult. See [`crate::federation::pinning`] for why the bundle is the anchor, what a
-    /// completed handshake does and does not prove, and how to compute the value.
-    ///
-    /// An empty list is *no pinning*, and leaves the client exactly as it was. A **non-empty** list
-    /// makes an `http://` endpoint a refusal rather than a plaintext call: see
-    /// [`TlsRefusal::PlaintextEndpoint`].
-    pub fn with_tls_pins(mut self, pins: Vec<[u8; 32]>) -> Self {
-        self.tls_pins = pins;
-        self.rebuild_http();
-        self
-    }
-
-    /// Rebuild the HTTP client from every setting that shapes it.
-    ///
-    /// One function, called by both setters, because the alternative — each setter building from
-    /// its own arguments — made the result depend on the order they were called in, and dropped
-    /// whichever setting was applied first.
-    fn rebuild_http(&mut self) {
-        self.http = http_client(self.connect_timeout, self.request_timeout, &self.tls_pins);
     }
 
     /// The first endpoint that pinning cannot protect: pins are configured and the URL is
@@ -497,7 +464,7 @@ impl FederationClient {
     }
 
     /// Whether this client dials its partner only over TLS terminated by a pinned key
-    /// ([`Self::with_tls_pins`]) — what the guarantee `fed.pinned` reads (adopter-surface Y7).
+    /// (its entry's `tls_spki_sha256`) — what the guarantee `fed.pinned` reads (adopter-surface Y7).
     pub fn tls_pinned(&self) -> bool {
         !self.tls_pins.is_empty()
     }
@@ -580,11 +547,20 @@ impl FederationClient {
     }
 
     /// Fetch the catalogue from the first gateway that answers, and bring the link to `Ready`.
-    /// Returns the exports this domain has been granted. A gateway whose catalogue is refused is counted and the next is
-    /// asked; the first such refusal is the answer only when none is good. A transport failure on every gateway
-    /// leaves the link `Down`; a refusal (revoked, untrusted, expired) leaves it `Down` too and
-    /// says why.
+    /// Returns the exports this domain has been granted. A gateway whose catalogue is refused is counted, and the next is
+    /// asked; so it is after an HTTP error, a reply that is no catalogue, or silence. When none is good the answer is the
+    /// first of the most telling kind, in that order. A key that is not pinned ends the search. **Every error leaves the
+    /// link `Down`.**
     pub async fn connect(&self) -> Result<Vec<String>, ClientError> {
+        let answer = self.fetch_catalogue().await;
+        if answer.is_err() {
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).link.disconnected();
+        }
+        answer
+    }
+
+    /// [`Self::connect`], leaving the link as it was on an error.
+    async fn fetch_catalogue(&self) -> Result<Vec<String>, ClientError> {
         if let Some(ep) = self.insecure_endpoint() {
             return Err(ClientError::Tls(TlsRefusal::PlaintextEndpoint {
                 gateway: ep.id.clone(),
@@ -594,12 +570,17 @@ impl FederationClient {
         // Discovery is this domain's own act — *what may we see?* — not any one caller's, so it
         // carries the configured principal even when a call made through it will not.
         let presented = self.present(&self.principal, CATALOG_EXPORT, None);
-        let mut last: Option<ClientError> = None;
-        let mut refused: Option<ClientError> = None;
+        // What to answer when no gateway's catalogue is good, and how telling it is.
+        let mut worst: Option<(u8, ClientError)> = None;
+        let mut passed_over = |telling: u8, why: ClientError| {
+            if worst.as_ref().is_none_or(|(t, _)| telling > *t) {
+                worst = Some((telling, why));
+            }
+        };
         for gw in &self.endpoints {
             if !self.egress_permits(&gw.base_url) {
                 // Refused locally: the policy does not permit the host, so nothing is dialled.
-                last = Some(ClientError::Egress { gateway: gw.id.clone(), base_url: gw.base_url.clone() });
+                passed_over(0, ClientError::Egress { gateway: gw.id.clone(), base_url: gw.base_url.clone() });
                 continue;
             }
             let url = format!("{}{}", gw.base_url, CATALOG_PATH);
@@ -611,14 +592,13 @@ impl FederationClient {
                     // this domain does not pin is either the partner having rotated without saying
                     // so, or not the partner. Moving quietly to the next gateway would turn an
                     // authentication failure into a latency blip in a log nobody reads.
-                    self.state.lock().unwrap_or_else(|e| e.into_inner()).link.disconnected();
                     return Err(ClientError::Tls(TlsRefusal::PinMismatch {
                         gateway: gw.id.clone(),
                         presented: pin_mismatch(&e).map(|m| crate::federation::pinning::hex32(&m.presented)),
                     }));
                 }
                 Err(e) => {
-                    last = Some(ClientError::Outcome(CallOutcome::DeliveryUnknown {
+                    passed_over(0, ClientError::Outcome(CallOutcome::DeliveryUnknown {
                         attempted_via: vec![gw.id.clone()],
                         reason: e.to_string(),
                     }));
@@ -626,25 +606,34 @@ impl FederationClient {
                 }
             };
             let status = resp.status().as_u16();
-            let body = resp.text().await.map_err(|e| refused.take().unwrap_or(ClientError::Transport(e.to_string())))?;
+            let body = match resp.text().await {
+                Ok(b) => b,
+                Err(e) => {
+                    passed_over(1, ClientError::Transport(e.to_string()));
+                    continue;
+                }
+            };
             if status != 200 {
                 let message = serde_json::from_str::<serde_json::Value>(&body)
                     .ok()
                     .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
                     .unwrap_or(body);
-                let err = refused.take().unwrap_or(ClientError::Refused { status, code: None, message });
-                self.state.lock().unwrap_or_else(|e| e.into_inner()).link.disconnected();
-                return Err(err);
+                passed_over(2, ClientError::Refused { status, code: None, message });
+                continue;
             }
-            let reply: CatalogReply =
-                serde_json::from_str(&body).map_err(|e| refused.take().unwrap_or(ClientError::Transport(format!("catalogue reply: {e}"))))?;
+            let reply: CatalogReply = match serde_json::from_str(&body) {
+                Ok(r) => r,
+                Err(e) => {
+                    passed_over(1, ClientError::Transport(format!("catalogue reply: {e}")));
+                    continue;
+                }
+            };
             let now = now_ms();
             let good = reply
                 .verify(&self.partner, &self.origin, &self.trust, now)
                 .and_then(|()| reply.is_answer_to(presented.issued_at_ms, now, self.clock_tolerance));
             if let Err(why) = good {
-                let why = self.refuse_catalogue(&gw.id, why);
-                refused.get_or_insert(why);
+                passed_over(3, self.refuse_catalogue(&gw.id, why));
                 continue;
             }
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -657,8 +646,7 @@ impl FederationClient {
                 && reply.policy_revision < seen
             {
                 drop(s);
-                let why = self.refuse_catalogue(&gw.id, CatalogRefusal::StaleRevision { seen, offered: reply.policy_revision });
-                refused.get_or_insert(why);
+                passed_over(3, self.refuse_catalogue(&gw.id, CatalogRefusal::StaleRevision { seen, offered: reply.policy_revision }));
                 continue;
             }
             s.highest_revision = Some(reply.policy_revision);
@@ -676,8 +664,7 @@ impl FederationClient {
             s.last_catalogue = Some(reply.exports.clone());
             return Ok(reply.exports);
         }
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).link.disconnected();
-        Err(refused.or(last).unwrap_or(ClientError::Transport("no gateway configured".to_string())))
+        Err(worst.map_or_else(|| ClientError::Transport("no gateway configured".to_string()), |(_, why)| why))
     }
 
     /// Mark the link down: discovery is forgotten, and the next call is refused with no HTTP until

@@ -273,7 +273,7 @@ the choice is recorded rather than defaulted:
 | **Pin the SPKI in the bundle** | **Chosen.** The anchor is the decision the operator already made, nothing new is distributed, and a compromise costs one endpoint rather than a namespace. It is also this record's own rule for descriptors, one layer down: *the bundle decides which key, never the document.* |
 
 `PartnerTrust::tls_spki_sha256` is a **list** (`pin_tls`/`unpin_tls`), for the reason `retiring` is: one pin
-makes a TLS key change a flag day. `FederationClient::with_tls_pins` installs a rustls verifier whose entire
+makes a TLS key change a flag day. A `FederationClient` built from an entry with pins has a rustls verifier whose entire
 trust decision is that list — no chain, no name, no expiry, because there is no authority here to check them
 against. Two refusals, both meaning **nothing was sent**, and neither a `DeliveryUnknown` (which would say *it
 may have run* and bar an at-most-once caller from retrying): `Tls(PinMismatch)` and `Tls(PlaintextEndpoint)`,

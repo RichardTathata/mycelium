@@ -98,13 +98,14 @@ attaching it to the node is what turns on `/gateway/federation/*` — and with i
 TypeScript verbs, which have no other way to reach a partner.
 
 ```rust
+// The partner's entry in your trust bundle. It must be there: a partner you do not know has none.
+let entry = bundle.partners.iter().find(|p| p.domain == partner_domain).expect("a known partner").clone();
 let client = FederationClient::new(
     our_domain.clone(), "svc/discovery", our_signing_key,
-    PartnerTrust::new(partner_domain.clone(), partner_public_key),   // only a catalogue it signed is relied on
+    entry,                                                  // its key, its TLS pins: only a catalogue it signed is relied on
     vec![GatewayEndpoint { id: "gw-1".into(), base_url: "https://gw1.partner.example".into() }],
     /* slots per partner */ 2, Duration::from_secs(60),
-)?                                                          // no usable partner key, no client: the error names the partner
-.with_tls_pins(bundle.tls_pins_for(&partner_domain).to_vec());
+)?;                                                         // no usable partner key, no client: the error names the partner
 
 let agent = agent.with_federation_clients([Arc::new(client)]);   // before start(), like the edge
 ```
@@ -237,10 +238,14 @@ publish `federation::pinning::ed25519_spki_sha256(&identity_key)` instead. The v
 **Your side — pin it and require https.**
 
 ```rust
-bundle.pin_tls(&partner_domain, pin);                     // beside their signing key
-let client = FederationClient::new(..)
-    .with_tls_pins(bundle.tls_pins_for(&partner_domain).to_vec());
+bundle.pin_tls(&partner_domain, pin);                     // beside their signing key, before the client is built
+let entry = bundle.partners.iter().find(|p| p.domain == partner_domain).expect("a known partner").clone();
+let client = FederationClient::new(our_domain, "svc/discovery", our_signing_key, entry, endpoints, 2, freshness)?;
+assert!(client.tls_pinned());                             // an entry without a pin gives a client without one
 ```
+
+The pins are read from the entry when the client is built, and nothing changes them after: `pin_tls` and `unpin_tls` take
+effect at the next build, so restart the gateways that hold a client.
 
 Send the pin over a channel that is not the link you are securing (the same call anyone would make
 about a signing key), and **verify it with the partner before installing it** — a pin accepted from
@@ -254,9 +259,9 @@ Once pins are set, an `http://` endpoint for that partner is refused rather than
 The pin list is a list for this reason. In order:
 
 1. The partner generates the new key and publishes its pin **before** using it.
-2. Every counterparty runs `bundle.pin_tls(&partner, new_pin)` — both pins now verify.
+2. Every counterparty runs `bundle.pin_tls(&partner, new_pin)` and rebuilds its client — both pins now verify.
 3. The partner swaps its endpoint to the new key. Nothing is refused, on either side.
-4. Every counterparty runs `bundle.unpin_tls(&partner, &old_pin)`. **The window is not closed until
+4. Every counterparty runs `bundle.unpin_tls(&partner, &old_pin)` and rebuilds its client. **The window is not closed until
    this step runs** — until then the retired key still opens a connection.
 
 Doing 3 before 2 is the outage: every counterparty refuses the endpoint with `Tls(PinMismatch)`, and
@@ -314,10 +319,13 @@ places. Revocation, below, covers both — a revoked partner's pins stop being r
 ```rust
 bundle.revoke(&partner_domain);   // trust side
 edge.revoke(&partner_domain);     // grant side
+client.revoke();                  // calls out: the client for that partner
 ```
 
-Do **both**. Revoking trust stops you accepting their credentials; revoking the grant stops you
-serving them. Either alone leaves half the relationship live.
+Do **all three**. Revoking trust stops you accepting their credentials; revoking the grant stops you
+serving them; revoking the client stops you calling them. A client keeps its own copy of the entry it was
+built from, so the bundle does not reach it. After `client.revoke()` no call is admitted, whatever the partner answers.
+A client built later from the revoked entry is refused (`PartnerRefused::Revoked`).
 
 `is_revoked` is the check to assert in a post-change smoke test.
 
@@ -426,7 +434,7 @@ its side of the edge is set the way this runbook describes (adopter-surface Y7).
 | Guarantee | On | Met by |
 |---|---|---|
 | `fed.domain_enforced` | every member | `domain_profile = "enforced"`: TLS required, SWIM off (its datagrams are unauthenticated UDP) |
-| `fed.pinned` | a node with clients | `FederationClient::with_tls_pins` on every client — [Encrypting the link](#encrypting-the-link-tls-pinning) |
+| `fed.pinned` | a node with clients | a TLS pin in the partner entry of every client — [Encrypting the link](#encrypting-the-link-tls-pinning) |
 | `fed.body_bound` | a node with an edge | the edge itself: every edge requires it |
 | `fed.partner_slots` | a node with an edge | `CallPolicy::max_in_flight_per_partner > 0` — [Bounding what a partner can send you](#bounding-what-a-partner-can-send-you) |
 | `fed.caller_named` | a gateway with clients | a gateway credential model, so a call names the local caller, not `anonymous` (`gw.not_open`'s check, restated) |

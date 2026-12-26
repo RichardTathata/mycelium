@@ -1284,12 +1284,12 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           }),
         g("fed.pinned", 1, "federation", Node,
           "every federation client dials its partner only over TLS terminated by a key the trust bundle pins (an `http://` endpoint is then refused, never called in the clear)",
-          "`FederationClient::with_tls_pins` on every client, from `TrustBundle::tls_pins_for`",
+          "a TLS pin (`PartnerTrust::tls_spki_sha256`) in the partner entry every client is built from",
           &["federation::client::FederationClient::call_as (insecure_endpoint)", "federation::pinning::PinnedServerVerifier"], "docs/operations/federation.md",
           fed_client_role,
           |c| {
               #[cfg(all(feature = "gateway", feature = "tls"))]
-              { match first_client_missing(c, |cl| (!cl.tls_pinned()).then_some("`with_tls_pins` on a federation client (empty: no pinning, and an `http://` endpoint is read by anyone on the path)")) {
+              { match first_client_missing(c, |cl| (!cl.tls_pinned()).then_some("a TLS pin (`tls_spki_sha256`) in a federation client's partner entry (none: no pinning, and an `http://` endpoint is read by anyone on the path)")) {
                   None => Resolution::Enforced,
                   Some(missing) => Resolution::NotConfigured { missing },
               } }
@@ -2020,12 +2020,13 @@ mod tests {
             TrustBundle::trusting([(beta.clone(), key(2).verifying_key().to_bytes())]),
             CallPolicy { max_in_flight_per_partner: if drop == FedDrop::Slots { 0 } else { 4 }, ..CallPolicy::default() },
         );
-        let mut client = FederationClient::new(
-            alpha, "alpha-gw", key(1), crate::federation::PartnerTrust::new(beta.clone(), key(2).verifying_key().to_bytes()),
+        let mut entry = crate::federation::PartnerTrust::new(beta.clone(), key(2).verifying_key().to_bytes());
+        if drop != FedDrop::Pins { entry.tls_spki_sha256 = vec![[7; 32]]; }
+        let client = FederationClient::new(
+            alpha, "alpha-gw", key(1), entry,
             vec![GatewayEndpoint { id: "b1".into(), base_url: "https://beta.example:8443".into() }],
             4, Duration::from_secs(30),
         ).unwrap();
-        if drop != FedDrop::Pins { client = client.with_tls_pins(vec![[7; 32]]); }
         let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg)
             .with_federation_edge(Arc::new(edge))
             .with_federation_clients([Arc::new(client)]);

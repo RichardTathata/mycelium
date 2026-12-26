@@ -14862,6 +14862,72 @@ mod federation_transport {
         good_server.abort();
     }
 
+    /// A gateway that answers the catalogue request with whatever the returned slot holds: a status and a body.
+    async fn answering_stub() -> (String, Arc<std::sync::Mutex<(u16, String)>>, tokio::task::JoinHandle<()>) {
+        use axum::{http::StatusCode, routing::get, Router};
+        let slot = Arc::new(std::sync::Mutex::new((200, String::new())));
+        let served = Arc::clone(&slot);
+        let app = Router::new().route("/federation/catalog", get(move || {
+            let (status, body) = served.lock().unwrap().clone();
+            async move { (StatusCode::from_u16(status).unwrap(), body) }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        (url, slot, tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }))
+    }
+
+    /// **A connect that fails takes a ready link down, whatever the last gateway said; and an answer that is no
+    /// catalogue sends the client to the next gateway too.** The answer returned is the most telling one: a refused
+    /// catalogue, then a gateway's refusal, then a reply that is no catalogue, then silence.
+    #[tokio::test]
+    async fn a_failed_connect_leaves_no_ready_link_and_ends_at_no_bad_answer() {
+        use crate::federation::edge::CatalogRefusal;
+        let (one, first, s1) = answering_stub().await;
+        let (two, second, s2) = answering_stub().await;
+        let good = || (200, serde_json::to_string(&catalogue_for_kitchen(1, now_ms()).signed(&keypair(63).0)).unwrap());
+        let unsigned = || (200, serde_json::to_string(&catalogue_for_kitchen(1, now_ms())).unwrap());
+        let (html, refusal) = ((200, "<html>sign in</html>".to_string()), (401, r#"{"error":"not trusted"}"#.to_string()));
+        let client = FederationClient::new(
+            DomainId::new("kitchen.example").unwrap(), "svc/billing", keypair(62).0,
+            crate::federation::PartnerTrust::new(DomainId::new("beta.example").unwrap(), keypair(63).1),
+            vec![GatewayEndpoint { id: "gw-1".into(), base_url: one }, GatewayEndpoint { id: "gw-2".into(), base_url: two }],
+            1, Duration::from_secs(30),
+        ).unwrap();
+        let mut wrong = Vec::new();
+        for (what, a, b, says) in [
+            ("unsigned, then html", unsigned(), html.clone(), "catalogue"),
+            ("html, then unsigned", html.clone(), unsigned(), "catalogue"),
+            ("unsigned, then a refusal", unsigned(), refusal.clone(), "catalogue"),
+            ("html, then a refusal", html.clone(), refusal.clone(), "refused"),
+            ("a refusal, then html", refusal.clone(), html.clone(), "refused"),
+            ("html twice", html.clone(), html.clone(), "transport"),
+        ] {
+            *first.lock().unwrap() = good();
+            client.connect().await.unwrap();
+            (*first.lock().unwrap(), *second.lock().unwrap()) = (a, b);
+            let answer = client.connect().await;
+            let as_expected = match &answer {
+                Err(ClientError::Catalogue(CatalogRefusal::Unsigned)) => says == "catalogue",
+                Err(ClientError::Refused { status: 401, message, .. }) => says == "refused" && message == "not trusted",
+                Err(ClientError::Transport(_)) => says == "transport",
+                _ => false,
+            };
+            if !as_expected || client.link_state() != LinkState::Down {
+                wrong.push(format!("{what}: {answer:?}, link {:?}", client.link_state()));
+            }
+        }
+        for (what, bad) in [("html", html), ("a refusal", refusal)] {
+            (*first.lock().unwrap(), *second.lock().unwrap()) = (bad, good());
+            let answer = client.connect().await;
+            if answer.is_err() || client.link_state() != LinkState::Ready {
+                wrong.push(format!("{what}, then a good one: {answer:?}, link {:?}", client.link_state()));
+            }
+        }
+        s1.abort();
+        s2.abort();
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
     /// **A provider changes its signing key and no consumer refuses a catalogue.** The consumer's entry is rotated first, as
     /// `TrustBundle::rotate` does it: the provider's gateways may then sign with either key, in any order, until the
     /// deadline; after it, only with the new one. An entry that names the new key as the retiring one works as well. Seen
@@ -15912,8 +15978,7 @@ mod federation_transport {
     ///    whole reason the variant exists: `DeliveryUnknown` says *it may have run*, which bars a
     ///    non-repeatable caller from ever retrying, and a failed handshake sent nothing.
     /// 4. Pins plus an `http://` endpoint is a refusal, not a quiet plaintext call.
-    /// 5. The two builder setters both rebuild the HTTP client, so the order they are called in
-    ///    must not decide whether TLS is pinned.
+    /// 5. Setting the timeouts builds the HTTP client anew, and keeps the pins.
     ///
     /// What this does **not** prove: nothing here says anything about an attacker who holds the
     /// partner's private key, and nothing exercises certificate expiry — which this verifier
@@ -15964,11 +16029,10 @@ mod federation_transport {
             GatewayEndpoint { id: "gw-1".into(), base_url: format!("https://127.0.0.1:{http1}") },
             GatewayEndpoint { id: "gw-2".into(), base_url: format!("https://127.0.0.1:{http2}") },
         ];
+        let entry = bundle.partners[0].clone();
         let client = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), crate::federation::PartnerTrust::new(alpha.clone(), alpha_vk),
-            endpoints.clone(), 2, Duration::from_secs(30),
-        ).unwrap()
-        .with_tls_pins(bundle.tls_pins_for(&alpha).to_vec());
+            beta.clone(), "svc/billing", beta_sk.clone(), entry.clone(), endpoints.clone(), 2, Duration::from_secs(30),
+        ).unwrap();
 
         // ── 1. The pinned link works, over real TLS. ──────────────────────────────────────────
         assert_eq!(client.connect().await.expect("catalogue over pinned TLS"), vec!["demo/whoami".to_string()]);
@@ -15999,11 +16063,10 @@ mod federation_transport {
 
         // ── 4. Pins plus a plaintext endpoint: refused with nothing attempted. ────────────────
         let plaintext = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), crate::federation::PartnerTrust::new(alpha.clone(), alpha_vk),
+            beta.clone(), "svc/billing", beta_sk.clone(), entry.clone(),
             vec![GatewayEndpoint { id: "gw-1".into(), base_url: format!("http://127.0.0.1:{http1}") }],
             2, Duration::from_secs(30),
-        ).unwrap()
-        .with_tls_pins(vec![pin1]);
+        ).unwrap();
         match plaintext.connect().await {
             Err(ClientError::Tls(TlsRefusal::PlaintextEndpoint { gateway, base_url })) => {
                 assert_eq!(gateway, "gw-1");
@@ -16013,29 +16076,20 @@ mod federation_transport {
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        // ── 5. The builder order does not decide whether TLS is pinned. ───────────────────────
-        // Both clients point *only* at gw-2 and pin gw-1's key, so both must fail — the question is
+        // ── 5. Setting the timeouts builds the HTTP client anew, and keeps the pins. ───────────
+        // The client points *only* at gw-2 and pins gw-1's key, so it must fail — the question is
         // *how*. A live pin fails as `Tls(PinMismatch)`, from our verifier. A dropped pin falls
         // back to the default Web-PKI verifier, which also rejects this self-signed endpoint, but
         // as an ordinary transport error: `Outcome(DeliveryUnknown)`. The variant is therefore the
         // whole gate here, and the control below pins that the two are actually distinguishable
         // rather than both arriving as the same thing.
         let only_gw2 = vec![GatewayEndpoint { id: "gw-2".into(), base_url: format!("https://127.0.0.1:{http2}") }];
-        let pins_then_timeouts = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), crate::federation::PartnerTrust::new(alpha.clone(), keypair(90).1), only_gw2.clone(), 2, Duration::from_secs(30),
-        ).unwrap()
-        .with_tls_pins(vec![pin1])
-        .with_timeouts(Duration::from_secs(2), Duration::from_secs(5));
-        let timeouts_then_pins = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), crate::federation::PartnerTrust::new(alpha.clone(), keypair(90).1), only_gw2, 2, Duration::from_secs(30),
-        ).unwrap()
-        .with_timeouts(Duration::from_secs(2), Duration::from_secs(5))
-        .with_tls_pins(vec![pin1]);
-        for (order, c) in [("pins then timeouts", &pins_then_timeouts), ("timeouts then pins", &timeouts_then_pins)] {
-            match c.connect().await {
-                Err(ClientError::Tls(TlsRefusal::PinMismatch { .. })) => {}
-                other => panic!("{order}: the pinning was dropped by the builder, got {other:?}"),
-            }
+        let timed = FederationClient::new(beta.clone(), "svc/billing", beta_sk.clone(), entry, only_gw2, 2, Duration::from_secs(30))
+            .unwrap()
+            .with_timeouts(Duration::from_secs(2), Duration::from_secs(5));
+        match timed.connect().await {
+            Err(ClientError::Tls(TlsRefusal::PinMismatch { .. })) => {}
+            other => panic!("setting the timeouts dropped the pins, got {other:?}"),
         }
 
         // The control for step 5: the same endpoint with **no** pins configured fails as a
@@ -20668,12 +20722,13 @@ async fn secure_node_under(profile: &str, tag: &str, federated: bool) -> (Gossip
             TrustBundle::trusting([(beta.clone(), key(2).verifying_key().to_bytes())]),
             CallPolicy { max_in_flight_per_partner: 4, ..CallPolicy::default() },
         );
+        let mut entry = crate::federation::PartnerTrust::new(beta, key(2).verifying_key().to_bytes());
+        entry.tls_spki_sha256 = vec![[7; 32]];
         let client = FederationClient::new(
-            alpha, "alpha-gw", key(1), crate::federation::PartnerTrust::new(beta, key(2).verifying_key().to_bytes()),
+            alpha, "alpha-gw", key(1), entry,
             vec![GatewayEndpoint { id: "b1".into(), base_url: "https://beta.example:8443".into() }],
             4, Duration::from_secs(30),
-        ).unwrap()
-        .with_tls_pins(vec![[7; 32]]);
+        ).unwrap();
         a = a.with_federation_edge(Arc::new(edge)).with_federation_clients([Arc::new(client)]);
     }
     (a, http_port, root)

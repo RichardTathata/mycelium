@@ -380,7 +380,7 @@
       "subsystem": "federation",
       "kind": "node_enforced",
       "promise": "every federation client dials its partner only over TLS terminated by a key the trust bundle pins (an `http://` endpoint is then refused, never called in the clear)",
-      "needs": "`FederationClient::with_tls_pins` on every client, from `TrustBundle::tls_pins_for`",
+      "needs": "a TLS pin (`PartnerTrust::tls_spki_sha256`) in the partner entry every client is built from",
       "enforcement_points": [
         "federation::client::FederationClient::call_as (insecure_endpoint)",
         "federation::pinning::PinnedServerVerifier"

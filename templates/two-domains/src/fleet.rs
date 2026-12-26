@@ -188,10 +188,11 @@ impl Fleet {
             let endpoints = p.endpoints.iter().enumerate().map(|(i, url)| GatewayEndpoint { id: format!("{partner}#{i}"), base_url: url.clone() }).collect();
             // The principal named here is a fallback for calls made in code; a call through `/gateway/federation/call`
             // names the authenticated local caller instead (`fed.caller_named`).
+            let mut entry = mycelium::federation::PartnerTrust::new(domain_id(partner), hex32(&p.key_file));
+            entry.tls_spki_sha256 = vec![hex32(&p.pin_file)];
             Arc::new(
-                FederationClient::new(me.clone(), format!("node:{node}"), seed.clone(), mycelium::federation::PartnerTrust::new(domain_id(partner), hex32(&p.key_file)), endpoints, 8, Duration::from_secs(60))
-                    .unwrap_or_else(|e| refuse(&format!("{}: {e}", p.key_file.display())))
-                    .with_tls_pins(vec![hex32(&p.pin_file)]),
+                FederationClient::new(me.clone(), format!("node:{node}"), seed.clone(), entry, endpoints, 8, Duration::from_secs(60))
+                    .unwrap_or_else(|e| refuse(&format!("{}: {e}", p.key_file.display()))),
             )
         }).collect();
         if !clients.is_empty() {
