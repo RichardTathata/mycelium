@@ -189,7 +189,7 @@ pub fn emit_signal(
         ctx.node_id.id_hash(), hint, &ctx.kv_state.dropped_frames,
     );
     if !queued {
-        ctx.signal_handlers.count_drop(&kind, crate::signal::SignalDropDoor::OutboundUnqueued);
+        note_unqueued(ctx, &kind, &sig.scope);
     }
     queued
 }
@@ -237,7 +237,7 @@ pub fn emit_signal_control(
     );
     // The shared copy not queued: counted whatever the lane does with its own (the lane counts its own losses).
     if !shared {
-        ctx.signal_handlers.count_drop(&kind, crate::signal::SignalDropDoor::OutboundUnqueued);
+        note_unqueued(ctx, &kind, &scope);
     }
     let lane = if target == ctx.node_id {
         // Addressed to this node: delivered above, nothing to carry.
@@ -437,7 +437,7 @@ pub fn emit_signal_ordered(
         ctx.node_id.id_hash(), hint, &ctx.kv_state.dropped_frames,
     );
     if !queued {
-        ctx.signal_handlers.count_drop(&kind, crate::signal::SignalDropDoor::OutboundUnqueued);
+        note_unqueued(ctx, &kind, &sig.scope);
     }
     queued
 }
@@ -473,9 +473,21 @@ pub async fn emit_signal_async(
         ctx.node_id.id_hash(), hint,
     ).await;
     if !queued {
-        ctx.signal_handlers.count_drop(&kind, crate::signal::SignalDropDoor::OutboundUnqueued);
+        note_unqueued(ctx, &kind, &sig.scope);
     }
     queued
+}
+
+/// A signal this node emitted and no gossip shard took: counted by its kind and door, and, for an `Individual` frame of a
+/// node that is not stopping, among the frames nothing repairs ([`crate::bounds::IndividualDoor`]).
+fn note_unqueued(ctx: &CoreCtx, kind: &str, scope: &SignalScope) {
+    ctx.signal_handlers.count_drop(kind, crate::signal::SignalDropDoor::OutboundUnqueued);
+    if let SignalScope::Individual(target) = scope
+        && *target != ctx.node_id
+        && !ctx.gossip_txs.is_stopping()
+    {
+        ctx.transport_bounds.individual_drops.note(crate::bounds::IndividualDoor::ShardFull, 1, target);
+    }
 }
 
 fn forward_hint(scope: &SignalScope) -> ForwardHint {

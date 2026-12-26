@@ -52,6 +52,9 @@ pub struct TransportBounds {
     /// was accepted (#867's enumeration, rows 7, 8 and 9): its queue, and a frame it held before any write. Also in
     /// `dropped_frames`, of which this is the eviction door. `GET /stats` `frames_dropped_on_evict`.
     pub frames_dropped_on_evict: Arc<AtomicU64>,
+    /// `Individual` frames this node lost, by door ([`IndividualDoor`]), and the frames written on a connection the peer
+    /// then closed. `GET /stats` `individual_frames_dropped` and `frames_unconfirmed_at_close`.
+    pub individual_drops: Arc<IndividualDrops>,
     /// Outbound dials (a peer data writer's or a control lane's) refused because the socket connected to itself — a
     /// TCP simultaneous open with its own ephemeral port, on a dial to a closed port on this host (#895). The socket is
     /// dropped at once, releasing the port a down peer must bind to come back; the dial fails as a connect failure.
@@ -140,6 +143,128 @@ pub struct TransportBounds {
 const _: () = assert!(StampDoor::ALL.len() == 3);
 // One counter per frame: a frame added to `RemovedFrame::ALL` without one fails the build here.
 const _: () = assert!(RemovedFrame::ALL.len() == 5);
+
+/// Where this node lost a copy of an `Individual` frame — a request, a reply, a vote — by name. No anti-entropy repairs
+/// one: its sender sees a timeout, which is *unknown*. A copy, not always the only one: a frame that floods goes to
+/// several peers, and one lost on the way to one of them may arrive by another.
+///
+/// `#[non_exhaustive]`: iterate [`IndividualDoor::ALL`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IndividualDoor {
+    /// This node's own frame, held for a route to its target until its time or room ran out: no peer to give it to.
+    NoRoute,
+    /// Another node's frame this node had no further peer to relay to.
+    RelayNoRoute,
+    /// The first hop: the gossip shard's queue was full, or its task has stopped.
+    ShardFull,
+    /// The peer writer's queue was full, or no writer could be had.
+    WriterFull,
+    /// In a writer that is backing off: from a peer that answers and refuses this node, or queued behind a frame whose dial
+    /// failed. Frames sent while a writer backs off also flood.
+    Backoff,
+    /// In a writer's hand when its dial failed.
+    DialFailed,
+    /// Accepted by a writer that was stopped before it wrote the frame.
+    WriterStopped,
+    /// In a batch whose write failed or was interrupted: it may have arrived.
+    FateUnknown,
+    /// In the last batch written on a connection the peer then closed: it may have arrived.
+    Unconfirmed,
+    /// Its hop budget ended here, short of its target.
+    HopsSpent,
+    /// Larger than a frame may be.
+    Oversize,
+    /// Received, and dropped by this node's inbound rate limit.
+    RateLimited,
+}
+
+impl IndividualDoor {
+    /// Every door, in the order the counters are held.
+    pub const ALL: &'static [IndividualDoor] = &[
+        IndividualDoor::NoRoute, IndividualDoor::RelayNoRoute, IndividualDoor::ShardFull, IndividualDoor::WriterFull,
+        IndividualDoor::Backoff, IndividualDoor::DialFailed, IndividualDoor::WriterStopped, IndividualDoor::FateUnknown,
+        IndividualDoor::Unconfirmed, IndividualDoor::HopsSpent, IndividualDoor::Oversize,
+        IndividualDoor::RateLimited,
+    ];
+
+    /// The door's name on `/stats` (`individual_frames_dropped`) and as the metric's `door` label.
+    pub const fn name(self) -> &'static str {
+        match self {
+            IndividualDoor::NoRoute => "no_route",
+            IndividualDoor::RelayNoRoute => "relay_no_route",
+            IndividualDoor::ShardFull => "shard_full",
+            IndividualDoor::WriterFull => "writer_full",
+            IndividualDoor::Backoff => "backoff",
+            IndividualDoor::DialFailed => "dial_failed",
+            IndividualDoor::WriterStopped => "writer_stopped",
+            IndividualDoor::FateUnknown => "fate_unknown",
+            IndividualDoor::Unconfirmed => "unconfirmed",
+            IndividualDoor::HopsSpent => "hops_spent",
+            IndividualDoor::Oversize => "oversize",
+            IndividualDoor::RateLimited => "rate_limited",
+        }
+    }
+}
+
+const INDIVIDUAL_DOORS: usize = 12;
+// One counter per door: a door added to `ALL` without one fails the build here.
+const _: () = assert!(IndividualDoor::ALL.len() == INDIVIDUAL_DOORS);
+
+/// Least time between two warnings of one door.
+const INDIVIDUAL_WARN_EVERY_NS: u64 = 10_000_000_000;
+
+/// The counts behind [`IndividualDoor`]. Every loss is counted; each door warns at most once in ten seconds, with the
+/// number since its last warning, so one door's flood hides neither its own count nor another door.
+#[derive(Debug, Default)]
+pub struct IndividualDrops {
+    counts: [AtomicU64; INDIVIDUAL_DOORS],
+    /// When each door last warned (monotonic nanoseconds, plus one; zero: never), and its count then.
+    warned: [(AtomicU64, AtomicU64); INDIVIDUAL_DOORS],
+    unconfirmed_at_close: AtomicU64,
+}
+
+impl IndividualDrops {
+    /// Counts `n` frames lost at `door` on the way to `peer`.
+    pub fn note(&self, door: IndividualDoor, n: usize, peer: &dyn std::fmt::Display) {
+        if n == 0 {
+            return;
+        }
+        let i = door as usize;
+        let total = self.counts[i].fetch_add(n as u64, Ordering::Relaxed) + n as u64;
+        #[cfg(feature = "metrics")]
+        metrics::counter!("gossip_individual_frames_dropped_total", "door" => door.name()).increment(n as u64);
+        let now = crate::sim_seam::mono_now_ns().saturating_add(1);
+        let (at, count) = &self.warned[i];
+        let last = at.load(Ordering::Relaxed);
+        if (last == 0 || now.saturating_sub(last) >= INDIVIDUAL_WARN_EVERY_NS)
+            && at.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+        {
+            let since = total.saturating_sub(count.swap(total, Ordering::Relaxed));
+            tracing::warn!(door = door.name(), %peer, since_last_warning = since, total,
+                "Individual-scoped frame (a request, a reply or a vote) lost; its sender sees a timeout, unless another copy arrived");
+        }
+    }
+
+    /// Counts the last batch written on a connection `peer` has closed: `all` frames, `individual` of them `Individual`.
+    /// They may have arrived; the connection cannot say.
+    pub fn note_unconfirmed(&self, all: usize, individual: usize, peer: &dyn std::fmt::Display) {
+        self.unconfirmed_at_close.fetch_add(all as u64, Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("gossip_frames_unconfirmed_at_close_total").increment(all as u64);
+        self.note(IndividualDoor::Unconfirmed, individual, peer);
+    }
+
+    /// Frames lost at `door` since start.
+    pub fn at(&self, door: IndividualDoor) -> u64 {
+        self.counts[door as usize].load(Ordering::Relaxed)
+    }
+
+    /// Frames of the last batch written on each connection its peer then closed, of every kind, since start.
+    pub fn unconfirmed_at_close(&self) -> u64 {
+        self.unconfirmed_at_close.load(Ordering::Relaxed)
+    }
+}
 
 /// The five frames of the gossip read loop that refuse a removed member's (closure plan C5) — the
 /// `Ping`, `StateRequest`, `Signal`, `Data` and `SignedData` arms of `connection.rs`'s `handle_connection` —
@@ -573,5 +698,29 @@ mod warn_gate_tests {
         assert_eq!(g.admit(1_099, 100), None);
         assert_eq!(g.admit(1_100, 100), Some(2));
         assert_eq!(g.admit(1_150, 100), None);
+    }
+}
+
+#[cfg(test)]
+mod individual_drops_tests {
+    use super::*;
+
+    /// Every loss is counted at its own door, under its own name, and a warning is due once an interval for each door.
+    #[test]
+    fn a_door_counts_every_loss_and_another_door_does_not_silence_it() {
+        let d = IndividualDrops::default();
+        for (i, door) in IndividualDoor::ALL.iter().enumerate() {
+            assert_eq!(*door as usize, i, "{} is held at its own place", door.name());
+            d.note(*door, i + 1, &"peer");
+            let warned = d.warned[i].1.load(Ordering::Relaxed);
+            d.note(*door, 1, &"peer");
+            assert_eq!(d.at(*door), i as u64 + 2);
+            assert_eq!(warned, i as u64 + 1, "the first loss of {} warns, whatever other doors have said", door.name());
+            assert_eq!(d.warned[i].1.load(Ordering::Relaxed), warned, "the next within the interval does not");
+        }
+        d.note(IndividualDoor::NoRoute, 0, &"peer");
+        assert_eq!(d.at(IndividualDoor::NoRoute), 2);
+        let names: std::collections::BTreeSet<_> = IndividualDoor::ALL.iter().map(|d| d.name()).collect();
+        assert_eq!(names.len(), IndividualDoor::ALL.len());
     }
 }

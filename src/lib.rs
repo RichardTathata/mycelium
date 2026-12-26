@@ -916,6 +916,10 @@ mod control_lane_tests;
 #[cfg(test)]
 mod request_room_tests;
 
+/// #746, #990: a request or reply to a peer that restarted, and what a healthy fleet must not drop.
+#[cfg(test)]
+mod restarted_peer_tests;
+
 #[cfg(test)]
 mod swim_oracle_tests;
 

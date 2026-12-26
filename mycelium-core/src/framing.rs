@@ -217,6 +217,27 @@ pub enum WireMessage {
     SignedData { update: GossipUpdate, signer: u64, signature: ([u8; 32], [u8; 32]) },
 }
 
+/// Whether an encoded frame is for the one peer it is written to, or for one node: a `Ping`, an anti-entropy request or
+/// reply, an `Individual` signal. Unlike a write or a wider signal, no other peer is handed a copy to pass on, or none
+/// need be.
+pub(crate) fn addressed_frame(frame: &[u8]) -> bool {
+    let tag = frame.get(..4).and_then(|t| t.try_into().ok()).map(u32::from_le_bytes);
+    matches!(tag, Some(1..=3)) || individual_frame(frame)
+}
+
+/// Whether an encoded frame is an `Individual`-scoped signal, read from its header without decoding it: the variant tag,
+/// `ttl`, `nonce`, the sender's string, then the scope's tag (`codec::put_scope`). `false` for anything else.
+pub(crate) fn individual_frame(frame: &[u8]) -> bool {
+    const SIGNAL_TAG: [u8; 4] = 4u32.to_le_bytes();
+    const SENDER_AT: usize = 4 + 1 + 8;
+    if frame.get(..4) != Some(&SIGNAL_TAG[..]) {
+        return false;
+    }
+    let Some(len) = frame.get(SENDER_AT..SENDER_AT + 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes) else { return false };
+    let Some(scope_at) = usize::try_from(len).ok().and_then(|l| l.checked_add(SENDER_AT + 8)) else { return false };
+    scope_at.checked_add(4).and_then(|end| frame.get(scope_at..end)) == Some(&2u32.to_le_bytes()[..])
+}
+
 /// A single key-value record carried inside `WireMessage::StateResponse`.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SyncEntry {

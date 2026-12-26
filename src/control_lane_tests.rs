@@ -464,19 +464,23 @@ async fn every_writer_site_handles_the_lane_swim_death() {
 }
 
 /// **T7, the health monitor's evictions** (the forwarding set's de-pin and shuffle, a peer leaving the
-/// set, a peer timing out): every one goes through `evict_links`, which closes the lane with the data
-/// writer. Read from the source, since the de-pin and the shuffle need a fleet far larger than a test's:
+/// set, a peer timing out): every one goes through `evict_links` or `retire_links`, each of which closes the lane with
+/// the data writer. Read from the source, since the de-pin and the shuffle need a fleet far larger than a test's:
 /// no bare `evict_peer_writer(&peer_writers, …)` is left in the monitor. Seen failing first with one site
 /// put back to the bare call.
 #[test]
 fn every_writer_site_handles_the_lane_health_monitor() {
     let src = include_str!("agent/tasks.rs");
-    let bare = src.matches("evict_peer_writer(&peer_writers").count();
+    let bare = src.matches("evict_peer_writer(&peer_writers").count() + src.matches("retire_peer_writer(&peer_writers").count();
     assert_eq!(bare, 0, "SITE: a health-monitor eviction closes the data writer and not its lane");
-    assert_eq!(src.matches("evict_links(&peer_writers, &control_lane, ").count(), 4, "the four eviction sites of design §4.3");
+    assert_eq!(src.matches("evict_links(&peer_writers, &control_lane, ").count(), 2, "a peer that is dead, by either road");
+    assert_eq!(src.matches("retire_links(&peer_writers, &control_lane, ").count(), 3, "the de-pin, the shuffle and a trim");
     let helper = src.split("fn evict_links(").nth(1).expect("evict_links exists");
     let body = &helper[..helper.find("\n}\n").expect("evict_links ends")];
     assert!(body.contains("evict_peer_writer(peer_writers, peer)") && body.contains("control_lane.evict(peer)"), "evict_links closes both");
+    let helper = src.split("fn retire_links(").nth(1).expect("retire_links exists");
+    let body = &helper[..helper.find("\n}\n").expect("retire_links ends")];
+    assert!(body.contains("retire_peer_writer(peer_writers, peer, within)") && body.contains("control_lane.evict(peer)"), "retire_links closes both");
 }
 
 /// **T7, the gauges and counts (M3):** a lane is not a peer connection. `cached_connections` and
