@@ -12496,11 +12496,14 @@ marker it did not hold. Now there is one.
 
 - **`sig` is `call/envelope` in the [signing envelope](../reference/signatures.md#what-a-caller-envelope-signs)**, over the
   principal, the gateway, the scopes, the issue time, the payload's digest, the envelope's id, the provider it is
-  addressed to, the kind of call and the resource the call claims, in the gateway's fleet. `sn` and `k`, the signer's key, are gone: the signature says which key made it.
+  addressed to, the kind of call, the resource the call claims, and a digest of what travels beside it, in the gateway's fleet. `sn` and `k`, the signer's key, are gone: the signature says which key made it.
 - **An envelope without its id or its target is refused** as `malformed`. No form without them is accepted from anyone, so
   `CallerError::IdStripped` (`id_stripped`) and the count `caller_envelopes_without_id` are gone.
 - **A call moved to another kind or resource is refused** as `bad_signature`. Neither was signed, so a member that relayed a
   call could change both.
+- **What travels beside the statement is signed for, and so is its absence**: the mandate, the gateway's `call:` mandate, the
+  client's signature and its nonce. A relay that takes one out or puts one in gets `bad_signature`. Before, a call under a
+  rule that is not cancellable ran without the `call:` mandate that would have let its gateway cancel it.
 - **One made in another fleet is refused** as `bad_signature`, also where the same key and node name are used in both.
 - **The marker `sys/caller-context-id/{node}` is neither written nor read.** `sys/caller-context/{node}` stays.
 - **`so`, the signature over an OIDC user's exchanged token, is `call/exchanged-token`**, over what it covered before. The
@@ -12512,9 +12515,10 @@ What a provider refuses as before: an envelope made for another provider (`misad
 (`replayed`), both unanswered and counted in `caller_envelopes_replayed`; one too old or too far ahead (`stale`); one by a
 key it does not trust for the gateway (`unknown_signer`). A mesh without `[tls]` signs nothing and keeps no window.
 
-**Some answers change with it.** A call a provider refuses `unknown_signer` is sent again, the same envelope, for at most 1.5 s
+**Some answers change with it.** A call a provider refuses `unknown_signer` is sent again, the same envelope, for at most 3.1 s
 and within the call's timeout: a provider that has just joined may not know the gateway's key yet (#753). One that never
-trusts it, as for a revoked key, is refused that much later than before. And `GET /gateway/rpc/serve/{kind}` answers a call whose
+trusts it, as for a revoked key, is refused that much later than before. A cancel that is refused this way is sent again too,
+and its receipt says so only when every attempt met the refusal, up to 5 s later than before. And `GET /gateway/rpc/serve/{kind}` answers a call whose
 caller context it refuses, as `rpc_rx` does (`{"error":"caller context refused: …","reason":…}`); the caller waited out its
 timeout before. So does the responder behind `GET /gateway/explain`. Replays stay unanswered.
 
@@ -12529,5 +12533,6 @@ other's envelopes. Clients and both SDKs are not affected: a client's own signat
 - ***Check:*** `caller_envelopes_replayed` on `GET /stats` stays where it was. In this repository,
   `cargo test --lib --features tls,metrics,a2a,llm -- a_caller_envelope_is_for_one_provider_and_one_fleet
   every_field_of_the_statement_is_signed_for_one_provider_in_one_fleet a_gateways_keys_are_read_once a_call_relayed_under a_gateways_first_call
-  a_call_refused_for_an_unknown_signer`.
-- **Code:** `src/agent/gateway_caller.rs` (`envelope_payload`, `attest`, `verify_at`, `GatewayKeys`, `call_until_known`).
+  a_call_refused_for_an_unknown_signer
+  what_travels_beside a_call_sent_again_takes`.
+- **Code:** `src/agent/gateway_caller.rs` (`envelope_payload`, `beside`, `attest`, `verify_at`, `GatewayKeys`, `call_until_known`).

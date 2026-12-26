@@ -726,10 +726,9 @@ async fn a_gateways_first_call_to_a_provider_that_has_just_joined_is_served() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_refused_for_an_unknown_signer_is_sent_again_and_never_run_twice() {
     use std::sync::atomic::Ordering::SeqCst;
-    const REFUSAL: &[u8] = br#"{"error":"caller context refused: caller context signer is not a trusted key for the gateway","reason":"unknown_signer"}"#;
     let dir = fresh("sent-again");
     let [(ig, g), (ip, p)] = pair(&dir, false);
-    let (ran, forged) = (serve_counted(&p, "late.key", b"served"), serve_counted(&p, "forged.refusal", REFUSAL));
+    let (ran, forged) = (serve_counted(&p, "late.key", b"served"), serve_counted(&p, "forged.refusal", UNKNOWN_SIGNER));
     g.start().await.unwrap();
     p.start().await.unwrap();
     let met = within(20, || super::gateway_caller::gateway_sends_to(&g.task_ctx, &ip) && !p.trusted_identity_keys(&ig).is_empty()
@@ -761,4 +760,84 @@ async fn a_call_refused_for_an_unknown_signer_is_sent_again_and_never_run_twice(
     assert_eq!((late.as_str(), ran_late), ("served", 1), "a key learned a moment later");
     assert_eq!((as_forged.as_str(), ran_forged), ("Rpc(Timeout)", 1), "RUN TWICE, or reported as not run");
     assert!(never.contains("unknown_signer") && ran_never == 0 && took < Duration::from_secs(5), "{never} after {took:?}, ran {ran_never}");
+}
+
+/// A receiver beside `kind`'s own that answers the refusal's bytes to the first `n` copies of a call, whatever became of
+/// the call, and nothing to the others.
+#[cfg(feature = "gateway")]
+fn refuse_first(p: &GossipAgent, kind: &'static str, n: usize) {
+    let (ctx, mut rx) = (std::sync::Arc::clone(&p.task_ctx), p.mesh().signal_rx(kind));
+    tokio::spawn(async move {
+        let mut seen = 0;
+        while let Some(copy) = rx.recv().await {
+            seen += 1;
+            if seen <= n {
+                super::rpc::rpc_respond_ctx(&ctx, &crate::RpcRequest::from(copy), bytes::Bytes::from_static(UNKNOWN_SIGNER));
+            }
+        }
+    });
+}
+
+/// `rpc_rx`'s refusal of a call whose signer is not known.
+#[cfg(feature = "gateway")]
+const UNKNOWN_SIGNER: &[u8] = br#"{"error":"caller context refused: caller context signer is not a trusted key for the gateway","reason":"unknown_signer"}"#;
+
+/// **What a call that is sent again costs its caller** (#753). A refusal that is false, beside a handler that runs the call,
+/// does not lose the handler's answer: the gateway listens for the answer to every copy it sent. A key the provider learns two
+/// seconds later is still in time. And a copy that is never answered holds the caller to the call's own timeout, not to
+/// one of its own.
+///
+/// Seen failing first: the caller waited out its timeout and never got the answer; the late key was too late.
+#[cfg(feature = "gateway")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_sent_again_takes_the_first_real_answer_within_its_own_timeout() {
+    let dir = fresh("first-answer");
+    let [(ig, g), (ip, p)] = pair(&dir, false);
+    let (ran, late) = (std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)), serve_counted(&p, "late.key", b"served"));
+    {
+        let (ran, ctx, mut rx) = (std::sync::Arc::clone(&ran), std::sync::Arc::clone(&p.task_ctx), p.service().rpc_rx("slow.answer"));
+        tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                super::rpc::rpc_respond_ctx(&ctx, &req, bytes::Bytes::from_static(b"served"));
+            }
+        });
+    }
+    refuse_first(&p, "slow.answer", 1);
+    refuse_first(&p, "four.refusals", 4);
+    g.start().await.unwrap();
+    p.start().await.unwrap();
+    let met = within(20, || super::gateway_caller::gateway_sends_to(&g.task_ctx, &ip) && !p.trusted_identity_keys(&ig).is_empty()
+        && g.connected_peers().contains(&ip)).await;
+    let answered = call_for_alice(&g, &ip, "slow.answer", Duration::from_secs(20)).await;
+
+    let t = Instant::now();
+    let silent = call_for_alice(&g, &ip, "four.refusals", Duration::from_secs(2)).await;
+    let took = t.elapsed();
+
+    let (not_learned, hook) = (format!("{ip} {ig}"), &super::gateway_caller::TEST_KEYS_NOT_LEARNED);
+    hook.pin().insert(not_learned.clone());
+    let learns = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        hook.pin().remove(&not_learned);
+    };
+    let (learned, ()) = tokio::join!(call_for_alice(&g, &ip, "late.key", Duration::from_secs(20)), learns);
+    let (ran, late) = (ran.load(std::sync::atomic::Ordering::SeqCst), late.load(std::sync::atomic::Ordering::SeqCst));
+    let still_registered = g.task_ctx.rpc_pending.lock().unwrap().len();
+    g.shutdown().await;
+    p.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(met, "setup");
+    assert_eq!(still_registered, 0, "every copy's claim on a reply ends with the call");
+    let mut wrong = Vec::new();
+    for (what, got, want) in [("a false refusal", (answered.as_str(), ran), ("served", 1)), ("a key learned after 2 s", (learned.as_str(), late), ("served", 1))] {
+        if got != want {
+            wrong.push(format!("{what}: {got:?}"));
+        }
+    }
+    if silent != "Rpc(Timeout)" || took > Duration::from_millis(2_900) {
+        wrong.push(format!("a copy never answered: {silent} after {took:?}"));
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }

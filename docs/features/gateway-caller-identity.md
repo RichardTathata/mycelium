@@ -49,7 +49,8 @@ one of three questions. The end-to-end run is a test in
 - **Under `tls`, a statement is good for one call, at one provider, in one fleet.** The [signature](../reference/signatures.md#what-a-caller-envelope-signs)
   covers the principal, the gateway, the scopes, the issue time, the payload, an id, the provider it is made for, the kind of
   call and the resource the call claims. A member that relays a call cannot put it under another kind or resource
-  (`bad_signature`). Another
+  (`bad_signature`), nor take out, put in or change the mandate, the gateway's `call:` mandate or the client's own signature
+  beside it. Another
   provider refuses it (`misaddressed`), the same one refuses it a second time (`replayed`), another fleet refuses it
   even under a key it trusts (`bad_signature`), and one that names no provider or carries no id is `malformed`. The first two are dropped without an
   answer and counted (`caller_envelopes_replayed` on `GET /stats`).
@@ -90,16 +91,23 @@ one of three questions. The end-to-end run is a test in
 - **Not built:** the gateway attests who its client is; it does not authenticate the client beyond the credential it
   presented, and the presented mandate rides beside the context, carried, not verified, until the provider verifies
   it ([rbac § 7](../operations/rbac.md#7-gateway-caller-identity--who-a-provider-sees-behind-a-gateway-call)).
-- **The first call to a provider that has just joined is sent again until the provider knows the gateway.** A provider trusts
-  a gateway's key by the gateway's certificate record. A call that comes straight from the gateway comes behind that record; one
-  that crosses a third node can overtake it, and is refused `unknown_signer` before anything runs. The gateway then sends the
-  same signed envelope again, four times at most and within 1.5 s and the call's own timeout. The provider admits an
-  envelope once, so a call never runs twice, whatever the first answer was; and a copy that is not answered makes the call's
-  outcome unknown (a timeout), not refused. A provider that still does not trust the key answers `unknown_signer`, as for a
-  key the gateway revoked. At `/mcp` that gives back a grant the call presented. Tests:
-  `a_gateways_first_call_to_a_provider_that_has_just_joined_is_served`,
-  `a_call_refused_for_an_unknown_signer_is_sent_again_and_never_run_twice`, in
-  [`src/agent/fleet_profile_tests.rs`](../../src/agent/fleet_profile_tests.rs).
+- **A call refused `unknown_signer` is sent again.** A provider trusts a gateway's key by the gateway's certificate record. A
+  call that comes straight from the gateway comes behind that record; one to a provider that has just joined can cross a third
+  node and overtake it, and is refused before anything runs. The gateway sends the same signed envelope again, after waits of
+  0.1, 0.2, 0.4, 0.8 and 1.6 s and as far as the call's own timeout allows. A provider that knows the key by then serves the
+  call; one that takes longer does not, and the caller gets the refusal.
+  - **It never runs twice:** the provider admits an envelope once. The gateway hears the answers to every copy, and the first
+    that is not this refusal is the call's. A copy that is never answered makes the outcome unknown (a timeout).
+  - **A cancelled call is not sent again**, and its cancel is sent on until the provider knows the key and acts on it.
+  - **A refusal repeated for every copy is believed**, as one refusal of a call sent once is. It is the answer for a key the
+    gateway revoked, too. At `/mcp` it gives back a grant the call presented, so a provider that ran the call and answered
+    every copy this way could be presented the grant again.
+  - Tests: `a_gateways_first_call_to_a_provider_that_has_just_joined_is_served`,
+    `a_call_refused_for_an_unknown_signer_is_sent_again_and_never_run_twice` and
+    `a_call_sent_again_takes_the_first_real_answer_within_its_own_timeout`, in
+    [`src/agent/fleet_profile_tests.rs`](../../src/agent/fleet_profile_tests.rs);
+    `a_cancelled_call_is_not_sent_again_and_its_cancel_is`, in
+    [`src/agent/call_cancel_tests.rs`](../../src/agent/call_cancel_tests.rs).
 - **Not built:** a provider does not tell a key it has not learned from one the gateway revoked.
 - **Evidence:** the ledger row
   [a gateway caller envelope is served once, at its provider](../operations/what-is-proven.md#gateway-caller-envelope-served-once-provider).

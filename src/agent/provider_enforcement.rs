@@ -741,12 +741,12 @@ impl CallCause {
 /// `call:` mandate is established and the work registered under it, until the mandate's own window. `Err`: why not
 /// ([`CallCause`]) and what was found, in words.
 ///
-/// **The term must be `c{n}` of the envelope that carried it** (Q9, answered in this PR). `cm` is outside the
-/// gateway's envelope signature, and its possession proof binds the operation, the resource and the arguments —
-/// not the call. So a relaying member could put another of the same gateway's `call:` mandates, minted for an
-/// identical call, into this envelope: the work would be registered under the other call's term and the gateway's
-/// cancel of this one would miss it. The envelope's id is inside its signature, so requiring the term to name it
-/// closes that with no change to the signed bytes — **which is why the envelope must be signed** (#781's review,
+/// **The term must be `c{n}` of the envelope that carried it** (Q9, answered in this PR). `cm`'s possession
+/// proof binds the operation, the resource and the arguments — not the call. So another of the same gateway's `call:`
+/// mandates, minted for an identical call, would verify here: the work would be registered under the other call's term
+/// and the gateway's cancel of this one would miss it. The envelope's signature covers a digest of the `cm` it was framed
+/// with, so a relay cannot put another in; requiring the term to name the envelope's id, inside the same signature, holds
+/// the gateway to it — **which is why the envelope must be signed** (#781's review,
 /// F7): on a node with no TLS identity the id is carried, not authenticated, and a relay could set it to fit.
 fn assess_call_slot(ctx: &Arc<TaskCtx>, call: &AdmittedCall) -> Result<super::gateway_authority::WorkGuard, (CallCause, String)> {
     use super::action_evaluator::MandateState;

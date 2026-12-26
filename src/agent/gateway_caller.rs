@@ -21,7 +21,7 @@
 //! builders) and **signed by the node as one statement**: under the `tls` identity the envelope
 //! carries one signature of the gateway's identity key, `call/envelope` in the signing envelope
 //! (`mycelium_core::sig`), so it is good in this fleet only. It covers
-//! `principal ‖ via ‖ scopes ‖ issued_at ‖ sha256(payload) ‖ id ‖ target ‖ kind ‖ resource` ([`envelope_payload`]): the
+//! `principal ‖ via ‖ scopes ‖ issued_at ‖ sha256(payload) ‖ id ‖ target ‖ kind ‖ resource ‖ sha256(mandates and client signature)` ([`envelope_payload`]): the
 //! **id** is the gateway's HLC at framing, the target the one node it is addressed to, and an envelope
 //! without either does not parse. A provider admits each `(gateway, issue time, id)` once, at the place it
 //! receives the request ([`verify_received`]: `rpc_rx`, the MCP tool loop and bridge, the SDK serve stream,
@@ -226,10 +226,9 @@ pub struct GatewayCaller {
     /// boundary ([`verify_received`]) or by the provider check when it is the first to verify.
     pub(crate) misplaced_causal: bool,
     /// The mandate the caller presented (`params._meta.mandate` at the gateway, or a member's own
-    /// grant on a direct call), **carried, not verified** (closure plan C2). It is not covered by the
-    /// gateway's signature and needs not be: the grant is signed by its establishing authority and the
-    /// possession proof by the holder over this call's operation, resource and arguments, so a relay
-    /// that strips it only causes a refusal, and one that swaps it fails verification. A provider
+    /// grant on a direct call), **carried, not verified** (closure plan C2). The gateway's signature
+    /// covers its digest, so a relay can neither take it out nor put one in; whether it is good is not the gateway's word: the grant is signed by its establishing authority and the
+    /// possession proof by the holder over this call's operation, resource and arguments. A provider
     /// verifies it for itself (C3); it never takes a gateway's word that a mandate was established.
     pub mandate: Option<serde_json::Value>,
     /// The resource the caller says this call acts on (closure plan C3), e.g.
@@ -937,7 +936,11 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
     // #974's fifth review: an `mcp.invoke` to this node is recorded while this dispatch waits, and no longer.
     #[cfg(feature = "gateway")]
     let _waiting = SelfDispatch::record(ctx, &target, &kind, envelope_id, timeout);
-    let sent = call_until_known(ctx, target, kind, framed, timeout).await.map_err(dispatch_error);
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    let stop = || super::call_cancel::not_to_be_sent(ctx, minted_term.as_deref());
+    #[cfg(not(all(feature = "gateway", feature = "tls")))]
+    let stop = || false;
+    let sent = call_until_known(ctx, target, kind, framed, timeout, stop).await.map_err(dispatch_error);
     // #864: a call that never left this node will not run; its term is revoked on disk, as one cancelled before
     // it was sent is, so the window it opened does not admit it later. Nothing to forward: nothing was sent.
     // §9 O17: `not_sent` is true whether or not the revocation is on disk yet, so the answer waits for it no
@@ -952,46 +955,129 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
     sent
 }
 
-/// How long to wait before each further send of a call a provider refused `unknown_signer`: 1.5 s in all. A provider that
-/// has just joined holds the gateway's certificate record once its first state pull is answered, a round trip or two away.
-const UNKNOWN_SIGNER_RESEND_MS: [u64; 4] = [100, 200, 400, 800];
+/// How long to wait before each further send of what a provider refused `unknown_signer`: 3.1 s in all, as far as the call's
+/// own timeout allows. A provider that has just joined holds the gateway's certificate record once a state pull is answered.
+pub(crate) const UNKNOWN_SIGNER_RESEND_MS: [u64; 5] = [100, 200, 400, 800, 1_600];
 
 /// **Send an envelope, and again for a moment while the provider answers that it does not know this node's key** (#753).
 /// The call to a provider that has just joined can overtake this node's certificate record: it crosses a third node, and
 /// the record comes with the provider's state pull. The provider refuses such a call before anything runs.
 ///
 /// **It never runs twice.** What is sent again is the same signed envelope, and a provider admits an envelope once
-/// ([`verify_received`]). So an answer that only looks like the refusal, from a handler that ran the call, gets no second
-/// run: the copy is dropped as a replay. For the same reason a copy that is not answered leaves the call *unknown*
-/// ([`RpcError::Timeout`]), never the earlier refusal, which would say that nothing ran.
+/// ([`verify_received`]): a copy of a call that ran is dropped as a replay, and answered by nobody.
+///
+/// **The first answer that is not this refusal is the call's**, to whichever copy it comes: the replies to every copy
+/// sent are heard until the call ends. So a refusal that was false costs the caller nothing. A copy that is never
+/// answered leaves the call *unknown* ([`RpcError::Timeout`](super::rpc::RpcError::Timeout)). When every copy was
+/// refused the last refusal is the answer, and it is believed, as one refusal is of a call sent once.
 ///
 /// It is bounded, by [`UNKNOWN_SIGNER_RESEND_MS`] and by the call's own `timeout`, because a provider answers the same for a
-/// key this node has revoked. The last refusal is then the answer.
+/// key this node has revoked. `stop` is asked before each further copy: a call that has been cancelled is not sent again.
 pub(crate) async fn call_until_known(
     ctx: &TaskCtx,
     target: NodeId,
     kind: std::sync::Arc<str>,
     framed: Bytes,
     timeout: std::time::Duration,
+    stop: impl Fn() -> bool,
 ) -> Result<Bytes, super::rpc::RpcError> {
-    let started = mycelium_core::sim_seam::mono_now_ns();
-    let mut answer = super::rpc::rpc_call_framed(ctx, target.clone(), std::sync::Arc::clone(&kind), framed.clone(), timeout).await?;
-    for wait_ms in UNKNOWN_SIGNER_RESEND_MS {
-        let left = timeout.saturating_sub(mycelium_core::sim_seam::mono_since(started));
-        if !refused_for_unknown_signer(&answer) || left <= std::time::Duration::from_millis(wait_ms) {
-            break;
-        }
-        tracing::debug!(%target, %kind, wait_ms, "the provider does not know this node's key yet: sending the call again");
-        mycelium_core::sim_seam::sleep_ms("caller-context/unknown-signer", wait_ms).await;
-        let left = timeout.saturating_sub(mycelium_core::sim_seam::mono_since(started));
-        answer = match super::rpc::rpc_call_framed(ctx, target.clone(), std::sync::Arc::clone(&kind), framed.clone(), left).await {
-            Ok(next) => next,
-            // This copy never left, and the one before it was refused: nothing ran.
-            Err(super::rpc::RpcError::NotSent) => break,
-            Err(e) => return Err(e),
-        };
+    let begun = mycelium_core::sim_seam::mono_instant();
+    let answer = send_until_known(ctx, target, kind, framed, timeout, stop, begun).await;
+    // The call's, whatever number of copies it took. One that never left has none.
+    #[cfg(feature = "metrics")]
+    if !matches!(answer, Err(super::rpc::RpcError::NotSent)) {
+        let took = mycelium_core::sim_seam::mono_instant().saturating_duration_since(begun);
+        metrics::histogram!("gossip_rpc_latency_ms").record(took.as_secs_f64() * 1000.0);
     }
-    Ok(answer)
+    answer
+}
+
+async fn send_until_known(
+    ctx: &TaskCtx,
+    target: NodeId,
+    kind: std::sync::Arc<str>,
+    framed: Bytes,
+    timeout: std::time::Duration,
+    stop: impl Fn() -> bool,
+    begun: std::time::Instant,
+) -> Result<Bytes, super::rpc::RpcError> {
+    use std::time::Duration;
+    let left = || timeout.saturating_sub(mycelium_core::sim_seam::mono_instant().saturating_duration_since(begun));
+    let sleep = |d: Duration| mycelium_core::sim_seam::sleep_ms("caller-context/unknown-signer", d.as_millis() as u64 + 1);
+    let mut copies = Copies { replies: super::rpc::Replies::new(ctx, &target), newest: 0, newest_refused: false, refusal: None };
+    let mut waits = UNKNOWN_SIGNER_RESEND_MS.into_iter().map(Duration::from_millis);
+    loop {
+        // Here every copy sent so far has been refused, or none was sent.
+        if let Some(refusal) = &copies.refusal
+            && stop()
+        {
+            return Ok(refusal.clone());
+        }
+        let nonce = copies.register();
+        let sent = tokio::select! { biased;
+            sent = super::rpc::send_request(ctx, &target, std::sync::Arc::clone(&kind), nonce, framed.clone(), left()) => sent,
+            answer = copies.first_answer() => return Ok(answer),
+        };
+        if !sent {
+            // This copy never left, and those before it were refused: nothing ran.
+            return copies.refusal.ok_or(super::rpc::RpcError::NotSent);
+        }
+        while !copies.newest_refused {
+            tokio::select! { biased;
+                answer = copies.answer() => if let Some(answer) = answer { return Ok(answer) },
+                _ = sleep(left()) => return Err(super::rpc::RpcError::Timeout),
+            }
+        }
+        let Some(wait) = waits.next().filter(|wait| *wait < left()) else {
+            return copies.refusal.ok_or(super::rpc::RpcError::Timeout);
+        };
+        tracing::debug!(%target, %kind, ?wait, "the provider does not know this node's key yet: sending the call again");
+        tokio::select! { biased;
+            answer = copies.first_answer() => return Ok(answer),
+            _ = sleep(wait) => {}
+        }
+    }
+}
+
+/// The copies [`call_until_known`] has sent, and what came back.
+struct Copies<'a> {
+    replies: super::rpc::Replies<'a>,
+    /// The copy sent last, and whether it was refused. Each one before it was, or it would not have been sent.
+    newest: usize,
+    newest_refused: bool,
+    /// The last refusal.
+    refusal: Option<Bytes>,
+}
+
+impl Copies<'_> {
+    /// One more copy: the nonce it is sent under.
+    fn register(&mut self) -> u64 {
+        if self.refusal.is_some() {
+            self.newest += 1;
+        }
+        self.newest_refused = false;
+        self.replies.register()
+    }
+
+    /// The next reply: `Some`, an answer that is not the refusal, to any copy; `None`, a refusal, noted.
+    async fn answer(&mut self) -> Option<Bytes> {
+        let (copy, answer) = self.replies.next().await;
+        if !refused_for_unknown_signer(&answer) {
+            return Some(answer);
+        }
+        self.newest_refused |= copy == self.newest;
+        self.refusal = Some(answer);
+        None
+    }
+
+    /// The first answer that is not the refusal.
+    async fn first_answer(&mut self) -> Bytes {
+        loop {
+            if let Some(answer) = self.answer().await {
+                return answer;
+            }
+        }
+    }
 }
 
 /// Is `answer` a receive boundary's refusal for [`CallerError::UnknownSigner`]: `rpc_rx`'s and the serve stream's, the MCP
@@ -1134,8 +1220,8 @@ struct Envelope {
     /// The resource the call claims to act on (closure plan C3), inside `sig`, as its absence is. Absent when not named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     r: Option<String>,
-    /// The client's own signature (identity-and-lifecycle I1, D1′), carried as the client sent it. Outside the
-    /// gateway's signature: it authenticates itself.
+    /// The client's own signature (identity-and-lifecycle I1, D1′), carried as the client sent it. It authenticates
+    /// itself, and `sig` covers its digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cs: Option<super::client_sig::ClientSignature>,
     /// The client's `(issued_at, instance, counter)`, beside `cs`.
@@ -1150,7 +1236,7 @@ struct Envelope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     so: Option<String>,
     /// The gateway's **`call:` mandate** for this call (identity-and-lifecycle I4): the envelope's second mandate
-    /// slot, a `PresentedCallMandate` as JSON. Outside the gateway's signature, as `m` is: the mandate, its possession
+    /// slot, a `PresentedCallMandate` as JSON. `sig` covers its digest, as `m`'s. The mandate, its possession
     /// proof and its checkpoint are signed by the gateway's node key, and its term must be `c{n}` of this envelope
     /// (the id inside the signature), so one lifted from another envelope does not fit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1571,7 +1657,7 @@ fn digest(app: &[u8]) -> [u8; 32] {
 
 /// **What the gateway signs**, as `call/envelope`: the principal, the gateway (`via`), the scopes (their count, then
 /// each), the issue time, the payload's SHA-256, the id, the target, the kind of call and the claimed resource (a byte, 1
-/// where one is named, then the string, empty where none is). Integers are little-endian, `u64` but for the count; a string
+/// where one is named, then the string, empty where none is), and the SHA-256 of [`beside`]. Integers are little-endian, `u64` but for the count; a string
 /// is its `u32` length and its bytes.
 ///
 /// The envelope does not carry the kind: a provider puts in the one the call came under ([`RpcRequest::kind`]), so a call
@@ -1592,6 +1678,24 @@ fn envelope_payload(env: &Envelope, kind: &str, app: &[u8]) -> Vec<u8> {
     put_field(&mut buf, kind.as_bytes());
     buf.push(u8::from(env.r.is_some()));
     put_field(&mut buf, env.r.as_deref().unwrap_or_default().as_bytes());
+    buf.extend_from_slice(&digest(&beside(env)));
+    buf
+}
+
+/// **What travels beside the statement**, whose digest ends [`envelope_payload`]: the mandate (`m`), the gateway's `call:`
+/// mandate (`cm`), the client's signature (`cs`) and its nonce (`cn`), in that order. Each is a byte, 1 where it is there,
+/// and its canonical JSON (RFC 8785) as a string, empty where it is not. Each proves itself, but none proves that it was
+/// there: signed here, one that a relay takes out or puts in is refused.
+#[cfg(feature = "tls")]
+fn beside(env: &Envelope) -> Vec<u8> {
+    let (cs, cn) = (env.cs.as_ref().map(|v| serde_json::json!(v)), env.cn.as_ref().map(|v| serde_json::json!(v)));
+    let mut buf = Vec::new();
+    for value in [&env.m, &env.cm, &cs, &cn] {
+        // `null` is read back as absent.
+        let value = value.as_ref().filter(|v| !v.is_null());
+        buf.push(u8::from(value.is_some()));
+        put_field(&mut buf, value.map(super::client_sig::canonical_json).unwrap_or_default().as_bytes());
+    }
     buf
 }
 
@@ -2774,6 +2878,51 @@ mod tests {
         assert!(!refused_for_unknown_signer(b"unknown_signer") && !refused_for_unknown_signer(b""));
     }
 
+    /// **What travels beside the statement can be neither taken out, put in nor changed.** The mandate, the gateway's `call:`
+    /// mandate, the client's signature and its nonce each prove themselves, and that does not show that one was there.
+    /// Each case is a call that a relay changed; the plants are the calls as they were sent.
+    ///
+    /// Seen failing first: each one verified but the changes to the client's signature.
+    #[cfg(feature = "tls")]
+    #[tokio::test]
+    async fn what_travels_beside_the_statement_cannot_be_taken_out_or_put_in() {
+        let a = agent(true);
+        a.start().await.unwrap();
+        let receive = |f: Bytes| verify(&a.task_ctx, &request_from(a.node_id(), "k", f)).map(|c| c.is_some()).map_err(|e| e.code());
+        let (m, cm) = (serde_json::json!({"grant": {"b": 1.5, "a": "é"}}), serde_json::json!({"grant": {"term": "c1"}, "seq": 1}));
+        let client = (super::super::client_sig::ClientSignature { k: "a2V5".into(), sig: "c2ln".into() },
+            super::super::client_sig::ClientNonce { t: 1, i: "00000000000000ff".into(), c: 1 });
+        let now = a.task_ctx.hlc.decision_now_ms();
+        let mint = |_: u64| Some(cm.clone());
+        let framed = |m: Option<&serde_json::Value>, minted: bool, client| frame_envelope_minting_at(&a.task_ctx, a.node_id(), "k", "oidc:idp/alice", &[],
+            Bytes::from_static(b"go"), m, None, client, None, now, minted.then_some(&mint as CallMint<'_>)).unwrap();
+        let (bare, full) = (framed(None, false, None), framed(Some(&m), true, None));
+        let signed = framed(Some(&m), true, Some(&client));
+        let put = |f: &Bytes, k: &'static str, v: serde_json::Value| receive(edit_envelope(f, |e| e[k] = v));
+        let cs = serde_json::json!({"k": "a2V5", "sig": "c2ln"});
+        let cn = serde_json::json!({"t": 1, "i": "00000000000000ff", "c": 1});
+        let got = [
+            ("m out", receive(without_envelope_fields(&full, &["m"]))),
+            ("m null", put(&full, "m", serde_json::Value::Null)),
+            ("m in", put(&bare, "m", m.clone())),
+            ("m changed", put(&full, "m", serde_json::json!({"grant": {"b": 1.5, "a": "e"}}))),
+            ("cm out", receive(without_envelope_fields(&full, &["cm"]))),
+            ("cm in", put(&bare, "cm", cm.clone())),
+            ("cm in m's place", receive(edit_envelope(&full, |e| { let m = e["m"].take(); e["m"] = e["cm"].take(); e["cm"] = m; }))),
+            ("cs and cn out", receive(without_envelope_fields(&signed, &["cs", "cn"]))),
+            ("cs and cn in", receive(edit_envelope(&bare, |e| { e["cs"] = cs.clone(); e["cn"] = cn.clone(); }))),
+            ("cn changed", put(&signed, "cn", serde_json::json!({"t": 1, "i": "00000000000000ff", "c": 2}))),
+        ];
+        // The same members in another order are the same mandate.
+        let reordered = receive(edit_envelope(&full, |e| e["m"] = serde_json::from_str(r#"{"grant": {"a": "\u00e9", "b": 1.50}}"#).unwrap()));
+        let plants = (receive(bare), receive(full), receive(signed));
+        a.shutdown().await;
+        let wrong: Vec<_> = got.iter().filter(|(_, r)| *r != Err("bad_signature")).collect();
+        assert!(wrong.is_empty(), "{wrong:?}");
+        assert_eq!((plants.0, plants.1, reordered), (Ok(true), Ok(true), Ok(true)));
+        assert_eq!(plants.2, Err("client_signature_unbound"), "past the gateway's signature, and refused as itself");
+    }
+
     /// **The signed payload is the one the reference lays out.** The vector's payloads are laid out from
     /// `docs/reference/signatures.md` by a script that uses no Mycelium code; the second names no scope and no resource.
     #[cfg(feature = "tls")]
@@ -2784,10 +2933,11 @@ mod tests {
         assert_eq!(vectors.len(), 2);
         for vector in vectors {
             let says = |k: &str| vector["states"][k].as_str().unwrap();
-            let env = Envelope { cm: None, v: 1, p: says("principal").into(), via: says("gateway").into(),
+            let env = Envelope { cm: Some(vector["states"]["cm"].clone()), v: 1, p: says("principal").into(), via: says("gateway").into(),
                 s: serde_json::from_value(vector["states"]["scopes"].clone()).unwrap(), t: vector["states"]["issued_at_ms"].as_u64().unwrap(),
-                n: vector["states"]["id"].as_u64().unwrap(), o: says("target").into(), sig: None, m: None,
-                r: vector["states"]["resource"].as_str().map(str::to_string), cs: None, cn: None, ot: None, so: None, x: Default::default() };
+                n: vector["states"]["id"].as_u64().unwrap(), o: says("target").into(), sig: None, m: Some(vector["states"]["m"].clone()),
+                r: vector["states"]["resource"].as_str().map(str::to_string), cs: serde_json::from_value(vector["states"]["cs"].clone()).unwrap(), cn: serde_json::from_value(vector["states"]["cn"].clone()).unwrap(),
+                ot: None, so: None, x: Default::default() };
             let ours: String = envelope_payload(&env, says("kind"), says("application_payload").as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
             assert_eq!(ours, vector["payload_hex"].as_str().unwrap());
         }

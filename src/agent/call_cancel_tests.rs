@@ -26,7 +26,7 @@ use super::gateway_authority::call_checkpoint_key;
 use crate::mandate::authority::SignedRevocationCheckpoint;
 use crate::{CancelClass, NodeId};
 use bytes::Bytes;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -3269,4 +3269,67 @@ async fn a_dispatch_side_revoke_whose_task_drops_its_signal_is_counted_unknown()
     g.a.shutdown().await;
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **A cancelled call is not sent again, and its cancel is** (#753). The provider does not know the gateway's key: the call
+/// and its cancel are both refused `unknown_signer`, and none of the gateway's call records reach it. A second after the
+/// cancel it learns the key. The call must not run then, and the provider must hear of the cancel.
+///
+/// Seen failing first: the call ran after its cancel had been answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_call_is_not_sent_again_and_its_cancel_is() {
+    let (g, p, dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    let (key, hook) = (format!("{} {}", p.a.node_id(), g.a.node_id()), &super::gateway_caller::TEST_KEYS_NOT_LEARNED);
+    hook.pin().insert(key.clone());
+    p.ctx().kv_state.frame_filter.pin().insert(753, Arc::new(|f: &crate::store::FrameView<'_>| matches!(f, crate::store::FrameView::Kv { key, .. } if key.starts_with("call/"))));
+    let copies = Arc::new(AtomicU64::new(0));
+    {
+        let (mut rx, n) = (p.a.mesh().signal_rx(MCP), Arc::clone(&copies));
+        tokio::spawn(async move { while rx.recv().await.is_some() { n.fetch_add(1, Ordering::SeqCst); } });
+    }
+    let caller = Arc::clone(&g);
+    let answered = tokio::spawn(async move { caller.client_call("slow").await });
+    let sent_twice = until(|| copies.load(Ordering::SeqCst) >= 2, Duration::from_secs(20)).await;
+    let term = g.ctx().call_issuer.issued_terms().pop().expect("the call's term");
+    let learns = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        hook.pin().remove(&key);
+    };
+    let (receipt, ()) = tokio::join!(g.a.cancel_call(&term), learns);
+    let ran = until(|| p.started.load(Ordering::SeqCst) > 0, Duration::from_secs(4)).await;
+    let answer = tokio::time::timeout(Duration::from_secs(20), answered).await;
+    p.ctx().kv_state.frame_filter.pin().remove(&753);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(sent_twice, "setup: the call was refused and sent again");
+    assert!(!ran, "RAN: the call was sent after its cancel");
+    let class = receipt.map(|r| r.class);
+    assert!(matches!(class, Ok(CancelClass::NotRunning | CancelClass::NotRegistered)), "the provider heard of the cancel once it knew the key: {class:?}");
+    let answer = answer.expect("the caller is answered").unwrap().to_string();
+    assert!(answer.contains("unknown_signer"), "every copy was refused, so nothing ran, and the caller is told so: {answer}");
+}
+
+/// **A cancel the provider first refused unread is read as a first cancel** (#753). The call has ended on its own; the
+/// provider does not know the gateway's key when the cancel comes, and learns it a moment later. Its `not_running` answers
+/// the first attempt it could act on, so it stands, and is not read as a stop that may have been forgotten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_refused_unread_and_sent_again_keeps_its_first_answer() {
+    let (g, p, dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
+    let answer = g.client_call("quick").await;
+    let ended = until(|| p.authority.running_count() == 0, Duration::from_secs(20)).await;
+    let term = g.ctx().call_issuer.issued_terms().pop().expect("the call's term");
+    let (key, hook) = (format!("{} {}", p.a.node_id(), g.a.node_id()), &super::gateway_caller::TEST_KEYS_NOT_LEARNED);
+    hook.pin().insert(key.clone());
+    let learns = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        hook.pin().remove(&key);
+    };
+    let (receipt, ()) = tokio::join!(g.a.cancel_call(&term), learns);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ended && answer.get("result").is_some(), "setup: {answer}");
+    assert_eq!(receipt.map(|r| r.class).ok(), Some(CancelClass::NotRunning));
 }

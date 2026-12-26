@@ -204,7 +204,18 @@ CALLER = {
     'principal': 'oidc:https://idp.example/alice', 'gateway': '10.0.0.1:7946', 'scopes': ['mcp:invoke', 'kv:read'],
     'issued_at_ms': 1735214400123, 'application_payload': '{"aisle":4}', 'id': 113718690000000001,
     'target': '10.0.0.2:7946', 'kind': 'skill.invoke', 'resource': 'skill:depot/dispatch@10.0.0.2:7946',
+    # What travels beside the statement: any JSON here, for its layout is its own record's.
+    'm': {'grant': {'mandate': {'term': 'r1'}, 'signature': 'c2ln'}, 'possession': 'cHJvb2Y='},
+    'cm': {'term': 'c113718690000000001'},
+    'cs': {'k': 'a2V5', 'sig': 'c2ln'},
+    'cn': {'t': 1735214400000, 'i': '00000000000000ff', 'c': 7},
 }
+
+
+def beside(c: dict) -> bytes:
+    """`json.dumps` with sorted names and no spaces is RFC 8785 for the strings, integers and names used here."""
+    return b''.join(bytes([c[k] is not None]) + text('' if c[k] is None else json.dumps(c[k], sort_keys=True, separators=(',', ':')))
+                    for k in ('m', 'cm', 'cs', 'cn'))
 
 
 def caller_envelope(c: dict) -> bytes:
@@ -212,11 +223,11 @@ def caller_envelope(c: dict) -> bytes:
     return (text(c['principal']) + text(c['gateway']) + struct.pack('<I', len(c['scopes'])) + b''.join(map(text, c['scopes']))
             + struct.pack('<Q', c['issued_at_ms']) + hashlib.sha256(c['application_payload'].encode()).digest()
             + struct.pack('<Q', c['id']) + text(c['target']) + text(c['kind'])
-            + bytes([resource is not None]) + text(resource or ''))
+            + bytes([resource is not None]) + text(resource or '') + hashlib.sha256(beside(c)).digest())
 
 
 # The domains whose vectors hold a payload of the record's own layout, with what it states: the others' payloads are any bytes.
-STATED = {'call/envelope': (caller_envelope, [CALLER, {**CALLER, 'scopes': [], 'resource': None}])}
+STATED = {'call/envelope': (caller_envelope, [CALLER, {**CALLER, 'scopes': [], 'resource': None, 'm': None, 'cm': None, 'cs': None, 'cn': None}])}
 
 
 def flipped(carried: bytes, at: int) -> dict:

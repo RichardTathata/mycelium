@@ -1,7 +1,7 @@
 ## [2026-12-26] ingest | the caller envelope is one signature, and a first call is sent again
 
 - `call/envelope` replaces the two signatures of `src/agent/gateway_caller.rs`; the payload is the former second one without its
-  prefix, and with the kind of call and the claimed resource at its end. `call/exchanged-token` replaces the token's. `sys/caller-context-id/` is gone: with one form there is nothing for a
+  prefix, and with the kind of call, the claimed resource and a digest of the mandates and the client's signature at its end. `call/exchanged-token` replaces the token's. `sys/caller-context-id/` is gone: with one form there is nothing for a
   marker to say, and a marker any member can delete had decided whether the weaker form was taken.
 - The signer's keys are read once per set of trusted keys (`GatewayKeys`), and compared with the trusted set at each use.
 - #753 after the certificate record became the first frame of each connection: a call that comes straight is served. A call to a

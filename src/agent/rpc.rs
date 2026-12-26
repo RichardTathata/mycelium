@@ -440,18 +440,9 @@ static REGISTRATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 impl<'a> PendingReply<'a> {
     /// Register for the reply to a call to `target`, with a nonce from `draw` that no live call holds. Put
     /// [`nonce`](Self::nonce) in the request and emit it after this.
-    pub(crate) fn register(ctx: &'a TaskCtx, target: &NodeId, mut draw: impl FnMut() -> u64) -> Self {
-        let registration = REGISTRATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    pub(crate) fn register(ctx: &'a TaskCtx, target: &NodeId, draw: impl FnMut() -> u64) -> Self {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let mut pending = ctx.rpc_pending.lock().unwrap_or_else(|e| e.into_inner());
-        let nonce = loop {
-            let nonce = draw();
-            if !pending.contains_key(&nonce) {
-                break nonce;
-            }
-        };
-        pending.insert(nonce, (target.clone(), tx, registration));
-        drop(pending);
+        let (nonce, registration) = enter_pending(ctx, target, super::ReplyTo::Once(tx), draw);
         Self { ctx, nonce, registration, target: target.clone(), rx: Some(rx) }
     }
 
@@ -470,9 +461,82 @@ impl<'a> PendingReply<'a> {
 
 impl Drop for PendingReply<'_> {
     fn drop(&mut self) {
-        let mut pending = self.ctx.rpc_pending.lock().unwrap_or_else(|e| e.into_inner());
-        if pending.get(&self.nonce).is_some_and(|(_, _, registration)| *registration == self.registration) {
-            pending.remove(&self.nonce);
+        leave_pending(self.ctx, self.nonce, self.registration);
+    }
+}
+
+/// A correlation nonce: never 0.
+fn draw_nonce() -> u64 {
+    fastrand::u64(1..)
+}
+
+/// Register `to` for the replies of `target` under a nonce from `draw` that no live call holds: the nonce, and the id
+/// that lets its owner alone remove it.
+fn enter_pending(ctx: &TaskCtx, target: &NodeId, to: super::ReplyTo, mut draw: impl FnMut() -> u64) -> (u64, u64) {
+    let registration = REGISTRATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut pending = ctx.rpc_pending.lock().unwrap_or_else(|e| e.into_inner());
+    let nonce = loop {
+        let nonce = draw();
+        if !pending.contains_key(&nonce) {
+            break nonce;
+        }
+    };
+    pending.insert(nonce, (target.clone(), to, registration));
+    (nonce, registration)
+}
+
+fn leave_pending(ctx: &TaskCtx, nonce: u64, registration: u64) {
+    let mut pending = ctx.rpc_pending.lock().unwrap_or_else(|e| e.into_inner());
+    if pending.get(&nonce).is_some_and(|(_, _, held)| *held == registration) {
+        pending.remove(&nonce);
+    }
+}
+
+/// **The replies to every copy of one call that is sent more than once** (`gateway_caller::call_until_known`). Each copy
+/// has a nonce of its own, registered before it is sent, and stays registered until this is dropped: a second reply to a
+/// copy is handed on too.
+pub(crate) struct Replies<'a> {
+    ctx:    &'a TaskCtx,
+    target: NodeId,
+    tx:     mpsc::Sender<Signal>,
+    rx:     mpsc::Receiver<Signal>,
+    /// Each copy's nonce and registration, in the order they were sent.
+    copies: Vec<(u64, u64)>,
+}
+
+/// How many replies wait for the caller to read them. It reads at once, and there are a handful of copies.
+const REPLIES_WAITING: usize = 64;
+
+impl<'a> Replies<'a> {
+    pub(crate) fn new(ctx: &'a TaskCtx, target: &NodeId) -> Self {
+        let (tx, rx) = mpsc::channel(REPLIES_WAITING);
+        Self { ctx, target: target.clone(), tx, rx, copies: Vec::new() }
+    }
+
+    /// Register one more copy: the nonce its request carries.
+    pub(crate) fn register(&mut self) -> u64 {
+        let copy = enter_pending(self.ctx, &self.target, super::ReplyTo::Every(self.tx.clone()), draw_nonce);
+        self.copies.push(copy);
+        copy.0
+    }
+
+    /// The next reply, and which copy it answers. Waits for ever where none comes. Cancel-safe.
+    pub(crate) async fn next(&mut self) -> (usize, Bytes) {
+        loop {
+            // Never closed: this holds a sender.
+            let Some(sig) = self.rx.recv().await else { return std::future::pending().await };
+            let nonce = sig.payload.get(..8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes);
+            if let Some(copy) = self.copies.iter().position(|(n, _)| Some(*n) == nonce) {
+                return (copy, sig.payload.slice(8..));
+            }
+        }
+    }
+}
+
+impl Drop for Replies<'_> {
+    fn drop(&mut self) {
+        for (nonce, registration) in &self.copies {
+            leave_pending(self.ctx, *nonce, *registration);
         }
     }
 }
@@ -610,7 +674,7 @@ pub(crate) async fn rpc_call_ctx(
 ) -> Result<Bytes, RpcError> {
     if super::gateway_caller::promises_envelopes(&ctx.config) {
         let framed = super::gateway_caller::frame_self(ctx, &target, &kind, payload);
-        return super::gateway_caller::call_until_known(ctx, target, kind, framed, timeout).await;
+        return super::gateway_caller::call_until_known(ctx, target, kind, framed, timeout, || false).await;
     }
     rpc_call_framed(ctx, target, kind, payload, timeout).await
 }
@@ -654,6 +718,25 @@ pub(crate) async fn rpc_call_framed(
     call_framed(ctx, target, kind, payload, timeout, false).await
 }
 
+/// Hand the request of `nonce` on toward `target`. `false`: no queue took it within `wait`, and nothing left this node.
+///
+/// #864: the request is this node's own, so it waits for room toward the target — up to the call's own timeout — instead
+/// of being dropped on a full writer queue behind this node's own gossip.
+pub(crate) async fn send_request(ctx: &TaskCtx, target: &NodeId, kind: Arc<str>, nonce: u64, payload: Bytes, wait: Duration) -> bool {
+    let mut buf = BytesMut::with_capacity(8 + payload.len());
+    buf.put_u64_le(nonce);
+    buf.put(payload);
+    let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+    let sent = mycelium_core::ops::emit_request(ctx, kind, target.clone(), buf.freeze(), wait_ms).await;
+    ctx.request_sends.note(sent);
+    let handed_on = sent != mycelium_core::ops::RequestSend::NotSent;
+    #[cfg(test)]
+    if handed_on {
+        after_emit::run(&ctx.node_id);
+    }
+    handed_on
+}
+
 async fn call_framed(
     ctx:     &TaskCtx,
     target:  NodeId,
@@ -663,28 +746,19 @@ async fn call_framed(
     lane:    bool,
 ) -> Result<Bytes, RpcError> {
     // Registered before the request leaves: a provider on this node can answer before `emit_signal` returns.
-    let reply = PendingReply::register(ctx, &target, || fastrand::u64(1..));
-
-    let mut buf = BytesMut::with_capacity(8 + payload.len());
-    buf.put_u64_le(reply.nonce());
-    buf.put(payload);
+    let reply = PendingReply::register(ctx, &target, draw_nonce);
 
     let deadline = tokio::time::Instant::now() + timeout;
     if lane {
+        let mut buf = BytesMut::with_capacity(8 + payload.len());
+        buf.put_u64_le(reply.nonce());
+        buf.put(payload);
         let _ = mycelium_core::ops::emit_signal_control(ctx, kind, target.clone(), buf.freeze(), mycelium_core::control_lane::ControlFrame::Request);
-    } else {
-        // #864: the request is this node's own, so it waits for room toward the target — up to the call's own timeout
-        // — instead of being dropped on a full writer queue behind this node's own gossip. Not handed on by then, it
-        // is answered `NotSent`: nothing left this node.
-        let wait_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
-        let sent = mycelium_core::ops::emit_request(ctx, kind, target.clone(), buf.freeze(), wait_ms).await;
-        ctx.request_sends.note(sent);
-        if sent == mycelium_core::ops::RequestSend::NotSent {
-            return Err(RpcError::NotSent);
-        }
+        #[cfg(test)]
+        after_emit::run(&ctx.node_id);
+    } else if !send_request(ctx, &target, kind, reply.nonce(), payload, timeout).await {
+        return Err(RpcError::NotSent);
     }
-    #[cfg(test)]
-    after_emit::run(&ctx.node_id);
 
     #[cfg(feature = "metrics")]
     let rpc_start = std::time::Instant::now();

@@ -63,7 +63,7 @@ Four layers, all additive/opt-in (`src/agent/rbac.rs`, gateway middleware in
    `authorized_callers` saw the gateway and never the client. Now the auth layer constructs a
    `GatewayCaller` (principal `oidc:{sub}` / `token:#{i}` / `token:legacy` / `anonymous` · `via`
    = this node · `scopes` = credential ∩ route, never `*`) and the node attests it (under `tls`, one signature, `call/envelope`, over
-   `principal ‖ via ‖ scopes ‖ issued_at ‖ sha256(payload) ‖ id ‖ target ‖ kind ‖ claimed resource`); it rides inside the
+   `principal ‖ via ‖ scopes ‖ issued_at ‖ sha256(payload) ‖ id ‖ target ‖ kind ‖ claimed resource ‖ sha256(m, cm, cs, cn)`); it rides inside the
    RPC payload after the nonce (**wire v12 unchanged**), `RpcRequest::payload()` strips it, and
    the provider verifies `via == sender` + the signer against the keys it knows for `via`.
    Providers authorise with **`request_authorized`** (a client by *principal* — listing the
@@ -320,8 +320,12 @@ nobody has met. Audit verification still reads the history set.
 - **A record handed over on each connection does not reach a call that crosses a third node.** A provider that joins through a hub
   is known to the gateway before it has pulled the gateway's record: half the first calls were refused (#753). The gateway sends the
   same envelope again (`gateway_caller::call_until_known`). **Resend the signed bytes, never a new envelope**: the replay window
-  then makes "at most once" the provider's fact, whatever the first answer claimed, and a copy that is not answered is *unknown*.
-  An answer of "refused, nothing ran" is only given when the last copy was refused, or never left.
+  then makes "at most once" the provider's fact, whatever the first answer claimed. **Whoever sends again must** hear the answers
+  to every copy already sent (a false refusal took the place of the real answer, which came to a copy nobody listened for), keep
+  to the call's own deadline, and ask before each copy whether the call was cancelled. **The cancel needs the same retry**: it meets
+  the same refusal, and a provider that learns the key next would run a call whose cancel it had refused.
+- **A part that proves itself does not prove it was there.** The mandates and the client's signature sat outside the gateway's
+  signature because each verifies alone; a relay could take one out. The statement now covers a digest of them, absence included.
 - **A record that is new to a node is passed on, and no other** (`connection::pass_record_on`): straight onto each peer's connection
   queue, so it is ahead of the writes behind it, which go through the shards. With the record kept at the direct peer, a joiner's
   first write reached the rest of the fleet up to 31 s late in 3 of 25 runs. "New" is that applying it changed the store, so a
@@ -827,9 +831,9 @@ certificate's own subject as the issuer name: webpki finds the issuer **by name*
 nothing drives a change of roots — I2's PRs 2 and 3 (`docs/plans/identity-and-lifecycle.md` §8).
 **A client's own signature** (I1, D1′): a call through `/mcp` or `/a2a` may carry `params._meta.cs`/`cn`, signed by the
 principal's client key over the principal, operation, resource, arguments' digest and `cn`; the gateway carries it
-outside its own signature and the **provider** checks it in `gateway_caller::verify` — binding, signature, the key's
+beside its own statement, whose signature covers a digest of it, and the **provider** checks it in `gateway_caller::verify` — binding, signature, the key's
 standing (current, by the client-cert fold), freshness — and admits each `cn` once per principal → key → instance
-(`client_sig.rs`). A relay that strips `cs` makes the call unsigned, which for a principal with a certificate on
+(`client_sig.rs`). A relay that strips `cs` is refused `bad_signature`; a gateway that leaves it out makes the call unsigned, which for a principal with a certificate on
 record is refused `client_signature_required` at the gateway's doors and at the provider (§9 O3, `deprecations.md`
 §242; counted and served from 2.40.0).
 **A client can hold a grant** (I1, second half): the request is keyed `grant/{hex(principal)}/{request}` (a node
