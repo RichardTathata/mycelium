@@ -14370,6 +14370,7 @@ mod federation_transport {
         let (beta_sk, beta_vk) = keypair(17);
         let edge = Arc::new(FederationEdge::new(
             alpha.clone(),
+            keypair(90).0,
             ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
@@ -14424,9 +14425,10 @@ mod federation_transport {
         // The client's identical call, twice and at once, is two credentials and two calls.
         let client = FederationClient::new(
             beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(),
+            keypair(90).1,
             vec![GatewayEndpoint { id: "gw-a0".into(), base_url: format!("http://127.0.0.1:{http_port}") }],
             4, Duration::from_secs(30),
-        );
+        ).unwrap();
         client.connect().await.expect("catalogue fetch");
         let (r1, r2) = tokio::join!(
             client.call("demo/whoami", "?", Repeatability::AtMostOnce),
@@ -14457,6 +14459,7 @@ mod federation_transport {
         let (beta_sk, beta_vk) = keypair(18);
         let edge = Arc::new(FederationEdge::new(
             alpha.clone(),
+            keypair(90).0,
             ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
@@ -14539,8 +14542,8 @@ mod federation_transport {
 
         // Two gateways' clients of one domain, one principal, the identical call at once.
         let endpoint = || vec![GatewayEndpoint { id: "gw-a0".into(), base_url: format!("http://127.0.0.1:{http_port}") }];
-        let one = FederationClient::new(beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), endpoint(), 4, Duration::from_secs(30));
-        let two = FederationClient::new(beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), endpoint(), 4, Duration::from_secs(30));
+        let one = FederationClient::new(beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), keypair(90).1, endpoint(), 4, Duration::from_secs(30)).unwrap();
+        let two = FederationClient::new(beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), keypair(90).1, endpoint(), 4, Duration::from_secs(30)).unwrap();
         one.connect().await.expect("catalogue");
         two.connect().await.expect("catalogue");
         for _ in 0..5 {
@@ -14575,6 +14578,7 @@ mod federation_transport {
         let (kitchen_sk, kitchen_vk) = keypair(61);
         let edge_of = |domain: &DomainId| Arc::new(FederationEdge::new(
             domain.clone(),
+            keypair(90).0,
             ["demo/whoami"],
             DomainPolicy { domain: domain.clone(), revision: 1, grants: vec![(kitchen.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(kitchen.clone(), kitchen_vk)]),
@@ -14614,9 +14618,10 @@ mod federation_transport {
 
         let client = |partner: &DomainId, base_url: &str| FederationClient::new(
             kitchen.clone(), "svc/billing", kitchen_sk.clone(), partner.clone(),
+            keypair(90).1,
             vec![GatewayEndpoint { id: "gw".into(), base_url: base_url.into() }],
             1, Duration::from_secs(30),
-        );
+        ).unwrap();
         let to_beta = client(&beta, &beta_url);
         to_beta.connect().await.expect("beta's catalogue");
         assert_eq!(to_beta.call("demo/whoami", "?", Repeatability::AtMostOnce).await.expect("beta's answer"), "beta");
@@ -14647,35 +14652,6 @@ mod federation_transport {
         g0.shutdown().await;
     }
 
-    /// **A client asks whom a catalogue was filtered for, with or without the partner's key.** A gateway that answers
-    /// kitchen with gamma's catalogue is refused by name and the link stays down. Seen failing first: a client given no
-    /// partner key checked only which domain answered, and took gamma's list for its own.
-    #[tokio::test]
-    async fn a_client_without_the_partners_key_refuses_a_catalogue_filtered_for_another() {
-        use axum::{routing::get, Json, Router};
-        let beta = DomainId::new("beta.example").unwrap();
-        let for_gamma = serde_json::json!({
-            "domain": "beta.example", "for_partner": "gamma.example", "policy_revision": 1, "issued_at_ms": now_ms(), "exports": ["demo/whoami"],
-        });
-        let app = Router::new().route("/federation/catalog", get(move || async move { Json(for_gamma) }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base_url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await });
-        let client = FederationClient::new(
-            DomainId::new("kitchen.example").unwrap(), "svc/billing", keypair(62).0, beta,
-            vec![GatewayEndpoint { id: "gw".into(), base_url }], 1, Duration::from_secs(30),
-        );
-        let answer = client.connect().await;
-        assert!(matches!(answer, Err(ClientError::Catalogue(crate::federation::edge::CatalogRefusal::NotForUs { .. }))), "{answer:?}");
-        assert_eq!(client.link_state(), LinkState::Down);
-
-        // Given a partner key that is no usable key, a client relies on no catalogue and says whose mistake it is.
-        let mistyped = client.with_partner_key([0; 32]);
-        let answer = mistyped.connect().await;
-        assert!(matches!(answer, Err(ClientError::Catalogue(crate::federation::edge::CatalogRefusal::KeyUnusable { .. }))), "{answer:?}");
-        server.abort();
-    }
-
     /// A partner's `/federation/catalog` that answers each request with whatever `reply` holds.
     async fn catalogue_stub() -> (String, Arc<std::sync::Mutex<Option<crate::federation::edge::CatalogReply>>>, tokio::task::JoinHandle<()>) {
         use axum::{routing::get, Json, Router};
@@ -14701,31 +14677,75 @@ mod federation_transport {
     fn kitchen_client(base_url: &str) -> FederationClient {
         FederationClient::new(
             DomainId::new("kitchen.example").unwrap(), "svc/billing", keypair(62).0, DomainId::new("beta.example").unwrap(),
+            keypair(63).1,
             vec![GatewayEndpoint { id: "gw".into(), base_url: base_url.into() }], 1, Duration::from_secs(30),
-        )
+        ).unwrap()
     }
 
-    /// **A catalogue nobody verified decides nothing that lasts, and is not relied on in silence.** One unverified reply
-    /// with the highest revision there is does not make a client refuse every later one; the log says the client relies on
-    /// an unverified catalogue, and whether a signature came with it. Seen failing first: the second connect answered
-    /// `StaleRevision { seen: 18446744073709551615, … }`, and nothing was logged.
+    /// **A client relies on a catalogue its partner signed for it, and on no other.** One with no signature, one another
+    /// key signed, and the partner's own for another domain are each refused by name and counted, and the link stays down. None leaves anything behind: each carries the
+    /// highest policy revision there is, and the partner's own catalogue is accepted after them. Seen failing first: the
+    /// unsigned one was relied on, and so was the one another key signed.
     #[tokio::test]
-    async fn an_unverified_catalogue_sets_no_revision_and_is_warned_about() {
-        let log = crate::test_util::Warnings::capture();
+    async fn a_catalogue_the_partner_did_not_sign_is_refused_and_changes_nothing() {
+        use crate::federation::edge::CatalogRefusal;
         let (url, reply, server) = catalogue_stub().await;
-        let client = kitchen_client(&url);
-        *reply.lock().unwrap() = Some(catalogue_for_kitchen(u64::MAX, now_ms()));
-        client.connect().await.expect("an unsigned catalogue is relied on without the partner's key");
-        let said = log.take();
-        assert!(said.iter().any(|w| w.contains("beta.example") && w.contains("not verified") && w.contains("signed=false")), "{said:?}");
-        client.connect().await.expect("again");
-        assert_eq!(log.take(), Vec::<String>::new(), "said once, not at every refresh");
+        let (beta_sk, _) = keypair(63);
+        let client = Arc::new(kitchen_client(&url));
+        let stranger = catalogue_for_kitchen(u64::MAX, now_ms());
+        let gamma = DomainId::new("gamma.example").unwrap();
+        let for_gamma = crate::federation::edge::CatalogReply { for_partner: gamma.clone(), ..stranger.clone() }.signed(&beta_sk);
+        let mut accepted = Vec::new();
+        for (what, answer, why) in [
+            ("unsigned", stranger.clone(), CatalogRefusal::Unsigned),
+            ("signed by another key", stranger.signed(&keypair(64).0), CatalogRefusal::BadSignature),
+            ("for another domain", for_gamma, CatalogRefusal::NotForUs { expected: DomainId::new("kitchen.example").unwrap(), got: gamma }),
+        ] {
+            *reply.lock().unwrap() = Some(answer);
+            let answer = client.connect().await;
+            if answer != Err(ClientError::Catalogue(why)) || client.link_state() != LinkState::Down {
+                accepted.push(format!("{what}: {answer:?}"));
+            }
+        }
+        assert!(accepted.is_empty(), "{accepted:#?}");
+        assert_eq!(client.catalogues_refused(), 3);
+        *reply.lock().unwrap() = Some(catalogue_for_kitchen(7, now_ms()).signed(&beta_sk));
+        assert_eq!(client.connect().await, Ok(vec!["demo/whoami".to_string()]), "a stranger's revision locked the client out");
 
-        *reply.lock().unwrap() = Some(catalogue_for_kitchen(7, now_ms()).signed(&keypair(63).0));
-        assert_eq!(client.connect().await, Ok(vec!["demo/whoami".to_string()]), "the revision nobody verified locked the client out");
-        let said = log.take();
-        assert!(said.iter().any(|w| w.contains("not verified") && w.contains("signed=true")), "a signature that was there and not checked: {said:?}");
+        // The node that holds the client says how many it refused.
+        let http_port = alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = alloc_port();
+        cfg.http_port = Some(http_port);
+        let node = GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg).with_federation_clients([client]);
+        node.start().await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let stats: serde_json::Value = loop {
+            match reqwest::get(format!("http://127.0.0.1:{http_port}/stats")).await {
+                Ok(r) => break r.json().await.unwrap(),
+                Err(e) => assert!(Instant::now() < deadline, "{e}"),
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(stats["federation_catalogues_refused"], 3, "{stats}");
+        node.shutdown().await;
         server.abort();
+    }
+
+    /// **No usable partner key, no client.** The refusal names the partner and says what to ask it for.
+    #[test]
+    fn a_client_without_a_usable_partner_key_is_not_made() {
+        let made = |key| FederationClient::new(
+            DomainId::new("kitchen.example").unwrap(), "svc/billing", keypair(62).0, DomainId::new("beta.example").unwrap(), key,
+            vec![], 1, Duration::from_secs(30),
+        );
+        assert!(made(keypair(63).1).is_ok());
+        for bad in [[0; 32], [7; 32]] {
+            let Err(refusal) = made(bad) else { panic!("{bad:?} is no public key") };
+            assert_eq!(refusal.partner.as_str(), "beta.example");
+            let said = refusal.to_string();
+            assert!(said.contains("\"beta.example\"") && said.contains("Ask that partner"), "{said}");
+        }
     }
 
     /// **A signed catalogue is an answer to this request.** A genuine one issued long before the client asked, or dated
@@ -14734,8 +14754,8 @@ mod federation_transport {
     #[tokio::test]
     async fn a_signed_catalogue_from_another_time_is_refused() {
         let (url, reply, server) = catalogue_stub().await;
-        let (beta_sk, beta_vk) = keypair(63);
-        let client = kitchen_client(&url).with_partner_key(beta_vk);
+        let (beta_sk, _) = keypair(63);
+        let client = kitchen_client(&url);
         for (when, issued) in [("1970", 1_000), ("a minute old", now_ms() - 60_000), ("a minute ahead", now_ms() + 60_000)] {
             *reply.lock().unwrap() = Some(catalogue_for_kitchen(1, issued).signed(&beta_sk));
             let answer = client.connect().await;
@@ -14764,11 +14784,12 @@ mod federation_transport {
 
         let edge = Arc::new(FederationEdge::new(
             alpha.clone(),
+            alpha_sk,
             ["demo/whoami", "demo/secret"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
             CallPolicy::default(),
-        ).with_signing_key(alpha_sk));
+        ));
         let http_port = alloc_port();
         let mut a = mesh(2, Some((http_port, Arc::clone(&edge)))).await;
         let a0 = Arc::new(a.remove(0));
@@ -14791,18 +14812,20 @@ mod federation_transport {
 
         let client = FederationClient::new(
             beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(),
+            alpha_vk,
             vec![GatewayEndpoint { id: "gw-a0".into(), base_url: format!("http://127.0.0.1:{http_port}") }],
             1, Duration::from_secs(30),
-        ).with_partner_key(alpha_vk);
+        ).unwrap();
 
         // 0. A signed catalogue under the wrong key is refused before it is relied on, and the
         //    link stays Down (item 2 PR 10a). The same edge, a client holding the wrong key.
         let (_, wrong_vk) = keypair(9);
         let misled = FederationClient::new(
             beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(),
+            wrong_vk,
             vec![GatewayEndpoint { id: "gw-a0".into(), base_url: format!("http://127.0.0.1:{http_port}") }],
             1, Duration::from_secs(30),
-        ).with_partner_key(wrong_vk);
+        ).unwrap();
         assert!(matches!(misled.connect().await, Err(ClientError::Catalogue(crate::federation::edge::CatalogRefusal::BadSignature))));
         assert_eq!(misled.link_state(), LinkState::Down);
 
@@ -14988,6 +15011,7 @@ mod federation_transport {
         let (beta_sk, beta_vk) = keypair(11);
         let edge = Arc::new(FederationEdge::new(
             alpha.clone(),
+            keypair(90).0,
             ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
@@ -15008,18 +15032,9 @@ mod federation_transport {
             GatewayEndpoint { id: "gw-live".into(), base_url: format!("http://127.0.0.1:{http_port}") },
         ];
         let client = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), endpoints, 1, Duration::from_secs(30),
-        );
+            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), keypair(90).1, endpoints, 1, Duration::from_secs(30),
+        ).unwrap();
 
-        // This edge has no signing key: a client that requires a signed catalogue refuses the
-        // unsigned one (item 2 PR 10a); the client below does not require one and proceeds.
-        let (_, some_vk) = keypair(12);
-        let requiring = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(),
-            vec![GatewayEndpoint { id: "gw-live".into(), base_url: format!("http://127.0.0.1:{http_port}") }],
-            1, Duration::from_secs(30),
-        ).with_partner_key(some_vk);
-        assert!(matches!(requiring.connect().await, Err(ClientError::Catalogue(crate::federation::edge::CatalogRefusal::Unsigned))));
 
         // connect tries the dead gateway, then the live one.
         assert_eq!(client.connect().await.unwrap(), vec!["demo/whoami".to_string()]);
@@ -15113,6 +15128,7 @@ mod federation_transport {
         let (beta_sk, beta_vk) = keypair(17);
         let edge = Arc::new(FederationEdge::new(
             alpha.clone(),
+            keypair(90).0,
             ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
@@ -15130,12 +15146,13 @@ mod federation_transport {
         // The blackhole is listed first, so it is the one the pool admits.
         let client = FederationClient::new(
             beta.clone(), "svc/billing", beta_sk, alpha.clone(),
+            keypair(90).1,
             vec![
                 GatewayEndpoint { id: "gw-blackhole".into(), base_url: "http://192.0.2.1:8300".into() },
                 GatewayEndpoint { id: "gw-live".into(), base_url: format!("http://127.0.0.1:{http_port}") },
             ],
             1, Duration::from_secs(30),
-        )
+        ).unwrap()
         .with_timeouts(Duration::from_millis(300), Duration::from_secs(1));
 
         // `connect` walks past the blackhole to the live gateway, bounded.
@@ -15172,6 +15189,7 @@ mod federation_transport {
 
         let edge = Arc::new(FederationEdge::new(
             alpha.clone(),
+            keypair(90).0,
             ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
@@ -15315,11 +15333,12 @@ mod federation_transport {
         let (alpha_sk, alpha_vk) = keypair(14);
         let edge = Arc::new(FederationEdge::new(
             alpha.clone(),
+            alpha_sk,
             ["demo/whoami", "demo/secret"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
             CallPolicy::default(),
-        ).with_signing_key(alpha_sk));
+        ));
 
         // Two CAs: one per mesh. Everything else about the meshes is symmetric.
         let tag = alloc_port();
@@ -15381,12 +15400,13 @@ mod federation_transport {
 
         let client = FederationClient::new(
             beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(),
+            alpha_vk,
             vec![
                 GatewayEndpoint { id: "gw-1".into(), base_url: format!("http://127.0.0.1:{http1}") },
                 GatewayEndpoint { id: "gw-2".into(), base_url: format!("http://127.0.0.1:{http2}") },
             ],
             2, Duration::from_secs(30),
-        ).with_partner_key(alpha_vk);
+        ).unwrap();
 
         // ── 1. Discover, invoke. ──────────────────────────────────────────────────────────────
         assert_eq!(client.connect().await.unwrap(), vec!["demo/whoami".to_string()]);
@@ -15586,6 +15606,7 @@ mod federation_transport {
         let edge = Arc::new(
             FederationEdge::new(
                 alpha.clone(),
+                alpha_sk,
                 ["demo/whoami", "demo/secret"],
                 DomainPolicy {
                     domain: alpha.clone(),
@@ -15597,8 +15618,7 @@ mod federation_transport {
                 },
                 TrustBundle::trusting([(beta.clone(), beta_vk), (gamma.clone(), gamma_vk)]),
                 CallPolicy::default(),
-            )
-            .with_signing_key(alpha_sk),
+            ),
         );
 
         let http = alloc_port();
@@ -15629,13 +15649,11 @@ mod federation_transport {
             vec![GatewayEndpoint { id: "gw-a0".into(), base_url: format!("http://127.0.0.1:{http}") }]
         };
         let beta_client = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), endpoint(), 2, Duration::from_secs(30),
-        )
-        .with_partner_key(alpha_vk);
+            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), alpha_vk, endpoint(), 2, Duration::from_secs(30),
+        ).unwrap();
         let gamma_client = FederationClient::new(
-            gamma.clone(), "svc/audit", gamma_sk.clone(), alpha.clone(), endpoint(), 2, Duration::from_secs(30),
-        )
-        .with_partner_key(alpha_vk);
+            gamma.clone(), "svc/audit", gamma_sk.clone(), alpha.clone(), alpha_vk, endpoint(), 2, Duration::from_secs(30),
+        ).unwrap();
 
         // ── 1. Each partner's catalogue is its own grants. ────────────────────────────────────
         assert_eq!(beta_client.connect().await.expect("beta discovers"), vec!["demo/whoami".to_string()]);
@@ -15782,6 +15800,7 @@ mod federation_transport {
         let edge = Arc::new(
             FederationEdge::new(
                 alpha.clone(),
+                alpha_sk,
                 ["demo/whoami"],
                 DomainPolicy {
                     domain: alpha.clone(),
@@ -15790,8 +15809,7 @@ mod federation_transport {
                 },
                 TrustBundle::trusting([(beta.clone(), beta_vk)]),
                 CallPolicy::default(),
-            )
-            .with_signing_key(alpha_sk),
+            ),
         );
 
         let (gw1, http1, dir1) = https_gateway("one", Arc::clone(&edge)).await;
@@ -15820,9 +15838,9 @@ mod federation_transport {
         ];
         let client = FederationClient::new(
             beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(),
+            alpha_vk,
             endpoints.clone(), 2, Duration::from_secs(30),
-        )
-        .with_partner_key(alpha_vk)
+        ).unwrap()
         .with_tls_pins(bundle.tls_pins_for(&alpha).to_vec());
 
         // ── 1. The pinned link works, over real TLS. ──────────────────────────────────────────
@@ -15855,10 +15873,10 @@ mod federation_transport {
         // ── 4. Pins plus a plaintext endpoint: refused with nothing attempted. ────────────────
         let plaintext = FederationClient::new(
             beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(),
+            alpha_vk,
             vec![GatewayEndpoint { id: "gw-1".into(), base_url: format!("http://127.0.0.1:{http1}") }],
             2, Duration::from_secs(30),
-        )
-        .with_partner_key(alpha_vk)
+        ).unwrap()
         .with_tls_pins(vec![pin1]);
         match plaintext.connect().await {
             Err(ClientError::Tls(TlsRefusal::PlaintextEndpoint { gateway, base_url })) => {
@@ -15878,13 +15896,13 @@ mod federation_transport {
         // rather than both arriving as the same thing.
         let only_gw2 = vec![GatewayEndpoint { id: "gw-2".into(), base_url: format!("https://127.0.0.1:{http2}") }];
         let pins_then_timeouts = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), only_gw2.clone(), 2, Duration::from_secs(30),
-        )
+            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), keypair(90).1, only_gw2.clone(), 2, Duration::from_secs(30),
+        ).unwrap()
         .with_tls_pins(vec![pin1])
         .with_timeouts(Duration::from_secs(2), Duration::from_secs(5));
         let timeouts_then_pins = FederationClient::new(
-            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), only_gw2, 2, Duration::from_secs(30),
-        )
+            beta.clone(), "svc/billing", beta_sk.clone(), alpha.clone(), keypair(90).1, only_gw2, 2, Duration::from_secs(30),
+        ).unwrap()
         .with_timeouts(Duration::from_secs(2), Duration::from_secs(5))
         .with_tls_pins(vec![pin1]);
         for (order, c) in [("pins then timeouts", &pins_then_timeouts), ("timeouts then pins", &timeouts_then_pins)] {
@@ -15899,10 +15917,10 @@ mod federation_transport {
         // failure in this test were being labelled `PinMismatch` by accident.
         let unpinned = FederationClient::new(
             beta.clone(), "svc/billing", beta_sk, alpha.clone(),
+            alpha_vk,
             vec![GatewayEndpoint { id: "gw-2".into(), base_url: format!("https://127.0.0.1:{http2}") }],
             2, Duration::from_secs(30),
-        )
-        .with_partner_key(alpha_vk);
+        ).unwrap();
         match unpinned.connect().await {
             Err(ClientError::Outcome(CallOutcome::DeliveryUnknown { .. })) => {}
             other => panic!("an unpinned client has no anchor and must fail as transport, got {other:?}"),
@@ -16517,6 +16535,7 @@ mod federation_gateway_verbs {
         let edge = Arc::new(
             FederationEdge::new(
                 alpha.clone(),
+                alpha_sk,
                 ["demo/whoami", "demo/secret"],
                 DomainPolicy {
                     domain: alpha.clone(),
@@ -16525,8 +16544,7 @@ mod federation_gateway_verbs {
                 },
                 TrustBundle::trusting([(beta.clone(), beta_vk)]),
                 CallPolicy::default(),
-            )
-            .with_signing_key(alpha_sk),
+            ),
         );
         let (a, alpha_http, calls, _regs) = serving_domain(Arc::clone(&edge), &["demo/whoami"]).await;
 
@@ -16538,11 +16556,11 @@ mod federation_gateway_verbs {
                 "svc/billing",
                 beta_sk,
                 alpha.clone(),
+                alpha_vk,
                 vec![GatewayEndpoint { id: "gw-a".into(), base_url: format!("http://127.0.0.1:{alpha_http}") }],
                 2,
                 Duration::from_secs(30),
-            )
-            .with_partner_key(alpha_vk),
+            ).unwrap(),
         );
         let (b, beta_http) = beta_domain(Arc::clone(&client), "s3cret").await;
         let base = format!("http://127.0.0.1:{beta_http}/gateway/federation");
@@ -16672,6 +16690,7 @@ mod federation_gateway_verbs {
 
         let edge = Arc::new(FederationEdge::new(
             alpha.clone(),
+            keypair(90).0,
             ["demo/whoami"],
             DomainPolicy {
                 domain: alpha.clone(),
@@ -16715,6 +16734,7 @@ mod federation_gateway_verbs {
         // 5. The default is unlimited, so no deployment acquires a cap by upgrading.
         let unmetered = Arc::new(FederationEdge::new(
             alpha.clone(),
+            keypair(90).0,
             ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
@@ -16757,6 +16777,7 @@ mod federation_gateway_verbs {
         let alpha_edge = Arc::new(
             FederationEdge::new(
                 alpha.clone(),
+                alpha_sk,
                 ["demo/whoami", "demo/secret"],
                 DomainPolicy {
                     domain: alpha.clone(),
@@ -16765,13 +16786,13 @@ mod federation_gateway_verbs {
                 },
                 TrustBundle::trusting([(beta.clone(), beta_vk)]),
                 CallPolicy::default(),
-            )
-            .with_signing_key(alpha_sk),
+            ),
         );
         // beta exports its own service to gamma. It does **not** re-export what alpha granted it.
         let beta_edge = Arc::new(
             FederationEdge::new(
                 beta.clone(),
+                beta_sk.clone(),
                 ["demo/relay"],
                 DomainPolicy {
                     domain: beta.clone(),
@@ -16780,8 +16801,7 @@ mod federation_gateway_verbs {
                 },
                 TrustBundle::trusting([(gamma.clone(), gamma_vk)]),
                 CallPolicy::default(),
-            )
-            .with_signing_key(beta_sk.clone()),
+            ),
         );
 
         let (a, alpha_http, alpha_calls, _ra) =
@@ -16791,6 +16811,7 @@ mod federation_gateway_verbs {
         let (g, _gamma_http, _gamma_calls, _rg) = serving_domain(
             Arc::new(FederationEdge::new(
                 gamma.clone(),
+                keypair(90).0,
                 [] as [&str; 0],
                 DomainPolicy { domain: gamma.clone(), revision: 1, grants: vec![] },
                 TrustBundle::trusting([]),
@@ -16803,18 +16824,21 @@ mod federation_gateway_verbs {
         let endpoint = |port: u16, id: &str| GatewayEndpoint { id: id.into(), base_url: format!("http://127.0.0.1:{port}") };
         let beta_to_alpha = FederationClient::new(
             beta.clone(), "svc/hub", beta_sk.clone(), alpha.clone(),
+            alpha_vk,
             vec![endpoint(alpha_http, "gw-alpha")], 2, Duration::from_secs(30),
-        ).with_partner_key(alpha_vk);
+        ).unwrap();
         let gamma_to_beta = FederationClient::new(
             gamma.clone(), "svc/edge", gamma_sk.clone(), beta.clone(),
+            beta_vk,
             vec![endpoint(beta_http, "gw-beta")], 2, Duration::from_secs(30),
-        ).with_partner_key(beta_vk);
+        ).unwrap();
         // gamma's operator configures a link to alpha too. Nothing stops them *configuring* it —
         // what matters is what alpha does with it.
         let gamma_to_alpha = FederationClient::new(
             gamma.clone(), "svc/edge", gamma_sk.clone(), alpha.clone(),
+            alpha_vk,
             vec![endpoint(alpha_http, "gw-alpha")], 2, Duration::from_secs(30),
-        ).with_partner_key(alpha_vk);
+        ).unwrap();
 
         // ── 1. Each link works on its own terms. ─────────────────────────────────────────────
         assert_eq!(beta_to_alpha.connect().await.expect("beta discovers alpha"), vec!["demo/whoami".to_string()]);
@@ -16907,10 +16931,11 @@ mod federation_gateway_verbs {
             "svc/billing",
             beta_sk,
             alpha.clone(),
+            alpha_vk,
             vec![GatewayEndpoint { id: "gw-a".into(), base_url: "http://127.0.0.1:1".into() }],
             1,
             Duration::from_secs(30),
-        ).with_partner_key(alpha_vk));
+        ).unwrap());
 
         let port = alloc_port();
         let http_port = alloc_port();
@@ -18047,10 +18072,11 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
         "node:x",
         SigningKey::from_bytes(&[67u8; 32]),
         DomainId::new("b.example").unwrap(),
+        ed25519_dalek::SigningKey::from_bytes(&[90; 32]).verifying_key().to_bytes(),
         vec![GatewayEndpoint { id: "b#0".into(), base_url: "http://127.0.0.1:1".into() }],
         1,
         Duration::from_secs(60),
-    ));
+    ).unwrap());
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_federation_clients([client]));
     let resource = "export:demo/x@b.example";
     agent.with_action_evaluator(Arc::new(
@@ -19156,10 +19182,11 @@ async fn c7_node(federation: bool) -> C7Node {
             "node:x",
             SigningKey::from_bytes(&[67u8; 32]),
             DomainId::new("b.example").unwrap(),
+            ed25519_dalek::SigningKey::from_bytes(&[90; 32]).verifying_key().to_bytes(),
             vec![GatewayEndpoint { id: "b#0".into(), base_url: "http://127.0.0.1:1".into() }],
             1,
             Duration::from_secs(60),
-        ))]);
+        ).unwrap())]);
     }
     let agent = Arc::new(agent);
     // The evidence journal: which enforcement point decided each call is read from it.
@@ -20518,19 +20545,18 @@ async fn secure_node_under(profile: &str, tag: &str, federated: bool) -> (Gossip
         let beta = DomainId::new("beta.example").unwrap();
         let key = |b: u8| SigningKey::from_bytes(&[b; 32]);
         let edge = FederationEdge::new(
-            alpha.clone(), ["demo/whoami"],
+            alpha.clone(), key(1), ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), key(2).verifying_key().to_bytes())]),
             CallPolicy { max_in_flight_per_partner: 4, ..CallPolicy::default() },
-        )
-        .with_signing_key(key(1));
+        );
         let client = FederationClient::new(
             alpha, "alpha-gw", key(1), beta,
+            key(2).verifying_key().to_bytes(),
             vec![GatewayEndpoint { id: "b1".into(), base_url: "https://beta.example:8443".into() }],
             4, Duration::from_secs(30),
-        )
-        .with_tls_pins(vec![[7; 32]])
-        .with_partner_key(key(2).verifying_key().to_bytes());
+        ).unwrap()
+        .with_tls_pins(vec![[7; 32]]);
         a = a.with_federation_edge(Arc::new(edge)).with_federation_clients([Arc::new(client)]);
     }
     (a, http_port, root)
@@ -20576,12 +20602,13 @@ async fn a_federation_attachment_after_start_is_inert_under_the_multi_domain_pro
     let alpha = DomainId::new("alpha.example").unwrap();
     let beta = DomainId::new("beta.example").unwrap();
     let key = |b: u8| ed25519_dalek::SigningKey::from_bytes(&[b; 32]);
-    let edge = FederationEdge::new(alpha.clone(), ["demo/whoami"],
+    let edge = FederationEdge::new(alpha.clone(), ed25519_dalek::SigningKey::from_bytes(&[90; 32]), ["demo/whoami"],
         DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
         TrustBundle::trusting([(beta.clone(), key(2).verifying_key().to_bytes())]),
         CallPolicy::default());
     let client = FederationClient::new(alpha, "alpha-gw", key(1), beta,
-        vec![GatewayEndpoint { id: "b1".into(), base_url: "http://evil.example:80".into() }], 4, Duration::from_secs(30));
+        ed25519_dalek::SigningKey::from_bytes(&[90; 32]).verifying_key().to_bytes(),
+        vec![GatewayEndpoint { id: "b1".into(), base_url: "http://evil.example:80".into() }], 4, Duration::from_secs(30)).unwrap();
     let a = a.with_federation_edge(Arc::new(edge)).with_federation_clients([Arc::new(client)]);
     assert_eq!(a.late_attachments(), 2, "both counted, each under its own name");
     assert!(a.task_ctx.federation_edge.get().is_none(), "no edge: `/a2a` admits no federated credential");
@@ -20626,7 +20653,7 @@ async fn a_federation_attachment_after_start_takes_effect_under_the_single_domai
     let (a, _http, root) = secure_node_under("secure-single-domain", "late-single", false).await;
     a.start().await.expect("the single-domain profile admits the node");
     let alpha = DomainId::new("alpha.example").unwrap();
-    let a = a.with_federation_edge(Arc::new(FederationEdge::new(alpha.clone(), ["x"],
+    let a = a.with_federation_edge(Arc::new(FederationEdge::new(alpha.clone(), ed25519_dalek::SigningKey::from_bytes(&[90; 32]), ["x"],
         DomainPolicy { domain: alpha, revision: 1, grants: vec![] }, TrustBundle::default(), CallPolicy::default())));
     assert_eq!(a.late_attachments(), 1, "counted");
     assert!(a.task_ctx.federation_edge.get().is_some(), "and applied: this profile requires nothing of an edge");
@@ -20646,7 +20673,7 @@ async fn a_federation_attachment_after_start_takes_effect_under_dev() {
     let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
     a.start().await.expect("start");
     let alpha = DomainId::new("alpha.example").unwrap();
-    let a = a.with_federation_edge(Arc::new(FederationEdge::new(alpha.clone(), ["x"],
+    let a = a.with_federation_edge(Arc::new(FederationEdge::new(alpha.clone(), ed25519_dalek::SigningKey::from_bytes(&[90; 32]), ["x"],
         DomainPolicy { domain: alpha, revision: 1, grants: vec![] }, TrustBundle::default(), CallPolicy::default())));
     assert_eq!(a.late_attachments(), 1);
     assert!(a.task_ctx.federation_edge.get().is_some(), "dev: the attachment applies");
@@ -20716,10 +20743,11 @@ async fn a_federation_client_refuses_an_endpoint_the_egress_policy_denies() {
     }
     let client = FederationClient::new(
         DomainId::new("beta").unwrap(), "svc/billing", sk, DomainId::new("alpha").unwrap(),
+        ed25519_dalek::SigningKey::from_bytes(&[90; 32]).verifying_key().to_bytes(),
         vec![GatewayEndpoint { id: "gw".into(), base_url: format!("http://127.0.0.1:{port}") }],
         1, Duration::from_secs(30),
     // By reference, as `agent.egress_policy()` hands it (doc-coverage run 20, code gap 5).
-    ).with_egress(&{ let mut egress = crate::EgressPolicy::default(); egress.allow_hosts = vec!["partner.example".into()]; egress });
+    ).unwrap().with_egress(&{ let mut egress = crate::EgressPolicy::default(); egress.allow_hosts = vec!["partner.example".into()]; egress });
     let r = client.connect().await;
     assert!(matches!(r, Err(ClientError::Egress { .. })), "{r:?}");
     assert_eq!(client.link_state(), LinkState::Down);
@@ -20733,9 +20761,10 @@ async fn a_federation_client_refuses_an_endpoint_the_egress_policy_denies() {
     cfg.egress.allow_hosts = vec!["partner.example".into()];
     let bare = Arc::new(FederationClient::new(
         DomainId::new("beta").unwrap(), "svc/billing", ed25519_dalek::SigningKey::from_bytes(&[8u8; 32]), DomainId::new("alpha").unwrap(),
+        ed25519_dalek::SigningKey::from_bytes(&[90; 32]).verifying_key().to_bytes(),
         vec![GatewayEndpoint { id: "gw".into(), base_url: format!("http://127.0.0.1:{port}") }],
         1, Duration::from_secs(30),
-    ));
+    ).unwrap());
     let agent = GossipAgent::new(NodeId::new("127.0.0.1", port2).unwrap(), cfg).with_federation_clients([Arc::clone(&bare)]);
     assert!(matches!(bare.connect().await, Err(ClientError::Egress { .. })), "the node's policy applies to a client handed to it");
     drop(agent);

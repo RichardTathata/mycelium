@@ -166,7 +166,8 @@ pub(crate) fn domain_json(ctx: &TaskCtx) -> Response {
             "domain": edge.domain().as_str(),
             "exports": edge.exports(),
             "policy_revision": edge.policy_revision(),
-            "signs_catalogue": edge.signs_catalogue(),
+            // Every edge signs; kept for the readers of this body.
+            "signs_catalogue": true,
         }))
         .into_response(),
     }

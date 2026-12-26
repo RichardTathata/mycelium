@@ -257,7 +257,9 @@ that is not its own `DomainId` (`WrongDestination`), after the signature and bef
 list: a credential is one call to one partner. All three signed objects are made in the
 [signing envelope](../reference/signatures.md) with no fleet in it, because a partner is known by its domain name and key;
 **what that leaves** is a second deployment with the same name and keys, which nothing in the credential can tell from the
-first. Partners upgrade together: there is no form both releases accept.
+first. Partners upgrade together: there is no form both releases accept. The
+catalogue lost its optional signature at the same time: the edge is built with its key and the client with the partner's,
+and *attributed to the gateway asked* is no longer enough to act on.
 
 **Row 11's confidentiality half, closed 2026-09-23 — and the anchor decision it forced.** An on-path observer
 could still *read* every federated call, and closing that needed TLS, which needs a trust anchor. Partner trust

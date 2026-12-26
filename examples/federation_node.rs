@@ -416,6 +416,7 @@ async fn run_node(role: &str) {
         let e = Arc::new(
             FederationEdge::new(
                 domain(&dom),
+                signing,
                 exports.clone(),
                 DomainPolicy { domain: domain(&dom), revision: 1, grants: parse_grants(&env_or("FED_GRANTS", "")) },
                 parse_trust(&env_or("FED_TRUST", "")),
@@ -427,8 +428,7 @@ async fn run_node(role: &str) {
                 } else {
                     CallPolicy::default()
                 },
-            )
-            .with_signing_key(signing),
+            ),
         );
         agent = agent.with_a2a().with_federation_edge(Arc::clone(&e));
         edge = Some(e);
@@ -632,13 +632,12 @@ async fn run_probe() {
         principal,
         signing,
         partner,
+        hex32(&must("FED_PARTNER_KEY")),
         endpoints,
         env_or("FED_SLOTS", "2").parse().expect("FED_SLOTS"),
         Duration::from_secs(env_or("FED_FRESHNESS_SECS", "60").parse().expect("FED_FRESHNESS_SECS")),
-    );
-    if let Some(k) = env("FED_PARTNER_KEY") {
-        client = client.with_partner_key(hex32(&k));
-    }
+    )
+    .unwrap_or_else(|e| refuse(&format!("FED_PARTNER_KEY: {e}")));
     // The partner's gateways serve HTTPS on their node identity; pin each one's SPKI, as the
     // partner publishes them (`fed.pinned`). The `pki` role writes one `.pin` per gateway.
     if let Some(dir) = env("FED_PINS_DIR") {

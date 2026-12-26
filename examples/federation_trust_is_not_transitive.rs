@@ -174,6 +174,7 @@ fn main() {
     metered.max_in_flight_per_partner = 1;
     let edge = std::sync::Arc::new(FederationEdge::new(
         alpha.clone(),
+        keypair(1).0,
         ["delivery.book"],
         DomainPolicy { domain: alpha.clone(), revision: 3, grants: vec![] },
         TrustBundle::trusting([(beta.clone(), beta_vk), (gamma.clone(), gamma_vk)]),

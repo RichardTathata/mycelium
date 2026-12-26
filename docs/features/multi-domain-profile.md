@@ -27,11 +27,10 @@ This feature is turned on in code.
 - [`profile`](../reference/configuration.md#profile): `"secure-multi-domain"`, or `GOSSIP_PROFILE`.
 - [`domain_profile`](../reference/configuration.md#domain_profile): `"enforced"` on every member, with SWIM off and `[tls]`.
 - [`with_federation_edge`](../../src/agent/mod.rs): the edge, built with `FederationEdge::new` and a
-  `CallPolicy` that sets `max_in_flight_per_partner`. Any edge meets `fed.body_bound`: there is nothing to set.
-- [`with_signing_key`](../../src/federation/edge.rs): the edge signs the catalogue it serves.
+  `CallPolicy` that sets `max_in_flight_per_partner`. Any edge and any client
+  meets `fed.body_bound` and `fed.catalogue_signed`: neither can be built otherwise.
 - [`with_federation_clients`](../../src/agent/mod.rs): one client per partner, each with its pins and the partner's key.
 - [`with_tls_pins`](../../src/federation/client.rs): the partner's TLS key pinned from the trust bundle.
-- [`with_partner_key`](../../src/federation/client.rs): a catalogue is relied on only once it verifies under it.
 - [`egress`](../reference/configuration.md#egress): `allow_hosts` names every partner endpoint's host.
 - [`SECURE_MULTI_DOMAIN`](../../src/agent/guarantee.rs): the required set, rev 4 (rev 2 added `gw.extra_routes_auth`, SR1; rev 3 the capability host's three `host.*` ids and the stem's two `stem.activation_*` ids, SR3; rev 4 `host.install_namespaced`, #1076). Attach the edge and the clients
   **before** `start()`: under this profile — and only this one — one attached after it is ignored with a warning, and
@@ -52,11 +51,10 @@ mesh nodes of two domains under this profile in Docker ([`examples/federation_no
 [`docker/docker-compose.federation.yml`](../../docker/docker-compose.federation.yml),
 [`tests/integration/run_federation.sh`](../../tests/integration/run_federation.sh): legs 0, 2 and 10 read the
 profile). The per-guarantee runs are tests in [`src/agent/guarantee.rs`](../../src/agent/guarantee.rs),
-one per required federation guarantee but `fed.body_bound`, each dropping one setting from a node that has every other and showing `start()`
+one per required federation guarantee but `fed.body_bound` and `fed.catalogue_signed`, each dropping one setting from a node that has every other and showing `start()`
 refuses naming that guarantee and no other in the family: `multi_domain_refuses_naming_fed_domain_enforced`,
 `multi_domain_refuses_naming_fed_pinned`,
-`multi_domain_refuses_naming_fed_partner_slots`, `multi_domain_refuses_naming_fed_caller_named`,
-`multi_domain_refuses_naming_fed_catalogue_signed` and `multi_domain_refuses_naming_fed_partner_egress`. A late attachment left inert is
+`multi_domain_refuses_naming_fed_partner_slots`, `multi_domain_refuses_naming_fed_caller_named` and `multi_domain_refuses_naming_fed_partner_egress`. A late attachment left inert is
 `a_federation_attachment_after_start_is_inert_under_the_multi_domain_profile`, in
 [`src/lib_tests.rs`](../../src/lib_tests.rs). `doctor`'s
 rendering of the family is `doctor_prints_the_federation_family_under_the_multi_domain_profile`, in

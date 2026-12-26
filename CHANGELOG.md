@@ -80,11 +80,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Credentials, catalogues and descriptors are signed in the signing envelope. **There is no mixed mode:** a release before
   3.0 and this one refuse each other's, a 3.0 gateway saying to upgrade the caller, so agree one window with every partner.
   Keys, names, pins and policies stay; the SDKs need no change. Give a staging deployment its own domain name and keys.
-  A client now refuses a catalogue filtered for another domain even without the partner's key, and a signed one dated more
-  than 30 seconds from its request (`NotCurrent`); one it could not verify is logged and sets no policy revision. A partner
-  with no usable public key in the bundle is refused as `KeyUnusable` rather than for a bad signature. **Source breaks**, each named by the compiler:
+  **A client relies only on a catalogue its partner signed**, for it, within 30 seconds of its request; any other is refused
+  by name and counted (`federation_catalogues_refused`). `FederationEdge::new` takes the domain's signing key and
+  `FederationClient::new` the partner's public key, answering `PartnerKeyUnusable` for one that is no key. **Before the window,
+  every domain needs a signing key and every partner its public half**, a domain that only provides included. A partner with
+  no usable key in the trust bundle is refused as `KeyUnusable` rather than for a bad signature. **Source breaks**, each named by the compiler:
   `FederatedCaller` literals, `verify_federated_call`, `verify_federated_credential`, `verify_descriptor`,
-  `CatalogReply::verify`, `PresentedCall::signature_bytes`, `FederationEdge::claim` (use `authorize_and_claim`).
+  `CatalogReply::verify`, `PresentedCall::signature_bytes`, `FederationEdge::claim` (use `authorize_and_claim`), `FederationEdge::new` and
+  `with_signing_key`, `FederationClient::new` and `with_partner_key`.
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
   That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses
   them too, as `consent_key_envelope` (`deprecations.md` §267).

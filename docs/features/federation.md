@@ -28,12 +28,14 @@ published node mounts neither `/a2a` nor an edge.
   [`tls`](../reference/configuration.md#tls) and refuses
   [`swim_failure_detector`](../reference/configuration.md#swim_failure_detector), which is on by default — set it
   `false`, or the node does not start.
-- [`FederationEdge::new`](../../src/federation/edge.rs) with this domain, its exports (A2A skill ids), a `DomainPolicy`,
-  a `TrustBundle` and a `CallPolicy`; `.with_signing_key` to sign the catalogue; then `with_a2a().with_federation_edge(edge)`
+- [`FederationEdge::new`](../../src/federation/edge.rs) with this domain's name, its exports (A2A skill ids), a `DomainPolicy`,
+  a `TrustBundle`, a `CallPolicy` and the domain's signing key, which signs the catalogue; then
+  `with_a2a().with_federation_edge(edge)`
   before `start()`. `CallPolicy::max_in_flight_per_partner` caps a partner's concurrent calls. The edge accepts only
   credentials made for the domain it was given, so tell partners that name exactly.
-- [`FederationClient::new`](../../src/federation/client.rs) on the consumer: `partner` is that name. With `.with_partner_key` to refuse an
-  unsigned or misaddressed catalogue and `.with_tls_pins` to refuse an endpoint that is not the partner's.
+- [`FederationClient::new`](../../src/federation/client.rs) on the consumer: `partner` is that name and `partner_key` the
+  public half of that domain's signing key. Without a usable key there is no client: `new` answers `PartnerKeyUnusable`,
+  naming the partner. Add `.with_tls_pins` to refuse an endpoint that is not the partner's.
 - `with_federation_clients` exposes the client to SDKs under `federation:read` and `federation:invoke` — scopes checked
   only in a build with `compliance`; without it any valid bearer reaches those routes. The credential names the local
   caller, never the node.
@@ -65,9 +67,12 @@ prints each decision and asserts none, so its checks are the tests, `three_domai
   `GET /stats`). A partner that receives your credential cannot use it at another domain that trusts you, even one that
   exports the same name. The name is all it goes by: a second deployment with the same domain name and a bundle holding
   the same key accepts it too, so give each environment its own name and keys.
-- **A verified catalogue is an answer to the request made.** A signed one dated more than 30 seconds before the client
-  asked, or after the answer came, is refused, and so is one with an older policy revision than the client has verified.
-  Within those 30 seconds an earlier one of the same revision can be served again.
+- **A client relies only on a catalogue its partner signed, for it, in answer to its request.** One that is unsigned
+  (`Unsigned`), signed by another key (`BadSignature`), from or for another domain, dated more than 30 seconds before the
+  client asked or after the answer came (`NotCurrent`), or of an older policy revision than one already accepted
+  (`StaleRevision`) is refused by that name, leaves the link down, and is counted in `federation_catalogues_refused` on
+  `GET /stats`. No setting relaxes it, and no edge exists without a signing key. Within those 30 seconds an earlier
+  catalogue of the same revision can be served again.
 - **Every call binds its body.** The credential carries the digest of the bytes sent; a call without one is refused
   (`BodyNotBound`), and so is a body changed on the way (`BodyMismatch`).
 - **Each signature is about one thing.** Credentials, catalogues and descriptors are signed in the
@@ -75,7 +80,7 @@ prints each decision and asserts none, so its checks are the tests, `three_domai
   one is never accepted as another.
 - **A credential is one call** (#696): `/a2a` serves the same signed bytes once per gateway, held in memory until
   they expire, so a replayed credential is refused under any profile — per gateway, and forgotten at a restart. A door
-  built on `FederationEdge::authorize` alone is replay-blind and must claim the credential itself
+  built on `FederationEdge::authorize` alone is replay-blind: use `authorize_and_claim`
   ([federation § A credential is one call](../operations/federation.md#a-credential-is-one-call-replays)).
 - **Key exchange:** the edge's pinned client offers `X25519MLKEM768` first, on the mesh's provider, so a partner gateway
   of this release negotiates it (`the_pinned_client_negotiates_the_hybrid_group`, in
@@ -83,13 +88,12 @@ prints each decision and asserts none, so its checks are the tests, `three_domai
   Post-quantum confidentiality in transit only: the pins, the bundles and every signature are classical.
 - **Not built:** a per-partner cap across gateways — the cap is per gateway, so N gateways allow N × cap, and it bounds
   concurrency, not rate; streaming under a federated credential (calls are unary); a pool with health memory — retire
-  a replaced gateway with `retire_gateway`; a catalogue that must be signed — an edge without a signing key serves an
-  unsigned one, and a client without the partner's key relies on it, and says so in its log, as the word of whoever
-  answered. The [multi-domain profile](multi-domain-profile.md) requires both keys.
+  a replaced gateway with `retire_gateway`.
 - **Evidence:** the ledger rows
   [two meshes do not merge with the link cut](../operations/what-is-proven.md#two-mesh-federation-does-merge-link) and
   [trust does not compose across three domains](../operations/what-is-proven.md#trust-does-compose-across-three-federated),
-  [a credential is good at one domain](../operations/what-is-proven.md#federation-credential-names-its-destination).
+  [a credential is good at one domain](../operations/what-is-proven.md#federation-credential-names-its-destination) and
+  [a catalogue is the partner's own](../operations/what-is-proven.md#partner-catalogue-signed).
 
 ## Go deeper
 

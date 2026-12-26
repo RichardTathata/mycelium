@@ -884,9 +884,10 @@ The decisions that carry the boundary, each a checked thing rather than a senten
   with its own name, never with one from the request. What a name cannot tell apart is two deployments that share it.
   No mixed mode with 2.x; a header without `destination` is answered with what to do. Every call binds its body; the
   switch that made it optional is gone.
-- **What nobody verified changes nothing that lasts.** A client without the partner's key relies on a catalogue for its
-  freshness window and logs that it does; the highest policy revision it remembers is of verified catalogues only, or one
-  reply with the highest number there is would refuse every later one. A verified catalogue is held to its request's time.
+- **No code path relies on an unverified catalogue (3.0.0).** The keys are constructor arguments, not settings:
+  `FederationEdge::new` takes the signing key, `FederationClient::new` the partner's, so *unsigned* is a refusal and not a
+  posture. Before it, one unsigned reply with the highest policy revision there is made a client refuse every later
+  catalogue: **remember nothing from what was not verified**, and compare a signed answer with the time of the request.
 - **D7 — no `federation/` KV prefix.** Foreign state never enters the gossip medium. `scripts/check-kv-namespaces.sh`
   (`make check`, CI) fails on a forbidden prefix literal in production code — the plan had claimed this sweep
   existed; it was built at PR 1 when it turned out not to.
@@ -914,8 +915,8 @@ it; non-merger asserted from the membership tables, the `consensus/` namespace (
 B's CA cannot join A (`lib_tests.rs` → `the_release_gates_choreography_over_the_transport`). **The catalogue
 reply is signed (PR 10a, 2026-09-18):** `CatalogReply` is signed under the domain's key over a tagged canonical
 form that covers the domain **and the partner it was filtered for**, so a reply cannot be replayed to another
-partner or answered by a gateway without the key; `FederationEdge::with_signing_key` signs,
-`FederationClient::with_partner_key` requires — an unsigned, forged, wrong-domain or misaddressed catalogue is
+partner or answered by a gateway without the key; the edge always signs and the client
+always verifies — an unsigned, forged, wrong-domain or misaddressed catalogue is
 `ClientError::Catalogue` and the link stays `Down`. Freshness stays the resolver's job. **The gate is met
 without a caveat (PR 10b, 2026-09-18):** the two-mesh **Docker** suite runs the same choreography with one
 container per node and the federation link cut by `docker network disconnect` — the two things the in-process

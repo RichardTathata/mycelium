@@ -66,8 +66,8 @@ pub enum ClientError {
     Refused { status: u16, code: Option<i64>, message: String },
     /// A reply arrived but was not the shape of an A2A task.
     Transport(String),
-    /// The catalogue arrived but is not one this client will rely on: unsigned when a signature is
-    /// required, forged, for another domain, or filtered for someone else (item 2 PR 10a).
+    /// The catalogue arrived but is not one this client will rely on: unsigned, forged, from
+    /// another time, for another domain, or filtered for someone else (item 2 PR 10a).
     Catalogue(CatalogRefusal),
     /// The transport was refused before any request crossed it (item 2 row 11).
     ///
@@ -198,10 +198,8 @@ struct ClientState {
     /// documented as monotonic; this is what makes that rule true of a *consumer* rather than only
     /// of the producer. See [`CatalogRefusal::StaleRevision`].
     ///
-    /// Of a **verified** catalogue only: a revision anybody could have written would let one reply refuse every later one.
+    /// Set only past the signature: a revision anybody could write would let one reply refuse every later one.
     highest_revision: Option<u64>,
-    /// Whether the last unverified catalogue relied on carried a signature, once the log has said so.
-    unverified_warned: Option<bool>,
 }
 
 /// One domain's client for one partner. See the module docs for the sequence.
@@ -210,10 +208,9 @@ pub struct FederationClient {
     principal: String,
     signing_key: SecretKey,
     partner: DomainId,
-    /// The partner's public key (its descriptor's `public_key`), read once. Present: a catalogue is relied
-    /// on only if it verifies under it — and never, if the key could not be read; absent: attributed to the
-    /// gateway asked, as PR 3's *observation*, and nothing more.
-    partner_key: Option<Result<PublicKey, KeyRefused>>,
+    /// The partner's public key (its descriptor's `public_key`), read once. A catalogue is relied on only if it
+    /// verifies under it.
+    partner_key: PublicKey,
     endpoints: Vec<GatewayEndpoint>,
     credential_lifetime: Duration,
     /// The transport anchor (item 2 row 11). Empty: no pinning, and `http://` endpoints are read by
@@ -237,7 +234,33 @@ pub struct FederationClient {
     /// The `issued_at_ms` of the last credential this client minted, so the next is strictly later
     /// (the edge refuses a second presentation of the same signed bytes as a replay).
     last_issued_ms: std::sync::atomic::AtomicU64,
+    /// Catalogues refused, whatever the [`CatalogRefusal`]. Summed over the clients on `GET /stats`,
+    /// `federation_catalogues_refused`.
+    catalogues_refused: std::sync::atomic::AtomicU64,
 }
+
+/// The public key given for a partner is no usable key, so there is no [`FederationClient`] for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartnerKeyUnusable {
+    /// The partner the key was given for.
+    pub partner: DomainId,
+    /// What is wrong with the key.
+    pub why: KeyRefused,
+}
+
+impl std::fmt::Display for PartnerKeyUnusable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "no federation client for {:?}: {}. Ask that partner for the public half of its federation signing key and \
+             check that all 32 bytes were copied",
+            self.partner.as_str(),
+            self.why
+        )
+    }
+}
+
+impl std::error::Error for PartnerKeyUnusable {}
 
 /// The bytes of one `tasks/send` for `export`, **serialised once**: the digest has to be over the
 /// bytes that actually go on the wire, so the body is encoded here and those same bytes are both
@@ -301,24 +324,28 @@ fn http_client(connect: Duration, request: Duration, tls_pins: &[[u8; 32]]) -> r
 impl FederationClient {
     /// `slots_per_partner` is the fixed per-gateway quota (PR 5); `freshness` is how long a
     /// catalogue observation may be relied on (PR 3). `partner` is the name the partner's edge was given: every
-    /// credential this client mints is made for it, and no other domain accepts one.
+    /// credential this client mints is made for it, and no other domain accepts one. `partner_key` is the public half of
+    /// that domain's signing key: only a catalogue it signed is relied on, so without a usable one there is no client.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         origin: DomainId,
         principal: impl Into<String>,
         signing_key: ed25519_dalek::SigningKey,
         partner: DomainId,
+        partner_key: [u8; 32],
         endpoints: Vec<GatewayEndpoint>,
         slots_per_partner: usize,
         freshness: Duration,
-    ) -> Self {
+    ) -> Result<Self, PartnerKeyUnusable> {
+        let partner_key = PublicKey::from_bytes(Suite::Ed25519, &partner_key)
+            .map_err(|why| PartnerKeyUnusable { partner: partner.clone(), why })?;
         let pool = GatewayPool::new(endpoints.iter().map(|e| e.id.clone()), slots_per_partner);
-        Self {
+        Ok(Self {
             origin,
             principal: principal.into(),
             signing_key: SecretKey::ed25519(&signing_key),
             partner: partner.clone(),
-            partner_key: None,
+            partner_key,
             endpoints,
             credential_lifetime: Duration::from_secs(60),
             tls_pins: Vec::new(),
@@ -332,10 +359,10 @@ impl FederationClient {
                 resolver: RemoteResolver::new(freshness),
                 last_catalogue: None,
                 highest_revision: None,
-                unverified_warned: None,
             }),
             last_issued_ms: std::sync::atomic::AtomicU64::new(0),
-        }
+            catalogues_refused: std::sync::atomic::AtomicU64::new(0),
+        })
     }
 
     /// Hold this client to an outbound allow-list: an endpoint whose host it does not permit is
@@ -361,16 +388,6 @@ impl FederationClient {
     /// `CallPolicy::max_lifetime` or every call is refused `LifetimeTooLong`.
     pub fn with_credential_lifetime(mut self, lifetime: Duration) -> Self {
         self.credential_lifetime = lifetime;
-        self
-    }
-
-    /// Require every catalogue to be signed under the partner's key (item 2 PR 10a). An unsigned,
-    /// forged, misaddressed or wrong-domain catalogue is refused and leaves the link `Down`.
-    /// So is every catalogue when `key` is not a usable public key, which is logged here.
-    pub fn with_partner_key(mut self, key: [u8; 32]) -> Self {
-        self.partner_key = Some(PublicKey::from_bytes(Suite::Ed25519, &key).inspect_err(|why| {
-            tracing::warn!(partner = %self.partner, %why, "federation: the partner key given cannot be used, so no catalogue from it is accepted");
-        }));
         self
     }
 
@@ -438,20 +455,16 @@ impl FederationClient {
         !self.tls_pins.is_empty()
     }
 
-    /// Whether this client relies on a catalogue only once it verifies under the partner's key
-    /// ([`Self::with_partner_key`]) — half of what `fed.catalogue_signed` reads (Y7). `false` when the key given is no
-    /// usable key, although the client then refuses every catalogue: it can rely on none.
-    pub fn verifies_catalogue(&self) -> bool {
-        matches!(self.partner_key, Some(Ok(_)))
+    /// How many catalogues this client refused since it was made, whatever the [`CatalogRefusal`].
+    pub fn catalogues_refused(&self) -> u64 {
+        self.catalogues_refused.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// What is missing for [`Self::verifies_catalogue`].
-    pub(crate) fn catalogue_key_missing(&self) -> Option<&'static str> {
-        match &self.partner_key {
-            Some(Ok(_)) => None,
-            Some(Err(_)) => Some("a usable public key in `with_partner_key` on a federation client (the one given is not one, so the client refuses every catalogue)"),
-            None => Some("`with_partner_key` on a federation client (absent: a catalogue is an observation of the gateway asked, nothing more)"),
-        }
+    /// Refuse a catalogue: counted, and the link is down.
+    fn refuse_catalogue(&self, why: CatalogRefusal) -> ClientError {
+        self.catalogues_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).link.disconnected();
+        ClientError::Catalogue(why)
     }
 
     /// Whether the outbound allow-list this client is held to is non-empty and permits every one of
@@ -576,47 +589,23 @@ impl FederationClient {
             }
             let reply: CatalogReply =
                 serde_json::from_str(&body).map_err(|e| ClientError::Transport(format!("catalogue reply: {e}")))?;
-            // Whose catalogue it says it is, and for whom, is asked with or without a key to check the claim under.
-            let relied_on = match &self.partner_key {
-                Some(Ok(key)) => reply
-                    .verify(&self.partner, &self.origin, key)
-                    .and_then(|()| reply.is_answer_to(presented.issued_at_ms, now_ms())),
-                Some(Err(why)) => Err(CatalogRefusal::KeyUnusable { why: why.code() }),
-                None => reply.is_between(&self.partner, &self.origin),
-            };
-            if let Err(refusal) = relied_on {
-                self.state.lock().unwrap_or_else(|e| e.into_inner()).link.disconnected();
-                return Err(ClientError::Catalogue(refusal));
-            }
+            reply
+                .verify(&self.partner, &self.origin, &self.partner_key)
+                .and_then(|()| reply.is_answer_to(presented.issued_at_ms, now_ms()))
+                .map_err(|why| self.refuse_catalogue(why))?;
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
 
             // Inside the drift allowed, an old signed reply still verifies. The revision is what
             // orders those, and the rule is the consumer's to keep: never accept a lower one than it
             // has already accepted. Checked *after* the signature and the domain, so a replay is
             // reported as a replay rather than as whichever check came first.
-            if self.verifies_catalogue() {
-                if let Some(seen) = s.highest_revision
-                    && reply.policy_revision < seen
-                {
-                    s.link.disconnected();
-                    return Err(ClientError::Catalogue(CatalogRefusal::StaleRevision {
-                        seen,
-                        offered: reply.policy_revision,
-                    }));
-                }
-                s.highest_revision = Some(reply.policy_revision);
-            } else {
-                let signed = reply.signature.is_some();
-                if s.unverified_warned != Some(signed) {
-                    s.unverified_warned = Some(signed);
-                    tracing::warn!(
-                        partner = %self.partner, signed,
-                        "federation: relying on a catalogue that was not verified: this client has no partner key \
-                         (`with_partner_key`), so a signature that came with it was not checked and whoever answered decides \
-                         which exports it lists"
-                    );
-                }
+            if let Some(seen) = s.highest_revision
+                && reply.policy_revision < seen
+            {
+                drop(s);
+                return Err(self.refuse_catalogue(CatalogRefusal::StaleRevision { seen, offered: reply.policy_revision }));
             }
+            s.highest_revision = Some(reply.policy_revision);
 
             s.link.connected();
             s.resolver.observe(CatalogObservation {
@@ -819,10 +808,11 @@ mod issue_time_tests {
             "svc/billing",
             ed25519_dalek::SigningKey::from_bytes(&[3; 32]),
             partner,
+            ed25519_dalek::SigningKey::from_bytes(&[90; 32]).verifying_key().to_bytes(),
             vec![GatewayEndpoint { id: "gw".into(), base_url: "https://127.0.0.1:1".into() }],
             1,
             Duration::from_secs(30),
-        );
+        ).unwrap();
         let minted: Vec<PresentedCall> = (0..1_000).map(|_| client.present("svc/billing", "demo/whoami", Some(b"{}"))).collect();
         assert!(minted.windows(2).all(|w| w[1].issued_at_ms > w[0].issued_at_ms), "issue times strictly increase");
         let signed: std::collections::HashSet<String> = minted.iter().map(PresentedCall::to_header_value).collect();
@@ -839,10 +829,11 @@ mod issue_time_tests {
             "svc/billing",
             ed25519_dalek::SigningKey::from_bytes(&[3; 32]),
             DomainId::new("alpha.example").unwrap(),
+            ed25519_dalek::SigningKey::from_bytes(&[90; 32]).verifying_key().to_bytes(),
             vec![GatewayEndpoint { id: "gw".into(), base_url: "https://127.0.0.1:1".into() }],
             1,
             Duration::from_secs(30),
-        );
+        ).unwrap();
         let claims = |c: FederationClient| { let p = c.present("svc/billing", "demo/whoami", None); p.expires_at_ms - p.issued_at_ms };
         assert_eq!(claims(client()), 60_000, "the default");
         assert_eq!(claims(client().with_credential_lifetime(Duration::from_secs(20))), 20_000, "the lifetime set");

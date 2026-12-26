@@ -214,7 +214,7 @@ the notice.
 | 265 | a node or fetcher that reads an AgentFacts document, board or stored field signed by 2.x; code that names `FactsForm`, `TraceDigestForm`, `signature_jcs_b64` or `signature_jcs`, or matches `TraceAdapterError` without a `_` arm; a tool that stores or joins `observation` record ids or parses their body; a dashboard on `mycelium_agentfacts_legacy_form_verified_total`; a holder of a trace anchor sealed by mycelium-reason 0.12.x; a publisher of a value nested past 122 levels; a signer whose document names, in `certification.publicKey`, a key other than the one it is served under, or that key in another encoding | 3.0.0 (#1104, #933) | upgrade every signer; publish each field again; read `verified_document` and `verified_value` without a form; watch `mycelium_agentfacts_records_refused_total{record}`; check an old anchor with the release that sealed it | **Yes** for the Rust items; **no** for what no longer verifies and for the metric ([§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104)) |
 | 266 | Rust code outside the defining crate that builds one of the settings types §266 lists with a struct expression, or destructures one without `..` | 3.0.0 | `X::default()`, or `X::new(…)` where a field is required, then assign what differs | **Yes** — `E0639`, or `E0638` for a pattern ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) |
 | 267 | an application that passes `GossipAgent::sign_with_identity`, or a software consent key's `sign`, bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why; the consent key answers `consent_key_envelope` ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
-| 270 | **every domain in a federation, and each of its partners, at the same time**; code that builds a `FederatedCaller`, calls `verify_federated_call`, `verify_federated_credential`, `verify_descriptor`, `CatalogReply::verify` or `PresentedCall::signature_bytes`, sets `CallPolicy::require_body_binding`, calls `FederationEdge::claim`, or names `TAG_POLICY` or `DomainPolicy::canonical_bytes`; a signer of credentials written outside this library; a staging deployment that shares production's domain name and trust bundle | 3.0.0 | upgrade with every partner in one window; name the destination; delete the switch; give each environment its own domain name and keys ([§270](#270-a-federation-credential-names-its-destination-and-federated-partners-upgrade-together-300)) | **Yes** for Rust; **no** for the wire, where the older form is refused: HTTP 400 naming the upgrade at a 3.0 gateway, HTTP 401 at an older one |
+| 270 | **every domain in a federation, and each of its partners, at the same time**; code that builds a `FederatedCaller`, calls `verify_federated_call`, `verify_federated_credential`, `verify_descriptor`, `CatalogReply::verify` or `PresentedCall::signature_bytes`, sets `CallPolicy::require_body_binding`, calls `FederationEdge::new`, `with_signing_key` or `claim`, or `FederationClient::new` or `with_partner_key`, or names `TAG_POLICY` or `DomainPolicy::canonical_bytes`; a signer of credentials written outside this library; a staging deployment that shares production's domain name and trust bundle | 3.0.0 | give every domain a signing key and every partner its public half first; upgrade with every partner in one window; name the destination; delete the switch; give each environment its own domain name and keys ([§270](#270-a-federation-credential-names-its-destination-and-federated-partners-upgrade-together-300)) | **Yes** for Rust; **no** for the wire, where the older form is refused: HTTP 400 naming the upgrade at a 3.0 gateway, HTTP 401 at an older one |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12374,35 +12374,42 @@ application's own, and check it with `sig::verify_app`.
   `federation/call`, `federation/catalogue` and `federation/descriptor`. A signature in the older form is refused.
 - **Every call binds its body.** `CallPolicy::require_body_binding` is removed, and a call without the digest is refused as
   `BodyNotBound`. The catalogue request has no body and carries none.
-- **A client asks whom a catalogue was filtered for even when it holds no partner key.** One filtered for another domain is
-  `ClientError::Catalogue(NotForUs)`; one from another domain, reported before as `Transport`, is
-  `Catalogue(WrongDomain)`.
+- **A client relies only on a catalogue its partner signed.** `FederationClient::new` takes the partner's public key and
+  answers `PartnerKeyUnusable` for one that is no key; `with_partner_key` is gone. An unsigned catalogue is
+  `ClientError::Catalogue(Unsigned)`, one signed by another key `BadSignature`, one filtered for another domain `NotForUs`,
+  one from another domain, reported before as `Transport`, `WrongDomain`. Each leaves the link down and is counted in
+  `federation_catalogues_refused` on `GET /stats`. There is no opt-out.
+- **An edge has a signing key.** `FederationEdge::new` takes it; `with_signing_key` and `signs_catalogue` are gone.
+  `fed.catalogue_signed` is met by any edge or client.
 - **A signed catalogue must be an answer to the request.** One dated more than 30 seconds before the client asked, or after
   the answer came, is `Catalogue(NotCurrent)`. Two domains whose clocks differ by more could connect one way before.
-- **An unverified catalogue sets no policy revision.** Only a catalogue the client verified makes a lower revision
-  `StaleRevision`; a client without the partner's key logs that it relies on one nobody verified.
-- **An unusable public key is named.** A trust bundle's or a client's key that is no usable Ed25519 key is logged when it is
-  given. A partner left with no usable key is refused as `KeyUnusable`, not as its `BadSignature`.
+- **An unusable key in a trust bundle is named.** It is logged when the edge is built. A partner left with no usable key is
+  refused as `KeyUnusable`, not as its `BadSignature`.
 - **`FederationEdge::claim` is not public.** It checks nothing itself; `authorize_and_claim` does both.
 - **A `DomainPolicy` has no signed form.** Nothing signed or verified one; `TAG_POLICY` and `DomainPolicy::canonical_bytes`
   are gone.
 
 **Why.** A partner receives genuine credentials, signed by a key that other domains may trust too. Without a destination, a
-credential made for partner B was accepted at partner C when C trusted the same origin and exported the same name.
+credential made for partner B was accepted at partner C when C trusted the same origin and exported the same name. An
+unsigned catalogue is the word of whoever answered, and a client without the partner's key relied on one.
 
 **There is no mixed mode.** A 3.0 gateway answers an older caller HTTP 400: *the federation credential does not name the
 domain it is made for … upgrade the calling domain to 3.0*. An older gateway answers a 3.0 caller HTTP 401, *signature does
-not verify*, which does not name the cause. Keys, domain names, TLS pins and policies stay as they are.
+not verify*, which does not name the cause. Keys, domain names, TLS pins and policies stay as they are, except that a
+domain without a signing key needs one.
 
 **What you do.**
 
-1. Agree one window with every partner and upgrade every gateway and every process that holds a `FederationClient`
+1. **Before the window: every domain has an Ed25519 signing key, and every partner holds its public half.** A domain that only
+   provides may never have made one: it served unsigned catalogues. Make it, and send the public half over a channel other
+   than the link. A domain that calls has one already, and its partners hold it in their trust bundles.
+2. Agree one window with every partner and upgrade every gateway and every process that holds a `FederationClient`
    ([runbook](../operations/federation.md#partners-upgrade-together)). The Python and TypeScript SDKs need no change: the
    node signs.
-2. Check that each partner's client names your domain exactly as your edge does. A difference that went unnoticed before is
+3. Check that each partner's client names your domain exactly as your edge does. A difference that went unnoticed before is
    refused now.
-3. Give a staging or test deployment its own domain name and keys. The name is all a destination goes by.
-4. In code:
+4. Give a staging or test deployment its own domain name and keys. The name is all a destination goes by.
+5. In code:
 
 ```rust
 // before
@@ -12410,6 +12417,8 @@ let credential = FederatedCaller { origin_domain, principal, export, issued_at_m
 calls.require_body_binding = true;
 verify_federated_call(&credential, &signature_bytes, export, body, &bundle, &policy, &calls, now)?;
 reply.verify(&partner, &us, &key_bytes)?;
+let edge = FederationEdge::new(domain, exports, policy, bundle, calls).with_signing_key(our_key);
+let client = FederationClient::new(origin, principal, our_key, partner, endpoints, 4, freshness).with_partner_key(key_bytes);
 
 // after
 let credential = FederatedCaller {
@@ -12420,6 +12429,8 @@ let signature = credential.sign(&signing_key);                 // `DomainDescrip
 let trust = PartnerKeys::read(bundle);                         // once: it reads every key
 verify_federated_call(&credential, &signature, &this_domain, export, body, &trust, &policy, &calls, now)?;
 reply.verify(&partner, &us, &sig::PublicKey::from_bytes(sig::Suite::Ed25519, &key_bytes)?)?;
+let edge = FederationEdge::new(domain, our_key, exports, policy, bundle, calls);
+let client = FederationClient::new(origin, principal, our_key, partner, key_bytes, endpoints, 4, freshness)?;
 ```
 
 `PresentedCall::signature_bytes` is `PresentedCall::read_signature`. A signer outside this library builds the bytes in
@@ -12429,6 +12440,7 @@ reply.verify(&partner, &us, &sig::PublicKey::from_bytes(sig::Suite::Ed25519, &ke
 name or a shared staging name.
 
 - ***Check:*** after the upgrade, `POST /gateway/federation/connect` and one call each way; `federation_wrong_destination_refused`
-  stays 0. In this repository, `cargo test --lib --features tls,a2a -- a_credential_made_for_one_partner
-  every_door_refuses a_client_without_the_partners_key a_call_that_binds_no_body`.
+  and
+  `federation_catalogues_refused` stay 0. In this repository, `cargo test --lib --features tls,a2a -- a_credential_made_for_one_partner
+  every_door_refuses a_catalogue_the_partner_did_not_sign a_client_without_a_usable_partner_key a_call_that_binds_no_body`.
 - **Code:** `src/federation.rs` (`PartnerKeys`), `src/federation/call.rs`, `src/federation/edge.rs`, `src/federation/client.rs`.

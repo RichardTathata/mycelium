@@ -188,11 +188,12 @@ which makes TLS mandatory at `validate()`; the default `Open` is what a non-fede
 ```rust
 let edge = Arc::new(FederationEdge::new(
     alpha,                                   // this domain: the only destination it accepts
+    alpha_signing_key,                       // signs its catalogues
     ["invoice.submit", "invoice.status"],    // exports = A2A skill ids
     policy,                                  // who is granted what
     TrustBundle::trusting([(beta, beta_key)]),
     CallPolicy::default(),
-).with_signing_key(alpha_signing_key));         // sign catalogues under alpha's key
+));
 let agent = GossipAgent::new(id, cfg).with_a2a().with_federation_edge(edge); // before start()
 ```
 
@@ -200,16 +201,15 @@ Call one from another domain:
 
 ```rust
 let client = FederationClient::new(beta, "svc/billing", beta_signing_key, alpha,
+    alpha_public_key,                     // only a catalogue alpha signed, for us, is relied on
     vec![GatewayEndpoint { id: "gw-1".into(), base_url: "https://alpha-gw-1:8443".into() }],
-    /* slots per partner */ 4, /* catalogue freshness */ Duration::from_secs(60))
-    .with_partner_key(alpha_public_key)   // require the catalogue to be alpha's, issued to us
+    /* slots per partner */ 4, /* catalogue freshness */ Duration::from_secs(60))?
     .with_tls_pins(bundle.tls_pins_for(&alpha).to_vec()); // and require the endpoint to be alpha's
 let granted = client.connect().await?;                       // the catalogue is the grant
 let reply = client.call("invoice.submit", text, Repeatability::AtMostOnce).await?;
 ```
 
-To have `start()` refuse a node whose side of the edge is not set this way — no pins, no partner key, an unsigned
-catalogue, no slot cap, an open gateway, a partner host off the egress list, or an open domain
+To have `start()` refuse a node whose side of the edge is not set this way — no pins, no slot cap, an open gateway, a partner host off the egress list, or an open domain
 profile — start it under `profile = "secure-multi-domain"`
 ([feature page](../features/multi-domain-profile.md), [runbook](../operations/federation.md#starting-under-secure-multi-domain)).
 
@@ -385,7 +385,7 @@ gateway serves, so run it behind `gateway_tls` and pin it (above;
 with two gateways differing only in their TLS key). Every attempt is bounded (5 s to connect, 30 s in total;
 `with_timeouts` to change them), because a partner whose network is blackholed never refuses and an
 unbounded client could not report the `DeliveryUnknown` the contract promises. The catalogue is signed under the domain's key and bound to the
-partner it was issued to; a client given the partner's key (`with_partner_key`) refuses an unsigned,
+partner it was issued to; a client refuses an unsigned,
 forged or misaddressed one and leaves the link down. PR 10b closed the gate's last caveat: the same
 choreography runs in Docker with one container per node and the link cut for real
 (`make test-federation`). **Row 11 is closed:** the SDK verbs (above), a hostile network between

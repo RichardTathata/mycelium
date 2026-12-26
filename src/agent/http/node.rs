@@ -518,6 +518,9 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         // A trusted partner's credential, made for another domain: refused at the auth layer.
         body["federation_wrong_destination_refused"] =
             json!(ctx.agent_ctx.federation_edge.get().map_or(0, |e| e.wrong_destination_refused()));
+        // The consumer side: partners' catalogues this node's clients did not rely on.
+        body["federation_catalogues_refused"] =
+            json!(ctx.agent_ctx.federation_clients.get().into_iter().flatten().map(|c| c.catalogues_refused()).sum::<u64>());
     }
     // Adopter-surface X4: a `correlation` or `parent` carried as a header or in the caller envelope — never read.
     body["causal_fields_misplaced"] = json!(ctx.agent_ctx.misplaced_causal_counts());

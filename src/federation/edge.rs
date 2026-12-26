@@ -210,7 +210,7 @@ impl PresentedCall {
 
 /// What the catalogue route answers: this domain's identity, **whom the list was filtered for**,
 /// the policy revision that filtered it, when it was issued, and the exports that partner has
-/// been granted — signed under the domain's key when the edge has one (item 2 PR 10a).
+/// been granted — signed under the domain's key.
 ///
 /// The signature covers `for_partner`, so a reply issued to one partner cannot be replayed to
 /// another as its catalogue; and it covers `domain`, so a gateway cannot answer for a domain it
@@ -224,19 +224,20 @@ pub struct CatalogReply {
     pub issued_at_ms: u64,
     pub exports: Vec<String>,
     /// The base64 form of a [`mycelium_core::sig`] signature, made as `federation/catalogue` over
-    /// [`canonical_bytes`](Self::canonical_bytes), or `None` from an edge with no signing key.
+    /// [`canonical_bytes`](Self::canonical_bytes). `None` is a reply without one, which [`verify`](Self::verify) refuses
+    /// by name; every [`FederationEdge`] signs.
     #[serde(default)]
     pub signature: Option<String>,
 }
 
-/// Why a catalogue reply was not accepted by a client that requires a signed one.
+/// Why a client did not rely on a catalogue reply.
 ///
 /// `#[non_exhaustive]`: a later rung may find another way a reply is unacceptable, and a consumer
 /// that matched exhaustively would then fail to compile on an upgrade that only *added* a refusal.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatalogRefusal {
-    /// The reply carries no signature and the client requires one.
+    /// The reply carries no signature.
     Unsigned,
     /// The signature does not verify under the partner's key (or is not decodable).
     BadSignature,
@@ -244,9 +245,6 @@ pub enum CatalogRefusal {
     WrongDomain { expected: DomainId, got: DomainId },
     /// The reply was filtered for someone else.
     NotForUs { expected: DomainId, got: DomainId },
-    /// The key this client was given for the partner cannot be used (`why`: a
-    /// [`KeyRefused`](mycelium_core::sig::KeyRefused) code), so nothing verifies under it.
-    KeyUnusable { why: &'static str },
     /// The reply is signed and genuine, and its issue time is not that of an answer to this request: before the client
     /// asked or after the answer came, by more than [`DEFAULT_SKEW_TOLERANCE`](super::call::DEFAULT_SKEW_TOLERANCE). A
     /// catalogue kept from another time, or two clocks too far apart.
@@ -285,7 +283,7 @@ impl std::fmt::Display for CatalogRefusal {
                 "catalogue offers policy revision {offered} but revision {seen} has already been \
                  accepted; a revision never goes backwards"
             ),
-            Self::Unsigned => write!(f, "catalogue is unsigned and a signed one is required"),
+            Self::Unsigned => write!(f, "catalogue is not signed, so nothing shows it is the partner's own"),
             Self::BadSignature => write!(f, "catalogue signature does not verify under the partner's key"),
             Self::WrongDomain { expected, got } => write!(f, "catalogue is for domain {got}, expected {expected}"),
             Self::NotForUs { expected, got } => write!(f, "catalogue was filtered for {got}, not for {expected}"),
@@ -293,10 +291,6 @@ impl std::fmt::Display for CatalogRefusal {
                 f,
                 "catalogue was issued at {issued_at_ms} and this client asked at {asked_at_ms}: it answers another \
                  request, or the two domains' clocks are too far apart"
-            ),
-            Self::KeyUnusable { why } => write!(
-                f,
-                "the partner key this client was given cannot be used ({why}): ask the partner for its public key"
             ),
         }
     }
@@ -336,18 +330,6 @@ impl CatalogReply {
         self
     }
 
-    /// Does this reply **say** it is `partner`'s, filtered for `us`? Every client asks this, one without the
-    /// partner's key too; only [`Self::verify`] establishes that the partner said so.
-    pub fn is_between(&self, partner: &DomainId, us: &DomainId) -> Result<(), CatalogRefusal> {
-        if &self.domain != partner {
-            return Err(CatalogRefusal::WrongDomain { expected: partner.clone(), got: self.domain.clone() });
-        }
-        if &self.for_partner != us {
-            return Err(CatalogRefusal::NotForUs { expected: us.clone(), got: self.for_partner.clone() });
-        }
-        Ok(())
-    }
-
     /// Was this issued between the asking and the answer, give or take the drift two domains are allowed? Only a verified
     /// reply's date means anything.
     #[cfg(feature = "gateway")]
@@ -362,7 +344,12 @@ impl CatalogReply {
     /// Is this the catalogue `partner` issued to `us`, signed under `partner_key`? Checks the
     /// bindings before the signature so a refusal names the cheaper reason first.
     pub fn verify(&self, partner: &DomainId, us: &DomainId, partner_key: &sig::PublicKey) -> Result<(), CatalogRefusal> {
-        self.is_between(partner, us)?;
+        if &self.domain != partner {
+            return Err(CatalogRefusal::WrongDomain { expected: partner.clone(), got: self.domain.clone() });
+        }
+        if &self.for_partner != us {
+            return Err(CatalogRefusal::NotForUs { expected: us.clone(), got: self.for_partner.clone() });
+        }
         let Some(signature) = &self.signature else { return Err(CatalogRefusal::Unsigned) };
         let signature = Signature::from_base64(signature).map_err(|_| CatalogRefusal::BadSignature)?;
         sig::verify(&sig::domain::FEDERATION_CATALOGUE, (), std::slice::from_ref(partner_key), &self.canonical_bytes(), &signature)
@@ -394,9 +381,8 @@ pub struct FederationEdge {
     exports: Vec<String>,
     call_policy: CallPolicy,
     /// The domain's signing key — the one whose public half partners hold in their trust bundles
-    /// (the descriptor's `public_key`). Present: catalogue replies are signed. Absent: unsigned,
-    /// which a partner that requires signatures refuses.
-    signing_key: Option<SecretKey>,
+    /// (the descriptor's `public_key`). It signs every catalogue reply.
+    signing_key: SecretKey,
     /// Lock-order row 38: leaf, µs read on every federated request, never held across an await.
     trust: RwLock<EdgeTrust>,
     /// In-flight calls per partner (item 2, the Phase-C audit's last finding). Empty and untouched
@@ -563,8 +549,12 @@ impl Drop for PartnerSlot {
 impl FederationEdge {
     /// `domain` is the name partners must make their credentials for: one made for any other is refused. A `policy` that
     /// names another domain is logged: one of the two is a mistake, and `domain` is the one that decides.
+    ///
+    /// `signing_key` is the domain's, whose public half its partners were given: it signs the catalogues this edge
+    /// answers with. There is no edge without one, because no partner relies on an unsigned catalogue.
     pub fn new(
         domain: DomainId,
+        signing_key: ed25519_dalek::SigningKey,
         exports: impl IntoIterator<Item = impl Into<String>>,
         policy: DomainPolicy,
         bundle: TrustBundle,
@@ -575,7 +565,7 @@ impl FederationEdge {
             domain,
             exports: exports.into_iter().map(Into::into).collect(),
             call_policy,
-            signing_key: None,
+            signing_key: SecretKey::ed25519(&signing_key),
             trust: RwLock::new(EdgeTrust { policy, partners: PartnerKeys::read(bundle) }),
             in_flight: Mutex::new(HashMap::new()),
             replay: Mutex::new(HashMap::new()),
@@ -595,18 +585,6 @@ impl FederationEdge {
     pub fn with_replay_window_per_partner(mut self, limit: usize) -> Self {
         self.replay_limit = limit.max(1);
         self
-    }
-
-    /// Sign catalogue replies under the domain's key (item 2 PR 10a). Partners verify against the
-    /// public key their trust bundle holds for this domain.
-    pub fn with_signing_key(mut self, key: ed25519_dalek::SigningKey) -> Self {
-        self.signing_key = Some(SecretKey::ed25519(&key));
-        self
-    }
-
-    /// Does this edge sign its catalogue replies?
-    pub fn signs_catalogue(&self) -> bool {
-        self.signing_key.is_some()
     }
 
     pub fn domain(&self) -> &DomainId {
@@ -882,10 +860,7 @@ impl FederationEdge {
             exports: filtered_catalog(&self.exports, &trust.policy, &credential.origin_domain),
             signature: None,
         };
-        Ok(match &self.signing_key {
-            Some(key) => reply.signed_with(key),
-            None => reply,
-        })
+        Ok(reply.signed_with(&self.signing_key))
     }
 }
 
@@ -954,6 +929,7 @@ mod tests {
         let beta = DomainId::new("beta.example").unwrap();
         FederationEdge::new(
             alpha.clone(),
+            keypair(8).0,
             ["invoice.submit", "invoice.status", "ledger.audit"],
             DomainPolicy { domain: alpha, revision: 3, grants: vec![(beta.clone(), "invoice.submit".into())] },
             TrustBundle::trusting([(beta, beta_key)]),
@@ -1040,7 +1016,7 @@ mod tests {
         let said = log.take();
         assert!(said.iter().any(|w| w.contains("alpha.example.") && w.contains("another domain")), "{said:?}");
         let policy = DomainPolicy { domain: DomainId::new("alhpa.example").unwrap(), revision: 1, grants: vec![] };
-        FederationEdge::new(DomainId::new("alpha.example").unwrap(), ["x"], policy, TrustBundle::default(), CallPolicy::default());
+        FederationEdge::new(DomainId::new("alpha.example").unwrap(), keypair(8).0, ["x"], policy, TrustBundle::default(), CallPolicy::default());
         let said = log.take();
         assert!(said.iter().any(|w| w.contains("alhpa.example") && w.contains("another domain")), "{said:?}");
     }
@@ -1137,12 +1113,11 @@ mod tests {
 
     /// A signed catalogue verifies under the domain's key and is bound to the domain and the
     /// partner it was filtered for; a changed export, another partner, another domain and the
-    /// wrong key are each refused for their own reason; an unkeyed edge answers unsigned, which a
-    /// requiring client refuses as `Unsigned` (item 2 PR 10a).
+    /// wrong key are each refused for their own reason, and so is one with its signature taken off.
     #[test]
     fn a_signed_catalogue_is_bound_to_the_domain_and_the_asker() {
         let (beta_sk, beta_vk) = keypair(7);
-        let (alpha_sk, alpha_vk) = keypair(8);
+        let (_, alpha_vk) = keypair(8);
         let (_, other_vk) = keypair(9);
         let key = |raw: &[u8; 32]| sig::PublicKey::from_bytes(sig::Suite::Ed25519, raw).unwrap();
         let (alpha_vk, other_vk) = (key(&alpha_vk), key(&other_vk));
@@ -1151,19 +1126,11 @@ mod tests {
         let beta = DomainId::new("beta.example").unwrap();
         let gamma = DomainId::new("gamma.example").unwrap();
 
-        let unkeyed = edge(beta_vk);
-        let reply = unkeyed.catalog_for(&presented(&beta_sk, CATALOG_EXPORT, now), now).unwrap();
-        assert_eq!(reply.signature, None);
-        assert_eq!(reply.for_partner, beta);
-        assert_eq!(reply.issued_at_ms, now);
-        assert_eq!(reply.verify(&alpha, &beta, &alpha_vk), Err(CatalogRefusal::Unsigned));
-
-        let keyed = edge(beta_vk).with_signing_key(alpha_sk);
-        assert!(keyed.signs_catalogue());
-        let reply = keyed.catalog_for(&presented(&beta_sk, CATALOG_EXPORT, now), now).unwrap();
-        assert!(reply.signature.is_some());
+        let reply = edge(beta_vk).catalog_for(&presented(&beta_sk, CATALOG_EXPORT, now), now).unwrap();
+        assert_eq!((&reply.for_partner, reply.issued_at_ms), (&beta, now));
         assert_eq!(reply.verify(&alpha, &beta, &alpha_vk), Ok(()));
         assert_eq!(reply.verify(&alpha, &beta, &other_vk), Err(CatalogRefusal::BadSignature));
+        assert_eq!(CatalogReply { signature: None, ..reply.clone() }.verify(&alpha, &beta, &alpha_vk), Err(CatalogRefusal::Unsigned));
         assert!(matches!(reply.verify(&gamma, &beta, &alpha_vk), Err(CatalogRefusal::WrongDomain { .. })));
         assert!(matches!(reply.verify(&alpha, &gamma, &alpha_vk), Err(CatalogRefusal::NotForUs { .. })));
 
@@ -1190,6 +1157,7 @@ mod tests {
         let gamma = DomainId::new("gamma.example").unwrap();
         FederationEdge::new(
             alpha.clone(),
+            keypair(8).0,
             ["invoice.submit", "invoice.status", "ledger.audit"],
             DomainPolicy {
                 domain: alpha,

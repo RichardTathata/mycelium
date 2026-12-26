@@ -55,8 +55,8 @@ let policy = DomainPolicy {
 // 3. The edge itself. `with_federation_edge` CONSUMES the agent and returns it, and must be
 //    called BEFORE start() — the catalogue route is merged into the gateway's routes at start.
 //    `our_domain` is the name partners must make their credentials for.
-let edge = FederationEdge::new(our_domain, exports, policy, bundle, CallPolicy::default())
-    .with_signing_key(catalogue_signing_key);   // so partners can verify the catalogue
+//    `our_signing_key` signs the catalogue: partners need its public half before they can connect.
+let edge = FederationEdge::new(our_domain, our_signing_key, exports, policy, bundle, CallPolicy::default());
 let agent = agent.with_federation_edge(Arc::new(edge));
 agent.start().await?;
 ```
@@ -77,8 +77,9 @@ leaving it stale makes a real change invisible to the far side.
 **Read the log when the edge is built.** It warns of a partner listed twice in the bundle (only the first entry is used),
 of a key that cannot be used, and of a policy whose domain is not the edge's own name.
 
-Check `signs_catalogue()` at start-up. An unsigned catalogue reply is refused by a conforming
-partner, so a missing signing key looks like a partner-side failure from your logs.
+**Every domain has a signing key, one that only provides included**, and gives its public half to each partner before the
+first connection. Read `federation_catalogues_refused` on `GET /stats` at the consumer: it rises when a partner's
+catalogue is not signed by the key you were given.
 
 ## Letting local clients call a partner (the consumer side)
 
@@ -89,10 +90,10 @@ TypeScript verbs, which have no other way to reach a partner.
 ```rust
 let client = FederationClient::new(
     our_domain.clone(), "svc/discovery", our_signing_key, partner_domain.clone(),
+    partner_public_key,                                     // only a catalogue it signed is relied on
     vec![GatewayEndpoint { id: "gw-1".into(), base_url: "https://gw1.partner.example".into() }],
     /* slots per partner */ 2, Duration::from_secs(60),
-)
-.with_partner_key(partner_public_key)                       // else the catalogue is only an observation
+)?                                                          // no usable partner key, no client: the error names the partner
 .with_tls_pins(bundle.tls_pins_for(&partner_domain).to_vec());
 
 let agent = agent.with_federation_clients([Arc::new(client)]);   // before start(), like the edge
@@ -258,11 +259,13 @@ skipped, not that anyone is being attacked.
 **Both sides of a link run the same major release.** The two sign and read one form, and there is no mixed mode and no
 switch for one.
 
-1. Agree a time with every partner. Each link is down from the first side's upgrade to the last's; nothing else is.
-2. Upgrade your gateways and every process that holds a `FederationClient`. Keys, domain names, pins and policies stay.
+1. Before the time you agree: every domain has a signing key, and each partner holds its public half. One that only
+   provides may never have needed one.
+2. Agree a time with every partner. Each link is down from the first side's upgrade to the last's; nothing else is.
+3. Upgrade your gateways and every process that holds a `FederationClient`. Keys, domain names, pins and policies stay.
    What changes in code is in the release's [upgrade notes](../guide/deprecations.md).
-3. Check that each partner's client names your domain exactly as your edge does.
-4. Reconnect each link (`POST /gateway/federation/connect`) and make one call each way.
+4. Check that each partner's client names your domain exactly as your edge does.
+5. Reconnect each link (`POST /gateway/federation/connect`) and make one call each way.
 
 While one side is behind, the newer gateway answers the older caller HTTP 400, *upgrade the calling domain to 3.0*; an
 older gateway answers the newer caller HTTP 401, *signature does not verify*, which does not name the cause.
@@ -347,7 +350,10 @@ Refusals are typed so they route you to the right file. Two pairs matter most:
 - **`KeyUnusable { partner, why }`** is **your** configuration: your trust bundle holds no usable public key for that
   partner, usually because it was mistyped. The caller is told only that the fault is at your side; the reason is in your
   log, written when the edge is built. While the partner has another key that works, an unusable one beside it is only
-  logged, and a wrong signature is `BadSignature`. On the consumer's side the same mistake is `Catalogue(KeyUnusable)`.
+  logged, and a wrong signature is `BadSignature`. On the consumer's side the same mistake is `PartnerKeyUnusable`, and the client is not made.
+- **`Catalogue(Unsigned)`** and **`Catalogue(BadSignature)`**: the answer is not your partner's word. Compare the key you
+  hold with the partner over another channel. If they match, something else is answering at that endpoint; if not, one side
+  has changed its key.
 - **`Catalogue(NotCurrent)`** is a signed catalogue dated more than 30 seconds before you asked or after the answer came:
   one kept from another time, or two clocks too far apart. Check both clocks first.
 - **`BodyNotBound`** is a caller that minted a credential without the body's digest. `FederationClient` always sets it, so
@@ -395,7 +401,7 @@ its side of the edge is set the way this runbook describes (adopter-surface Y7).
 | `fed.body_bound` | a node with an edge | the edge itself: every edge requires it |
 | `fed.partner_slots` | a node with an edge | `CallPolicy::max_in_flight_per_partner > 0` — [Bounding what a partner can send you](#bounding-what-a-partner-can-send-you) |
 | `fed.caller_named` | a gateway with clients | a gateway credential model, so a call names the local caller, not `anonymous` (`gw.not_open`'s check, restated) |
-| `fed.catalogue_signed` | either side | `FederationEdge::with_signing_key` on the edge; `FederationClient::with_partner_key` on every client |
+| `fed.catalogue_signed` | either side | the edge and the client themselves: neither can be built without its key |
 | `fed.partner_egress` | a node with clients | `egress.allow_hosts` permitting every partner endpoint's host — name it exactly; a `.suffix` entry admits every host under it |
 
 A member that attaches neither an edge nor a client reads the six side-specific ones `not_applicable` and starts on

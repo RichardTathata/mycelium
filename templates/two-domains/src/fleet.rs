@@ -172,6 +172,7 @@ impl Fleet {
             let trust = TrustBundle::trusting(d.trust.iter().map(|(p, key)| (domain_id(p), hex32(key))));
             let edge = FederationEdge::new(
                 me.clone(),
+                seed.clone(),
                 d.exports.clone(),
                 DomainPolicy { domain: me.clone(), revision: 1, grants },
                 trust,
@@ -180,8 +181,7 @@ impl Fleet {
                     calls.max_in_flight_per_partner = d.max_in_flight_per_partner;
                     calls
                 },
-            )
-            .with_signing_key(seed.clone());
+            );
             agent = agent.with_a2a().with_federation_edge(Arc::new(edge));
         }
         let clients: Vec<Arc<FederationClient>> = d.partner.iter().map(|(partner, p)| {
@@ -189,8 +189,8 @@ impl Fleet {
             // The principal named here is a fallback for calls made in code; a call through `/gateway/federation/call`
             // names the authenticated local caller instead (`fed.caller_named`).
             Arc::new(
-                FederationClient::new(me.clone(), format!("node:{node}"), seed.clone(), domain_id(partner), endpoints, 8, Duration::from_secs(60))
-                    .with_partner_key(hex32(&p.key_file))
+                FederationClient::new(me.clone(), format!("node:{node}"), seed.clone(), domain_id(partner), hex32(&p.key_file), endpoints, 8, Duration::from_secs(60))
+                    .unwrap_or_else(|e| refuse(&format!("{}: {e}", p.key_file.display())))
                     .with_tls_pins(vec![hex32(&p.pin_file)]),
             )
         }).collect();
