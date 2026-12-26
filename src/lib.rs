@@ -295,6 +295,9 @@ pub mod adapter_contract;
 pub mod shutdown;
 pub mod mesh_manifest;
 pub mod election;
+// What a companion's store knows of its items, and how two stores become one: ids, the ledger and its one operation, the
+// pages two stores compare by. Shared by the tuple space and the blackboard; opens no file and sends nothing.
+pub mod item_ledger;
 // Federation identity and policy objects (v3 item 2 — `docs/design/federated-domains.md`).
 // The contract (types, canonical signing bytes) and, under `tls`, the transport's first arm (`edge`,
 // `client`, item 2 PR 8); no `federation/` KV prefix.
