@@ -47,11 +47,11 @@ adapter ([knowledge layer](knowledge-layer.md)).
   [`verify_anchor`](../../mycelium-reason/src/trace.rs) reads the node's audit stream once,
   takes the latest record that is the node's own (checked by its own signature under the node's trusted keys; the chain
   link is not needed, so a lost earlier slot does not hide it) and an anchor (a look-alike at the same target is
-  skipped) and rehashes in the form it
-  names — the legacy serde_json form for an anchor that names none (mycelium-reason 0.12.x and earlier; #933,
-  [upgrade note](../guide/deprecations.md#248-agentfacts-signatures-verify-over-rfc-8785-as-well-as-the-legacy-form-counted-the-trace-anchor-hashes-its-records-as-stored-and-names-its-form-2450-933)). Tests: `the_raw_trace_digest_is_pinned`,
+  skipped), and rehashes the run. An anchor that names no form (mycelium-reason 0.12.x and earlier) or another one is
+  refused, each by its own reason and never as a changed run ([upgrade note](../guide/deprecations.md#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104)).
+  Tests: `the_trace_digest_is_pinned`,
   `an_anchor_verifies_from_its_sealed_record`, `an_injected_event_still_anchors_and_a_rewritten_one_fails`,
-  `a_legacy_anchor_verifies_by_the_legacy_rehash`, `a_rewritten_anchor_record_is_not_read`,
+  `an_anchor_that_does_not_name_the_raw_form_is_refused`, `a_rewritten_anchor_record_is_not_read`,
   `a_look_alike_record_after_the_anchor_does_not_hide_it`, `a_tombstoned_earlier_audit_record_does_not_hide_the_anchor`,
   `a_forged_or_moved_anchor_record_is_not_read`. Its `Ok` is a
   [`VerifiedAnchor`](../../mycelium-reason/src/trace.rs) naming the anchor that matched (seq, HLC, events): a deleted

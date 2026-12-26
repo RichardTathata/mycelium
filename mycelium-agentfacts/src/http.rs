@@ -66,16 +66,20 @@ pub fn mount_agent_facts(agent: &Arc<GossipAgent>, opts: FactsOptions) {
     agent.with_declared_routes(agent_facts_routes(Arc::clone(agent), opts));
 }
 
+/// The board's body, as `domain.json` serves it.
+pub(crate) fn domain_body(agent: &GossipAgent, ttl_ms: u64) -> String {
+    serde_json::json!({ "nodes": crate::domain_facts(agent, ttl_ms) }).to_string()
+}
+
 /// The domain board, with `max-age={ttl_secs}` — the time a cache may keep the board, not the age of its fields:
 /// a field admitted just under `ttl_secs` old can be served from a cache for `ttl_secs` more (see the module doc).
 async fn serve_domain(State(s): State<FactsState>) -> Response {
-    let nodes = crate::domain_facts(&s.agent, s.opts.ttl_secs.saturating_mul(1000));
     (
         [
             (header::CONTENT_TYPE, "application/json".to_string()),
             (header::CACHE_CONTROL, format!("public, max-age={}", s.opts.ttl_secs)),
         ],
-        serde_json::json!({ "nodes": nodes }).to_string(),
+        domain_body(&s.agent, s.opts.ttl_secs.saturating_mul(1000)),
     )
         .into_response()
 }
@@ -151,7 +155,7 @@ mod tests {
 
         // Reconstruct SignedFacts from the served JSON and verify the self-signature.
         let signed = crate::SignedFacts::from_served(&body).expect("a served document");
-        assert!(signed.signature_jcs_b64.is_some(), "served without its RFC 8785 signature");
+        assert!(body.get("signature_jcs_b64").is_none(), "served with a second signature");
         assert!(signed.verify(), "the publicly-served document verifies");
         assert_eq!(signed.document["certification"]["scheme"], "self-certified");
 

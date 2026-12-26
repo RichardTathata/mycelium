@@ -36,6 +36,9 @@ This feature is turned on in code, in a build with `tls` (`mycelium::knowledge` 
   [`src/knowledge/gate.rs`](../../src/knowledge/gate.rs).
 - [`observations`](../../mycelium-reason/src/knowledge.rs) (`mycelium-reason`, `knowledge`): trace events as observation
   records, with `derived_from` links only where the caller asserts them.
+  A record's body is the event's RFC 8785 form, so its id is the same on every node; an event holding a number of 2^53
+  or more is refused, skipped and counted by the batch form: record such a number as a string
+  (`the_record_body_is_its_rfc_8785_bytes`, `an_event_holding_an_unsafe_number_is_refused`).
 - `two_issuers_in_one_control_group_are_not_two_independent_voices`, in
   [`src/knowledge/resolution.rs`](../../src/knowledge/resolution.rs).
 

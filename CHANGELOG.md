@@ -38,6 +38,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The pre-2.40.0 arguments digest's API** (§264): `legacy_arguments_digest`, `DigestForm`, the `legacy_digest*` items and
   the three `/stats` fields that read 0. **Source break:** `ExecutionAuthority::assess_arguments` returns the
   `Assessment` alone. What is refused does not change.
+- **The legacy `serde_json` signing form** (#1104, #933, `deprecations.md` §265). An AgentFacts document or field has one
+  signature, over RFC 8785, in `signature_b64` and `signature`; a record signed over `serde_json`'s rendering, or holding a
+  number of 2^53 or more, does not verify, and is counted (`refused_records`,
+  `mycelium_agentfacts_records_refused_total{record}`). `mycelium-reason`'s `verify_anchor` refuses an anchor that does not
+  name `"form":"raw"`. Gone: `FactsForm`, `signature_jcs_b64`, `signature_jcs`, `legacy_form_verified` and its metric,
+  `TraceDigestForm`. A field copied to a key other than its owner's is absent and counted.
+  A value nested too deeply to be read back is refused (`FactsSignError::TooDeep`), and a document naming another key inside
+  does not verify. A `mycelium-reason` trace
+  observation's body and id are over RFC 8785 bytes, so its id changes. A 2.45 or 2.46 fetcher reads a 3.0 document. **Source breaks**, each named by the compiler.
 - **The struct literal of a settings type, outside its crate** (§266). The settings types an embedder builds are
   `#[non_exhaustive]`, 46 more of them across `mycelium`, `mycelium-core` and six companions, so a setting added later breaks
   no caller. Build one with `default()`, or with `new(…)` where a field has no default (`PersistenceConfig::new(path)`),
