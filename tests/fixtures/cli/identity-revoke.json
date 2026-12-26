@@ -1,0 +1,6 @@
+{
+  "schema": "mycelium.identity/1",
+  "command": "revoke",
+  "revoked_key": "${OLD}",
+  "stolen_since_ms": 1792000000000
+}

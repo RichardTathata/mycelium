@@ -62,10 +62,10 @@
 //!
 //! # What is not here
 //!
-//! Of the substrate's records only the federation's are signed in this form (`mycelium::federation`); each other kind
-//! moves here in a change of its own, and
-//! `scripts/signature-sites-baseline.txt` lists every place that still signs or verifies by hand. A node does not know
-//! its fleet's id yet, so a caller passes it.
+//! The CA's endorsement of a node's key, a node's revocation of its own and the federation's statements
+//! (`mycelium::federation`) are signed in this form. The other records move here
+//! each in a change of its own, and `scripts/signature-sites-baseline.txt` lists every place that still signs or verifies by
+//! hand. A node's fleet is its CA's (`NodeTls::fleet`), and the caller passes it.
 
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, PqdsaKeyPair, UnparsedPublicKey};
 use ed25519_dalek::{SigningKey, VerifyingKey};

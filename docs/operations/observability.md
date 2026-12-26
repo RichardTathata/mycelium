@@ -82,7 +82,7 @@ curl -s http://node:8080/stats | jq
   `other_fleet` (a certificate another fleet's CA issued: a node in the wrong fleet, or an address that is another
   fleet's). Handshakes, not peers; a redialling peer counts once a dial. Any other chain the fleet CA did not issue is not
   counted (rustls's own refusal). Steady `removed` = a removed member still running; `client`/`consent` = a service or person
-  key pointed at the gossip port; `revoked` = a revoked key still in use.
+  key pointed at the gossip port; `revoked` = a key its node retired or called stolen, still in use.
 - `swim_local_health_multiplier` — 1 to 4: what this node's SWIM probe and suspicion timeouts are multiplied by,
   because its own timers have been firing late or answers reached it after their probes timed out
   (identity-and-lifecycle §9 O15, #868). Above 1 = this node, or its path to a peer, is slow (CPU starvation, a

@@ -2836,13 +2836,18 @@ fn send_signed_as(a: &GossipAgent, as_node: &NodeId, sk: &ed25519_dalek::Signing
     nonce
 }
 
-/// A signed revocation of `revoked` in `node`'s name, signed by `sk` — whoever holds it.
+/// A revocation of `node`'s key in `revoked` (its certificate record), signed by `x` with its own identity: `(path, bytes)`.
 #[cfg(all(feature = "tls", feature = "compliance"))]
-fn revocation_signed_by(node: &NodeId, revoked: [u8; 32], sk: &ed25519_dalek::SigningKey) -> Vec<u8> {
-    use crate::agent::revocation::{RevocationEvent, SignedRevocation};
-    let event = RevocationEvent { node_id: node.clone(), hlc: 1, revoked_key: revoked, reason: None };
-    let sig = crate::tls::sign_bytes(sk, &mycelium_core::serde_fixint::to_vec(&event).unwrap()).to_vec();
-    SignedRevocation { event, sig }.encode().to_vec()
+fn revocation_from(x: &GossipAgent, node: &NodeId, revoked: &[u8]) -> (String, Vec<u8>) {
+    let tls = x.task_ctx.tls.get().unwrap();
+    let key = mycelium_core::tls::NodeRecord::parse(revoked).unwrap().identity.key;
+    crate::test_util::revocation_by(node, tls.fleet(), (&tls.identity_pair(), &tls.node_record()), (key, revoked), crate::RevocationKind::Stolen, x.task_ctx.hlc.tick())
+}
+
+/// Now, for a theft a test says happened.
+#[cfg(all(feature = "tls", feature = "compliance"))]
+fn just_now() -> u64 {
+    mycelium_core::sim_seam::wall_now_ms()
 }
 
 /// Whether `x` no longer trusts `old` for `node` and holds `new` for it — the revocation seen.
@@ -2875,7 +2880,7 @@ async fn a_kv_write_signed_by_a_revoked_key_is_refused_once_the_revocation_is_se
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("rev-kv", false).await;
     let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     // The forgery's own receipt (#1084, #1117): re-sent until B's reader has read a copy, and B's verdict on it read then.
     let refused0 = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed);
@@ -2932,7 +2937,7 @@ async fn a_revoked_keys_certificate_is_refused_at_a_peers_handshake() {
     let k0 = c.task_ctx.tls.get().unwrap().verifying_key_bytes();
     let b_server = || b.task_ctx.tls.get().unwrap().server_config();
     let before = mesh_handshake(Arc::clone(&thief), b_server());
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     let stolen = mesh_handshake(thief, b_server());
     let current = mesh_handshake(c.task_ctx.tls.get().unwrap().client_config(), b_server());
@@ -2950,7 +2955,7 @@ async fn a_revoked_keys_certificate_is_refused_at_a_peers_handshake() {
 /// (`MAX_CERTS_PER_NODE`), so after C's compromise rotation and sixteen more, C's first key is no
 /// longer anchored at B — and the first cut of the rule (*anchored and revoked*) admitted the thief's
 /// handshake again, while every signature check still refused the key. The handshake now reads the
-/// revocations B **counted** (`NodeStanding::counted`), which no cap or saturation drops. Seen failing
+/// revocations B **counted** (`NodeStanding::ended`), which no cap or saturation drops. Seen failing
 /// first with the rule reading the anchored set.
 #[cfg(all(feature = "tls", feature = "compliance"))]
 #[tokio::test]
@@ -2958,7 +2963,7 @@ async fn a_key_revoked_long_ago_stays_refused_at_the_handshake_past_the_anchor_c
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("rev-handshake-cap", false).await;
     let thief = c.task_ctx.tls.get().unwrap().client_config();
     let k0 = c.task_ctx.tls.get().unwrap().verifying_key_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(300)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(300), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     let mut newest = k1;
     for _ in 0..16 {
@@ -2967,7 +2972,7 @@ async fn a_key_revoked_long_ago_stays_refused_at_the_handshake_past_the_anchor_c
     let k0_dropped = within_3s(|| b.task_ctx.key_standing.get(&nc).is_some_and(|s| {
         s.anchored.as_ref().is_some_and(|a| a.contains(&newest) && !a.contains(&k0))
     })).await;
-    let counted = b.task_ctx.key_standing.get(&nc).is_some_and(|s| s.counted.contains(&k0));
+    let counted = b.task_ctx.key_standing.get(&nc).is_some_and(|s| s.ended.contains_key(&k0));
     let stolen = mesh_handshake(thief, b.task_ctx.tls.get().unwrap().server_config());
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -2991,7 +2996,7 @@ async fn an_identity_record_chained_through_a_revoked_key_is_not_merged() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("rev-chain", false).await;
     let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     let ka = ed25519_dalek::SigningKey::from_bytes(&[0x5a; 32]).verifying_key().to_bytes();
     let key = format!("sys/identity-signed/{nc}");
@@ -3019,7 +3024,7 @@ async fn a_sealed_record_signed_by_a_revoked_key_is_not_exempt() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("rev-exempt", false).await;
     let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     let ka = ed25519_dalek::SigningKey::from_bytes(&[0x5b; 32]).verifying_key().to_bytes();
     let key = format!("sys/identity-signed/{nc}");
@@ -3061,7 +3066,7 @@ async fn a_revocation_still_filters_after_the_verifier_restarts() {
     }).await;
     let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     let b_cfg = b.config.clone();
     b.shutdown().await;
@@ -3118,8 +3123,8 @@ async fn a_member_cannot_revoke_another_members_key_by_rewriting_its_identity() 
     let k0 = c.identity_public_key().unwrap();
     let before = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
     let _ = a.kv().set(format!("sys/identity/{nc}"), [ka, k0].concat());
-    let rev_key = crate::agent::revocation::revocation_key(&nc, &k0);
-    let _ = a.kv().set(rev_key.clone(), revocation_signed_by(&nc, k0, &a_sk));
+    let (rev_key, bytes) = revocation_from(&a, &nc, &c.task_ctx.tls.get().unwrap().node_record());
+    let _ = a.kv().set(rev_key.clone(), bytes);
     let arrived = within_3s(|| b.kv().get(&rev_key).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let still = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
@@ -3148,8 +3153,8 @@ async fn a_key_one_member_claims_and_revokes_stays_trusted_for_its_owner() {
     let _ = a.kv().set(format!("sys/identity/{na}"), [ka, k0].concat());
     let _ = a.kv().set(format!("sys/identity-signed/{na}"), sealed_record(&[ka, k0], &a_sk));
     let claimed = within_3s(|| b.task_ctx.peer_keys.pin().get(&na).is_some_and(|k| k.contains(&k0))).await;
-    let rev_key = crate::agent::revocation::revocation_key(&na, &k0);
-    let _ = a.kv().set(rev_key.clone(), revocation_signed_by(&na, k0, &a_sk));
+    let (rev_key, bytes) = revocation_from(&a, &na, &c.task_ctx.tls.get().unwrap().node_record());
+    let _ = a.kv().set(rev_key.clone(), bytes);
     let arrived = within_3s(|| b.kv().get(&rev_key).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let still = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
@@ -3178,7 +3183,7 @@ async fn revoking_the_key_a_node_signs_with_is_refused() {
     let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
     agent.start().await.unwrap();
     let current = agent.identity_public_key().unwrap();
-    let refused = agent.revoke_identity_key(current).is_err();
+    let refused = agent.revoke_identity_key(current, just_now()).is_err();
     tokio::time::sleep(Duration::from_millis(100)).await;
     let recorded = agent.revocation_head().is_some();
     agent.shutdown().await;
@@ -3210,37 +3215,9 @@ fn mint_member_cert(cert_dir: &std::path::Path, node: &NodeId, key: &ed25519_dal
     crate::test_util::endorsed(cert_dir, p.signed_by(&kp, &ca).unwrap().der())
 }
 
-#[cfg(feature = "tls")]
+#[cfg(all(feature = "tls", any(feature = "compliance", feature = "test-frame-filter")))]
 fn hex_key(k: &[u8; 32]) -> String {
     k.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// A v2 revocation record of `revoked` for `node`, signed by `sk`, carrying `certs` — the layout
-/// `docs/design/revocation-authority.md` §2.3 fixes (the v1 bytes, a marker, the trailer), built here
-/// from the layout alone so the test does not lean on the module it tests. Returns `(path, bytes)`.
-#[cfg(feature = "tls")]
-pub(crate) fn revocation_v2_by(node: &NodeId, revoked: [u8; 32], sk: &ed25519_dalek::SigningKey, certs: Vec<Vec<u8>>) -> (String, Vec<u8>) {
-    use sha2::{Digest, Sha256};
-    #[derive(serde::Serialize)]
-    struct Event { node_id: NodeId, hlc: u64, revoked_key: [u8; 32], reason: Option<String> }
-    #[derive(serde::Serialize)]
-    struct Signed<'a> { event: &'a Event, sig: Vec<u8> }
-    #[derive(serde::Serialize)]
-    struct Trailer { revoker: [u8; 32], certs: Vec<Vec<u8>>, sig: Vec<u8> }
-    let event = Event { node_id: node.clone(), hlc: 1, revoked_key: revoked, reason: None };
-    let canonical = mycelium_core::serde_fixint::to_vec(&event).unwrap();
-    let revoker = sk.verifying_key().to_bytes();
-    let mut h = Sha256::new();
-    h.update((canonical.len() as u32).to_le_bytes());
-    h.update(&canonical);
-    h.update(revoker);
-    for c in &certs { h.update((c.len() as u32).to_le_bytes()); h.update(c); }
-    let mut msg = b"mycelium.identity/revoke/2".to_vec();
-    msg.extend_from_slice(&h.finalize());
-    let mut out = mycelium_core::serde_fixint::to_vec(&Signed { event: &event, sig: crate::tls::sign_bytes(sk, &canonical).to_vec() }).unwrap();
-    out.extend_from_slice(b"MYCREV2\0");
-    out.extend_from_slice(&mycelium_core::serde_fixint::to_vec(&Trailer { revoker, certs, sig: crate::tls::sign_bytes(sk, &msg).to_vec() }).unwrap());
-    (format!("sys/revocation/{node}/{}/{}", hex_key(&revoked), hex_key(&revoker)), out)
 }
 
 /// Re-send a forgery from [`send_signed_as`] until `b`'s reader has read a copy (#1084): A's writer to a `b` that
@@ -3323,11 +3300,9 @@ async fn a_poisoned_identity_key_neither_revokes_nor_signs_for_an_anchored_membe
     let _ = a.kv().set(format!("sys/identity-proof/{nc}"), b"x".to_vec());
     let _ = a.kv().set(format!("sys/identity/{nc}"), [ka, k0].concat());
     let poisoned = within_3s(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&ka))).await;
-    let p1 = crate::agent::revocation::revocation_key(&nc, &k0);
-    let _ = a.kv().set(p1.clone(), revocation_signed_by(&nc, k0, &a_sk));
-    let (p2, v2) = revocation_v2_by(&nc, k0, &a_sk, vec![]);
+    let (p2, v2) = revocation_from(&a, &nc, &c.task_ctx.tls.get().unwrap().node_record());
     let _ = a.kv().set(p2.clone(), v2);
-    let revocations = within_3s(|| b.kv().get(&p1).is_some() && b.kv().get(&p2).is_some()).await;
+    let revocations = within_3s(|| b.kv().get(&p2).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let received = forgery_reaches(&a, &b, &nc, &a_sk, "poison/as-c", b"by-ka").await;
     let plant = plant_lands(&c, &b, "poison/plant").await;
@@ -3368,8 +3343,7 @@ async fn a_first_sighted_key_after_a_restart_cannot_revoke_an_anchored_member() 
     // writes are shown to reach the restarted B, and the revocation itself is shown to arrive, before the negative
     // assertion is read. Not a stopgap: this stays when O2 is fixed.
     let a_reaches = plant_lands(&a, &b, "first/from-a").await;
-    let _ = a.kv().set(crate::agent::revocation::revocation_key(&nc, &k0), revocation_signed_by(&nc, k0, &a_sk));
-    let (p2, v2) = revocation_v2_by(&nc, k0, &a_sk, vec![]);
+    let (p2, v2) = revocation_from(&a, &nc, &c.task_ctx.tls.get().unwrap().node_record());
     let _ = a.kv().set(p2.clone(), v2);
     let p2_arrived = within_3s(|| b.kv().get(&p2).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -3401,7 +3375,7 @@ async fn a_fork_from_a_revoked_key_is_not_trusted_after_the_verifier_restarts() 
     let (a, b, c, _nb, nc, dir) = three_signed_nodes_with("rev3-fork", true, |cfg, _| cfg.persistence = Some(persisted(&data))).await;
     let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     let thief = ed25519_dalek::SigningKey::from_bytes(&[0x6a; 32]);
     let ka = thief.verifying_key().to_bytes();
@@ -3440,13 +3414,12 @@ async fn a_fork_from_a_revoked_key_is_not_trusted_after_the_verifier_restarts() 
 #[tokio::test]
 async fn a_retired_key_cannot_revoke_its_successor_and_rotation_continues() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("rev3-thief", false).await;
-    let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
-    let k0 = k0_sk.verifying_key().to_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k0 = c.identity_public_key().unwrap();
+    let (k0_pair, k0_record) = (c.task_ctx.tls.get().unwrap().identity_pair(), c.task_ctx.tls.get().unwrap().node_record());
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
-    let k0_cert = a.kv().get(&format!("sys/identity-cert/{nc}/{}", hex_key(&k0))).map(|b| b.to_vec()).into_iter().collect();
-    let _ = a.kv().set(crate::agent::revocation::revocation_key(&nc, &k1), revocation_signed_by(&nc, k1, &k0_sk));
-    let (p2, v2) = revocation_v2_by(&nc, k1, &k0_sk, k0_cert);
+    let k1_record = c.task_ctx.tls.get().unwrap().node_record();
+    let (p2, v2) = crate::test_util::revocation_by(&nc, c.task_ctx.tls.get().unwrap().fleet(), (&k0_pair, &k0_record), (k1, &k1_record), crate::RevocationKind::Stolen, 1);
     let _ = a.kv().set(p2.clone(), v2);
     let _ = within_3s(|| b.kv().get(&p2).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -3480,7 +3453,7 @@ async fn a_revocation_hidden_while_the_verifier_was_down_still_counts() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes_with("rev3-hide", false, |cfg, _| cfg.persistence = Some(persisted(&data))).await;
     let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     c.shutdown().await;
@@ -3511,38 +3484,33 @@ async fn a_revocation_hidden_while_the_verifier_was_down_still_counts() {
     assert!(!landed, "HIDDEN: after B restarted, C's revoked key signed C's writes");
 }
 
-/// **A node built with `tls` and without `compliance` honours a revocation it receives** (row Q rev 3,
-/// #616's review finding 7). C rotates (`rotate_identity`, a `tls` verb) and writes its revocation of
-/// `k0` itself, signed by `k1` and carrying `k1`'s certificate. **Coverage, not a fail-first test:** it
-/// passes on e5c2c27e, whose revocation module was already compiled under `tls`; the review's finding
-/// was that no test exercised a `tls` build without `compliance`.
+/// **A replaced key signs nothing more for its node** once a peer has the record its node writes at the cut-over. Before, a
+/// rotation left the old key good for every live use until its certificate ended, so whoever kept a copy of it could go on
+/// writing as the node. The refusal is counted apart from a stolen key's. In a `tls` build, with no `compliance`: retiring is
+/// part of every rotation.
+///
+/// Seen failing first: the write landed.
 #[cfg(feature = "tls")]
 #[tokio::test]
-async fn a_tls_only_node_honours_a_revocation() {
-    let (a, b, c, _nb, nc, dir) = three_signed_nodes("rev3-tls", false).await;
+async fn a_replaced_key_signs_no_more_live_writes() {
+    let (a, b, c, _nb, nc, dir) = three_signed_nodes("retired", false).await;
     let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let _ = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
-    let k1_sk = c.task_ctx.tls.get().unwrap().signing_key();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-    let k1_cert = mint_member_cert(&dir, &nc, &k1_sk, now);
-    let (path, bytes) = revocation_v2_by(&nc, k0, &k1_sk, vec![k1_cert]);
-    let _ = c.kv().set(path.clone(), bytes);
-    let _ = within_3s(|| b.kv().get(&path).is_some()).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    // The forgery's own receipt (#1084, #1117): re-sent until B's reader has read a copy, and B's verdict on it read then.
-    let refused0 = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed);
-    let received = forgery_reaches(&a, &b, &nc, &k0_sk, "tlsonly/as-c", b"by-k0").await;
-    let refused = b.task_ctx.transport_bounds.kv_revoked_key_refused.load(Ordering::Relaxed) > refused0;
-    let landed = b.kv().get("tlsonly/as-c").is_some();
-    let plant = plant_lands(&c, &b, "tlsonly/plant").await;
-    let a_losses = a_loss_counts(&a);
+    let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
+    let ended = within_3s(|| !b.task_ctx.trusted_keys(&nc).contains(&k0) && b.task_ctx.trusted_keys(&nc).contains(&k1)).await;
+    let bounds = &b.task_ctx.transport_bounds;
+    let (retired0, revoked0) = (bounds.kv_retired_key_refused.load(Ordering::Relaxed), bounds.kv_revoked_key_refused.load(Ordering::Relaxed));
+    let received = forgery_reaches(&a, &b, &nc, &k0_sk, "retired/as-c", b"by-k0").await;
+    let (retired, revoked) = (bounds.kv_retired_key_refused.load(Ordering::Relaxed) - retired0, bounds.kv_revoked_key_refused.load(Ordering::Relaxed) - revoked0);
+    let landed = b.kv().get("retired/as-c").is_some();
+    let plant = plant_lands(&c, &b, "retired/plant").await;
+    let (end, history) = (b.task_ctx.key_standing.end_of(&nc, &k0), b.task_ctx.history_keys(&nc).contains(&k0));
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(plant, "C's writes under k1 arrive at B");
-    assert!(received, "a copy of the forgery reached B's reader (A's losses: {a_losses})");
-    assert!(refused || landed, "and B counted it refused as signed by a revoked key (or it landed: the assertion below names that)");
-    assert!(!landed, "TLS-ONLY: C's revoked key still signs C's writes at B");
+    assert!(plant && received, "C's writes under k1 arrive at B ({plant}), and a copy of the forgery did ({received})");
+    assert!(!landed && ended, "REPLACED: C's old key still signs C's writes at B");
+    assert!(retired >= 1 && revoked == 0, "counted as a retired key's, and not as a stolen one's: {retired} {revoked}");
+    assert!(end.is_some_and(|e| e.stolen.is_none()) && history, "what C signed with it stays C's: {end:?} {history}");
 }
 
 /// **A certificate issued in the future outranks nothing** (row Q rev 3, the design review's attack 2).
@@ -3560,7 +3528,8 @@ async fn a_certificate_issued_in_the_future_outranks_nothing() {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
     let future = mint_member_cert(&dir, &nc, &kx, now + 86_400_000);
     let _ = a.kv().set(format!("sys/identity-cert/{nc}/{}", hex_key(&kx.verifying_key().to_bytes())), future.clone());
-    let (path, bytes) = revocation_v2_by(&nc, k0, &kx, vec![future]);
+    let c_record = c.task_ctx.tls.get().unwrap().node_record();
+    let (path, bytes) = crate::test_util::revocation_by(&nc, c.task_ctx.tls.get().unwrap().fleet(), (&crate::test_util::secret_pair(&kx), &future), (k0, &c_record), crate::RevocationKind::Stolen, 1);
     let _ = a.kv().set(path.clone(), bytes);
     let _ = within_3s(|| b.kv().get(&path).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -3594,7 +3563,8 @@ async fn a_legacy_ip_only_certificate_anchors_nothing() {
     p.custom_extensions = vec![crate::test_util::first_issue(now)];
     let legacy = crate::test_util::endorsed(&dir, p.signed_by(&kp, &ca).unwrap().der());
     let _ = a.kv().set(format!("sys/identity-cert/{nc}/{}", hex_key(&kx.verifying_key().to_bytes())), legacy.clone());
-    let (path, bytes) = revocation_v2_by(&nc, k0, &kx, vec![legacy]);
+    let c_record = c.task_ctx.tls.get().unwrap().node_record();
+    let (path, bytes) = crate::test_util::revocation_by(&nc, c.task_ctx.tls.get().unwrap().fleet(), (&crate::test_util::secret_pair(&kx), &legacy), (k0, &c_record), crate::RevocationKind::Stolen, 1);
     let _ = a.kv().set(path.clone(), bytes);
     let _ = within_3s(|| b.kv().get(&path).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -3706,7 +3676,7 @@ async fn a_revoked_key_restored_at_its_node_does_not_regain_trust_at_a_peer() {
     let key_path = dir.join(format!("{}.key", nc.as_str().replace([':', '.'], "_")));
     let backup = std::fs::read(&key_path).unwrap();
     let k0 = c.identity_public_key().unwrap();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     let cert_key = format!("sys/identity-cert/{nc}/{}", hex_key(&k0));
     let original = b.kv().get(&cert_key);
@@ -3741,9 +3711,9 @@ async fn a_revoked_key_restored_at_its_node_does_not_regain_trust_at_a_peer() {
 }
 
 /// **A node whose `key_pem` names a key a rotation retired refuses to start** (the final review's
-/// finding 2). `key_pem` keeps naming k0 after `rotate_identity_on_compromise` saved k1 to the
+/// finding 2). `key_pem` keeps naming k0 after a rotation saved k1 to the
 /// automatic path; the restart reloaded k0 and re-issued its certificate. The node's own records show
-/// k0 revoked, so it now refuses to start, by name. Seen failing first on 38da0472: "the restart with
+/// k0 ended, so it now refuses to start, by name. Seen failing first on 38da0472: "the restart with
 /// a revoked key succeeded".
 #[cfg(all(feature = "compliance", unix))]
 #[tokio::test]
@@ -3774,7 +3744,7 @@ async fn a_node_whose_key_pem_names_a_retired_key_refuses_to_start() {
     let a = GossipAgent::new(id.clone(), cfg.clone());
     a.start().await.unwrap();
     assert_eq!(a.identity_public_key(), Some(k0_sk.verifying_key().to_bytes()));
-    let _ = a.rotate_identity_on_compromise(Duration::from_millis(100)).await.unwrap();
+    let _ = a.rotate_identity(Duration::from_millis(100)).await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     a.shutdown().await;
     drop(a);
@@ -3785,41 +3755,42 @@ async fn a_node_whose_key_pem_names_a_retired_key_refuses_to_start() {
     assert!(res.is_err(), "the restart with a revoked key succeeded");
 }
 
-/// **Junk revocation records keep a fold bounded** (the final review's finding 3). Five records for C,
-/// each carrying 2,000 copies of C's own certificate, made one fold CA-check 10,000 certificates
-/// (3.3 s in the review). A record may carry at most two certificates, judged certificates are cached
-/// by hash, and the caps apply before any check. The bound is on the certificates a fold asks about, cached ones
-/// included: the junk is one certificate many times over, so its chain is checked once with or without the cap, and the
-/// hash of each copy is the cost. It was 250 ms of wall clock, which a loaded machine spends on its own. Seen failing
-/// first on 38da0472, and with the cap planted away: 10,002 asked, against 2.
+/// **Junk revocation records keep a fold bounded, and do not hold up a genuine one signed by a known key.** A member writes 300 of them for C's key, each
+/// signed by another pair and showing C's own certificate twice or a stranger's; then C's own revocation of its first key
+/// comes. A fold checks a bounded number of records for the first time, remembers what it found, and checks those a known key
+/// signed first. The bound is on what it asks about, not on the time, which a loaded machine spends on its own.
 #[cfg(all(feature = "tls", feature = "compliance"))]
 #[tokio::test]
 async fn junk_revocation_records_keep_a_fold_bounded() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("q4-cost", false).await;
-    let k0 = c.identity_public_key().unwrap();
-    let cert_key = format!("sys/identity-cert/{nc}/{}", hex_key(&k0));
-    let _ = within_3s(|| b.kv().get(&cert_key).is_some()).await;
-    let cert = b.kv().get(&cert_key).map(|v| v.to_vec()).unwrap_or_else(|| {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-        mint_member_cert(&dir, &nc, &c.task_ctx.tls.get().unwrap().signing_key(), now)
-    });
-    for i in 0..5u8 {
-        let junk = ed25519_dalek::SigningKey::from_bytes(&[0x90 + i; 32]);
-        let (path, bytes) = revocation_v2_by(&nc, k0, &junk, vec![cert.clone(); 2_000]);
+    let (k0, k0_record, fleet) = (c.identity_public_key().unwrap(), c.task_ctx.tls.get().unwrap().node_record(), c.task_ctx.tls.get().unwrap().fleet());
+    let known = within_3s(|| b.task_ctx.trusted_keys(&nc).contains(&k0)).await;
+    for i in 0..300u16 {
+        let junk = ed25519_dalek::SigningKey::from_bytes(&[[i as u8, (i >> 8) as u8 + 1].repeat(16)[..].try_into().unwrap()][0]);
+        // Genuine in all but who it is for: the CA certified this key for another node.
+        let record = if i.is_multiple_of(2) { k0_record.clone() } else { mint_member_cert(&dir, &a.node_id, &junk, just_now()) };
+        let (path, bytes) = crate::test_util::revocation_by(&nc, fleet, (&crate::test_util::secret_pair(&junk), &record), (k0, &k0_record), crate::RevocationKind::Stolen, 1);
         let _ = b.kv().set(path, bytes);
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
     let asked = || b.task_ctx.identity_ledger.certs_asked.load(Ordering::Relaxed);
-    let before = asked();
-    crate::agent::revocation::refresh_through_for_test(&b.task_ctx);
-    let asked = asked() - before;
-    let k0_trusted = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
+    let (mut most, before) = (0, asked());
+    for _ in 0..8 {
+        let was = asked();
+        crate::agent::revocation::refresh_through_for_test(&b.task_ctx);
+        most = most.max(asked() - was);
+    }
+    let all = asked() - before;
+    let k0_trusted = b.task_ctx.trusted_keys(&nc).contains(&k0);
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
+    let seen = revocation_seen(&b, &nc, k0, k1).await;
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    println!("FOLD asked about {asked} certificates");
-    assert!(asked > 0, "the fold asked about no certificate: the junk was not there to be judged");
-    assert!(asked <= 24, "FOLD COST: one fold asked about {asked} certificates, of 5 records allowed 2 each");
-    assert!(k0_trusted, "and the junk revoked nothing");
+    assert!(known && k0_trusted, "the junk revoked nothing: {known} {k0_trusted}");
+    assert!(all > 0, "setup: the folds asked about no certificate");
+    // Two for each record looked at for the first time, and the nodes' own. The watcher's fold can run in between.
+    let (one, own) = (2 * crate::agent::revocation::FRESH_PER_FOLD as u64, 24);
+    assert!(most <= 2 * (one + own) && all <= 2 * 300 + 16 * own, "FOLD COST: one fold asked about {most} certificates, eight about {all}");
+    assert!(seen, "HIDDEN: C's own revocation was not reached behind the junk");
 }
 
 /// **A rotation after the clock steps back still outranks its predecessor** (the final review's finding
@@ -3833,7 +3804,7 @@ async fn a_rotation_after_the_clock_steps_back_still_outranks_its_predecessor() 
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("q4-step", false).await;
     let k0 = c.identity_public_key().unwrap();
     mycelium_core::sim_seam::step_wall_clock_for_test(-5_000);
-    let rotated = c.rotate_identity_on_compromise(Duration::from_millis(500)).await;
+    let rotated = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await;
     mycelium_core::sim_seam::step_wall_clock_for_test(0);
     let k1 = rotated.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
@@ -3843,9 +3814,8 @@ async fn a_rotation_after_the_clock_steps_back_still_outranks_its_predecessor() 
 }
 
 /// **An owner does not adopt a revocation planted through its raw identity** (the final review's
-/// finding 6). A writes C's bare `sys/identity/` as `k1 ‖ k0 ‖ kx` and a v1 revocation of C's retired,
-/// unrevoked k0 signed by its own kx; C restarted and, reading its history from the raw value, re-issued
-/// it as its own — revoking k0 fleet-wide. Only C's current or anchored keys sign what it adopts now.
+/// finding 6). A writes C's bare `sys/identity/` as `k1 ‖ k0 ‖ kx` and a record that calls C's retired k0 stolen, signed by
+/// itself; C restarted and, reading its history from the raw value, wrote it again as its own. It adopts only what counts.
 /// Seen failing first on 38da0472: "ADOPT: C re-issued a revocation A planted".
 #[cfg(all(feature = "tls", feature = "compliance", unix))]
 #[tokio::test]
@@ -3858,19 +3828,20 @@ async fn an_owner_does_not_adopt_a_revocation_planted_through_its_raw_identity()
     let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
     let kx = ed25519_dalek::SigningKey::from_bytes(&[0x5e; 32]);
     let _ = a.kv().set(format!("sys/identity/{nc}"), [k1, k0, kx.verifying_key().to_bytes()].concat());
-    let v1_path = crate::agent::revocation::revocation_key(&nc, &k0);
-    let _ = a.kv().set(v1_path.clone(), revocation_signed_by(&nc, k0, &kx));
-    let _ = within_3s(|| c.kv().get(&v1_path).is_some()).await;
+    let k0_record = a.kv().get(&format!("sys/identity-cert/{nc}/{}", hex_key(&k0))).expect("k0's record at A");
+    let (planted, bytes) = revocation_from(&a, &nc, &k0_record);
+    let _ = a.kv().set(planted.clone(), bytes);
+    let _ = within_3s(|| c.kv().get(&planted).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let c = restart(c).await;
     tokio::time::sleep(Duration::from_millis(800)).await;
-    let adopted = c.kv().get(&format!("sys/revocation/{nc}/{}/{}", hex_key(&k0), hex_key(&k1))).is_some();
-    let k0_trusted = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
+    let adopted = c.kv().get(&format!("sys/revocation/{nc}/{}/{}/stolen", hex_key(&k0), hex_key(&k1))).is_some();
+    let end = b.task_ctx.key_standing.end_of(&nc, &k0);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&base);
     assert!(!adopted, "ADOPT: C re-issued a revocation A planted");
-    assert!(k0_trusted, "and C's retired, unrevoked key still verifies at B");
+    assert!(end.is_some_and(|e| e.stolen.is_none()), "and C's first key is retired at B, and not stolen: {end:?}");
 }
 
 /// **A revocation is in force on this node when `revoke_identity_key` returns, even while another fold runs**
@@ -3915,8 +3886,8 @@ async fn a_revocation_is_in_force_here_when_revoke_returns_while_another_fold_ru
     let c = Arc::clone(&ctx);
     let other = std::thread::spawn(move || crate::agent::revocation::refresh(&c));
     started_rx.recv_timeout(Duration::from_secs(10)).expect("the other fold started");
-    a.revoke_identity_key(k0).unwrap();
-    let revoked_here = ctx.key_standing.get(&id).is_some_and(|s| s.revoked.contains(&k0));
+    a.revoke_identity_key(k0, just_now()).unwrap();
+    let revoked_here = ctx.key_standing.end_of(&id, &k0).is_some_and(|e| e.stolen.is_some());
     other.join().unwrap();
     ctx.identity_ledger.fold_plant.store(None);
     a.shutdown().await;
@@ -3924,10 +3895,8 @@ async fn a_revocation_is_in_force_here_when_revoke_returns_while_another_fold_ru
     assert!(revoked_here, "the revoked key was still trusted here when revoke_identity_key returned");
 }
 
-/// **Revoking one key twice writes one record** (the final review's finding 7). Each call re-signed a
-/// new record for the same `(P, S)`, and each was journaled — sixty-four calls saturated the node. The
-/// second call now keeps the first record. Seen failing first on 38da0472: "a second revocation of the
-/// same key re-signed the record".
+/// **An earlier time of theft holds, whatever is said after it**, and saying the same twice writes one record. Each call signs
+/// anew otherwise, and each would be journaled at every peer.
 #[cfg(all(feature = "tls", feature = "compliance"))]
 #[tokio::test]
 async fn revoking_one_key_twice_writes_one_record() {
@@ -3946,15 +3915,18 @@ async fn revoking_one_key_twice_writes_one_record() {
     a.start().await.unwrap();
     let k0 = a.identity_public_key().unwrap();
     let k1 = a.rotate_identity(Duration::from_millis(100)).await.unwrap();
-    let path = format!("sys/revocation/{id}/{}/{}", hex_key(&k0), hex_key(&k1));
-    a.revoke_identity_key(k0).unwrap();
-    let first = a.kv().get(&path);
-    a.revoke_identity_key(k0).unwrap();
-    let second = a.kv().get(&path);
+    let path = format!("sys/revocation/{id}/{}/{}/stolen", hex_key(&k0), hex_key(&k1));
+    let t = just_now();
+    let said: Vec<(u64, Option<Bytes>)> = [t, t, t - 60_000, t - 5_000].into_iter().map(|since| (a.revoke_identity_key(k0, since).unwrap(), a.kv().get(&path))).collect();
+    let to_come = a.revoke_identity_key(k0, just_now() + 3_600_000);
+    let held = a.task_ctx.key_standing.end_of(&id, &k0).and_then(|e| e.stolen).map(mycelium_core::hlc::physical_ms);
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(first.is_some(), "the revocation was written");
-    assert_eq!(first, second, "a second revocation of the same key re-signed the record");
+    assert_eq!(said.iter().map(|(holds, _)| *holds).collect::<Vec<_>>(), [t, t, t - 60_000, t - 60_000], "the time that holds");
+    assert!(said[0].1.is_some() && said[0].1 == said[1].1, "a second revocation as of the same time signed the record again");
+    assert!(said[2].1 != said[1].1 && said[3].1 == said[2].1, "an earlier time is written, and a later one is not");
+    assert_eq!(held, Some(t - 60_000));
+    assert!(to_come.is_err(), "a time to come was taken");
 }
 
 // ── Row Q, the confirming review's N1 and N2 ───────────────────────────────────────────────────
@@ -3962,9 +3934,8 @@ async fn revoking_one_key_twice_writes_one_record() {
 /// **A thief's revocation judged before the successor's certificate arrives does not lock in** (the
 /// confirming review's N1, its probe T1). C rotates k0 → k1; B withholds C's certificate records, so
 /// the thief's revocation of k1 signed by the retired k0 (carrying k0's certificate) is judged while
-/// k1 has no anchor — and 39cfb571 recorded it as counted, for ever. A revocation of a key with no
-/// anchor now counts only provisionally and is re-judged every fold: once k1's certificate arrives, k1
-/// outranks k0 and is trusted. Seen failing first on 39cfb571: "LOCKED: k1 is not trusted after its
+/// k1 has no anchor — and 39cfb571 recorded it as counted, for ever. A revocation shows the revoked key's certificate itself, so
+/// k1's rank is known from it. Seen failing first on 39cfb571: "LOCKED: k1 is not trusted after its
 /// certificate arrived".
 #[cfg(all(feature = "tls", feature = "test-frame-filter"))]
 #[tokio::test]
@@ -3974,9 +3945,8 @@ async fn a_thiefs_revocation_judged_before_the_successors_certificate_does_not_l
     tokio::time::sleep(Duration::from_millis(300)).await;
     let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let k0_cert_key = format!("sys/identity-cert/{nc}/{}", hex_key(&k0));
-    let _ = within_3s(|| b.kv().get(&k0_cert_key).is_some()).await;
-    let k0_cert = b.kv().get(&k0_cert_key).map(|v| v.to_vec()).expect("k0's certificate at B");
+    let (k0_pair, k0_record) = (c.task_ctx.tls.get().unwrap().identity_pair(), c.task_ctx.tls.get().unwrap().node_record());
+    let known = within_3s(|| b.task_ctx.trusted_keys(&nc).contains(&k0)).await;
     let prefix = format!("sys/identity-cert/{nc}/");
     b.task_ctx.kv_state.frame_filter.pin().insert(77, Arc::new(move |v: &FrameView<'_>| match v {
         FrameView::Kv { key, .. } => key.starts_with(prefix.as_str()),
@@ -3984,7 +3954,8 @@ async fn a_thiefs_revocation_judged_before_the_successors_certificate_does_not_l
     }));
     let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
     let k1_cert_key = format!("sys/identity-cert/{nc}/{}", hex_key(&k1));
-    let (path, bytes) = revocation_v2_by(&nc, k1, &k0_sk, vec![k0_cert]);
+    let k1_record = c.task_ctx.tls.get().unwrap().node_record();
+    let (path, bytes) = crate::test_util::revocation_by(&nc, c.task_ctx.tls.get().unwrap().fleet(), (&k0_pair, &k0_record), (k1, &k1_record), crate::RevocationKind::Stolen, 1);
     let _ = a.kv().set(path.clone(), bytes);
     let arrived = within_3s(|| b.kv().get(&path).is_some()).await;
     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -3999,7 +3970,7 @@ async fn a_thiefs_revocation_judged_before_the_successors_certificate_does_not_l
     let landed = plant_lands(&c, &b, "q5/after").await;
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(arrived && withheld, "the thief's revocation reached B before k1's certificate");
+    assert!(known && arrived && withheld, "the thief's revocation reached B before k1's certificate");
     assert!(k1_trusted, "LOCKED: k1 is not trusted after its certificate arrived");
     assert!(landed, "and C's writes under k1 arrive at B");
 }
@@ -4037,7 +4008,7 @@ async fn a_planted_record_does_not_refuse_a_start_whose_own_certificate_record_i
     a.start().await.unwrap();
     let k0_sk = a.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
-    let k0_cert = a.kv().get(&format!("sys/identity-cert/{id}/{}", hex_key(&k0))).map(|v| v.to_vec()).expect("k0's record");
+    let (k0_pair, k0_record, fleet) = { let tls = a.task_ctx.tls.get().unwrap(); (tls.identity_pair(), tls.node_record(), tls.fleet()) };
     // The key the operator will re-issue the node with: it reaches the node's held set before its
     // certificate does (a sealed record chained from k0), and a revocation of it is planted under k0.
     let k2_sk = ed25519_dalek::SigningKey::from_bytes(&[0x52; 32]);
@@ -4045,7 +4016,8 @@ async fn a_planted_record_does_not_refuse_a_start_whose_own_certificate_record_i
     let _ = a.kv().set(format!("sys/identity-signed/{id}"), sealed_record(&[k0, k2], &k0_sk));
     let held = within_3s(|| a.task_ctx.peer_keys.pin().get(&id).is_some_and(|k| k.contains(&k2))).await;
     assert!(held, "precondition: k2 is held for the node before its certificate exists");
-    let (path, bytes) = revocation_v2_by(&id, k2, &k0_sk, vec![k0_cert]);
+    let k2_record = mint_member_cert(&base.join("certs"), &id, &k2_sk, mycelium_core::sim_seam::wall_now_ms() + 1);
+    let (path, bytes) = crate::test_util::revocation_by(&id, fleet, (&k0_pair, &k0_record), (k2, &k2_record), crate::RevocationKind::Stolen, 1);
     let _ = a.kv().set(path, bytes);
     tokio::time::sleep(Duration::from_millis(300)).await;
     crate::agent::revocation::refresh_through_for_test(&a.task_ctx);
@@ -4168,8 +4140,7 @@ async fn an_audit_genesis_survives_an_upgrade_after_an_old_version_rotation() {
 /// NEW-2). C rotates k0 → k1 and revokes k0 under k1, then k1 → k2 and revokes k1 under k2; B learns
 /// k2's revocation of k1 first, then k1's revocation of k0. 4908ecd3 refused a signer it had counted as
 /// revoked, so k1's revocation of k0 never counted and k0 stayed trusted. A revoked signer's earlier
-/// revocations count: authority flows only to the past. (`rotate_identity` and records C writes itself,
-/// so the test needs `tls` and the frame filter, not `compliance`.) Seen failing first on 4908ecd3:
+/// revocations count: authority flows only to the past. (Each rotation retires the key before it.) Seen failing first on 4908ecd3:
 /// "ORDER: k0 is trusted after both revocations".
 #[cfg(all(feature = "tls", feature = "test-frame-filter"))]
 #[tokio::test]
@@ -4184,17 +4155,8 @@ async fn two_compromise_rotations_learned_out_of_order_leave_the_oldest_key_revo
         FrameView::Kv { key, .. } => key.starts_with(p2.as_str()),
         _ => false,
     }));
-    let revoke = |c: &GossipAgent, revoked: [u8; 32]| {
-        let sk = c.task_ctx.tls.get().unwrap().signing_key();
-        let me = sk.verifying_key().to_bytes();
-        let cert = c.kv().get(&format!("sys/identity-cert/{nc}/{}", hex_key(&me))).map(|v| v.to_vec()).expect("own certificate record");
-        let (path, bytes) = revocation_v2_by(&nc, revoked, &sk, vec![cert]);
-        let _ = c.kv().set(path, bytes);
-    };
     let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
-    revoke(&c, k0);
     let k2 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
-    revoke(&c, k1);
     let k1_revoked = within_3s(|| !b.task_ctx.trusted_keys(&nc).contains(&k1) && b.task_ctx.trusted_keys(&nc).contains(&k2)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     b.task_ctx.kv_state.frame_filter.pin().remove(&55);
@@ -11898,7 +11860,7 @@ async fn test_wsd_revoked_key_is_rejected_by_peer_verification() {
     assert!(verified_across_rotation, "WS5: B should verify A's chain across the rotation before revocation");
 
     // Now revoke the OLD key (signed by the current/new key). This is the compromise case.
-    a.revoke_identity_key(old_key).expect("revoke");
+    a.revoke_identity_key(old_key, just_now()).expect("revoke");
 
     // Once the revocation gossips to B, B must REFUSE to verify A's chain — the genesis record was
     // signed by the now-revoked key1.
@@ -17768,7 +17730,7 @@ async fn test_boundary_h_p1_issuer_binding_on_live_nodes() {
     // 4. Rotate, then revoke the key that signed `by_a`: attribution survives, currency does not.
     let new_key = a.rotate_identity(Duration::from_millis(500)).await.expect("rotation");
     assert_ne!(new_key, old_key);
-    a.revoke_identity_key(old_key).expect("revoke");
+    a.revoke_identity_key(old_key, just_now()).expect("revoke");
     let mut revoked_seen = false;
     for _ in 0..200 {
         let v = verify_issuer(&by_a, &sig_a, &b.knowledge_member_keys(), &external);
@@ -24064,13 +24026,13 @@ async fn a_bulk_call_after_rotate_and_revoke_presents_the_new_certificate() {
     let payload = Bytes::from(vec![4u8; 30_000]);
     let before = c.service().bulk_call(nb.clone(), "echo-bulk", payload.clone(), Duration::from_secs(10)).await;
     let k0 = c.task_ctx.tls.get().unwrap().verifying_key_bytes();
-    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
+    let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500), just_now()).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
     // What B's handshake refuses is a *counted* revocation (`refuse_if_revoked`), which can land after
     // the key set changes: wait for it, or the old certificate would still verify and prove nothing.
     let mut counted = false;
     for _ in 0..400 {
-        if b.task_ctx.key_standing.is_counted_revoked(&nc, &k0) { counted = true; break; }
+        if b.task_ctx.key_standing.is_revoked(&nc, &k0) { counted = true; break; }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     let after = c.service().bulk_call(nb, "echo-bulk", payload.clone(), Duration::from_secs(10)).await;

@@ -404,6 +404,21 @@ fn certificate_record_proves_itself(ctx: &CoreCtx, rest: &str, bytes: &[u8]) -> 
     verdict.is_ok()
 }
 
+/// The node a sealed identity record is of, and the key that signed it.
+#[cfg(feature = "tls")]
+fn sealed_signer(update: &GossipUpdate) -> Option<(NodeId, [u8; 32])> {
+    let node = update.key.strip_prefix(crate::signal::kv_ns::IDENTITY_SIGNED)?.parse().ok()?;
+    Some((node, split_sealed(update.value.as_ref())?.1.first_chunk().copied()?))
+}
+
+/// Count a frame refused under a key its node has ended: a retired one apart, as no sign of a theft.
+#[cfg(feature = "tls")]
+fn count_ended_key(ctx: &CoreCtx, retired: bool) {
+    let bounds = &ctx.transport_bounds;
+    let counter = if retired { &bounds.kv_retired_key_refused } else { &bounds.kv_revoked_key_refused };
+    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The node and key a certificate record's path names; `None` for any other key.
 #[cfg(feature = "tls")]
 fn certificate_path(key: &str) -> Option<(NodeId, [u8; 32])> {
@@ -1294,8 +1309,9 @@ pub async fn handle_connection(
                 #[cfg(feature = "tls")]
                 if identity_frame == IdentityFrame::Revoked {
                     // Signed by a key its node has revoked (row Q): refused.
-                    task_ctx.transport_bounds.kv_revoked_key_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if let Some(suppressed) = identity_exempt_warn.admit(crate::sim_seam::mono_now_ns(), WARN_EVERY_NS) {
+                    let retired = sealed_signer(&update).is_some_and(|(node, signer)| task_ctx.is_key_retired(&node, &signer));
+                    count_ended_key(&task_ctx, retired);
+                    if !retired && let Some(suppressed) = identity_exempt_warn.admit(crate::sim_seam::mono_now_ns(), WARN_EVERY_NS) {
                         warn!(from = %peer_addr, key = %update.key, suppressed,
                             "sealed identity record signed by a key its node has revoked — refused");
                     }
@@ -1514,8 +1530,9 @@ pub async fn handle_connection(
                                     .find(|k| crate::tls::verify_bytes(k, &tagged, &sig_bytes) || crate::tls::verify_bytes(k, &canonical, &sig_bytes));
                                 if signed_by.is_some_and(|k| task_ctx.is_key_revoked(&signer_node, k)) {
                                     seen.mark_and_check(update.nonce, ts);
-                                    task_ctx.transport_bounds.kv_revoked_key_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                    if let Some(suppressed) = signer_mismatch_warn.admit(crate::sim_seam::mono_now_ns(), WARN_EVERY_NS) {
+                                    let retired = signed_by.is_some_and(|k| task_ctx.is_key_retired(&signer_node, k));
+                                    count_ended_key(&task_ctx, retired);
+                                    if !retired && let Some(suppressed) = signer_mismatch_warn.admit(crate::sim_seam::mono_now_ns(), WARN_EVERY_NS) {
                                         warn!(
                                             "SignedData from {} (signer={:#x}, key {}) is signed by a key its node has revoked, dropping ({} more suppressed since the last warning)",
                                             peer_addr, signer, update.key, suppressed

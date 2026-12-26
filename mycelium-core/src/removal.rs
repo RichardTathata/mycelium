@@ -92,13 +92,38 @@ pub struct NodeStanding {
     /// or first-sighted identity key, not a legacy handshake anchor. `None` for a node without one
     /// (a legacy node): its keys are judged as before row Q, from `peer_keys`.
     pub anchored: Option<std::collections::HashSet<[u8; 32]>>,
-    /// The keys the node has revoked, by a revocation this node counted.
-    pub revoked: std::collections::HashSet<[u8; 32]>,
-    /// The keys of [`revoked`](Self::revoked) whose revocation was **counted against a key with
-    /// standing** — never a provisional one (of a key whose certificate record this node has not
-    /// judged). Kept for good (across a restart, through the journal under `[persistence]`), even once the key leaves [`anchored`](Self::anchored) (the newest-16 cap,
-    /// a saturated node). What the mTLS handshake refuses (post-360 plan row Q's follow-up).
-    pub counted: std::collections::HashSet<[u8; 32]>,
+    /// The keys the node has ended, retired or stolen, by a revocation this node counted, and from when. Kept for good
+    /// (across a restart, through the journal under `[persistence]`), even once the key leaves
+    /// [`anchored`](Self::anchored) (the newest-16 cap, a saturated node).
+    pub ended: std::collections::HashMap<[u8; 32], KeyEnd>,
+}
+
+/// How a node ended one of its keys: the **earliest** cut-off its counted revocations name, whatever order they came in.
+/// Cut-offs are HLC stamps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyEnd {
+    /// The last stamp the key may have signed, over revocations of either kind.
+    pub cut_off: u64,
+    /// The same over revocations that call the key stolen. `None` for a key that was only retired: what it signed up to
+    /// the cut-off is its node's own.
+    pub stolen: Option<u64>,
+}
+
+impl KeyEnd {
+    /// A key its node replaced.
+    pub fn retired(cut_off: u64) -> Self {
+        Self { cut_off, stolen: None }
+    }
+
+    /// A key a thief may have used from `since` on.
+    pub fn stolen(since: u64) -> Self {
+        Self { cut_off: since, stolen: Some(since) }
+    }
+
+    /// Both: the earlier cut-off of each, so the order does not matter.
+    pub fn and(self, other: Self) -> Self {
+        Self { cut_off: self.cut_off.min(other.cut_off), stolen: [self.stolen, other.stolen].into_iter().flatten().min() }
+    }
 }
 
 /// Every node's [`NodeStanding`], read by every verifier of a node's key through
@@ -253,25 +278,24 @@ impl KeyStanding {
         self.by_node.pin().iter().find(|(n, _)| n.id_hash() == id_hash).map(|(n, _)| n.clone())
     }
 
-    /// Has `node` revoked `key`?
+    /// How `node` ended `key`, if it has.
+    pub fn end_of(&self, node: &NodeId, key: &[u8; 32]) -> Option<KeyEnd> {
+        self.get(node)?.ended.get(key).copied()
+    }
+
+    /// Has `node` revoked `key`, as retired or as stolen? Either way it is no key for live use: not for a write, a vote, a
+    /// call or a handshake.
     pub fn is_revoked(&self, node: &NodeId, key: &[u8; 32]) -> bool {
-        self.get(node).is_some_and(|s| s.revoked.contains(key))
+        self.end_of(node, key).is_some()
     }
 
-    /// Has `node` revoked `key` by a revocation counted against a key with standing
-    /// ([`NodeStanding::counted`])? What the mTLS handshake refuses (post-360 plan row Q's follow-up).
-    pub fn is_counted_revoked(&self, node: &NodeId, key: &[u8; 32]) -> bool {
-        self.get(node).is_some_and(|s| s.counted.contains(key))
-    }
-
-    /// A node that has revoked `key` by a counted revocation, if any. A revocation counts only against
-    /// a key anchored for the revoking node — a CA-issued certificate naming it — so this finds the
-    /// key's owner and no other node's revocation.
-    pub fn counted_revoker_of(&self, key: &[u8; 32]) -> Option<NodeId> {
+    /// A node that has revoked `key`, if any. A revocation counts only with a certificate the CA made for the revoked key
+    /// and that node, so this finds the key's owner and no other node's revocation.
+    pub fn revoker_of(&self, key: &[u8; 32]) -> Option<NodeId> {
         if self.by_node.is_empty() {
             return None;
         }
-        self.by_node.pin().iter().find(|(_, s)| s.counted.contains(key)).map(|(n, _)| n.clone())
+        self.by_node.pin().iter().find(|(_, s)| s.ended.contains_key(key)).map(|(n, _)| n.clone())
     }
 
     /// Is `key` **not** a key this node trusts for `node`, whatever else holds it — revoked, or, for an
@@ -281,7 +305,7 @@ impl KeyStanding {
     pub fn is_distrusted(&self, node: &NodeId, key: &[u8; 32]) -> bool {
         match self.get(node) {
             Some(s) => {
-                s.revoked.contains(key)
+                s.ended.contains_key(key)
                     || match s.anchored.as_ref() {
                         Some(a) => !a.contains(key),
                         None => self.legacy_closed(),
@@ -352,14 +376,23 @@ mod tests {
         assert!(k.is_empty() && !k.is_distrusted(&owner, &[1u8; 32]));
         k.set(&owner, NodeStanding {
             anchored: Some([[2u8; 32], [3u8; 32]].into_iter().collect()),
-            revoked: [[3u8; 32]].into_iter().collect(),
-            counted: [[3u8; 32]].into_iter().collect(),
+            ended: [([3u8; 32], KeyEnd::retired(9))].into_iter().collect(),
         });
         assert!(k.is_distrusted(&owner, &[1u8; 32]), "not anchored");
         assert!(!k.is_distrusted(&owner, &[2u8; 32]));
         assert!(k.is_distrusted(&owner, &[3u8; 32]) && k.is_revoked(&owner, &[3u8; 32]), "anchored, revoked");
         assert!(!k.is_distrusted(&other, &[3u8; 32]), "the owner's standing says nothing about another node");
         assert_eq!(k.node_by_hash(owner.id_hash()), Some(owner.clone()));
+    }
+
+    /// The earliest cut-off holds, in either order, and one that calls the key stolen is not hidden by an earlier retirement.
+    #[test]
+    fn the_earliest_cut_off_holds_whatever_the_order() {
+        let ends = [KeyEnd::retired(50), KeyEnd::stolen(70), KeyEnd::stolen(60), KeyEnd::retired(55)];
+        for start in 0..ends.len() {
+            let all = (0..ends.len()).map(|i| ends[(start + i) % ends.len()]).reduce(KeyEnd::and).unwrap();
+            assert_eq!(all, KeyEnd { cut_off: 50, stolen: Some(60) });
+        }
     }
 
     /// **R1 (identity-and-lifecycle I2), the standing half of exit 15.** With legacy closed, a node with no standing and
@@ -372,8 +405,8 @@ mod tests {
         let anchored = NodeId::new("127.0.0.1", 7021).unwrap();
         let legacy = NodeId::new("127.0.0.1", 7022).unwrap();
         let unjudged = NodeId::new("127.0.0.1", 7023).unwrap();
-        k.set(&anchored, NodeStanding { anchored: Some([[2u8; 32]].into_iter().collect()), revoked: Default::default(), counted: Default::default() });
-        k.set(&legacy, NodeStanding { anchored: None, revoked: Default::default(), counted: Default::default() });
+        k.set(&anchored, NodeStanding { anchored: Some([[2u8; 32]].into_iter().collect()), ended: Default::default() });
+        k.set(&legacy, NodeStanding { anchored: None, ended: Default::default() });
         assert!(!k.legacy_closed());
         assert!(!k.is_distrusted(&legacy, &[5u8; 32]) && !k.is_distrusted(&unjudged, &[5u8; 32]), "open: legacy judged as before");
         k.set_legacy_closed(true);

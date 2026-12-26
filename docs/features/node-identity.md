@@ -4,8 +4,8 @@
 
 Under `tls` each node has an identity key, the fleet CA's certificate for it, and the CA's endorsement of it, published as one
 record that names the node. A peer trusts the key for that reason alone: a key found in any other identity record is trusted for nothing. A **fleet** has an
-id, which its CA carries, and nodes of two fleets do not peer. A node moves to a fresh key and revokes the
-old one; a revocation counts only when a key the fleet CA first certified later for that node signs it, and once it
+id, which its CA carries, and nodes of two fleets do not peer. A node moves to a fresh key and retires the
+old one by itself; a person says when a key was stolen, and since when. Either counts only when a key the fleet CA first certified later for that node signs it, and once it
 gossips every verifier of the node's keys — KV writes, consensus, the audit chain, caller envelopes, the handshake —
 refuses the revoked key. An operator can remove a member outright, naming every key it held. All of it rests on the
 fleet CA's key being off the node.
@@ -34,9 +34,11 @@ certificate where the CA key is. The two-domain scaffold's
 - With the CA key off the node, a node cannot rotate in place: [`rotate_identity`](../../src/agent/mod.rs) re-signs
   with the CA key, which it then does not hold. The compromise flow is re-issue — `mycelium tls issue --force` a new
   certificate where the CA key is, restart the node with it — then
-  [`revoke_identity_key`](../../src/agent/mod.rs) on the old key (or `POST /gateway/identity/revoke`, in a build with `compliance`), signed by the
-  new current key. `rotate_identity` is for the development posture, where the CA key is on the node
-  ([cert rotation § Compromise remediation](../operations/cert-rotation.md#compromise-remediation--rotate-and-revoke-soc-2-ws-b)).
+  `mycelium identity revoke --key <old> --stolen-since <time>` ([`revoke_identity_key`](../../src/agent/mod.rs), or
+  `POST /gateway/identity/revoke`, in a build with `compliance`), signed by the new current key pair. `rotate_identity` is for the development posture, where the CA key is on the node
+  ([cert rotation § Compromise remediation](../operations/cert-rotation.md#compromise-remediation--replace-the-key-then-say-when-it-was-stolen-soc-2-ws-b)).
+- **A replaced key retires by itself**, at a rotation and at the first start under a new key: there is nothing to turn on.
+  `mycelium identity revocations` (`GET /gateway/identity/revoked`) lists the keys the fleet's nodes have ended.
 - [`with_membership_authorities`](../../src/agent/membership_ops.rs) and
   [`offer_member_removal`](../../src/agent/membership_ops.rs): an operator's signed
   [`MemberRemoval`](../../src/membership.rs), refused at the handshake once seen. Each refused handshake is counted by
@@ -72,6 +74,14 @@ which needs two processes and lives in the Docker suites.
 - **No key without a certificate:** `a_node_seen_first_in_a_bare_identity_record_has_no_trusted_key` and
   `a_refused_identity_writes_nothing_and_doctor_says_the_same`, in
   [`src/agent/fleet_profile_tests.rs`](../../src/agent/fleet_profile_tests.rs).
+- **A replaced key signs nothing more:** `a_replaced_key_signs_no_more_live_writes`, in [`src/lib_tests.rs`](../../src/lib_tests.rs), and
+  `a_start_under_a_new_key_retires_the_old_one_no_earlier_than_its_last_write`, in
+  [`src/agent/revocation_tests.rs`](../../src/agent/revocation_tests.rs). **Not** where the record has not arrived, or was never
+  written because the node found no certificate of the old key: there the old key is good until its certificate ends.
+- **An ended key stays ended:** `a_revocation_counts_after_its_signers_certificate_has_ended` and
+  `the_earliest_cut_off_holds_in_any_order_and_after_a_restart`, in the same file.
+- **What calling a key stolen does not do yet:** no reader compares the date of a stored value or of a history record with the time
+  given ([the ledger](../operations/what-is-proven.md#what-a-stolen-revocation-does-not-do-yet)).
 - **Not covered:** a holder of the CA's key; a copy of the CA, which is the same fleet; the history of a node nobody here has met,
   taken on first sight and read by audit verification alone, where a record forged today verifies as an old one does.
 - **Guarantees:** [`id.proofs_required`](../reference/guarantee-catalogue.md#id.proofs_required),
@@ -127,5 +137,6 @@ which needs two processes and lives in the Docker suites.
 - **Runbook:** [cert rotation](../operations/cert-rotation.md).
 - **Design:** [`identity-authentication.md`](../design/identity-authentication.md),
   [`revocation-authority.md`](../design/revocation-authority.md) and [`member-removal.md`](../design/member-removal.md).
-- **Code:** [`src/agent/revocation.rs`](../../src/agent/revocation.rs), [`src/membership.rs`](../../src/membership.rs),
+- **Code:** [`src/agent/revocation.rs`](../../src/agent/revocation.rs), [`src/agent/revocation_record.rs`](../../src/agent/revocation_record.rs),
+  [`src/agent/signed_stamps.rs`](../../src/agent/signed_stamps.rs), [`src/membership.rs`](../../src/membership.rs),
   [`mycelium-core/src/tls.rs`](../../mycelium-core/src/tls.rs).

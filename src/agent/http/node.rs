@@ -552,6 +552,7 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["kv_identity_exempt_frames"] = json!(load(&b.kv_identity_exempt));
         body["kv_identity_stale_refused"] = json!(load(&b.kv_identity_stale_refused));
         body["kv_revoked_key_refused"] = json!(load(&b.kv_revoked_key_refused));
+        body["kv_retired_key_refused"] = json!(load(&b.kv_retired_key_refused));
         // Post-360 plan row Q: certificate records issued past the skew bound (ignored), records past a
         // cap (skipped), and counted revocations the journal could not take (the node saturated).
         let l = &ctx.agent_ctx.identity_ledger;
@@ -646,4 +647,47 @@ pub(super) fn feature_gated_counters() -> Vec<(&'static str, u64)> {
         { [None, None, None] }
     };
     [acceptor_unrecorded].into_iter().chain(acceptor_guard).flatten().collect()
+}
+
+#[cfg(feature = "tls")]
+#[derive(Deserialize)]
+pub(super) struct RevokedQuery {
+    node: Option<String>,
+    #[serde(default)]
+    records: bool,
+}
+
+/// `GET /gateway/identity/revoked` (scope `transparency:read`): the keys this fleet's nodes have ended, as this node counts
+/// them, of every node or of `?node=`. Each has the node, the key, the `kind` (`retired`, `stolen`), the cut-off, when it was
+/// written, the key that signed it and the reason given. With `?records=true` each also has its `record`, base64: the
+/// signed bytes with both certificates, which prove themselves, so a reader trusts this gateway only for the list being
+/// whole.
+#[cfg(feature = "tls")]
+pub(super) async fn gw_identity_revoked(State(ctx): State<Arc<HttpCtx>>, Query(q): Query<RevokedQuery>) -> Response {
+    use base64::Engine as _;
+    let nodes = match q.node.as_deref().map(str::parse::<crate::node_id::NodeId>) {
+        Some(Ok(n)) => vec![n],
+        Some(Err(_)) => return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid node id"}))).into_response(),
+        None => crate::agent::revocation::revocation_nodes(&ctx.agent_ctx),
+    };
+    let hex = |k: &[u8; 32]| k.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let mut out = Vec::new();
+    for signed in nodes.iter().flat_map(|n| crate::agent::revocation::counted_revocations(&ctx.agent_ctx, n)) {
+        let r = &signed.revocation;
+        let mut entry = json!({
+            "node": r.node_id.to_string(),
+            "revoked_key": hex(&r.revoked_key),
+            "kind": r.kind.as_str(),
+            "cut_off": r.cut_off,
+            "cut_off_ms": mycelium_core::hlc::physical_ms(r.cut_off),
+            "written_ms": mycelium_core::hlc::physical_ms(r.stamp),
+            "revoked_by": hex(&signed.revoker()),
+            "reason": r.reason,
+        });
+        if q.records {
+            entry["record"] = json!(base64::engine::general_purpose::STANDARD.encode(signed.encode()));
+        }
+        out.push(entry);
+    }
+    Json(json!({ "revocations": out })).into_response()
 }

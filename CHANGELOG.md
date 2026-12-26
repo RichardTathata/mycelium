@@ -69,6 +69,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `mycelium tls issue --node` writes as a second block of the certificate's file: copy the whole file. §268's steps produce it, and
   nothing else is asked of an operator. A node given a certificate without it refuses to start; in the fleet such a certificate is
   counted (`identity_cert_refused`) and gives no trust.
+- **Breaking: a key a node replaced ends by itself** (`deprecations.md` §277), at the end of `rotate_identity` and at the first start under
+  a new key: no peer that has the record takes a write, vote, call, grant, role claim, fact or handshake under it any more. It stayed
+  good for all of them until its certificate ended. The audit log it signed still verifies. An old key file cannot be put back:
+  a node refuses to start with it.
+- **Breaking: calling a key stolen needs the time** (§277): `revoke_identity_key(key, stolen_since_ms)`,
+  `rotate_identity_on_compromise(propagation, stolen_since_ms)`, and `stolen_since_ms` in `POST /gateway/identity/revoke`, which refuses
+  without it (`422`). An earlier time holds over a later one.
+- **Breaking: a revocation is one signed record of the node's key pair, with both keys' certificates** (§277). It goes on counting after
+  its signer's certificate ends, where it stopped before. `RevocationEvent` is gone and `SignedRevocation` has other fields.
 - **Breaking: a key ranks by when the CA first certified it** (§274), which every certificate now says
   (`1.3.6.1.4.1.67762.3.1`). It ranked by its certificate's own issue, so certifying an old key again let it revoke the key that had
   replaced it.
@@ -80,6 +89,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`mycelium identity revocations` and `mycelium identity revoke --stolen-since <time>`** (`deprecations.md` §277), over
+  `GET /gateway/identity/revoked` (new) and `POST /gateway/identity/revoke`. The second says what a wrong time costs, and asks.
+- **`kv_retired_key_refused`** on `GET /stats`: frames refused under a key its node only replaced, apart from
+  `kv_revoked_key_refused`. `GossipAgent::past_identity_keys` gives the keys that may have signed a node's history.
 - **The CA keeps a list of the keys it has certified** (`deprecations.md` §274), `issued.jsonl` beside its key: back it up with it.
   `mycelium tls show` reads it, and says of a node's certificate whether the CA beside it endorsed the key. `tls commit` copies it to
   the successor.

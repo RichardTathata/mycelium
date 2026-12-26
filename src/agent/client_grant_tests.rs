@@ -397,7 +397,8 @@ async fn a_possession_proof_by_a_superseded_client_key_is_refused() {
 
 /// **A grant issued before a rotation is still revoked by its issuer** (#743's review, round 2): the treasurer issues
 /// a grant, the node rotates its identity, and the revocation at the same node succeeds — the issued record verifies
-/// under a key this node held, not only its current one — and the grant presented afterwards is refused as revoked.
+/// under a key this node held, not only its current one. The grant presented afterwards is refused all the same: the rotation
+/// retired the key that signed it.
 /// A record under the key that no key of this node signed is refused (`409 unreadable_grant`). Seen failing first with
 /// the issued record checked against the current key only (`409 unreadable_grant` for the rotated grant), and with the
 /// check removed (the forged record was revoked).
@@ -423,7 +424,7 @@ async fn a_grant_issued_before_a_rotation_is_revoked_by_its_issuer() {
     assert!(rotated.is_ok(), "the node rotated: {rotated:?}");
     assert_eq!(status, 200, "ROTATED: the issuer could not revoke a grant it signed before rotating: {revoked}");
     assert_eq!((fstatus, frevoked["error"].as_str()), (409, Some("unreadable_grant")), "a record no key of this node signed is not revoked: {frevoked}");
-    assert!(after.get("error").is_some() && after.to_string().contains("revoked"), "the revoked grant is refused as revoked: {after}");
+    assert!(after.get("error").is_some() && after.to_string().contains("SignedUnderRevokedKey"), "the grant ended with the key that signed it: {after}");
     assert_eq!(ran.load(Ordering::SeqCst), 0);
 }
 
@@ -1095,7 +1096,7 @@ async fn a_provider_that_does_not_yet_trust_the_gateway_gives_the_grant_back() {
 
     // The plant: B holds no key it trusts for A, and no new connection of A's brings A's record again.
     a.task_ctx.identity_ledger.withhold_record.store(true, Ordering::SeqCst);
-    b.task_ctx.key_standing.set(&a_id, mycelium_core::removal::NodeStanding { anchored: Some(Default::default()), revoked: Default::default(), counted: Default::default() });
+    b.task_ctx.key_standing.set(&a_id, mycelium_core::removal::NodeStanding { anchored: Some(Default::default()), ended: Default::default() });
     let untrusted = b.trusted_identity_keys(&a_id).is_empty();
     let first = mcp_call(http_a, &args, Some(presented(&grant, &resource, &args, &key))).await;
     let ran_first = ran.load(Ordering::SeqCst);

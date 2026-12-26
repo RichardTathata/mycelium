@@ -74,7 +74,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (doctor, test) = (command.as_deref() == Some("doctor"), command.as_deref() == Some("test"));
     // `explain`, `declare` and `tls` with `--format json` (identity-and-lifecycle N3): stdout is the document, so the
     // logs go to stderr there too.
-    let json_out = matches!(command.as_deref(), Some("explain" | "declare" | "tls")) && asks_for_json(&std::env::args().collect::<Vec<_>>());
+    let json_out = matches!(command.as_deref(), Some("explain" | "declare" | "tls" | "identity")) && asks_for_json(&std::env::args().collect::<Vec<_>>());
     let default = if test { tracing::Level::WARN } else { tracing::Level::INFO };
     let logs = tracing_subscriber::fmt().with_env_filter(log_filter(default, std::env::var("RUST_LOG").ok().as_deref()));
     if doctor || test || json_out { logs.with_writer(std::io::stderr).init(); } else { logs.init(); }
@@ -105,6 +105,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some("declare") => std::process::exit(declare_cli(std::env::args().skip(2).collect())),
         #[cfg(not(feature = "gateway"))]
         Some("declare") => { eprintln!("declare talks to a gateway, which only a build with the `gateway` feature has"); std::process::exit(2) }
+        // `mycelium identity revocations | revoke` — the keys a fleet's nodes have ended, asked of a gateway. Starts no node.
+        #[cfg(feature = "gateway")]
+        Some("identity") => std::process::exit(identity_cli(std::env::args().skip(2).collect())),
+        #[cfg(not(feature = "gateway"))]
+        Some("identity") => { eprintln!("identity talks to a gateway, which only a build with the `gateway` feature has"); std::process::exit(2) }
         Some("rules") => std::process::exit(rules_cli(std::env::args().skip(2).collect())),
         Some("test") => std::process::exit(test_cli(std::env::args().skip(2).collect())),
         Some("explain") => std::process::exit(explain_cli(std::env::args().skip(2).collect())),
@@ -375,6 +380,82 @@ fn wire_check_cli(args: Vec<String>) -> i32 {
         _ => print!("{}", report.render_text()),
     }
     report.exit_code()
+}
+
+/// `mycelium identity revocations` and `mycelium identity revoke` ([`mycelium::identity_cli`]).
+#[cfg(feature = "gateway")]
+fn identity_cli(args: Vec<String>) -> i32 {
+    use mycelium::identity_cli as id;
+    const USAGE: &str = "Usage: mycelium identity revocations [--node <host:port>] [--gateway <url>] [--token <bearer>] [--format text|json]
+       mycelium identity revoke --key <64 hex digits> --stolen-since <time> [--reason <text>] [--yes] [--gateway <url>] [--token <bearer>] [--format text|json]
+  revocations  the keys nodes have ended: retired, when a newer key replaced it, or stolen
+  revoke       call an earlier key of the gateway's node stolen; <time> is UTC, as 2026-12-26T09:30Z";
+    let mut it = args.into_iter();
+    let verb = it.next().unwrap_or_default();
+    if matches!(verb.as_str(), "-h" | "--help") { eprintln!("{USAGE}"); return 0; }
+    if !matches!(verb.as_str(), "revocations" | "revoke") { eprintln!("{USAGE}"); return 2; }
+    let (mut gateway, mut token) = ("http://127.0.0.1:8300".to_string(), std::env::var("MYCELIUM_GATEWAY_TOKEN").ok());
+    let (mut node, mut key, mut since, mut reason, mut yes, mut json) = (None, None, None, None, false, false);
+    while let Some(a) = it.next() {
+        let mut value = |flag: &str| option_value(&mut it, flag).map_err(|e| { eprintln!("{e}\n{USAGE}"); 2 });
+        match (verb.as_str(), a.as_str()) {
+            (_, "-h" | "--help") => { eprintln!("{USAGE}"); return 0; }
+            (_, "--gateway") => match value("--gateway") { Ok(v) => gateway = v, Err(c) => return c },
+            (_, "--token") => match secret_value(&mut it, "--token") { Ok(v) => token = Some(v), Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            (_, "--format") => match parse_format(it.next()) { Ok(j) => json = j, Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            ("revocations", "--node") => match value("--node") { Ok(v) => node = Some(v), Err(c) => return c },
+            ("revoke", "--key") => match value("--key") { Ok(v) => key = Some(v.to_ascii_lowercase()), Err(c) => return c },
+            ("revoke", "--stolen-since") => match value("--stolen-since") { Ok(v) => since = Some(v), Err(c) => return c },
+            ("revoke", "--reason") => match value("--reason") { Ok(v) => reason = Some(v), Err(c) => return c },
+            ("revoke", "--yes") => yes = true,
+            _ => { eprintln!("unknown argument `{a}` for `identity {verb}`\n{USAGE}"); return 2; }
+        }
+    }
+    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => { eprintln!("identity {verb}: {e}"); return 1; }
+    };
+    let gw = match id::Gateway::new(&gateway, token) {
+        Ok(g) => g,
+        Err(e) => { eprintln!("identity {verb}: {e}"); return 1; }
+    };
+    if verb == "revocations" {
+        return match rt.block_on(gw.revocations(node.as_deref())) {
+            Ok(list) if json => { print_json(&id::document("revocations", serde_json::json!({ "revocations": list }))); 0 }
+            Ok(list) => { print!("{}", id::list_text(&list)); 0 }
+            Err(e) => { eprintln!("identity revocations: {e}"); 1 }
+        };
+    }
+    let Some(key) = key.filter(|k| k.len() == 64 && k.bytes().all(|b| b.is_ascii_hexdigit())) else {
+        eprintln!("--key is required: 64 hex digits, as `mycelium identity revocations` and `mycelium tls show` print them\n{USAGE}");
+        return 2;
+    };
+    let Some(since) = since else {
+        eprintln!("identity revoke: --stolen-since is required, and has no default.\n{}", id::COST_OF_THE_TIME);
+        return 2;
+    };
+    let since_ms = match id::parse_time(&since) {
+        Ok(ms) => ms,
+        Err(e) => { eprintln!("--stolen-since: {e}"); return 2; }
+    };
+    eprintln!("{}\n\nThis calls key {key} stolen since {}, at the node behind {gateway}. It cannot be taken back.", id::COST_OF_THE_TIME, mycelium_core::tls::utc(since_ms));
+    if !yes {
+        eprint!("Type `stolen` to go on: ");
+        let mut typed = String::new();
+        if std::io::stdin().read_line(&mut typed).is_err() || typed.trim() != "stolen" {
+            eprintln!("\nidentity revoke: nothing was changed (without a terminal, pass --yes)");
+            return 2;
+        }
+    }
+    match rt.block_on(gw.revoke(&key, since_ms, reason.as_deref())) {
+        Ok(holds) => {
+            if json { print_json(&id::document("revoke", serde_json::json!({ "revoked_key": key, "stolen_since_ms": holds }))); }
+            else if holds == since_ms { println!("key {key} is stolen since {}", mycelium_core::tls::utc(holds)); }
+            else { println!("key {key} was called stolen since {} before, and the earlier time stands", mycelium_core::tls::utc(holds)); }
+            0
+        }
+        Err(e) => { eprintln!("identity revoke: {e}"); 1 }
+    }
 }
 
 /// `mycelium declare [project-dir] [--gateway <url>] [--token <bearer>] [--watch] [--poll-ms <n>]
@@ -1528,7 +1609,7 @@ fn skills_cli(args: Vec<String>) -> i32 {
 
 fn print_usage() {
     eprintln!(
-        "Usage: mycelium [OPTIONS]\n       mycelium init <dir> [--template <name>] | --list\n       mycelium declare [project-dir] [--gateway <url>] [--token <bearer>] [--watch] [--format text|json]\n       mycelium doctor [config.toml] [--units <dir>] [--format text|json]\n       mycelium wire-check <units-dir> [--library <dir>] [--schemas <dir>] [--format text|json|dot] [--strict-deployed] [--no-authority]\n       mycelium rules [--format md|json]\n       mycelium test --faults [<class>,…] <units-dir> [--config <node.toml>] [--against <units-dir>] [--format text|json]\n       mycelium explain <decisions.jsonl> [--catalogue <rule-catalogue.json>] [--target <target>] [--format text|json]\n       mycelium explain --correlation <id> <files…> | --closure <sha256> <files…> [--fleet <n>] [--format text|json]\n       mycelium tls ca --out <dir> | issue --ca-dir <dir> (--node <ip:port> | --client <name> --issuer <issuer> [--consent --public-key <spki.pem> --grade <grade>]) --out <dir> [--force] | pin <cert.pem> | show <file or dir>  [--format text|json]\n       mycelium skills list | get <name> [--format text|json]  (agent guides)\n       mycelium dev consent key | enrol --cert <cert.pem> | approve <request>…  --issuer <issuer> --name <name>  (a developer's consent key)\n\
+        "Usage: mycelium [OPTIONS]\n       mycelium init <dir> [--template <name>] | --list\n       mycelium declare [project-dir] [--gateway <url>] [--token <bearer>] [--watch] [--format text|json]\n       mycelium doctor [config.toml] [--units <dir>] [--format text|json]\n       mycelium wire-check <units-dir> [--library <dir>] [--schemas <dir>] [--format text|json|dot] [--strict-deployed] [--no-authority]\n       mycelium rules [--format md|json]\n       mycelium test --faults [<class>,…] <units-dir> [--config <node.toml>] [--against <units-dir>] [--format text|json]\n       mycelium explain <decisions.jsonl> [--catalogue <rule-catalogue.json>] [--target <target>] [--format text|json]\n       mycelium explain --correlation <id> <files…> | --closure <sha256> <files…> [--fleet <n>] [--format text|json]\n       mycelium tls ca --out <dir> | issue --ca-dir <dir> (--node <ip:port> | --client <name> --issuer <issuer> [--consent --public-key <spki.pem> --grade <grade>]) --out <dir> [--force] | pin <cert.pem> | show <file or dir>  [--format text|json]\n       mycelium identity revocations [--node <ip:port>] | revoke --key <hex> --stolen-since <time>  [--gateway <url>] [--token <bearer>] [--format text|json]\n       mycelium skills list | get <name> [--format text|json]  (agent guides)\n       mycelium dev consent key | enrol --cert <cert.pem> | approve <request>…  --issuer <issuer> --name <name>  (a developer's consent key)\n\
          \n\
          Options:\n\
          -c, --config <file>      Load configuration from a TOML file\n\

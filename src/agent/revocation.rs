@@ -60,17 +60,16 @@
 //! The owner republishes its certificate and its revocations at start, periodically, and whenever its
 //! records under these prefixes change (the `sys/` tripwire counts the foreign write).
 
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::node_id::NodeId;
-use mycelium_core::removal::NodeStanding;
+use mycelium_core::removal::{KeyEnd, NodeStanding};
 use mycelium_core::tls::{sha256, NodeRecord};
 use mycelium_core::CoreCtx;
+use super::revocation_record::{Ending, RevocationKind, SignedRevocation, MAX_REVOCATION};
 use super::TaskCtx;
 
 /// KV namespace owned by the revocation log: `sys/revocation/{node}/{revoked-key-hex}[/{revoker-hex}]`.
@@ -80,26 +79,26 @@ pub const CERT_PREFIX: &str = mycelium_core::signal::kv_ns::IDENTITY_CERT;
 
 /// At most this many anchored keys per node are considered, newest first.
 pub(crate) const MAX_CERTS_PER_NODE: usize = 16;
-/// At most this many revocations of one key are considered, by their signer's issuance, newest first.
-pub(crate) const MAX_REVOCATIONS_PER_KEY: usize = 8;
-/// Counted revocations journaled per node before the node is saturated.
+/// The most keys of one node this node remembers as ended. Past it the oldest **retired** key leaves, which 64 newer keys keep
+/// out of the 16 it trusts; a node with 64 stolen keys is saturated.
 pub(crate) const JOURNAL_PER_NODE: usize = 64;
-/// Counted revocations journaled in all before every further node is saturated.
-pub(crate) const JOURNAL_TOTAL: usize = 65_536;
-/// Certificates a revocation record may carry (the revoker's and the revoked key's); a record with
-/// more is refused before any check.
-pub(crate) const MAX_CERTS_PER_RECORD: usize = 2;
-/// Distinct revoked keys considered per node, anchored ones first.
-pub(crate) const MAX_REVOKED_KEYS_PER_NODE: usize = 32;
+/// What the counted revocations, and what the kept certificates, may each take of the journal.
+const JOURNAL_BYTES: usize = 256 << 20;
+/// Counted revocations journaled in all: as many as fit [`JOURNAL_BYTES`] at their longest.
+pub(crate) const JOURNAL_TOTAL: usize = JOURNAL_BYTES / MAX_REVOCATION;
+/// Revocation records of one node whose signatures and certificates one fold checks for the first time. A record already
+/// checked costs a hash, so the next fold goes on where this one stopped, and a pile of junk delays a genuine record and
+/// never hides it.
+pub(crate) const FRESH_PER_FOLD: usize = 64;
+/// Superseded records in the journal before it is rewritten without them.
+const COMPACT_AFTER: usize = 64;
 /// Distinct certificates whose CA check is cached before the cache is cleared.
 const CERT_CACHE_MAX: usize = 4_096;
 /// The skew a certificate's issuance may run ahead of this node's wall clock when
 /// `max_clock_drift_ms` is 0 (no drift bound).
 const DEFAULT_SKEW_MS: u64 = 300_000;
-const V2_MAGIC: &[u8] = b"MYCREV2\0";
-const V2_DOMAIN: &[u8] = b"mycelium.identity/revoke/2";
 
-fn hex32(k: &[u8; 32]) -> String {
+pub(super) fn hex32(k: &[u8; 32]) -> String {
     let mut s = String::with_capacity(64);
     for b in k {
         s.push_str(&format!("{b:02x}"));
@@ -118,144 +117,9 @@ fn parse_hex32(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// The v1 path of a node's revocation of one key (what a 2.32 node writes; tests write one).
-#[cfg(test)]
-#[allow(dead_code)]
-pub fn revocation_key(node: &NodeId, revoked_key: &[u8; 32]) -> String {
-    format!("{REVOCATION_PREFIX}{node}/{}", hex32(revoked_key))
-}
-
-/// The path of a revocation of `revoked_key` by `revoker`: keyed `(P, S)`, so two revocations of one
-/// key never share a slot.
-pub fn revocation_key_v2(node: &NodeId, revoked_key: &[u8; 32], revoker: &[u8; 32]) -> String {
-    format!("{REVOCATION_PREFIX}{node}/{}/{}", hex32(revoked_key), hex32(revoker))
-}
-
 /// The path of `node`'s certificate record for `key`.
 pub fn cert_record_key(node: &NodeId, key: &[u8; 32]) -> String {
     format!("{CERT_PREFIX}{node}/{}", hex32(key))
-}
-
-/// One revocation event: node `node_id` retires `revoked_key` as compromised.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RevocationEvent {
-    pub node_id:     NodeId,
-    /// HLC timestamp at seal time (packed `u64`).
-    pub hlc:         u64,
-    /// The verifying key being revoked (one of `node_id`'s own keys).
-    pub revoked_key: [u8; 32],
-    pub reason:      Option<String>,
-}
-
-impl RevocationEvent {
-    fn canonical(&self) -> Vec<u8> {
-        mycelium_core::serde_fixint::to_vec(self).unwrap_or_default()
-    }
-}
-
-/// A [`RevocationEvent`] plus the writer's Ed25519 signature over its canonical bytes — the v1
-/// record, and the unchanged prefix of a v2 one.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SignedRevocation {
-    pub event: RevocationEvent,
-    pub sig:   Vec<u8>,
-}
-
-impl SignedRevocation {
-    fn sign(event: RevocationEvent, signing_key: &ed25519_dalek::SigningKey) -> Self {
-        let sig = crate::tls::sign_bytes(signing_key, &event.canonical()).to_vec();
-        Self { event, sig }
-    }
-
-    /// Verify the event signature against `verifying_key`. Public so an external auditor can
-    /// independently confirm a revocation is signed by the claimed key before trusting it.
-    pub fn verify(&self, verifying_key: &[u8; 32]) -> bool {
-        let Ok(sig) = <[u8; 64]>::try_from(self.sig.as_slice()) else { return false };
-        let Ok(vk) = VerifyingKey::from_bytes(verifying_key) else { return false };
-        vk.verify(&self.event.canonical(), &Signature::from_bytes(&sig)).is_ok()
-    }
-
-    /// Canonical wire encoding of the v1 record (the bytes a transparency leaf commits to via `leaf_hash`).
-    pub fn encode(&self) -> bytes::Bytes {
-        bytes::Bytes::from(mycelium_core::serde_fixint::to_vec(self).unwrap_or_default())
-    }
-
-    /// Decode the v1 record (or a v2 record's v1 prefix). `None` on malformed bytes.
-    pub fn decode(bytes: &[u8]) -> Option<Self> {
-        mycelium_core::serde_fixint::from_slice(bytes).ok()
-    }
-}
-
-/// What a v2 revocation carries after its v1 prefix: the revoker, the certificates that establish
-/// its standing and the revoked key's, and the revoker's signature over the event and all of these.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RevocationTrailer {
-    pub revoker: [u8; 32],
-    pub certs:   Vec<Vec<u8>>,
-    pub sig:     Vec<u8>,
-}
-
-/// A decoded revocation record: the v1 part, and the v2 trailer when there is one.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ParsedRevocation {
-    pub signed:  SignedRevocation,
-    pub trailer: Option<RevocationTrailer>,
-}
-
-fn v2_message(event: &RevocationEvent, revoker: &[u8; 32], certs: &[Vec<u8>]) -> Vec<u8> {
-    let mut h = Sha256::new();
-    let canonical = event.canonical();
-    h.update((canonical.len() as u32).to_le_bytes());
-    h.update(&canonical);
-    h.update(revoker);
-    for c in certs {
-        h.update((c.len() as u32).to_le_bytes());
-        h.update(c);
-    }
-    let mut out = V2_DOMAIN.to_vec();
-    out.extend_from_slice(&h.finalize());
-    out
-}
-
-/// Decode a revocation record: the v1 prefix, then a v2 trailer behind its marker if one follows.
-pub fn parse_revocation(bytes: &[u8]) -> Option<ParsedRevocation> {
-    let signed = SignedRevocation::decode(bytes)?;
-    let prefix_len = signed.encode().len();
-    let rest = bytes.get(prefix_len..)?;
-    let trailer = match rest.strip_prefix(V2_MAGIC) {
-        Some(t) => Some(mycelium_core::serde_fixint::from_slice::<RevocationTrailer>(t).ok()?),
-        None if rest.is_empty() => None,
-        None => return None,
-    };
-    Some(ParsedRevocation { signed, trailer })
-}
-
-/// Build a v2 record: `event` signed by `signing_key` (the v1 prefix), then the trailer.
-pub(crate) fn encode_v2(event: RevocationEvent, signing_key: &ed25519_dalek::SigningKey, certs: Vec<Vec<u8>>) -> Vec<u8> {
-    let revoker = signing_key.verifying_key().to_bytes();
-    let sig = crate::tls::sign_bytes(signing_key, &v2_message(&event, &revoker, &certs)).to_vec();
-    let signed = SignedRevocation::sign(event, signing_key);
-    let mut out = signed.encode().to_vec();
-    out.extend_from_slice(V2_MAGIC);
-    out.extend_from_slice(&mycelium_core::serde_fixint::to_vec(&RevocationTrailer { revoker, certs, sig }).unwrap_or_default());
-    out
-}
-
-impl ParsedRevocation {
-    /// Whether `signer` signed this record — the v1 signature, and the trailer's when there is one
-    /// (which must then name `signer`).
-    fn signed_by(&self, signer: &[u8; 32]) -> bool {
-        if !self.signed.verify(signer) {
-            return false;
-        }
-        match &self.trailer {
-            None => true,
-            Some(t) => {
-                &t.revoker == signer
-                    && crate::tls::verify_bytes(signer, &v2_message(&self.signed.event, &t.revoker, &t.certs), &t.sig)
-            }
-        }
-    }
 }
 
 // ── The ledger: this node's memory of standing across a fold ───────────────────────────────────
@@ -273,7 +137,7 @@ enum JournalEntry {
 /// Kept anchor certificates journaled per node before further ones live in memory only.
 pub(crate) const ANCHOR_JOURNAL_PER_NODE: usize = 2 * MAX_CERTS_PER_NODE;
 /// Kept anchor certificates journaled in all.
-pub(crate) const ANCHOR_JOURNAL_TOTAL: usize = 65_536;
+pub(crate) const ANCHOR_JOURNAL_TOTAL: usize = JOURNAL_BYTES / mycelium_core::tls::node_record::MAX_NODE_RECORD;
 /// Certificates an anchor keeps: one per issuer, and two issuers at once is a succession's widened phase.
 pub(crate) const KEPT_CERTS_PER_ANCHOR: usize = 2;
 /// The roots generation a kept certificate restored from the journal carries: no generation's, so the first fold
@@ -488,7 +352,8 @@ fn anchored_on_disk(seen: &AnchorsSeen, tally: &AppendTally, n: &NodeId) -> bool
 /// longer keeps — carries nothing of (2), and removing it is what (3) is compacted for. It may still carry (1): when
 /// it is the last record of a peer. So, per record, in the journal's order:
 ///
-/// - not an `Anchor`, undecodable, its node unparseable, or its certificate one this binary would not restore: **kept**;
+/// - a `Counted` revocation: **kept** unless the ones that took its place are on disk ([`EndedKeys::keeps`]);
+/// - otherwise not an `Anchor`, undecodable, its node unparseable, or its certificate one this binary would not restore: **kept**;
 /// - its certificate kept now, or its append still in flight: **kept** (once: a duplicate is left out);
 /// - dead, and the journal holds no kept certificate of that peer: **the first such record is kept** as the peer's
 ///   memory (the others go); it leaves at a later compaction, once a kept certificate of the peer is journaled;
@@ -519,7 +384,7 @@ fn anchored_on_disk(seen: &AnchorsSeen, tally: &AppendTally, n: &NodeId) -> bool
 /// is `false`, and a caller that waits for durability waits or retries. No interleaving leaves it believing the reverse.
 /// The same direction holds for a duplicate of the record kept as a peer's memory: the second copy is dead, is taken
 /// off `journaled` and left out, while the first stays on disk — un-journaled by the node's count, and on disk.
-async fn compact(j: Arc<super::journal::Journal>, seen: Arc<AnchorsSeen>, tally: Arc<AppendTally>, state: Arc<Compaction>) -> u64 {
+async fn compact(j: Arc<super::journal::Journal>, seen: Arc<AnchorsSeen>, tally: Arc<AppendTally>, ended: Arc<EndedKeys>, state: Arc<Compaction>) -> u64 {
     let mut written: HashSet<(String, [u8; 32])> = HashSet::new();
     // Peers whose one dead record this pass kept as their memory.
     let mut remembered: HashSet<NodeId> = HashSet::new();
@@ -528,9 +393,12 @@ async fn compact(j: Arc<super::journal::Journal>, seen: Arc<AnchorsSeen>, tally:
     let (taken_in, tally_in) = (Arc::clone(&taken), Arc::clone(&tally));
     #[cfg(test)]
     let state_in = Arc::clone(&state);
+    let ended_in = Arc::clone(&ended);
     let keep: super::journal::KeepRecord = Box::new(move |bytes: &[u8]| {
-        let Ok(JournalEntry::Anchor { node, der }) = mycelium_core::serde_fixint::from_slice::<JournalEntry>(bytes) else {
-            return true;
+        let (node, der) = match mycelium_core::serde_fixint::from_slice::<JournalEntry>(bytes) {
+            Ok(JournalEntry::Anchor { node, der }) => (node, der),
+            Ok(JournalEntry::Counted { node, path, bytes }) => return ended_in.keeps(&node, &path, &bytes),
+            _ => return true,
         };
         let Ok(n) = node.parse::<NodeId>() else { return true };
         if !restorable(&der) {
@@ -640,9 +508,8 @@ pub(crate) struct IdentityLedger {
     /// The journal of counted revocations, when persistence is configured. Swappable so shutdown can
     /// release it (and its ownership lock) for an agent restarted over the same directory.
     journal: arc_swap::ArcSwapOption<super::journal::Journal>,
-    /// Counted revocations journaled (read at start, and appended since), per node: `(path, bytes)`.
-    journaled: papaya::HashMap<NodeId, Vec<(String, Vec<u8>)>>,
-    journaled_total: AtomicUsize,
+    /// The keys each node has ended, as far as this node ever counted, and the records that say so.
+    ended: Arc<EndedKeys>,
     /// Nodes whose journal budget is full: they trust only their newest anchored key.
     saturated: papaya::HashSet<NodeId>,
     /// This node's own records, which it republishes when they are missing or overwritten.
@@ -654,8 +521,14 @@ pub(crate) struct IdentityLedger {
     /// read the old registration just before, after both. Under it only the KV store's own apply (`kv_get`, `kv_set`,
     /// reaching `apply_and_notify` and row 7's leaf); never held across an `.await` (lock-order table).
     own_lock: std::sync::Mutex<()>,
-    /// Every key each node has revoked that this node ever counted: never un-counted.
-    counted_ever: papaya::HashMap<NodeId, HashSet<[u8; 32]>>,
+    /// What the checks of a revocation record said, by the hash of its path and bytes, and the roots generation they were
+    /// made under. Emptied when full, as `cert_cache` is.
+    judged_records: papaya::HashMap<[u8; 32], (u64, Option<Checked>)>,
+    /// The highest stamp this node has signed under each of its keys, on disk ([`super::signed_stamps`]).
+    pub(crate) signed_stamps: arc_swap::ArcSwapOption<super::signed_stamps::SignedStamps>,
+    /// The roles and clearance this process last advertised, said again under a new key.
+    #[cfg(feature = "compliance")]
+    pub(crate) role_claim: arc_swap::ArcSwapOption<(Vec<Arc<str>>, u8)>,
     /// The CA check and parse per distinct certificate (by SHA-256), bounded by [`CERT_CACHE_MAX`],
     /// each verdict tagged with the roots generation it was judged under (identity-and-lifecycle I2,
     /// R4): a verdict of an older generation is a miss.
@@ -721,8 +594,10 @@ impl IdentityLedger {
         for bytes in existing {
             match mycelium_core::serde_fixint::from_slice::<JournalEntry>(&bytes) {
                 Ok(JournalEntry::Counted { node, path, bytes }) => {
-                    if let Ok(n) = node.parse::<NodeId>() {
-                        self.remember_journaled(&n, path, bytes);
+                    if let Ok(n) = node.parse::<NodeId>()
+                        && let Some(c) = candidate(&n, &path, &bytes)
+                    {
+                        self.ended.add(&n, Counted::of(&c, true));
                     }
                 }
                 Ok(JournalEntry::Saturated { node }) => {
@@ -847,7 +722,7 @@ impl IdentityLedger {
         if self.dead_journaled(None) == 0 {
             return 0;
         }
-        compact(j, Arc::clone(&self.anchors_seen), Arc::clone(&self.anchor_tally), Arc::clone(&self.compaction)).await
+        compact(j, Arc::clone(&self.anchors_seen), Arc::clone(&self.anchor_tally), Arc::clone(&self.ended), Arc::clone(&self.compaction)).await
     }
 
     /// The budget met a journal holding records of anchors this node no longer keeps: compact it off the fold's
@@ -861,7 +736,7 @@ impl IdentityLedger {
         if c.spawned.swap(true, Ordering::AcqRel) {
             return;
         }
-        let (seen, tally) = (Arc::clone(&self.anchors_seen), Arc::clone(&self.anchor_tally));
+        let (seen, tally, ended) = (Arc::clone(&self.anchors_seen), Arc::clone(&self.anchor_tally), Arc::clone(&self.ended));
         rt.spawn(async move {
             // Cleared on every exit — a panic, or the task dropped at a runtime's shutdown, included — so a budget
             // check after it can spawn the next compaction (#822's review: the guard).
@@ -873,7 +748,7 @@ impl IdentityLedger {
             }
             let _spawned = Spawned(Arc::clone(&c));
             let failed_before = c.failed.load(Ordering::Relaxed);
-            compact(j, seen, tally, Arc::clone(&c)).await;
+            compact(j, seen, tally, ended, Arc::clone(&c)).await;
             if c.failed.load(Ordering::Relaxed) != failed_before {
                 c.not_before.store(mycelium_core::sim_seam::wall_now_ms().saturating_add(60_000), Ordering::Release);
             }
@@ -1101,25 +976,6 @@ impl IdentityLedger {
         on_disk.len()
     }
 
-    fn remember_journaled(&self, node: &NodeId, path: String, bytes: Vec<u8>) -> bool {
-        let mut added = false;
-        self.journaled.pin().compute(node.clone(), |existing| {
-            let mut v = existing.map(|(_, v)| v.clone()).unwrap_or_default();
-            if v.iter().any(|(p, b)| *p == path && *b == bytes) {
-                added = false;
-                papaya::Operation::Abort(())
-            } else {
-                v.push((path.clone(), bytes.clone()));
-                added = true;
-                papaya::Operation::Insert(v)
-            }
-        });
-        if added {
-            self.journaled_total.fetch_add(1, Ordering::Relaxed);
-        }
-        added
-    }
-
     fn append(&self, entry: JournalEntry) {
         let Some(j) = self.journal.load_full() else { return };
         let Ok(bytes) = mycelium_core::serde_fixint::to_vec(&entry) else { return };
@@ -1131,29 +987,37 @@ impl IdentityLedger {
         });
     }
 
-    /// Record that this node counted `bytes` (at `path`) for `node`. Journals it when there is room;
-    /// otherwise saturates `node`. Returns whether it was new.
-    fn record_counted(&self, node: &NodeId, path: &str, bytes: &[u8]) -> bool {
-        let per_node = self.journaled.pin().get(node).map_or(0, |v| v.len());
-        // One `(P, S)` is one fact: a record at a path already journaled is not journaled again, whatever
-        // its bytes (a re-signed or republished copy) — so repeated revocations cannot fill the budget.
-        let already = self.journaled.pin().get(node).is_some_and(|v| v.iter().any(|(p, _)| p == path));
-        if already {
-            return false;
-        }
-        if per_node >= JOURNAL_PER_NODE || self.journaled_total.load(Ordering::Relaxed) >= JOURNAL_TOTAL {
-            self.journal_refused.fetch_add(1, Ordering::Relaxed);
-            if self.saturated.pin().insert(node.clone()) {
-                tracing::warn!(%node, "revocation journal full for this node: it now trusts only its newest anchored key (fails closed)");
-                self.append(JournalEntry::Saturated { node: node.to_string() });
+    /// Record that this node counted `c` for `node`, and journal it when it says something new: a key not ended before, or an
+    /// earlier cut-off. Returns whether it did.
+    fn record_counted(&self, node: &NodeId, c: &Candidate) -> bool {
+        let counted = Counted::of(c, false);
+        let durable = Arc::clone(&counted.durable);
+        match self.ended.add(node, counted) {
+            Added::Nothing => return false,
+            Added::Full => {
+                self.journal_refused.fetch_add(1, Ordering::Relaxed);
+                if self.saturated.pin().insert(node.clone()) {
+                    tracing::warn!(%node, "no room to remember another stolen key of this node: only its newest certified key is trusted from now on");
+                    self.append(JournalEntry::Saturated { node: node.to_string() });
+                }
+                return false;
             }
-            return false;
+            Added::New => {}
         }
-        if self.remember_journaled(node, path.to_string(), bytes.to_vec()) {
-            self.append(JournalEntry::Counted { node: node.to_string(), path: path.to_string(), bytes: bytes.to_vec() });
-            return true;
+        let Some(j) = self.journal.load_full() else { return true };
+        let entry = JournalEntry::Counted { node: node.to_string(), path: c.path.clone(), bytes: c.bytes.clone() };
+        let (Ok(bytes), Ok(rt)) = (mycelium_core::serde_fixint::to_vec(&entry), tokio::runtime::Handle::try_current()) else { return true };
+        let appending = Arc::clone(&j);
+        rt.spawn(async move {
+            match appending.append(bytes).await {
+                Ok(_) => durable.store(true, Ordering::Release),
+                Err(e) => tracing::warn!(error = %e, "revocation journal: append failed; the revocation still counts in this process"),
+            }
+        });
+        if self.ended.superseded.load(Ordering::Relaxed) >= COMPACT_AFTER {
+            self.spawn_compaction(j);
         }
-        false
+        true
     }
 
     /// Register one of this node's own records for republishing — a record found in the store (a node that writes it
@@ -1181,7 +1045,18 @@ impl IdentityLedger {
     /// bytes different from the old registration at the same path and write the old record back over the fleet (the
     /// change of roots' certificate record, 2026-12-16).
     pub(crate) fn publish_own(&self, ctx: &CoreCtx, path: String, bytes: Vec<u8>) {
+        self.publish_own_unless(ctx, &path, bytes, |_| false);
+    }
+
+    /// [`Self::publish_own`], or, when the store holds a record at `path` that `stands`, that one: compared and written as
+    /// one step, so of two writers the second keeps what the first wrote.
+    fn publish_own_unless(&self, ctx: &CoreCtx, path: &str, bytes: Vec<u8>, stands: impl FnOnce(&[u8]) -> bool) {
         let _order = self.own_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (path, held) = (path.to_string(), mycelium_core::ops::kv_get(ctx, path));
+        let bytes = match held {
+            Some(held) if stands(&held) => held.to_vec(),
+            _ => bytes,
+        };
         if mycelium_core::ops::kv_get(ctx, &path).as_deref() != Some(bytes.as_slice()) {
             let _ = mycelium_core::ops::kv_set_over(ctx, Arc::from(path.as_str()), bytes::Bytes::from(bytes.clone()));
         }
@@ -1341,48 +1216,203 @@ fn kept(record: &[u8], judged: u64) -> Option<([u8; 32], KeptCert)> {
 struct Candidate {
     path: String,
     bytes: Vec<u8>,
-    parsed: ParsedRevocation,
-    /// The revoker the path names (v2), if any.
-    named: Option<[u8; 32]>,
+    signed: SignedRevocation,
 }
 
-/// Parse a revocation record found at `path` for `node`, refusing it — before any signature or CA
-/// check — unless its path agrees with its body and it carries at most
-/// [`MAX_CERTS_PER_RECORD`] certificates.
-fn candidate(node: &NodeId, path: &str, bytes: &[u8]) -> Option<Candidate> {
-    let rest = path.strip_prefix(REVOCATION_PREFIX)?.strip_prefix(&format!("{node}/"))?;
-    let (p_hex, s_hex) = match rest.split_once('/') {
-        Some((p, s)) => (p, Some(s)),
-        None => (rest, None),
-    };
-    let p = parse_hex32(p_hex)?;
-    let parsed = parse_revocation(bytes)?;
-    if &parsed.signed.event.node_id != node || parsed.signed.event.revoked_key != p {
-        return None;
+impl Candidate {
+    fn revoked(&self) -> [u8; 32] {
+        self.signed.revocation.revoked_key
     }
-    if parsed.trailer.as_ref().is_some_and(|t| t.certs.len() > MAX_CERTS_PER_RECORD) {
-        return None;
-    }
-    let named = match s_hex {
-        Some(s) => {
-            let s = parse_hex32(s)?;
-            if parsed.trailer.as_ref().map(|t| t.revoker) != Some(s) {
-                return None;
-            }
-            Some(s)
+
+    fn end(&self) -> KeyEnd {
+        let r = &self.signed.revocation;
+        match r.kind {
+            RevocationKind::Retired => KeyEnd::retired(r.cut_off),
+            RevocationKind::Stolen => KeyEnd::stolen(r.cut_off),
         }
-        None => None,
+    }
+}
+
+/// Read the revocation record at `path` for `node`: its path agrees with its body, and its parts with each other. Who signed
+/// it is not looked at yet.
+fn candidate(node: &NodeId, path: &str, bytes: &[u8]) -> Option<Candidate> {
+    let signed = SignedRevocation::decode(bytes).ok()?;
+    (&signed.revocation.node_id == node && signed.path() == path).then(|| Candidate { path: path.to_string(), bytes: bytes.to_vec(), signed })
+}
+
+/// What the checks of one record said, apart from rank, which can also rest on what this node knows of the keys already.
+#[derive(Clone, Copy)]
+struct Checked {
+    /// When each key was first certified, where the certificate the record carries is one of this fleet's CA's.
+    revoker_first: Option<u64>,
+    revoked_first: Option<u64>,
+}
+
+/// Check the signature and both certificates of `c`: `None` when it is not signed by the pair it names. **Each certificate is
+/// judged as of its own issue**, so a revocation counts for as long as anybody could use the key it ends, and not only until
+/// the certificate of the key that signed it ends.
+fn check_record(ctx: &CoreCtx, tls: &mycelium_core::tls::NodeTls, c: &Candidate) -> (u64, Option<Checked>, bool) {
+    let latest = mycelium_core::sim_seam::wall_now_ms().saturating_add(skew_ms(ctx));
+    let (mut generation, mut early) = (tls.roots_generation(), false);
+    let mut first = |record: &[u8]| -> Option<u64> {
+        let read = NodeRecord::parse(record).ok()?;
+        // Dated ahead of this node's clock: not now, and looked at again later.
+        if read.identity.issued_ms.unwrap_or(u64::MAX) > latest {
+            early = true;
+            return None;
+        }
+        let (judged, verdict) = tls.verify_node_record_as_issued(&read);
+        generation = generation.min(judged);
+        verdict.is_ok().then_some(read.first_issued_ms)
     };
-    Some(Candidate { path: path.to_string(), bytes: bytes.to_vec(), parsed, named })
+    let (revoker_first, revoked_first) = (first(&c.signed.revoker_record), first(&c.signed.revoked_record));
+    let signed = c.signed.verify_signature(tls.fleet());
+    (generation, signed.then_some(Checked { revoker_first, revoked_first }), early)
 }
 
 /// One node's fold: its anchored keys (with first issuance) and the revocations that count.
 struct Folded {
     anchors: HashMap<[u8; 32], u64>,
-    /// Revocations of anchored keys that count: recorded, journaled, never un-counted.
     counted: Vec<Candidate>,
-    /// Revocations of keys not (yet) anchored that count this fold only: re-judged every fold.
-    provisional: Vec<Candidate>,
+}
+
+/// A counted revocation this node remembers.
+#[derive(Clone)]
+struct Counted {
+    path: String,
+    bytes: Arc<[u8]>,
+    revoked: [u8; 32],
+    end: KeyEnd,
+    /// When the key that ended was first certified.
+    first: u64,
+    /// Whether the journal holds it.
+    durable: Arc<AtomicBool>,
+}
+
+impl Counted {
+    fn of(c: &Candidate, durable: bool) -> Self {
+        Self {
+            path: c.path.clone(),
+            bytes: Arc::from(c.bytes.as_slice()),
+            revoked: c.revoked(),
+            end: c.end(),
+            first: NodeRecord::parse(&c.signed.revoked_record).map_or(0, |r| r.first_issued_ms),
+            durable: Arc::new(AtomicBool::new(durable)),
+        }
+    }
+}
+
+/// What [`EndedKeys::add`] did with a record.
+#[derive(PartialEq, Eq)]
+enum Added {
+    New,
+    /// It says nothing not known already.
+    Nothing,
+    /// The node already has [`JOURNAL_PER_NODE`] stolen keys, or the journal is full.
+    Full,
+}
+
+/// Which keys each node has ended, and the records it is known from: for a key at most two, the one with the earliest cut-off and
+/// the one with the earliest cut-off that calls it stolen. Never un-counted; a record is replaced only by one that says as much.
+#[derive(Default)]
+pub(crate) struct EndedKeys {
+    by_node: papaya::HashMap<NodeId, Vec<Counted>>,
+    total: AtomicUsize,
+    /// Records in the journal that are no longer among these.
+    superseded: AtomicUsize,
+}
+
+impl EndedKeys {
+    fn of(&self, node: &NodeId) -> HashMap<[u8; 32], KeyEnd> {
+        let mut out: HashMap<[u8; 32], KeyEnd> = HashMap::new();
+        for c in self.by_node.pin().get(node).into_iter().flatten() {
+            out.entry(c.revoked).and_modify(|e| *e = e.and(c.end)).or_insert(c.end);
+        }
+        out
+    }
+
+    fn records(&self, node: &NodeId) -> Vec<Counted> {
+        self.by_node.pin().get(node).cloned().unwrap_or_default()
+    }
+
+    fn add(&self, node: &NodeId, new: Counted) -> Added {
+        let mut done = (Added::Nothing, 0usize, 0usize);
+        let room = self.total.load(Ordering::Relaxed) < JOURNAL_TOTAL;
+        self.by_node.pin().compute(node.clone(), |existing| {
+            let held = existing.map(|(_, v)| v.as_slice()).unwrap_or_default();
+            let (same, mut next): (Vec<&Counted>, Vec<&Counted>) = held.iter().partition(|c| c.revoked == new.revoked);
+            let before = same.iter().map(|c| c.end).reduce(KeyEnd::and);
+            let after = before.map_or(new.end, |b| b.and(new.end));
+            if before == Some(after) {
+                done = (Added::Nothing, 0, 0);
+                return papaya::Operation::Abort(());
+            }
+            if before.is_none() && !room {
+                done = (Added::Full, 0, 0);
+                return papaya::Operation::Abort(());
+            }
+            // The fewest that still say all of it: the new one, and one held record where the new one does not say it alone.
+            next.push(&new);
+            if new.end != after {
+                next.extend(same.iter().copied().find(|c| c.end.and(new.end) == after));
+            }
+            let keys: HashSet<[u8; 32]> = next.iter().map(|c| c.revoked).collect();
+            if keys.len() > JOURNAL_PER_NODE {
+                let stolen: HashSet<[u8; 32]> = next.iter().filter(|c| c.end.stolen.is_some()).map(|c| c.revoked).collect();
+                let Some(oldest) = next.iter().filter(|c| !stolen.contains(&c.revoked)).min_by_key(|c| (c.first, c.revoked)).map(|c| c.revoked) else {
+                    done = (Added::Full, 0, 0);
+                    return papaya::Operation::Abort(());
+                };
+                next.retain(|c| c.revoked != oldest);
+                if oldest == new.revoked {
+                    done = (Added::Nothing, 0, 0);
+                    return papaya::Operation::Abort(());
+                }
+            }
+            let next: Vec<Counted> = next.into_iter().cloned().collect();
+            done = (Added::New, held.len(), next.len());
+            papaya::Operation::Insert(next)
+        });
+        let (added, before, after) = done;
+        if added == Added::New {
+            self.total.fetch_add(after, Ordering::Relaxed);
+            self.total.fetch_sub(before, Ordering::Relaxed);
+            self.superseded.fetch_add((before + 1).saturating_sub(after), Ordering::Relaxed);
+        }
+        added
+    }
+
+    #[cfg(test)]
+    pub(super) fn add_for_test(&self, node: &NodeId, r: &SignedRevocation) -> bool {
+        self.add(node, Counted::of(&candidate(node, &r.path(), &r.encode()).unwrap(), false)) == Added::New
+    }
+
+    #[cfg(test)]
+    pub(super) fn keys_for_test(&self, node: &NodeId) -> HashSet<[u8; 32]> {
+        self.of(node).into_keys().collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn keeps_for_test(&self, node: &NodeId, r: &SignedRevocation) -> bool {
+        self.keeps(node.as_str(), &r.path(), &r.encode())
+    }
+
+    #[cfg(test)]
+    pub(super) fn on_disk_for_test(&self, node: &NodeId) {
+        self.records(node).iter().for_each(|c| c.durable.store(true, Ordering::Release));
+    }
+
+    /// Whether a rewrite of the journal keeps this record: one of these, or one whose successors are not all on disk yet.
+    fn keeps(&self, node: &str, path: &str, bytes: &[u8]) -> bool {
+        let (Ok(node), Ok(signed)) = (node.parse::<NodeId>(), SignedRevocation::decode(bytes)) else { return true };
+        let by_node = self.by_node.pin();
+        let mut of_key = by_node.get(&node).into_iter().flatten().filter(|c| c.revoked == signed.revocation.revoked_key).peekable();
+        if of_key.peek().is_some() && of_key.any(|c| (c.path == path && *c.bytes == *bytes) || !c.durable.load(Ordering::Acquire)) {
+            return true;
+        }
+        let _ = self.superseded.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+        false
+    }
 }
 
 /// Re-judge, under the roots generation `g0`, every certificate `node`'s anchors keep that was judged under another
@@ -1522,73 +1552,23 @@ fn fold_node(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, g0
         }
     }
     let known_anchors = merge_anchors_seen(ledger, tls, node, &offers, &rejudged, g0)?;
-    // Revocation records: the store, then the journal — parsed (path against body, at most two
-    // certificates) before any check.
-    let mut found: Vec<Candidate> = Vec::new();
-    for (key, bytes) in crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{REVOCATION_PREFIX}{node}/")) {
-        if let Some(c) = candidate(node, &key, &bytes) {
-            found.push(c);
+    // Revocation records: the store's, then the ones this node remembers and the store no longer holds.
+    let mut found: Vec<(String, Vec<u8>)> = crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{REVOCATION_PREFIX}{node}/"))
+        .into_iter().map(|(path, bytes)| (path.to_string(), bytes.to_vec())).collect();
+    for c in ledger.ended.records(node) {
+        if !found.iter().any(|(path, bytes)| *path == c.path && **bytes == *c.bytes) {
+            found.push((c.path, c.bytes.to_vec()));
         }
     }
-    let journaled: Vec<(String, Vec<u8>)> = ledger.journaled.pin().get(node).cloned().unwrap_or_default();
-    for (path, bytes) in &journaled {
-        if !found.iter().any(|c| &c.path == path && &c.bytes == bytes)
-            && let Some(c) = candidate(node, path, bytes)
-        {
-            found.push(c);
-        }
-    }
-    // The caps, before any CA or signature check (finding 3). A revoked key must be one held for the
-    // node; per revoked key, records naming an already-anchored revoker come first, then by the
-    // issuance their carried certificate *claims* (parsed, unchecked) — never by key bytes.
-    let held: HashSet<[u8; 32]> = ctx.peer_keys.pin().get(node).cloned().unwrap_or_default().into_iter()
-        .chain(known_anchors.keys().copied()).collect();
-    let claimed = |c: &Candidate| -> u64 {
-        let s = c.named;
-        c.parsed.trailer.iter().flat_map(|t| t.certs.iter())
-            .filter_map(|d| NodeRecord::parse(d).ok())
-            .filter(|r| Some(r.identity.key) == s)
-            .map(|r| r.first_issued_ms)
-            .min()
-            .unwrap_or(0)
-    };
-    let mut per_key: HashMap<[u8; 32], Vec<Candidate>> = HashMap::new();
-    for c in found {
-        let p = c.parsed.signed.event.revoked_key;
-        if held.contains(&p) {
-            per_key.entry(p).or_default().push(c);
-        }
-    }
-    if per_key.len() > MAX_REVOKED_KEYS_PER_NODE {
-        let mut ps: Vec<[u8; 32]> = per_key.keys().copied().collect();
-        ps.sort_by_key(|p| (std::cmp::Reverse(known_anchors.contains_key(p)), *p));
-        for p in ps.into_iter().skip(MAX_REVOKED_KEYS_PER_NODE) {
-            if let Some(v) = per_key.remove(&p) {
-                ledger.over_cap.fetch_add(v.len() as u64, Ordering::Relaxed);
-            }
-        }
-    }
-    let mut selected: Vec<Candidate> = Vec::new();
-    for (_, mut cs) in per_key {
-        cs.sort_by_key(|c| {
-            let anchored_at = c.named.and_then(|s| known_anchors.get(&s).copied());
-            (std::cmp::Reverse(anchored_at.is_some()), std::cmp::Reverse(anchored_at.unwrap_or_else(|| claimed(c))))
-        });
-        if cs.len() > MAX_REVOCATIONS_PER_KEY {
-            ledger.over_cap.fetch_add((cs.len() - MAX_REVOCATIONS_PER_KEY) as u64, Ordering::Relaxed);
-            cs.truncate(MAX_REVOCATIONS_PER_KEY);
-        }
-        selected.extend(cs);
-    }
-    // Stratum 1b — the certificates the selected records carry.
+    let known: Vec<(Candidate, Checked)> = checked_records(ctx, tls, node, &known_anchors, found);
+    // The certificates they carry stand for their keys as the store's records do: hiding a node's certificate records does not
+    // hide the key that signed.
     let mut carried: Vec<Offered> = Vec::new();
-    for c in &selected {
-        for der in c.parsed.trailer.iter().flat_map(|t| t.certs.iter()) {
-            if let (tag, Some(_)) = judge_cert_tagged(ctx, tls, ledger, node, der, None)
-                && let Some(o) = offered(der, tag)
-            {
-                carried.push(o);
-            }
+    for der in known.iter().flat_map(|(c, _)| [&c.signed.revoker_record, &c.signed.revoked_record]) {
+        if let (tag, Some(_)) = judge_cert_tagged(ctx, tls, ledger, node, der, None)
+            && let Some(o) = offered(der, tag)
+        {
+            carried.push(o);
         }
     }
     let mut anchors = merge_anchors_seen(ledger, tls, node, &carried, &HashMap::new(), g0)?;
@@ -1599,40 +1579,65 @@ fn fold_node(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, g0
         v.truncate(MAX_CERTS_PER_NODE);
         anchors = v.into_iter().collect();
     }
-    // Stratum 2 — revocations, judged against the anchors. A legacy node (none) has none that count.
-    // A revocation of a key that is not (yet) anchored counts only **provisionally** (the confirming
-    // review's N1): it is re-judged on every fold and never recorded as counted, because the revoked
-    // key's certificate may still arrive and outrank the signer — a thief's revocation that arrived
-    // first must not lock in. A signer being revoked itself does not void what it revoked earlier:
-    // authority flows only to the past, and refusing it made two compromise rotations learned out of
-    // order leave the oldest key trusted (the N1/N2 check's NEW-2).
-    let mut counted = Vec::new();
-    let mut provisional = Vec::new();
-    if !anchors.is_empty() {
-        let mut by_signers: Vec<[u8; 32]> = anchors.keys().copied().collect();
-        by_signers.sort_by(|a, b| anchors[b].cmp(&anchors[a]).then(a.cmp(b)));
-        for c in selected {
-            let p = c.parsed.signed.event.revoked_key;
-            let signers: Vec<[u8; 32]> = match c.named {
-                Some(s) => vec![s],
-                None => by_signers.clone(),
-            };
-            let counts = signers.iter().any(|s| {
-                let Some(&s_at) = anchors.get(s) else { return false };
-                let outranks = anchors.get(&p).is_none_or(|&p_at| s_at > p_at);
-                outranks && c.parsed.signed_by(s)
-            });
-            if counts && anchors.contains_key(&p) {
-                counted.push(c);
-            } else if counts {
-                provisional.push(c);
-            }
-        }
-    }
-    Some(Folded { anchors, counted, provisional })
+    // Rank. The record shows it by the two certificates it carries. Where one of them is not this CA's, or this node knows an
+    // earlier first issue of the key, the certificate this node keeps for the same key stands in. The key that signs may have
+    // been revoked itself: what it revoked before holds, since authority flows only to the past.
+    let first = |key: [u8; 32], shown: Option<u64>| [shown, anchors.get(&key).copied()].into_iter().flatten().min();
+    let same_pair = |record: &[u8], key: [u8; 32]| {
+        let of = |r: &[u8]| NodeRecord::parse(r).ok().and_then(|r| r.pair());
+        let pair = of(record);
+        pair.is_some() && ledger.anchors_seen.pin().get(node).and_then(|m| m.get(&key)).is_some_and(|a| a.certs.iter().any(|c| of(&c.der) == pair))
+    };
+    let counted = known.into_iter().filter(|(c, checked)| {
+        let revoker = c.signed.revoker();
+        let genuine = checked.revoker_first.is_some() || same_pair(&c.signed.revoker_record, revoker);
+        let ranks = (first(revoker, checked.revoker_first), first(c.revoked(), checked.revoked_first));
+        genuine && matches!(ranks, (Some(revoker), Some(revoked)) if revoker > revoked)
+    }).map(|(c, _)| c).collect();
+    Some(Folded { anchors, counted })
 }
 
-/// Every node with a certificate record, a revocation, or a journaled revocation.
+/// The records among `found` that read and that the pair they name signed, with what their certificates show. At most
+/// [`FRESH_PER_FOLD`] are checked for the first time, those signed by a key this node already knows before the others.
+fn checked_records(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, anchors: &HashMap<[u8; 32], u64>, found: Vec<(String, Vec<u8>)>) -> Vec<(Candidate, Checked)> {
+    let ledger = &ctx.identity_ledger;
+    let generation = tls.roots_generation();
+    let mut out = Vec::new();
+    let mut fresh: Vec<([u8; 32], String, Vec<u8>)> = Vec::new();
+    for (path, bytes) in found {
+        let digest = sha256(&[path.as_bytes(), &[0], &bytes].concat());
+        match ledger.judged_records.pin().get(&digest) {
+            Some((at, checked)) if *at == generation => {
+                if let (Some(checked), Some(c)) = (*checked, candidate(node, &path, &bytes)) {
+                    out.push((c, checked));
+                }
+            }
+            _ => fresh.push((digest, path, bytes)),
+        }
+    }
+    let by_known_key = |path: &str| path.rsplit('/').nth(1).and_then(parse_hex32).is_some_and(|k| anchors.contains_key(&k));
+    fresh.sort_by_key(|(_, path, _)| !by_known_key(path));
+    ledger.over_cap.fetch_add(fresh.len().saturating_sub(FRESH_PER_FOLD) as u64, Ordering::Relaxed);
+    for (digest, path, bytes) in fresh.into_iter().take(FRESH_PER_FOLD) {
+        #[cfg(test)]
+        ledger.certs_asked.fetch_add(2, Ordering::Relaxed);
+        let c = candidate(node, &path, &bytes);
+        let (at, checked, early) = c.as_ref().map_or((generation, None, false), |c| check_record(ctx, tls, c));
+        if !early {
+            let judged = ledger.judged_records.pin();
+            if judged.len() >= CERT_CACHE_MAX {
+                judged.clear();
+            }
+            judged.insert(digest, (at, checked));
+        }
+        if let (Some(c), Some(checked)) = (c, checked) {
+            out.push((c, checked));
+        }
+    }
+    out
+}
+
+/// Every node with a certificate record, a revocation, or a revocation this node remembers.
 fn nodes_with_records(ctx: &TaskCtx) -> Vec<NodeId> {
     let mut nodes: HashSet<NodeId> = HashSet::new();
     for prefix in [CERT_PREFIX, REVOCATION_PREFIX] {
@@ -1644,7 +1649,7 @@ fn nodes_with_records(ctx: &TaskCtx) -> Vec<NodeId> {
             }
         }
     }
-    for (n, _) in ctx.identity_ledger.journaled.pin().iter() {
+    for (n, _) in ctx.identity_ledger.ended.by_node.pin().iter() {
         nodes.insert(n.clone());
     }
     for (n, _) in ctx.identity_ledger.anchors_seen.pin().iter() {
@@ -1678,22 +1683,21 @@ fn judge_under(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, 
     let ledger = &ctx.identity_ledger;
     let _one = ledger.judging.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(folded) = fold_node(ctx, tls, node, g0) else { return false };
-    let mut now = HashSet::new();
     for c in &folded.counted {
-        now.insert(c.parsed.signed.event.revoked_key);
-        if ledger.record_counted(node, &c.path, &c.bytes) {
-            tracing::warn!(%node, key = %hex32(&c.parsed.signed.event.revoked_key), "identity key revoked: it no longer verifies for this node");
+        if ledger.record_counted(node, c) {
+            let r = &c.signed.revocation;
+            let key = hex32(&r.revoked_key);
+            match r.kind {
+                RevocationKind::Retired => tracing::info!(%node, %key, "identity key retired by its node: it no longer verifies for live use"),
+                RevocationKind::Stolen => tracing::warn!(%node, %key, since_ms = mycelium_core::hlc::physical_ms(r.cut_off), "identity key called stolen by its node: it no longer verifies"),
+            }
         }
     }
-    // Journaled revocations were counted by this node before: they stay counted.
-    for (path, bytes) in ledger.journaled.pin().get(node).cloned().unwrap_or_default() {
-        if let Some(c) = candidate(node, &path, &bytes) {
-            now.insert(c.parsed.signed.event.revoked_key);
-        }
+    // What this node counted before stays counted; a record it has no room to remember counts while it is in the store.
+    let mut ended = ledger.ended.of(node);
+    for c in &folded.counted {
+        ended.entry(c.revoked()).and_modify(|e| *e = e.and(c.end())).or_insert(c.end());
     }
-    let counted = remember_counted(ledger, node, &now);
-    let mut revoked = counted.clone();
-    revoked.extend(folded.provisional.iter().map(|c| c.parsed.signed.event.revoked_key));
     // A node whose kept anchors were all dropped keeps its (empty) entry, and has no trusted key: removing anchors
     // never takes a node back to legacy (#796's review, must-address 7). Only a node never anchored here is legacy.
     let anchored = if folded.anchors.is_empty() {
@@ -1704,7 +1708,7 @@ fn judge_under(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, 
     } else {
         Some(folded.anchors.keys().copied().collect::<HashSet<_>>())
     };
-    let standing = NodeStanding { anchored, revoked, counted };
+    let standing = NodeStanding { anchored, ended };
     if tls.roots_generation() != g0 {
         return false;
     }
@@ -1790,25 +1794,6 @@ pub(crate) fn hold_fold_for_test(ctx: &TaskCtx, held: std::time::Duration, holdi
     }
 }
 
-/// The keys a node has revoked that this node has ever counted — in this process, or journaled
-/// before a restart. A counted revocation stays counted: no later fold un-counts it (the final
-/// review's finding 2).
-fn remember_counted(ledger: &IdentityLedger, node: &NodeId, now: &HashSet<[u8; 32]>) -> HashSet<[u8; 32]> {
-    let mut out = HashSet::new();
-    ledger.counted_ever.pin().compute(node.clone(), |existing| {
-        let mut set = existing.map(|(_, s)| s.clone()).unwrap_or_default();
-        let before = set.len();
-        set.extend(now.iter().copied());
-        out = set.clone();
-        if existing.is_some() && set.len() == before {
-            papaya::Operation::Abort(())
-        } else {
-            papaya::Operation::Insert(set)
-        }
-    });
-    out
-}
-
 /// One fold of every node; whether it ran to the end under one roots generation, and so answers the tickets it read
 /// (`false`: the roots changed during it — mid-fold `again` is set and the caller folds again).
 fn refresh_once(ctx: &TaskCtx) -> bool {
@@ -1838,22 +1823,24 @@ fn refresh_once(ctx: &TaskCtx) -> bool {
     true
 }
 
-/// The revocations of `node`'s keys that count at this node (the transparency log's leaves).
-#[cfg(feature = "compliance")]
-pub(crate) fn validated_signed_revocations(ctx: &TaskCtx, node: &NodeId) -> Vec<SignedRevocation> {
+/// The revocations of `node`'s keys that count at this node, in one order everywhere: the transparency log's leaves, and what
+/// `GET /gateway/identity/revoked` lists. Each proves itself.
+#[cfg(any(feature = "compliance", feature = "gateway"))]
+pub(crate) fn counted_revocations(ctx: &TaskCtx, node: &NodeId) -> Vec<SignedRevocation> {
     let Some(tls) = ctx.tls.get() else { return Vec::new() };
     let mut out: Vec<SignedRevocation> = Vec::new();
     for c in fold_node(ctx, tls, node, tls.roots_generation()).map(|f| f.counted).unwrap_or_default() {
-        if !out.contains(&c.parsed.signed) {
-            out.push(c.parsed.signed);
+        if !out.contains(&c.signed) {
+            out.push(c.signed);
         }
     }
+    out.sort_by_cached_key(|r| (r.revocation.revoked_key, std::cmp::Reverse(r.revocation.kind), r.revoker(), r.revocation.stamp));
     out
 }
 
-/// Distinct nodes that have published at least one revocation in the local gossip view.
-#[cfg(feature = "compliance")]
-pub(crate) fn revocation_nodes(ctx: &CoreCtx) -> Vec<NodeId> {
+/// Distinct nodes with a revocation in the local gossip view, or one this node remembers.
+#[cfg(any(feature = "compliance", feature = "gateway"))]
+pub(crate) fn revocation_nodes(ctx: &TaskCtx) -> Vec<NodeId> {
     let mut nodes = HashSet::new();
     for (key, _) in crate::store::scan_kv_prefix(&ctx.kv_state, REVOCATION_PREFIX) {
         if let Some(rest) = key.strip_prefix(REVOCATION_PREFIX)
@@ -1863,6 +1850,7 @@ pub(crate) fn revocation_nodes(ctx: &CoreCtx) -> Vec<NodeId> {
             nodes.insert(node);
         }
     }
+    nodes.extend(ctx.identity_ledger.ended.by_node.pin().keys().cloned());
     let mut v: Vec<NodeId> = nodes.into_iter().collect();
     v.sort_by_key(|n| n.to_string());
     v
@@ -1943,25 +1931,14 @@ pub(crate) fn own_newest_issuance(ctx: &CoreCtx) -> u64 {
     newest
 }
 
-/// Whether this node's own records show the key it is starting with revoked (the final review's
-/// finding 2): a key file restored from a backup, or `key_pem` reloading a key a rotation retired.
-/// Judged by the same fold as any peer's, over the store and the journal.
-pub(crate) fn own_key_revoked(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls) -> bool {
+/// How this node's own records say the key it is starting with ended, if they do: a key file restored from a backup, or
+/// `key_pem` still naming a key that was replaced. Judged by the same fold as any peer's, over the store and the journal.
+pub(crate) fn own_key_ended(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls) -> Option<KeyEnd> {
     let current = tls.verifying_key_bytes();
-    // The node's own current certificate is an anchor before anything is judged (the confirming
-    // review's N1), so a missing own-certificate record cannot make a planted record a refusal.
-    let own = tls.node_record();
-    if let (tag, Some(_)) = judge_cert_tagged(ctx, tls, &ctx.identity_ledger, &ctx.node_id, &own, Some(current))
-        && let Some(o) = offered(&own, tag)
-    {
-        merge_anchors_seen(&ctx.identity_ledger, tls, &ctx.node_id, &[o], &HashMap::new(), tag);
-    }
-    let journaled = ctx.identity_ledger.journaled.pin().get(&ctx.node_id).cloned().unwrap_or_default();
-    if journaled.iter().filter_map(|(p, b)| candidate(&ctx.node_id, p, b)).any(|c| c.parsed.signed.event.revoked_key == current) {
-        return true;
-    }
-    fold_node(ctx, tls, &ctx.node_id, tls.roots_generation())
-        .is_some_and(|f| f.counted.iter().any(|c| c.parsed.signed.event.revoked_key == current))
+    let counted = fold_node(ctx, tls, &ctx.node_id, tls.roots_generation()).map(|f| f.counted).unwrap_or_default();
+    counted.iter().filter(|c| c.revoked() == current).map(Candidate::end)
+        .chain(ctx.identity_ledger.ended.of(&ctx.node_id).get(&current).copied())
+        .reduce(KeyEnd::and)
 }
 
 /// Publish this node's certificate record for its current key — keeping a record already in the
@@ -2033,43 +2010,14 @@ pub(crate) fn own_certificate_frame(ctx: &TaskCtx) -> Option<bytes::Bytes> {
     Some(mycelium_core::codec::wire_to_bytes(&crate::framing::WireMessage::Data(update)))
 }
 
-/// At start: take up this node's own revocations — its v2 records, and each v1 record (at the old
-/// path) it can show it wrote, re-issued as v2 under its current, anchored key — so they count at
-/// upgraded peers. Never one revoking the key it signs with.
+/// At start: take up this node's own revocations, so each is written again when it is missing or overwritten. Never one of the
+/// key it signs with.
 pub(crate) fn adopt_own_revocations(ctx: &TaskCtx) {
     let Some(tls) = ctx.tls.get() else { return };
     let current = tls.verifying_key_bytes();
-    let history = own_history(ctx);
-    // Who may have written a record this node adopts: its current key or one a certificate anchors
-    // for it — never a key that reached its identity history some other way.
-    let signers: Vec<[u8; 32]> = std::iter::once(current)
-        .chain(ctx.identity_ledger.anchors_seen.pin().get(&ctx.node_id).map(|m| m.keys().copied().collect::<Vec<_>>()).unwrap_or_default())
-        .collect();
-    let own_cert = tls.node_record();
-    for (path, bytes) in crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{REVOCATION_PREFIX}{}/", ctx.node_id)) {
-        let Some(c) = candidate(&ctx.node_id, &path, &bytes) else { continue };
-        let p = c.parsed.signed.event.revoked_key;
-        if p == current || !history.contains(&p) {
-            continue;
-        }
-        match c.named {
-            Some(s) if signers.contains(&s) && c.parsed.signed_by(&s) => {
-                ctx.identity_ledger.own(ctx, path.to_string(), bytes.to_vec());
-            }
-            Some(_) => {}
-            None => {
-                if !signers.iter().any(|k| c.parsed.signed.verify(k)) {
-                    continue;
-                }
-                let new_path = revocation_key_v2(&ctx.node_id, &p, &current);
-                if mycelium_core::ops::kv_get(ctx, &new_path).is_some() {
-                    continue;
-                }
-                let event = RevocationEvent { node_id: ctx.node_id.clone(), hlc: ctx.hlc.tick(), revoked_key: p, reason: c.parsed.signed.event.reason.clone() };
-                let v2 = encode_v2(event, &tls.signing_key(), vec![own_cert.clone()]);
-                ctx.identity_ledger.publish_own(ctx, new_path, v2);
-            }
-        }
+    let Some(folded) = fold_node(ctx, tls, &ctx.node_id, tls.roots_generation()) else { return };
+    for c in folded.counted.into_iter().filter(|c| c.revoked() != current) {
+        ctx.identity_ledger.publish_own(ctx, c.path, c.bytes);
     }
 }
 
@@ -2092,123 +2040,137 @@ pub(crate) fn republish_own(ctx: &CoreCtx, ledger: &IdentityLedger) -> usize {
     n
 }
 
-/// Revoke one of this node's own keys: a v2 record at `sys/revocation/{self}/{P}/{S}`, signed by the
-/// current key S and carrying its certificate (and P's, when this node holds one). Refuses the key
-/// this node signs with (rotate first) and a key that is not this node's. Idempotent per `(P, S)`: a
-/// record this node already wrote for the pair is kept, not re-signed. It counts at a peer only if
-/// S is anchored there and was first issued after P (or P has no standing) — `rotate_identity`
-/// mints the new key's certificate, so `rotate_identity_on_compromise` satisfies it.
+/// This node's certificate record for `key`, one of its earlier keys, wherever it still is: with its signed stamps, among the
+/// certificates it keeps, or in the store. As issued: the certificate may have ended. `None` for a key the CA never made a
+/// certificate of for this node.
 #[cfg(feature = "compliance")]
-pub(crate) fn revoke_key(
-    ctx: &TaskCtx,
-    revoked_key: [u8; 32],
-    reason: Option<String>,
-) -> Result<(), crate::error::GossipError> {
-    let tls = ctx.tls.get().ok_or(crate::error::GossipError::InvalidField {
-        field:  "tls",
-        reason: "revocation requires the tls identity (set GossipConfig::tls)".into(),
+fn own_earlier_record(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, key: &[u8; 32]) -> Option<Vec<u8>> {
+    own_earlier_records(ctx, tls).remove(key).map(|(record, _)| record)
+}
+
+/// Every such record, by key, with when the key was first certified.
+fn own_earlier_records(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls) -> HashMap<[u8; 32], (Vec<u8>, u64)> {
+    let ledger = &ctx.identity_ledger;
+    let (current, uri) = (tls.verifying_key_bytes(), mycelium_core::tls::node_uri(&ctx.node_id));
+    let mut found: Vec<Vec<u8>> = ledger.signed_stamps.load().iter().flat_map(|s| s.earlier()).map(|(record, _)| record).collect();
+    if let Some(kept) = ledger.anchors_seen.pin().get(&ctx.node_id) {
+        found.extend(kept.values().flat_map(|a| a.certs.iter()).map(|c| c.der.to_vec()));
+    }
+    found.extend(crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{CERT_PREFIX}{}/", ctx.node_id)).into_iter().map(|(_, der)| der.to_vec()));
+    let mut out = HashMap::new();
+    for record in found {
+        let Ok(read) = NodeRecord::parse(&record) else { continue };
+        let (key, first) = (read.identity.key, read.first_issued_ms);
+        if key != current && !out.contains_key(&key) && read.identity.node_uris.contains(&uri) && tls.verify_node_record_as_issued(&read).1.is_ok() {
+            out.insert(key, (record, first));
+        }
+    }
+    out
+}
+
+/// **Retire every key this node replaced**: each older key the CA certified for it, that no record has ended yet. Run at start,
+/// where a new key is first used, and whenever this node's records change, since without `[persistence]` an earlier
+/// certificate comes back only from the peers. A rotation retires its own ([`retire`]), and holds `identity_owner` meanwhile.
+pub(crate) fn retire_replaced(ctx: &TaskCtx) -> usize {
+    let Some(tls) = ctx.tls.get() else { return 0 };
+    let Ok(_owner) = ctx.identity_ledger.identity_owner.try_lock() else { return 0 };
+    let Ok(own_first) = NodeRecord::parse(&tls.node_record()).map(|r| r.first_issued_ms) else { return 0 };
+    let ended = ctx.identity_ledger.ended.of(&ctx.node_id);
+    let mut n = 0;
+    for (key, (record, first)) in own_earlier_records(ctx, tls) {
+        if first < own_first && !ended.contains_key(&key) {
+            let highest = ctx.identity_ledger.signed_stamps.load().as_ref().and_then(|s| s.highest_of(&key));
+            n += usize::from(retire(ctx, tls, record, highest));
+        }
+    }
+    n
+}
+
+/// Write the record that retires the key `record` certifies. `highest`: the last stamp that key signed, where this node still
+/// knows it; otherwise the cut-off is now. **Never below what the key signed**: a later reader drops what is stamped after it.
+pub(crate) fn retire(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, record: Vec<u8>, highest: Option<u64>) -> bool {
+    let now = ctx.hlc.tick();
+    let cut_off = highest.unwrap_or(now);
+    let written = write_end(ctx, tls, record, RevocationKind::Retired, cut_off, now, None);
+    if let Some(key) = written {
+        tracing::info!(key = %hex32(&key), "this node's earlier key is retired: it signs nothing more for this node");
+    } else {
+        tracing::warn!("this node could not write the record that retires its earlier key: that key stays good until its certificate ends");
+    }
+    written.is_some()
+}
+
+/// Sign and publish one end of the key `record` certifies; the key. One already at its path with a cut-off as early stays.
+fn write_end(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, record: Vec<u8>, kind: RevocationKind, cut_off: u64, now: u64, reason: Option<String>) -> Option<[u8; 32]> {
+    let signed = SignedRevocation::sign(tls.fleet(), &tls.identity_pair(), Ending {
+        node: &ctx.node_id,
+        kind,
+        cut_off,
+        // A stamp this node signed while its clock ran ahead can be later than its clock says now.
+        stamp: now.max(cut_off),
+        reason,
+        revoker_record: tls.node_record(),
+        revoked_record: record,
     })?;
-    let current = tls.verifying_key_bytes();
-    if revoked_key == current {
-        return Err(crate::error::GossipError::InvalidField {
-            field:  "revoked_key",
-            reason: "this is the key this node signs with; revoking it would leave the node with no key its peers \
-                     trust — rotate first (rotate_identity), then revoke the old key, or use rotate_identity_on_compromise".into(),
+    let path = signed.path();
+    ctx.identity_ledger.publish_own_unless(ctx, &path, signed.encode().to_vec(), |held| {
+        candidate(&ctx.node_id, &path, held).is_some_and(|c| c.signed.verify_signature(tls.fleet()) && c.signed.revocation.cut_off <= cut_off)
+    });
+    Some(signed.revocation.revoked_key)
+}
+
+/// **Call one of this node's earlier keys stolen** as of `stolen_since_ms` (wall clock, ms). Refuses the key this node signs
+/// with (replace it first), one that is not this node's, and a time to come. Returns the time that holds: an earlier one said
+/// before stands. In force on this node when it returns; it blocks until a fold has run.
+#[cfg(feature = "compliance")]
+pub(crate) fn revoke_key(ctx: &TaskCtx, revoked_key: [u8; 32], stolen_since_ms: u64, reason: Option<String>) -> Result<u64, crate::error::GossipError> {
+    use crate::error::GossipError::InvalidField;
+    let tls = ctx.tls.get().ok_or(InvalidField { field: "tls", reason: "revocation requires the tls identity (set GossipConfig::tls)".into() })?;
+    refuse_time_to_come(stolen_since_ms)?;
+    if reason.as_ref().is_some_and(|why| why.len() > super::revocation_record::MAX_REVOCATION_REASON) {
+        return Err(InvalidField { field: "reason", reason: format!("longer than {} bytes", super::revocation_record::MAX_REVOCATION_REASON) });
+    }
+    if revoked_key == tls.verifying_key_bytes() {
+        return Err(InvalidField {
+            field: "revoked_key",
+            reason: "this is the key this node signs with; revoking it would leave the node with no key its peers trust. Replace it \
+                     first: rotate_identity where the CA's key is on the node, otherwise a new key from `mycelium tls issue` and a \
+                     restart. Then revoke the old key, or use rotate_identity_on_compromise, which does both".into(),
         });
     }
-    if !own_history(ctx).contains(&revoked_key) {
-        return Err(crate::error::GossipError::InvalidField {
-            field:  "revoked_key",
-            reason: "not one of this node's keys; a node revokes only its own".into(),
-        });
+    let record = own_earlier_record(ctx, tls, &revoked_key).ok_or_else(|| InvalidField {
+        field: "revoked_key",
+        reason: "this node holds no certificate that its fleet's CA made for that key and this node: a node revokes only its own \
+                 keys, and shows each one's certificate".into(),
+    })?;
+    let rank = |r: &[u8]| NodeRecord::parse(r).map_or(0, |r| r.first_issued_ms);
+    if rank(&record) >= rank(&tls.node_record()) {
+        return Err(InvalidField { field: "revoked_key", reason: "the CA certified that key after the one this node signs with, so this node cannot revoke it".into() });
     }
-    let path = revocation_key_v2(&ctx.node_id, &revoked_key, &current);
-    let existing = ctx.identity_ledger.own_records.pin().get(&path).cloned()
-        .or_else(|| mycelium_core::ops::kv_get(ctx, &path).map(|b| b.to_vec()));
-    if let Some(bytes) = existing
-        && candidate(&ctx.node_id, &path, &bytes).is_some_and(|c| c.parsed.signed_by(&current))
-    {
-        ctx.identity_ledger.publish_own(ctx, path, bytes);
-        refresh_through(ctx);
+    let since = mycelium_core::hlc::pack(stolen_since_ms, 0);
+    let holds = ctx.identity_ledger.ended.of(&ctx.node_id).get(&revoked_key).and_then(|e| e.stolen).filter(|held| *held <= since);
+    if holds.is_none() {
+        write_end(ctx, tls, record, RevocationKind::Stolen, since, ctx.hlc.tick(), reason)
+            .ok_or_else(|| InvalidField { field: "revoked_key", reason: "the revocation could not be signed".into() })?;
+    }
+    // This node's own verifiers stop at once, not when the watcher next runs: a fold that started after the record was
+    // written has run before this returns, even while the watcher's fold, woken by the write, holds the fold.
+    refresh_through(ctx);
+    Ok(mycelium_core::hlc::physical_ms(holds.unwrap_or(since)))
+}
+
+/// A theft is in the past. Checked before a rotation starts, too.
+#[cfg(feature = "compliance")]
+pub(crate) fn refuse_time_to_come(stolen_since_ms: u64) -> Result<(), crate::error::GossipError> {
+    if stolen_since_ms <= mycelium_core::sim_seam::wall_now_ms() {
         return Ok(());
     }
-    let mut certs = vec![mycelium_core::ops::kv_get(ctx, &cert_record_key(&ctx.node_id, &current)).map(|b| b.to_vec()).unwrap_or_else(|| tls.node_record())];
-    if let Some(p_cert) = mycelium_core::ops::kv_get(ctx, &cert_record_key(&ctx.node_id, &revoked_key)) {
-        certs.push(p_cert.to_vec());
-    }
-    let event = RevocationEvent { node_id: ctx.node_id.clone(), hlc: ctx.hlc.tick(), revoked_key, reason };
-    let bytes = encode_v2(event, &tls.signing_key(), certs);
-    ctx.identity_ledger.publish_own(ctx, path, bytes);
-    // Our own verifiers stop at once, not when the watcher next runs: a fold that started after the record was
-    // written has run before this returns, even while the watcher's fold (woken by the write) holds the fold.
-    refresh_through(ctx);
-    Ok(())
+    Err(crate::error::GossipError::InvalidField { field: "stolen_since_ms", reason: "the time is still to come: give the last moment the key was certainly safe".into() })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
-
-    fn key(seed: u8) -> ([u8; 32], SigningKey) {
-        let sk = SigningKey::from_bytes(&[seed; 32]);
-        (sk.verifying_key().to_bytes(), sk)
-    }
-
-    #[test]
-    fn signed_revocation_round_trips_and_verifies() {
-        let (pub_a, sk_a) = key(1);
-        let event = RevocationEvent {
-            node_id: "127.0.0.1:9000".parse().unwrap(),
-            hlc: 42,
-            revoked_key: [9u8; 32],
-            reason: Some("compromise".into()),
-        };
-        let signed = SignedRevocation::sign(event, &sk_a);
-        assert!(signed.verify(&pub_a), "verifies against the signer");
-        let (pub_b, _) = key(2);
-        assert!(!signed.verify(&pub_b), "rejects a different key");
-        let round = SignedRevocation::decode(&signed.encode()).unwrap();
-        assert_eq!(round, signed, "encode/decode round-trips");
-    }
-
-    #[test]
-    fn a_v2_record_is_a_v1_record_followed_by_a_trailer_both_readers_decode() {
-        let (pub_a, sk_a) = key(1);
-        let event = RevocationEvent { node_id: "127.0.0.1:9000".parse().unwrap(), hlc: 7, revoked_key: [9u8; 32], reason: None };
-        let v2 = encode_v2(event.clone(), &sk_a, vec![vec![1, 2, 3]]);
-        // A 2.32 reader decodes the prefix and verifies it.
-        let v1 = SignedRevocation::decode(&v2).expect("the v1 prefix decodes");
-        assert_eq!(v1.event, event);
-        assert!(v1.verify(&pub_a));
-        let parsed = parse_revocation(&v2).expect("v2 parses");
-        assert!(parsed.signed_by(&pub_a));
-        assert_eq!(parsed.trailer.as_ref().unwrap().revoker, pub_a);
-        let (pub_b, _) = key(2);
-        assert!(!parsed.signed_by(&pub_b));
-        // A trailer whose certificates were swapped no longer verifies.
-        let mut tampered = parsed.clone();
-        tampered.trailer.as_mut().unwrap().certs = vec![vec![4]];
-        assert!(!tampered.signed_by(&pub_a));
-        // Garbage after the prefix that is not a trailer is refused.
-        let mut junk = v1.encode().to_vec();
-        junk.extend_from_slice(b"junk");
-        assert!(parse_revocation(&junk).is_none());
-    }
-
-    #[test]
-    fn a_path_must_agree_with_its_body_before_any_signature_is_checked() {
-        let (pub_a, sk_a) = key(1);
-        let node: NodeId = "127.0.0.1:9000".parse().unwrap();
-        let event = RevocationEvent { node_id: node.clone(), hlc: 7, revoked_key: [9u8; 32], reason: None };
-        let v2 = encode_v2(event, &sk_a, vec![]);
-        assert!(candidate(&node, &revocation_key_v2(&node, &[9u8; 32], &pub_a), &v2).is_some());
-        assert!(candidate(&node, &revocation_key_v2(&node, &[8u8; 32], &pub_a), &v2).is_none(), "another revoked key in the path");
-        assert!(candidate(&node, &revocation_key_v2(&node, &[9u8; 32], &[5u8; 32]), &v2).is_none(), "another revoker in the path");
-        let other: NodeId = "127.0.0.1:9001".parse().unwrap();
-        assert!(candidate(&other, &revocation_key_v2(&other, &[9u8; 32], &pub_a), &v2).is_none(), "another node");
-    }
-
     fn fixture(file: &str) -> Vec<(String, Vec<u8>)> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/persistence/identity-journal-v1").join(file);
         std::fs::read_to_string(path).unwrap().lines().map(|l| {
@@ -2252,7 +2214,7 @@ mod tests {
     }
 
     fn digest(der: &[u8]) -> [u8; 32] {
-        Sha256::digest(der).into()
+        sha256(der)
     }
 
     /// **#805's confirm round N1 (and F2): a caller waits per certificate, whichever fold started its append.** The
@@ -2661,7 +2623,8 @@ mod tests {
         let ledger = IdentityLedger::default();
         ledger.open_journal(&path).unwrap();
         let n: NodeId = "127.0.0.1:9103".parse().unwrap();
-        assert!(ledger.record_counted(&n, "sys/revocation/127.0.0.1:9103/aa/bb", b"counted"));
+        let counted_record = super::super::revocation_tests::record(&n, 1, RevocationKind::Stolen, 5);
+        assert!(ledger.record_counted(&n, &candidate(&n, &counted_record.path(), &counted_record.encode()).unwrap()));
         keep_and_journal(&ledger, &n, 0..ANCHOR_JOURNAL_PER_NODE).await;
         for i in 0..5 {
             ledger.keep_raw_for_test(&n, key_of(i), &cert_of(i), false);
@@ -2683,7 +2646,7 @@ mod tests {
             match mycelium_core::serde_fixint::from_slice::<JournalEntry>(r).unwrap() {
                 JournalEntry::Anchor { der, .. } => assert!(anchors.insert(der), "one record per kept certificate"),
                 JournalEntry::Counted { bytes, .. } => {
-                    assert_eq!(bytes, b"counted");
+                    assert_eq!(bytes, counted_record.encode());
                     counted += 1;
                 }
                 JournalEntry::Saturated { .. } => panic!("no node saturated"),
@@ -2700,7 +2663,8 @@ mod tests {
         let ledger = IdentityLedger::default();
         ledger.open_journal_crashing_for_test(path, crash_at).unwrap();
         let n: NodeId = "127.0.0.1:9104".parse().unwrap();
-        assert!(ledger.record_counted(&n, "sys/revocation/127.0.0.1:9104/aa/bb", b"counted"));
+        let r = super::super::revocation_tests::record(&n, 1, RevocationKind::Stolen, 5);
+        assert!(ledger.record_counted(&n, &candidate(&n, &r.path(), &r.encode()).unwrap()));
         keep_and_journal(&ledger, &n, 0..4).await;
         until_true("the counted record is on disk", || super::super::journal::read_journal(path).unwrap().len() == 5).await;
         for i in 0..2 {
@@ -2742,7 +2706,7 @@ mod tests {
         assert!(!compact_tmp(&path).exists(), "the next open removes the temporary");
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(anchor_ders(&path).len(), 4, "every anchor record read back");
-        assert_eq!(again.journaled.pin().get(&n).map_or(0, |v| v.len()), 1, "and the counted revocation");
+        assert_eq!(again.ended.of(&n).len(), 1, "and the counted revocation");
     }
 
     /// **A compaction that fails before its rename leaves the bookkeeping true.** The temporary's name is taken, so
@@ -2968,18 +2932,6 @@ mod tests {
         let again = IdentityLedger::default();
         again.open_journal(&path).unwrap();
         assert_eq!(anchor_ders(&path), want);
-        assert_eq!(again.journaled.pin().get(&n).map_or(0, |v| v.len()), 1, "and the counted revocation");
-    }
-
-    #[test]
-    fn tampering_the_event_breaks_the_signature() {
-        let (pub_a, sk_a) = key(1);
-        let event = RevocationEvent {
-            node_id: "127.0.0.1:9000".parse().unwrap(),
-            hlc: 1, revoked_key: [9u8; 32], reason: None,
-        };
-        let mut signed = SignedRevocation::sign(event, &sk_a);
-        signed.event.revoked_key = [7u8; 32]; // tamper
-        assert!(!signed.verify(&pub_a), "a tampered event fails verification");
+        assert_eq!(again.ended.of(&n).len(), 1, "and the counted revocation");
     }
 }

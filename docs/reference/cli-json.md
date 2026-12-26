@@ -17,7 +17,7 @@ library). A bearer token (`--token`) may begin with `--`; only a missing one is 
 ## The contract: additive within a version
 
 Decided by the maintainer on 2026-11-12, for every `mycelium.*/N` id this page lists — `doctor/1`, `test-faults/1`,
-`rules/1`, `design/declaration/1`, `explain/1`, `closure/1`, `declare/1`, `tls/1`, `skills/1` — and every later
+`rules/1`, `design/declaration/1`, `explain/1`, `closure/1`, `declare/1`, `tls/1`, `identity/1`, `skills/1` — and every later
 one:
 
 - **Within `/N`, a document only grows.** A field may be added — to the document, to an object inside it, or as a new
@@ -50,6 +50,7 @@ one:
 | `mycelium explain --closure <hash> … --format json` | `mycelium.closure/1`, `view: "closure"` | [`explain-closure.json`](../../tests/fixtures/cli/explain-closure.json), [`explain-closure-missing.json`](../../tests/fixtures/cli/explain-closure-missing.json) |
 | `mycelium declare [--watch] --format json` | `mycelium.declare/1`, one line per event | [`declare.json`](../../tests/fixtures/cli/declare.json), [`declare-refused.json`](../../tests/fixtures/cli/declare-refused.json), [`declare-watch-*.json`](../../tests/fixtures/cli) |
 | `mycelium tls ca\|issue\|commit\|pin\|show --format json` | `mycelium.tls/1` | [`tls-ca.json`](../../tests/fixtures/cli/tls-ca.json), [`tls-issue-node.json`](../../tests/fixtures/cli/tls-issue-node.json), [`tls-issue-client.json`](../../tests/fixtures/cli/tls-issue-client.json), [`tls-pin.json`](../../tests/fixtures/cli/tls-pin.json), [`tls-show.json`](../../tests/fixtures/cli/tls-show.json) |
+| `mycelium identity revocations\|revoke --format json` | `mycelium.identity/1` | [`identity-revocations.json`](../../tests/fixtures/cli/identity-revocations.json), [`identity-revoke.json`](../../tests/fixtures/cli/identity-revoke.json) |
 | `mycelium skills list\|get <name> --format json` | `mycelium.skills/1` | [`skills-list.json`](../../tests/fixtures/cli/skills-list.json), [`skills-get.json`](../../tests/fixtures/cli/skills-get.json) |
 | `mycelium dev consent approve …` (always JSON on stdout; the prompt goes to the terminal) | `mycelium.dev.consent/1`, one line per request | none; its fields are [`Answer::line`](../../src/dev_consent.rs)'s, asserted by [`tests/dev_consent_cli.rs`](../../tests/dev_consent_cli.rs) |
 

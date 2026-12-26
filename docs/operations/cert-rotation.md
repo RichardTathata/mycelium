@@ -21,6 +21,8 @@ both at once. See [`../guide/09-security.md`](../guide/09-security.md).
    and **new** TLS handshakes use the new key immediately; **existing**
    connections keep their CA-trusted session (no listener restart, no dropped
    frames).
+5. **Retires the old key**: writes a record, signed by the new key pair, that the old one signs nothing more for this node
+   ([§2](#2-what-happens-to-a-replaced-key)).
 
 ```rust
 // node started with cfg.tls = Some(..)
@@ -108,48 +110,83 @@ earlier one, and only a later one can revoke an earlier one, however often a cer
 
 ---
 
-## 2. Retained-key verification (why historical records still verify)
+## 2. What happens to a replaced key
 
-Identity keys rotate, but records signed earlier must stay verifiable. So
-`peer_keys` holds a **set** of keys per node, **accumulated** across rotations
-(option B): every verify path — inbound `SignedData`, consensus votes, role
-claims, and the audit chain — tries all keys for the signer. A node's audit
-stream therefore verifies end-to-end even though records before and after a
-rotation are signed by different keys.
+A key ends in one of two ways. Either way it ends at once for live use at every node the record has reached: a write, a vote, a
+call, a grant, a role claim, a published fact or a TLS handshake under it is refused.
 
-- The `sys/identity/{node}` value stores the **full** key history (`32 × N` bytes:
-  current first, then every prior key), so verification survives **any** number of
-  rotations and restarts — historical records always have their signing key
-  available. The entry grows 32 bytes per rotation (rotations are rare).
-- **Compromise caveat:** a retired key remains *accepted for verification* — good
-  for history, but it means rotating away from a **compromised** key does not by
-  itself stop the attacker's old signatures from verifying. Rotation is **hygiene**;
-  compromise response needs explicit **revocation**.
+| | **Retired** | **Stolen** |
+|---|---|---|
+| When | whenever a newer key replaces it. The node writes the record itself | when you say so |
+| What it signed before | stays the node's own: its audit records still verify | no longer verifies |
+| You give | nothing | **the time**: the last moment the key was certainly safe |
+| `GET /stats` | `kv_retired_key_refused` | `kv_revoked_key_refused` |
 
-### Compromise remediation — rotate *and* revoke (SOC 2 WS-B)
+A few frames in `kv_retired_key_refused` after a rotation are its last writes, overtaken by the record. They come with the next
+state pull. A number that goes on rising is somebody still using the old key.
 
-A signed revocation of the old key is validated at every node it reaches and excluded on **every**
-verify path — KV writes, identity records, role claims, the audit chain, caller envelopes, knowledge
-records **and consensus** — so the old key stops verifying there. **Who may revoke** (post-360 plan
-row Q, [`docs/design/revocation-authority.md`](../design/revocation-authority.md)): a revocation
-counts only when signed by a key of the node that a **certificate record** anchors
-(`sys/identity-cert/{node}/{key}`, a certificate the fleet CA issued and endorsed naming the node by
-`mycelium://<node>`) and that was **first certified after** the revoked key's certificate — authority flows only
-to the past, so a thief holding an old key cannot revoke the new one. A node with such a record trusts
-exactly its anchored, unrevoked keys. Two ways:
+**A node retires a replaced key at two moments:** at the end of `rotate_identity`, and at its first start with a new key, such as
+after `tls issue --force`. Nothing is asked of you.
 
-- **One call:** `agent.rotate_identity_on_compromise(propagation)` — rotates to a fresh key,
-  then revokes the outgoing one *with the new key*. Use this when the current key may be
-  compromised.
-- **Operator trigger (no code):** `POST /gateway/identity/revoke` (scope `identity:write`,
-  `compliance`), body `{"revoked_key":"<64 hex>","reason":"..."}` — after a plain
-  `rotate_identity`, revoke the old key over HTTP.
+- **With `[persistence]`** the node keeps the old key's certificate and the highest stamp it signed, in
+  `{persistence.base_path}/identity/signed-stamps.jsonl`, and needs no peer to retire it. It is written a few times a minute while the
+  node writes. Back it up with the rest of the directory.
+- **Without it** the node finds its old certificate at a peer first. Until it does, and where it never does, **the old key stays good
+  until its certificate ends**. Revoke it by hand if it matters: the same record, called stolen.
+
+**What else ends with the old key:**
+
+- **Grants and mandates this node signed.** Holders ask again.
+- **Facts it published** (AgentFacts fields). They count again when the node publishes them under its new key.
+- **Its role claim** is made again by the running node. After a restart, the application advertises it as it always does.
+- **The old key file.** A node started with a key its own records say has ended refuses to start, by name. **A rotation cannot be
+  taken back**: to undo one, issue a third key.
+
+`mycelium identity revocations --gateway <url>` lists every key the fleet's nodes have ended, as that gateway counts them:
+
+```text
+10.0.0.7:7946  3f8a…  stolen since 2026-12-20T18:00:00Z  "laptop lost on the train"
+10.0.0.7:7946  3f8a…  retired at 2026-12-26T09:31:07Z
+```
+
+It is `GET /gateway/identity/revoked` (scope `transparency:read`); `?records=true` adds each record itself, which carries both
+certificates and proves itself.
+
+### Compromise remediation — replace the key, then say when it was stolen (SOC 2 WS-B)
+
+Replacing the key stops the thief: the old key is retired. **Calling it stolen says more**: that what it signed since a certain time may
+not be the node's.
+
+1. **Replace the key.** Where the CA's key is on the node: `rotate_identity`. Otherwise `mycelium tls issue --node <ip:port> --force` on
+   the CA's host, copy both files, and restart the node.
+2. **Say since when it was stolen**, at that node's gateway:
 
 ```bash
-curl -X POST https://gateway:9443/gateway/identity/revoke \
-  -H "authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"revoked_key":"<old-verifying-key-hex>","reason":"suspected compromise"}'
+mycelium identity revoke --key <old key, 64 hex digits> --stolen-since 2026-12-20T18:00Z \
+  --reason "laptop lost on the train" --gateway https://10.0.0.7:9443
 ```
+
+The same over HTTP: `POST /gateway/identity/revoke` (scope `identity:write`, `compliance`) with
+`{"revoked_key":"<64 hex>","stolen_since_ms":1797789600000,"reason":"…"}`. In code, `rotate_identity_on_compromise(propagation,
+stolen_since_ms)` does both steps.
+
+**The time is required and has no default**, because both mistakes cost something:
+
+- **Too late**, after the theft: what a thief signed in between counts as the node's own, **and nothing can show it**.
+- **Too early:** honest records the node signed after it lose their standing. They can be made again.
+
+So in doubt give an early time: the last login or backup you are sure of, or the day before the first thing that looked wrong. An
+earlier time can be given later and then holds. A later one changes nothing.
+
+**What the time does today, and what not yet.** It is signed, kept by every node, and listed. No node yet compares the dates of
+stored values or of history with it ([what-is-proven](what-is-proven.md#what-a-stolen-revocation-does-not-do-yet)):
+
+- values the stolen key wrote into the shared store **stay**, before the time and after it. Look for them and write them again;
+- all the history the key signed stops verifying, and not only what came after the time.
+
+**Who may revoke** ([revocation-authority.md](../design/revocation-authority.md)): only a key of the same node, which the fleet CA
+certified, and **first certified later** than the key it ends. So a thief holding an old key cannot end the new one. The record
+carries both certificates and is judged by them as they were issued: it goes on counting after they have ended.
 
 **Before restarting a node that revoked its key:** the audit chain's head is recovered at `start()`
 by verifying the persisted stream under the retained keys, and a revoked key is excluded there too —
@@ -168,9 +205,9 @@ reported as `audit_unverified`, never sealed over). Seal a checkpoint with the *
   the node.
 - **The secure posture cannot rotate** (`rotate_identity` needs the CA key). Recovery there is
   **re-issue only**: `mycelium tls issue --force` a new certificate (`--force` because it replaces the node's key and
-  every pin a partner holds for it — [deprecations § 69](../guide/deprecations.md#69-mycelium-tls-issue-refuses-to-replace-a-node-key-it-issued-before---force-replaces-it-tls-ca-and-tls-pin-are-new-2390-adopter-surface-y8); it is issued after every earlier one, so the
-  new key outranks them), restart the node with it, then `POST /gateway/identity/revoke` the old key.
-- **A retired key still verifies until it is revoked.** `rotate_identity` alone is hygiene.
+  every pin a partner holds for it), restart the node with it, then call the old key stolen.
+- **A thief who has a node's current key** can end that node's older keys, with any time, and so discredit their history. Replace the
+  key first.
 - **Anti-entropy** entries carry no author and no signature, so a revocation cannot reach them. (An unsigned
   `Data` frame is refused at every TLS node since row F2 — `deprecations.md` §40.)
 - **A node whose certificate does not name it** (no `mycelium://<node>`; `tls issue` never makes one) is trusted for
@@ -184,8 +221,8 @@ provided*, which stopped being true with member removal (C5, v2.15.0).
 **AgentFacts across a rotation.** The facts edge (`/.well-known/agent-facts.json`) re-signs the
 document with the node's *current* key on every fetch, so a partner pulling after the rotation
 verifies against the new key; a partner that cached the previous document within its `ttl_secs`
-still verifies it against the key it was signed with (`SignedFacts::verify`), and the domain board's
-fields verify with `verify_any` against the known-key history. Nothing needs re-publishing.
+still verifies it against the key it was signed with (`SignedFacts::verify`). The domain board's
+fields count again once the node publishes them under the new key.
 
 ### A member that goes down: restore it with its state, or retire it — never reissue it empty
 

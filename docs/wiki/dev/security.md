@@ -342,6 +342,21 @@ nobody has met. Audit verification still reads the history set.
   record. The reader of the second copy waits for the first one's judging (`connection::judged_elsewhere`); without that a call on
   the second connection was refused `unknown_signer`. It lets go of its own `judging` guard first, or two readers would wait for each
   other.
+- **A key has three standings, and each reader picks one** (§277). *Live* (`trusted_keys`): neither retired nor stolen; for whatever takes
+  effect now, mandates and grants included (`knowledge_keys::live_member_keys_of`). *Past* (`history_keys`, `past_identity_keys`,
+  `member_keys_of`): retired keys too, never a stolen one; for a record that stands and says when it was made. A new reader that takes
+  the past set for something live gives a replaced key back to whoever copied it.
+- **A replaced key retires because the node says so**, not because a newer certificate exists: `rotate_identity` after `activate`, and
+  `retire_replaced` at a start. The cut-off is never below a stamp the key signed. `signed_stamps.rs` keeps a ceiling on disk ahead of the
+  stamps, since the clock at the next start can be behind the one that signed. Without `[persistence]` the old certificate comes
+  back from a peer.
+- **A revocation is judged by certificates as they were issued** (`verify_node_record_as_issued`) and gives nothing live standing: the
+  same records are offered to the anchors only when valid now.
+- **Never read a role claim back to sign it again.** A rotation repeats the claim this process made (`IdentityLedger::role_claim`).
+  Whatever is in the store may be the thief's, and signing it would launder it.
+- **Work limits on untrusted records count what is new, not what is there.** The fold looked at the first eight records of a key, in
+  an order a member could choose with the certificates it claimed. Now each is checked once and remembered, so junk delays a genuine
+  record and cannot hide it.
 - **Not trusted is not revoked.** `CoreCtx::is_key_revoked` is the only thing to report as revoked: a key without standing is one
   whose certificate record is not judged yet, as every key is at first contact and after a rotation. A healthy pair counted
   `kv_revoked_key_refused` while the two were read as one.

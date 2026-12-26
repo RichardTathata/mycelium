@@ -101,7 +101,7 @@
 //! | `sys/audit/{node}/{seq}`            | WS2 audit — per-node hash-chained, Ed25519-signed tamper-evident record (`compliance`) |
 //! | `audit/{ts_unix_nanos}/{node}`      | SkillRunner's **plain** audit trail *without* `compliance` (`src/bin/skillrunner/audit.rs`) — unsigned, time-keyed JSON; with `compliance` the same records go to `sys/audit/…` instead |
 //! | `sys/audit-checkpoint/{node}/{seq}` | WS-D audit — signed mid-chain boundary enabling export-then-prune retention (`compliance`) |
-//! | `sys/revocation/{node}/{key-hex}[/{revoker-hex}]` | WS-D — signed key revocation; post-360 row Q: keyed `(revoked, revoker)`, the v1 bytes then a trailer carrying the certificates it rests on; counts only when signed by an anchored key issued after the revoked one's; honoured by every verifier of a node's key (`tls`) |
+//! | `sys/revocation/{node}/{key-hex}/{revoker-hex}/{kind}` | One of a node's keys has ended, `retired` or `stolen`, and since when ([`SignedRevocation`]): signed by the node's newer key pair, with both keys' certificate records; honoured by every verifier of a node's key (`tls`) |
 //! | `sys/identity-cert/{node}/{key-hex}` | post-360 row Q — a node's **certificate record**: a CA-issued certificate naming the node by `mycelium://<node>`, then the CA's endorsement of the node's key pair (`mycelium_core::tls::NodeRecord`); the only source of key standing (`tls`) |
 //! | `sys/client-cert/{principal-hex}/{key-hex}` | identity-and-lifecycle I1 — a service's **client certificate**: the DER of a CA-issued certificate naming `mycelium-client://{issuer}/{name}` for the principal `token:{issuer}/{name}`, issuance (ms) in the serial; published by `POST /gateway/identity/client-cert`, judged by the certificate, never by write time; the newest supersedes (`tls`). Also identity-and-lifecycle I7's **consent certificates**, `mycelium-consent://{issuer}/{name}` over a P-256 key with its grade, for `consent:{issuer}/{name}` — `{key-hex}` the 130-digit X9.63 point; each principal its own supersession |
 //! | `sys/ca-commit/{node}/{predecessor-hex}` | identity-and-lifecycle I2 (PR 2b) — a **CA commitment a node pinned**, one key per committing CA (`{predecessor-hex}` the SHA-256 of that CA's certificate), republished by that node while it trusts that CA: the `ca-commit.pem` document (the successor CA's certificate and the old CA's signature over it, `mycelium tls commit`). **For detection only**: a node pins a commitment from the file its operator placed (`{auto_cert_dir}/ca-commit.pem`) and from nowhere else — a copy here is never a source of a pin. **Verified at read**: a reader checks a copy against a root it trusts (the old CA signed it) and compares it with its own pin; one that fails is read as absent and counted (`GET /stats` `ca_commitment_unverified`), one that verifies and differs from the pin the reader holds for that copy's CA is refused and counted (`ca_commitment_conflict`) — two commitments from one CA are a mistake or a stolen CA key. Bounded against a member flooding the prefix: a value over 4 KiB is skipped unread, a scan reads 1,024 copies in key order, and what it left is a gauge (`ca_commitment_scan_skipped`). Absence means no detection, never a different trust (`tls`) |
@@ -285,6 +285,9 @@ pub mod dev_consent;
 pub mod faults;
 #[cfg(feature = "tls")]
 pub mod tls_show;
+/// `mycelium identity` — the keys a fleet's nodes have ended, and calling one stolen.
+#[cfg(feature = "gateway")]
+pub mod identity_cli;
 // Declared recurring work (adopter-surface Y2, D15): a `[[schedule]]`'s holder elected by rendezvous, its tick
 // through the timer seam, a missed run a catalogued decision, every run under the idempotency key `sched/{id}/{slot}`.
 pub mod schedule;
@@ -570,9 +573,10 @@ pub use agent::{
 #[cfg(feature = "compliance")]
 pub use agent::{
     checkpoint_key, leaf_hash, merkle_root, verify_inclusion, AuditCheckpoint, ProofStep,
-    RevocationEvent, SignedAuditCheckpoint, SignedRevocation, AUDIT_CHECKPOINT_PREFIX,
-    REVOCATION_PREFIX,
+    SignedAuditCheckpoint, AUDIT_CHECKPOINT_PREFIX,
 };
+#[cfg(feature = "tls")]
+pub use agent::{Revocation, RevocationKind, RevocationRefused, SignedRevocation, MAX_REVOCATION_REASON, REVOCATION_PREFIX};
 #[cfg(feature = "compliance")]
 pub use agent::OidcConfig;
 pub use capability::{

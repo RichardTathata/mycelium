@@ -284,9 +284,9 @@ mod tests {
         let both = MemberCheck::new(chain(&ca_cert), &[ca_cert.clone(), next.0.as_ref().to_vec()]);
         let record = imp::node_record_under(&id(), pair(7).secret().public(), &ca_cert, &ca, 5.into()).unwrap();
         let cert = NodeRecord::parse(&record).unwrap().cert.to_vec();
-        assert_eq!(both.record(&NodeRecord::parse(&record).unwrap(), tls.fleet()), Ok(()));
+        assert_eq!(both.record(&NodeRecord::parse(&record).unwrap(), tls.fleet(), crate::sim_seam::wall_now_ms()), Ok(()));
         let by_next = endorse(next.1.pair.secret(), tls.fleet(), &cert, pair(7).secret().public()).unwrap();
-        assert_eq!(both.record(&NodeRecord::parse(&by_next).unwrap(), tls.fleet()), Err(NodeRecordError::Endorsement));
+        assert_eq!(both.record(&NodeRecord::parse(&by_next).unwrap(), tls.fleet(), crate::sim_seam::wall_now_ms()), Err(NodeRecordError::Endorsement));
     }
 
     /// A certificate file reads back as the record, to a TLS library as the one certificate, and says what is missing.

@@ -219,6 +219,7 @@ the notice.
 | 272 | Rust code that matches `LocalDurability` and handles its `_` arm as a failure, reads `io::Error`s of `WalHandle`, calls `dispatch_gossip_send` or `GossipTxs::send_counted`, or names `ops::SLOW_WRITE_WAIT`; a `SystemStats` literal; an HTTP or SDK client that compares `local_durability` with a closed set, or gives up on a write in 7 s or less; a TypeScript mock of `KvReceipt` or `CommitResult`; a caller of a provider under an evidence journal that waits 5 s or less | 3.0.0 (#1152, #1160) | handle `Unknown` / `"unknown"` as *no answer yet*, neither durable nor failed; raise the client's timeout | **Partly** ([§272](#272-a-local-write-stops-waiting-and-its-durability-can-be-unknown-300)) |
 | 273 | an application that puts a payload over about 10.4 MB into a mirrored tuple space or blackboard, or from another node; a stage, key or attribute over 65 535 bytes; a configuration with `replay_chunk_bytes` above 5 MiB | 3.0.0 | store the payload elsewhere and put a reference; drop the setting | **No** ([§273](#273-an-item-or-fact-too-large-for-one-frame-is-refused-and-a-replay-chunk-is-at-most-half-a-frame-300)) |
 | 274 | **every fleet with `[tls]`**, with [§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300) and in the same steps; a script that copies, rewrites or concatenates a node's `cert.pem`; code that calls `issue_node_cert_for_key`, `issue_client_cert_for_key`, `reroot_material` or builds a `CertIdentity` | 3.0.0 | follow §268's steps once; copy the whole certificate file; back up `issued.jsonl` with the CA's key ([§274](#274-the-fleets-ca-endorses-each-nodes-key-and-a-key-ranks-by-its-first-certificate-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
+| 277 | **code that calls `revoke_identity_key` or `rotate_identity_on_compromise`, or posts to `/gateway/identity/revoke`**; a fleet that rotates a node's key and relies on the old one still verifying; readers of `sys/revocation/` or of a transparency leaf | 3.0.0 | give the time the key was stolen; after a rotation, publish again what the node said about itself ([§277](#277-a-replaced-key-ends-by-itself-and-a-stolen-one-needs-a-time-300)) | **Yes** for Rust; **no** for the route (422) and for what a rotation ends |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12711,3 +12712,52 @@ every node holds it twice for each key of each node
 - **Code:** `mycelium-core/src/tls/node_record.rs` (`NodeRecord`), `mycelium-core/src/tls/issue_list.rs`,
   `mycelium-core/src/tls.rs` (`FIRST_ISSUED_OID`, `verify_node_record`, `date_issue`); `src/agent/revocation.rs`
   (`judge_cert_tagged`), `src/agent/client_cert.rs` (`Mark`).
+
+## 277. A replaced key ends by itself, and a stolen one needs a time (3.0.0)
+
+**What changes.**
+
+- **A node retires a key it replaced**, at the end of `rotate_identity` and at its first start under a new key. From then on the old
+  key signs nothing more for the node at any peer that has the record: no write, vote, call, grant, role claim, published fact or TLS
+  handshake. It verified for all of these until its certificate ended, so a copy of it was as good as the new one. What it signed
+  into the audit log still verifies.
+- **Calling a key stolen needs the time**: the last moment it was certainly safe. There is no default.
+  `mycelium identity revoke --key <hex> --stolen-since <time>` says what a wrong time costs and asks before it acts;
+  [cert-rotation.md](../operations/cert-rotation.md#compromise-remediation--replace-the-key-then-say-when-it-was-stolen-soc-2-ws-b)
+  has the steps.
+- **A revocation is signed by the node's key pair**, says which of the two kinds it is and from when, and carries both keys'
+  certificates. It goes on counting after those certificates end. One without the ended key's certificate is not read.
+- `GET /gateway/identity/revoked` and `mycelium identity revocations` list them.
+
+**What to do.** For the upgrade itself, nothing: §268's steps found the fleet anew. Then:
+
+- **Give the time** wherever you revoke. Over HTTP a call without `stolen_since_ms` is refused with `422`,
+  `stolen_since_ms_required`.
+- **After a rotation**, publish the node's AgentFacts fields again, and expect holders of its grants to ask again. The running node makes
+  its role claim again itself.
+- **Do not keep an old key file to go back to.** A node started with a key its own records say has ended refuses to start.
+- **Alarm on `kv_revoked_key_refused` as before.** Frames under a key that was only retired are in `kv_retired_key_refused`: a few
+  after a rotation are its last writes.
+
+| Before | Now |
+|---|---|
+| `revoke_identity_key(key)` | `revoke_identity_key(key, stolen_since_ms) -> Result<u64, _>`: the time that holds, an earlier one if one was given before |
+| `rotate_identity_on_compromise(propagation)` | `rotate_identity_on_compromise(propagation, stolen_since_ms)` |
+| `RevocationEvent`, `SignedRevocation { event, sig }`, `SignedRevocation::verify(&key)` | `Revocation`, `RevocationKind`, `SignedRevocation { revocation, revoker_record, revoked_record, signature }`, `verify_signature(fleet)` |
+| `trusted_identity_keys` for a record kept as history | `past_identity_keys`: with the keys the node retired, never one it called stolen |
+| `NodeStanding { revoked, counted }`, `is_counted_revoked`, `counted_revoker_of` | `NodeStanding { ended }`, `KeyEnd`, `is_revoked`, `end_of`, `revoker_of` |
+| `sys/revocation/{node}/{key}/{revoker}` | `sys/revocation/{node}/{key}/{revoker}/{retired or stolen}` |
+| a transparency leaf commits to the signed event | to the whole record, with both certificates; a rotation adds one |
+
+**What calling a key stolen does not do yet.** The time is signed, kept and listed, and no reader compares a record's date with it:
+[what-is-proven.md](../operations/what-is-proven.md#what-a-stolen-revocation-does-not-do-yet).
+
+**Who is affected.** Whoever rotates or revokes a node's key, in code or over HTTP.
+
+**Will the compiler tell me?** **Yes** for the Rust items. **No** for the route, which refuses by name, and **no** for what ends with a
+replaced key.
+
+- ***Check:*** `cargo test --lib --features tls,compliance,gateway -- revocation_tests signed_stamps a_replaced_key_signs_no_more_live_writes`;
+  `cargo test --features cli,tls,compliance,gateway --test cli_json identity`.
+- **Code:** `src/agent/revocation_record.rs` (`SignedRevocation`), `src/agent/revocation.rs` (`EndedKeys`, `retire_replaced`,
+  `revoke_key`), `src/agent/signed_stamps.rs`, `mycelium-core/src/removal.rs` (`KeyEnd`), `src/identity_cli.rs`.

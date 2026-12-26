@@ -101,6 +101,10 @@ pub struct TransportBounds {
     /// them is one their node has revoked (post-360 plan row Q) — a compromised key still in use, or a
     /// record signed before the revocation replayed. `GET /stats` `kv_revoked_key_refused`.
     pub kv_revoked_key_refused: AtomicU64,
+    /// The same, under a key its node **retired** when it replaced it and never called stolen: the last frames before a
+    /// rotation can arrive after the record that ends their key, and their content comes with the next state pull.
+    /// `GET /stats` `kv_retired_key_refused`.
+    pub kv_retired_key_refused: AtomicU64,
     /// Inbound KV entries whose stamp was **beyond this node's drift bound** (`max_clock_drift_ms`),
     /// one counter per door ([`StampDoor`]) — external-critique plan CR13, step 1. **Detection, not
     /// prevention**: the entry is applied, forwarded and written to the WAL exactly as before; the

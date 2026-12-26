@@ -1,6 +1,8 @@
 # Revocation authority — who may revoke a node's key, and which of its keys verify
 
-**Status:** rev 3, 2026-10-12, **implemented** on PR #616 (post-360 plan row Q, `docs/plans/post-360-hardening.md`).
+**Status:** rev 4, 2026-12-26, **implemented** for 3.0: the record, its two kinds and the cut-off (§2.2, §2.3), and a node that
+retires its own replaced keys (§2.4). Rev 3 (2026-10-12) was built on PR #616 (post-360 plan row Q,
+`docs/plans/post-360-hardening.md`); §8 to §13 are its record, and name forms rev 4 replaced.
 
 **History.**
 - **Rev 1 (`9209d44e`)** was narrowed by a design review.
@@ -10,7 +12,8 @@
   reviewer can check it.
 
 The code is canon:
-- `src/agent/revocation.rs` holds the fold;
+- `src/agent/revocation.rs` holds the fold, and `src/agent/revocation_record.rs` the record;
+- `src/agent/signed_stamps.rs` holds the highest stamp a node has signed;
 - `mycelium-core/src/removal.rs` (`KeyStanding`) and `mycelium-core/src/context.rs` (`trusted_keys`) hold what every
   verifier reads;
 - `mycelium-core/src/tls.rs` (`cert_identity`, `verify_member_cert`, `generate_node_cert`) handles the certificates.
@@ -58,7 +61,7 @@ for an old key has a new serial and the same first issue, so it never lifts the 
 
 **Anchored versus legacy.**
 - A node with a valid record is **anchored**. Its trusted keys are **exactly its anchored keys that it has not
-  revoked**. None of the following verifies for it:
+  ended**. None of the following verifies for it:
   - a bare key;
   - a poisoned key;
   - a first-sighted key;
@@ -75,13 +78,17 @@ for an old key has a new serial and the same first issue, so it never lifts the 
 
 ### 2.1 Successor-only, by certificate
 
-A revocation of key P for node N, signed by S, **counts iff** S is an anchored key of N, and either:
-- P is not anchored, or
-- S's certificate was issued **strictly after** P's.
+A revocation of key P for node N, signed by S, **counts iff** all of this holds:
+- the record is signed by S's key **pair** (`identity/revocation`, `docs/reference/signatures.md`);
+- the certificate it carries for each of S and P is one the fleet CA made and endorsed for N, **judged as of its own issue**. So it
+  counts also after either certificate has ended: a revocation has to outlast the key it ends, and the certificate of the key
+  that signed it says nothing about that. Where a certificate it carries is not under this node's roots, one this node keeps for
+  the same key stands in;
+- S was first certified **strictly after** P.
 
 Authority flows only to the past:
 - A thief holding an old key cannot revoke a newer one. This answers #616 review finding 3.
-- A key with no standing cannot revoke anything. This answers P1 and P2.
+- A key the CA never certified for N cannot revoke anything, and none can be revoked. This answers P1 and P2.
 - A node that rotates outranks every older key. `rotate_identity` mints the new key's certificate through
   `generate_rotation` → `generate_node_cert`, now with the URI SAN.
 - A CA re-issue outranks every older key too.
@@ -97,20 +104,47 @@ Authority flows only to the past:
 
 ### 2.2 The record
 
-A revocation record:
-- **Path:** `sys/revocation/{N}/{P-hex}/{S-hex}`, keyed `(P, S)`, so a thief's later write or a tombstone never
-  replaces the owner's (critical attack 1).
-- **Body:** the **v1 `SignedRevocation` bytes unchanged**, followed by a marker and a trailer. The trailer carries the
-  revoker, the certificates of S and of P (when held), and S's signature over the event and all of these, under
-  `mycelium.identity/revoke/2`.
-- **Self-contained:** the fold judges it from the certificates it carries. Hiding N's certificate records cannot stop
-  it counting at a late joiner (P5, attack 4).
-- **2.32 nodes:** a 2.32 node decodes the prefix (`serde_fixint::from_slice` ignores trailing bytes, `serde_fixint.rs`)
-  and judges it by its old rule.
-- **v1 records** at the old path `sys/revocation/{N}/{P-hex}` are judged by §2.1. The signer is whichever anchored key
-  of N the record's signature verifies under.
-- **Checked before any signature:** the path's N and P, and S for v2, must equal the body's. Otherwise the record is
-  dropped.
+- **Path:** `sys/revocation/{N}/{P-hex}/{S-hex}/{kind}`. S is in it, so a thief's later write or a tombstone never replaces the
+  owner's (critical attack 1). The kind is in it, so calling a retired key stolen leaves both records standing, and a reader
+  that sees them in either order ends with the same answer.
+- **What S signs:** the node, its own stamp, P, the kind, the cut-off, a reason, and the hash of each certificate record.
+- **What it carries:** both certificate records. One without P's cannot be read as a revocation: rank could not be shown.
+- **Size:** about 15 KB, of which the two certificate records are 11.4 KB and the signature 3.4 KB.
+- **Checked before any signature:** its length, that it is encoded in the one way, that the path and the certificates are the ones
+  the signed part names, and that the cut-off is not after its own stamp.
+
+### 2.3 Two kinds, and the cut-off
+
+Both kinds end P at once for **live use**: a write, a vote, a call, a grant, a role, a fact or a handshake under it is refused
+wherever the record has arrived. They differ in what they say about the past.
+
+| | `retired` | `stolen` |
+|---|---|---|
+| Who writes it | the node, by itself (§2.4) | the node, because a person said so |
+| The cut-off | not below anything P signed | the last moment P was certainly safe; **required**, with no default |
+| History signed by P | stays N's (`CoreCtx::history_keys`) | no longer verifies |
+| Refused frames | `kv_retired_key_refused` | `kv_revoked_key_refused` |
+
+- **The earliest cut-off holds**, over all counted records of P, and separately over those that call it stolen
+  (`removal::KeyEnd`). "The last to arrive" would depend on the order. "The latest" would let whoever can sign a
+  revocation widen what a stolen key may keep.
+- **What the cut-off does in this release:** it is signed, kept, compared and shown (`GET /gateway/identity/revoked`). No reader
+  yet judges a record by its date against it: see §6.
+
+### 2.4 A replaced key retires
+
+A newer certificate does not end an older key. Before rev 4 a rotated key stayed good for every live use until its certificate
+ended. Now the node writes the record itself:
+
+- **at the cut-over of `rotate_identity`**, after the last signature under the old key: the cut-off is the next tick of the clock;
+- **at its first start under a new key**, for each older key the CA certified for it that no record has ended.
+  - Under `[persistence]` the old key's certificate and the highest stamp it signed are in
+    `{persistence}/identity/signed-stamps.jsonl`. The cut-off is that stamp, whatever the clock says now.
+  - Without it the certificate comes back from a peer, and the cut-off is the time the record is written.
+
+A node that cannot find the old certificate cannot write the record. The old key then stays good until its certificate ends.
+
+**A node whose own records say its key has ended refuses to start.** So after a rotation the old key file cannot be put back.
 
 ## 3. The fold, the journal and hiding
 
@@ -130,12 +164,16 @@ A revocation record:
   in-process.
 
 **Restart, hiding, and the journal:**
-- Every revocation this node counts is appended to a node-local journal: `{persistence}/identity/revocations.journal`,
+- Every revocation that tells this node something new (a key not ended before, or an earlier cut-off) is appended to a
+  node-local journal: `{persistence}/identity/revocations.journal`,
   using `src/agent/journal.rs` (fsynced, with torn-tail repair). The fold reads it at start.
 - So a revocation hidden while the node was down still counts after its restart. The records carry their
   certificates, so the anchors come back with them.
-- The journal is bounded: 64 counted revocations per node and 65 536 in all.
-- **When a node's budget is full, that node is saturated and fails closed:** it trusts only S*. The saturation is
+- **It is bounded by bytes:** 256 MiB of revocations and 256 MiB of kept certificates, counted at each record's greatest length. For a
+  key at most two records are kept: the one with the earliest cut-off, and the one with the earliest that calls it stolen. A
+  superseded one leaves the file when it is rewritten, and not before its successor is on disk.
+- **Per node, 64 ended keys.** Past that the oldest *retired* one is forgotten: 64 newer keys keep it out of the 16 this node trusts.
+  **A stolen key is never forgotten:** a node with 64 of them is saturated and fails closed, trusting only S*. The saturation is
   journaled and counted (`revocation_journal_refused`).
 - A node without persistence has no journal. Its residual is stated in §6.
 
@@ -147,23 +185,13 @@ A revocation record:
   - periodically;
   - with a fresh HLC, so it wins LWW.
 
-## 4. Upgrade: re-anchoring, and the window
+## 4. Live keys and history
 
-- **Dev posture.** A development-posture node re-issues its own certificate, with the URI SAN, for its current key at
-  every start. `load_or_generate` re-signs with the on-node CA, as it always did. At start the node then adopts its own
-  revocations:
-  - each v1 record it can show it wrote (signed by a key in its own history, revoking a key in that history, never
-    its current key) is re-issued as a v2 record under its current, anchored key;
-  - it counts by §2.1 (the revoked key is older, or has no standing).
-- **Secure posture.** The operator's required re-issue (`mycelium tls issue`) does the same once the node starts with
-  the new certificate.
-- **The window, stated.** Until N is re-anchored, no revocation of N's keys counts at an upgraded node, so **keys N
-  revoked before the upgrade verify again there**. A 2.32 node still applies its old rule. The guarantee
-  `id.revocation_authority` reports `not_configured` until the node runs a URI-SAN certificate issued off-node.
+- 3.0 reads no 2.x revocation, and no other form than §2.2's: a fleet is founded anew (`docs/guide/deprecations.md` §268).
 - **Two key sets: live and history** (the final review's finding 1). After N is re-anchored, a key of N that
   never had a URI-SAN certificate (one retired before the upgrade) no longer verifies anything **live** for N: a
   write, a role claim, a caller envelope, a consensus message. **History** verifies under a separate, verify-only
-  set — every key held for N minus the keys N revoked (`CoreCtx::history_keys`) — read by audit-chain recovery,
+  set — every key held for N minus the keys N called stolen (`CoreCtx::history_keys`) — read by audit-chain recovery,
   verification and pruning; knowledge records keep attribution under it, though not present standing. So a
   chain sealed under a pre-upgrade key still verifies and its genesis is never re-sealed. The owner republishes the
   certificate record of every key it holds, not only its current one.
@@ -179,16 +207,12 @@ A revocation record:
 - writes verified before the revocation arrived (detection, not prevention);
 - a connection already open when the revocation is counted (its signed frames are refused one by one).
 
-**The mTLS handshake** (row Q's follow-up, 2.35.0): both sides refuse a certificate whose key its owner
-revoked by a revocation this node **counted** (`mycelium-core/src/tls.rs`, `refuse_if_revoked`;
-`NodeStanding::counted`, `KeyStanding::is_counted_revoked`) — judged while the key was anchored for the owner, and kept
-for good after (across a restart, through the journal under `[persistence]`, 64 per node), so neither the newest-16 cap on anchored keys nor saturation lets a long-revoked key back in. The owner
-is the node the URI SAN names or, for a URI-less certificate, the node that counted a revocation of its key. Counted
-revocations only: a node's revocation may name a key without standing for it, so reading those would let one member refuse
-another's handshakes, and a provisional revocation would cut a freshly rotated node off until its certificate record
-arrives — which is also why the handshake checks *revoked*, not *distrusted*. A key that never had a certificate record
-naming its node is refused at every signature check but not at the handshake. The mesh does not resume TLS sessions,
-since a resumed session re-runs no verifier.
+**The mTLS handshake** refuses, on both sides, a certificate whose key its owner has ended by a revocation this node counted
+(`mycelium-core/src/tls.rs`, `refuse_if_revoked`; `NodeStanding::ended`), and goes on doing so for good (across a restart, through
+the journal under `[persistence]`), so neither the newest-16 cap on anchored keys nor saturation lets a long-ended key back in. The owner
+is the node the URI SAN names or, for a URI-less certificate, the node that revoked its key. It checks *revoked*, not
+*distrusted*: a node that has just rotated connects before its certificate record is everywhere. The mesh does not resume TLS
+sessions, since a resumed session re-runs no verifier.
 
 ## 6. Limits, stated where operators read
 
@@ -201,7 +225,16 @@ The following limits are stated in the `rotate_identity_on_compromise` / `revoke
   - The future bound stops "for ever", not "now".
   - CA compromise is the same in any posture.
 - **In the secure posture rotation cannot run.** Recovery is re-issue only.
-- **Retired keys still verify until revoked.** A rotation alone is hygiene.
+- **The cut-off is recorded and not yet applied to dates.** Until the readers that compare are built:
+  - values a `stolen` key wrote stay in the store, before the cut-off and after it;
+  - a stolen key's whole history stops verifying, what it signed before the theft included;
+  - what a *retired* key signs into history after its cut-off is not told from what it signed before.
+- **A cut-off set after the theft** leaves what a thief signed before it looking honest. Nothing can show it, so the command
+  asks for the time and says to give an early one.
+- **A thief with a node's current key** can end that node's older keys, with any cut-off, and so discredit their history.
+- **Where the retirement has not arrived**, a replaced key stays good until its certificate ends.
+- **A change of roots:** a revocation shows certificates under the CA of its time. A node that joins after a succession has narrowed the
+  roots, and keeps no certificate for those keys, does not count it.
 - **Unsigned `Data` and anti-entropy are not covered.**
 - **A node with a legacy certificate is not protected.** No revocation of its keys counts at upgraded nodes, and its
   keys are judged as before row Q, including TOFU and proofs-off poisoning.
@@ -211,21 +244,18 @@ The following limits are stated in the `rotate_identity_on_compromise` / `revoke
 ## 7. Cost
 
 - **Parse before verifying.** A path that disagrees with its body is dropped with no signature check.
-- **Bounded work per revoked key.**
-  - At most 8 records per revoked key are considered: those naming the newest-issued anchored revoker first, then v1
-    records.
-  - A v1 record is tried against at most 16 anchored keys.
-- **Bounded work per node.** At most 16 anchored keys per node, newest issuance first. Records beyond the bounds are
-  skipped and counted (`identity_records_over_cap`), and never by key bytes an attacker chooses (attack 8).
-- **Records for a key nobody holds.** A revocation of a key with no standing that is not held for the node is judged
-  like any other. It costs one CA chain check per carried certificate and at most 8 records per key. That is the
-  bound.
+- **Each record is checked once.** What the signature and the certificates said is remembered by the hash of the path and the bytes,
+  under the roots of the time, so a record seen again costs a hash.
+- **At most 64 records per node are checked for the first time in one fold**, those a known key signed before the others. The next
+  fold goes on where this one stopped. So a pile of junk delays a genuine record, and does not hide it
+  (`identity_records_over_cap` counts what was put off).
+- **At most 16 anchored keys per node,** newest first issue first.
 - **Not done, and stated:** the fold walks every node with records on each change (coalesced by single-flight). It
   does not recompute only the node that changed. The work is bounded per node by the caps above.
 
 ## 8. Test plan, as built
 
-The failing-first runs were on a `git archive` of `e5c2c27e`, with its own target dir and touched sources. Results:
+(Rev 3.) The failing-first runs were on a `git archive` of `e5c2c27e`, with its own target dir and touched sources. Results:
 
 | Test | Status | On `e5c2c27e` |
 |---|---|---|
