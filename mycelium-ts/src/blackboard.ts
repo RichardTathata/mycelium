@@ -1,3 +1,4 @@
+import { refusal } from "./refusal";
 import { DEFAULT_TIMEOUT_MS, authHeaders, baseUrl, resolveToken, type ClientOptions } from "./auth";
 import type { CausalOptions } from "./types";
 import { withCausal } from "./wire";
@@ -69,7 +70,7 @@ export class Blackboard {
       signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify({ ns: this.ns, attributes, payload_b64: toB64(payload) }),
     });
-    if (!r.ok) throw new Error(`blackboard post failed: ${r.status}`);
+    if (!r.ok) throw await refusal("blackboard post", r);
     return ((await r.json()) as { id: number }).id;
   }
 
@@ -81,7 +82,7 @@ export class Blackboard {
       signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify({ ns: this.ns, eq, present }),
     });
-    if (!r.ok) throw new Error(`blackboard read failed: ${r.status}`);
+    if (!r.ok) throw await refusal("blackboard read", r);
     const body = (await r.json()) as { facts: { id: number; attributes: Record<string, string>; payload_b64: string }[] };
     return body.facts.map(decodeFact);
   }
@@ -98,7 +99,7 @@ export class Blackboard {
       signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify(withCausal({ ns: this.ns, eq, present }, causal)),
     });
-    if (!r.ok) throw new Error(`blackboard claim failed: ${r.status}`);
+    if (!r.ok) throw await refusal("blackboard claim", r);
     const body = (await r.json()) as { claimed: boolean; fact?: { id: number; attributes: Record<string, string>; payload_b64: string } };
     return body.claimed && body.fact ? decodeFact(body.fact) : null;
   }
@@ -112,7 +113,7 @@ export class Blackboard {
       body: JSON.stringify({ ns: this.ns, id }),
     });
     if (r.status === 404) throw new BlackboardNotFoundError(id);
-    if (!r.ok) throw new Error(`blackboard ack failed: ${r.status}`);
+    if (!r.ok) throw await refusal("blackboard ack", r);
   }
 
   /** Release a claim: the fact returns to claimable. */
@@ -124,13 +125,13 @@ export class Blackboard {
       body: JSON.stringify({ ns: this.ns, id }),
     });
     if (r.status === 404) throw new BlackboardNotFoundError(id);
-    if (!r.ok) throw new Error(`blackboard release failed: ${r.status}`);
+    if (!r.ok) throw await refusal("blackboard release", r);
   }
 
   /** Live `[available, inflight]` counts for the board. */
   async depth(): Promise<[number, number]> {
     const r = await fetch(`${this.baseUrl}/gateway/bb/depth?ns=${encodeURIComponent(this.ns)}`, { headers: this.auth, signal: AbortSignal.timeout(this.timeoutMs) });
-    if (!r.ok) throw new Error(`blackboard depth failed: ${r.status}`);
+    if (!r.ok) throw await refusal("blackboard depth", r);
     const body = (await r.json()) as { available: number; inflight: number };
     return [body.available, body.inflight];
   }

@@ -29,6 +29,23 @@ rust tests/model.rs::model::with_votes_to_proposer_a_slot_is_reused_after_a_rele
 rust src/lib.rs::mycelium::lib_tests::probe_constructing_an_agent_takes_milliseconds_not_a_minute — a wall-clock probe of first-launch page-in, which depends on the volume, not the code
 rust src/lib.rs::mycelium_core::persistence::durability_tests::regenerate_golden_fixture_fixint_v1 — writes the checked-in fixture; running it in CI would rewrite what the replay test checks
 
+# A primary back empty before its mirror promotes hides what the mirror holds (#1181, in design): these assert the wanted
+# behaviour and fail until it is built. The two board tests under `Auto` pass, and are too slow for CI.
+rust tests/mirror_sync_faults.rs::mirror_sync_faults::a_crashed_primary_without_a_log_leaves_its_items_served — #1181, #[ignore]: fails until its fix
+rust tests/mirror_sync_faults.rs::mirror_sync_faults::a_stopped_primary_without_a_log_leaves_its_items_served — #1181, #[ignore]: fails until its fix
+rust tests/mirror_sync_faults.rs::mirror_sync_faults::a_primary_whose_log_was_lost_leaves_its_items_served — #1181, #[ignore]: fails until its fix
+rust tests/mirror_sync_faults.rs::mirror_sync_faults::a_crashed_auto_primary_without_a_log_leaves_its_items_served — #1181, #[ignore]: fails until its fix
+rust tests/mirror_sync_faults.rs::mirror_sync_faults::a_stopped_auto_primary_without_a_log_leaves_its_items_served — #1181, #[ignore]: fails until its fix
+rust tests/mirror_sync_faults.rs::mirror_sync_faults::a_configured_primary_back_after_the_promotion_does_not_hide_the_items — #1181, #[ignore]: fails until its fix
+rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_crashed_primary_without_a_log_leaves_its_facts_served — #1181, #[ignore]: fails until its fix
+rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_stopped_primary_without_a_log_leaves_its_facts_served — #1181, #[ignore]: fails until its fix
+rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_primary_whose_log_was_lost_leaves_its_facts_served — #1181, #[ignore]: fails until its fix
+rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_crashed_auto_primary_without_a_log_leaves_its_facts_served — #1181, #[ignore]: passes, 50 to 70 s at the default interval
+rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_stopped_auto_primary_without_a_log_leaves_its_facts_served — #1181, #[ignore]: passes, 50 to 70 s at the default interval
+rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_configured_primary_back_after_the_promotion_does_not_hide_the_facts — #1181, #[ignore]: fails until its fix
+rust src/lib.rs::mycelium_tuple_space::store::tests::a_lease_expiring_during_a_sync_drops_no_item — #1181, #[ignore]: fails until its fix
+rust src/lib.rs::mycelium_tuple_space::store::tests::a_mirror_past_the_head_of_a_shorter_log_is_not_told_it_is_done — #1181, #[ignore]: fails until its fix
+
 # Illustrative fragments in module docs (`rust,ignore`): they show registration order against an agent
 # the snippet does not construct.
 rust doc:mycelium_agentfacts::mycelium-agentfacts/src/http.rs - http (line *) — illustrative fragment, not a program

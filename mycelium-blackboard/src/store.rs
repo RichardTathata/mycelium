@@ -24,6 +24,7 @@ use crate::wal::{Replayed, Tombstones, WalRecord, WalWriter};
 thread_local! {
     static COMPACT_BETWEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+use crate::rpc::{check_attributes, fact_len, MAX_FACT_BYTES};
 use crate::{BlackboardError, Fact, Predicate};
 
 /// The last base [`fresh_id_base`] handed out in this process, so two stores created in the same
@@ -143,12 +144,17 @@ pub(crate) enum PostOutcome {
     Refused,
 }
 
-/// What a mirror needs from a primary's snapshot, read under one lock (ER6): the live facts, the
-/// id the primary issues next, and the acked ids it remembers as sorted runs.
+/// One page of what a mirror needs from its primary, read under one lock (ER6, #1180): live facts in id order, then
+/// either where the next page starts, or — on the last page only — the id the primary issues next and the acked ids it
+/// remembers as sorted runs. On the last page, because an ack between two pages must be named after the fact went out.
+#[derive(Default)]
 pub(crate) struct MirrorSnapshot {
     pub(crate) facts: Vec<Fact>,
+    pub(crate) more: Option<u64>,
     pub(crate) next_id: u64,
     pub(crate) acked: Vec<(u64, u32)>,
+    /// `(id, encoded size)` of the facts no frame can carry, passed over.
+    pub(crate) oversized: Vec<(u64, usize)>,
 }
 
 /// Live depth snapshot for one board.
@@ -267,6 +273,7 @@ impl BoardStore {
     }
 
     pub fn post(&self, attributes: BTreeMap<String, String>, payload: Bytes) -> Result<u64, BlackboardError> {
+        check_attributes(&attributes)?;
         if let Some(high_watermark) = self.high_watermark {
             // One short lock for the count, released before the WAL append (row 27 stays a leaf).
             // The check and the insert are not one step: a self-imposed bound, not a hard one.
@@ -308,6 +315,7 @@ impl BoardStore {
     /// bring back a completed fact (ER6). An ack that lands between the check and the insert wins:
     /// the fact is not inserted and an `Ack` follows its `Post` in the log.
     pub fn post_with_id(&self, id: u64, attributes: BTreeMap<String, String>, payload: Bytes) -> Result<(), BlackboardError> {
+        check_attributes(&attributes)?;
         self.apply_with_id(id, attributes, payload).map(|_| ())
     }
 
@@ -547,18 +555,50 @@ impl BoardStore {
         Ok(())
     }
 
-    /// The mirror's sync source (ER6): every live fact, the next id, and the remembered acked ids,
-    /// under one lock — `next_id` read after the facts, so it is past every id they name.
-    pub(crate) fn mirror_snapshot(&self) -> MirrorSnapshot {
+    /// The mirror's sync source (ER6): the live facts from id `from`, up to `max_bytes` of them encoded and never fewer
+    /// than one (#1180). A fact is found whether it is claimable or claimed, so a claim or a release between two pages
+    /// hides nothing; ids only grow, so a post between two pages is on a later one.
+    pub(crate) fn mirror_snapshot(&self, from: u64, max_bytes: usize) -> MirrorSnapshot {
         let g = self.inner.lock();
-        let facts = g.available.values().cloned().chain(g.inflight.values().map(|i| i.fact.clone())).collect();
+        let claimed = g.inflight.values().map(|i| &i.fact).filter(|f| f.id >= from);
+        let mut live: Vec<&Fact> = g.available.range(from..).map(|(_, f)| f).chain(claimed).collect();
+        live.sort_unstable_by_key(|f| f.id);
+        let mut page = MirrorSnapshot::default();
+        let (mut bytes, mut after) = (0, from);
+        for f in live {
+            let len = fact_len(f);
+            if len > MAX_FACT_BYTES {
+                page.oversized.push((f.id, len));
+            } else if !page.facts.is_empty() && bytes + len > max_bytes {
+                page.more = Some(f.id);
+                return page;
+            } else {
+                bytes += len;
+                page.facts.push(f.clone());
+            }
+            after = f.id + 1;
+        }
         let acked = g.tombstones.ranges();
-        drop(g);
-        MirrorSnapshot { facts, next_id: self.next_id.load(Ordering::Relaxed), acked }
+        // The acked ids go on a page of their own when they do not fit behind these facts.
+        if !page.facts.is_empty() && bytes + acked.len() * 12 > MAX_FACT_BYTES {
+            page.more = Some(after);
+            return page;
+        }
+        // Read after the facts, so it is past every id they name.
+        page.next_id = self.next_id.load(Ordering::Relaxed);
+        page.acked = acked;
+        page
+    }
+
+    /// The live facts no frame can carry (#1180): no mirror holds them, so the digest a mirror compares leaves them out.
+    pub(crate) fn oversized_ids(&self) -> std::collections::HashSet<u64> {
+        let g = self.inner.lock();
+        let claimed = g.inflight.values().map(|i| &i.fact);
+        g.available.values().chain(claimed).filter(|f| fact_len(f) > MAX_FACT_BYTES).map(|f| f.id).collect()
     }
 
     /// The live-set digest (ER6 PR B): how many live facts, and the xor of each id's
-    /// [`digest_mix`], skipping `exclude` (a mirror's unvouched facts).
+    /// [`digest_mix`], skipping `exclude` (a mirror's unvouched facts, a primary's oversized ones).
     pub(crate) fn live_digest(&self, exclude: &std::collections::HashSet<u64>) -> (u64, u64) {
         let g = self.inner.lock();
         let mut count = 0u64;

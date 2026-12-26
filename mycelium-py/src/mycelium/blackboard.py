@@ -41,7 +41,7 @@ from typing import Optional
 import httpx
 
 from ._causal import with_causal
-from ._pool import ClientPool, PoolOwner, base_url
+from ._pool import ClientPool, PoolOwner, base_url, raise_for_refusal
 
 
 class BlackboardNotFoundError(Exception):
@@ -74,7 +74,7 @@ class Blackboard(PoolOwner):
                 "attributes": attributes,
                 "payload_b64": base64.b64encode(payload).decode(),
             })
-        r.raise_for_status()
+        raise_for_refusal(r)
         return int(r.json()["id"])
 
     async def read(
@@ -87,7 +87,7 @@ class Blackboard(PoolOwner):
             r = await c.post("/gateway/bb/read", json={
                 "ns": self._ns, "eq": eq or {}, "present": present or [],
             })
-        r.raise_for_status()
+        raise_for_refusal(r)
         return [_decode_fact(f) for f in r.json()["facts"]]
 
     async def claim(
@@ -102,7 +102,7 @@ class Blackboard(PoolOwner):
             r = await c.post("/gateway/bb/claim", json=with_causal({
                 "ns": self._ns, "eq": eq or {}, "present": present or [],
             }, correlation, parent))
-        r.raise_for_status()
+        raise_for_refusal(r)
         body = r.json()
         if not body.get("claimed"):
             return None
@@ -114,7 +114,7 @@ class Blackboard(PoolOwner):
             r = await c.post("/gateway/bb/ack", json={"ns": self._ns, "id": fact_id})
         if r.status_code == 404:
             raise BlackboardNotFoundError(f"unknown claim id {fact_id}")
-        r.raise_for_status()
+        raise_for_refusal(r)
 
     async def release(self, fact_id: int) -> None:
         """Release a claim: the fact returns to claimable (the abort path)."""
@@ -122,13 +122,13 @@ class Blackboard(PoolOwner):
             r = await c.post("/gateway/bb/release", json={"ns": self._ns, "id": fact_id})
         if r.status_code == 404:
             raise BlackboardNotFoundError(f"unknown claim id {fact_id}")
-        r.raise_for_status()
+        raise_for_refusal(r)
 
     async def depth(self) -> tuple[int, int]:
         """Live ``(available, inflight)`` counts for the board."""
         async with self._pool.asy() as c:
             r = await c.get("/gateway/bb/depth", params={"ns": self._ns})
-        r.raise_for_status()
+        raise_for_refusal(r)
         body = r.json()
         return int(body["available"]), int(body["inflight"])
 

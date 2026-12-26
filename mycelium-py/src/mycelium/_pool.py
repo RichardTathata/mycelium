@@ -163,6 +163,23 @@ def whole_seconds(secs: float, *, floor: int = 1, name: str = "timeout_secs") ->
     return whole
 
 
+def raise_for_refusal(resp: httpx.Response) -> None:
+    """``raise_for_status``, with the reason the node gave (a payload's limit, for one) in the message."""
+    try:
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as e:
+        reason: Any = resp.text
+        try:
+            body = resp.json()
+            if isinstance(body, dict) and isinstance(body.get("error"), str):
+                reason = body["error"]
+        except ValueError:
+            pass  # not JSON: shown as it is
+        if not reason:
+            raise
+        raise httpx.HTTPStatusError(f"{e}\n{reason[:500]}", request=e.request, response=e.response) from None
+
+
 def bracket_host(host: str) -> str:
     """An IPv6 literal in brackets (``::1`` → ``[::1]``); anything else unchanged."""
     if ":" in host and not host.startswith("["):
