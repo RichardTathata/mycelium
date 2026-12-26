@@ -2,8 +2,9 @@
 
 ## What it is
 
-Under `tls` each node has an identity key, published with its key history and a proof in one sealed KV record, and
-peers reject an identity entry they cannot authenticate (on by default). A node moves to a fresh key and revokes the
+Under `tls` each node has an identity key, and the fleet CA's certificate for it, published as a record that names the node. A
+peer trusts the key for that reason alone: a key found in any other identity record is trusted for nothing. A **fleet** has an
+id, which its CA carries, and nodes of two fleets do not peer. A node moves to a fresh key and revokes the
 old one; a revocation counts only when a newer certificate the fleet CA issued for that node signs it, and once it
 gossips every verifier of the node's keys — KV writes, consensus, the audit chain, caller envelopes, the handshake —
 refuses the revoked key. An operator can remove a member outright, naming every key it held. All of it rests on the
@@ -22,8 +23,11 @@ The proofs are on by default on a [mesh with mTLS](mesh-mtls.md); the CA key com
 certificate where the CA key is. The two-domain scaffold's
 [`kitchen-gw.toml`](../../templates/two-domains/nodes/kitchen-gw.toml), which CI's two-domains job starts, does both.
 
-- [`require_identity_proofs`](../reference/configuration.md#require_identity_proofs): `true` by default; `false`
-  re-admits only a pre-2.3.0 node, and is inert without `[tls]`.
+- `mycelium tls ca` founds the fleet and prints its id; [`fleet_id`](../../src/agent/mod.rs) returns it in code. `mycelium tls
+  show` lists what is in a certificate directory. Only a CA it made is taken: one from a 2.x release or another tool, and a 2.x key
+  file, refuse the start by name ([`deprecations.md` §268](../guide/deprecations.md#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)).
+- [`require_identity_proofs`](../reference/configuration.md#require_identity_proofs): `true` by default. It decides which keys
+  enter a node's *history*, which audit verification reads, and is inert without `[tls]`.
 - [`tls`](../reference/configuration.md#tls) with `cert_pem` and `key_pem` from `mycelium tls issue`: no `ca-key.pem`
   in the node's directory, and a certificate naming the node by URI, which revocation authority needs.
 - With the CA key off the node, a node cannot rotate in place: [`rotate_identity`](../../src/agent/mod.rs) re-signs
@@ -35,8 +39,8 @@ certificate where the CA key is. The two-domain scaffold's
 - [`with_membership_authorities`](../../src/agent/membership_ops.rs) and
   [`offer_member_removal`](../../src/agent/membership_ops.rs): an operator's signed
   [`MemberRemoval`](../../src/membership.rs), refused at the handshake once seen. Each refused handshake is counted by
-  reason — `removed`, and beside it the other mesh refusals `no_identity_key`, `unreadable_names`, `client`, `consent`
-  and `revoked` — as `mesh_handshakes_refused` / `mesh_handshakes_refused_by_reason` on
+  reason — `removed`, and beside it the other mesh refusals `no_identity_key`, `unreadable_names`, `client`, `consent`,
+  `revoked` and `other_fleet` — as `mesh_handshakes_refused` / `mesh_handshakes_refused_by_reason` on
   [`/stats`](../operations/observability.md#reading-stats) and `gossip_mesh_handshakes_refused_total{reason}`. A removed
   member's frames that still reach a node — on a session it opened before its removal, until the removal closes it (a
   short window: that session's next frame, counted in `sessions_closed_by_removal`); otherwise on a session without TLS;
@@ -48,7 +52,7 @@ certificate where the CA key is. The two-domain scaffold's
 - `ca_cert_pem` names **one** certificate, the fleet CA's: a file of two is refused at start by name (2.41.0,
   [`deprecations.md` §111](../guide/deprecations.md)). `mycelium tls ca` gives the CA a subject naming the fleet and
   its generation, and every issuer writes that subject as a certificate's issuer, so a certificate from another
-  fleet is refused as `UnknownIssuer`
+  fleet is refused as `other_fleet`
   ([cert rotation § Succeeding the fleet CA](../operations/cert-rotation.md#succeeding-the-fleet-ca-identity-and-lifecycle-i2--what-this-release-has-and-what-it-does-not-yet)).
 
 ## See it work
@@ -60,6 +64,11 @@ which needs two processes and lives in the Docker suites.
 
 ## What it guarantees, and what it does not
 
+- **No key without a certificate:** `a_node_seen_first_in_a_bare_identity_record_has_no_trusted_key` and
+  `a_node_over_a_2x_ca_or_key_does_not_start_and_doctor_says_the_same`, in
+  [`src/agent/fleet_profile_tests.rs`](../../src/agent/fleet_profile_tests.rs).
+- **Not covered:** a holder of the CA's key; a copy of the CA, which is the same fleet; the history of a node nobody here has met,
+  taken on first sight and read by audit verification alone.
 - **Guarantees:** [`id.proofs_required`](../reference/guarantee-catalogue.md#id.proofs_required),
   [`id.ca_key_off_node`](../reference/guarantee-catalogue.md#id.ca_key_off_node) and
   [`id.revocation_authority`](../reference/guarantee-catalogue.md#id.revocation_authority).
@@ -67,10 +76,9 @@ which needs two processes and lives in the Docker suites.
   `rotate_identity`), and everything it judged under the old roots is judged again — and a certificate's expiry is
   judged while the node runs, as at a restart. An anchored key keeps its certificates — one per issuer, journaled under `[persistence]` — and
   leaves only when they fail the roots the node trusts now, never because its record left the store; a node left with
-  no anchor trusts nothing, never reverting to legacy — in-process and under `[persistence]`; without `[persistence]` a
-  restart forgets the dropped anchor, and with legacy open that peer is legacy again. A node whose every root is generation 1 or later (a CA's
-  `caGeneration`, under the registered arc `1.3.6.1.4.1.67762.2.1`; one under the retired documentation-PEN arc
-  `1.3.6.1.4.1.32473.2.1` is refused by name in every build, never read as generation 0) has no legacy class. Live mesh sessions
+  no anchor is trusted for nothing. A change to another fleet's CA is refused. A CA's `caGeneration` is under the registered arc
+  `1.3.6.1.4.1.67762.2.1`; one under the retired documentation-PEN arc `1.3.6.1.4.1.32473.2.1` is refused by name in every
+  build, never read as generation 0. Live mesh sessions
   are re-judged before their next frame and closed when the new roots refuse the peer (`sessions_closed_by_roots`).
 - **A CA commits to its successor, and a node pins that** (plan row I2, PR 2b-1; `deprecations.md` §120): on the
   issuer's host `mycelium tls commit --ca-dir <dir> --successor <dir>` mints the successor CA and writes
@@ -96,8 +104,7 @@ which needs two processes and lives in the Docker suites.
 - **Not built:** rotation in place under the off-node posture (recovery is re-issue); the CA key cannot be rotated,
   and its compromise is recovered by re-issue only — CA succession (plan row I2) has its reload path, its standing
   rules, the commitment and the pin in the library and nothing yet that changes a node's roots: the successor-signed
-  record, its phases under `succession/` (PRs 2b-2 to 2b-4) and `tls succeed` (PR 3) are I2's next PRs; a node whose
-  certificate predates row Q has no standing to revoke until it is re-issued; a removed member's gateway tokens are a
+  record, its phases under `succession/` (PRs 2b-2 to 2b-4) and `tls succeed` (PR 3) are I2's next PRs; a removed member's gateway tokens are a
   separate revocation ([cert rotation § Removing a member](../operations/cert-rotation.md#removing-a-member-an-operators-authority-c5)).
 - **Evidence:** the ledger rows
   [identity proofs required by default](../operations/what-is-proven.md#identity-proofs-required-default-so-member),

@@ -212,6 +212,7 @@ the notice.
 | 263 | Rust code that names `persisted` in a `ConsensusResult::Committed` pattern or builds the variant; an HTTP client of `POST /gateway/overlay/consistent/set` or `POST /gateway/consensus/cross_group_propose` that reads `"persisted"`; a Python caller of `CommitResult.persisted` or `if result:`; a TypeScript caller of `CommitResult.persisted` | 3.0.0 | the receipt: `cluster_propose_receipt`, `group_propose_receipt`, `cross_group_propose_receipt`, `exclusive_propose_receipt`; `"local_durability"`; `local_durability` / `on_disk`; `localDurability` | **Yes** in Rust and TypeScript; Python raises where the old name or the truth value is used; **no** for a raw HTTP client or plain JavaScript, where the field is absent ([§263](#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)) |
 | 264 | Rust code that calls `ExecutionAuthority::assess_arguments` or names `DigestForm`, `legacy_arguments_digest` or a `legacy_digest*` item; a dashboard on the three `legacy_digest_matches` fields of `GET /stats` | 3.0.0 | use the returned `Assessment` directly; drop the fields | **Yes** for Rust; no for `/stats` ([§264](#264-the-arguments-digest-used-before-2400-has-no-trace-left-in-the-api-300)) |
 | 265 | a node or fetcher that reads an AgentFacts document, board or stored field signed by 2.x; code that names `FactsForm`, `TraceDigestForm`, `signature_jcs_b64` or `signature_jcs`, or matches `TraceAdapterError` without a `_` arm; a tool that stores or joins `observation` record ids or parses their body; a dashboard on `mycelium_agentfacts_legacy_form_verified_total`; a holder of a trace anchor sealed by mycelium-reason 0.12.x; a publisher of a value nested past 122 levels; a signer whose document names, in `certification.publicKey`, a key other than the one it is served under, or that key in another encoding | 3.0.0 (#1104, #933) | upgrade every signer; publish each field again; read `verified_document` and `verified_value` without a form; watch `mycelium_agentfacts_records_refused_total{record}`; check an old anchor with the release that sealed it | **Yes** for the Rust items; **no** for what no longer verifies and for the metric ([§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104)) |
+| 268 | **every fleet with `[tls]`**: its CA, every node's key and certificate, every client's certificate and every consent key; a CA made with another tool; a node whose `ca_cert_pem` names a CA it holds no key for, without `cert_pem`; code that calls `sign_app`, `mint_ca_at` or `fleet_ca_subject`, or matches `HandshakeRefusal` or `CaCommitError` | 3.0.0 | make a new CA with `mycelium tls ca` and issue everything again under it ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12252,3 +12253,89 @@ release, or seal the run again.
 - **Code:** `mycelium-agentfacts/src/lib.rs` (`jcs_canonical`, `SignedFacts::verified_bytes`, `refused_records`),
   `src/crdt.rs` (`SignedField::verified_at`, `domain_facts`); `mycelium-reason/src/trace.rs` (`trace_digest`,
   `verify_anchor`), `src/knowledge.rs` (`observation`).
+
+## 268. A fleet has an id, and 3.0 takes only a CA and keys made for it (3.0.0)
+
+**What changes.** A 3.0 node, and every `mycelium tls` command, refuses a CA certificate, a CA key or a node key that a 2.x
+release made. There is no switch and no conversion: a 3.0 fleet is founded with a new CA, and every certificate is issued
+again under it.
+
+- **A CA carries its fleet's id.** `mycelium tls ca` makes two keys, Ed25519 and ML-DSA-65, and the id is the hash of the two.
+  The certificate carries the id and the second key in a new extension (`1.3.6.1.4.1.67762.2.2`,
+  [oid-arcs.md](../reference/oid-arcs.md)). A certificate whose id is not its own keys', or that was edited, is refused.
+- **A CA key file and a node key file hold two blocks**, the Ed25519 key and the ML-DSA-65 seed. A 2.x file holds 32 raw bytes
+  or one block, and is refused by name.
+- **A development node** (`[tls]` with `auto_cert_dir` alone) makes such a CA and key for itself, as before. Over a 2.x
+  directory it refuses to start.
+- **A node is trusted by its certificate record alone.** A key that arrived only in `sys/identity/` or
+  `sys/identity-signed/` is trusted for nothing, under any CA. `require_identity_proofs` still decides what enters a node's
+  *history* set, which audit verification reads.
+- **Two fleets' nodes refuse each other by name**: `other_fleet`, with the first 16 digits of both ids, in the log and in
+  `GET /stats` `mesh_handshakes_refused_by_reason`. The node that dials says so.
+- **A client's certificate comes with a small public file**, `client-<issuer>-<name>.json`: the principal and the fleet's id.
+- **A consent key has a new file name.** `mycelium dev consent` refuses the 2.x key, `consent_key_2x`, and leaves it there.
+
+**Nothing of yours is overwritten or deleted.** A refusal leaves the directory as it was. `tls ca` refuses a directory that
+holds a CA. `tls issue` replaces an issued key only with `--force`, and a 2.x key never.
+
+**What you do.** Stop the whole fleet: a 2.x node and a 3.0 node do not peer. On the host that keeps the CA's key, with the
+3.0 binary:
+
+```bash
+# 1. See what you have. Every 2.x CA and node key is listed as REFUSED; exit 1.
+mycelium tls show ./fleet-ca
+
+# 2. Found the fleet, in a NEW directory. It prints the fleet's id: write it down.
+mycelium tls ca --out ./fleet-ca-3
+
+# 3. Issue each node again, into a new directory. Leave out every node that was removed or whose key was revoked.
+mycelium tls issue --ca-dir ./fleet-ca-3 --node 10.0.0.7:7946 --out ./issued-3
+
+# 4. Issue each service's client certificate again, and publish it as before (POST /gateway/identity/client-cert).
+mycelium tls issue --ca-dir ./fleet-ca-3 --client forecaster --issuer fleet --out ./issued-3
+
+# 5. Check: every line names the one fleet, nothing is REFUSED; exit 0.
+mycelium tls show ./fleet-ca-3 && mycelium tls show ./issued-3
+```
+
+On each node, put `10_0_0_7_7946.cert.pem`, `10_0_0_7_7946.key.pem` and `./fleet-ca-3/ca-cert.pem` in a **new** certificate
+directory, point `[tls]` at them, and ask before you start:
+
+```bash
+mycelium doctor node.toml          # prints the refusal start() would give, or "would start"
+```
+
+A developer who approves grants makes a new consent key (`mycelium dev consent key`), has it certified under the new CA
+(`tls issue --client … --consent …`) and enrols it. **Nothing can tell that a public key somebody sends by hand is an old one**:
+ask for one made with 3.0.
+
+A development node: move its old `auto_cert_dir` away and start it.
+
+Every federation partner that pinned a gateway's key needs the new pin (`mycelium tls pin`).
+
+**A CA made with another tool is not taken.** The id is made from two keys that only `mycelium tls ca` makes together, so an RSA or
+ECDSA CA, or a company's intermediate CA, cannot be a fleet's root. Keep the fleet's CA for the mesh, and your company's
+certificate for what people see: `gateway_tls` serves any certificate you give it ([gateway-tls.md](../operations/gateway-tls.md)).
+
+**A node with `ca_cert_pem` and no CA key does not make a CA any more.** It founded a fleet of its own beside the CA it was
+told to trust. It now refuses to start and says to issue its certificate (`cert_pem`, `key_pem`).
+
+**A node with no `[tls]`** starts as before: no CA, no fleet id, nothing signed.
+
+| Rust, before | Now |
+|---|---|
+| `agent.sign_app(fleet, name, payload)` | `agent.sign_app(name, payload)`; the node's own fleet, `agent.fleet_id()` |
+| `mint_ca_at(dir, Option<u64>, generation)`, `fleet_ca_subject(u64, …)` | the fleet is a `FleetId`, given for a successor and never for a first CA |
+| a match on `HandshakeRefusal`, `CaCommitError` | `OtherFleet`; `OtherFleet`, `PredecessorProfile`, `SuccessorProfile` (both enums are `#[non_exhaustive]`) |
+
+**Who is affected.** Every fleet with `[tls]`. The wire version is not changed by this entry.
+
+**Will the compiler tell me?** **Yes** for the Rust items. **No** for the files: the start is refused, and says which file, why and
+what to type.
+
+- ***Check:*** `cargo test -p mycelium-core --features tls --test fleet_profile`;
+  `cargo test -p mycelium-core --features tls --lib -- cert_golden key_file`;
+  `cargo test --lib --features tls -- fleet_profile_tests tls_show`.
+- **Code:** `mycelium-core/src/tls/fleet_profile.rs` (`fleet_profile`, `first_fleet_id`), `mycelium-core/src/tls/key_file.rs`
+  (`PairKey`), `mycelium-core/src/tls.rs` (`root_profile`, `check_identity_files`, `roots_close_legacy`);
+  `src/agent/revocation.rs` (`hand_own_certificate`); `src/tls_show.rs`.

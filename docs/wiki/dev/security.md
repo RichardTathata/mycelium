@@ -255,9 +255,8 @@ it named is closed by the sealed record (2.14.0). What the default closes is the
 left: a member garbling another node's sealed record and proof and writing a bare key list naming its
 own key — a valid frame under its own signature — was merged at every receiver, reaching the
 verify-only history set (`CoreCtx::history_keys`: forged audit history) and, for a node on a legacy
-certificate, its live trusted set (full impersonation). Pinned by
-`by_default_a_poisoned_identity_key_does_not_reach_the_history_set` and
-`by_default_a_poisoned_identity_key_does_not_sign_for_a_legacy_certificate_node` (seen failing on
+certificate, its live trusted set (full impersonation; no such set since 3.0.0). Pinned by
+`by_default_a_poisoned_identity_key_does_not_reach_the_history_set` (seen failing on
 4251d50a). Two things the flip exposed beyond the value: the field's **field-level `#[serde(default)]`**
 resolved a TOML file that never named it to `bool`'s `false`, not the struct's default — flipping
 `Default` alone would have left every file-configured node off
@@ -282,14 +281,31 @@ sufficient.
 
 ### The limit none of this closes
 
-*Proofs required* is **not** *identity authenticated*. First sighting of a node never seen is still
-**trust on first use**: a self-signed entry is accepted because there is nothing established to
-chain it to, so an admitted-but-hostile member can still introduce a key for a node nobody has met.
-Anchors — a direct, CA-validated connection (Phase 1b) — are what close that, after which an
-unchained key is rejected *and counted* in `identity_anchor_conflicts`. Proofs close the
-unsigned-mimic residual; anchors close the first-sighting one; complementary, not alternatives.
-`requiring_proofs_does_not_close_trust_on_first_use` is written to **fail if the TOFU window is ever
-closed**, so the claim cannot rot.
+*Proofs required* is **not** *identity authenticated*. The *history* of a node never seen is taken on
+first sight: a self-signed entry is accepted because there is nothing established to chain it to.
+`requiring_proofs_does_not_close_trust_on_first_use` is written to **fail if that window is ever
+closed**, so the claim cannot rot. **Since 3.0.0 that history is all it reaches**: `trusted_keys` reads
+certificate records only, for every CA (next section), so a member cannot introduce a live key for a node
+nobody has met. Audit verification still reads the history set.
+
+## The fleet, its marker and its keys (3.0.0, 2026-12-26)
+
+- **`fleet_profile` (`mycelium-core/src/tls/fleet_profile.rs`) is the one reader of a CA certificate**, reached through
+  `root_profile` by every start, rotation, change of roots and issuing command. A new place that reads a CA calls it. It checks
+  the marker against the certificate's own keys (a first CA's id is their hash), the generation, the CA flag and the
+  self-signature: webpki checks none of a root's own fields.
+- **`roots_close_legacy` is true for every root that passes**, so `CoreCtx::trusted_keys` never reads `peer_keys` on a node with
+  `[tls]`. `peer_keys` feeds the history set and names a signer by its hash, nothing else.
+- **The handshake teaches no key for records.** A node hands its own certificate record to each peer it connects to
+  (`revocation::hand_own_certificate`, from the anchor sink). Without it, with SWIM on, a peer learned the record only at its next
+  state sync, up to a health interval later, and refused every signed frame until then: ten tests said so when the legacy
+  class closed. Its nonce is a hash of the record, so a reconnect floods nothing.
+- **A test that waits for two nodes to know each other waits on `trusted_keys`**, not on `peer_keys`, which a handshake fills.
+- **Files are read before anything is written** (`check_identity_files`, in `preflight` so `doctor` says the same): a refused start
+  leaves the directory as it was. A rotation reads the CA and the key file it replaces first.
+- **A client's key file has one form in every version**, so nothing but its name says what it is; the same for a consent public key
+  sent by hand.
+- Fixtures: `mycelium-core/tests/fixtures/certs/`, and 2.46's files under `2x/`, which are for refusals.
 
 **Who this matters to beyond the mesh:** `mycelium-commitment`'s offer/award signatures verify
 against keys a caller resolves, and `sys/identity/{node}` is the obvious source for a node
@@ -766,8 +782,8 @@ follows. `activate` is one writer at a time (`activate_lock`) and refuses same-C
 roots the node no longer trusts; `rotate_identity` builds over the current roots (`rotation_after`), so the handshake and
 `verify_member_cert` never trust different sets. `ca_cert_pem` must hold exactly one certificate (it used to keep the first silently). An issuer writes the CA
 certificate's own subject as the issuer name: webpki finds the issuer **by name**, so the old fixed-parameter rebuild
-(rcgen's default subject) only worked while every CA had that name; `tls ca` now mints
-`CN=Mycelium fleet <hex> CA generation 0`. Not yet: `anchors_seen` and the client marks are not re-judged, and
+(rcgen's default subject) only worked while every CA had that name; every CA made here is
+`CN=Mycelium fleet <first 16 hex of the fleet id> CA generation <n>`. Not yet: `anchors_seen` and the client marks are not re-judged, and
 nothing drives a change of roots — I2's PRs 2 and 3 (`docs/plans/identity-and-lifecycle.md` §8).
 **A client's own signature** (I1, D1′): a call through `/mcp` or `/a2a` may carry `params._meta.cs`/`cn`, signed by the
 principal's client key over the principal, operation, resource, arguments' digest and `cn`; the gateway carries it

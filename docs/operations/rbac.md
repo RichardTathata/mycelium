@@ -56,8 +56,8 @@ in every build, as full access. **The same holds for an `[oidc]` table** ([sso.m
 with one set. And **`[tls]` / `[gateway_tls]` need a `tls` build** — without it they were accepted and
 ignored (plaintext gossip, bearers in cleartext); such a build now refuses them by name.
 
-Distribute the auto-generated `./mycelium-tls/ca-cert.pem` to every node (shared
-cluster CA) — see the TLS runbook in `09-security.md`.
+Every node must be of one fleet, under one CA: make it with `mycelium tls ca` and issue each node its certificate
+([cert-rotation.md](cert-rotation.md#issuing-node-certificates-off-node--the-ca-key-stays-with-you-idca_key_off_node)).
 
 ---
 

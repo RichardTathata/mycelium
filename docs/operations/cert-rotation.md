@@ -13,13 +13,9 @@ both at once. See [`../guide/09-security.md`](../guide/09-security.md).
 
 1. Generates a new key + a fresh node cert **signed by the existing cluster CA**
    (the CA is *not* rotated), persisted to disk.
-2. Publishes `sys/identity/{self}` = `new ‖ old` (the raw `32×N`-byte key history),
-   so peers' retained key sets accept both. **NOTE (2026-07-15):** this entry is
-   written **unsigned** — a plain Layer-I KV value, *not* signed by the old key (that
-   was the original design intent; it was never implemented). Peers accept the new key
-   because the KV is unauthenticated and accumulated — the identity-poisoning gap tracked
-   in [`docs/design/identity-authentication.md`](../design/identity-authentication.md)
-   (CFT-not-BFT: a compromised admitted node can inject a key; out of the base threat model).
+2. Publishes the new key's **certificate record**, `sys/identity-cert/{self}/{key}`: peers accept the new key because the
+   fleet CA certified it, and for no other reason. The key history (`sys/identity/{self}`, `sys/identity-signed/{self}`) is
+   published too; no key is trusted for being in it.
 3. Waits `propagation` for that to gossip cluster-wide.
 4. Atomically cuts over the active key + rustls configs. New gossip signatures
    and **new** TLS handshakes use the new key immediately; **existing**
@@ -35,6 +31,35 @@ Pick `propagation` ≥ a few gossip rounds (your `health_check_interval_secs` ×
 2–3) so peers learn the new key before the cutover. Over-shooting is harmless;
 under-shooting just means a brief window where peers catch up via anti-entropy
 (verification still converges — see §3).
+
+---
+
+## The fleet, its CA and its id
+
+A **fleet** is the nodes under one CA. `mycelium tls ca` founds one:
+
+```bash
+mycelium tls ca --out ./fleet-ca
+# minted the fleet CA: ./fleet-ca/ca-cert.pem and ./fleet-ca/ca-key.pem
+# fleet d2791bdb95db34ae1ab5e2cba82044fc113ac4f7509f4d2270dbe54bb84119fb
+# keep ca-key.pem on this host; a node gets ca-cert.pem only, with a certificate from `mycelium tls issue`
+```
+
+The id is the hash of the CA's two keys, Ed25519 and ML-DSA-65, so nobody can make a first CA under your fleet's id. It is in
+the CA's certificate and nowhere in the configuration. A successor CA has new keys and keeps the id.
+
+`mycelium tls show <file or directory>` says what a file is: the fleet, the key's id, whom a certificate names, the days it has
+left. It marks each file 3.0 refuses and then exits 1.
+
+- **A CA or a key a 2.x release made is refused** at every start and by every command, and never converted
+  ([the upgrade steps](../guide/deprecations.md#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)).
+- **Your company's CA cannot be the fleet's.** The mesh takes only a CA `mycelium tls ca` made. What people and services see on
+  HTTPS can be your company's certificate ([gateway-tls.md](gateway-tls.md)).
+- **A fleet started again with an empty store needs a new CA.** Under the old one, keys that were revoked and members that were
+  removed would be accepted again, since the records that said so are gone.
+- **A copy of the CA is the same fleet.** Give a staging fleet its own.
+- **Two fleets' nodes do not peer.** The node that dials logs `other_fleet` with the first 16 digits of both ids and counts it in
+  `mesh_handshakes_refused_by_reason`.
 
 ---
 
@@ -103,10 +128,8 @@ reported as `audit_unverified`, never sealed over). Seal a checkpoint with the *
 - **A retired key still verifies until it is revoked.** `rotate_identity` alone is hygiene.
 - **Anti-entropy** entries carry no author and no signature, so a revocation cannot reach them. (An unsigned
   `Data` frame is refused at every TLS node since row F2 — `deprecations.md` §40.)
-- **A node with a legacy certificate** (issued before row Q, without the URI) has no standing: no
-  revocation of its keys counts at upgraded nodes, and keys it revoked before the upgrade verify again
-  there until it is re-issued. **Re-issue every node's certificate as part of the upgrade**
-  (`deprecations.md` §39). A development-posture node re-issues its own at every start.
+- **A node whose certificate does not name it** (no `mycelium://<node>`; `tls issue` never makes one) is trusted for
+  nothing by its peers: none of its keys signs anything they accept.
 
 **Ownership limit (by design):** only the node itself, holding its *current* key, can revoke
 its own keys — the coordinator-free trade-off. A **fully-compromised or offline** node is the
@@ -192,7 +215,8 @@ certificate and the CA **certificate** alone:
 # on the issuer's host, where ca-cert.pem + ca-key.pem live (never on a node) — minted there once:
 mycelium tls ca --out ./fleet-ca          # refused if ./fleet-ca already holds a CA; needs hard links (not FAT/exFAT/some SMB)
 mycelium tls issue --ca-dir ./fleet-ca --node 10.0.0.7:8080 --out ./issued   # --force to replace a key issued before
-# → ./issued/10_0_0_7_8080.cert.pem and .key.pem
+# → issued ./issued/10_0_0_7_8080.cert.pem and ./issued/10_0_0_7_8080.key.pem
+#   fleet d2791bdb95db34ae1ab5e2cba82044fc113ac4f7509f4d2270dbe54bb84119fb
 # on the node: copy both plus ./fleet-ca/ca-cert.pem (the certificate only) into its directory, and
 [tls]
 auto_cert_dir = "/var/lib/mycelium/tls"      # holds ca-cert.pem; no ca-key.pem
@@ -202,7 +226,8 @@ key_pem       = "/var/lib/mycelium/tls/10_0_0_7_8080.key.pem"
 
 With `cert_pem` set, `start()` loads the CA certificate and the node's certificate and key, needs no CA
 key, looks for none, and **never mints a CA** — a missing `ca-cert.pem` is an error naming the path, and
-`cert_pem` without `key_pem` is refused by name. Rotation (§1) then means **re-issuing**: `generate_rotation`
+`cert_pem` without `key_pem` is refused by name. Nor does a node make a CA when `ca_cert_pem` names one whose key is not in
+`auto_cert_dir`: it refuses to start. Rotation (§1) then means **re-issuing**: `generate_rotation`
 needs the CA key and errors without it, by design. The startup report resolves `id.ca_key_off_node` as
 `enforced` only on such a node; `secure-single-domain` **rev 2 (v2.21.0) requires it** — a node under
 the profile whose certificate was minted on-node refuses to start, naming `id.ca_key_off_node`
@@ -225,16 +250,15 @@ minting a new CA over the fleet's. For a federation partner, `mycelium tls pin
 
 Replacing the fleet CA live, by a pre-committed successor, is row I2 of
 [`identity-and-lifecycle.md`](../plans/identity-and-lifecycle.md). **This release does not run a succession**: there
-is no `tls succeed` and no successor-signed record yet, and `tls commit` (below) is refused by every shipped build
-while its certificate extension's identifier is provisional, so a CA compromise is still recovered by re-issue under a
+is no `tls succeed` and no successor-signed record yet, so a CA compromise is still recovered by re-issue under a
 new CA and a restart of every node. What this release changes, and an operator should know:
 
 - **The commitment, and a node's pin of it** (2.41.0; `deprecations.md` §120). The first step of a succession is
   the **old CA's own promise**: on the issuer's host,
   ```bash
-  mycelium tls commit --ca-dir ./fleet-ca --successor ./fleet-ca-2   # refused by a shipped build for now, by name
+  mycelium tls commit --ca-dir ./fleet-ca --successor ./fleet-ca-2
   ```
-  mints the successor CA into `./fleet-ca-2` and writes `./fleet-ca/ca-commit.pem`, signed with the old CA's key. A CA
+  mints the successor CA into `./fleet-ca-2`, with new keys and the same fleet id, and writes `./fleet-ca/ca-commit.pem`, signed with the old CA's key. A CA
   commits **once**; a second run is refused. Copy `ca-commit.pem` — that one file, never a `ca-key.pem` — into each
   node's certificate directory (`[tls] auto_cert_dir`). At its next start a node checks the commitment against the
   root it trusts, **pins it** under `auto_cert_dir/succession/` — one file per committing CA,
@@ -303,70 +327,35 @@ new CA and a restart of every node. What this release changes, and an operator s
   A `cert_pem` holding a chain is unaffected, and so is the `ca-cert.pem` of a node that holds its CA key on-node
   (no `cert_pem`) ([`deprecations.md` §111](../guide/deprecations.md)).
 - **`mycelium tls ca` names the fleet and the generation.** A CA it mints has the subject
-  `CN=Mycelium fleet <16 hex> CA generation 0`, the hex a fleet id drawn at the mint. Two fleets' CAs therefore never
-  share a name, and a certificate presented to the wrong fleet is refused as `UnknownIssuer` instead of
-  `BadSignature`. **A CA already deployed keeps its name**: `tls issue` now writes a certificate's issuer as the CA
-  certificate's own subject (it used to write rcgen's default, which every earlier CA happened to have), so certificates
-  issued under an existing CA are exactly as before. A node's own on-node CA keeps the default subject.
-- **Issue under a CA minted by this release only with this release's `mycelium`.** An older `tls issue`, or an
-  older node holding that CA's key, writes the default issuer name, and its certificates chain to no root. The
-  issuer's host runs one binary, so this bites only when it is downgraded.
+  `CN=Mycelium fleet <16 hex> CA generation 0`, the first 16 digits of the fleet's id; a development node's own CA too. Two
+  fleets' CAs therefore never share a name, and a certificate presented to the wrong fleet is refused as `other_fleet`, with
+  both names.
 - **The reload path exists, inside the library.** A node on `cert_pem` (no CA key) can take a certificate for its
   current key under another root set without a restart, and every cached judgment of a certificate is re-made when
   the roots change. Nothing in the node or the CLI drives it yet; I2's next PR adds the successor-signed record, the
   phases (widen, cut over, narrow) persisted under `auto_cert_dir/succession/`, and this section's procedure.
 
-### Authenticated identity — enabling proof enforcement (identity-auth Phase 2/3)
+### Authenticated identity — whose key a node trusts
 
-Every TLS node now publishes a signed `sys/identity-proof/{self}` alongside its identity, and
-peers **reject** an identity overwrite whose proof doesn't chain to a key they already trust — so
-the key-poisoning vector (a forged verifying key injected via `sys/identity`) is closed for any
-connected/established peer. Rejections increment `identity_anchor_conflicts` on `/stats`.
+**A node is trusted by its certificate record alone**: `sys/identity-cert/{node}/{key}`, a
+certificate the fleet CA issued that names the node. No key is trusted because an identity record carried it, a first sighting
+included, whatever the setting below says. A node hands its record to each peer it connects to, so peers know each other at once
+and the rest of the fleet hears by gossip.
 
-**`require_identity_proofs` is `true` by default** (post-360 plan row S; `docs/guide/deprecations.md`
-§41). An identity entry this node cannot authenticate is rejected outright rather than tolerated. To
-opt out — for a mixed-fleet window, or on a TLS-less development fleet where it is inert anyway:
+**What `require_identity_proofs` still decides** (`true` by default) is which keys enter a node's
+**history** set, which only audit verification reads. An older key signed older audit records, so they are kept to verify those.
+
+- With it on, a node takes a key history only from the **sealed** record, `sys/identity-signed/{node}`: the keys and their proof in
+  one entry. The older pair, `sys/identity/` and `sys/identity-proof/`, is not enough, because the two can arrive in either order.
+- With it off, a member can write its own key into another node's history, and audit records it then forges for that node verify.
+- Rejections are counted in `identity_anchor_conflicts` on `/stats`.
 
 ```toml
-require_identity_proofs = false     # or GOSSIP_REQUIRE_IDENTITY_PROOFS=0 (a strict boolean)
+require_identity_proofs = false     # or GOSSIP_REQUIRE_IDENTITY_PROOFS=0 (a strict boolean); inert without [tls]
 ```
 
-**What "proof" means here changed in Phase 3b, and it is the difference between safe and not.**
-With the flag set, this node accepts the **sealed** record `sys/identity-signed/{node}` — key
-history and proof in **one** KV entry — and does *not* accept the older
-`sys/identity/` + `sys/identity-proof/` pair. The pair is two gossip messages with no ordering
-between them, so a peer requiring proofs could learn the identity first, reject it, and hold **no
-key** for that node until the proof arrived. One entry cannot arrive in two parts, so the window is
-closed by construction rather than by timing. (The 2026-09-23 attempt to default the flag on was
-reverted after a test-fleet leader-election failure that was wrongly connected to it: the flag is
-inert without TLS and those nodes configure none; the failure was an election with a quorum of one.)
-
-**What the default closes.** With the flag off, an admitted member could garble another node's
-sealed record and proof and write a bare `sys/identity/{node}` key list naming its own key — a valid
-frame under its own signature — and every receiver merged the key: it then verified forged audit
-history for that node and, for a node still on a pre-2.33 certificate, signed live writes as it.
-
-**Before you upgrade into it.** Since 2.33.0 a proof is accepted only in its tagged form, with or
-without this flag, so every node you can learn from gossip already runs **2.32.0 or later** and
-proves. The default adds only a node from before **v2.3.0** (no proof at all), which `false`
-re-admits. Check:
-
-```bash
-# One sealed record per node, or set require_identity_proofs = false until you are.
-curl -s localhost:PORT/gateway/kv/keys | grep -c 'sys/identity-signed/'
-```
-
-**What this does *not* give you, and it is worth being exact.** *Proofs required* is **not**
-*identity authenticated*. First sighting of a node you have never seen is still **trust on first
-use**: a self-signed entry is accepted, because there is nothing established to chain it to. An
-admitted-but-hostile member can therefore still introduce a key for a node nobody has met yet.
-
-What closes *that* is an **anchor** — a direct, CA-validated connection, which records the peer's
-real key (Phase 1b) and after which an unchained key is rejected **and counted** in
-`identity_anchor_conflicts`. The two mechanisms are complementary: proofs close the unsigned-mimic
-residual, anchors close the first-sighting one. If your topology means some node pairs never connect
-directly, that pair's first sighting is the window, and `identity_anchor_conflicts` on `/stats` is
-where a later contradiction shows up.
+**The limit.** The history of a node nobody here has met is still taken on first sight, from a record signed by its own key: it
+verifies old audit records, and nothing that is trusted now.
 
 ---
 

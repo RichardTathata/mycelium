@@ -49,7 +49,7 @@ one:
 | `mycelium explain --correlation <id> … --format json` | `mycelium.closure/1`, `view: "chain"` | [`explain-correlation.json`](../../tests/fixtures/cli/explain-correlation.json) |
 | `mycelium explain --closure <hash> … --format json` | `mycelium.closure/1`, `view: "closure"` | [`explain-closure.json`](../../tests/fixtures/cli/explain-closure.json), [`explain-closure-missing.json`](../../tests/fixtures/cli/explain-closure-missing.json) |
 | `mycelium declare [--watch] --format json` | `mycelium.declare/1`, one line per event | [`declare.json`](../../tests/fixtures/cli/declare.json), [`declare-refused.json`](../../tests/fixtures/cli/declare-refused.json), [`declare-watch-*.json`](../../tests/fixtures/cli) |
-| `mycelium tls ca\|issue\|pin --format json` | `mycelium.tls/1` | [`tls-ca.json`](../../tests/fixtures/cli/tls-ca.json), [`tls-issue-node.json`](../../tests/fixtures/cli/tls-issue-node.json), [`tls-issue-client.json`](../../tests/fixtures/cli/tls-issue-client.json), [`tls-pin.json`](../../tests/fixtures/cli/tls-pin.json) |
+| `mycelium tls ca\|issue\|commit\|pin\|show --format json` | `mycelium.tls/1` | [`tls-ca.json`](../../tests/fixtures/cli/tls-ca.json), [`tls-issue-node.json`](../../tests/fixtures/cli/tls-issue-node.json), [`tls-issue-client.json`](../../tests/fixtures/cli/tls-issue-client.json), [`tls-pin.json`](../../tests/fixtures/cli/tls-pin.json), [`tls-show.json`](../../tests/fixtures/cli/tls-show.json) |
 | `mycelium skills list\|get <name> --format json` | `mycelium.skills/1` | [`skills-list.json`](../../tests/fixtures/cli/skills-list.json), [`skills-get.json`](../../tests/fixtures/cli/skills-get.json) |
 | `mycelium dev consent approve …` (always JSON on stdout; the prompt goes to the terminal) | `mycelium.dev.consent/1`, one line per request | none; its fields are [`Answer::line`](../../src/dev_consent.rs)'s, asserted by [`tests/dev_consent_cli.rs`](../../tests/dev_consent_cli.rs) |
 
@@ -58,7 +58,7 @@ The `explain`, `declare` and `tls` rows are identity-and-lifecycle N3, and `skil
 and every value must equal the golden's. A value that differs between runs is written in the golden with the run's own
 directories and gateway as `${CA}`, `${OUT}` and `${GATEWAY}` (and the guide's text as `${GUIDE}`), compared exactly once substituted; a fingerprint of a
 fresh key as `"<sha256>"`, which the test cross-checks against `tls pin`; and a free-text report or error as
-`"<contains:TEXT>"`. A field added, dropped or renamed fails there.
+`"<contains:TEXT>"`, and a number of days as `"<days>"`. A field added, dropped or renamed fails there.
 `--format text` (the default) prints what each command printed before.
 
 ## `mycelium explain <decisions.jsonl> --format json` — `mycelium.explain/1`
@@ -136,11 +136,12 @@ event, so the stream is JSON Lines. An unchanged tick prints nothing, as in the 
 **Paths and fingerprints only.** A document names the files written and the SHA-256 of each certificate's
 `SubjectPublicKeyInfo`, read back from the file on disk; it never carries a key or a certificate body —
 `tests/cli_json.rs` asserts no PEM block, no line of any file written and no hex form of a key (its DER, its seed, its raw public key) appears in the output. `command` is `ca`,
-`issue`, `pin` or `commit`; `warnings` holds what `tls_writable_by_others` says about a directory another local user could
+`issue`, `pin`, `commit` or `show`; `warnings` holds what `tls_writable_by_others` says about a directory another local user could
 write (on stderr in the text form).
 
 - `ca` — `cert` (`ca-cert.pem`), `key` (the path of `ca-key.pem`, which stays on this host), `spki_sha256` (the CA
-  certificate's; not a pin, since no gateway presents the CA's key).
+  certificate's; not a pin, since no gateway presents the CA's key), `fleet_id` (64 hex digits). Every `issue` and `commit`
+  document has `fleet_id` too: the CA's.
 - `commit` (identity-and-lifecycle I2, additive) — `commitment` (the path of `ca-commit.pem`, the one file copied to
   nodes), `successor_cert`, `successor_key` (the path of the successor's `ca-key.pem`, which stays on this host) and
   `successor_spki_sha256`. Golden `tests/fixtures/cli/tls-commit.json`
@@ -149,12 +150,19 @@ write (on stderr in the text form).
 - `issue`, `kind: "node"` — `node`, `cert`, `key`, `spki_sha256` (the value `tls pin` prints for this certificate,
   the one a partner pins), `ca_cert`, `ca_spki_sha256`.
 - `issue`, `kind: "client"` — `principal` (`token:{issuer}/{name}`), `issuer`, `name`, `cert`, `key`, `spki_sha256`
-  (the value `tls pin` prints for this certificate). Its `warnings` check the same two directories as `--node`'s.
+  (the value `tls pin` prints for this certificate), `client_file` (the path of the public
+  `client-{issuer}-{name}.json`: its `schema`, `principal` and `fleet_id`). Its `warnings` check the same two directories as `--node`'s.
 - `issue`, `kind: "consent"` (identity-and-lifecycle I7, additive) — `principal` (`consent:{issuer}/{name}`), `issuer`,
   `name`, `grade` with `grade_source: "operator"` (the grade is what the operator was told at enrolment and vouches
   for; no node can check it), `cert`, `spki_sha256` (of the developer's P-256 key), and no `key`: none is written.
   Golden `tests/fixtures/cli/tls-issue-consent.json`. Not issued by a shipped binary while the grade extension's OID is
   provisional ([consent certificates](../features/consent-certificates.md)).
+- `show` — `path` as given, and `files`: for each certificate and key file, `path` and `kind` (`ca`, `node`, `client`,
+  `consent`, `certificate`, `commitment`, `key`, `client_key`, `other`), and where they apply `refused` (why Mycelium 3.0 does not take
+  it), `names` (the node or principal), `fleet_id`, `generation`, `key_id`, `issued_by`, `not_after_ms` and `days_left`. A field
+  that does not apply is absent. **Exit 1 when a file is `refused`, with the document printed**; 2 for a path that cannot be read,
+  without one. A key file is shown by its public half's id. `show` does not check that a certificate was issued by the CA
+  beside it ([`tls_show.rs`](../../src/tls_show.rs)).
 - `pin` — `cert`, `spki_sha256`. A CA certificate or a file with a key is refused as in the text form.
 
 ## `mycelium skills … --format json` — `mycelium.skills/1`
