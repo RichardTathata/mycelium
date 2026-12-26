@@ -527,14 +527,15 @@ what matters at the SDK boundary is that the fields below are already this vocab
 ```python
 rcpt = agent.set("config/endpoint", b"https://api.v2/")   # since 0.2.5: the receipt, not None
 rcpt.operation_id        # rung 1: the write's stable identity on the gateway node
-rcpt.local_durability    # rung 2: "on_disk" | "buffered" | "not_configured" | "failed" (None on a pre-v2.16.0 gateway)
+rcpt.local_durability    # rung 2: "on_disk" | "buffered" | "not_configured" | "failed" | "unknown" (None on a pre-v2.16.0 gateway)
 rcpt.on_disk             # True ONLY for "on_disk"
 
 res = agent.consistent_set("config/endpoint", b"https://api.v2/")
 
-res.local_durability     # rung 2: "on_disk" | "buffered" | "not_configured" | "failed"
+res.local_durability     # rung 2: "on_disk" | "buffered" | "not_configured" | "failed" | "unknown"
 res.on_disk              # True ONLY for "on_disk" — the one state that establishes durability
 res.local_durability_error   # why, when it is "failed"
+res.local_durability_detail  # which wait ran out, when it is "unknown"
 ```
 
 Read each state precisely, because each is a different operational fact:
@@ -547,6 +548,8 @@ Read each state precisely, because each is a different operational fact:
 - **`failed`** — durability was **not established**. That is not the same as *the record is
   absent*: the log writes before it syncs, so the bytes may or may not be there and a replay may
   restore them. Nothing is promised in either direction.
+- **`unknown`** — that node's log **had not answered** when the write stopped waiting for it. The record may be on disk,
+  or reach it later. Neither durable nor failed: `local_durability_detail` says which wait ran out.
 
 **A timeout is not a negative.** `set_with_min_acks` raising `TimeoutError` means fewer peers
 *answered* in time — unreachable, mid-restart, or already holding a newer value all look the same
@@ -566,7 +569,7 @@ and may lag by up to one anti-entropy round.
 ```python
 rcpt = agent.set("config/endpoint", b"https://api.v2/")   # since 0.2.5: the receipt, not None
 rcpt.operation_id        # rung 1: the write's stable identity on the gateway node
-rcpt.local_durability    # rung 2: "on_disk" | "buffered" | "not_configured" | "failed" (None on a pre-v2.16.0 gateway)
+rcpt.local_durability    # rung 2: "on_disk" | "buffered" | "not_configured" | "failed" | "unknown" (None on a pre-v2.16.0 gateway)
 rcpt.on_disk             # True ONLY for "on_disk"
 
 res = agent.consistent_set("config/endpoint", b"https://api.v2/")

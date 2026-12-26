@@ -52,11 +52,11 @@ refuse the namespaces the substrate owns).
 Every write returns the SDK's `KvReceipt`; the manager keeps the latest on `last_receipt`, and
 `on_receipt(key, receipt)` sees each one. A receipt names **local application on the gateway node**
 and, as `local_durability`, that node's own disk state (`"on_disk"`, `"buffered"`,
-`"not_configured"`, `"failed"`). It does **not** name replication: nothing here waits for a peer,
+`"not_configured"`, `"failed"`, `"unknown"`: its log has not answered yet). It does **not** name replication: nothing here waits for a peer,
 and a session saved through node A is readable through node B only once its rows have gossiped
 there. This is the checkpointer's wording, and the substrate's
 ([contracts and receipts](../docs/design/contracts-receipts.md)). `require_on_disk=True` raises on
-any write the gateway node did not report `"on_disk"`; a `"failed"` one is logged either way. The
+any write the gateway node did not report `"on_disk"`; a `"failed"` or `"unknown"` one is logged either way. The
 write is applied all the same, and a message refused this way is held and re-sent before the next
 one (below), so on a node without `[persistence]`, which reports `"not_configured"`,
 `require_on_disk=True` fails every turn: set it only against nodes that persist.

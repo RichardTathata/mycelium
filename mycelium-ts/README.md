@@ -419,12 +419,13 @@ what matters at the SDK boundary is that the fields below are already this vocab
 ```ts
 const rcpt = await agent.set("config/endpoint", Buffer.from("https://api.v2/")); // since 0.1.2: the receipt, not void
 rcpt.operationId;        // rung 1: the write's stable identity on the gateway node
-rcpt.localDurability;    // rung 2: "on_disk" | "buffered" | "not_configured" | "failed" (null on a pre-v2.16.0 gateway)
+rcpt.localDurability;    // rung 2: "on_disk" | "buffered" | "not_configured" | "failed" | "unknown" (null on a pre-v2.16.0 gateway)
 
 const res = await agent.consistentSet("config/endpoint", Buffer.from("https://api.v2/"));
 
-res.localDurability;      // rung 2: "on_disk" | "buffered" | "not_configured" | "failed"
+res.localDurability;      // rung 2: "on_disk" | "buffered" | "not_configured" | "failed" | "unknown"
 res.localDurabilityError; // why, when it is "failed"
+res.localDurabilityDetail; // which wait ran out, when it is "unknown"
 ```
 
 Read each state precisely, because each is a different operational fact:
@@ -437,6 +438,8 @@ Read each state precisely, because each is a different operational fact:
 - **`failed`** — durability was **not established**, which is not the same as *the record is
   absent*: the log writes before it syncs, so a replay may restore it. Nothing is promised either
   way.
+- **`unknown`** — that node's log **had not answered** when the write stopped waiting for it. The record may be on disk,
+  or reach it later. Neither durable nor failed: `localDurabilityDetail` says which wait ran out.
 
 **A timeout is not a negative.** `setWithMinAcks` timing out means fewer peers *answered* in time —
 unreachable, mid-restart, or already holding a newer value all look the same from here. The write

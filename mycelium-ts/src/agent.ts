@@ -47,16 +47,19 @@ function fromb64(s: string): Buffer {
 }
 
 /**
- * Reads the gateway's `"local_durability"` / `"local_durability_error"` (absent on a pre-v2.8.0 node → `null`).
+ * Reads the gateway's `"local_durability"`, `"local_durability_error"` and `"local_durability_detail"` (absent on a pre-v2.8.0 node → `null`).
  */
 function commitResult(data: {
   local_durability?: string;
   local_durability_error?: string;
+  local_durability_detail?: string;
 }): CommitResult {
   return {
     localDurability: typeof data.local_durability === "string" ? data.local_durability : null,
     localDurabilityError:
       typeof data.local_durability_error === "string" ? data.local_durability_error : null,
+    localDurabilityDetail:
+      typeof data.local_durability_detail === "string" ? data.local_durability_detail : null,
   };
 }
 
@@ -880,6 +883,7 @@ export class MyceliumAgent {
       operation_id?: string;
       local_durability?: string;
       local_durability_error?: string;
+      local_durability_detail?: string;
       correlation?: string;
       parent?: string;
     } | null;
@@ -888,6 +892,8 @@ export class MyceliumAgent {
       localDurability: typeof data?.local_durability === "string" ? data.local_durability : null,
       localDurabilityError:
         typeof data?.local_durability_error === "string" ? data.local_durability_error : null,
+      localDurabilityDetail:
+        typeof data?.local_durability_detail === "string" ? data.local_durability_detail : null,
       correlation: typeof data?.correlation === "string" ? data.correlation : null,
       parent: typeof data?.parent === "string" ? data.parent : null,
     };
@@ -1469,7 +1475,7 @@ export class MyceliumAgent {
     const data = await this._post("/gateway/overlay/consistent/set", {
       key,
       value_b64: b64(value),
-    }, { key }) as { local_durability?: string; local_durability_error?: string };
+    }, { key }) as { local_durability?: string; local_durability_error?: string; local_durability_detail?: string };
     return commitResult(data);
   }
 
@@ -1543,7 +1549,7 @@ export class MyceliumAgent {
         quorum: g.quorum ?? 0.5,
         veto:   g.veto   ?? false,
       })),
-    }, { slot }) as { local_durability?: string; local_durability_error?: string };
+    }, { slot }) as { local_durability?: string; local_durability_error?: string; local_durability_detail?: string };
     return commitResult(data);
   }
 
