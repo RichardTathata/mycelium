@@ -2262,7 +2262,7 @@ exists before A has heard of B — and then made B's 5 s `rpc_call` to A. A has 
 to a peer in its own table (`src/agent/tasks.rs`, the gossip shard's dispatch: no targets, the frame is dropped). In the
 plant below A's table was empty when B called and held B before B's 5 s were up, and the call still timed out: a reply
 dropped this way is not sent again — the shape of O2 (`identity-and-lifecycle.md` §9), here on a first meeting rather
-than a restart. The product gap behind it is [what-is-proven.md, *a reply to a caller the provider has not yet learned*](../operations/what-is-proven.md#reply-to-unlearned-caller-is-dropped);
+than a restart. The product gap behind it, closed 2026-12-26 (A holds the reply up to 10 s for a route), is [what-is-proven.md, *a reply to a caller the provider has not yet learned*](../operations/what-is-proven.md#reply-to-unlearned-caller-is-dropped);
 the template's two-sided wait works around it in one process, not across two. Not reproduced as CI saw it (60 runs under 24 spinning cores and 12 under disk-write load, all
 green; A learned B within ~10 ms of B's first connection). Shown by a plant: with SWIM off on A, so that A learns B only
 from B's first ping, the shipped wait failed 9 of 9 with the same *"Error: Timeout"*, and the new wait — both nodes list
