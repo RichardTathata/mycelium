@@ -78,7 +78,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **A mirror of a large tuple space or blackboard finishes its first sync** (2026-12-26, #1180). One answer could pass the
+- **A mirror of a large tuple space or blackboard finishes its first sync** (2026-12-26, #1180, `deprecations.md` §273). One answer could pass the
   10 MiB frame and was dropped, for ever: from 200 items of about 52 KB each, or a board of 10 MB. A failover then lost what
   was stored before the mirror joined. The primary now serves the tuple space's log in chunks of at most 5 MiB, whatever
   `replay_chunk_bytes` asks (its default was 32 MiB), and the board in pages. An item larger than `replay_chunk_bytes` no longer

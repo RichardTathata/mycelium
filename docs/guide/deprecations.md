@@ -214,6 +214,7 @@ the notice.
 | 265 | a node or fetcher that reads an AgentFacts document, board or stored field signed by 2.x; code that names `FactsForm`, `TraceDigestForm`, `signature_jcs_b64` or `signature_jcs`, or matches `TraceAdapterError` without a `_` arm; a tool that stores or joins `observation` record ids or parses their body; a dashboard on `mycelium_agentfacts_legacy_form_verified_total`; a holder of a trace anchor sealed by mycelium-reason 0.12.x; a publisher of a value nested past 122 levels; a signer whose document names, in `certification.publicKey`, a key other than the one it is served under, or that key in another encoding | 3.0.0 (#1104, #933) | upgrade every signer; publish each field again; read `verified_document` and `verified_value` without a form; watch `mycelium_agentfacts_records_refused_total{record}`; check an old anchor with the release that sealed it | **Yes** for the Rust items; **no** for what no longer verifies and for the metric ([§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104)) |
 | 266 | Rust code outside the defining crate that builds one of the settings types §266 lists with a struct expression, or destructures one without `..` | 3.0.0 | `X::default()`, or `X::new(…)` where a field is required, then assign what differs | **Yes** — `E0639`, or `E0638` for a pattern ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) |
 | 267 | an application that passes `GossipAgent::sign_with_identity`, or a software consent key's `sign`, bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why; the consent key answers `consent_key_envelope` ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
+| 273 | an application that puts a payload over about 10.4 MB into a mirrored tuple space or blackboard, or from another node; a configuration with `replay_chunk_bytes` above 5 MiB | 3.0.0 | store the payload elsewhere and put a reference; drop the setting | **No** ([§273](#273-an-item-or-fact-too-large-for-one-frame-is-refused-and-a-replay-chunk-is-at-most-half-a-frame-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12358,3 +12359,19 @@ application's own, and check it with `sig::verify_app`.
   the_signing_envelopes_bytes_are_refused`.
 - **Code:** `src/agent/mod.rs` (`sign_with_identity`, `sign_app`), `mycelium-core/src/consent_key.rs`,
   `mycelium-core/src/sig.rs` (`is_enveloped`).
+
+## 273. An item or fact too large for one frame is refused, and a replay chunk is at most half a frame (3.0.0)
+
+**What changes.** A tuple space refuses an item (`ItemTooLarge`), and a blackboard a fact (`FactTooLarge`), whose payload
+cannot fit one frame, about 10.4 MB, when the namespace has a mirror or the writer is on another node. The gateway answers
+`413`. Such a write was accepted before and never reached the mirror. `replay_chunk_bytes` defaults to 5 MiB, and the
+primary caps a chunk at that whatever the mirror asks for. The board's snapshot is sent in pages.
+
+**What you do.** Keep a large payload elsewhere, in the artifact store for example, and put a reference to it. Drop a
+`replay_chunk_bytes` above 5 MiB: it has no effect. Upgrade a namespace's nodes together.
+
+**Will the compiler tell me?** **No**: the refusal is behaviour at run time, and both error types are `#[non_exhaustive]`.
+
+- ***Check:*** `sync_oversized_items` and `sync_oversized_facts` are 0: a number above it counts what a log already holds and
+  no mirror can be sent.
+
