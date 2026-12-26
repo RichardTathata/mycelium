@@ -50,10 +50,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Two primaries of one tuple-space or blackboard namespace become one** (2026-12-26, #1176, `deprecations.md`
+  §TBD-primaries). Nodes that elected before they saw each other both served until one was restarted. Now each primary looks
+  for another; the ring's election rule names the one that stands (a configured `Primary` before any other), and the
+  other finishes the claims it granted, hands over the rest and becomes its mirror. Nothing accepted is lost and nothing
+  completed is served again, within at-least-once delivery. Two configured `Primary` are detected and counted, and both
+  go on. New: `TupleSpace::rivals`, `Blackboard::rivals`, `is_handing_over`, the errors `NotServing` (HTTP 503), and in
+  the core `mycelium::ring_handover`, `election::standing`, `preferred` and `holder_attributes`. **Breaking:** the
+  companions' RPC payloads and WAL formats (tuple space v3, blackboard v2; older logs open).
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
 
 ### Fixed
 
+- **A mirror promoted while its primary was alive no longer issues that primary's next ids** (2026-12-26, #1176). Both
+  went on from one id, so the same number named two items. A tuple space restarted as a mirror no longer queues each item
+  of its log twice.
 - **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
   never started wrote nothing, and its receipt named the disk. A KV write's receipt there is `Failed` too, where it said
   `NotConfigured`, and a required-sync write is refused for its true reason (§263).

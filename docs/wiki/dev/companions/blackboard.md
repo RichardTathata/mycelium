@@ -36,7 +36,7 @@ attributes** where the tuple space routes by lane position. WS-G G3, PRs #95–#
   remembered id (counted, `refused_acked`, warned with the id, never `mirror_gap` — no resync cures it, so a full sync records
   the carried ids it refused (`refused_live`) and the mirror's digest counts them as the primary's: an ack lost before
   an old primary died must not start a sync every few probes, review I1) and is a no-op for a held one; the
-  old `MirrorIndex` is gone. The **snapshot** (and only it — `read` shares `facts_to_bytes`) gains a trailer
+  old mirror index is gone. The **snapshot** (and only it — `read` shares `facts_to_bytes`) gains a trailer
   `[u8 1][u64 next_id][u32 n] n×([u64 start][u32 len])`; `apply_snapshot` discards named ids, adds facts, then
   `fence_past(next_id)` — persisted as a lone `Claim { n-1 }`, which never changes liveness in any order. A running
   mirror probes with body `[1]` (digest only: `[u8 3][u64 count][u64 xor-mix]` — tag 3, since the first build's tag 2
@@ -49,6 +49,10 @@ attributes** where the tuple space routes by lane position. WS-G G3, PRs #95–#
   12-byte run `(0, u32::MAX)` was 4.3 billion discards). The digest skips **unvouched** facts (held, neither carried nor
   named acked by the last full snapshot — kept and counted, D6c). ER6 needs ER3: a primary restarted at 0 would name
   its new life's ids acked over a mirror's old-life facts.
+- **Two primaries become one** (#1176, 2026-12-26): as the tuple space, whose page has the mechanism
+  ([tuple-space § Two primaries](tuple-space.md)). The board's own parts: the terms are a WAL record (`Terms`, WAL v2,
+  v1 still read); completions told by another primary go through `discard`, so they are in the log; a joined mirror's
+  facts the primary *may* have completed stay unvouched, as ER6 decided, and only what it certainly never had is sent.
 - **Gates:** `cargo test -p mycelium-blackboard --features gateway` (+ clippy); `microgrid`
-  example + CI smoke; cross-node `tests/board_failover.rs`; gateway `POST /gateway/bb/*` +
+  example + CI smoke; cross-node `tests/board_failover.rs`, `tests/two_primaries.rs`; gateway `POST /gateway/bb/*` +
   `GET /gateway/bb/depth`; py/ts SDKs.

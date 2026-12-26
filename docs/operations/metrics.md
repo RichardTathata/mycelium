@@ -11,7 +11,10 @@ exists only when the node is built with the **`metrics`** feature (it installs t
 Prometheus recorder — without it every emit below is a no-op). Some families come from
 companion crates (`mycelium-wasm-host`, `mycelium-guardrails`, `mycelium-reason`) whose
 metric calls are always compiled but stay silent until *the node* has that recorder; a
-couple additionally need another feature or an env toggle, called out per family. Every
+couple additionally need another feature or an env toggle, called out per family. The
+tuple space, the blackboard and the wiki emit none: read their own surfaces
+([companions](companions.md)), a second primary's counters among them
+([two primaries of one namespace](companions.md#two-primaries-of-one-namespace)). Every
 series carries a `cluster="<name>"` label when `GOSSIP_CLUSTER_NAME` is set
 ([observability.md](observability.md#naming-environments--monitoring-many-clusters)), and
 Prometheus adds the usual `instance` label per node — so `sum by (cluster) (…)` aggregates

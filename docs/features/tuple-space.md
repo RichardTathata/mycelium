@@ -60,7 +60,7 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
   previous life, which [destination commit](destination-commit.md) keys effects on; a WAL with history fences at its
   highest id + 1 and needs no clock. **The limit:** two fresh starts of one namespace whose clocks read within
   *N*/1024 ms of each other (*N* the ids the earlier one issued, plus up to 1 023 for the discriminators) can overlap —
-  a clock stepped back, or a device with no real-time clock booting at a repeatable time; two primaries of one namespace started in the same millisecond start at different ids (1 in 1 024 at the same one), and their ids overlap once either has issued as many as their discriminators are apart — under 1 024, about 341 on average; a reissued id then needs that double start and a healed split-brain, and is a stated limit, not fixed (ER3-F1, decided 2026-11-28); in one process the bump is 1 024 per store, so a store that issued
+  a clock stepped back, or a device with no real-time clock booting at a repeatable time; two primaries of one namespace started in the same millisecond start at different ids (1 in 1 024 at the same one), and their ids overlap once either has issued as many as their discriminators are apart — under 1 024, about 341 on average; the two are told apart by the term that issued them (below); in one process the bump is 1 024 per store, so a store that issued
   more than 1 024 ids and is recreated within milliseconds can overlap, and *N* stores created in one process put the
   last base about *N* ms ahead of the clock. Ids stay below 2^53: a record naming an id with no next id below 2^53 is refused and
   counted, and a store whose counter reaches that edge refuses to issue (`TupleError::IdSpaceExhausted`) rather than
@@ -70,13 +70,26 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
   every id a replicated or replayed record names — an `Ack`, a `Take`, a `Complete`'s old id — not only a `Put`'s, and
   a transient primary's last state chunk ends with a lone `Take` naming the last id it issued — a record that changes
   no liveness when a mirror applies it; a mirror that persists the fence just after the item's own `Put` may requeue
-  that item once on a restart (at-least-once). **Not built** (ER6-T's
-  other forms, to be reproduced before they are ranked): a mirror away for an ack the primary then compacted away is
-  never told of it; a transient primary's state chunk carries no acked ids; a restarted mirror's index is not seeded
-  from its WAL; and a replicated `Ack` lost in flight to a running mirror, with no restart, is never repaired — the
-  mirror re-drains the primary only after a record of its own was refused (`mirror_gap`), so it keeps the item queued
+  that item once on a restart (at-least-once). A mirror that joins a primary
+  asks after every item it holds, and again 3 and 10 `cap_refresh` later: the primary names what it remembers completing
+  (the last 100 000, in memory), and the mirror drops it. **Not built** (what is left of ER6-T): an ack the primary has
+  forgotten, by a restart or by those 100 000; and a replicated `Ack` lost to a running mirror after those two checks is
+  never repaired — it keeps the item queued
   ([the ledger row](../operations/what-is-proven.md#board-failover-retires-acked)).
-- **Evidence:** the ledger row
+- **Two primaries of one namespace become one.** Spaces that elected, or promoted, without seeing each other
+  each go on looking; once they meet, the one the ring's rule names stands (a configured `Primary` before any other), and
+  the other stops taking new items, wakes its parked takes, finishes what workers hold, hands over the rest and mirrors
+  it. Nothing accepted is lost, and an item completed on either side is told to the other, not served again. Each lane
+  keeps each side's order; the loser's items follow what the winner had queued. Equal ids from two spaces are two items:
+  an id belongs to the **term** that issued it, a token drawn when a store begins and whenever a mirror takes over. A
+  caller of the space that gives way gets `TupleError::NotServing`, nothing done; `BackpressureMode::Block` retries it.
+  `TupleSpace::rivals` counts it all. **Not built:** two configured `Primary` spaces are detected and counted, and both go
+  on; an ack or complete made through a different handle than the take carries only the number, so while two spaces hold the
+  same number in flight it can end the other's; and the bounds of at-least-once that remain are in the
+  [runbook](../operations/companions.md#two-primaries-of-one-namespace). Shown by
+  [`tests/two_primaries.rs`](../../mycelium-tuple-space/tests/two_primaries.rs).
+- **Evidence:** the ledger rows
+  [two primaries become one](../operations/what-is-proven.md#two-primaries-become-one) and
   [a failed WAL append is never followed by an acknowledged one](../operations/what-is-proven.md#failed-wal-append-never-followed-acknowledged),
   both companions' WALs included.
 

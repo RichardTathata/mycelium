@@ -27,12 +27,12 @@ Design: `docs/plans/mycelium-tuple-space.md`. Key facts:
   blackboard's territory.
 - **Roles** (`TupleRole`): `Primary` serves; `Secondary` mirrors (replicate RPCs +
   heartbeat) and promotes when the primary's capability evaporates — the ring *is* the
-  failure detector; `Auto` elects (lowest-candidate-id tie-break); `Client` never serves.
+  failure detector; `Auto` elects (the ring's negotiated rule, `mycelium::election`); `Client` never serves.
   **"Evaporated" requires prior sight** (#158): an empty resolve before the watch has ever
   *seen* the primary's advertisement is startup propagation lag, not failure — on a
-  CPU-starved host the first sighting can take many intervals, and a promoted node never
-  demotes, so promoting on lag is *permanent split-brain* (takes 408 off the impostor's
-  empty mirror while puts land on the real primary — the hosted-CI S13 signature, #150).
+  CPU-starved host the first sighting can take many intervals, and promoting on lag makes a second
+  primary (takes 408 off the impostor's empty mirror while puts land on the real primary — the
+  hosted-CI S13 signature, #150). It was permanent until #1176; now it heals, below.
   Seen-then-empty×2 promotes (unchanged failover latency); never-seen promotes only after
   a 10-interval orphan grace (bounded availability for a primary that died first). Gates:
   `secondary_startup_lag_is_not_evaporation` (fails on pre-fix code),
@@ -64,12 +64,28 @@ Design: `docs/plans/mycelium-tuple-space.md`. Key facts:
   through `put_with_id`, so a compacted primary's `[Put 0, Ack 2]` left a mirror at 1 and a
   promotion reissued an acked id. `TupleStore::fence_past` (persisted as a lone `Take`, which
   never terminates an item) runs for `Ack`, `Take` and `Complete`'s old id; the last state
-  chunk ends with a lone `Take { next_id - 1 }`. **Not an `Ack`**, as the design proposed: an
+  chunk ends with a lone `Take { next_id - 1 }` (the index is seeded from the WAL, and a joining mirror asks after what
+  it holds, since #1176). **Not an `Ack`**, as the design proposed: an
   `Ack` for the newest id removes it from the mirror when it is live in the same chunk, and
   marks it acked in the mirror index so its replicated `Put` is refused. ER6-T's other forms
-  (compaction drops `Ack`s, the state chunk carries no acked ids, the mirror index unseeded at
-  restart, and a replicated `Ack` lost to a running mirror with no restart — a re-drain fires
-  only on `mirror_gap`) are not built.
+  (compaction drops `Ack`s, the state chunk carries no acked ids, and a replicated `Ack` lost to a
+  running mirror with no restart — a re-drain fires only on `mirror_gap`, and the mirror's own
+  check runs twice after a join) are not closed.
+- **Two primaries become one** (#1176, 2026-12-26; both companions, shared half in `src/ring_handover.rs`). Every primary
+  runs `watch_rivals`; `election::standing` names the one that stands, over the *holders* (a configured `Primary` is
+  pinned and never yields). The loser's `give_way`: hello to the winner first, then `Serving → Draining`, then rounds of
+  offer / adopt until one round answers *held* for everything, then the store is emptied and it joins as a mirror.
+  Five rules carry it:
+  - **An id is not an identity.** Two stores issue the same number: certain after a promotion from one fence with the old
+    primary alive, possible after two elections in one instant. An item is `(term, id)` (`Lineage`); a promoted mirror
+    begins a new term *and* jumps its ids; a claim's answer carries the term and its ack returns it.
+  - **Completions are told, never inferred.** Both sides may have finished shared items during a partition. The primary
+    now keeps the acked index too (`ItemIndex`, was the mirror's `mirror_stages`).
+  - **Nothing enters a store being emptied.** `Gate` counts running operations: a phase change, then `quiesce`, then the
+    last check. A check and a write without it lose the write that passed the check.
+  - **In-flight work stays where it was granted** until it ends or its lease does, so late acks land.
+  - **A mirror follows one primary** (`following`), and refuses `replicate` from any other: with two in the ring both
+    send to every secondary, under numbers that meet. A mirror whose primary died giving way finishes the hand-over (`join`).
 - **Discovery-wait is symmetric across the API** (#162, Run 41's API finding): every pipeline
   op (`put`/`put_keyed`/`take`/`take_by_key`/`complete`/`complete_keyed`/`ack`) resolves the
   primary via the bounded blocking path (3× `cap_refresh`) — `BackpressureMode::Raise` means

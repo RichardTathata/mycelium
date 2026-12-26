@@ -39,11 +39,63 @@ left blank. The obligations every companion owes are the
   soft-state (`GET /gateway/tuple/overview`, `tuple:read`), and `tracing` logs. A `/metrics`-based companion dashboard will have no
   data — don't build one.
 
+## Two primaries of one namespace
+
+The tuple space and the blackboard, alike. (The wiki's curators converge by their own sentinel, below.)
+
+**How it happens.** Two `Auto` nodes elect before they have seen each other — a slow start, a cold cluster, a partition —
+or a mirror promotes because it cannot *see* a primary that is alive. A candidate elects itself only on a view that held
+still for a `cap_refresh`. One that was given bootstrap peers also waits until it has heard another node, for at most
+twice `reconnect_backoff_secs` (10 s by default) past the settle. A node without bootstrap peers waits for nothing more.
+That makes the split rarer; it cannot rule it out.
+
+**What the nodes do.** Each primary looks for another every `cap_refresh`. Seen twice in a row, one stands and every other
+gives way:
+
+| | Stands |
+|---|---|
+| an `Auto` primary, or a promoted `Secondary`, and another of these | the one the ring's election rule names |
+| a configured `Primary` and any of the above | the configured `Primary`, whatever the rule says |
+| two configured `Primary` | **both, for good.** Counted and logged; change one node's role |
+
+The node that gives way stops taking new work, finishes the claims it handed out, sends the rest to the one that stands,
+and becomes its mirror. That takes as long as its longest open claim, at most the claim deadline (`worker_timeout_secs`,
+`claim_timeout_secs`: 300 s by default). Until it ends, the node advertises `{ns}.draining`.
+
+**What callers see.** `NotServing` (HTTP 503 with `Retry-After`) from a node that has just given way: nothing was done, so
+retry. A `take` parked there is woken with it. An `ack`, `complete` or `release` goes to the node that granted the claim.
+A fact not yet sent is missing from reads for that moment. Work accepted during the hand-over goes to the node that stands,
+which takes in the other's items past its `high_watermark`, as a mirror does; new work is refused until it is below.
+
+**When a node dies half-way.** The loser: its log, or its mirror, finishes the hand-over. The one that stands: the loser
+serves again with everything it held, or hands over to whoever is primary by then.
+
+**Watch.** `TupleSpace::rivals()` and `Blackboard::rivals()`; for the tuple space also `sys/tuple/{node}/{ns}/rivals/…`,
+written once there is something to report. They are not Prometheus series, and not on `/stats`.
+
+| Counter | Read it as |
+|---|---|
+| `rivals` | other primaries this one sees now. **Alert when it stays above 0** for longer than the claim deadline |
+| `detected` | times it began to see one. Climbing: a partition that comes and goes, or `cap_refresh` too short for the network |
+| `pinned_conflicts` | two configured `Primary`: only an operator ends it |
+| `stepped_down` | times this node gave way and became a mirror |
+| `abandoned` | hand-overs given up because the other primary went; retried after 10, then 20 … 160 × `cap_refresh` |
+| `handed_over` · `taken_over` | items sent · items received. A partition that heals moves only what the other side lacks |
+
+**Where an item can still be served twice, or come back.** Delivery is at least once. It is served twice when both sides
+of a partition had handed it out. A completed item can come back when the node that completed it died before anybody
+learned of it: the last round of a hand-over (about 1 s, or `cap_refresh` if shorter), or a replicated ack in flight. A
+tuple space remembers its last 100 000 completions in memory only, so a restart forgets them; the blackboard's log keeps
+the newest 16 384.
+
+**What does not heal.** An item whose payload is over 9 MiB — possible only for a put made on the primary itself — cannot
+be sent, so its node goes on serving and logs why.
+
 ## mycelium-tuple-space — staged pull pipelines
 
 - **Durability.** WAL off by default — set `persist: true` + `wal_path`. fsync every `checkpoint_every`
-  appends (default **500**) plus a ~1 s safety sync and on shutdown. Format v2 (reads v1 for rolling
-  upgrade; refuses a *newer* format rather than truncating). No WAL **and** no secondary ⇒ a primary
+  appends (default **500**) plus a ~1 s safety sync and on shutdown. Format v3 (reads v1 and v2; refuses a
+  *newer* format rather than truncating, so an older release does not open a log this one has written). No WAL **and** no secondary ⇒ a primary
   crash is total loss.
 - **WAL integrity (both companions, since row C of the post-360 hardening).** One owner per `wal_path` —
   a second store on the same path, in this process or another, is refused with `WouldBlock` naming the
@@ -75,6 +127,8 @@ left blank. The obligations every companion owes are the
   metrics as `sys/tuple/{node}/{ns}/…` KV keys (role, wal_bytes, per-stage depth/waiters/inflight/…),
   exposed over HTTP at `GET /gateway/tuple/overview` (`tuple:read`; `/api/tuple` until 2.32.0, which sat
   outside the gateway's auth boundary and answered without a bearer — it now answers 404).
+  `role` reads `primary`, `secondary` or `draining`, and `rivals` holds the counters of
+  [two primaries of one namespace](#two-primaries-of-one-namespace).
 - **Teardown.** `shutdown()` retracts the caps, aborts tasks, and **fsyncs the WAL** before returning.
 - **Lock note (advanced).** The store has a documented 3-tier lock order (WAL → stage → inflight,
   released in reverse) — relevant only if you profile the hot/compaction path.
@@ -87,19 +141,19 @@ left blank. The obligations every companion owes are the
   terminal. An un-drained board grows **unbounded**; size it against consumer throughput and alert on
   `depth().available`. `claim_timeout_secs` (default **300**) re-queues an *in-flight* claim whose
   claimer missed the deadline — that is **not** eviction.
-- **Failover.** `cap_refresh` **10 s**; the promotion watch is **simpler** than tuple-space's (no
-  orphan-grace guard), so a cold start where two nodes come up together is more exposed to a brief
-  split-brain — assign explicit `Primary` / `Secondary` roles on a cold cluster if that matters.
+- **Failover.** `cap_refresh` **10 s**, with the tuple space's orphan grace: a secondary that never saw a primary
+  waits 10 × `cap_refresh` before it promotes. Two boards that elect before they see each other are both primary until
+  they meet; then one gives way ([two primaries of one namespace](#two-primaries-of-one-namespace)).
 - **A returning or lost-ack mirror is reconciled** (ER6). The snapshot carries the primary's acked ids (100 000 in
   memory, 16 384 kept through compaction) and its next id; a mirror discards what the primary names acked, never what
   the snapshot merely lacks, and fences its ids. A running mirror probes a digest every 3 × `cap_refresh` and re-syncs
   after four consecutive mismatches (within about two minutes at the default `cap_refresh`); a re-sync that repaired
   nothing doubles that, up to 32 probes (about 16 minutes), so an always-behind mirror costs one whole-board
   snapshot per 16 minutes. Watch `Blackboard::mirror_retired()`, `mirror_unvouched()` (facts kept that the primary
-  could not vouch for — nonzero after a mirror returns from a long absence or a primary restarted empty),
+  could not vouch for — nonzero after a mirror returns from a long absence),
   `mirror_refused_acked()` (a replicated post under an id this node remembers acked: counted at each full sync —
-  most often a fact the primary still holds whose `Ack` was lost before an old primary died, kept out of the digest's
-  mismatch; growing on every replicated post, two primaries' ids met) and
+  a fact the primary still holds whose `Ack` was lost before an old primary died, kept out of the digest's
+  mismatch) and
   `mirror_digest_resyncs()` (lost replication). A tombstone costs 13 bytes in the WAL; 16 384 of them about 213 kB.
 - **Observe.** `is_primary()` / `is_secondary()`, `depth()` → `{available, inflight}`, also
   `GET /gateway/bb/depth`. (`BoardStats` counters exist in-process but are **not** wired to a route or

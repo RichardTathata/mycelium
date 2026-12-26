@@ -60,7 +60,7 @@ and `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion`, in the 
 - **A fact's id is not reissued, under one assumption** (ER3): a board with no id history (transient, or a missing or
   empty WAL) starts its ids at the wall clock (ms × 1024) plus a discriminator below 1 024, a WAL with history at its
   highest id + 1. **The limit**, as for the [tuple space](tuple-space.md): fresh starts within *N*/1024 ms of each
-  other can overlap (*N* plus up to 1 023 for the discriminators), two primaries of one namespace started in the same millisecond start at different ids (1 in 1 024 at the same one), and their ids overlap once either has issued as many as their discriminators are apart — under 1 024, about 341 on average; a reissued id then needs that double start and a healed split-brain, and is a stated limit, not fixed (ER3-F1, decided 2026-11-28), the in-process bump
+  other can overlap (*N* plus up to 1 023 for the discriminators), two primaries of one namespace started in the same millisecond start at different ids (1 in 1 024 at the same one), and their ids overlap once either has issued as many as their discriminators are apart — under 1 024, about 341 on average; the two are told apart by the term that issued them (below); the in-process bump
   is 1 024 per board, and *N* boards created in one process put the last base about *N* ms ahead of the clock
   ([the ledger row](../operations/what-is-proven.md#fresh-id-space-not-reissued)). A replicated record naming an id with
   no next id below 2^53 is refused and counted, never wrapped, and a board whose counter reaches that edge refuses to
@@ -87,15 +87,26 @@ and `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion`, in the 
   syncs. Against a primary older than this probe, whose answer is the whole board, a mirror probes once in ten.
   **Frame headroom:** the trailer is up to about 1.2 MB (100 000 runs of 12 bytes) of the snapshot's 10 MiB frame;
   a mirror refuses a trailer that names more ids than a board remembers, or a next id above 2^53, and then applies
-  nothing from that snapshot. **A healed split-brain:** two primaries of one namespace that issued the same ids
-  (ER3-F1: fresh starts in one millisecond, narrowed by a discriminator but not closed) can retire each other's facts — the other primary's trailer names an id
-  acked that is this mirror's own live fact. **Not built, and older than ER6:** a mirror does not check that a
-  `replicate` or a snapshot answer comes from the primary — any member that reaches the RPC kinds can forge one. **Not
+  nothing from that snapshot. **Older than ER6, and still so:** a mirror
+  applies a `replicate` only from the primary it follows, but nothing signs that primary's claim to the role — any member
+  can advertise it. **Not
   built:** an ack older than the tombstone memory (forgotten, so such a fact on a mirror that was away longer is kept
   as unvouched and can be served again after a promotion); an ack lost within the last probe interval, which a
   promotion in that window does not see; and unvouched facts on a returning node, kept by design (at-least-once)
   ([the ledger row](../operations/what-is-proven.md#board-failover-retires-acked)).
-- **Evidence:** the ledger row
+- **Two primaries of one namespace become one.** Boards that elected, or promoted, without seeing each
+  other each go on looking; once they meet, the one the ring's rule names stands (a configured `Primary` before any
+  other), and the other stops taking new facts, finishes the claims it granted, hands over the rest and mirrors it.
+  Nothing accepted is lost, and a fact completed on either side is told to the other, not served again. Ids do not
+  decide which facts are the same: each belongs to the **term** that issued it, a token drawn when a board begins and
+  whenever a mirror takes over, so equal numbers from two boards are two facts. A caller of the board that gives way gets
+  `BlackboardError::NotServing`, nothing done; `Blackboard::rivals` counts it all. **Not built:** two configured `Primary`
+  boards are detected and counted, and both go on; an ack made through a different handle than the claim carries only the
+  number, so while two boards hold the same number in flight it can end the other's claim; and the bounds of at-least-once
+  that remain are in the [runbook](../operations/companions.md#two-primaries-of-one-namespace). Shown by
+  [`tests/two_primaries.rs`](../../mycelium-blackboard/tests/two_primaries.rs).
+- **Evidence:** the ledger rows
+  [two primaries become one](../operations/what-is-proven.md#two-primaries-become-one) and
   [a failed WAL append is never followed by an acknowledged one](../operations/what-is-proven.md#failed-wal-append-never-followed-acknowledged),
   both companions' WALs included.
 
