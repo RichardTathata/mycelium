@@ -450,10 +450,10 @@ mod tests {
         assert_eq!(w.stats(), RivalStats::default());
         assert!(w.look(vec![]).is_empty());
         assert!(w.look(vec![(a.clone(), 8)]).is_empty(), "written since, but not since it was seen again");
-        assert_eq!(w.look(vec![(a.clone(), 9)]), [a.clone()]);
+        assert_eq!(w.look(vec![(a.clone(), 9)]), std::slice::from_ref(&a));
         assert!(w.look(vec![(a.clone(), 9), (b.clone(), 1)]).is_empty(), "it goes on counting between two refreshes");
         assert_eq!(w.stats(), RivalStats { rivals: 1, detected: 1 });
-        assert_eq!(w.look(vec![(b.clone(), 2)]), [b.clone()], "the one that took its place is named");
+        assert_eq!(w.look(vec![(b.clone(), 2)]), std::slice::from_ref(&b), "the one that took its place is named");
         assert_eq!(w.stats(), RivalStats { rivals: 1, detected: 1 }, "in the same episode");
         w.look(vec![]);
         assert_eq!(w.stats(), RivalStats { rivals: 0, detected: 1 });
