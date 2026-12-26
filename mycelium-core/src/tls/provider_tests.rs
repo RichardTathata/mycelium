@@ -118,7 +118,7 @@ fn the_gateway_negotiates_the_hybrid_group_on_both_certificate_paths() {
     let op = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
     let mut op_roots = RootCertStore::empty();
     op_roots.add(op.cert.der().clone()).unwrap();
-    let pem = crate::tls::gateway_server_config_from_pem(&op.cert.pem(), &op.key_pair.serialize_pem()).unwrap();
+    let pem = crate::tls::gateway_server_config_from_pem(&op.cert.pem(), &op.signing_key.serialize_pem()).unwrap();
     let operator_path = handshake(http_client(crypto_provider(), op_roots), Arc::new(pem));
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(node_path, Ok(HYBRID), "the node-certificate gateway");
@@ -272,14 +272,14 @@ fn a_signing_key_ring_did_not_load_is_refused_at_load() {
     assert!(gateway.as_ref().is_err_and(|e| e.contains("before post-quantum plan PQ3")), "the gateway's PEM path: {gateway:?}");
 }
 
-/// **The keys `ring` loaded still load**: Ed25519 (a node's identity key), ECDSA P-256 (rcgen's default) and RSA-2048.
+/// **The keys `ring` loaded still load**: Ed25519 (a node's identity key), ECDSA P-256 and RSA-2048.
 #[test]
 fn the_signing_keys_ring_loaded_still_load() {
     let dir = fresh_dir("keys");
     let (b, b_id) = node(&dir, 9751);
     let (_, ed25519) = identity_of(&dir, &b_id, &b);
     let _ = std::fs::remove_dir_all(&dir);
-    let p256 = rcgen::KeyPair::generate().unwrap();
+    let p256 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     assert_eq!(load(ed25519), Ok(()), "Ed25519");
     assert_eq!(load(PrivateKeyDer::Pkcs8(p256.serialize_der().into())), Ok(()), "P-256");
     assert_eq!(load(pem_key(RSA_2048_KEY)), Ok(()), "RSA-2048");

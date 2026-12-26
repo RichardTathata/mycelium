@@ -1766,6 +1766,13 @@ mod imp {
             )));
         }
         let ca_key_pair = KeyPair::generate_for(&PKCS_ED25519).map_err(|e| err(format!("TLS: generate CA key: {e}")))?;
+        Ok((self_signed_ca(subject, generation, &ca_key_pair)?, ca_key_pair))
+    }
+
+    /// The certificate [`generate_ca`] makes over its fresh key: a function of its arguments alone, so its bytes can be
+    /// pinned (`cert_golden_tests`). The gate on `generation` is `generate_ca`'s.
+    pub(super) fn self_signed_ca(subject: Option<String>, generation: u64, ca_key_pair: &KeyPair) -> Result<CertificateDer<'static>, GossipError> {
+        let err = |reason: String| GossipError::InvalidField { field: "tls", reason };
         let mut ca_params = CertificateParams::new(vec![]).map_err(|e| err(format!("TLS: CA params: {e}")))?;
         if let Some(cn) = subject {
             let mut dn = rcgen::DistinguishedName::new();
@@ -1779,8 +1786,8 @@ mod imp {
             ca_params.custom_extensions =
                 vec![rcgen::CustomExtension::from_oid_content(super::CA_GENERATION_OID, super::ca_generation_extension_der(generation))];
         }
-        let ca_cert = ca_params.self_signed(&ca_key_pair).map_err(|e| err(format!("TLS: self-sign CA: {e}")))?;
-        Ok((CertificateDer::from(ca_cert.der().to_vec()), ca_key_pair))
+        let ca_cert = ca_params.self_signed(ca_key_pair).map_err(|e| err(format!("TLS: self-sign CA: {e}")))?;
+        Ok(CertificateDer::from(ca_cert.der().to_vec()))
     }
 
     /// A generated CA's two files, written in full under temporary names and not yet published.
@@ -2724,7 +2731,7 @@ mod imp {
         fn der_bytes(&self) -> &[u8] {
             &self.0
         }
-        fn algorithm(&self) -> &rcgen::SignatureAlgorithm {
+        fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
             &PKCS_ED25519
         }
     }
@@ -2734,8 +2741,9 @@ mod imp {
     }
 
     /// The CA a certificate is signed by, rebuilt for rcgen from the CA's key and **the subject its
-    /// certificate carries** (identity-and-lifecycle I2: a distinct successor subject). rcgen 0.13 has no
-    /// `from_ca_cert_der` without its `x509-parser` feature, so the CA is rebuilt from parameters; until
+    /// certificate carries** (identity-and-lifecycle I2: a distinct successor subject). rcgen has no
+    /// `Issuer::from_ca_cert_der` without its `x509-parser` feature, so the issuer is built from parameters, of which
+    /// only the name reaches a certificate this tree issues; until
     /// I2 the parameters were fixed, and so carried rcgen's default subject whatever the CA's certificate
     /// said. That was harmless only while every CA had that subject.
     ///
@@ -2746,7 +2754,7 @@ mod imp {
     /// CA's subject byte for byte: the subject is read from the CA certificate (`ca_subject_cn`), only
     /// the one shape this tree writes is accepted, and the issued certificate's issuer is compared with it
     /// after signing (`issue_checked`).
-    fn signing_ca(ca_cert_der: &[u8], ca_key_pair: &KeyPair) -> Result<rcgen::Certificate, GossipError> {
+    fn signing_ca<'k>(ca_cert_der: &[u8], ca_key_pair: &'k KeyPair) -> Result<rcgen::Issuer<'static, &'k KeyPair>, GossipError> {
         let err = |reason: String| GossipError::InvalidField { field: "tls", reason };
         let cn = super::ca_subject_cn(ca_cert_der).ok_or_else(|| err(
             "TLS: the CA certificate's subject is not one this issuer writes (exactly one UTF8String commonName): \
@@ -2756,10 +2764,7 @@ mod imp {
         let mut dn = rcgen::DistinguishedName::new();
         dn.push(rcgen::DnType::CommonName, rcgen::DnValue::Utf8String(cn));
         ca_params.distinguished_name = dn;
-        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
-        ca_params.not_after  = rcgen::date_time_ymd(2099, 1, 1);
-        ca_params.self_signed(ca_key_pair).map_err(|e| err(format!("TLS: reconstruct CA for signing: {e}")))
+        Ok(rcgen::Issuer::new(ca_params, ca_key_pair))
     }
 
     /// Sign `params` over `public` under the CA, and refuse the result unless its issuer name is the CA
@@ -2784,7 +2789,7 @@ mod imp {
         let err = |reason: String| GossipError::InvalidField { field: "tls", reason };
         let ca = signing_ca(ca_cert_der, ca_key_pair)?;
         let cert = params
-            .signed_by(public, &ca, ca_key_pair)
+            .signed_by(public, &ca)
             .map_err(|e| err(format!("TLS: sign certificate: {e}")))?;
         let der = cert.der().to_vec();
         if super::tbs_name(&der, super::TbsName::Issuer).is_none()
@@ -2812,7 +2817,7 @@ mod imp {
         // just a host (nodes on one host share the IP), and the issuance time in the serial — the
         // order a CA re-issue outranks earlier keys by. `notBefore` keeps its fixed date: dating it
         // now would make a peer whose clock is behind refuse the handshake.
-        let uri = rcgen::Ia5String::try_from(super::node_uri(node_id))
+        let uri = rcgen::string::Ia5String::try_from(super::node_uri(node_id))
             .map_err(|e| GossipError::InvalidField { field: "tls", reason: format!("TLS: node URI: {e}") })?;
         params.subject_alt_names = vec![SanType::IpAddress(ip), SanType::URI(uri)];
         params.serial_number = Some(rcgen::SerialNumber::from(issued_ms));
@@ -2866,7 +2871,7 @@ mod imp {
             )));
         }
         let mut params = CertificateParams::new(vec![]).map_err(|e| err(format!("TLS: client cert params: {e}")))?;
-        let uri = rcgen::Ia5String::try_from(super::client_uri(issuer, name)).map_err(|e| err(format!("TLS: client URI: {e}")))?;
+        let uri = rcgen::string::Ia5String::try_from(super::client_uri(issuer, name)).map_err(|e| err(format!("TLS: client URI: {e}")))?;
         params.subject_alt_names = vec![SanType::URI(uri)];
         params.serial_number = Some(rcgen::SerialNumber::from(issued_ms));
         params.not_before = rcgen::date_time_ymd(2024, 1, 1);
@@ -2938,7 +2943,7 @@ mod imp {
         fn der_bytes(&self) -> &[u8] {
             &self.0
         }
-        fn algorithm(&self) -> &rcgen::SignatureAlgorithm {
+        fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
             &rcgen::PKCS_ECDSA_P256_SHA256
         }
     }
@@ -2982,7 +2987,7 @@ mod imp {
             return Err(err("TLS: not_p256: a consent key is an uncompressed P-256 point on the curve (04 || x || y)".into()));
         }
         let mut params = CertificateParams::new(vec![]).map_err(|e| err(format!("TLS: consent cert params: {e}")))?;
-        let uri = rcgen::Ia5String::try_from(super::consent_uri(issuer, name)).map_err(|e| err(format!("TLS: consent URI: {e}")))?;
+        let uri = rcgen::string::Ia5String::try_from(super::consent_uri(issuer, name)).map_err(|e| err(format!("TLS: consent URI: {e}")))?;
         params.subject_alt_names = vec![SanType::URI(uri)];
         params.serial_number = Some(rcgen::SerialNumber::from(issued_ms));
         params.not_before = rcgen::date_time_ymd(2024, 1, 1);
@@ -3546,6 +3551,11 @@ pub use provider::{handshake_in_memory, Negotiated};
 #[cfg(feature = "tls")]
 pub use imp::{ed25519_key_from_cert_der, gateway_server_config_from_pem, generate_rotation, generate_rotation_after, issue_client_cert, issue_client_cert_for_key, issue_consent_cert, issue_node_cert, p256_point_from_cert_der, issue_node_cert_for_key, load_or_generate, mint_ca, mint_ca_at, commit_successor, held_ca_commitment, pin_ca_commitment, sign_bytes, verify_bytes, writable_by_others};
 
+/// The exact DER of every certificate shape this crate issues, and that certificates rcgen 0.13 issued stay accepted.
+#[cfg(all(test, feature = "tls"))]
+#[path = "tls/cert_golden_tests.rs"]
+mod cert_golden_tests;
+
 #[cfg(all(test, feature = "tls"))]
 mod key_extract_tests {
     use super::imp::{ed25519_key_from_cert_der, generate_node_cert};
@@ -3560,7 +3570,7 @@ mod key_extract_tests {
     fn extracts_the_key_from_a_real_generated_cert() {
         let signing = SigningKey::from_bytes(&[7u8; 32]);
         let expected = signing.verifying_key().to_bytes();
-        let ca = KeyPair::generate().unwrap();
+        let ca = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let node = NodeId::new("127.0.0.1", 9000).unwrap();
         let cert = generate_node_cert(&node, &signing, &ca, 1).unwrap();
         assert_eq!(ed25519_key_from_cert_der(cert.as_ref()), Some(expected),
@@ -3812,7 +3822,7 @@ mod ca_race_tests {
         let cert = super::imp::pem_cert_to_der(&std::fs::read_to_string(dir.join("ca-cert.pem")).unwrap()).unwrap();
         let spki = webpki::EndEntityCert::try_from(&cert).unwrap().subject_public_key_info().as_ref().to_vec();
         // `subject_public_key_info` is the SPKI's contents; the key pair's DER is the whole SEQUENCE around them.
-        assert!(key.public_key_der().ends_with(&spki), "the published key is the published certificate's");
+        assert!(rcgen::PublicKeyData::subject_public_key_info(&key).ends_with(&spki), "the published key is the published certificate's");
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left.len(), 2, "no temporary file is left: {left:?}");
     }
@@ -3959,7 +3969,7 @@ mod ca_race_tests {
             let key = rcgen::KeyPair::from_pem(&std::fs::read_to_string(dir.join("ca-key.pem")).unwrap()).unwrap();
             let cert = super::imp::pem_cert_to_der(&std::fs::read_to_string(dir.join("ca-cert.pem")).unwrap()).unwrap();
             let spki = webpki::EndEntityCert::try_from(&cert).unwrap().subject_public_key_info().as_ref().to_vec();
-            assert!(key.public_key_der().ends_with(&spki), "round {round}: the key on disk is the certificate's");
+            assert!(rcgen::PublicKeyData::subject_public_key_info(&key).ends_with(&spki), "round {round}: the key on disk is the certificate's");
             for h in held.into_iter().flatten() {
                 assert_eq!(h, cert.as_ref().to_vec(), "round {round}: a node holds a CA other than the one on disk");
             }
@@ -4187,13 +4197,13 @@ mod ca_race_tests {
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
         ca_params.not_after = rcgen::date_time_ymd(2099, 1, 1);
-        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let ca = rcgen::Issuer::from_params(&ca_params, &ca_key);
         let kp = rcgen::KeyPair::try_from(key.to_pkcs8_der().unwrap().as_bytes()).unwrap();
         let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
         p.subject_alt_names = vec![rcgen::SanType::IpAddress(node.to_socket_addr().ip())];
         p.not_before = rcgen::date_time_ymd(2024, 1, 1);
         p.not_after = rcgen::date_time_ymd(2099, 1, 1);
-        rustls::pki_types::CertificateDer::from(p.signed_by(&kp, &ca, &ca_key).unwrap().der().to_vec())
+        rustls::pki_types::CertificateDer::from(p.signed_by(&kp, &ca).unwrap().der().to_vec())
     }
 
     /// **A certificate naming no node is refused once its key's owner revoked it** (the review of row Q's
@@ -4384,7 +4394,7 @@ mod ca_race_tests {
             let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
             p.subject_alt_names = vec![
                 rcgen::SanType::IpAddress("127.0.0.1".parse().unwrap()),
-                rcgen::SanType::URI(rcgen::Ia5String::try_from(super::client_uri("fleet", "forecaster")).unwrap()),
+                rcgen::SanType::URI(rcgen::string::Ia5String::try_from(super::client_uri("fleet", "forecaster")).unwrap()),
             ];
             p.not_before = rcgen::date_time_ymd(2024, 1, 1);
             p.not_after = rcgen::date_time_ymd(2099, 1, 1);
@@ -4392,8 +4402,8 @@ mod ca_race_tests {
             ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
             ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
             ca_params.not_after = rcgen::date_time_ymd(2099, 1, 1);
-            let ca = ca_params.self_signed(&ca_key).unwrap();
-            rustls::pki_types::CertificateDer::from(p.signed_by(&kp, &ca, &ca_key).unwrap().der().to_vec())
+            let ca = rcgen::Issuer::from_params(&ca_params, &ca_key);
+            rustls::pki_types::CertificateDer::from(p.signed_by(&kp, &ca).unwrap().der().to_vec())
         };
         let (with_ip_server, _, _, _, _) =
             super::imp::build_rustls_configs(with_ip, &client_key, &[load_or_create_ca(&cfg).unwrap().0], Arc::new(RemovedSet::default()), Default::default()).unwrap();
@@ -4441,12 +4451,12 @@ mod ca_race_tests {
         let minted = {
             let kp = rcgen::KeyPair::try_from(ed25519_dalek::pkcs8::EncodePrivateKey::to_pkcs8_der(&k).unwrap().as_bytes()).unwrap();
             let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
-            p.subject_alt_names = vec![rcgen::SanType::URI(rcgen::Ia5String::try_from(super::client_uri("fleet", "legacy")).unwrap())];
+            p.subject_alt_names = vec![rcgen::SanType::URI(rcgen::string::Ia5String::try_from(super::client_uri("fleet", "legacy")).unwrap())];
             p.serial_number = Some(rcgen::SerialNumber::from(2u64));
             let mut ca_params = rcgen::CertificateParams::new(vec![]).unwrap();
             ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-            let ca = ca_params.self_signed(&ca_key).unwrap();
-            p.signed_by(&kp, &ca, &ca_key).unwrap().der().to_vec()
+            let ca = rcgen::Issuer::from_params(&ca_params, &ca_key);
+            p.signed_by(&kp, &ca).unwrap().der().to_vec()
         };
         let _ = std::fs::remove_dir_all(&dir);
         assert!(issued.is_err(), "ISSUED: a client certificate naming `legacy`");
@@ -4466,7 +4476,7 @@ mod ca_race_tests {
     /// A certificate a CA-key holder mints by hand: `uris` as its names, over `public`, with `extensions`.
     fn minted(ca_key: &rcgen::KeyPair, public: &impl rcgen::PublicKeyData, uris: &[String], extensions: Vec<rcgen::CustomExtension>, serial: u64) -> Vec<u8> {
         let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
-        p.subject_alt_names = uris.iter().map(|u| rcgen::SanType::URI(rcgen::Ia5String::try_from(u.clone()).unwrap())).collect();
+        p.subject_alt_names = uris.iter().map(|u| rcgen::SanType::URI(rcgen::string::Ia5String::try_from(u.clone()).unwrap())).collect();
         p.serial_number = Some(rcgen::SerialNumber::from(serial));
         p.not_before = rcgen::date_time_ymd(2024, 1, 1);
         p.not_after = rcgen::date_time_ymd(2099, 1, 1);
@@ -4475,8 +4485,8 @@ mod ca_race_tests {
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
         ca_params.not_after = rcgen::date_time_ymd(2099, 1, 1);
-        let ca = ca_params.self_signed(ca_key).unwrap();
-        p.signed_by(public, &ca, ca_key).unwrap().der().to_vec()
+        let ca = rcgen::Issuer::from_params(&ca_params, ca_key);
+        p.signed_by(public, &ca).unwrap().der().to_vec()
     }
 
     fn grade_ext(value: Vec<u8>) -> rcgen::CustomExtension {
@@ -4807,12 +4817,12 @@ mod ca_race_tests {
             ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
             ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
             ca_params.not_after = rcgen::date_time_ymd(2099, 1, 1);
-            let ca = ca_params.self_signed(&ca_key).unwrap();
-            rustls::pki_types::CertificateDer::from(p.signed_by(&kp, &ca, &ca_key).unwrap().der().to_vec())
+            let ca = rcgen::Issuer::from_params(&ca_params, &ca_key);
+            rustls::pki_types::CertificateDer::from(p.signed_by(&kp, &ca).unwrap().der().to_vec())
         };
         let ip = rcgen::SanType::IpAddress("127.0.0.1".parse().unwrap());
         let plant = mint(vec![ip.clone()]);
-        let scheme = mint(vec![ip, rcgen::SanType::URI(rcgen::Ia5String::try_from(super::consent_uri("fleet", "richard")).unwrap())]);
+        let scheme = mint(vec![ip, rcgen::SanType::URI(rcgen::string::Ia5String::try_from(super::consent_uri("fleet", "richard")).unwrap())]);
         let dial = |cert| {
             let (_, client, _, _, _) = super::imp::build_rustls_configs(cert, &k, std::slice::from_ref(&ca_der), Arc::new(RemovedSet::default()), Default::default()).unwrap();
             handshake(Arc::new(client), b.server_config())
@@ -4859,7 +4869,7 @@ mod ca_race_tests {
         let mint = |public: &rcgen::KeyPair, uris: Vec<String>, exts: Vec<rcgen::CustomExtension>| {
             let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
             p.subject_alt_names = std::iter::once(rcgen::SanType::IpAddress("127.0.0.1".parse().unwrap()))
-                .chain(uris.into_iter().map(|u| rcgen::SanType::URI(rcgen::Ia5String::try_from(u).unwrap()))).collect();
+                .chain(uris.into_iter().map(|u| rcgen::SanType::URI(rcgen::string::Ia5String::try_from(u).unwrap()))).collect();
             p.not_before = rcgen::date_time_ymd(2024, 1, 1);
             p.not_after = rcgen::date_time_ymd(2099, 1, 1);
             p.custom_extensions = exts;
@@ -4867,8 +4877,8 @@ mod ca_race_tests {
             ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
             ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
             ca_params.not_after = rcgen::date_time_ymd(2099, 1, 1);
-            let ca = ca_params.self_signed(&ca_key).unwrap();
-            rustls::pki_types::CertificateDer::from(p.signed_by(public, &ca, &ca_key).unwrap().der().to_vec())
+            let ca = rcgen::Issuer::from_params(&ca_params, &ca_key);
+            rustls::pki_types::CertificateDer::from(p.signed_by(public, &ca).unwrap().der().to_vec())
         };
         let dial_ed25519 = |cert| {
             let (_, client, _, _, _) = super::imp::build_rustls_configs(cert, &k, std::slice::from_ref(&ca_der), Arc::new(RemovedSet::default()), Default::default()).unwrap();

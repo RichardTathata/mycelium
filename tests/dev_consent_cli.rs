@@ -723,7 +723,7 @@ fn a_certificate_that_is_not_valid_now_is_refused_at_enrolment_and_on_use() {
     let pair = rcgen::KeyPair::try_from(std::fs::read(store.key_path()).unwrap().as_slice()).expect("the stored PKCS#8");
     let with_validity = |not_before: (i32, u8, u8), not_after: (i32, u8, u8)| {
         let mut params = rcgen::CertificateParams::new(vec![]).unwrap();
-        params.subject_alt_names = vec![rcgen::SanType::URI(rcgen::Ia5String::try_from(mycelium::consent_uri("fleet", "alex")).unwrap())];
+        params.subject_alt_names = vec![rcgen::SanType::URI(rcgen::string::Ia5String::try_from(mycelium::consent_uri("fleet", "alex")).unwrap())];
         params.custom_extensions = vec![rcgen::CustomExtension::from_oid_content(mycelium_core::tls::CONSENT_GRADE_OID, mycelium::ConsentGrade::Tty.extension_der())];
         params.not_before = rcgen::date_time_ymd(not_before.0, not_before.1, not_before.2);
         params.not_after = rcgen::date_time_ymd(not_after.0, not_after.1, not_after.2);
