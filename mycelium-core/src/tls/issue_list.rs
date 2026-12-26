@@ -7,7 +7,7 @@
 //! was written) is passed over; any other line that cannot be read refuses the file.
 //!
 //! Whoever issues holds the list (`Held`) from reading it to adding to it, so two issues at one time are dated one after the
-//! other. No wait for it is without an end ([`Asks`]).
+//! other. No wait for it is without an end (`Asks`).
 
 use serde::{Deserialize, Serialize};
 use std::io::Write;
