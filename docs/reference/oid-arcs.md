@@ -8,6 +8,7 @@ This page lists the sub-arcs allocated under it. An arc not listed here is not a
 |---|---|---|---|---|
 | `67762.2` | `1.3.6.1.4.1.67762.2` | CA certificate extensions (identity-and-lifecycle I2) | — | v2.42.0 |
 | `67762.2.1` | `1.3.6.1.4.1.67762.2.1` | `caGeneration`: a non-critical extension on a CA certificate, a DER `INTEGER`, the CA's generation (absent = 0) | [`CA_GENERATION_OID`](../../mycelium-core/src/tls.rs) | v2.42.0 |
+| `67762.2.2` | `1.3.6.1.4.1.67762.2.2` | the fleet profile, the mark of a CA made for 3.0: a non-critical extension on a CA certificate, the DER `SEQUENCE` below | [`FLEET_PROFILE_OID`](../../mycelium-core/src/tls/fleet_profile.rs) | v3.0.0 |
 | `67762.7` | `1.3.6.1.4.1.67762.7` | consent certificate extensions (identity-and-lifecycle I7) | — | v2.42.0 |
 | `67762.7.1` | `1.3.6.1.4.1.67762.7.1` | the consent grade: a non-critical extension on a consent certificate, a DER `UTF8String` holding the grade's exact text | [`CONSENT_GRADE_OID`](../../mycelium-core/src/tls.rs) | v2.42.0 |
 
@@ -17,7 +18,20 @@ The switch ships in v2.42.0 (`deprecations.md` §196); every release before it, 
 
 Each OID's arcs and DER encoding are pinned by a golden test:
 `the_registered_ca_generation_oid_and_its_encoding_are_pinned` and `the_grade_extensions_oid_and_each_grades_der_are_pinned`
-(`mycelium-core/src/tls.rs`).
+(`mycelium-core/src/tls.rs`), and `the_fleet_profile_oid_and_its_encoding_are_pinned`
+(`mycelium-core/src/tls/cert_golden_tests.rs`).
+
+## The fleet profile
+
+```
+SEQUENCE { version INTEGER (3), fleetId OCTET STRING (32), mlDsa65Key OCTET STRING (1952) }
+```
+
+`fleetId` of a first CA (generation 0) is `SHA-256("mycelium/fleet/v3" 0x00 || the CA's Ed25519 key || mlDsa65Key)`, and a
+certificate where it is not is refused. A successor has new keys and carries the id its fleet was founded with; that it may is
+what the old CA's signed commitment says. The value has one accepted encoding: anything added, repeated or in a longer form is
+refused. So is a certificate that is not signed by its own key.
+
 
 ## Who allocates the next
 

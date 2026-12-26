@@ -67,20 +67,19 @@ An attacker who controls one node process (RCE, stolen host) gains:
   unconditionally since row F2:** under `[tls]` every KV write a node originates is signed (row F routed
   the agent's twenty-four unsigned write sites — the quorum-evidence write among them — through the
   signer), and a TLS receiver drops an unsigned `Data` frame, counted (`kv_unsigned_frames_refused`) —
-  except two records that authenticate themselves: a sealed identity record (its proof verifies under a
-  key it carries and chains to the keys the receiver already holds for that node, and whose history
-  contains every key held or stored for it, so a replayed pre-rotation record is refused,
-  `kv_identity_stale_refused`; first sighting stays trust on first use) and a CA-verified certificate
-  record, both counted (`kv_identity_exempt_frames`). No setting changes the refusal. An identity
+  except two records that authenticate themselves: a CA-verified certificate record, and, for a node that already has one, a
+  sealed identity record (its proof verifies under a certified key, and its history
+  contains every key held or stored for the node, so a replayed pre-rotation record is refused,
+  `kv_identity_stale_refused`), both counted (`kv_identity_exempt_frames`). No setting changes the refusal. An identity
   tombstone removes no keys, whoever signs it, so none silences a member at a receiver. **A member writing its own key
   into another's identity** — garbling the victim's sealed record and proof and writing a bare
   `sys/identity/{V}` key list under its *own* signature, a valid frame — **is refused by default** since
   post-360 plan row S (`require_identity_proofs` defaults to `true`): only a sealed record whose proof
-  chains to the keys held for `V` is merged, so the key reaches neither `V`'s verify-only history set nor,
-  for a node on a legacy certificate, its trusted set (`by_default_a_poisoned_identity_key_does_not_reach_the_history_set`,
-  `…_does_not_sign_for_a_legacy_certificate_node`). With the flag explicitly `false` (the opt-out) the
+  chains to the keys held for `V` is merged, so the key does not reach `V`'s verify-only history set
+  (`by_default_a_poisoned_identity_key_does_not_reach_the_history_set`). It never reaches `V`'s trusted set, with the flag or
+  without it: only a certificate the fleet CA issued puts a key there (`a_node_seen_first_in_a_bare_identity_record_has_no_trusted_key`). With the flag explicitly `false` (the opt-out) the
   pre-row-S rule applies: the history merges, and the anchor tripwire counts it
-  (`identity_anchor_conflicts`) without stopping it. First sighting stays trust on first use. **The refusal is bypassable through anti-entropy:** a `StateResponse` entry
+  (`identity_anchor_conflicts`) without stopping it. The history of a node never seen is taken on first sight. **The refusal is bypassable through anti-entropy:** a `StateResponse` entry
   carries no author and no signature and is applied by LWW, unsolicited, so a compromised member can
   introduce a value for any key — another member's included — through a state reply, refusal or no.
   Closing it needs state entries that carry their originator's signature — a wire change, not built
@@ -398,7 +397,7 @@ embedding process it also holds the member's key (Boundary A, once per agent).
   - **P1, issuer binding** (#384; ADR `design/knowledge-issuer-binding.md`). A record is attributed only through
     two paths, member (`node:{id}`, the reader's retained keys) or configured external (never inside `node:`), and
     the reader reports `Current`, `Revoked` or `Unverifiable`. *Limit:* member-path strength rests on
-    `require_identity_proofs` (default-on since post-360 row S; first sighting stays TOFU). *Gate:* `issuer::tests` and the two-node
+    the fleet CA, whose certificate names the member. *Gate:* `issuer::tests` and the two-node
     `test_boundary_h_p1_issuer_binding_on_live_nodes`.
   - **K1, verify on storage** (#387; ADR `design/knowledge-validity.md` §1). `put_signed` checks integrity (the id
     is the content digest; a deserialised record is re-checked) and attribution, and refusals are counted. *Limit:*

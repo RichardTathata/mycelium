@@ -2249,7 +2249,7 @@ async fn the_removed_member_refusal_counter_is_on_stats_and_in_the_metrics_expor
     assert_eq!(stats["mesh_handshakes_refused"], 0, "{stats}");
     assert_eq!(stats["sessions_closed_by_removal"], 0, "{stats}");
     assert_eq!(stats["mesh_handshakes_refused_by_reason"], serde_json::json!({
-        "removed": 0, "no_identity_key": 0, "unreadable_names": 0, "client": 0, "consent": 0, "revoked": 0,
+        "removed": 0, "no_identity_key": 0, "unreadable_names": 0, "client": 0, "consent": 0, "revoked": 0, "other_fleet": 0,
     }), "{stats}");
 
     // The recorder is process-wide, so another test's count may be in the series: at least this one.
@@ -2469,7 +2469,10 @@ async fn three_signed_nodes_tweaked(tag: &str, proofs: bool, tweak_b: impl Fn(&m
         GossipAgent::new(nc.clone(), cfg)
     };
     a.start().await.unwrap(); b.start().await.unwrap(); c.start().await.unwrap();
-    let knows = |x: &GossipAgent, n: &NodeId| x.task_ctx.peer_keys.pin().get(n).is_some_and(|k| !k.is_empty());
+    // A node whose certificate does not name it ([`legacy_certificate_for`]) is never trusted: held is all it can be.
+    let unnamed = c.config.tls.as_ref().is_some_and(|t| t.cert_pem.is_some());
+    let knows = |x: &GossipAgent, n: &NodeId| x.task_ctx.peer_keys.pin().get(n).is_some_and(|k| !k.is_empty())
+        && ((unnamed && *n == nc) || !x.task_ctx.trusted_keys(n).is_empty());
     for _ in 0..600 {
         if knows(&b, &nc) && knows(&b, &na) && knows(&c, &nb) && knows(&a, &nc) && !b.peers().is_empty() && !c.peers().is_empty() { break; }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -2515,34 +2518,30 @@ async fn an_unsigned_identity_forgery_cannot_make_a_member_sign_as_another() {
 }
 
 /// Row S: put `node` on a **legacy certificate** — CA-issued, naming its IP and not its node (no URI
-/// SAN, what every certificate before row Q was), so no node gives it standing and its trusted keys
-/// are its retained set. Mints the fleet CA into `cfg`'s directory first (the other nodes load it).
+/// SAN, what every certificate before row Q was), so no node gives it standing. `mycelium tls issue` never makes one;
+/// a holder of the CA's key can. Mints the fleet CA into `cfg`'s directory first (the other nodes load it).
 #[cfg(feature = "tls")]
 fn legacy_certificate_for(cfg: &mut GossipConfig, node: &NodeId) {
     use ed25519_dalek::pkcs8::EncodePrivateKey;
     let dir = cfg.tls.as_ref().expect("a TLS node").auto_cert_dir.clone();
     std::fs::create_dir_all(&dir).unwrap();
-    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-    let mut ca_params = rcgen::CertificateParams::new(vec![]).unwrap();
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
-    ca_params.not_after = rcgen::date_time_ymd(2099, 1, 1);
-    let ca = ca_params.self_signed(&ca_key).unwrap();
-    std::fs::write(dir.join("ca-key.pem"), ca_key.serialize_pem()).unwrap();
-    std::fs::write(dir.join("ca-cert.pem"), ca.pem()).unwrap();
+    crate::mint_ca(&dir).unwrap();
+    let ca = crate::test_util::fleet_issuer(&dir);
     let sk = ed25519_dalek::SigningKey::from_bytes(&[0x5e; 32]);
     let kp = rcgen::KeyPair::try_from(sk.to_pkcs8_der().unwrap().as_bytes()).unwrap();
     let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
     p.subject_alt_names = vec![rcgen::SanType::IpAddress(node.to_socket_addr().ip())];
     p.not_before = rcgen::date_time_ymd(2024, 1, 1);
     p.not_after = rcgen::date_time_ymd(2099, 1, 1);
-    let cert = p.signed_by(&kp, &rcgen::Issuer::from_params(&ca_params, &ca_key)).unwrap();
+    let cert = p.signed_by(&kp, &ca).unwrap();
     let (cert_path, key_path) = (dir.join("legacy-node.crt"), dir.join("legacy-node.key.pem"));
     std::fs::write(&cert_path, cert.pem()).unwrap();
-    std::fs::write(&key_path, kp.serialize_pem()).unwrap();
+    std::fs::write(&key_path, crate::test_util::node_key_file(&sk)).unwrap();
     let t = cfg.tls.as_mut().unwrap();
     t.cert_pem = Some(cert_path);
     t.key_pem = Some(key_path);
+    // `start()` refuses such a certificate; this asks what a peer makes of a node that runs on one all the same.
+    crate::tls::TEST_UNNAMED_CERTIFICATE.pin().insert(node.to_string());
 }
 
 /// Row S: A garbles C's sealed record and proof and writes C's bare identity as `ka ‖ k0` — each its
@@ -2566,15 +2565,13 @@ fn proofs_by_default(cfg: &mut GossipConfig, _: &NodeId) {
     cfg.require_identity_proofs = GossipConfig::default().require_identity_proofs;
 }
 
-/// **Post-360 plan row S: by default, a member's key written into another's identity does not sign as
-/// it on a legacy certificate.** C runs on a pre-row-Q certificate, so B trusts C's retained key set;
-/// A poisons C's identity with its own key ([`poison_identity`]) and writes as C under it. With
-/// `require_identity_proofs` off — the default until row S — B merged `ka` into C's set and the write
-/// landed: full impersonation. B and C run the default configuration here. Seen failing first on
-/// 4251d50a: "IMPERSONATION: by default, a key A wrote into C's identity signs as C at B".
+/// **A node whose certificate does not name it is trusted for nothing** (3.0; the legacy class is closed for every CA).
+/// C runs on a certificate that names its host alone. Before, B trusted C's retained key set, which a member could write
+/// into: with `require_identity_proofs` off, a key A put into C's identity signed as C. Now no key signs as C at B,
+/// neither A's nor C's own. Seen failing first with the legacy class open under a first CA: B trusted C's own key.
 #[cfg(feature = "tls")]
 #[tokio::test]
-async fn by_default_a_poisoned_identity_key_does_not_sign_for_a_legacy_certificate_node() {
+async fn a_node_whose_certificate_does_not_name_it_is_trusted_for_nothing() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes_tweaked("s-legacy", false, proofs_by_default, |cfg, n| {
         proofs_by_default(cfg, n);
         legacy_certificate_for(cfg, n);
@@ -2584,17 +2581,16 @@ async fn by_default_a_poisoned_identity_key_does_not_sign_for_a_legacy_certifica
     let (a_sk, held) = poison_identity(&a, &b, &c, &nc).await;
     let ka = a_sk.verifying_key().to_bytes();
     send_signed_as(&a, &nc, &a_sk, "poison/legacy-as-c", b"by-ka");
-    let plant = plant_lands(&c, &b, "poison/legacy-plant").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let landed = b.kv().get("poison/legacy-as-c").is_some();
+    let plant = plant_lands(&a, &b, "poison/legacy-plant").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (trusted, landed) = (b.task_ctx.trusted_keys(&nc), b.kv().get("poison/legacy-as-c").is_some());
     let in_history = b.task_ctx.history_keys(&nc).contains(&ka);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(!anchored, "the setup: C's legacy certificate gives it no standing at B");
-    assert!(plant, "C's own writes still arrive at B");
-    assert!(!landed, "IMPERSONATION: by default, a key A wrote into C's identity signs as C at B");
-    assert!(!in_history, "nor is it in C's history set");
-    assert!(!held, "by default, A's key does not enter C's set at B");
+    assert!(plant, "plant: A's own writes arrive at B");
+    assert!(!anchored && trusted.is_empty(), "TRUSTED: {trusted:?}");
+    assert!(!landed, "IMPERSONATION: a key A wrote into C's identity signs as C at B");
+    assert!(!held && !in_history, "nor does A's key enter C's held or history set");
 }
 
 /// **Post-360 plan row S: by default, a member's key written into another's identity does not reach
@@ -2657,38 +2653,6 @@ async fn rotation_does_not_launder_a_poisoned_bare_identity_into_the_history() {
     assert!(c_has && !before && learned_k1, "setup: C holds the poisoned bare list, B does not trust it yet, and B learns C's rotated key");
     assert!(!after, "LAUNDERED: after C rotated, A's poisoned key is in C's history set at B");
     assert!(!in_peer, "and not in C's key set at B");
-}
-
-/// [`rotation_does_not_launder_a_poisoned_bare_identity_into_the_history`] on a legacy certificate,
-/// where the laundered key would also be *live* trust: a write A signs as C under it must not land at
-/// B after C rotates (#623's review, its second probe). **A guard, not a regression test:** it passes
-/// on 1e0a648e too, because the rotation itself issues C a certificate naming it (row Q), so after it C
-/// is anchored and its trusted keys are its anchored keys, whatever its history holds. The laundering
-/// reaches the history set, which the test above pins.
-#[cfg(feature = "tls")]
-#[tokio::test]
-async fn rotation_does_not_launder_a_poisoned_key_into_live_trust_on_a_legacy_certificate() {
-    let (a, b, c, _nb, nc, dir) = three_signed_nodes_tweaked("s-rotlegacy", false, proofs_by_default, |cfg, n| {
-        proofs_by_default(cfg, n);
-        legacy_certificate_for(cfg, n);
-    }).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let (a_sk, _held) = poison_identity(&a, &b, &c, &nc).await;
-    let ka = a_sk.verifying_key().to_bytes();
-    let c_has = within_3s(|| c.kv().get(&format!("sys/identity/{nc}")).is_some_and(|v| v.len() >= 32 && v[..32] == ka)).await;
-    let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
-    let learned_k1 = within_3s(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&k1))).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let trusted = b.task_ctx.trusted_keys(&nc).contains(&ka);
-    send_signed_as(&a, &nc, &a_sk, "poison/rot-legacy-as-c", b"by-ka");
-    let plant = plant_lands(&c, &b, "poison/rot-legacy-plant").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let landed = b.kv().get("poison/rot-legacy-as-c").is_some();
-    a.shutdown().await; b.shutdown().await; c.shutdown().await;
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(c_has && learned_k1 && plant, "setup: C holds the poisoned list, B learns k1, and C's own writes arrive");
-    assert!(!landed, "IMPERSONATION after rotation: a key A wrote into C's identity signs as C at B");
-    assert!(!trusted, "and it is not among C's trusted keys at B");
 }
 
 /// **A node that rotates twice keeps its original key in its published history** (#623's confirming
@@ -2804,9 +2768,8 @@ async fn an_identity_tombstone_does_not_erase_a_members_keys() {
 async fn a_replayed_pre_rotation_sealed_record_does_not_replace_the_current_one() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("replay-sealed", false).await;
     let sealed_key = format!("sys/identity-signed/{nc}");
-    let mut old = None;
-    for _ in 0..200 { if let Some(v) = a.kv().get(&sealed_key) { old = Some(v); break; } tokio::time::sleep(Duration::from_millis(25)).await; }
-    let old = old.expect("A holds C's sealed record");
+    // The record as C published it, which any member may have kept a copy of.
+    let old = c.kv().get(&sealed_key).expect("C's own sealed record");
     let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
     for _ in 0..200 {
         if b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&k1)) && b.kv().get(&sealed_key) != Some(old.clone()) { break; }
@@ -3198,12 +3161,7 @@ async fn revoking_the_key_a_node_signs_with_is_refused() {
 #[cfg(feature = "tls")]
 fn mint_member_cert(cert_dir: &std::path::Path, node: &NodeId, key: &ed25519_dalek::SigningKey, issued_ms: u64) -> Vec<u8> {
     use ed25519_dalek::pkcs8::EncodePrivateKey;
-    let ca_key = rcgen::KeyPair::from_pem(&std::fs::read_to_string(cert_dir.join("ca-key.pem")).unwrap()).unwrap();
-    let mut ca_params = rcgen::CertificateParams::new(vec![]).unwrap();
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
-    ca_params.not_after = rcgen::date_time_ymd(2099, 1, 1);
-    let ca = rcgen::Issuer::from_params(&ca_params, &ca_key);
+    let ca = crate::test_util::fleet_issuer(cert_dir);
     let pkcs8 = key.to_pkcs8_der().unwrap();
     let kp = rcgen::KeyPair::try_from(pkcs8.as_bytes()).unwrap();
     let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
@@ -3591,12 +3549,7 @@ async fn a_legacy_ip_only_certificate_anchors_nothing() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let k0 = c.identity_public_key().unwrap();
     let kx = ed25519_dalek::SigningKey::from_bytes(&[0x7d; 32]);
-    let ca_key = rcgen::KeyPair::from_pem(&std::fs::read_to_string(dir.join("ca-key.pem")).unwrap()).unwrap();
-    let mut ca_params = rcgen::CertificateParams::new(vec![]).unwrap();
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
-    ca_params.not_after = rcgen::date_time_ymd(2099, 1, 1);
-    let ca = rcgen::Issuer::from_params(&ca_params, &ca_key);
+    let ca = crate::test_util::fleet_issuer(&dir);
     let kp = rcgen::KeyPair::try_from(kx.to_pkcs8_der().unwrap().as_bytes()).unwrap();
     let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
     p.subject_alt_names = vec![rcgen::SanType::IpAddress(nc.to_socket_addr().ip())];
@@ -3758,17 +3711,13 @@ async fn a_revoked_key_restored_at_its_node_does_not_regain_trust_at_a_peer() {
 #[tokio::test]
 async fn a_node_whose_key_pem_names_a_retired_key_refuses_to_start() {
     use crate::config::{PersistenceConfig, SyncMode, TlsConfig};
-    use ed25519_dalek::pkcs8::EncodePrivateKey;
     let port = alloc_port();
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let base = std::env::temp_dir().join(format!("myc-q4-keypem-{port}"));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     let k0_sk = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]);
-    let der = k0_sk.to_pkcs8_der().unwrap();
-    let b64 = { use base64::Engine as _; base64::engine::general_purpose::STANDARD.encode(der.as_bytes()) };
-    let pem = format!("-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n");
-    std::fs::write(base.join("k0.pem"), pem).unwrap();
+    std::fs::write(base.join("k0.pem"), crate::test_util::node_key_file(&k0_sk)).unwrap();
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
     cfg.tls = Some({
@@ -4023,7 +3972,6 @@ async fn a_thiefs_revocation_judged_before_the_successors_certificate_does_not_l
 #[tokio::test]
 async fn a_planted_record_does_not_refuse_a_start_whose_own_certificate_record_is_missing() {
     use crate::config::{PersistenceConfig, SyncMode, TlsConfig};
-    use ed25519_dalek::pkcs8::EncodePrivateKey;
     let port = alloc_port();
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let base = std::env::temp_dir().join(format!("myc-q5-plant-{port}"));
@@ -4062,9 +4010,7 @@ async fn a_planted_record_does_not_refuse_a_start_whose_own_certificate_record_i
     a.shutdown().await;
     drop(a);
     std::fs::create_dir_all(base.join("keys")).unwrap();
-    let der = k2_sk.to_pkcs8_der().unwrap();
-    let b64 = { use base64::Engine as _; base64::engine::general_purpose::STANDARD.encode(der.as_bytes()) };
-    std::fs::write(base.join("keys/k2.pem"), format!("-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n")).unwrap();
+    std::fs::write(base.join("keys/k2.pem"), crate::test_util::node_key_file(&k2_sk)).unwrap();
     let mut cfg2 = cfg.clone();
     cfg2.tls = Some({
         let mut tls = TlsConfig::default();
@@ -4727,8 +4673,8 @@ fn a_frame_a_writer_holds_at_shutdown_is_written_before_shutdown_returns() {
     rt_a.block_on(a.start()).unwrap();
     rt_b.block_on(b.start()).unwrap();
     // As `signed_fleet_pair`: peered, and each holding the other's keys, before anything is sent.
-    let ready = || b.task_ctx.peer_keys.pin().get(&node_a).is_some_and(|k| !k.is_empty())
-        && a.task_ctx.peer_keys.pin().get(&node_b).is_some_and(|k| !k.is_empty())
+    let ready = || !b.task_ctx.trusted_keys(&node_a).is_empty()
+        && !a.task_ctx.trusted_keys(&node_b).is_empty()
         && !a.peers().is_empty() && !b.peers().is_empty();
     rt_b.block_on(poll_until(ready, 10_000));
     let svc_key = format!("svc/exit-svc/{node_a}");
@@ -5074,8 +5020,8 @@ async fn signed_fleet_pair(tag: &str, http_a: Option<u16>) -> (GossipAgent, Goss
     let b = mk(&node_b, vec![node_a.clone()], None);
     a.start().await.unwrap();
     b.start().await.unwrap();
-    let ready = || b.task_ctx.peer_keys.pin().get(&node_a).is_some_and(|k| !k.is_empty())
-        && a.task_ctx.peer_keys.pin().get(&node_b).is_some_and(|k| !k.is_empty())
+    let ready = || !b.task_ctx.trusted_keys(&node_a).is_empty()
+        && !a.task_ctx.trusted_keys(&node_b).is_empty()
         && !a.peers().is_empty() && !b.peers().is_empty();
     for _ in 0..400 {
         if ready() { break; }
@@ -5452,8 +5398,8 @@ async fn an_agent_write_reaches_a_peer_that_requires_signed_frames() {
     a.start().await.unwrap();
     b.start().await.unwrap();
     // B must hold A's key before A writes, or a signed frame is dropped as an unknown signer.
-    let b_knows_a = || b.task_ctx.peer_keys.pin().get(&node_a).is_some_and(|k| !k.is_empty());
-    let a_knows_b = || a.task_ctx.peer_keys.pin().get(&node_b).is_some_and(|k| !k.is_empty());
+    let b_knows_a = || !b.task_ctx.trusted_keys(&node_a).is_empty();
+    let a_knows_b = || !a.task_ctx.trusted_keys(&node_b).is_empty();
     for _ in 0..400 {
         if b_knows_a() && a_knows_b() && !a.peers().is_empty() && !b.peers().is_empty() { break; }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -12568,9 +12514,9 @@ async fn an_application_signs_under_its_own_name_and_raw_signing_refuses_the_env
     let port = alloc_port();
     let cert_dir = std::env::temp_dir().join(format!("myc-sign-app-{port}"));
     let _ = std::fs::remove_dir_all(&cert_dir);
-    let (id, fleet) = (NodeId::new("127.0.0.1", port).unwrap(), FleetId::from_bytes([1; 32]).unwrap());
+    let id = NodeId::new("127.0.0.1", port).unwrap();
     let bare = GossipAgent::new(id.clone(), GossipConfig::default());
-    assert_eq!(bare.sign_app(fleet, "orders", b"x"), Err(SignAppError::NoIdentity));
+    assert_eq!(bare.sign_app("orders", b"x"), Err(SignAppError::NoIdentity));
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
     cfg.tls = Some({
@@ -12583,17 +12529,23 @@ async fn an_application_signs_under_its_own_name_and_raw_signing_refuses_the_env
     let keys = [PublicKey::from_bytes(Suite::Ed25519, &a.identity_public_key().unwrap()).unwrap()];
 
     let (orders, other) = (AppName::new("orders").unwrap(), AppName::new("other").unwrap());
-    let signed = a.sign_app(fleet, "orders", b"x").unwrap();
+    let signed = a.sign_app("orders", b"x").unwrap();
+    let ca = std::fs::read_to_string(cert_dir.join("ca-cert.pem")).unwrap();
+    let fleet = a.fleet_id().expect("a started node knows its fleet");
+    let ca = <rustls::pki_types::CertificateDer as rustls::pki_types::pem::PemObject>::from_pem_slice(ca.as_bytes()).unwrap();
+    assert_eq!(fleet, crate::fleet_profile(&ca).unwrap().fleet, "from its CA's certificate");
+    let elsewhere = FleetId::from_bytes([1; 32]).unwrap();
+    assert_eq!(sig::verify_app(elsewhere, &orders, &keys, b"x", &signed), Err(Refusal::Signature), "a reader of another fleet");
     assert_eq!(sig::verify_app(fleet, &orders, &keys, b"x", &signed), Ok(&keys[0]));
     assert_eq!(sig::verify_app(fleet, &other, &keys, b"x", &signed), Err(Refusal::Signature));
     assert_eq!(sig::verify(&domain::IDENTITY_ROLE, fleet, &keys, b"x", &signed), Err(Refusal::Signature));
     for bad in ["", "Orders", "a/b"] {
-        assert_eq!(a.sign_app(fleet, bad, b"x"), Err(SignAppError::Name), "{bad:?}");
+        assert_eq!(a.sign_app(bad, b"x"), Err(SignAppError::Name), "{bad:?}");
     }
 
     // A whole role claim in the new form, naming this node's key, handed to the function that signs what it is given.
     let any = sig::SecretKey::ed25519(&ed25519_dalek::SigningKey::from_bytes(&[3; 32]));
-    let message = forge::Forged { suite: 1, domain: "identity/role", scope_kind: 1, scope_id: [1; 32], key_id: Some(*keys[0].id().as_bytes()), payload: b"admin" }.signed_bytes(&any);
+    let message = forge::Forged { suite: 1, domain: "identity/role", scope_kind: 1, scope_id: *fleet.as_bytes(), key_id: Some(*keys[0].id().as_bytes()), payload: b"admin" }.signed_bytes(&any);
     let mut hint = [0; 8];
     hint.copy_from_slice(&keys[0].id().as_bytes()[..8]);
     if let Some(raw) = a.sign_with_identity(&message) {
@@ -20046,6 +19998,8 @@ mod member_removal {
         assert!(poll(|| a.peers().contains(&node_b) && b.peers().contains(&node_a)).await, "the pair failed to peer");
         // B's identity key, from B itself: what A has gossiped of it is not what this test is about.
         let key_b = b.identity_public_key().expect("B has an identity key");
+        // B refuses a write of A until it has judged A's certificate record.
+        assert!(poll(|| !b.task_ctx.trusted_keys(&node_a).is_empty()).await, "B never trusted A's key");
         // The channel works before the removal, so the silence after it is the removal's.
         let _ = a.kv().set("c5w/before", b"a".to_vec());
         assert!(poll(|| b.kv().get("c5w/before").is_some()).await, "A's write never reached B before the removal");

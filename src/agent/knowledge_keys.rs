@@ -6,9 +6,9 @@
 //!
 //! Gated on `compliance` because the member path's two inputs live there: the retained identity-key
 //! set (`peer_keys`, learned from `sys/identity/`) and the validated revocations (`sys/revocation/`).
-//! Its strength rests on `require_identity_proofs`, which is **on by default** since post-360 plan
-//! row S: with it explicitly off, the retained set can include a key injected into `sys/identity/` by
-//! another admitted member (the identity-poisoning residual).
+//! A key counts as a member's only once a certificate record this node has judged names it: one that came in an
+//! identity record alone, or whose certificate is not judged yet, is not offered, and a record signed under it reads as
+//! unknown.
 
 use std::collections::HashMap;
 
@@ -21,8 +21,8 @@ impl GossipAgent {
     /// This node's current view of every member's identity keys, for
     /// [`crate::knowledge::issuer::verify_issuer`].
     ///
-    /// A **snapshot**: retained keys (current and historical, so a signature made before a routine
-    /// rotation still verifies) and, separately, the subset this node has seen **validly revoked**.
+    /// A **snapshot**: the keys a judged certificate record names (current and historical, so a signature made before a
+    /// routine rotation still verifies) and, separately, the subset this node has seen **validly revoked**.
     /// Revoked keys are kept in `retained` on purpose — a record signed under one is still
     /// attributable as history, and verification reports it as `Revoked` rather than failing it.
     ///
@@ -89,6 +89,9 @@ pub(crate) fn member_keys_of(ctx: &super::TaskCtx) -> HashMap<NodeId, MemberKeys
             let cur = t.verifying_key_bytes();
             if !trusted.contains(&cur) { trusted.push(cur); }
         }
+        // A key neither trusted nor revoked is one whose certificate record this node has not judged: it says nothing yet
+        // about who signed, so it is not offered, and a record under it reads as unknown rather than as revoked.
+        entry.retained.retain(|k| trusted.contains(k) || ctx.is_key_revoked(node, k));
         entry.revoked = entry.retained.iter().filter(|k| !trusted.contains(*k)).copied().collect();
     }
     out

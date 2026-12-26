@@ -375,6 +375,8 @@ pub async fn run_peer_writer(
     // old-root peer kept receiving after a narrow. The reconnect then handshakes under the new roots.
     #[cfg(feature = "tls")]
     let mut session: Option<(u64, Vec<u8>)> = None;
+    #[cfg(feature = "tls")]
+    let mut own_record: Option<Bytes> = None;
     // Stores (fail_time, actual_backoff) where actual_backoff is jittered so
     // simultaneous reconnects after a partition don't all fire at the same instant.
     // (when it failed, how long to wait) — monotonic nanoseconds from the clock seam, so a replay
@@ -631,6 +633,13 @@ pub async fn run_peer_writer(
                     {
                         session = gs.peer_cert_der().map(|der| (judged_at, der));
                     }
+                    // This node's certificate record goes first: the peer trusts this node's key by it alone, and refuses
+                    // every signed frame, vote and call that comes before it. On a control lane too: a call can leave on one
+                    // before any data connection is up.
+                    #[cfg(feature = "tls")]
+                    {
+                        own_record = tls.as_ref().and_then(|t| t.own_record());
+                    }
                     // 16 KB buffer coalesces a full burst of small gossip frames into
                     // one or two kernel write calls; explicit flush sends after drain.
                     conn = Some(BufWriter::with_capacity(16_384, crate::stall::StallGuard::new(gs)));
@@ -717,11 +726,17 @@ pub async fn run_peer_writer(
         // whole frame, so a large frame to a slow but healthy peer still crosses. Shutdown and eviction
         // interrupt the writes too; before, they were polled only between frames.
         let stall = timing.stall;
+        #[cfg(feature = "tls")]
+        let first = own_record.take();
         // `Ok(())` written; `Err(stalled)` failed — `stalled` when the progress bound fired.
         let write = async {
             let c = conn.as_mut().expect("infallible: conn is Some while loop body runs; only set None after break");
             c.get_mut().arm(Some(stall));
             let mut wrote_any = false;
+            #[cfg(feature = "tls")]
+            if let Some(first) = &first {
+                wrote_any |= frame_fits(&peer, write_frame(c, first).await)?;
+            }
             wrote_any |= frame_fits(&peer, write_frame(c, &data).await)?;
             while let Some(more) = rx.try_recv_into(&mut held) {
                 wrote_any |= frame_fits(&peer, write_frame(c, &more).await)?;

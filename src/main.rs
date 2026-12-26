@@ -816,12 +816,14 @@ fn explain_cli(args: Vec<String>) -> i32 {
 /// gateway that serves this certificate's key. An operator hands the partner this line, never the key
 /// (adopter-surface Y8). Exits 2 on usage or a file that is not one PEM certificate.
 ///
+/// `mycelium tls show <file or dir>` — what each certificate and key file is ([`tls_show`]).
+///
 /// Each takes `--format json` (identity-and-lifecycle N3): one document on stdout, schema `mycelium.tls/1`, naming the
 /// files written and the SHA-256 of each certificate's `SubjectPublicKeyInfo` — **paths and fingerprints only**: no key
 /// material, no certificate body. The warnings `tls_writable_by_others` gives go into the document's `warnings`
 /// rather than to stderr; a refusal is on stderr with its exit code and no document.
 fn tls_cli(args: Vec<String>) -> i32 {
-    const USAGE: &str = "Usage: mycelium tls ca --out <dir> [--format text|json]\n       mycelium tls commit --ca-dir <dir> --successor <dir> [--format text|json]\n       mycelium tls issue --ca-dir <dir> --node <ip:port> --out <dir> [--force] [--format text|json]\n       mycelium tls issue --ca-dir <dir> --client <name> --issuer <issuer> --out <dir> [--force] [--format text|json]\n       mycelium tls issue --ca-dir <dir> --client <name> --consent --public-key <spki.pem> --grade <grade> --issuer <issuer> --out <dir> [--force] [--format text|json]\n         (--grade: what the enrolment told you about where the key lives; you vouch for it, and no node can check it)\n       mycelium tls pin <cert.pem> [--format text|json]";
+    const USAGE: &str = "Usage: mycelium tls ca --out <dir> [--format text|json]\n       mycelium tls commit --ca-dir <dir> --successor <dir> [--format text|json]\n       mycelium tls issue --ca-dir <dir> --node <ip:port> --out <dir> [--force] [--format text|json]\n       mycelium tls issue --ca-dir <dir> --client <name> --issuer <issuer> --out <dir> [--force] [--format text|json]\n       mycelium tls issue --ca-dir <dir> --client <name> --consent --public-key <spki.pem> --grade <grade> --issuer <issuer> --out <dir> [--force] [--format text|json]\n         (--grade: what the enrolment told you about where the key lives; you vouch for it, and no node can check it)\n       mycelium tls pin <cert.pem> [--format text|json]\n       mycelium tls show <file or directory> [--format text|json]";
     // `--format` is the one flag every subcommand takes; read it out first, so each keeps its own parsing.
     let mut json = false;
     let mut rest = Vec::with_capacity(args.len());
@@ -839,6 +841,7 @@ fn tls_cli(args: Vec<String>) -> i32 {
         Some("-h" | "--help") => { eprintln!("{USAGE}"); return 0; }
         Some("issue") => {}
         Some("pin") => return tls_pin(it.collect(), json),
+        Some("show") => return tls_show(it.collect(), json),
         Some("ca") => return tls_ca(it.collect(), json),
         Some("commit") => return tls_commit(it.collect(), json),
         _ => { eprintln!("{USAGE}"); return 2; }
@@ -930,9 +933,11 @@ fn tls_cli(args: Vec<String>) -> i32 {
                         "command": "issue", "kind": "node", "node": node_id.as_str(),
                         "cert": cert.display().to_string(), "key": key.display().to_string(),
                         "ca_cert": ca_cert.display().to_string(), "warnings": warnings,
+                        "fleet_id": fleet_of(&ca_cert),
                     }), &[("spki_sha256", &cert), ("ca_spki_sha256", &ca_cert)]);
                 }
                 println!("issued {} and {}", cert.display(), key.display());
+                println!("fleet {}", fleet_of(&std::path::Path::new(&ca_dir).join("ca-cert.pem")).unwrap_or_default());
                 println!("copy both to the node with {ca_dir}/ca-cert.pem (the certificate only — never ca-key.pem), and set [tls] cert_pem / key_pem");
                 for said in warnings {
                     eprintln!("warning: {said}");
@@ -977,14 +982,18 @@ fn tls_issue_client(ca_dir: &str, issuer: &str, name: &str, out: &str, force: bo
                 // The same directories `--node` checks: the CA's, and the one the key was written to (#767's review, L2).
                 let warnings: Vec<String> =
                     [std::path::Path::new(ca_dir), std::path::Path::new(out)].into_iter().flat_map(mycelium::tls_writable_by_others).collect();
+                let about = std::path::Path::new(out).join(mycelium::client_file_name(issuer, name));
+                let fleet = fleet_of(&std::path::Path::new(ca_dir).join("ca-cert.pem"));
                 if json {
                     return tls_json(serde_json::json!({
                         "command": "issue", "kind": "client", "principal": format!("token:{issuer}/{name}"),
                         "issuer": issuer, "name": name,
-                        "cert": cert.display().to_string(), "key": key.display().to_string(), "warnings": warnings,
+                        "cert": cert.display().to_string(), "key": key.display().to_string(), "client_file": about.display().to_string(),
+                        "fleet_id": fleet, "warnings": warnings,
                     }), &[("spki_sha256", &cert)]);
                 }
                 println!("issued {} and {}", cert.display(), key.display());
+                println!("fleet {} (also in {}, which is public: give it to the service with its key)", fleet.unwrap_or_default(), about.display());
                 println!("principal token:{issuer}/{name}: give the key to the service's process only, and publish the certificate with POST /gateway/identity/client-cert");
                 for said in warnings {
                     eprintln!("warning: {said}");
@@ -1045,7 +1054,7 @@ fn tls_issue_consent(ca_dir: &str, issuer: &str, name: &str, public_key: &str, g
                     return tls_json(serde_json::json!({
                         "command": "issue", "kind": "consent", "principal": format!("consent:{issuer}/{name}"),
                         "issuer": issuer, "name": name, "grade": grade.as_str(), "grade_source": "operator",
-                        "cert": cert.display().to_string(), "warnings": warnings,
+                        "cert": cert.display().to_string(), "fleet_id": fleet_of(&std::path::Path::new(ca_dir).join("ca-cert.pem")), "warnings": warnings,
                     }), &[("spki_sha256", &cert)]);
                 }
                 println!("issued {} (no key file: the private key stays on the developer's device)", cert.display());
@@ -1089,10 +1098,11 @@ fn tls_ca(args: Vec<String>, json: bool) -> i32 {
             if json {
                 let key = std::path::Path::new(dir).join("ca-key.pem");
                 return tls_json(serde_json::json!({
-                    "command": "ca", "cert": cert.display().to_string(), "key": key.display().to_string(), "warnings": warnings,
+                    "command": "ca", "cert": cert.display().to_string(), "key": key.display().to_string(), "fleet_id": fleet_of(&cert), "warnings": warnings,
                 }), &[("spki_sha256", &cert)]);
             }
             println!("minted the fleet CA: {} and {dir}/ca-key.pem", cert.display());
+            println!("fleet {}", fleet_of(&cert).unwrap_or_default());
             println!("keep ca-key.pem on this host; a node gets ca-cert.pem only, with a certificate from `mycelium tls issue`");
             for said in warnings {
                 eprintln!("warning: {said}");
@@ -1140,16 +1150,13 @@ fn tls_commit(args: Vec<String>, json: bool) -> i32 {
             if json {
                 return tls_json(serde_json::json!({
                     "command": "commit", "commitment": commitment.display().to_string(), "successor_cert": cert.display().to_string(),
-                    "successor_key": std::path::Path::new(&successor).join("ca-key.pem").display().to_string(), "warnings": warnings,
+                    "successor_key": std::path::Path::new(&successor).join("ca-key.pem").display().to_string(), "fleet_id": fleet_of(&cert), "warnings": warnings,
                 }), &[("successor_spki_sha256", &cert)]);
             }
             println!("committed: {} names the successor CA in {successor}", commitment.display());
+            println!("fleet {}: the successor has new keys and keeps the fleet's id", fleet_of(&cert).unwrap_or_default());
             println!("copy {} into each node's certificate directory (`[tls] auto_cert_dir`); a node pins the first commitment it is given", commitment.display());
             println!("keep both ca-key.pem files on this host; a CA commits once");
-            // Mixed versions (deprecations.md §196, #919's review): a node before v2.42.0 reads this successor's
-            // caGeneration (1.3.6.1.4.1.67762.2.1) as an unknown extension, so generation 0 there, and its legacy class
-            // stays open (I2, R1).
-            println!("upgrade every node to v2.42.0 or later before you copy {} to any node or put the successor in any node's roots: an older node reads the successor as generation 0 (deprecations.md §196)", commitment.display());
             for said in warnings {
                 eprintln!("warning: {said}");
             }
@@ -1186,6 +1193,49 @@ fn tls_pin(args: Vec<String>, json: bool) -> i32 {
     }
 }
 
+/// `mycelium tls show <file or dir>` — each certificate, CA and key file: what it is, its fleet, its key's id, when it
+/// ends (`mycelium::tls_show`). A directory's `.pem` and `.key` files, by name, not the directories in it. A 2.x or a
+/// damaged file is listed with the reason a node would refuse it. It writes nothing and prints no private key. Exit 0;
+/// 1 when a file is one Mycelium 3.0 refuses; 2 on usage or a path that cannot be read.
+fn tls_show(args: Vec<String>, json: bool) -> i32 {
+    const USAGE: &str = "Usage: mycelium tls show <file or directory> [--format text|json]";
+    if args.iter().any(|a| a == "-h" || a == "--help") { eprintln!("{USAGE}"); return 0; }
+    let [path] = args.as_slice() else { eprintln!("{USAGE}"); return 2; };
+    #[cfg(feature = "tls")]
+    {
+        let files = match mycelium::tls_show::show(std::path::Path::new(path)) { Ok(f) => f, Err(e) => { eprintln!("{path}: {e}"); return 2; } };
+        let problem = mycelium::tls_show::problem(&files);
+        if json {
+            let mut doc = serde_json::json!({ "command": "show", "path": path, "files": files });
+            if let Some(p) = &problem {
+                doc["problem"] = p.as_str().into();
+            }
+            print_json(&tls_doc(doc));
+        } else {
+            for file in &files {
+                print!("{}", file.render());
+            }
+            if let Some(p) = &problem {
+                eprintln!("{path}: {p}");
+            }
+        }
+        i32::from(problem.is_some() || files.iter().any(|f| f.refused.is_some()))
+    }
+    #[cfg(not(feature = "tls"))]
+    {
+        let _ = (path, json);
+        eprintln!("mycelium tls show needs a binary built with the `tls` feature");
+        2
+    }
+}
+
+/// The id of the fleet the CA certificate at `path` names, as hex.
+#[cfg(feature = "tls")]
+fn fleet_of(path: &std::path::Path) -> Option<String> {
+    let der = read_cert_file(path).and_then(|pem| der_of_pem(&pem)).ok()?;
+    mycelium::fleet_profile(&der).ok().map(|p| p.fleet.to_string())
+}
+
 /// The pin of the one certificate in `pem`, as hex: its `SubjectPublicKeyInfo`'s SHA-256, read structurally. Refused:
 /// no certificate or more than one, a file that also carries a private key (what is handed to a partner must hold
 /// none), and a CA certificate — no gateway presents the CA's key, so its pin admits nothing (#695's review, finding 6).
@@ -1196,7 +1246,7 @@ fn pin_of_pem(pem: &str) -> Result<String, String> {
     }
     let der = der_of_pem(pem)?;
     let pin = spki_hex(&der)?;
-    if is_ca_certificate(&der).ok_or("the certificate's extensions could not be read")? {
+    if mycelium_core::tls::is_ca_certificate(&der).ok_or("the certificate's extensions could not be read")? {
         return Err("a CA certificate (basicConstraints cA): pin the gateway's own certificate, which the CA issued".into());
     }
     Ok(pin)
@@ -1255,48 +1305,6 @@ fn tls_json(fields: serde_json::Value, certs: &[(&str, &std::path::Path)]) -> i3
     }
     print_json(&doc);
     0
-}
-
-/// Whether a DER certificate says `basicConstraints cA = TRUE`, read by position: Certificate → tbsCertificate →
-/// `[3]` extensions → the extension whose OID is 2.5.29.19 → its `BasicConstraints` → the leading BOOLEAN. `None` when
-/// the structure is not one this walk can follow; no extensions, or no basicConstraints, is `Some(false)`.
-#[cfg(feature = "tls")]
-fn is_ca_certificate(der: &[u8]) -> Option<bool> {
-    /// One TLV: (tag, contents, the bytes after it).
-    fn tlv(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
-        let (&tag, rest) = b.split_first()?;
-        let (&len0, rest) = rest.split_first()?;
-        let (len, rest) = if len0 < 0x80 {
-            (len0 as usize, rest)
-        } else {
-            let n = (len0 & 0x7f) as usize;
-            if n == 0 || n > 4 || rest.len() < n { return None; }
-            (rest[..n].iter().fold(0usize, |a, &x| (a << 8) | x as usize), &rest[n..])
-        };
-        (rest.len() >= len).then(|| (tag, &rest[..len], &rest[len..]))
-    }
-    const BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
-    let (0x30, cert, _) = tlv(der)? else { return None };
-    let (0x30, mut tbs, _) = tlv(cert)? else { return None };
-    while !tbs.is_empty() {
-        let (tag, body, rest) = tlv(tbs)?;
-        tbs = rest;
-        if tag != 0xa3 { continue; }
-        let (0x30, mut exts, _) = tlv(body)? else { return None };
-        while !exts.is_empty() {
-            let (0x30, ext, rest) = tlv(exts)? else { return None };
-            exts = rest;
-            let (0x06, oid, fields) = tlv(ext)? else { return None };
-            if oid != BASIC_CONSTRAINTS { continue; }
-            let (mut tag, mut value, after) = tlv(fields)?;
-            if tag == 0x01 { (tag, value, _) = tlv(after)?; }   // `critical`, then the OCTET STRING
-            if tag != 0x04 { return None; }
-            let (0x30, bc, _) = tlv(value)? else { return None };
-            return Some(matches!(tlv(bc), Some((0x01, [v], _)) if *v != 0));
-        }
-        return Some(false);
-    }
-    Some(false)
 }
 
 /// `mycelium dev consent …` — the developer's side of a consent decision (identity-and-lifecycle I7, PR 3a;
@@ -1392,6 +1400,9 @@ fn dev_consent_cli(verb: &str, args: Vec<String>, usage: &str) -> i32 {
                 println!("Send the public key to whoever holds the fleet CA's key, and ask them to run:");
                 println!("  mycelium tls issue --client {name} --consent --public-key <the public key> --grade tty --issuer {issuer} --ca-dir <dir> --out <dir>");
                 println!("Then: mycelium dev consent enrol --issuer {issuer} --name {name} --cert <the certificate>");
+                if let Some(old) = store.old_key() {
+                    println!("The key a 2.x release kept at {} is not used any more, and is left as it is.", old.display());
+                }
                 0
             }
             Err(r) => refused(&r, r.code()),
@@ -1517,7 +1528,7 @@ fn skills_cli(args: Vec<String>) -> i32 {
 
 fn print_usage() {
     eprintln!(
-        "Usage: mycelium [OPTIONS]\n       mycelium init <dir> [--template <name>] | --list\n       mycelium declare [project-dir] [--gateway <url>] [--token <bearer>] [--watch] [--format text|json]\n       mycelium doctor [config.toml] [--units <dir>] [--format text|json]\n       mycelium wire-check <units-dir> [--library <dir>] [--schemas <dir>] [--format text|json|dot] [--strict-deployed] [--no-authority]\n       mycelium rules [--format md|json]\n       mycelium test --faults [<class>,…] <units-dir> [--config <node.toml>] [--against <units-dir>] [--format text|json]\n       mycelium explain <decisions.jsonl> [--catalogue <rule-catalogue.json>] [--target <target>] [--format text|json]\n       mycelium explain --correlation <id> <files…> | --closure <sha256> <files…> [--fleet <n>] [--format text|json]\n       mycelium tls ca --out <dir> | issue --ca-dir <dir> (--node <ip:port> | --client <name> --issuer <issuer> [--consent --public-key <spki.pem> --grade <grade>]) --out <dir> [--force] | pin <cert.pem>  [--format text|json]\n       mycelium skills list | get <name> [--format text|json]  (agent guides)\n       mycelium dev consent key | enrol --cert <cert.pem> | approve <request>…  --issuer <issuer> --name <name>  (a developer's consent key)\n\
+        "Usage: mycelium [OPTIONS]\n       mycelium init <dir> [--template <name>] | --list\n       mycelium declare [project-dir] [--gateway <url>] [--token <bearer>] [--watch] [--format text|json]\n       mycelium doctor [config.toml] [--units <dir>] [--format text|json]\n       mycelium wire-check <units-dir> [--library <dir>] [--schemas <dir>] [--format text|json|dot] [--strict-deployed] [--no-authority]\n       mycelium rules [--format md|json]\n       mycelium test --faults [<class>,…] <units-dir> [--config <node.toml>] [--against <units-dir>] [--format text|json]\n       mycelium explain <decisions.jsonl> [--catalogue <rule-catalogue.json>] [--target <target>] [--format text|json]\n       mycelium explain --correlation <id> <files…> | --closure <sha256> <files…> [--fleet <n>] [--format text|json]\n       mycelium tls ca --out <dir> | issue --ca-dir <dir> (--node <ip:port> | --client <name> --issuer <issuer> [--consent --public-key <spki.pem> --grade <grade>]) --out <dir> [--force] | pin <cert.pem> | show <file or dir>  [--format text|json]\n       mycelium skills list | get <name> [--format text|json]  (agent guides)\n       mycelium dev consent key | enrol --cert <cert.pem> | approve <request>…  --issuer <issuer> --name <name>  (a developer's consent key)\n\
          \n\
          Options:\n\
          -c, --config <file>      Load configuration from a TOML file\n\
@@ -1724,7 +1735,6 @@ mod tls_cli_tests {
     /// `ed25519_spki_sha256` computes from the key alone, so the line an operator hands over is the one that admits.
     #[test]
     fn ca_issue_and_pin_are_the_issuers_three_steps() {
-        use ed25519_dalek::pkcs8::DecodePrivateKey;
         let (ca, out) = (scratch("ca"), scratch("out"));
         assert_eq!(tls_ca(vec!["--out".into(), ca.display().to_string()], false), 0);
         assert!(ca.join("ca-cert.pem").exists() && ca.join("ca-key.pem").exists());
@@ -1733,11 +1743,8 @@ mod tls_cli_tests {
         let node: mycelium::NodeId = "127.0.0.1:7961".parse().expect("node id");
         let (cert, key) = mycelium::issue_node_cert(&ca, &node, &out).expect("issued from the minted CA");
         let pin = pin_of_pem(&std::fs::read_to_string(&cert).expect("cert")).expect("a pin");
-        let pem = std::fs::read_to_string(&key).expect("key");
-        let b64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
-        let der = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).expect("PEM base64");
-        let sk = ed25519_dalek::SigningKey::from_pkcs8_der(&der).expect("PKCS#8 node key");
-        let from_key = mycelium::federation::pinning::ed25519_spki_sha256(&sk.verifying_key().to_bytes());
+        let file = mycelium_core::tls::key_file::PairKey::parse(&std::fs::read(&key).expect("key")).expect("a node's key file");
+        let from_key = mycelium::federation::pinning::ed25519_spki_sha256(&file.ed25519().verifying_key().to_bytes());
         assert_eq!(pin, from_key.iter().map(|b| format!("{b:02x}")).collect::<String>(), "the pin is the node key's");
         assert_eq!(tls_pin(vec![cert.display().to_string()], false), 0);
         assert!(pin_of_pem("").is_err() && pin_of_pem(&format!("{0}{0}", std::fs::read_to_string(&cert).unwrap())).is_err(),

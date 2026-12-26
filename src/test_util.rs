@@ -333,6 +333,32 @@ impl tracing::Subscriber for WarningLog {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
+/// The fleet CA in `ca_dir`, to sign a certificate `mycelium tls issue` would not make.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn fleet_issuer(ca_dir: &std::path::Path) -> rcgen::Issuer<'static, rcgen::KeyPair> {
+    use rustls::pki_types::pem::PemObject;
+    let der = rustls::pki_types::CertificateDer::from_pem_file(ca_dir.join("ca-cert.pem")).expect("the CA's certificate");
+    let profile = crate::fleet_profile(&der).expect("a 3.0 CA");
+    let key = rcgen::KeyPair::from_pem(&std::fs::read_to_string(ca_dir.join("ca-key.pem")).expect("the CA's key")).expect("its Ed25519 block");
+    issuer_named(mycelium_core::tls::fleet_ca_subject(&profile.fleet, profile.generation), key)
+}
+
+/// A CA's name and key as rcgen signs with them.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn issuer_named(cn: String, key: rcgen::KeyPair) -> rcgen::Issuer<'static, rcgen::KeyPair> {
+    let mut params = rcgen::CertificateParams::new(vec![]).expect("params");
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params.distinguished_name.push(rcgen::DnType::CommonName, rcgen::DnValue::Utf8String(cn));
+    rcgen::Issuer::new(params, key)
+}
+
+/// The text of a node's key file for `key`.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn node_key_file(key: &ed25519_dalek::SigningKey) -> String {
+    let pair = mycelium_core::tls::key_file::PairKey::from_seeds(key.clone(), [0x5f; 32].into()).expect("a pair");
+    pair.to_pem().expect("its text").to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::alloc_port;

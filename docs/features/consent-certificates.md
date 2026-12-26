@@ -58,6 +58,8 @@ request and signs what is typed. The macOS Secure Enclave key and its Swift shim
     the CA's holder for `--grade tty` and nothing else: a software key is a file any process running as you can
     read. The private half is never printed. On macOS it also says that the mode is all `dev` checks, and how to
     look for an ACL;
+  - a key a 2.x release made is refused (`consent_key_2x`) and left where it is: 3.0 keeps its keys under names of its own, so
+    `dev consent key` makes a new one beside it. **Nothing can tell the CA's holder that a public key sent by hand is an old one**;
   - a key already there is kept (`consent_key_exists`) unless `--force`, since a new key voids the old certificate.
     A replacement is written beside the old key and renamed over it;
   - Windows is not built: no user-only ACL is set there, so `dev` keeps no key (`consent_key_platform_not_built`).
