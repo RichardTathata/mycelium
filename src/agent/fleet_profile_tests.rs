@@ -677,6 +677,7 @@ async fn a_new_record_is_passed_on_ahead_of_the_writes_behind_it() {
 /// **A record passed on and lost comes with the next state pull, and so do the writes refused without it.** A connection that
 /// failed a moment ago drops what it is given until it may dial again, and passing a record on has no second try. Here C
 /// loses the one R passed on; X cannot reach C itself.
+#[cfg(feature = "test-frame-filter")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_passed_on_record_that_is_lost_comes_with_the_next_pull() {
     use mycelium_core::store::FrameView;
