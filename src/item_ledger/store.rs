@@ -148,7 +148,8 @@ impl<B: Stored> Store<B> {
         self.log.as_ref()
     }
 
-    /// Issue ids of a new term from here on: this node begins to serve, or to fill.
+    /// Issue ids of a new term from here on: this node was a mirror and takes the role, to fill or to serve. **Not when a
+    /// store that filled starts to serve:** a new term would void every pass that it waited for.
     pub fn new_term(&self) {
         let mut inner = self.inner.lock();
         let newest = inner.ledger.newest_term().max(Some(inner.ids.term()));
@@ -202,7 +203,7 @@ impl<B: Stored> Store<B> {
         Ok(taken)
     }
 
-    /// Take in changes that were judged already: a [`Step`](super::Step)'s, or the second part of an
+    /// Take in changes that were judged already, before what they came with is answered or confirmed: a [`Step`](super::Step)'s, or the second part of an
     /// [answer](Ledger::answer).
     pub fn carry(&self, changes: Vec<Change<B>>) -> Result<Taken, StoreError> {
         let mut taken = Taken::default();

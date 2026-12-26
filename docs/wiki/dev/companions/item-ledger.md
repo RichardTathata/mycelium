@@ -46,6 +46,10 @@ which forgets; and *absent there, so completed*, which is false after a loss.
   the pass would still end as over. So `Pass` is made with the other store's term, which a question, an answer and an
   acknowledgement carry, and another term is `PageError::OtherLife`: a new pass. A step also belongs to its own pass. The
   same term is the store's name for its present life in every later message (roles, replication).
+- **The term does not change between filling and serving.** The mirrors have ended their passes with that term, and a new
+  one would void them.
+- **An answer and an acknowledgement are replies to their own request** (a random nonce). They carry no term of the store
+  that asked, so another transport would have to add it.
 - **A run that is taken whole is one change**, whatever gaps it fills: as one change for each gap, one honest run of
   1,000,000 completions was 500,000 log records.
 - **What comes from another node is checked whole before any of it is used:** in order, apart, inside the range, no more
@@ -60,6 +64,8 @@ which forgets; and *absent there, so completed*, which is false after a loss.
 - A lane keeps a ticket (`Offer::Keep`) only while the item's completion is being logged. A leased item is dropped, and
   arrives again when its lease ends: every take looks at each kept ticket again.
 - Whoever frees a kept ticket wakes the parked takes.
+- The second part of `Ledger::answer` is logged and applied before the answer goes out. If the log refuses it, no answer goes
+  out.
 - `Ledger::receive` wants changes in id order, one an item; a replicated batch is sorted before it is sent.
 - A page's types are built with `Ask::new` and `Answer::new`, then filled. `tests/item_ledger_outside.rs` does what a
   decoder does, from outside the crate: `#[non_exhaustive]` without a constructor shuts a companion out and no test inside
