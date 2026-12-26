@@ -48,7 +48,7 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
   [`SignedFacts::verified_document`](../../mycelium-agentfacts/src/lib.rs); for a board,
   [`SignedField::from_served`](../../mycelium-agentfacts/src/crdt.rs) then `verified_value`, with the `node` and the key of the
   entry that lists the field. What is refused says why and what to do ([`FactsRefused`](../../mycelium-agentfacts/src/refused.rs)):
-  a record without `fleet` comes from a node older than 3.0, which must be upgraded. [`claim`](../../mycelium-agentfacts/src/knowledge.rs)
+  a record without `fleet` is one no 3.x node made: its node must be upgraded. [`claim`](../../mycelium-agentfacts/src/knowledge.rs)
   turns a verified document into a [knowledge-layer](knowledge-layer.md) claim issued by its key.
 - `a_tampered_document_produces_no_record`, in [`mycelium-agentfacts/src/knowledge.rs`](../../mycelium-agentfacts/src/knowledge.rs).
 - **In any other language,** a reader needs only what it fetched: the key (`public_key_b64`), the fleet id (`fleet`), and
@@ -81,8 +81,8 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
   (`a_field_of_another_fleet_is_absent`).
 - **Watch what does not verify:** [`refused_records`](../../mycelium-agentfacts/src/lib.rs) and
   `mycelium_agentfacts_records_refused_total{record,reason}` count a document or a field read as absent, by the reason's
-  [`code`](../../mycelium-agentfacts/src/refused.rs): `signature` for one forged or altered, `another_node`, `another_fleet`,
-  `not_this_form`. It is a rate of reads: one bad field on the board counts at every
+  [`code`](../../mycelium-agentfacts/src/refused.rs): forged or altered, another node's or another fleet's, in another form.
+  It is a rate of reads: one bad field on the board counts at every
   pull. A stale field, or one of a node whose keys are not known here, is not counted. Tests, in
   [`lib.rs`](../../mycelium-agentfacts/src/lib.rs) and [`crdt.rs`](../../mycelium-agentfacts/src/crdt.rs):
   `a_field_does_not_verify_as_a_document`, `a_document_in_another_form_is_refused_by_name`,

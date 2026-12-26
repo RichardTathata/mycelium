@@ -198,7 +198,7 @@ A reader needs no key, certificate or setting of the fleet. What it fetched hold
 | carried signature | `signature_b64` | the field's `signature` |
 | payload | `document`, in RFC 8785 form | `{"f": field, "n": node, "t": issued_at_ms, "v": value}`, in RFC 8785 form |
 
-1. Refuse a record without `fleet`: its node runs a release before 3.0 and must be upgraded. For a field, refuse one whose
+1. Refuse a record without `fleet`: its node does not run 3.x and must be upgraded. For a field, refuse one whose
    `node` is not that of its `nodes` entry.
 2. Refuse a payload with a number of magnitude 2^53 or more, before a parser can round it. Write the payload in its RFC 8785
    form.
