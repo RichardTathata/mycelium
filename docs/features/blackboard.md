@@ -59,8 +59,8 @@ and `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion`, in the 
   last ~1 s at a clean shutdown, which does not fsync the WAL ([companions § mycelium-blackboard](../operations/companions.md#mycelium-blackboard--shared-fact-pool)).
 - **A fact's id is not reissued, under one assumption** (ER3): a board with no id history (transient, or a missing or
   empty WAL) starts its ids at the wall clock (ms × 1024) plus a discriminator below 1 024, a WAL with history at its
-  highest id + 1. **The limit**, as for the [tuple space](tuple-space.md): fresh starts within *N*/1024 ms of each
-  other can overlap (*N* plus up to 1 023 for the discriminators), two primaries of one namespace started in the same millisecond start at different ids (1 in 1 024 at the same one), and their ids overlap once either has issued as many as their discriminators are apart — under 1 024, about 341 on average; a reissued id then needs that double start and a healed split-brain, and is a stated limit, not fixed (ER3-F1, decided 2026-11-28), the in-process bump
+  highest id + 1, and a primary that serves from one starts further on (below). **The limit**, as for the [tuple space](tuple-space.md): fresh starts within *N*/1024 ms of each
+  other can overlap (*N* plus up to 1 023 for the discriminators), two primaries of one namespace started in the same millisecond start at different ids (1 in 1 024 at the same one), and their ids overlap once either has issued as many as their discriminators are apart — under 1 024, about 341 on average; that needs two fresh starts at once, and no healed split: both serve, and one id then names two of their facts, the in-process bump
   is 1 024 per board, and *N* boards created in one process put the last base about *N* ms ahead of the clock
   ([the ledger row](../operations/what-is-proven.md#fresh-id-space-not-reissued)). A replicated record naming an id with
   no next id below 2^53 is refused and counted, never wrapped, and a board whose counter reaches that edge refuses to
@@ -79,15 +79,23 @@ and `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion`, in the 
   a sync that repairs something resets it to 4. **The bounds:** a lost `Post` or `Ack` is repaired within 4 probes
   (about 2 minutes at the default `cap_refresh`) when the threshold is at rest, and within 32 (about 16 minutes)
   after a back-off; on a board whose replication is always behind the probe, the steady cost is one needless
-  whole-board snapshot per mirror every 32 probes (about 16 minutes). An `Ack` in flight during a sync counts as a
+  whole-board sync per mirror every 32 probes (about 16 minutes). An `Ack` in flight during a sync counts as a
   repair and resets the threshold — so on a board that both posts and acks under steady load, the normal workload,
-  the back-off rarely engages and the cost is closer to one whole-board snapshot per mirror every 4 probes (about
+  the back-off rarely engages and the cost is closer to one whole-board sync per mirror every 4 probes (about
   2 minutes). Cost, not correctness; deciding the threshold at the next probe is a follow-up. An id the primary holds live that the mirror refuses as acked (its `Ack` was lost before an old primary died)
   is counted in `mirror_refused_acked` at each full sync and folded into the mirror's digest, so it does not start
-  syncs. Against a primary older than this probe, whose answer is the whole board, a mirror probes once in ten.
-  **Frame headroom:** the trailer is up to about 1.2 MB (100 000 runs of 12 bytes) of the snapshot's 10 MiB frame;
-  a mirror refuses a trailer that names more ids than a board remembers, or a next id above 2^53, and then applies
-  nothing from that snapshot. **A healed split-brain:** two primaries of one namespace that issued the same ids
+  syncs. **A board syncs however many facts it holds**, in pages of at most half a frame in id
+  order, each at least one whole fact. A fact claimed or released between two pages is still carried, one posted is on a
+  later page, and one acked is discarded at the end, because the acked ids come with the last page. **A fact no frame can
+  carry** (a little over 10.4 MB) is refused when it is posted to a board with a mirror, or from another node
+  (`BlackboardError::FactTooLarge`, with the limit; HTTP 413); one stored before is left out, named in a warning and
+  counted. An attribute name or value over 65 535 bytes, or more than 65 535 attributes, is always refused, in a predicate
+  too (`BlackboardError::AttributesTooLong`; HTTP 400). A mirror whose sync fails warns once, naming the board and the
+  primary, and counts each failure; both counts are [metrics](../operations/metrics.md#companion-syncs)
+  ([what a mirror's sync can carry](../operations/companions.md#what-a-mirrors-sync-can-carry)). **Not
+  built:** `read` still answers every match in one frame, so from another node a `read` of more than about 10 MB of facts
+  times out; narrow the predicate. A mirror refuses a trailer that names more ids than a board remembers, or a next id above
+  2^53, and applies nothing more from that sync. **A healed split-brain:** two primaries of one namespace that issued the same ids
   (ER3-F1: fresh starts in one millisecond, narrowed by a discriminator but not closed) can retire each other's facts — the other primary's trailer names an id
   acked that is this mirror's own live fact. **Not built, and older than ER6:** a mirror does not check that a
   `replicate` or a snapshot answer comes from the primary — any member that reaches the RPC kinds can forge one. **Not
@@ -95,6 +103,20 @@ and `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion`, in the 
   as unvouched and can be served again after a promotion); an ack lost within the last probe interval, which a
   promotion in that window does not see; and unvouched facts on a returning node, kept by design (at-least-once)
   ([the ledger row](../operations/what-is-proven.md#board-failover-retires-acked)).
+- **Not built: two primaries of one namespace do not become one.** Nodes that elected, or promoted, without seeing each
+  other both serve, each with facts the other does not hold, until an operator moves the work of one and restarts it. Each
+  primary detects the other once it sees it alive, logs it and counts it (`Blackboard::rivals`). The first election waits for a
+  view that holds still, and for a peer to be heard, up to a bound, which makes this rarer. While a clock in the cluster is
+  more than two `cap_refresh` ahead, no node elects itself or promotes.
+  A node whose own clock is more than 5 minutes ahead is the exception: it sees nobody, may lead beside a living primary,
+  and neither counts the other.
+  [What to do](../operations/companions.md#two-primaries-of-one-namespace).
+- **A new primary does not go on from ids another may be issuing.** A promoted mirror, and a primary reopened from a log,
+  start at least 2^20 past the last id they know, or at the clock's base if that is higher. **The limits:** another primary
+  that issues more than those 2^20 ids, with a clock ahead of this one's, reaches them; and two that start at the same moment
+  from copies of one log, each a random step on, meet with a chance of about *n* / 2^25 once each has issued *n*. Each such
+  start uses up about 33 s of the clock's base on average, so a node that restarts more often than that runs ahead of the
+  clock; if its log is then deleted, it issues ids again that it has issued before.
 - **Evidence:** the ledger row
   [a failed WAL append is never followed by an acknowledged one](../operations/what-is-proven.md#failed-wal-append-never-followed-acknowledged),
   both companions' WALs included.

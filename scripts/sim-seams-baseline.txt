@@ -77,6 +77,8 @@
 1 src/faults/recovery.rs
 1 src/federation/catalog.rs
 4 src/init.rs
+4 src/item_ledger/disk.rs
+2 src/item_ledger/log.rs
 10 src/main.rs
 1 src/mesh_manifest.rs
 3 src/tls_show.rs

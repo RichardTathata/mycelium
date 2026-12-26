@@ -13,13 +13,14 @@
 //! > Alpha trusts Beta. Beta trusts Gamma. **Does Alpha trust Gamma?**
 //!
 //! The intuitive answer is the expensive one. Everything below is the substrate answering *no*, in
-//! three different ways, each of which would be a breach if it answered otherwise.
+//! four different ways, each of which would be a breach if it answered otherwise.
 //!
 //! | # | The question | The answer, and why |
 //! |---|---|---|
 //! | 1 | Does a trust bundle compose? | **No** — a bundle is a list of keys an operator chose. Gamma is not in Alpha's, so Gamma's signature verifies under nothing |
 //! | 2 | Can Beta re-export a grant it holds? | **No** — the credential names the *origin domain*, and Beta cannot mint one naming Gamma without Gamma's key |
-//! | 3 | Is a per-partner budget shared? | **No** — it is counted per partner, so Gamma cannot exhaust Beta's allowance |
+//! | 3 | Can Beta spend a credential Gamma gave it? | **No** — the credential names the domain it is made for, so what Gamma sent Beta is refused at Alpha even where Alpha trusts Gamma |
+//! | 4 | Is a per-partner budget shared? | **No** — it is counted per partner, so Gamma cannot exhaust Beta's allowance |
 //!
 //! # Why this is the right default, not a limitation
 //!
@@ -38,9 +39,9 @@
 use mycelium::federation::{
     call::{verify_federated_call, CallPolicy, CallRefusal, FederatedCaller},
     edge::FederationEdge,
-    DomainId, DomainPolicy, TrustBundle,
+    DomainId, DomainPolicy, PartnerKeys, TrustBundle,
 };
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::SigningKey;
 
 fn step(n: u8, title: &str) {
     println!("\n\x1b[1m{n}. {title}\x1b[0m");
@@ -69,7 +70,7 @@ fn main() {
     println!("   gamma  — trusted by beta. A stranger to alpha.");
 
     // Alpha's bundle is the whole of Alpha's trust: one operator's explicit list.
-    let alpha_bundle = TrustBundle::trusting([(beta.clone(), beta_vk)]);
+    let alpha_trusts = PartnerKeys::read(TrustBundle::trusting([(beta.clone(), beta_vk)]));
     // Alpha grants beta exactly one export — and grants gamma nothing, because alpha has never
     // heard of gamma.
     let policy = DomainPolicy {
@@ -88,17 +89,18 @@ fn main() {
 
     let gamma_cred = FederatedCaller {
         origin_domain: gamma.clone(),
+        destination_domain: alpha.clone(),
         principal: "svc/logistics".into(),
         export: "delivery.book".into(),
         issued_at_ms: now_ms,
         expires_at_ms: now_ms + 60_000,
         body_sha256: Some(FederatedCaller::digest_of(body)),
     };
-    let gamma_sig = gamma_sk.sign(&gamma_cred.canonical_bytes()).to_bytes();
+    let gamma_sig = gamma_cred.sign(&gamma_sk);
 
     match verify_federated_call(
-        &gamma_cred, &gamma_sig, "delivery.book", body,
-        &alpha_bundle, &policy, &call_policy, now_ms + 1_000,
+        &gamma_cred, &gamma_sig, &alpha, "delivery.book", body,
+        &alpha_trusts, &policy, &call_policy, now_ms + 1_000,
     ) {
         Err(CallRefusal::UnknownDomain) =>
             note("refused: UnknownDomain — gamma is not in alpha's bundle, so its key means nothing here"),
@@ -115,17 +117,18 @@ fn main() {
     // which needs gamma's key, which beta does not have.
     let forwarded = FederatedCaller {
         origin_domain: gamma.clone(),          // "this is really from gamma"
+        destination_domain: alpha.clone(),
         principal: "svc/logistics".into(),
         export: "delivery.book".into(),
         issued_at_ms: now_ms,
         expires_at_ms: now_ms + 60_000,
         body_sha256: Some(FederatedCaller::digest_of(body)),
     };
-    let beta_signature_on_gammas_claim = beta_sk.sign(&forwarded.canonical_bytes()).to_bytes();
+    let beta_signature_on_gammas_claim = forwarded.sign(&beta_sk);
 
     match verify_federated_call(
-        &forwarded, &beta_signature_on_gammas_claim, "delivery.book", body,
-        &alpha_bundle, &policy, &call_policy, now_ms + 1_000,
+        &forwarded, &beta_signature_on_gammas_claim, &alpha, "delivery.book", body,
+        &alpha_trusts, &policy, &call_policy, now_ms + 1_000,
     ) {
         Err(CallRefusal::UnknownDomain) =>
             note("refused: the credential says gamma, so alpha looks up gamma — and finds nothing"),
@@ -137,8 +140,33 @@ fn main() {
     note("✓ the credential names its *origin*, and only that origin's key can mint one.");
     note("  Beta may call alpha all it likes. It cannot lend that to anybody.");
 
-    // ── 3. and the budget is pairwise too ───────────────────────────────────────────────────
-    step(3, "Budgets are counted per partner, so a stranger cannot spend beta's allowance");
+    // ── 3. a credential you were given is not one you can spend ─────────────────────────────
+    step(3, "Beta passes on a credential gamma gave it — to a domain that trusts gamma");
+    note("Suppose alpha's operator did take gamma as a partner. Gamma calls beta; beta now holds a");
+    note("genuine credential in gamma's name, and presents it at alpha with the same body.");
+
+    let for_beta = FederatedCaller { destination_domain: beta.clone(), ..gamma_cred.clone() };
+    let for_beta_sig = for_beta.sign(&gamma_sk);
+    let trusts_both = PartnerKeys::read(TrustBundle::trusting([(beta.clone(), beta_vk), (gamma.clone(), gamma_vk)]));
+    let grants_both = DomainPolicy {
+        domain: alpha.clone(),
+        revision: 4,
+        grants: vec![(beta.clone(), "delivery.book".into()), (gamma.clone(), "delivery.book".into())],
+    };
+    let at_alpha = |credential: &FederatedCaller, signature| {
+        verify_federated_call(credential, signature, &alpha, "delivery.book", body, &trusts_both, &grants_both, &call_policy, now_ms + 1_000)
+    };
+    match at_alpha(&for_beta, &for_beta_sig) {
+        Err(CallRefusal::WrongDestination { made_for, this_domain }) =>
+            note(format!("refused: WrongDestination — made for {made_for}, presented at {this_domain}")),
+        Ok(_) => panic!("BREACH: beta acted at alpha as gamma, with a credential gamma made for beta"),
+        Err(other) => panic!("expected WrongDestination, got {other}"),
+    }
+    at_alpha(&gamma_cred, &gamma_sig).expect("REGRESSION: gamma's own credential for alpha is good at alpha");
+    note("✓ gamma's own call to alpha is accepted: only the domain a credential names can be asked with it.");
+
+    // ── 4. and the budget is pairwise too ───────────────────────────────────────────────────
+    step(4, "Budgets are counted per partner, so a stranger cannot spend beta's allowance");
 
     // An edge that will carry at most ONE call per partner at a time — small enough to exhaust
     // in a demonstration, and the same mechanism at any limit.
@@ -146,6 +174,7 @@ fn main() {
     metered.max_in_flight_per_partner = 1;
     let edge = std::sync::Arc::new(FederationEdge::new(
         alpha.clone(),
+        keypair(1).0,
         ["delivery.book"],
         DomainPolicy { domain: alpha.clone(), revision: 3, grants: vec![] },
         TrustBundle::trusting([(beta.clone(), beta_vk), (gamma.clone(), gamma_vk)]),

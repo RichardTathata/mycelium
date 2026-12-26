@@ -215,6 +215,9 @@ the notice.
 | 266 | Rust code outside the defining crate that builds one of the settings types §266 lists with a struct expression, or destructures one without `..` | 3.0.0 | `X::default()`, or `X::new(…)` where a field is required, then assign what differs | **Yes** — `E0639`, or `E0638` for a pattern ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) |
 | 267 | an application that passes `GossipAgent::sign_with_identity`, or a software consent key's `sign`, bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why; the consent key answers `consent_key_envelope` ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
 | 268 | **every fleet with `[tls]`**: its CA, every node's key and certificate, every client's certificate and every consent key; a CA made with another tool; a node that holds a CA's certificate and not its key, without `cert_pem`; a node whose `cert_pem` is not its own; code that calls `mint_ca_at` or `fleet_ca_subject`, or matches `HandshakeRefusal` or `CaCommitError` | 3.0.0 | make a new CA with `mycelium tls ca` and issue everything again under it ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
+| 270 | **every domain in a federation, and each of its partners, at the same time**; code that builds a `FederatedCaller`, calls `verify_federated_call`, `verify_federated_credential`, `verify_descriptor`, `CatalogReply::verify` or `PresentedCall::signature_bytes`, sets `CallPolicy::require_body_binding`, calls `FederationEdge::new`, `with_signing_key` or `claim`, or `FederationClient::new` or `with_partner_key`, or names `TAG_POLICY` or `DomainPolicy::canonical_bytes`; a signer of credentials written outside this library; a staging deployment that shares production's domain name and trust bundle | 3.0.0 | give every domain a signing key and every partner its public half first; upgrade with every partner in one window; name the destination; delete the switch; give each environment its own domain name and keys ([§270](#270-a-federation-credential-names-its-destination-and-federated-partners-upgrade-together-300)) | **Yes** for Rust; **no** for the wire, where the older form is refused: HTTP 400 naming the upgrade at a 3.0 gateway, HTTP 401 at an older one |
+| 272 | Rust code that matches `LocalDurability` and handles its `_` arm as a failure, reads `io::Error`s of `WalHandle`, calls `dispatch_gossip_send` or `GossipTxs::send_counted`, or names `ops::SLOW_WRITE_WAIT`; a `SystemStats` literal; an HTTP or SDK client that compares `local_durability` with a closed set, or gives up on a write in 7 s or less; a TypeScript mock of `KvReceipt` or `CommitResult`; a caller of a provider under an evidence journal that waits 5 s or less | 3.0.0 (#1152, #1160) | handle `Unknown` / `"unknown"` as *no answer yet*, neither durable nor failed; raise the client's timeout | **Partly** ([§272](#272-a-local-write-stops-waiting-and-its-durability-can-be-unknown-300)) |
+| 273 | an application that puts a payload over about 10.4 MB into a mirrored tuple space or blackboard, or from another node; a stage, key or attribute over 65 535 bytes; a configuration with `replay_chunk_bytes` above 5 MiB | 3.0.0 | store the payload elsewhere and put a reference; drop the setting | **No** ([§273](#273-an-item-or-fact-too-large-for-one-frame-is-refused-and-a-replay-chunk-is-at-most-half-a-frame-300)) |
 | 274 | **every fleet with `[tls]`**, with [§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300) and in the same steps; a script that copies, rewrites or concatenates a node's `cert.pem`; code that calls `issue_node_cert_for_key`, `issue_client_cert_for_key`, `reroot_material` or builds a `CertIdentity` | 3.0.0 | follow §268's steps once; copy the whole certificate file; back up `issued.jsonl` with the CA's key ([§274](#274-the-fleets-ca-endorses-each-nodes-key-and-a-key-ranks-by-its-first-certificate-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -389,6 +392,8 @@ partner that predates the binding keeps working — and that default gives **no 
 against an active attacker**, because an absent binding is indistinguishable from a stripped one.
 Turn it on once every partner has upgraded. `BodyNotBound` means upgrade the partner;
 `BodyMismatch` means someone is on the path.
+
+**Closed in 3.0.0:** the setting is removed and every call must bind its body ([§270](#270-a-federation-credential-names-its-destination-and-federated-partners-upgrade-together-300)).
 
 ## 11. `mesh:read` / `mesh:write` admitted on the serve routes — one release (2.15.0) — **removed in 2.18.2**
 
@@ -12037,6 +12042,7 @@ configuration file: the node refuses to start.
 Wire: this change alters no frame.
 
 <a id="262"></a>
+
 ## 262. `consensus_votes_to_proposer` is removed: a vote always goes where 2.44.0's default sent it, and there is one vote form (3.0.0, #874)
 
 **What changes.**
@@ -12094,6 +12100,7 @@ covered:** a program that deserialises `GossipConfig` itself, through neither `G
   `src/consensus.rs` (`ConsensusEngine::phase2_vote_scope`, `ConsensusMsg::Retired4`, `decode_consensus_msg`).
 
 <a id="263"></a>
+
 ## 263. A commit's durability is on its receipt alone: `persisted` is removed (3.0.0)
 
 **What changes.** `persisted` was `true` both when the committed slot was on this node's disk and when the node has no
@@ -12456,6 +12463,202 @@ what to type.
 - **Code:** `mycelium-core/src/tls/fleet_profile.rs` (`fleet_profile`, `first_fleet_id`), `mycelium-core/src/tls/key_file.rs`
   (`PairKey`), `mycelium-core/src/tls.rs` (`root_profile`, `check_identity_files`, `roots_close_legacy`);
   `src/agent/revocation.rs` (`own_certificate_frame`), `mycelium-core/src/context.rs` (`is_key_revoked`); `src/tls_show.rs`.
+
+## 270. A federation credential names its destination, and federated partners upgrade together (3.0.0)
+
+**What changes.**
+
+- **A credential names the domain it is made for**, inside its signed bytes (`FederatedCaller::destination_domain`,
+  `destination` in the header). An edge accepts only its own `DomainId` and refuses any other as
+  `CallRefusal::WrongDestination`: HTTP 401, counted in `federation_wrong_destination_refused` on `GET /stats`. This holds
+  for a call and for the catalogue request. `FederationClient` signs the partner name it was built with.
+- **Credentials, catalogues and descriptors are signed in the [signing envelope](../reference/signatures.md)**, as
+  `federation/call`, `federation/catalogue` and `federation/descriptor`. A signature in the older form is refused.
+- **Every call binds its body.** `CallPolicy::require_body_binding` is removed, and a call without the digest is refused as
+  `BodyNotBound`. The catalogue request has no body and carries none.
+- **A client relies only on a catalogue its partner signed.** `FederationClient::new` takes the partner's
+  `PartnerTrust` entry, as a trust bundle holds it: its key, a retiring key until its deadline, and its TLS pins. It answers
+  `PartnerRefused` for a key that is none, for this domain's own, and for a revoked entry; `with_partner_key` is gone,
+  and so is `with_tls_pins`: the pins are the entry's `tls_spki_sha256`, so no later call can drop them. An unsigned catalogue is
+  `ClientError::Catalogue(Unsigned)`, one signed by another key `BadSignature`, one filtered for another domain `NotForUs`,
+  one from another domain, reported before as `Transport`, `WrongDomain`. Each is counted in
+  `federation_catalogues_refused` on `GET /stats` and the partner's next gateway is asked; with none good the link is down. There is no opt-out.
+- **Every failed connect takes the link down**, and an HTTP error or a reply that is no catalogue sends the client to the next
+  gateway too. The answer returned is the most telling one of all.
+- **An edge has a signing key.** `FederationEdge::new` takes it; `with_signing_key` and `signs_catalogue` are gone.
+  `fed.catalogue_signed` is met by any edge or client.
+- **A signed catalogue must be an answer to the request.** One dated more than 30 seconds before the client asked, or after
+  the answer came, is `Catalogue(NotCurrent)`; `FederationClient::with_clock_tolerance` sets another bound. Two domains whose
+  clocks differ by more could connect one way before. `fed.clock_agreement` (rev 2) names both tolerances.
+- **An unusable key in a trust bundle is named.** It is logged when the edge is built. A partner left with no usable key is
+  refused as `KeyUnusable`, not as its `BadSignature`.
+- **`FederationEdge::claim` is not public.** It checks nothing itself; `authorize_and_claim` does both.
+- **A `DomainPolicy` has no signed form.** Nothing signed or verified one; `TAG_POLICY` and `DomainPolicy::canonical_bytes`
+  are gone.
+
+**Why.** A partner receives genuine credentials, signed by a key that other domains may trust too. Without a destination, a
+credential made for partner B was accepted at partner C when C trusted the same origin and exported the same name. An
+unsigned catalogue is the word of whoever answered, and a client without the partner's key relied on one.
+
+**There is no mixed mode.** A 3.0 gateway answers an older caller HTTP 400: *the federation credential does not name the
+domain it is made for … upgrade the calling domain to 3.0*. An older gateway answers a 3.0 caller HTTP 401, *signature does
+not verify*, which does not name the cause. Keys, domain names, TLS pins and policies stay as they are, except that a
+domain without a signing key needs one.
+
+**What you do.**
+
+1. **Before the window: every domain has an Ed25519 signing key, and every partner holds its public half.** A domain that only
+   provides may never have made one: it served unsigned catalogues. Make it ([one command](../operations/federation.md#standing-a-partner-up)),
+   and send the public half over a channel other than the link. A domain that calls has one already, and its partners hold it in their trust bundles.
+2. Agree one window with every partner and upgrade every gateway and every process that holds a `FederationClient`
+   ([runbook](../operations/federation.md#partners-upgrade-together)). The Python and TypeScript SDKs need no change: the
+   node signs.
+3. Check that each partner's client names your domain exactly as your edge does. A difference that went unnoticed before is
+   refused now.
+4. Give a staging or test deployment its own domain name and keys. The name is all a destination goes by.
+5. In code:
+
+```rust
+// before
+let credential = FederatedCaller { origin_domain, principal, export, issued_at_ms, expires_at_ms, body_sha256: None };
+calls.require_body_binding = true;
+verify_federated_call(&credential, &signature_bytes, export, body, &bundle, &policy, &calls, now)?;
+reply.verify(&partner, &us, &key_bytes)?;
+let edge = FederationEdge::new(domain, exports, policy, bundle, calls).with_signing_key(our_key);
+let client = FederationClient::new(origin, principal, our_key, partner, endpoints, 4, freshness)
+    .with_partner_key(key_bytes).with_tls_pins(pins);
+
+// after
+let credential = FederatedCaller {
+    origin_domain, destination_domain, principal, export, issued_at_ms, expires_at_ms,
+    body_sha256: Some(FederatedCaller::digest_of(body)),
+};
+let signature = credential.sign(&signing_key);                 // `DomainDescriptor::sign` likewise
+let trust = PartnerKeys::read(bundle);                         // once: it reads every key
+verify_federated_call(&credential, &signature, &this_domain, export, body, &trust, &policy, &calls, now)?;
+reply.verify(&partner, &us, &trust, now)?;
+let edge = FederationEdge::new(domain, our_key, exports, policy, bundle, calls);
+let mut entry = PartnerTrust::new(partner, key_bytes);         // or the partner's entry in your bundle, which has both
+entry.tls_spki_sha256 = pins;
+let client = FederationClient::new(origin, principal, our_key, entry, endpoints, 4, freshness)?;
+```
+
+`PresentedCall::signature_bytes` is `PresentedCall::read_signature`. A signer outside this library builds the bytes in
+[the reference](../reference/signatures.md#what-a-federation-payload-holds).
+
+**Will the compiler tell me?** **Yes** for the Rust items. **No** for a partner that has not upgraded, a misspelled partner
+name or a shared staging name.
+
+- ***Check:*** after the upgrade, `POST /gateway/federation/connect` and one call each way; `federation_wrong_destination_refused`
+  and
+  `federation_catalogues_refused` stay 0. In this repository, `cargo test --lib --features tls,a2a -- a_credential_made_for_one_partner
+  every_door_refuses a_catalogue_the_partner_did_not_sign a_client_without_a_usable_partner_key a_call_that_binds_no_body`.
+- **Code:** `src/federation.rs` (`PartnerKeys`), `src/federation/call.rs`, `src/federation/edge.rs`, `src/federation/client.rs`.
+
+## 272. A local write stops waiting, and its durability can be unknown (3.0.0)
+
+**What changes.** A write waited for its own node's log, and for room in a gossip shard's queue, for as long as it took. On a
+disk that does not answer it never returned. Both waits now end:
+
+| Wait | Setting | Default | Past it |
+|---|---|---|---|
+| the log: room in its queue and its answer, together | `wal_ack_timeout_ms` (`GOSSIP_WAL_ACK_TIMEOUT_MS`) | 5 000 ms | durability is **unknown** |
+| room in a gossip shard | `gossip_room_timeout_ms` (`GOSSIP_GOSSIP_ROOM_TIMEOUT_MS`) | 2 000 ms | the frame is dropped and counted; a receipt says `queued_for_gossip: false`; anti-entropy carries the value |
+
+`LocalDurability` has a fifth state, `Unknown(why)`: `"unknown"` over HTTP and in both SDKs, with
+`local_durability_detail` (`localDurabilityDetail`). `Failed` keeps its meaning and its `local_durability_error`, which an
+unknown never carries.
+
+**What it means for each caller.**
+
+- **A write with a receipt** is applied and answered `unknown`. A record the log has taken it keeps, and may
+  still write in its place, so a later write to the key still wins after a restart. One that found no room in the log's
+  queue is not in the log; the receipt's detail says so, and the next snapshot carries the value.
+- **A write that requires the sync** (`set_requiring_sync`, a grant's records) is refused, `DurabilityNotEstablished`, having
+  applied nothing. It waited out a slow disk before. Its record may still land, and then come back at a restart.
+- **`set_async` and `delete_async`** return `false` when no shard took the frame in time, and log a log that did not answer.
+- **A consensus commit** answers `Unknown` within one bound of the log, and says whether its records were all handed to it.
+  An acceptor that does not know its record to be on
+  disk does not vote; a release answers `release_unrecorded`.
+- **A peer asked whether it holds a record** (replica sync) declines the claim, and is reported missing. A node whose log
+  was not given a record (no room in its queue in time) declines for **every** record until its next snapshot succeeds.
+- **A grant decision** answered `503 not_durable` is one whose record may still reach the disk. The node takes the record back
+  before it writes an answer of the other kind, and a refusal outranks a grant where a reader finds both. A restart between the
+  two can bring the first answer back, or leave a request that reads `pending` and answers every decision `409
+  already_answered`, because the node remembers the answer it was not certain of: the agent then asks again.
+
+**Behind a snapshot.** The log does nothing else while it writes one, so every write waits for as long as the store takes to
+write. On a healthy disk that passes the default bound at about 600 MB of store for a disk that writes 125 MB a second, and
+each such snapshot then answers `unknown` to the writes behind it. The log line, the receipt's detail and `/stats`
+`local_write_wait_timeouts_behind_snapshot` say so. **Set `wal_ack_timeout_ms` above the size of the store divided by the
+rate of the disk** ([sizing](../operations/tuning.md#wal-ack-timeout-sizing)), and the clients' timeouts above that.
+
+**How long a verb can take.** A verb that writes more than one record waits for each; one wait that runs out ends it. So a log
+that does not answer at all costs one bound, and the longest is a log that answers each record just inside its bound. That
+longest, with the defaults and every shard full:
+
+| Verb | Waits | At most |
+|---|---|---|
+| a receipt write | log + shard | 7 s |
+| a call mint | (log + shard) × 2 | 14 s, before the call is sent |
+| a commit, once its quorum is in | log for each record, 5 for a plain commit and 7 for a leased one with a large value and an electorate certificate; shard for each awaited frame, 5 and 8 | 35 to 51 s; 15 to 21 s if the log does not answer at all |
+| a grant's refusal | evidence + decision journal + log + shard + evidence | 22 s |
+| a grant's issue or revocation | evidence + decision journal + (log + shard) × 2 + evidence | 29 s |
+
+An answer that first takes back an earlier one of the other kind waits for the log once more: 34 s for an issue.
+**A commit and such an issue can outlast the SDKs' 30 s.** The client then has no answer while the node finishes, and a
+retried issue reads `already_answered`: read the request's state before deciding again. The evidence
+journal's waits are there only when one is attached. The ballots before a commit are bounded by their own timeouts.
+
+**Also changed.** The evidence journal, and the other node-local journals, write and sync on a thread of the blocking pool,
+not on a runtime worker. Their bound is still five seconds,
+and the evidence journal's is now a setting, `evidence_ack_timeout_ms` (`GOSSIP_EVIDENCE_ACK_TIMEOUT_MS`), applied when the
+journal is attached; what `Strict` and `Lenient` do past it is unchanged. On a **one-thread runtime** that bound now takes effect: the sync
+used to block the thread the timeout needed, so a stalled disk was waited out. A journal stays owned until its last write
+is finished, so reopening it while one is at the disk answers `WouldBlock`.
+
+**Who is affected.** Rust code that reads a `_` arm as a failure; that passes `dispatch_gossip_send` its arguments (it takes
+the dropped-frames counter) or reads `GossipTxs::send_counted` as a `bool` (it answers a `RoomVerdict`, and takes a name for
+the log line); that names `ops::SLOW_WRITE_WAIT` (now `local_wait::SLOW_WAIT`); that builds a `SystemStats` literal (two new
+fields). A client with its own timeout: **set it above the two bounds together, 7 s with the defaults**, and above the table's
+sum for a verb that has one. The SDKs wait 30 s, and for `set_with_min_acks` / `setWithMinAcks` ten seconds more than the ack wait. A
+direct `rpc_call` to a provider that keeps an evidence journal: wait longer than five seconds.
+
+**Will the compiler tell me?** **Partly.** The changed signatures, the struct literal and a TypeScript object that lacks
+`localDurabilityDetail`, yes. `LocalDurability` was `#[non_exhaustive]` already, so a `match` has its `_` arm and compiles:
+read that arm. A client's timeout and a comparison of strings, no.
+
+- ***Check:*** `rg 'LocalDurability::|local_durability|localDurability'` in your code, and read each place that treats
+  *anything else* as failed or as durable. `curl -s http://node:8080/stats | jq .local_write_wait_timeouts` counts
+  the writes that stopped waiting; `.local_write_wait_timeouts_behind_snapshot` is the part of it that a larger bound cures. In this repository, `cargo test --lib --features tls,a2a -- local_wait_tests` and
+  `cargo test -p mycelium-core --lib -- persistence local_wait`.
+- **Code:** `mycelium-core/src/local_wait.rs`, `mycelium-core/src/persistence.rs` (`handed_and_answered`, `wait_ran_out`),
+  `mycelium-core/src/outbound.rs` (`send_counted`), `src/consensus.rs` (`Synced`), `src/agent/journal.rs` (`Writer`).
+
+## 273. An item or fact too large for one frame is refused, and a replay chunk is at most half a frame (3.0.0)
+
+**What changes.** A tuple space refuses an item (`ItemTooLarge`), and a blackboard a fact (`FactTooLarge`), whose payload
+cannot fit one frame, about 10.4 MB, when the namespace has a mirror or the writer is on another node. Such a write was
+accepted on the primary's own node and never reached a mirror; from another node it timed out. A stage or key
+(`NameTooLong`), or an attribute's name or value (`AttributesTooLong`), over 65 535 bytes is refused everywhere, as are more
+than 65 535 attributes: it corrupted the log. The gateway answers `413` and `400`, and its put, complete and post routes take a
+body of a frame in base64, where 2 MB was the bound. Both SDKs put the node's reason in the error they raise.
+`replay_chunk_bytes` defaults to 5 MiB, and the primary caps a chunk at that whatever the mirror asks for, unless one item
+alone is larger. The board's snapshot is sent in pages. An item completed into one over `mirror_payload_limit` is now
+replicated; one put over it still is not.
+
+**What you do.** Keep a large payload elsewhere, in the artifact store for example, and put a reference to it. Drop a
+`replay_chunk_bytes` above 5 MiB: it has no effect. Upgrade a namespace's nodes together.
+A board log written earlier that holds an attribute value over 65 535 bytes still opens, but that fact stops every mirror's
+sync: on the primary's own node, claim it by the attribute's name (`present`), ack it, and post it again with the value in the
+payload.
+
+**Will the compiler tell me?** **No**: the refusal is behaviour at run time, and both error types are `#[non_exhaustive]`.
+
+- ***Check:*** before the upgrade, search each primary's log for `Dropping oversized frame to`: it names a mirror that could
+  not sync. Afterwards, once every mirror has logged that its sync drained, `mycelium_tuple_sync_oversized_total` and
+  `mycelium_blackboard_sync_oversized_total` have no series on the primaries (or `sync.oversized` is 0 in
+  `GET /gateway/tuple/overview`). The primary counts only while it answers a sync, so 0 before a mirror has joined says nothing.
 
 ## 274. The fleet's CA endorses each node's key, and a key ranks by its first certificate (3.0.0)
 

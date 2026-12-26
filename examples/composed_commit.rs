@@ -130,6 +130,8 @@ async fn main() {
     let mut cfg = GossipConfig::default();
     cfg.bind_port = gossip;
     cfg.http_port = Some(http);
+    // A slow disk is waited out rather than refused: `Strict` still answers nothing before its record is on disk.
+    cfg.evidence_ack_timeout_ms = 20_000;
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens =
         vec![GatewayNamedToken::new("worker-a", TOKEN, vec!["*".into()])];

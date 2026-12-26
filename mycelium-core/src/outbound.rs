@@ -27,6 +27,7 @@
 //! Cost: one or two atomic read-modify-writes per frame at each hand, on one shared cache line.
 
 use crate::framing::ForwardHint;
+use crate::local_wait::{LocalWait, WaitLog};
 use crate::sim_seam::ChanVerdict;
 use bytes::Bytes;
 use std::sync::{
@@ -147,6 +148,11 @@ impl Held {
         self.n == 0
     }
 
+    /// The frames held are someone else's to release now: hold none, releasing none.
+    fn hand_over(&mut self) {
+        self.n = 0;
+    }
+
     /// Release every frame held now.
     pub fn release(&mut self) {
         self.unsent.sub(std::mem::take(&mut self.n));
@@ -231,6 +237,12 @@ pub struct GossipTxs {
     /// Set by the node as it stops, before its shards are told to: a shard refusal (`Closed`) seen after it is the
     /// node stopping, not a loss to count (#953's review). Shared by every clone.
     stopping: Arc<std::sync::atomic::AtomicBool>,
+    /// How long [`send_counted`](Self::send_counted) waits for room (`GossipConfig::gossip_room_timeout_ms`).
+    room_timeout_ms: u64,
+    /// The waits for room that were slow, and the ones that ran out. Shared by every clone.
+    waits: Arc<WaitLog>,
+    /// Awaited sends begun, so a recording names the one that ran out. Shared by every clone.
+    awaited: Arc<std::sync::atomic::AtomicU64>,
     /// Test-only: refusals by verdict — `Full`, `Closed` while running, `Closed` while stopping — so a test can tell
     /// backpressure from a dead shard from the stop's own closes (#953's CI failure).
     #[cfg(any(test, feature = "test-support"))]
@@ -242,9 +254,26 @@ impl GossipTxs {
     pub fn new(txs: Vec<mpsc::Sender<GossipItem>>, unsent: Unsent) -> Self {
         Self {
             txs: txs.into(), unsent, stopping: Arc::default(),
+            room_timeout_ms: crate::config::DEFAULT_GOSSIP_ROOM_TIMEOUT_MS, waits: Arc::default(), awaited: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             refusals: Arc::default(),
         }
+    }
+
+    /// These queues, with the bound a [`send_counted`](Self::send_counted) waits for room.
+    pub fn with_room_timeout_ms(mut self, ms: u64) -> Self {
+        self.room_timeout_ms = ms;
+        self
+    }
+
+    /// The configured bound ([`with_room_timeout_ms`](Self::with_room_timeout_ms)).
+    pub fn room_timeout_ms(&self) -> u64 {
+        self.room_timeout_ms
+    }
+
+    /// The waits for room in a shard ([`LocalWait::ShardRoom`]): how many were slow, and how many ran out.
+    pub fn waits(&self) -> &WaitLog {
+        &self.waits
     }
 
     /// Test-only: shard refusals since start, `(full, closed while running, closed while stopping)`.
@@ -303,14 +332,45 @@ impl GossipTxs {
         verdict
     }
 
-    /// Enqueue `item` on `shard`, waiting for room, counted. `false` when the shard has stopped.
-    pub async fn send_counted(&self, shard: usize, item: GossipItem) -> bool {
+    /// Enqueue `item` on `shard`, waiting for room at most the configured bound, counted. `what` names the write or the
+    /// signal kind in the log. [`RoomVerdict::GaveUp`]: the bound ran out and the item is in no queue.
+    ///
+    /// The frame is counted **before** the wait, so a shutdown's flush waits for it too; giving up, or dropping this
+    /// future, takes it off again.
+    pub async fn send_counted(&self, shard: usize, what: &str, item: GossipItem) -> RoomVerdict {
+        let nth = self.awaited.fetch_add(1, Ordering::Relaxed);
         self.unsent.add(1);
-        let sent = self.txs[shard].send(item).await.is_ok();
-        if !sent {
-            self.unsent.sub(1);
+        let mut waiting = self.unsent.held(1);
+        let ran_out = || {
+            self.waits.ran_out(LocalWait::ShardRoom, what, std::time::Duration::from_millis(self.room_timeout_ms));
+            RoomVerdict::GaveUp
+        };
+        // A frame the recording's shard had no room for is not sent by a replay whose shard has.
+        if crate::sim_seam::ran_out_when_recorded("gossip/room", nth, self.room_timeout_ms).await {
+            return ran_out();
         }
-        sent
+        let tx = &self.txs[shard];
+        let permit = match tx.try_reserve() {
+            Ok(permit) => permit,
+            Err(mpsc::error::TrySendError::Closed(())) => return RoomVerdict::Closed,
+            // Full: the clock is read only here, so a send that finds room costs what it did. Off the recording: how long
+            // this host's shard took is no choice of the run.
+            Err(mpsc::error::TrySendError::Full(())) => {
+                let started = crate::sim_seam::mono_instant();
+                let never = std::sync::atomic::AtomicBool::new(false);
+                match crate::sim_seam::timeout_nth(["gossip/room"; 2], nth, self.room_timeout_ms, &never, tx.reserve()).await {
+                    Some(Ok(permit)) => {
+                        self.waits.completed(LocalWait::ShardRoom, what, crate::sim_seam::mono_instant().saturating_duration_since(started));
+                        permit
+                    }
+                    Some(Err(_)) => return RoomVerdict::Closed,
+                    None => return ran_out(),
+                }
+            }
+        };
+        permit.send(item);
+        waiting.hand_over();
+        RoomVerdict::Sent
     }
 
     /// Enqueue `item` on `shard`, waiting for room only until `give_up` completes, counted; cancel-safe
@@ -470,6 +530,33 @@ mod tests {
             RoomVerdict::Closed
         );
         assert_eq!(unsent.get(), 1);
+    }
+
+    /// **A shard with no room gives up at the bound** (#1152): the item is in no queue, nothing is left counted (so a
+    /// shutdown's flush does not wait for it), and the wait is counted. While it waits the frame **is** counted; a wait
+    /// dropped by its caller counts nothing; one that finds room is sent.
+    #[tokio::test]
+    async fn a_send_to_a_full_shard_gives_up_at_the_bound_and_leaves_no_count() {
+        let unsent = Unsent::default();
+        let (tx, mut rx) = mpsc::channel::<GossipItem>(1);
+        let g = GossipTxs::new(vec![tx], unsent.clone()).with_room_timeout_ms(30);
+        let item = |b: &'static [u8]| (Bytes::from_static(b), 0, ForwardHint::All);
+        assert_eq!(g.send_counted(0, "k", item(b"a")).await, RoomVerdict::Sent);
+        assert_eq!(g.send_counted(0, "k", item(b"b")).await, RoomVerdict::GaveUp);
+        assert_eq!((unsent.get(), g.waits().timed_out(LocalWait::ShardRoom)), (1, 1));
+        {
+            let mut waiting = std::pin::pin!(g.send_counted(0, "k", item(b"c")));
+            assert!(futures_poll_once(waiting.as_mut()).await.is_none(), "the shard is full");
+            assert_eq!(unsent.get(), 2, "a frame waiting for room holds the shutdown's flush");
+        }
+        assert_eq!(unsent.get(), 1, "a dropped wait counts nothing");
+        let waiting = g.send_counted(0, "k", item(b"d"));
+        let taken = async { rx.recv().await.map(|i| i.0) };
+        assert_eq!(tokio::join!(waiting, taken), (RoomVerdict::Sent, Some(Bytes::from_static(b"a"))));
+        assert_eq!(rx.recv().await.map(|i| i.0), Some(Bytes::from_static(b"d")));
+        drop(rx);
+        assert_eq!(g.send_counted(0, "k", item(b"e")).await, RoomVerdict::Closed);
+        assert_eq!((unsent.get(), unsent.underflows()), (2, 0), "only the two sent, which nobody released here");
     }
 
     /// Poll `f` once: `Some` if it completed.

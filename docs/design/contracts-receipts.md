@@ -22,8 +22,8 @@ baseline; each row is pinned by a test in §8 so that PRs 2–4 change a meaning
 | `KvHandle::set_async` / `delete_async` | `bool` | as above, after awaiting queue capacity | as above |
 | `set_with_min_acks` (`KvQuorumExt`; **removed at 3.0.0**) | `Result<usize, QuorumError>` | **since PR 4a:** that a distinct *origin* gossiped an update under this key carrying **exactly this payload**, at or after this write's HLC. In a cluster where no one else writes the key, that is nothing at all — see §1a | that any peer received **our** write, or persisted anything. Before PR 4a a **newer overwrite** also counted (D9's overclaim) — a payload the peer never received from us |
 | `ConsensusResult::Committed { slot, value, ballot }` (`src/consensus.rs`) — *until 3.0.0 also `persisted: bool`, one `true` for "on disk" and for "never promised" (D24)* | the outcome | quorum committed and applied locally | anything about this node's disk: that is the receipt's |
-| `cluster_propose_receipt` · `group_propose_receipt` · `cross_group_propose_receipt` (3.0.0) · `exclusive_propose_receipt` | `CommitReceipt { local_durability, .. }` | quorum committed and applied locally; `OnDisk` = every record of the commit was written and synced; `Failed` = committed cluster-wide, **local durability not established** (the record may still be on disk: the write precedes the sync; or no WAL was open and nothing was written); `NotConfigured` = nothing was promised | that a peer has it on disk; `Failed` never means the bytes are absent |
-| gateway `POST /gateway/overlay/consistent/set`, `/consensus/cross_group_propose` | JSON `"local_durability"` (+ `"local_durability_error"` for `failed`) | the same receipt, by `LocalDurability::tag` | as above; the SDKs model absence (`None` / `null`: the gateway did not say) |
+| `cluster_propose_receipt` · `group_propose_receipt` · `cross_group_propose_receipt` (3.0.0) · `exclusive_propose_receipt` | `CommitReceipt { local_durability, .. }` | quorum committed and applied locally; `OnDisk` = every record of the commit was written and synced; `Failed` = committed cluster-wide, **local durability not established** (the record may still be on disk: the write precedes the sync; or no WAL was open and nothing was written); `Unknown` (3.0.0) = the log had not answered for one within `wal_ack_timeout_ms`; `NotConfigured` = nothing was promised | that a peer has it on disk; `Failed` never means the bytes are absent |
+| gateway `POST /gateway/overlay/consistent/set`, `/consensus/cross_group_propose` | JSON `"local_durability"` (+ `"local_durability_error"` for `failed`, `"local_durability_detail"` for `unknown`) | the same receipt, by `LocalDurability::tag` | as above; the SDKs model absence (`None` / `null`: the gateway did not say) |
 | `emit_reliable` (`ServiceHandle`) | `AckResult::{Acknowledged, Timeout}` | `Acknowledged`: the target's handler ran and answered | `Timeout` is **not** "not delivered" — the handler may have run and the ack been lost |
 | `deliver_event` (mailbox) | `bool` | a KV write under `mailbox/{target}/{kind}/{hlc}/{sender}` was applied locally and queued | delivery: that is the target's drain, later |
 | `TupleSpace::take` → `complete` (`mycelium-tuple-space`) | item / `Ok` | a claim under a lease; `complete` acknowledges the item and queues the next stage atomically (WAL-backed at the primary) — a receipt about the **pipeline**, not about the consumer's effect | that the consumer's business transaction happened, or that a worker which died after acting but before `complete` did not act — the expired lease **re-queues**, and the second worker acts again |
@@ -93,7 +93,8 @@ taken:
   record between its apply and its append when the question arrives (external review 2026-10-31, F3;
   `WalHandle::inbound_in_flight`, `src/agent/replica_sync.rs`). Both are one number for the node, so
   a busy or degraded peer answers *not established* for any record, never *persisted* for the wrong
-  one.
+  one. The drops are read before the sync and again after it (3.0.0), since a local write waiting for room ahead of the sync can
+  give up meanwhile; and a snapshot that began after a drop was counted covers it (`uncovered_drops`).
 
 The verb moved up a layer to get there. `set_with_min_acks` was an extension trait on `KvHandle`,
 which holds only `CoreCtx` — and core knows nothing about RPC, deliberately. "Consistency as a
@@ -120,7 +121,7 @@ component, at which point. Four kinds, never conflated, never inferred from one 
 | Receipt | Establishes | Established by | Strength |
 |---|---|---|---|
 | **Local application** | what became of the operation at this node's store — `Applied` · `AlreadyCurrent` (an idempotent retry: the store already holds exactly this operation) · `Superseded` (a *different, newer* value won) · `Refused` (the live-entry cap declined it; the key may be absent — since ER43 the receipt verbs answer it as `ReceiptError::StoreFull`, and nothing climbs past it: no WAL append, no gossip) | `apply_and_notify_reporting` | the store's own LWW rule; visible immediately |
-| **Local sync** | **this exact operation** crossed this node's persistence barrier — `OnDisk` (fsynced WAL record), `Buffered` (the WAL accepted it but this node's `SyncMode` does not sync per append, so it survives a process crash and not a power loss), `Failed` (**durability not established**: the writer was gone or the write or sync returned an error — the bytes may or may not be on disk, since `wal_append` writes before it syncs), `NotConfigured` (no persistence: nothing was promised) | the WAL writer's forced-`fdatasync` append (`WalHandle::append_sync`, since v2.4.2) | a durability claim in the module-doc sense: `Err` is never swallowed, and `Failed` is never read as *absent* |
+| **Local sync** | **this exact operation** crossed this node's persistence barrier — `OnDisk` (fsynced WAL record), `Buffered` (the WAL accepted it but this node's `SyncMode` does not sync per append, so it survives a process crash and not a power loss), `Failed` (**durability not established**: the writer was gone or the write or sync returned an error — the bytes may or may not be on disk, since `wal_append` writes before it syncs), `Unknown` (**the log has not answered**: the wait ran out at `wal_ack_timeout_ms`; the record may be on disk, reach it later, or never — neither durable nor failed), `NotConfigured` (no persistence: nothing was promised) | the WAL writer's forced-`fdatasync` append (`WalHandle::append_sync`, since v2.4.2) | a durability claim in the module-doc sense: `Err` is never swallowed, and `Failed` is never read as *absent* |
 | **Replica sync** | **named, distinct peers** — origin excluded — persisted **this exact operation** | *(PR 4b, done)* the origin asks; each peer checks its store for that exact stamp and content, forces an `fdatasync`, and answers. `persisted_by` names those that answered yes; everyone else is **unknown**, never "did not persist" | the peer's answer *is* its own local-sync receipt for that operation — it holds the record across its own restart, which `an_acknowledged_replica_still_holds_the_record_after_restart` gates |
 | **Destination commit** | the destination committed the business change **and** its dedup result **in one transaction** | the effects companion's reference destination (PR 5; SQLite) | exactly-once *effect*, by the destination's transaction, never by the substrate |
 
@@ -179,7 +180,7 @@ only while the two regressions above hold.
 ## 4. Failure vocabulary (names fixed here; types in PR 2)
 
 `LocalApplication::{Applied, AlreadyCurrent, Superseded, Refused}` ·
-`LocalDurability::{OnDisk, Buffered, Failed, NotConfigured}` ·
+`LocalDurability::{OnDisk, Buffered, Failed, Unknown, NotConfigured}` ·
 `ReplicaSync { persisted_by: [NodeId], missing: [NodeId] }` · `DestinationCommit { destination,
 dedup: Fresh | Replayed }` · `Conflict` · **`DeliveryUnknown`**. Every verb on the receipt path
 returns one of these or a typed error; `bool` survives only on the existing verbs, deprecated where
@@ -200,6 +201,25 @@ this axis exists to end — and one claiming `Failed` would have denied a write 
 recoverable. `Buffered` says what is true, and PR 3's required-sync write is how a caller *demands*
 `OnDisk` instead. The layering matches item 6's storage model (`replay-nondeterminism-inventory.md`
 §5): process memory, OS page cache, durable storage, directory metadata are four different things.
+
+**`Unknown` — rule 3 applied to the node's own log (3.0.0, #1152).** The three states above are all *answers* of the log.
+A write also waited for that answer with no bound, and for room in a gossip shard's queue with none, so a stalled disk made
+a receipt write hang: the one outcome the vocabulary says must not happen. Both waits are bounded now
+(`wal_ack_timeout_ms`, `gossip_room_timeout_ms`), and the first gave the rung a fifth state. It is not `Failed`, which is
+the log saying that it did not: a reader that repairs, alerts or refuses on a failure must not do so because nobody has
+answered yet. It is not `Buffered`, which is the log saying that it has the bytes.
+
+What the bound ends is the **wait**. *(a)* The store already holds the value, and peers may: apply comes first. *(b)* A
+record that was handed over keeps its place in the log's queue; it is written, synced and counted as any other, so a later
+write to the key lands behind it and wins at replay. *(c)* One that found no room in the queue was never the log's: it is
+counted as a dropped append, and the next snapshot of the store carries it. *(d)* A **required-sync** write is refused
+(`DurabilityNotEstablished`) having applied nothing; its record may still land, and then come back at a restart, exactly as
+after a failed sync (§2.1). *(e)* A **commit** stops waiting at the first record that is not established, failed or unanswered, and hands the
+rest to the log unawaited, so a log that does not answer costs one bound rather than one a record (one that answers each record late costs the sum), and the receipt says what that first record's fate is. *(f)* An **acceptor** answers an unknown as it answers a failure, by not answering: a promise it is not sure
+to remember is one it must not give.
+
+A wait for shard room has no rung: a frame that found none is in no queue, `queued_for_gossip` is `false`, and
+anti-entropy carries the value.
 
 ## 5. Compatibility (§9's one rule; D24)
 
@@ -281,6 +301,8 @@ Executable pins of *today's* semantics. A later PR changes a meaning by changing
 | `a_malformed_query_is_refused_never_guessed`, `a_query_round_trips_and_binds_all_three_fields`, `every_answer_round_trips` (PR 4b) | `src/agent/replica_sync.rs` | the query binds stamp, content and key together; a short, empty or non-UTF-8 frame is refused rather than answered as though it were a different question; an unknown answer tag is not an answer |
 | `floor_a_commit_with_no_persistence_reads_not_configured` (3.0.0, **replaces** `floor_committed_persisted_is_true_when_persistence_unconfigured`) | `src/lib_tests.rs` | with no persistence every proposing verb's receipt reads `NotConfigured`. The pin held `persisted: true`, the D24 collapse; the field is removed and the pin moved with it |
 | `a_commit_whose_wal_refuses_the_decision_is_failed_at_every_door` (3.0.0) | same | a commit this node's WAL refuses is `Failed` from the four receipt verbs and the two gateway routes, and still a commit |
+| `a_stalled_wal_writer_answers_unknown_and_never_hangs`, `a_full_wal_queue_answers_unknown_and_never_hangs`, `a_full_shard_answers_not_queued_and_never_hangs`, `a_required_sync_write_on_a_stalled_writer_is_refused_and_applies_nothing`, `a_commit_on_a_stalled_writer_is_unknown_within_one_bound` (3.0.0, #1152) | `src/agent/http/local_wait_tests.rs` | a local write's waits end, and what each answers then |
+| `a_record_whose_caller_stopped_waiting_is_written_in_its_place`, `a_sync_that_fails_after_its_caller_left_is_counted_and_poisons`, `a_record_that_found_no_room_is_in_no_queue_and_a_snapshot_carries_the_store`, `an_answer_that_says_timed_out_is_a_failure_and_not_an_unknown` (3.0.0, #1152) | `mycelium-core/src/persistence.rs` | the bound ends the wait and not the write: (b)–(d) of §4 |
 | `a_commit_with_persistence_configured_and_no_wal_open_is_not_on_disk` (3.0.0) | same | nothing was written, so it is `Failed`; it read `OnDisk` until 3.0.0 |
 | `a_commit_receipt_on_disk_survives_a_restart` (was `consensus_commit_reports_persisted_and_survives_restart`) | `src/lib_tests.rs` | `OnDisk` means the fsynced WAL append |
 | `regression_snapshot_retains_wal_record_acked_before_local_apply`, `regression_writer_threshold_snapshot_right_after_ack_keeps_write` (existing) | `mycelium-core/src/persistence.rs` | the WAL-tail merge that makes persist-first admissible (§2.2) |

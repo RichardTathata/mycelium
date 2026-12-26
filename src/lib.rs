@@ -297,6 +297,9 @@ pub mod adapter_contract;
 pub mod shutdown;
 pub mod mesh_manifest;
 pub mod election;
+// What a companion's store knows of its items, and how two stores become one: ids, the ledger and its one operation, the
+// pages two stores compare by. Shared by the tuple space and the blackboard; opens no file and sends nothing.
+pub mod item_ledger;
 // Federation identity and policy objects (v3 item 2 — `docs/design/federated-domains.md`).
 // The contract (types, canonical signing bytes) and, under `tls`, the transport's first arm (`edge`,
 // `client`, item 2 PR 8); no `federation/` KV prefix.
@@ -326,8 +329,8 @@ pub mod membership;
 // already `pub mod hlc` in `mycelium-core`, so this commits to nothing that crate does not.
 pub use mycelium_core::{config, error, hlc, signal};
 /// **The signing envelope** (`mycelium/sig/v3`) and its registry of domains: `docs/reference/signatures.md`. An
-/// application signs its own data with [`GossipAgent::sign_app`] and checks it with [`sig::verify_app`]. No record of
-/// the substrate is signed in this form yet.
+/// application signs its own data with [`GossipAgent::sign_app`] and checks it with [`sig::verify_app`]. Of
+/// the substrate's own records, the federation's are signed in this form so far.
 #[cfg(feature = "tls")]
 pub use mycelium_core::sig;
 #[cfg(feature = "tls")]
@@ -402,6 +405,9 @@ pub use agent::grant_decision::{sign_grant_decision, sign_grant_decision_graded,
 /// site that can only be seamed in a `sim` build is a call site nobody seams (the wasm host's
 /// self-election draw, 2026-10-03).
 pub use mycelium_core::sim_seam;
+/// The largest frame one peer writes to another, its version byte included. A companion that sends its own state in RPC
+/// answers derives its limits from this, less room for the envelope (#1180); a larger answer is dropped by the writer.
+pub use mycelium_core::MAX_FRAME_BYTES;
 /// The self-connect test every outbound dial that owns its socket runs after the connect (#895).
 pub use mycelium_core::self_connect;
 /// The rule catalogue's descriptor types (plan I1): each crate registers its decision points as
@@ -845,9 +851,9 @@ pub mod fuzz_internals {
         }
     }
 
-    /// The two signed objects an operator ingests from a partner: a domain descriptor and a domain
-    /// policy. Both are parsed before their signatures are checked, and both carry a field a later
-    /// decision is keyed on — `exports` and `revision`.
+    /// A domain descriptor, which a partner signs and which is parsed before its signature is checked, and
+    /// a domain policy, which is this operator's own file. Both carry a field a later decision is keyed
+    /// on — `exports` and `revision`.
     pub fn federation_objects_parse(data: &[u8]) -> bool {
         use crate::federation::{DomainDescriptor, DomainPolicy};
         let Ok(text) = std::str::from_utf8(data) else { return false };

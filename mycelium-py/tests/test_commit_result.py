@@ -53,6 +53,10 @@ GROUPS = [{"group": "a", "quorum": 0.5}]
     ({"ok": True, "local_durability": "failed",
       "local_durability_error": "the commit's WAL append did not acknowledge"},
      "failed", "the commit's WAL append did not acknowledge", False),
+    # The node's log had not answered when the write stopped waiting for it: not on disk as far as anybody knows, and
+    # not failed, so no error.
+    ({"ok": True, "local_durability": "unknown", "local_durability_detail": "the log did not answer within 5s"},
+     "unknown", None, False),
     # A 2.x gateway older than 2.8.0 says `persisted` alone, which cannot tell the first two apart: not read.
     ({"ok": True, "persisted": True}, None, None, False),
 ])
@@ -65,10 +69,11 @@ def test_local_durability_is_surfaced(port, reply, durability, error, on_disk):
         assert isinstance(r, CommitResult)
         assert r.local_durability == durability
         assert r.local_durability_error == error
+        assert r.local_durability_detail == reply.get("local_durability_detail")
         assert r.on_disk is on_disk
 
 
-@pytest.mark.parametrize("durability", ["on_disk", "not_configured", "failed"])
+@pytest.mark.parametrize("durability", ["on_disk", "not_configured", "failed", "unknown"])
 def test_a_commit_result_has_no_persisted_and_no_truth_value(durability):
     """``persisted`` is gone, and so is the truth value that was ``persisted is True``: with neither defined, every
     result, a failed one included, would be true. Seen failing first (2026-12-25) with the field still there."""

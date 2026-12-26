@@ -27,6 +27,8 @@ tokio       = { version = "1.53.3", features = ["full"] }
 bytes       = "1"
 parking_lot = "0.12"
 tracing     = "0.1"
+# A no-op until the node installs a recorder (its `metrics` feature).
+metrics     = "0.24"
 
 # Gateway feature only
 axum       = { version = "0.8", optional = true }
@@ -39,6 +41,8 @@ base64     = { version = "0.22", optional = true }
 # flake class). Cargo unions this with the normal `mycelium` dep for the test target only.
 # `compliance` too: `tests/raw_route_scope.rs` (external review 2026-10-31, F1) needs a scoped token table.
 mycelium   = { path = "..", default-features = false, features = ["test-util", "compliance"] }
+# test-only: the stepped wall clock, for a peer whose clock is ahead (`src/two_primaries_tests.rs`).
+mycelium-core = { path = "../mycelium-core", features = ["test-support"] }
 reqwest    = { version = "0.12", features = ["json"] }
 serde_json = "1.0.157"
 base64     = "0.22"

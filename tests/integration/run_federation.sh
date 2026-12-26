@@ -144,7 +144,7 @@ only_own_key() {
 probe_curl()   { docker exec mycelium-fed-beta-probe curl "$@"; }
 admin_not_on_gateway() { [ "$(probe_curl -sk --max-time 10 -o /dev/null -w '%{http_code}' "https://$1:8300/fed-admin/tables")" = 404 ]; }
 admin_unreachable()    { ! probe_curl -s --max-time 5 -o /dev/null "http://$1:8301/fed-admin/tables"; }
-# unbound_refused GATEWAY_URL — a credential without a body digest, at an edge that requires one.
+# unbound_refused GATEWAY_URL — a credential without a body digest, which every edge refuses.
 unbound_refused() {
     curl -s --max-time 30 -o /tmp/probe.out -X POST -H 'content-type: application/json' "$PROBE/call_unbound" \
          -d "{\"gateway\":\"$1\",\"export\":\"demo/whoami\"}" >/dev/null

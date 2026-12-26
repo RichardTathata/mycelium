@@ -372,7 +372,7 @@ secondary loop:
     resp = rpc_call(primary, "tuple.wal_replay",
                     {from_offset: offset,
                      limit: cfg.replay_chunk_size,       // default 200 entries
-                     max_bytes: cfg.replay_chunk_bytes})  // default 32 MB
+                     max_bytes: cfg.replay_chunk_bytes})  // default 5 MiB
     for entry in resp.entries:
       tuple_store.put(entry.stage, entry.payload)
     offset = resp.next_offset
@@ -380,24 +380,15 @@ secondary loop:
 ```
 
 Primary serialises live WAL entries from `from_offset`, capping the response at
-`min(limit entries, max_bytes bytes)` — whichever is hit first. No streaming required.
+`min(limit entries, max_bytes bytes)` — whichever is hit first, `max_bytes` itself capped at half a frame, but always
+at least one whole entry. No streaming required.
 
-**⚠ Operator note — large-payload pipelines must tune `replay_chunk_size`:**
-
-`replay_chunk_size` is an *entry count* limit, not a byte limit. The byte limit
-(`replay_chunk_bytes`, default 32 MB) is the safety net. At the default of 200 entries:
-
-| Avg payload size | Bytes per chunk | Safe? |
-|---|---|---|
-| 10 KB (text, embeddings) | ~2 MB | ✓ fine |
-| 1 MB (image thumbnails) | ~200 MB | ✗ exceeds 32 MB byte cap → auto-truncated |
-| 5 MB (image tensors) | ~1 GB | ✗ byte cap limits to ~6 entries per chunk |
-
-For large-payload pipelines the byte cap kicks in automatically — `replay_chunk_size`
-becomes irrelevant and `replay_chunk_bytes` governs. The default 32 MB cap keeps each
-RPC response within Mycelium's normal operating range. Operators running image tensor
-pipelines should lower `replay_chunk_size` to 5–10 to reduce the number of WAL entries
-the primary scans per chunk before the byte cap applies.
+**Payload size and the chunk (corrected 2026-12-26, #1180).** This plan set `replay_chunk_bytes` to 32 MB and called that
+within Mycelium's normal range. It is not: one frame carries 10 MiB, a larger answer is dropped by the primary's writer, and
+200 entries of about 52 KB each already passed it, so the mirror never finished its first sync. The primary now serves at most
+half a frame (5 MiB), whatever is asked, and always one whole entry. Nothing needs tuning for large payloads; an entry that
+cannot fit a frame by itself is refused when it is put on a space with a mirror
+([companions](../operations/companions.md#what-a-mirrors-sync-can-carry)).
 
 **Public API — `mycelium-tuple-space/src/lib.rs`**
 
@@ -414,7 +405,7 @@ pub struct TupleConfig {
     pub mirror_payload_limit: usize,             // bytes; larger replicate handle-only (default 1 MB)
     pub heartbeat_interval:   Duration,          // Signal cadence for lag tracking (default 5 s)
     pub replay_chunk_size:    usize,             // max entries per wal_replay response (default 200)
-    pub replay_chunk_bytes:   usize,             // max bytes per wal_replay response (default 32 MB)
+    pub replay_chunk_bytes:   usize,             // max bytes per wal_replay response (default 5 MiB)
                                                  // chunk bounded by min(chunk_size, chunk_bytes)
     pub backpressure_mode:    BackpressureMode,  // Raise | Block(timeout)
 }
