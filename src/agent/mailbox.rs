@@ -879,7 +879,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_consumed_event_does_not_return_after_an_abrupt_exit() {
-        use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+        use crate::config::{PersistenceConfig, SyncMode};
         let port = alloc_port();
         let id = NodeId::new("127.0.0.1", port).unwrap();
         let base = std::env::temp_dir().join(format!("mycelium-er1-mailbox-wal-{port}"));
@@ -887,9 +887,12 @@ mod tests {
         let dir = base.join(id.to_string()).join("kv");
         let mut cfg = GossipConfig::default();
         cfg.bind_port = port;
-        cfg.persistence = Some(PersistenceConfig {
-            base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000,
-            snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse,
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(base.clone());
+            persistence.sync_mode = SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 1_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
 
         let a = Arc::new(GossipAgent::new(id.clone(), cfg.clone()));

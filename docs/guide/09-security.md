@@ -226,8 +226,8 @@ each `/gateway/**` route requires one (deny-by-default → `admin`):
 
 ```rust
 cfg.gateway_scoped_tokens = vec![
-    GatewayToken { token: "rw".into(),  scopes: vec!["kv:read".into(), "kv:write".into()] },
-    GatewayToken { token: "ro".into(),  scopes: vec!["kv:read".into()] },
+    GatewayToken::new("rw", vec!["kv:read".into(), "kv:write".into()]),
+    GatewayToken::new("ro", vec!["kv:read".into()]),
 ];
 ```
 

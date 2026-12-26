@@ -334,13 +334,12 @@ async fn make_agent(
     cfg.gossip_shards              = 2;
     cfg.health_check_max_jitter_ms = 200;
     if let Some(dir) = data_dir {
-        cfg.persistence = Some(PersistenceConfig {
-            base_path:              dir,
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(dir);
             // Flush guarantees every WAL entry is fsynced before returning,
             // so data survives an unclean shutdown (SIGTERM with no explicit fsync).
-            sync_mode:              SyncMode::Flush,
-            snapshot_wal_threshold: 10_000,
-            snapshot_interval_secs: 300, on_unreadable: Default::default(),
+            persistence.sync_mode = SyncMode::Flush;
+            persistence
         });
     }
     // Apply `GOSSIP_*` environment overrides AFTER the explicit field setup above, so
@@ -1753,14 +1752,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 _ => TupleRole::Client,
             };
             let ns = std::env::var("MYCELIUM_TUPLE_NS").unwrap_or_else(|_| "ts13".to_string());
-            let cfg = TupleConfig {
-                namespace: Arc::from(ns.as_str()),
-                role: ts_role,
-                // Test-friendly cadences: promotion ≈ 3 × cap_refresh.
-                cap_refresh: Duration::from_secs(2),
-                heartbeat_interval: Duration::from_secs(1),
-                ..Default::default()
-            };
+            let mut cfg = TupleConfig::default();
+            cfg.namespace = Arc::from(ns.as_str());
+            cfg.role = ts_role;
+            // Test-friendly cadences: promotion ≈ 3 × cap_refresh.
+            cfg.cap_refresh = Duration::from_secs(2);
+            cfg.heartbeat_interval = Duration::from_secs(1);
             match TupleSpace::new(Arc::clone(&agent), cfg).await {
                 Ok(ts) => {
                     extra = extra.merge(Arc::clone(&ts).http_router());

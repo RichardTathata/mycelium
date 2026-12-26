@@ -44,13 +44,7 @@ async fn a_node_over_a_2x_ca_or_key_does_not_start_and_doctor_says_the_same() {
             name
         };
         let data = dir.join("data");
-        cfg.persistence = Some(crate::config::PersistenceConfig {
-            base_path: data.clone(),
-            sync_mode: crate::config::SyncMode::Flush,
-            snapshot_wal_threshold: 1_000,
-            snapshot_interval_secs: 3_600,
-            on_unreadable: crate::config::OnUnreadable::Refuse,
-        });
+        cfg.persistence = Some(crate::config::PersistenceConfig::new(data.clone()));
         let toml = dir.join("node.toml");
         std::fs::write(&toml, format!("bind_port = {}\n[tls]\nauto_cert_dir = {:?}\n[persistence]\nbase_path = {data:?}\n", cfg.bind_port, dir.join("tls"))).unwrap();
 

@@ -253,7 +253,8 @@ mod tests {
     /// value (doc-coverage run 20, code gap 5).
     #[test]
     fn with_egress_takes_the_policy_by_reference_or_by_value() {
-        let policy = mycelium::EgressPolicy { allow_hosts: vec!["ollama.internal".into()] };
+        let mut policy = mycelium::EgressPolicy::default();
+        policy.allow_hosts = vec!["ollama.internal".into()];
         let _ = OllamaProbe::new("http://ollama.internal:11434").with_egress(&policy);
         let _ = OllamaProbe::new("http://ollama.internal:11434").with_egress(policy.clone());
     }
@@ -307,7 +308,8 @@ mod tests {
         let _ = OllamaProbe::new(format!("http://localhost:{hop}")).probe("m").await;
         assert_eq!(hits.load(Ordering::SeqCst), 0, "no policy, no redirect");
 
-        let one = mycelium::EgressPolicy { allow_hosts: vec!["localhost".into()] };
+        let mut one = mycelium::EgressPolicy::default();
+        one.allow_hosts = vec!["localhost".into()];
         let _ = OllamaProbe::new(format!("http://localhost:{hop}")).with_egress(one.clone()).probe("m").await;
         assert_eq!(hits.load(Ordering::SeqCst), 0, "a denied hop is refused");
 

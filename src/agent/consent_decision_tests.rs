@@ -367,7 +367,7 @@ async fn a_consent_principal_decides_by_its_own_table_and_never_by_a_named_token
         let http_port = alloc_port();
         let a = started_with(&dir, http_port, None, &unit, |cfg| {
             let scopes = if on_token { vec!["grant:read".to_string(), "grant:issue".to_string()] } else { vec!["grant:read".to_string()] };
-            cfg.gateway_named_tokens.push(GatewayNamedToken { name: "richard".into(), token: "richard-secret".into(), scopes });
+            cfg.gateway_named_tokens.push(GatewayNamedToken::new("richard", "richard-secret", scopes));
             // An entry with no scope stands for "listed, granting nothing"; no entry at all is the removal.
             cfg.gateway_consent_principals = if in_consent_table { consent_table(&["richard"]) } else if on_token { vec![] } else { {
                 let mut listed = crate::config::GatewayConsentPrincipal::new("richard", "tty");

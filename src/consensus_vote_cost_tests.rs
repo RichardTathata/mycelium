@@ -243,10 +243,12 @@ impl Mesh {
             // An electorate member needs `[persistence]` (`acceptor_guard`, detection 1): every node has it, at the
             // default `sync_mode`, so a restarted node comes back with its store.
             if cell.electorate && !cell.cluster && !cell.full_mesh() {
-                cfg.persistence = Some(crate::config::PersistenceConfig {
+                cfg.persistence = Some({
                     // One root per node: under `[tls]` the identity journals sit at the root, one owner each.
-                    base_path: data_dir.join(i.to_string()), sync_mode: crate::config::SyncMode::default(), snapshot_wal_threshold: 1_000,
-                    snapshot_interval_secs: 3_600, on_unreadable: crate::config::OnUnreadable::Refuse,
+                    let mut persistence = crate::config::PersistenceConfig::new(data_dir.join(i.to_string()));
+                    persistence.snapshot_wal_threshold = 1_000;
+                    persistence.snapshot_interval_secs = 3_600;
+                    persistence
                 });
             }
             #[cfg(feature = "tls")]

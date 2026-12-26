@@ -190,11 +190,15 @@ use std::{
 ///
 /// Load with [`NodeCapabilityConfig::load_from_file`], then drive the probe
 /// loop with [`run_capability_probes`].
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `NodeCapabilityConfig::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Default, Clone, Deserialize)]
 // Review follow-up 3 (#636): an unknown top-level key or section is refused by name — a misspelt
 // `[activations.confine]` after an `[[activation]]` would otherwise be dropped and the activation run
 // unconfined; a misspelt `[[capabilty]]` would declare nothing.
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct NodeCapabilityConfig {
     /// The issuer-qualified principal this unit presents at a gateway — the one key a runtime
     /// observation also carries, and so the join between a declaration and what the fleet later
@@ -255,8 +259,12 @@ pub struct NodeCapabilityConfig {
 /// slot due at `now` is `(now − phase) / period`, counted from the Unix epoch; its run's idempotency key is
 /// `sched/{id}/{slot}`, so two holders on two sides of a partition produce one effect at a destination that
 /// deduplicates (X5). What the holder does about slots no one ran is [`on_missed`](Self::on_missed).
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `ScheduleDecl::new(id, period_secs, holders)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct ScheduleDecl {
     /// The schedule's name — one key segment, unique in the file.
     pub id: String,
@@ -270,6 +278,13 @@ pub struct ScheduleDecl {
     pub on_missed: MissedRunPolicy,
     /// The holder band: the hosts that advertise a capability this filter matches may hold the schedule.
     pub holders: FilterDecl,
+}
+
+impl ScheduleDecl {
+    /// What a unit file naming only the required keys parses to: phase 0, a missed run skipped.
+    pub fn new(id: impl Into<String>, period_secs: u64, holders: FilterDecl) -> Self {
+        Self { id: id.into(), period_secs, phase_secs: 0, on_missed: MissedRunPolicy::default(), holders }
+    }
 }
 
 /// What a schedule's holder does about **missed runs** — slots after the last run the fleet recorded and before
@@ -302,8 +317,12 @@ pub const MAX_SCHEDULE_PERIOD_SECS: u64 = 7 * 86_400;
 /// Unknown keys are refused (ER37, R14-08, as #636 did for `[[activation]]`): a misspelt `max_token` or
 /// `whilelive` would otherwise load as absent and the stem serve without a word. `while_live` is read by
 /// `ns` and `name` alone, so `validate()` refuses a `schema_id` or `attrs` there.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `ServeDecl::new(name, endpoint, model)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct ServeDecl {
     #[serde(default = "default_serve_ns")]
     pub ns:   String,
@@ -328,6 +347,24 @@ pub struct ServeDecl {
     pub max_tokens: Option<u32>,
     #[serde(default)]
     pub temperature: Option<f32>,
+}
+
+impl ServeDecl {
+    /// What a unit file naming only the required keys parses to: namespace `llm`, no key, no install to wait for.
+    pub fn new(name: impl Into<String>, endpoint: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            ns: default_serve_ns(),
+            name: name.into(),
+            endpoint: endpoint.into(),
+            model: model.into(),
+            while_live: None,
+            api_key: None,
+            api_key_env: None,
+            credential: None,
+            max_tokens: None,
+            temperature: None,
+        }
+    }
 }
 
 /// `Debug` names where a key comes from, never a literal `api_key` (post-360 plan row L: a
@@ -364,8 +401,12 @@ fn default_serve_ns() -> String {
 ///
 /// Unknown keys are refused (review finding 3, #636): a misspelt `[activation.confined]` would otherwise
 /// load as no profile at all, and the activation run unconfined without a word.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `ActivationDecl::new(ns, name, command)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct ActivationDecl {
     pub ns:   String,
     pub name: String,
@@ -389,8 +430,12 @@ pub struct ActivationDecl {
 /// `docs/reference/unit-file.md`) and the placement directory, which is readable, a confined command
 /// may read `read`, read and write `write`, and open TCP connections to `connect` — nothing else.
 /// Fixed for the stem's life: the unit file is read once, at start.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `ConfineDecl::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct ConfineDecl {
     /// Which mechanism applies it; `auto` (the default) is the platform's own.
     #[serde(default)]
@@ -433,8 +478,12 @@ pub struct ConfineDecl {
 /// it on to the entry's scheme (https for an `https://` entry) with the value attached; an `https://` URL
 /// the command dials itself goes through `CONNECT`, a tunnel the proxy limits by host and cannot look
 /// inside.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `EgressDecl::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct EgressDecl {
     /// Upstreams, each `https://host[:port]` or `http://host[:port]` — a host name or an address, no path,
     /// no wildcard. The list the stem starts with; it may be replaced while the stem runs
@@ -623,6 +672,19 @@ impl ConfineDecl {
 pub const ACTIVATION_PLACEHOLDERS: &[&str] = &["path", "dir", "artifact", "ns", "name", "rendered"];
 
 impl ActivationDecl {
+    /// What a unit file naming only the required keys parses to: no probe, and **unconfined** ([`confine`](Self::confine)).
+    pub fn new(ns: impl Into<String>, name: impl Into<String>, command: Vec<String>) -> Self {
+        Self {
+            ns: ns.into(),
+            name: name.into(),
+            command,
+            probe: Vec::new(),
+            timeout_secs: None,
+            resolve_artifact_refs: false,
+            confine: None,
+        }
+    }
+
     fn placeholders(argv: &[String]) -> Vec<String> {
         let mut out = Vec::new();
         for a in argv {
@@ -668,7 +730,11 @@ impl<'de> Deserialize<'de> for SemverTriple {
 /// `probe_url` (if set).  A 2xx response causes the capability to be
 /// advertised (or kept alive); any other outcome tombstones it until the
 /// probe recovers.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `CapabilityProbeEntry::new(ns, name)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[non_exhaustive]
 pub struct CapabilityProbeEntry {
     /// Capability namespace, e.g. `"llm"`.
     pub ns: String,
@@ -880,8 +946,12 @@ pub struct RankingDecl {
 /// An unknown key is refused (ER37's follow-up): a misspelt `atrs` or `schema` would otherwise load as a filter that
 /// matches more than its author wrote. Flattened into a `[[presence]]`, serde cannot refuse for it — there
 /// [`PresenceDecl`] reads through its own mirror, which does.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `FilterDecl::new(ns, name)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct FilterDecl {
     pub ns:   String,
     pub name: String,
@@ -894,6 +964,11 @@ pub struct FilterDecl {
 }
 
 impl FilterDecl {
+    /// What a unit file naming only the required keys parses to: any schema, any attributes.
+    pub fn new(ns: impl Into<String>, name: impl Into<String>) -> Self {
+        Self { ns: ns.into(), name: name.into(), schema_id: None, attrs: BTreeMap::new(), ranking: None }
+    }
+
     /// The [`CapFilter`] this declares — the same value `declare_requirement` takes, so
     /// `CapFilter::matches` on it is the mesh's own rule and not a re-implementation.
     pub fn to_filter(&self) -> Result<CapFilter, String> {
@@ -919,8 +994,12 @@ impl FilterDecl {
 /// A capability as written: what a group asserts once it has members (`[[group.provides]]`), what an
 /// artifact description provides (`[provides]`), and the install a `[[serve]]` waits for (`while_live`).
 /// Unknown keys are refused (ER37, R14-08): a misspelt `atrs` would otherwise declare a capability with none.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `CapDecl::new(ns, name)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct CapDecl {
     pub ns:   String,
     pub name: String,
@@ -931,6 +1010,11 @@ pub struct CapDecl {
 }
 
 impl CapDecl {
+    /// What a unit file naming only the required keys parses to: no schema, no attributes.
+    pub fn new(ns: impl Into<String>, name: impl Into<String>) -> Self {
+        Self { ns: ns.into(), name: name.into(), schema_id: None, attrs: BTreeMap::new() }
+    }
+
     /// The [`Capability`] this declares.
     pub fn to_capability(&self) -> crate::Capability {
         let mut cap = crate::Capability::new(self.ns.as_str(), self.name.as_str());
@@ -946,8 +1030,12 @@ impl CapDecl {
 
 /// A `[[group]]` — the fields of [`CapabilityGroupDef`](crate::CapabilityGroupDef) plus its name. An unknown key is
 /// refused (ER37's follow-up).
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `GroupDecl::new(name, filter)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct GroupDecl {
     pub name:   String,
     pub filter: FilterDecl,
@@ -965,9 +1053,10 @@ pub struct GroupDecl {
 }
 
 /// A unit file's `[group.topology_policy]`: [`GroupTopologyPolicy`](crate::GroupTopologyPolicy)'s keys, an unknown one
-/// refused. Each absent key takes the policy's own default; the conversion names every field, so a field added there
-/// fails to compile until it is here. Serde attributes on the shared struct (an `alias`, a `default` fn) do not carry
-/// over: repeat them here.
+/// refused. Each absent key takes the policy's own default. The policy is `#[non_exhaustive]` in another crate, so no
+/// expression here can be made to name every field of it: a field added there and not here fails
+/// `the_unit_files_topology_policy_names_every_key_of_the_policy` instead. Serde attributes on the shared struct (an
+/// `alias`, a `default` fn) do not carry over: repeat them here.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UnitTopologyPolicy {
@@ -983,13 +1072,13 @@ struct UnitTopologyPolicy {
 
 impl From<UnitTopologyPolicy> for crate::GroupTopologyPolicy {
     fn from(p: UnitTopologyPolicy) -> Self {
-        let d = crate::GroupTopologyPolicy::default();
-        Self {
-            prefer_shared_depth: p.prefer_shared_depth.unwrap_or(d.prefer_shared_depth),
-            spread_depth:        p.spread_depth.or(d.spread_depth),
-            spread_min_distinct: p.spread_min_distinct.unwrap_or(d.spread_min_distinct),
-            enforcement:         p.enforcement.unwrap_or(d.enforcement),
-        }
+        let UnitTopologyPolicy { prefer_shared_depth, spread_depth, spread_min_distinct, enforcement } = p;
+        let mut d = Self::default();
+        d.prefer_shared_depth = prefer_shared_depth.unwrap_or(d.prefer_shared_depth);
+        d.spread_depth = spread_depth.or(d.spread_depth);
+        d.spread_min_distinct = spread_min_distinct.unwrap_or(d.spread_min_distinct);
+        d.enforcement = enforcement.unwrap_or(d.enforcement);
+        d
     }
 }
 
@@ -998,6 +1087,11 @@ fn strict_topology_policy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Opti
 }
 
 impl GroupDecl {
+    /// What a unit file naming only the required keys parses to: no topology policy, nothing provided or required.
+    pub fn new(name: impl Into<String>, filter: FilterDecl) -> Self {
+        Self { name: name.into(), filter, topology_policy: None, provides: Vec::new(), requires: Vec::new() }
+    }
+
     /// The definition `define_capability_group` takes.
     pub fn to_def(&self) -> Result<crate::CapabilityGroupDef, String> {
         Ok(crate::CapabilityGroupDef {
@@ -1036,8 +1130,12 @@ pub struct LaneDecl {
 /// which **enumerated** operations. Absence is denial and there is no wildcard, as in
 /// [`Mandate`](crate::mandate::Mandate). Epoch, term and validity are runtime facts a
 /// declaration does not carry.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `MandateDecl::new(holder, scope)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct MandateDecl {
     pub holder: String,
     pub scope:  String,
@@ -1050,6 +1148,11 @@ pub struct MandateDecl {
 }
 
 impl MandateDecl {
+    /// What a unit file naming only the required keys parses to: **no operation permitted** until [`operations`](Self::operations) names it.
+    pub fn new(holder: impl Into<String>, scope: impl Into<String>) -> Self {
+        Self { holder: holder.into(), scope: scope.into(), operations: Vec::new(), established_by: None, purpose: None }
+    }
+
     /// Does the declared mandate enumerate `operation`?
     pub fn permits(&self, operation: &str) -> bool {
         self.operations.iter().any(|o| o == operation)
@@ -1117,8 +1220,12 @@ pub struct RuleDecl {
 }
 
 /// `[rule.exposure]` — the two thresholds and the scope of an exposure rule (Y5). An unknown key is refused by name.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `ExposureDecl::default()` and assign what differs (`docs/guide/deprecations.md` §266).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct ExposureDecl {
     /// Hold new dependent work once the actor's closure holds this many unresolved effects (at least 1).
     #[serde(default)]
@@ -1130,6 +1237,13 @@ pub struct ExposureDecl {
     /// approximate). `"fleet_consensus"` is not built and refused.
     #[serde(default = "ExposureDecl::default_scope")]
     pub scope: String,
+}
+
+/// An empty `[rule.exposure]` table: no threshold yet, which the rule's build refuses, at the default scope.
+impl Default for ExposureDecl {
+    fn default() -> Self {
+        Self { max_unresolved: None, max_oldest_age_ms: None, scope: Self::default_scope() }
+    }
 }
 
 impl ExposureDecl {
@@ -1270,8 +1384,12 @@ pub const HOSTABLE_KINDS: &[&str] = &["wasm-component", "blob"];
 /// **An unknown key is refused** (ER37's follow-up): every field here bounds or admits, and absent is the open
 /// reading — a misspelt `install_budget_bytes` left the budget unbounded, a misspelt `fuel_per_call` left
 /// agent-signed components unmetered, a misspelt `trusted_reviewers` left a proposal never loading.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `HostsDecl::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct HostsDecl {
     #[serde(default)]
     pub kinds: Vec<String>,
@@ -1345,14 +1463,25 @@ impl HostsDecl {
 /// **An unknown key is refused** (ER37's follow-up): a misspelt `max_providers` left the band without a ceiling. The
 /// filter is written flat beside the counts, and serde's `deny_unknown_fields` does not work across a flatten, so a
 /// `[[presence]]` is read through a mirror that names every key and refuses the rest (`PresenceToml`).
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `PresenceDecl::new(filter, min_providers)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(from = "PresenceToml")]
+#[non_exhaustive]
 pub struct PresenceDecl {
     #[serde(flatten)]
     pub filter: FilterDecl,
     pub min_providers: usize,
     #[serde(default)]
     pub max_providers: Option<usize>,
+}
+
+impl PresenceDecl {
+    /// What a unit file naming only the required keys parses to: no ceiling.
+    pub fn new(filter: FilterDecl, min_providers: usize) -> Self {
+        Self { filter, min_providers, max_providers: None }
+    }
 }
 
 /// A `[[presence]]` as written, flat — every key of [`FilterDecl`] and the two counts, nothing else. The conversion
@@ -1740,6 +1869,19 @@ impl NodeCapabilityConfig {
 }
 
 impl CapabilityProbeEntry {
+    /// What a unit file naming only the required keys parses to: no probe URL, so always alive.
+    pub fn new(ns: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            ns: ns.into(),
+            name: name.into(),
+            probe_url: None,
+            probe_timeout_secs: default_probe_timeout_secs(),
+            ttl_secs: default_ttl_secs(),
+            attrs: BTreeMap::new(),
+            schema_id: None,
+        }
+    }
+
     /// The [`Capability`] this entry advertises once its probe passes — the
     /// declared offer the offline check (W2) matches requirements against.
     pub fn build_capability_public(&self) -> crate::Capability {
@@ -2363,6 +2505,25 @@ max_providers = 4
         assert!(e.contains("unknown field `topology`"), "[[group]]: {e}");
         NodeCapabilityConfig::from_toml_str("[[group]]\nname = \"g\"\n[group.filter]\nns = \"a\"\nname = \"b\"\n[[group.provides]]\nns = \"a\"\nname = \"pool\"\n")
             .expect("a group loads");
+    }
+
+    /// [`UnitTopologyPolicy`] mirrors a `#[non_exhaustive]` struct of another crate, so the compiler no longer says when
+    /// the policy gains a field the mirror lacks. This does: the policy is written with every key it has, none at its
+    /// default, and the mirror (which refuses an unknown key) must read back the same value.
+    #[test]
+    fn the_unit_files_topology_policy_names_every_key_of_the_policy() {
+        let mut policy = crate::GroupTopologyPolicy::default();
+        policy.prefer_shared_depth = 2;
+        policy.spread_depth = Some(1);
+        policy.spread_min_distinct = 3;
+        policy.enforcement = crate::config::TopologyEnforcement::Hard;
+        let written = serde_json::to_value(&policy).unwrap();
+        let unset = serde_json::to_value(crate::GroupTopologyPolicy::default()).unwrap();
+        for (key, value) in written.as_object().unwrap() {
+            assert_ne!(value, &unset[key], "{key} is at its default here, so a mirror that drops it would pass: set it above");
+        }
+        let read = strict_topology_policy(written).expect("the mirror names every key the policy writes");
+        assert_eq!(read, Some(policy));
     }
 
     /// A group's `topology_policy` table: every field has a default, so a misspelt `spread_min_distinct` or `enforcement`

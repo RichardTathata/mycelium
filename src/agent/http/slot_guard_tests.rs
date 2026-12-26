@@ -365,10 +365,10 @@ async fn a_raw_kv_read_of_a_consensus_key_is_told_which_slots_the_slot_route_rea
 async fn no_scope_opens_an_owned_slot_at_either_door() {
     let (agent, base, client) = node(|cfg| {
         cfg.gateway_scoped_tokens = vec![
-            crate::GatewayToken { token: "cr".into(), scopes: vec!["consensus:read".into()] },
-            crate::GatewayToken { token: "cw".into(), scopes: vec!["consensus:write".into()] },
-            crate::GatewayToken { token: "kv".into(), scopes: vec!["kv:read".into(), "kv:write".into()] },
-            crate::GatewayToken { token: "super".into(), scopes: vec!["*".into()] },
+            crate::GatewayToken::new("cr", vec!["consensus:read".into()]),
+            crate::GatewayToken::new("cw", vec!["consensus:write".into()]),
+            crate::GatewayToken::new("kv", vec!["kv:read".into(), "kv:write".into()]),
+            crate::GatewayToken::new("super", vec!["*".into()]),
         ];
     }).await;
     seed(&agent);

@@ -163,13 +163,11 @@ let cells = agent.kv().scan_prefix("grid/");
 survive an unclean shutdown, configure a WAL:
 
 ```rust
-cfg.persistence = Some(PersistenceConfig {
-    base_path:              PathBuf::from("/var/lib/mynode"),   // data lands in {base_path}/{node_id}/kv/
-    sync_mode:              SyncMode::Flush,   // fdatasync per write (~1 ms on SSD); Async = OS-buffered
-    snapshot_wal_threshold: 10_000,            // compact the WAL into a snapshot every N records …
-    snapshot_interval_secs: 300,               // … or every 5 min, whichever first
-    on_unreadable:          Default::default(), // "refuse" — unreadable state fails closed (2.20.0)
-});
+let mut persistence = PersistenceConfig::new("/var/lib/mynode");   // data lands in {base_path}/{node_id}/kv/
+persistence.sync_mode = SyncMode::Flush;       // fdatasync per write (~1 ms on SSD); the default, Async, is OS-buffered
+persistence.snapshot_wal_threshold = 10_000;   // compact the WAL into a snapshot every N records (the default) …
+persistence.snapshot_interval_secs = 300;      // … or every 5 min (the default), whichever first
+cfg.persistence = Some(persistence);           // on_unreadable stays "refuse": unreadable state fails closed
 ```
 
 What an acknowledged write means depends on `sync_mode`: `Flush` — `set_async` awaits the record's

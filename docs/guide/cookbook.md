@@ -176,12 +176,13 @@ renders each applied round into a git worktree, one commit per round, optionally
 pushing to a remote you own (`EgressPolicy`-gated):
 
 ```rust
-let mirror = Arc::new(GitMirror::open(Arc::clone(&store), GitMirrorConfig {
-    dir: "/var/lib/coop/wiki-mirror".into(),
-    remote: Some("git@git.internal:coop/wiki-mirror.git".into()),
-    egress: Some(EgressPolicy { allow_hosts: vec!["git.internal".into()] }),
-    ..Default::default()
-})?);
+let mut egress = EgressPolicy::default();
+egress.allow_hosts = vec!["git.internal".into()];
+let mut mirror_cfg = GitMirrorConfig::default();
+mirror_cfg.dir = "/var/lib/coop/wiki-mirror".into();
+mirror_cfg.remote = Some("git@git.internal:coop/wiki-mirror.git".into());
+mirror_cfg.egress = Some(egress);
+let mirror = Arc::new(GitMirror::open(Arc::clone(&store), mirror_cfg)?);
 let wiki = Wiki::with_brain(agent, cfg, store,
     CuratorBrain::default().with_change_sink(mirror)).await;
 ```

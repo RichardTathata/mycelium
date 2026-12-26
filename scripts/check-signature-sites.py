@@ -1,22 +1,39 @@
 #!/usr/bin/env python3
 """Nothing signs or verifies outside the one place: `mycelium-core/src/sig.rs` (docs/reference/signatures.md).
 
-Two halves, one baseline (`scripts/signature-sites-baseline.txt`, `<count> <path> <what>` a line):
+Two halves, one baseline (`scripts/signature-sites-baseline.txt`, `<count> <path> <what>` a line, then `  # <reason>` if
+it has one):
 
   --rust   by type: clippy's `disallowed_methods`, with the list in `scripts/signature-sites/clippy.toml` and nothing
            else, over every target of the workspace (tests, benches, examples and `examples/coop` included) with every
            feature on, and over each project in `templates/`. A Rust project neither of the two reaches must not name a
            signing crate or function at all.
   --text   by reading: every Python file (its syntax tree), every TypeScript and JavaScript file, and `openssl` signing
-           in shell scripts.
+           in shell scripts. It counts a mention of a `.sign` or `.verify` attribute, called or not, and an import of a
+           package that signs.
 
 With no argument, both. The count for each file and function must be **exactly** the baseline's: one more is a new site;
-one fewer is a line somebody must take out, so the list only shrinks. `--update-baseline` rewrites the lines of the halves
-that ran. `scripts/test-check-signature-sites.py` plants a violation of each kind.
+one fewer is a line somebody must lower or take out. `--update-baseline` rewrites the lines of the halves that ran and
+keeps their reasons.
 
-What it does not see, stated: a site exchanged for another of the same function in the same file (the count is equal);
-Rust under a `cfg` that is off when every feature is on, or another operating system's; a documentation example; a
-signature made by calling a program other than `openssl`; in TypeScript, code after ` //` inside a string.
+`--base REF` compares the baseline itself with the one where this branch left REF, and nothing else: a line that one does
+not have, or whose count is higher, needs a reason of its own: not the one it had, not one any line had there, and not one this change also gives a line
+of another file, whatever the case, spaces and punctuation. **That a reason is there is all this can tell; whether it is a
+good one is for the person who reads the change.** So a line can be added, but not in silence. CI
+passes the commit a change is merged onto. `scripts/test-check-signature-sites.py` plants a violation of each kind.
+
+What the check does not see:
+
+  * a site exchanged for another of the same function in the same file (the count is equal);
+  * Rust under a `cfg` that is off when every feature is on, or another operating system's; a documentation example;
+  * a signature made by a program other than `openssl`, or by a package this file does not list;
+  * in Python and TypeScript, a name put together at run time (`c["si" + "gn"]`, an import of a variable), and a function
+    of a listed package under another name, past the import that brought it in;
+  * in TypeScript, `const { sign } = crypto.subtle`, until the call; and a `.sign` before a `:`, as in `c ? key.sign : g`,
+    which reads as a property's name;
+  * in TypeScript, what a regular expression makes look like a comment: `/^https?:\\/\\//` hides the rest of its line, and
+    `/[/*]/` everything to the next `*/` (with none after it, the file is a fault);
+  * a call of an SDK's own signer by a name of its own (`prove_possession`).
 """
 from __future__ import annotations
 
@@ -134,59 +151,119 @@ def unlinted_projects(root: Path, linted: list[str]) -> list[str]:
 
 # ── Python, TypeScript, shell ────────────────────────────────────────────────────────────────
 
-PY_MODULES = re.compile(r'^(cryptography\.hazmat\.primitives\.(asymmetric|hmac|cmac)|nacl|ed25519|ecdsa|hmac|jwt|jose|joserfc|authlib|oqs|rsa|Crypto\.(Signature|PublicKey|Hash\.HMAC))(\.|$)')
-JS_CALLS = [
-    ('.sign()', re.compile(r'(?:\.|\?\.)\s*sign\s*(?:\?\.)?\s*\(')),
-    ('.verify()', re.compile(r'(?:\.|\?\.)\s*verify\s*(?:\?\.)?\s*\(')),
-    ('sign()', re.compile(r'(?<![\w$.])sign\s*\(')),
-    ('verify()', re.compile(r'(?<![\w$.])verify\s*\(')),
-    ('createSign()', re.compile(r'\bcreateSign\s*\(')),
-    ('createVerify()', re.compile(r'\bcreateVerify\s*\(')),
-    ('createHmac()', re.compile(r'\bcreateHmac\s*\(')),
-    ('["sign"]', re.compile(r'\[\s*["\'`](?:sign|verify)["\'`]\s*\]')),
+# Packages that sign, verify or load a private key. Of `cryptography`, everything but the exceptions and the hashes.
+PY_MODULES = re.compile(
+    r'^(cryptography(?!\.exceptions\b|\.hazmat\.primitives\.hashes\b|\.__version__\b)|nacl|pysodium|libnacl|ed25519\w*|pure25519|ecdsa|fastecdsa|starkbank|coincurve|secp256k1'
+    r'|hmac|jwt|jose|joserfc|josepy|jwcrypto|authlib|itsdangerous|rsa|Crypto|Cryptodome|M2Crypto|OpenSSL|oqs|pqcrypto|dilithium_py|mldsa\w*'
+    r'|gnupg|pgpy|sigstore|gmssl|oscrypto)(\.|$)')
+PY_HARMLESS = {'cryptography.hazmat.primitives.hashes', 'cryptography.exceptions'}
+ATTRIBUTE = re.compile(r'(sign|verify)(_(digest|message|prehashed|deterministic|recoverable|strict|async))?')
+OPENSSL = {'pkeyutl', 'rsautl'}
+JS_PACKAGES = re.compile(
+    r'^(tweetnacl\S*|@noble/\S+|@stablelib/(ed25519|p256|hmac|nacl)\S*|@peculiar/\S+|@scure/\S+|jose|jose/\S+|jsonwebtoken|jws|jwa|njwt|elliptic|libsodium\S*|sodium-\S+'
+    r'|node-forge|node-rsa|jsrsasign|secp256k1|ed25519\S*|noble-\S+|supercop\S*|crypto-js\S*|openpgp|sshpk|http-signature|pkijs|webcrypto-\S+|dilithium\S*|@openpgp/\S+)$')
+JS_REFERENCES = [
+    ('.sign', re.compile(r'(?:\.|\?\.)\s*sign(?:Async|Sync|Digest|Detached|Recoverable)?\b(?!\s*:)')),
+    ('.verify', re.compile(r'(?:\.|\?\.)\s*verify(?:Async|Sync|Digest|Detached|Recoverable)?\b(?!\s*:)')),
+    ('sign()', re.compile(r'(?<![\w$.])sign(?:Async|Sync)?\s*\(')),
+    ('verify()', re.compile(r'(?<![\w$.])verify(?:Async|Sync)?\s*\(')),
+    ('createSign()', re.compile(r'\bcreateSign\b')),
+    ('createVerify()', re.compile(r'\bcreateVerify\b')),
+    ('createHmac()', re.compile(r'\bcreateHmac\b')),
+    ('"sign"', re.compile(r'(["\'`])(?:sign|verify)\1')),
 ]
-JS_IMPORT = re.compile(r'(?:import\s+(?P<names>[^;]*?)\s+from\s+|(?P<req>[^;\n]*?)\b(?:require|import)\s*\(\s*)["\'](?:node:)?crypto["\']')
-JS_HARMLESS = {'createHash', 'randomUUID', 'randomBytes', 'timingSafeEqual', 'type', 'const', 'let'}
+JS_MODULE = r'\s*["\'`](?P<module>[^"\'`\s]+)["\'`]'
+JS_FROM = re.compile(r'\b(?:import|export)\b(?P<names>[^;"\'`]*?)\bfrom' + JS_MODULE)
+JS_LOAD = re.compile(r'(?P<names>[^;\n]*?)(?:\b(?:require|import|getBuiltinModule|resolve)\s*\(|\bimport\b)' + JS_MODULE)
+JS_HARMLESS = {'createHash', 'randomUUID', 'randomBytes', 'timingSafeEqual', 'type', 'const', 'let', 'var', 'await'}
 SHELL = re.compile(r'\bopenssl\s+(?:pkeyutl|rsautl|dgst|cms|smime)\b[^\n]*\s-(?:sign|verify|hmac)|\bopenssl\s+(?:pkeyutl|dgst)\b[^\n]*\\$', re.M)
 
 
 def python_sites(text: str) -> Counter:
     out = Counter()
+
+    def module(name: object) -> None:
+        if isinstance(name, str) and PY_MODULES.match(name) and name not in PY_HARMLESS:
+            out[f'import {name}'] += 1
+
     tree = ast.parse(text)
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
+        if isinstance(node, ast.Attribute) and ATTRIBUTE.fullmatch(node.attr):
+            out[f'.{node.attr}'] += 1
+        elif isinstance(node, ast.Call):
             f = node.func
-            if isinstance(f, ast.Attribute) and f.attr in ('sign', 'verify'):
-                out[f'.{f.attr}()'] += 1
-            elif isinstance(f, ast.Name) and f.id == 'getattr' and any(isinstance(a, ast.Constant) and a.value in ('sign', 'verify') for a in node.args):
+            name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ''
+            words = [a.value for a in [*node.args, *(k.value for k in node.keywords)] if isinstance(a, ast.Constant)]
+            if name in ('getattr', 'attrgetter', 'methodcaller') and any(isinstance(w, str) and ATTRIBUTE.fullmatch(w) for w in words):
                 out['getattr'] += 1
+            if name in ('import_module', '__import__', 'find_spec', 'importorskip'):
+                for word in words:
+                    module(word)
         elif isinstance(node, ast.Import):
             for a in node.names:
-                if PY_MODULES.match(a.name):
-                    out[f'import {a.name}'] += 1
+                module(a.name)
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
             for a in node.names:
-                if PY_MODULES.match(f'{node.module}.{a.name}'):
-                    out[f'import {node.module}.{a.name}'] += 1
+                # `from cryptography import exceptions` names a harmless one, `from … import hazmat` does not.
+                module(node.module if node.module in PY_HARMLESS else f'{node.module}.{a.name}')
         elif isinstance(node, (ast.List, ast.Tuple)):
-            words = [e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
-            if 'openssl' in words and {'pkeyutl', 'dgst', 'rsautl'} & set(words):
+            words = {e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)}
+            if OPENSSL & words or 'dgst' in words and {'-sign', '-verify', '-hmac'} & words:
                 out['openssl'] += 1
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and SHELL.search(node.value):
+            out['openssl'] += 1
     return out
 
 
+def without_comments(text: str) -> str:
+    """TypeScript with its comments blanked, a quoted `//` left alone. A quote inside a regular expression can mislead it about
+    where the next comment or string starts."""
+    out, i, quote = [], 0, ''
+    while i < len(text):
+        two = text[i:i + 2]
+        if quote:
+            if text[i] == '\\':
+                out.append(two)
+                i += 2
+                continue
+            if text[i] == quote or text[i] == '\n' and quote != '`':
+                quote = ''
+        elif two == '//':
+            i = text.find('\n', i) if '\n' in text[i:] else len(text)
+            continue
+        elif two == '/*':
+            end = text.find('*/', i + 2) + 2
+            if end < 2:
+                raise ValueError(f"line {text.count(chr(10), 0, i) + 1}: a `/*` with no `*/`: what follows would not be read")
+            out.append(' ' + '\n' * text.count('\n', i, end))
+            i = end
+            continue
+        elif text[i] in '"\'`':
+            quote = text[i]
+        out.append(text[i])
+        i += 1
+    return ''.join(out)
+
+
 def js_sites(text: str) -> Counter:
-    text = re.sub(r'/\*.*?\*/', lambda m: '\n' * m.group().count('\n'), text, flags=re.S)
-    text = re.sub(r'(^|\s)//[^\n]*', r'\1', text)
+    text = without_comments(text)
     out = Counter()
-    for what, pattern in JS_CALLS:
+    for what, pattern in JS_REFERENCES:
         if n := len(pattern.findall(text)):
             out[what] += n
-    for m in JS_IMPORT.finditer(text):
-        names = m.group('names') or m.group('req') or '*'
-        words = set(re.findall(r'[A-Za-z_$*][\w$]*', names))
-        if '{' not in names or words - JS_HARMLESS:
-            out['import crypto'] += 1
+    seen = set()
+    for pattern in (JS_FROM, JS_LOAD):
+        for m in pattern.finditer(text):
+            name = m.group('module')
+            if m.start('module') in seen:
+                continue
+            seen.add(m.start('module'))
+            if JS_PACKAGES.match(name):
+                out[f'import {name}'] += 1
+            elif name in ('crypto', 'node:crypto'):
+                names = m.group('names')
+                if '{' not in names or set(re.findall(r'[A-Za-z_$*][\w$]*', names)) - JS_HARMLESS:
+                    out['import crypto'] += 1
     return out
 
 
@@ -203,7 +280,7 @@ def text_sites(root: Path) -> tuple[Sites, list[str]]:
                 continue  # these hold the words they look for
             try:
                 found = read((root / path).read_text())
-            except (SyntaxError, UnicodeDecodeError) as e:
+            except (SyntaxError, ValueError) as e:
                 faults.append(f'{path}: cannot be read ({e})')
                 continue
             for what, n in found.items():
@@ -221,17 +298,55 @@ def half(path: str) -> str:
     return 'rust' if path.endswith('.rs') else 'text'
 
 
-def read_baseline(root: Path) -> tuple[list[str], Sites]:
-    comments, sites = [], Counter()
-    for line in (root / BASELINE).read_text().splitlines():
+def parse_baseline(text: str) -> tuple[list[str], Sites, dict]:
+    """The comment lines, the counts, and the reasons."""
+    comments, sites, reasons = [], Counter(), {}
+    for line in text.splitlines():
         if line.startswith('#') or not line.strip():
             comments.append(line)
             continue
-        count, path, what = line.split(' ', 2)
+        entry, _, reason = line.partition('  # ')
+        count, path, what = entry.rstrip().split(' ', 2)
         if (path, what) in sites or int(count) < 1:
             sys.exit(f'check-signature-sites: {BASELINE}: {line!r} is listed twice, or counts nothing')
         sites[(path, what)] = int(count)
-    return comments, sites
+        if reason.strip():
+            reasons[(path, what)] = reason.strip()
+    return comments, sites, reasons
+
+
+def against_base(root: Path, ref: str) -> int:
+    """A line that is new or higher than in `ref` carries a reason, written for this change."""
+    if subprocess.run(['git', 'rev-parse', '-q', '--verify', f'{ref}^{{commit}}'], cwd=root, capture_output=True).returncode:
+        print(f'check-signature-sites: {ref} is not a commit here; nothing was compared')
+        return 1
+    # From where this branch left it: a line `ref` lowered since is not one this change raised.
+    fork = subprocess.run(['git', 'merge-base', ref, 'HEAD'], cwd=root, capture_output=True, text=True)
+    ref = fork.stdout.strip()[:12] if fork.returncode == 0 else ref
+    show = subprocess.run(['git', 'show', f'{ref}:{BASELINE}'], cwd=root, capture_output=True, text=True)
+    if show.returncode:
+        print(f'check-signature-sites: {ref} has no {BASELINE}: this change adds it, and there is nothing to compare')
+        return 0
+    _, now, reasons = parse_baseline((root / BASELINE).read_text())
+    _, then, old = parse_baseline(show.stdout)
+    plain = lambda reason: ''.join(c for c in reason.lower() if c.isalnum())
+    before = {key: plain(reason) for key, reason in old.items()}
+    given = {key: plain(reason) for key, reason in reasons.items()}
+    faults = []
+    for key, n in sorted(now.items()):
+        if n <= then[key]:
+            continue
+        reason, said = given.get(key), ''
+        if not reason:
+            said = 'has no reason'
+        elif reason == before.get(key):
+            said = 'keeps the reason it had for fewer'
+        elif reason in before.values() or any(r == reason and k[0] != key[0] for k, r in given.items()):
+            said = 'has the reason of another line'
+        if said:
+            faults.append(f'RAISED {key[0]}: {key[1]} from {then[key]} to {n}, and the line {said}. Sign and verify through `sig`, or end the line `  # why`')
+    print('\n'.join([*faults, f'check-signature-sites: against {ref}: {len(faults)} line(s) raised without a reason']))
+    return 1 if faults else 0
 
 
 def differences(found: Sites, listed: Sites) -> list[str]:
@@ -247,7 +362,7 @@ def differences(found: Sites, listed: Sites) -> list[str]:
 
 
 def check(root: Path, halves: list[str], update: bool) -> int:
-    comments, listed = read_baseline(root)
+    comments, listed, reasons = parse_baseline((root / BASELINE).read_text())
     found, faults = Counter(), []
     for name in halves:
         sites, more = {'rust': rust_sites, 'text': text_sites}[name](root)
@@ -255,7 +370,7 @@ def check(root: Path, halves: list[str], update: bool) -> int:
         faults += more
     if update and not faults:
         found += Counter({k: n for k, n in listed.items() if half(k[0]) not in halves})
-        lines = [f'{n} {path} {what}' for (path, what), n in sorted(found.items())]
+        lines = [f'{n} {k[0]} {k[1]}' + (f'  # {reasons[k]}' if k in reasons else '') for k, n in sorted(found.items())]
         (root / BASELINE).write_text('\n'.join([*comments, *lines]) + '\n')
         print(f'{len(lines)} lines, {sum(found.values())} sites written to {BASELINE}')
         return 0
@@ -270,6 +385,11 @@ def check(root: Path, halves: list[str], update: bool) -> int:
 
 
 def main(argv: list[str]) -> int:
+    if '--base' in argv:
+        i = argv.index('--base')
+        base, argv = argv[i + 1], argv[:i] + argv[i + 2:]
+    else:
+        base = None
     known = {'--rust', '--text', '--update-baseline', '--root'}
     root = ROOT
     if '--root' in argv:
@@ -279,6 +399,8 @@ def main(argv: list[str]) -> int:
     if set(argv) - known:
         print(__doc__)
         return 2
+    if base is not None:
+        return against_base(root, base)
     halves = [h for h in ('rust', 'text') if f'--{h}' in argv] or ['rust', 'text']
     return check(root, halves, '--update-baseline' in argv)
 

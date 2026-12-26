@@ -189,11 +189,10 @@ fn build_gossip_config(sf: &SkillFile) -> Result<GossipConfig, GossipError> {
         .collect();
 
     if let Some(ref p) = sf.node.persistence {
-        cfg.persistence = Some(PersistenceConfig { on_unreadable: Default::default(),
-            base_path:               p.base_path.clone().into(),
-            sync_mode:               if p.sync_flush { SyncMode::Flush } else { SyncMode::Async },
-            snapshot_wal_threshold:  10_000,
-            snapshot_interval_secs:  300,
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(p.base_path.clone());
+            persistence.sync_mode = if p.sync_flush { SyncMode::Flush } else { SyncMode::Async };
+            persistence
         });
     }
 

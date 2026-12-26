@@ -175,8 +175,10 @@ pub trait ExposureSource: Send + Sync + 'static {
 }
 
 /// The thresholds of one exposure rule. At least one is set; `max_unresolved` is at least 1 (zero would hold every
-/// dependent call, whatever its closure holds).
+/// dependent call, whatever its closure holds). `#[non_exhaustive]` since 3.0.0, so another crate builds one with
+/// [`new`](Self::new), which checks both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ExposureLimit {
     /// Hold new dependent work once the closure it extends holds this many unresolved effects.
     pub max_unresolved: Option<u32>,

@@ -23,19 +23,15 @@ let mut cfg = GossipConfig::default();
 cfg.tls = Some(TlsConfig::default());    // required: signs roles, mTLS transport
 // gateway ACLs (optional):
 cfg.gateway_scoped_tokens = vec![
-    GatewayToken { token: "orchestrator".into(),
-                   scopes: vec!["kv:read".into(), "kv:write".into(), "mesh:write".into()] },
-    GatewayToken { token: "readonly".into(),
-                   scopes: vec!["kv:read".into()] },
+    GatewayToken::new("orchestrator", vec!["kv:read".into(), "kv:write".into(), "mesh:write".into()]),
+    GatewayToken::new("readonly", vec!["kv:read".into()]),
 ];
 // Prefer NAMED tokens (2.13.0): the principal a provider sees is `token:{issuer}/{name}`
 // instead of a positional `token:{issuer}/#{i}`, so rotating one token does not renumber
 // the rest. Fields: name · token · scopes (`GatewayNamedToken`, mycelium-core/src/config.rs).
 cfg.gateway_named_tokens = vec![
-    GatewayNamedToken { name: "ci-bot".into(), token: "…".into(),
-                        scopes: vec!["mcp:invoke".into()] },
-    GatewayNamedToken { name: "skill-server".into(), token: "…".into(),
-                        scopes: vec!["mesh:serve".into()] },   // serves RPC kinds; cannot call them
+    GatewayNamedToken::new("ci-bot", "…", vec!["mcp:invoke".into()]),
+    GatewayNamedToken::new("skill-server", "…", vec!["mesh:serve".into()]),   // serves RPC kinds; cannot call them
 ];
 // From the environment: GOSSIP_GATEWAY_NAMED_TOKENS="ci-bot|…|mcp:invoke;skill-server|…|mesh:serve"
 // (entries `;`, fields `|`, scopes `,`; a malformed entry refuses the whole variable at startup).

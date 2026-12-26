@@ -47,6 +47,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A value nested too deeply to be read back is refused (`FactsSignError::TooDeep`), and a document naming another key inside
   does not verify. A `mycelium-reason` trace
   observation's body and id are over RFC 8785 bytes, so its id changes. A 2.45 or 2.46 fetcher reads a 3.0 document. **Source breaks**, each named by the compiler.
+- **The struct literal of a settings type, outside its crate** (§266). The settings types an embedder builds are
+  `#[non_exhaustive]`, 52 more of them across `mycelium`, `mycelium-core` and six companions, so a setting added later breaks
+  no caller. Build one with `default()`, or with `new(…)` where a field has no default (`PersistenceConfig::new(path)`),
+  then assign. **Source break:** a literal with `..Default::default()` is refused too, which entries 6 and 7 had said it
+  would not be. No file key or file default changes. Two Rust defaults are corrected: `ExposureDecl::default()`'s `scope`
+  is `enforcement_point`, as a file's is (it was empty, and refused), and `FactsOptions::default()`'s `ttl_secs` is 300 (it
+  was 0, which kept every field off the domain board and sent `max-age=0`). `PersistenceConfig::new(path)` is
+  `SyncMode::Async`, as a file is: assign `SyncMode::Flush` where the last writes must survive a power failure.
 
 - **Breaking: a CA, a CA key or a node key a 2.x release made is refused** (2026-12-26, `deprecations.md` §268), at a node's
   start, by `mycelium doctor` and by every `mycelium tls` command, by name and with what to type. A 3.0 fleet is founded with
@@ -81,7 +89,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
   That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses
-  them too, as `consent_key_envelope`.
+  them too, as `consent_key_envelope` (`deprecations.md` §267).
 - **Certificates are issued with rcgen 0.14** (0.13.2 → 0.14.12, 2026-12-26). The upgrade moved no byte of a certificate; what
   3.0 changes in one is §268's.
 

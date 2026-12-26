@@ -205,15 +205,21 @@ async fn soak_node(port: u16, http_port: u16, o: NodeOpts<'_>) -> Node {
         tls_cfg
     });
     if let Some(sync_mode) = o.persist {
-        use crate::config::{OnUnreadable, PersistenceConfig};
-        cfg.persistence = Some(PersistenceConfig { base_path: dir.join("persist"), sync_mode, snapshot_wal_threshold: 1_000_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+        use crate::config::PersistenceConfig;
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(dir.join("persist"));
+            persistence.sync_mode = sync_mode;
+            persistence.snapshot_wal_threshold = 1_000_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
+        });
     }
     cfg.gateway_mint_call_mandates = o.mint;
     cfg.call_mandate_ttl_secs = o.ttl_secs;
     // The gateway's own records are collected one second past their window + 2·skew (D-5's floor).
     cfg.max_drain_secs = 1;
     cfg.gateway_identity_issuer = Some("gw".into());
-    cfg.gateway_named_tokens = vec![crate::config::GatewayNamedToken { name: "alice".into(), token: "alice-secret".into(), scopes: vec!["mcp:invoke".into()] }];
+    cfg.gateway_named_tokens = vec![crate::config::GatewayNamedToken::new("alice", "alice-secret", vec!["mcp:invoke".into()])];
     let a = Arc::new(GossipAgent::new(id.clone(), cfg).with_a2a());
     // `Lenient` (#926): these tests are of cancellation, not of evidence durability, and none reads the journal. Under
     // `Strict` an append the disk does not acknowledge within the journal's 5 s refuses the call as

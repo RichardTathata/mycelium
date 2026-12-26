@@ -48,7 +48,7 @@ fn coop() -> Report {
     check(
         &load_units("tests/fixtures/units/coop"),
         &load_artifacts("tests/fixtures/units/artifacts"),
-        &CheckOptions { strict_deployed: false, ..Default::default() },
+        &{ let mut check = CheckOptions::default(); check.strict_deployed = false; check },
     )
 }
 
@@ -73,7 +73,7 @@ fn the_coop_deployment_checks_green_and_names_the_one_provisioning_it_relies_on(
     let strict = check(
         &load_units("tests/fixtures/units/coop"),
         &load_artifacts("tests/fixtures/units/artifacts"),
-        &CheckOptions { strict_deployed: true, ..Default::default() },
+        &{ let mut check = CheckOptions::default(); check.strict_deployed = true; check },
     );
     assert_eq!(strict.exit_code(), 1);
 }
@@ -137,7 +137,7 @@ fn the_schema_window_fixture_names_the_window_and_the_unknown_schema() {
     let r = check(
         &load_units("tests/fixtures/units/schema-window"),
         &[],
-        &CheckOptions { known_schemas: Some(known), ..Default::default() },
+        &{ let mut check = CheckOptions::default(); check.known_schemas = Some(known); check },
     );
     assert_eq!(r.exit_code(), 1);
     let text = r.render_text();
@@ -155,7 +155,7 @@ fn the_unauthorised_fixture_names_the_edge_no_declaration_could_authorise() {
     assert!(text.contains("unauthorisable edge (worker): requirement route/optimize"), "{text}");
     assert!(text.contains("requires mandate scope \"depot\""), "{text}");
     // Off, the same directory is green: the overlay is what found it.
-    let r = check(&load_units("tests/fixtures/units/unauthorised"), &[], &CheckOptions { authority: false, ..Default::default() });
+    let r = check(&load_units("tests/fixtures/units/unauthorised"), &[], &{ let mut check = CheckOptions::default(); check.authority = false; check });
     assert_eq!(r.exit_code(), 0, "{}", r.render_text());
 }
 
@@ -219,7 +219,7 @@ fn a_proposed_artifact_would_bind_after_acceptance_not_by_provisioning() {
     let r = check(
         &load_units("tests/fixtures/units/coop"),
         &load_artifacts("tests/fixtures/units/artifacts-proposed"),
-        &CheckOptions { strict_deployed: false, ..Default::default() },
+        &{ let mut check = CheckOptions::default(); check.strict_deployed = false; check },
     );
     assert_eq!(r.exit_code(), 0, "{}", r.render_text());
     let kinds: Vec<&str> = r.findings.iter().map(|f| f.kind.as_str()).collect();

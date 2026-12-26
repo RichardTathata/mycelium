@@ -135,6 +135,45 @@
     }
    ],
    "expect": "signature_length"
+  },
+  {
+   "name": "S + L for S",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    },
+    {
+     "hex": "65b58fb2b00b8a4de38dc313ef88a7cc231d18441b9ffb08a895853c7c33db3286591732ae876cf11c72c48178c441011b1bcf7ae3388c6de932cef5d66d8515"
+    }
+   ],
+   "expect": "signature"
+  },
+  {
+   "name": "an R of small order",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    },
+    {
+     "hex": "01000000000000000000000000000000000000000000000000000000000000002231f914c3e0203376bd2fa7aeaffa10d1ba30ed9361ac0cd1c9ce883fc53801"
+    }
+   ],
+   "expect": "signature"
+  },
+  {
+   "name": "an R with a part of small order",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    },
+    {
+     "hex": "626cd66099af8d2199544ac319af7739816dda0d0bd472bc97d9b99a7e144156dbd5c75ac8f824ceadeb80236a63ccdb8443c9c5714e2841fa89e2dc4e38760a"
+    }
+   ],
+   "expect": "signature"
   }
  ]
 }

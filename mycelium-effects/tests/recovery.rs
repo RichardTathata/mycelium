@@ -51,13 +51,14 @@ async fn primary(port: u16, wal: &std::path::Path) -> (Arc<GossipAgent>, Arc<Tup
     agent.start().await.expect("agent start");
     let space = TupleSpace::new(
         Arc::clone(&agent),
-        TupleConfig {
-            namespace: Arc::from("orders"),
-            role: TupleRole::Primary,
-            persist: true,
-            wal_path: wal.to_path_buf(),
-            cap_refresh: Duration::from_millis(300),
-            ..Default::default()
+        {
+            let mut tuples = TupleConfig::default();
+            tuples.namespace = Arc::from("orders");
+            tuples.role = TupleRole::Primary;
+            tuples.persist = true;
+            tuples.wal_path = wal.to_path_buf();
+            tuples.cap_refresh = Duration::from_millis(300);
+            tuples
         },
     )
     .await

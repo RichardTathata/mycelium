@@ -1860,11 +1860,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ── State machine for n-2 ─────────────────────────────────────────────────
-    let sm = agent_n2.agent_state_machine(AgentPolicy {
-        max_turns:   Some(10),
-        tool_budget: Some(20),
-        ..Default::default()
-    });
+    let sm = agent_n2.agent_state_machine({ let mut policy = AgentPolicy::default(); policy.max_turns = Some(10); policy.tool_budget = Some(20); policy });
 
     // ── Shared app state ──────────────────────────────────────────────────────
     // Map group name → which node's pause flag to flip when that group is stopped

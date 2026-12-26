@@ -482,13 +482,11 @@ async fn import(store_dir: &Path, corpus: &Path) -> Arc<FsStore> {
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
     agent.start().await.unwrap();
     let store = Arc::new(FsStore::open(store_dir, GROUP).unwrap());
-    let wcfg = WikiConfig {
-        group: GROUP.into(),
-        role: WikiRole::Curator,
-        cap_refresh: Duration::from_millis(500),
-        drain_interval: Duration::from_millis(100),
-        lint_interval: Duration::from_secs(5),
-    };
+    let mut wcfg = WikiConfig::new(GROUP);
+    wcfg.role = WikiRole::Curator;
+    wcfg.cap_refresh = Duration::from_millis(500);
+    wcfg.drain_interval = Duration::from_millis(100);
+    wcfg.lint_interval = Duration::from_secs(5);
     let wiki = Wiki::new(Arc::clone(&agent), wcfg, Arc::clone(&store)).await;
 
     let mut expected = Vec::new();

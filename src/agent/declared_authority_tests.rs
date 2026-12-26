@@ -43,16 +43,7 @@ fn units(dir: &Path, files: &[(&str, &str)]) -> PathBuf {
 }
 
 fn authority(dir: &Path, declarations: PathBuf, unit: &str) -> AuthorityConfig {
-    AuthorityConfig {
-        declarations,
-        unit: unit.into(),
-        journal: dir.join("evidence.log"),
-        tier: AuthorityTier::Serialised,
-        freshness_ms: 120_000,
-        skew_ms: 1_000,
-        entitle_grants: GrantEntitlement::Node,
-        scope: None,
-    }
+    AuthorityConfig::new(declarations, unit, dir.join("evidence.log"))
 }
 
 /// One node — gateway, agent and provider — configured, never attached to in code.
@@ -70,16 +61,20 @@ fn config(dir: &Path, http_port: u16, auth: Option<AuthorityConfig>) -> (NodeId,
     cfg.persistence = Some(persistence(dir));
     cfg.gateway_identity_issuer = Some(ISSUER.into());
     cfg.gateway_named_tokens = vec![
-        GatewayNamedToken { name: "alice".into(), token: "alice-secret".into(), scopes: vec!["mcp:invoke".into()] },
-        GatewayNamedToken { name: "treasurer".into(), token: "treasurer-secret".into(), scopes: vec!["grant:read".into(), "grant:issue".into()] },
+        GatewayNamedToken::new("alice", "alice-secret", vec!["mcp:invoke".into()]),
+        GatewayNamedToken::new("treasurer", "treasurer-secret", vec!["grant:read".into(), "grant:issue".into()]),
     ];
     cfg.authority = auth;
     (id, cfg)
 }
 
 fn persistence(dir: &Path) -> crate::config::PersistenceConfig {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
-    PersistenceConfig { base_path: dir.join("persist"), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse }
+    use crate::config::{PersistenceConfig, SyncMode};
+    let mut persistence = PersistenceConfig::new(dir.join("persist"));
+    persistence.sync_mode = SyncMode::Flush;
+    persistence.snapshot_wal_threshold = 1_000;
+    persistence.snapshot_interval_secs = 3_600;
+    persistence
 }
 
 /// Register the scaffold's two tools on a started node, counting their runs.
@@ -248,8 +243,16 @@ async fn each_unbuildable_declaration_refuses_the_start_by_name() {
         ("undeclared", authority(&dir, units(&dir.join("undeclared"), &[("purchaser", PURCHASER)]), "treasurer"), "no unit in"),
         ("two", authority(&dir, units(&dir.join("two"), &[("a", PURCHASER), ("b", PURCHASER)]), "purchaser"), "2 units"),
         ("exposure", authority(&dir, units(&dir.join("exposure"), &[("purchaser", &format!("{PURCHASER}\n[[rule]]\nactor = \"*\"\noperation = \"tuple.take\"\nresource = \"*\"\n  [rule.exposure]\n  max_unresolved = 3\n  scope = \"enforcement_point\"\n"))]), "purchaser"), "exposure rule"),
-        ("freshness", AuthorityConfig { freshness_ms: 1, ..authority(&dir, units(&dir.join("freshness"), &[("purchaser", PURCHASER)]), "purchaser") }, "execution gate"),
-        ("journal", AuthorityConfig { journal: dir.join("journal-is-a-dir"), ..authority(&dir, units(&dir.join("journal"), &[("purchaser", PURCHASER)]), "purchaser") }, "journal"),
+        ("freshness", {
+            let mut authority = authority(&dir, units(&dir.join("freshness"), &[("purchaser", PURCHASER)]), "purchaser");
+            authority.freshness_ms = 1;
+            authority
+        }, "execution gate"),
+        ("journal", {
+            let mut authority = authority(&dir, units(&dir.join("journal"), &[("purchaser", PURCHASER)]), "purchaser");
+            authority.journal = dir.join("journal-is-a-dir");
+            authority
+        }, "journal"),
     ];
     std::fs::create_dir_all(dir.join("journal-is-a-dir")).unwrap();
     for (name, auth, words) in cases {
@@ -258,9 +261,17 @@ async fn each_unbuildable_declaration_refuses_the_start_by_name() {
         assert!(text.contains(words), "case {name}: {text}");
     }
     // The advisory tier and a zero skew are refused by `validate()`, before the declaration is read.
-    let (id, cfg) = config(&dir, http_port, Some(AuthorityConfig { tier: AuthorityTier::Advisory, ..authority(&dir, dir.join("never-read"), "purchaser") }));
+    let (id, cfg) = config(&dir, http_port, Some({
+        let mut authority = authority(&dir, dir.join("never-read"), "purchaser");
+        authority.tier = AuthorityTier::Advisory;
+        authority
+    }));
     assert!(refusal(cfg, id).await.contains("advisory"));
-    let (id, cfg) = config(&dir, http_port, Some(AuthorityConfig { skew_ms: 0, ..authority(&dir, units(&dir.join("skew"), &[("purchaser", PURCHASER)]), "purchaser") }));
+    let (id, cfg) = config(&dir, http_port, Some({
+        let mut authority = authority(&dir, units(&dir.join("skew"), &[("purchaser", PURCHASER)]), "purchaser");
+        authority.skew_ms = 0;
+        authority
+    }));
     let text = refusal(cfg, id).await;
     assert!(text.contains("skew_ms"), "case skew: {text}");
     // Without `[persistence]`: a restart would forget which grants were used.
@@ -1015,7 +1026,11 @@ async fn a_symlinked_journal_path_is_judged_by_its_target() {
     std::fs::write(&target, b"").unwrap();
     let link = dir.join("evidence-link.log");
     std::os::unix::fs::symlink(&target, &link).unwrap();
-    let (id, cfg) = config(&dir, alloc_port(), Some(AuthorityConfig { journal: link, ..authority(&dir, units(&dir, &[("purchaser", PURCHASER)]), "purchaser") }));
+    let (id, cfg) = config(&dir, alloc_port(), Some({
+        let mut authority = authority(&dir, units(&dir, &[("purchaser", PURCHASER)]), "purchaser");
+        authority.journal = link;
+        authority
+    }));
     let a = GossipAgent::new(id, cfg);
     a.start().await.expect("a symlink to a writable journal starts");
     a.shutdown().await;

@@ -749,10 +749,13 @@ pub fn verify_consent_p256(point: &[u8; 65], msg: &[u8], sig_der: &[u8]) -> bool
 
 /// Sign `msg` with the P-256 key in `pkcs8` (DER), as a consent key signs: ASN.1 DER ECDSA over SHA-256. **A test
 /// build's fixture only** (`cfg(test)` or `provisional-consent-grade`): `dev`'s signer is I7's PR 3, and no shipped
-/// build holds this. `None` for a key that does not parse.
+/// build holds this. `None` for a key that does not parse, and for a message that begins as the signing envelope does.
 #[cfg(all(feature = "tls", any(test, feature = "provisional-consent-grade")))]
 #[doc(hidden)]
 pub fn sign_consent_p256_in_test_build(pkcs8: &[u8], msg: &[u8]) -> Option<Vec<u8>> {
+    if crate::sig::is_enveloped(msg) {
+        return None;
+    }
     let rng = ring::rand::SystemRandom::new();
     let key = ring::signature::EcdsaKeyPair::from_pkcs8(&ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8, &rng).ok()?;
     key.sign(&rng, msg).ok().map(|s| s.as_ref().to_vec())
@@ -3736,6 +3739,12 @@ mod imp {
 
     // ── Public helpers ────────────────────────────────────────────────────
 
+    /// Sign `msg` as it is with a key the caller holds.
+    ///
+    /// **The one raw signing function that does not refuse the signing envelope's bytes** ([`crate::sig::is_enveloped`]).
+    /// Its callers build the message themselves, and whoever holds the key could sign without it. Never pass it bytes
+    /// somebody else handed over: a function that signs those refuses `mycelium/sig/` first, as
+    /// `GossipAgent::sign_with_identity` does.
     pub fn sign_bytes(key: &SigningKey, msg: &[u8]) -> [u8; 64] {
         use ed25519_dalek::Signer;
         key.sign(msg).to_bytes()

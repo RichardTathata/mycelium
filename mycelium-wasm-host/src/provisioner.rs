@@ -315,7 +315,11 @@ pub fn shadow_namespace(namespace: &str) -> String {
 /// — it is what makes provisioning *self-healing*: a provider that dies has its `cap/` entry
 /// evaporate, the live count drops below `min_providers`, and a supervising node re-provisions.
 /// **Restart ≡ first-time provisioning** — the same resolve-and-pull path serves both.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `SupervisionPolicy::new(filter, min_providers)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct SupervisionPolicy {
     pub filter:        CapFilter,
     pub min_providers: usize,
@@ -324,6 +328,13 @@ pub struct SupervisionPolicy {
     /// self-removal — tombstone its `cap/` + stop serving), the symmetric shed path to bring-up.
     /// `None` ⇒ unbounded.
     pub max_providers: Option<usize>,
+}
+
+impl SupervisionPolicy {
+    /// Keep at least `min_providers` live providers of `filter`, with no upper bound.
+    pub fn new(filter: CapFilter, min_providers: usize) -> Self {
+        Self { filter, min_providers, max_providers: None }
+    }
 }
 
 /// An app-layer provisioner / supervisor. Construct it with the node, a [`WasmHost`], an
@@ -2535,7 +2546,10 @@ mod tests {
     }
 
     fn blob_only() -> mycelium::HostsDecl {
-        mycelium::HostsDecl { kinds: vec!["blob".into()], accept_unsigned: true, ..Default::default() }
+        let mut hosts = mycelium::HostsDecl::default();
+        hosts.kinds = vec!["blob".into()];
+        hosts.accept_unsigned = true;
+        hosts
     }
 
     /// #1047's review, M2: **a provisioner given another host than the attached policy describes is refused**, naming
@@ -2543,7 +2557,10 @@ mod tests {
     /// admitted. Seen failing first with the check removed from `new`: both other hosts were admitted.
     #[tokio::test]
     async fn a_provisioner_given_another_host_than_the_policy_describes_is_refused() {
-        let h = mycelium::HostsDecl { kinds: vec!["wasm-component".into()], fuel_per_call: Some(1_000), accept_unsigned: true, ..Default::default() };
+        let mut h = mycelium::HostsDecl::default();
+        h.kinds = vec!["wasm-component".into()];
+        h.fuel_per_call = Some(1_000);
+        h.accept_unsigned = true;
         let described = WasmHost::metered().unwrap().with_call_deadline(Some(Duration::from_secs(7)));
         let agent = unstarted_agent();
         agent.attach_host_policy(described.host_policy(&h)).unwrap();
@@ -2599,12 +2616,10 @@ mod tests {
     async fn a_provisioner_looser_than_the_attached_policy_installs_nothing() {
         let key = [0xabu8; 32];
         let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
-        let h = mycelium::HostsDecl {
-            kinds: vec!["wasm-component".into()],
-            trusted_publishers: vec![format!("ed25519:{hex}")],
-            fuel_per_call: Some(1_000),
-            ..Default::default()
-        };
+        let mut h = mycelium::HostsDecl::default();
+        h.kinds = vec!["wasm-component".into()];
+        h.trusted_publishers = vec![format!("ed25519:{hex}")];
+        h.fuel_per_call = Some(1_000);
         let host = Arc::new(WasmHost::metered().unwrap());
         let agent = unstarted_agent();
         agent.attach_host_policy(host.host_policy(&h)).unwrap();
@@ -2639,7 +2654,8 @@ mod tests {
         // SR5: a policy that binds the key to namespaces, and a provisioner that does not bind it to the same ones, is
         // looser than the report (`host.install_namespaced` would read a binding nothing enforces): `policy_binding`.
         // Seen failing first with the `binds_as` arm planted out (the entry was eligible).
-        let bound = mycelium::HostsDecl { publisher_namespaces: [(format!("ed25519:{hex}"), vec!["text".into(), "tool/echo".into()])].into(), ..h.clone() };
+        let mut bound = h.clone();
+        bound.publisher_namespaces = [(format!("ed25519:{hex}"), vec!["text".into(), "tool/echo".into()])].into();
         let host = Arc::new(WasmHost::metered().unwrap());
         let agent = unstarted_agent();
         agent.attach_host_policy(host.host_policy(&bound)).unwrap();
@@ -5645,7 +5661,7 @@ mod tests {
         let mut catalog = InstallableCatalog::new();
         catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id));
         let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0).expect("provisioner");
-        let sink = Arc::new(DecisionSink::new(SinkConfig { max_records: 1, ..Default::default() }));
+        let sink = Arc::new(DecisionSink::new({ let mut bounds = SinkConfig::default(); bounds.max_records = 1; bounds }));
         prov.with_decision_trace(Arc::clone(&sink));
         let _req = declare_and_await_demand(&agent, "text", "echo").await;
         assert_eq!(prov.provision_round(), 1, "the round installs whatever the sink keeps");

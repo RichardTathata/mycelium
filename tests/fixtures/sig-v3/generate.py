@@ -9,6 +9,9 @@ ECDSA with an RFC 6979 nonce; ML-DSA in its deterministic variant), so a run rep
     python3 tests/fixtures/sig-v3/generate.py            # write
     python3 tests/fixtures/sig-v3/generate.py --check    # compare, write nothing
 
+`refused-keys/ed25519.json` holds public keys a reader refuses. OpenSSL makes neither those nor the two Ed25519 signatures
+below that a lax verifier accepts, so the few lines of curve arithmetic they need are here.
+
 CI does not run it (its OpenSSL is older); CI reads the files it wrote.
 """
 from __future__ import annotations
@@ -93,6 +96,99 @@ class Signer:
 HALVES = {ED: ['ed25519'], P256: ['p256'], PAIR: ['ed25519', 'ml-dsa-65']}
 
 
+# The order of the P-256 group, and of Ed25519's prime-order subgroup.
+P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
+ED_L = 2**252 + 27742317777372353535851937790883648493
+
+
+def p256_with_s(signature: bytes, low: bool) -> bytes:
+    """The same DER signature with `s` or `n - s`, whichever is in the half asked for. Both verify."""
+    n = signature[3]
+    r, s = int.from_bytes(signature[4:4 + n], 'big'), int.from_bytes(signature[6 + n:], 'big')
+    s = min(s, P256_N - s) if low else max(s, P256_N - s)
+    return der(0x30, b''.join(der(0x02, x.to_bytes(x.bit_length() // 8 + 1, 'big')) for x in (r, s)))
+
+
+def s_plus_l(signature: bytes) -> bytes:
+    """The same Ed25519 signature with `S + L` for `S`."""
+    return signature[:32] + (int.from_bytes(signature[32:], 'little') + ED_L).to_bytes(32, 'little')
+
+
+def small_order_r(public: bytes, message: bytes) -> bytes:
+    """An Ed25519 signature by the test key whose `R` is the identity: `S = k * a` satisfies `[S]B = R + [k]A`."""
+    h = bytearray(hashlib.sha512(ED_SEED).digest()[:32])
+    h[0] &= 248
+    h[31] = h[31] & 63 | 64
+    identity = (1).to_bytes(32, 'little')
+    k = int.from_bytes(hashlib.sha512(identity + public + message).digest(), 'little')
+    return identity + (k * int.from_bytes(h, 'little') % ED_L).to_bytes(32, 'little')
+
+
+P = 2**255 - 19
+D = -121665 * pow(121666, -1, P) % P
+ORDER_8 = bytes.fromhex('26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05')
+
+
+def add(a: tuple[int, int], b: tuple[int, int]) -> tuple[int, int]:
+    (x1, y1), (x2, y2) = a, b
+    t = D * x1 * x2 * y1 * y2
+    return (x1 * y2 + x2 * y1) * pow(1 + t, -1, P) % P, (y1 * y2 + x1 * x2) * pow(1 - t, -1, P) % P
+
+
+def decompress(key: bytes) -> tuple[int, int]:
+    n = int.from_bytes(key, 'little')
+    y, sign = n & (1 << 255) - 1, n >> 255
+    xx = (y * y - 1) * pow(D * y * y + 1, -1, P) % P
+    x = pow(xx, (P + 3) // 8, P)
+    if (x * x - xx) % P:
+        x = x * pow(2, (P - 1) // 4, P) % P
+    assert (x * x - xx) % P == 0
+    return (P - x if x & 1 != sign else x), y
+
+
+def compress(point: tuple[int, int]) -> bytes:
+    return (point[1] | (point[0] & 1) << 255).to_bytes(32, 'little')
+
+
+def multiply(n: int, point: tuple[int, int]) -> tuple[int, int]:
+    out = (0, 1)
+    while n:
+        out, point, n = add(out, point) if n & 1 else out, add(point, point), n >> 1
+    return out
+
+
+def mixed_order_r(public: bytes, message: bytes) -> bytes:
+    """An Ed25519 signature by the test key whose `R` is a sound point plus one of order 8. It satisfies the equation
+    multiplied by the cofactor, `[8][S]B = [8]R + [8][k]A`, and not the one without."""
+    h = bytearray(hashlib.sha512(ED_SEED).digest()[:32])
+    h[0] &= 248
+    h[31] = h[31] & 63 | 64
+    base = decompress((4 * pow(5, -1, P) % P).to_bytes(32, 'little'))
+    nonce = int.from_bytes(hashlib.sha512(b'mixed-order R' + message).digest(), 'little') % ED_L
+    r = add(multiply(nonce, base), decompress(ORDER_8))
+    k = int.from_bytes(hashlib.sha512(compress(r) + public + message).digest(), 'little') % ED_L
+    s = (nonce + k * int.from_bytes(h, 'little')) % ED_L
+    left, right = multiply(s, base), add(r, multiply(k, decompress(public)))
+    assert left != right and multiply(8, left) == multiply(8, right)
+    return compress(r) + s.to_bytes(32, 'little')
+
+
+def refused_keys(public: bytes) -> dict:
+    """Ed25519 public keys refused when they are read: every encoding of a small-order point, the other points written
+    with a y at or above the field's prime, and the test key plus each point of small order but the identity."""
+    torsion = [(0, 1)]
+    for _ in range(7):
+        torsion.append(add(torsion[-1], decompress(ORDER_8)))
+    assert add(torsion[-1], torsion[1]) == (0, 1)
+    out = [{'name': f'small order, {n}', 'key_hex': compress(t).hex(), 'expect': 'small_order'} for n, t in enumerate(torsion)]
+    for name, y, sign in [('y = p, which is 0', P, 0), ('y = p + 1, which is 1', P + 1, 0), ('y = p + 3', P + 3, 0),
+                          ('the identity with the sign bit', 1, 1), ('order 2 with the sign bit', P - 1, 1)]:
+        out.append({'name': name, 'key_hex': (y | sign << 255).to_bytes(32, 'little').hex(), 'expect': 'encoding'})
+    for n, t in enumerate(torsion[1:], 1):
+        out.append({'name': f'the test key plus small order {n}', 'key_hex': compress(add(decompress(public), t)).hex(), 'expect': 'mixed_order'})
+    return {'accepted_hex': public.hex(), 'refused': out}
+
+
 def lay_out(suite: int, domain: str, scope: int, scope_id: bytes, key_id: bytes, payload: bytes) -> bytes:
     name = domain.encode('ascii')
     return (b'mycelium/sig/v3\0' + bytes([suite, len(name)]) + name + bytes([scope]) + scope_id + key_id
@@ -104,7 +200,7 @@ def flipped(carried: bytes, at: int) -> dict:
     return {'carried': [{'at': 0, 'len': at}, {'hex': bytes([carried[at] ^ 1]).hex()}, {'at': at + 1, 'len': len(carried) - at - 1}]}
 
 
-def cases(suite: int, scope: int, domain: str, carried: bytes) -> list[dict]:
+def cases(suite: int, scope: int, domain: str, carried: bytes, public: bytes, signed: bytes) -> list[dict]:
     """Changes to the first vector, each refused by the name given. `carried` is a list of pieces: `at`/`len` of the
     first vector's signature, of the second's where `of` is 1, or literal `hex`."""
     n = len(carried)
@@ -126,7 +222,16 @@ def cases(suite: int, scope: int, domain: str, carried: bytes) -> list[dict]:
             {'name': 'a byte appended', 'carried': [{'at': 0, 'len': n}, {'hex': '00'}], 'expect': 'signature_length'},
         ]
     if suite == P256:
-        out.append({'name': 'one bit of s', **flipped(carried, n - 1), 'expect': 'signature'})
+        out += [
+            {'name': 'one bit of s', **flipped(carried, n - 1), 'expect': 'signature'},
+            {'name': 'n - s for s', 'carried': [{'at': 0, 'len': 9}, {'hex': p256_with_s(carried[9:], low=False).hex()}], 'expect': 'p256_high_s'},
+        ]
+    if suite in (ED, PAIR):
+        rest = [{'at': 73, 'len': 3309}] if suite == PAIR else []
+        for name, half in (('S + L for S', s_plus_l(carried[9:73])), ('an R of small order', small_order_r(public[:32], signed)),
+                           ('an R with a part of small order', mixed_order_r(public[:32], signed))):
+            out.append({'name': name, 'carried': [{'at': 0, 'len': 9}, {'hex': half.hex()}, *rest],
+                        'expect': 'pair_ed25519_half' if suite == PAIR else 'signature'})
     if suite == PAIR:
         head, ed, ml = {'at': 0, 'len': 9}, {'at': 9, 'len': 64}, {'at': 73, 'len': 3309}
         out += [
@@ -151,12 +256,14 @@ def vector_file(signer: Signer, domain: str, suite: int, scope: int) -> dict:
     for payload in (b'a payload of ' + domain.encode() + b'\0\xff\r\n', b''):
         signed = lay_out(suite, domain, scope, scope_id, key_id, payload)
         carried = bytes([suite]) + key_id[:8] + b''.join(signer.sign(h, signed) for h in HALVES[suite])
+        if suite == P256:
+            carried = carried[:9] + p256_with_s(carried[9:], low=True)
         vectors.append({'payload_hex': payload.hex(), 'signed_bytes_hex': signed.hex(), 'signature': base64.b64encode(carried).decode()})
     return {
         'domain': domain, 'suite': suite, 'scope_kind': scope, 'scope_id_hex': scope_id.hex(),
         'secret_hex': {h: {'ed25519': ED_SEED, 'ml-dsa-65': ML_DSA_SEED, 'p256': P256_SCALAR}[h].hex() for h in HALVES[suite]},
         'public_key': base64.b64encode(public).decode(), 'key_id_hex': key_id.hex(),
-        'vectors': vectors, 'cases': cases(suite, scope, domain, base64.b64decode(vectors[0]['signature'])),
+        'vectors': vectors, 'cases': cases(suite, scope, domain, base64.b64decode(vectors[0]['signature']), public, bytes.fromhex(vectors[0]['signed_bytes_hex'])),
     }
 
 
@@ -171,12 +278,14 @@ def main() -> int:
         for domain, suite, scope in DOMAINS:
             text = json.dumps(vector_file(signer, domain, suite, scope), indent=1) + '\n'
             want[domain.replace('/', '__') + '.json'] = text
+        want['refused-keys/ed25519.json'] = json.dumps(refused_keys(signer.public('ed25519')), indent=1) + '\n'
     if not check:
         for name, text in want.items():
+            (HERE / name).parent.mkdir(exist_ok=True)
             (HERE / name).write_text(text)
         print(f'{len(want)} files written')
         return 0
-    have = {p.name: p.read_text() for p in HERE.glob('*.json')}
+    have = {str(p.relative_to(HERE)): p.read_text() for p in HERE.glob('**/*.json')}
     wrong = sorted(n for n in want.keys() | have.keys() if want.get(n) != have.get(n))
     print('\n'.join(f'differs: {n}' for n in wrong) or f'{len(want)} files reproduced')
     return 1 if wrong else 0

@@ -281,9 +281,9 @@ async fn schedules_last_reads_the_callers_own_schedule() {
 async fn a_kv_read_token_reads_application_keys_only_at_every_door() {
     let (agent, base, client) = node(|cfg| {
         cfg.gateway_scoped_tokens = vec![
-            crate::GatewayToken { token: "ro".into(), scopes: vec!["kv:read".into()] },
-            crate::GatewayToken { token: "cons".into(), scopes: vec!["consensus:read".into()] },
-            crate::GatewayToken { token: "super".into(), scopes: vec!["*".into()] },
+            crate::GatewayToken::new("ro", vec!["kv:read".into()]),
+            crate::GatewayToken::new("cons", vec!["consensus:read".into()]),
+            crate::GatewayToken::new("super", vec!["*".into()]),
         ];
     }).await;
     let (owned, application) = seed(&agent);
@@ -337,8 +337,8 @@ async fn schedules_last_keeps_two_principals_apart() {
     let (agent, base, client) = node(|cfg| {
         cfg.gateway_identity_issuer = Some("fleet.example".into());
         cfg.gateway_named_tokens = vec![
-            crate::GatewayNamedToken { name: "alice".into(), token: "tok-a".into(), scopes: vec!["schedule:run".into()] },
-            crate::GatewayNamedToken { name: "bob".into(), token: "tok-b".into(), scopes: vec!["schedule:run".into(), "kv:read".into()] },
+            crate::GatewayNamedToken::new("alice", "tok-a", vec!["schedule:run".into()]),
+            crate::GatewayNamedToken::new("bob", "tok-b", vec!["schedule:run".into(), "kv:read".into()]),
         ];
     }).await;
     let scoped = |name: &str| crate::schedule::client_scoped_id("close", &format!("token:fleet.example/{name}"));

@@ -27,8 +27,8 @@ the notice.
 | 3 | the inferred `>=` ack in `set_with_min_acks` | — | exact-identity (`content_hash`) ack | **Yes** — `#[deprecated]` *(resolved 2026-09-15)* |
 | 4 | `ConsensusResult::Committed { persisted: bool }` | 2.4.2; **removed in 3.0.0** ([§263](#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)) | `cluster_propose_receipt` / `group_propose_receipt` | No on 2.x; from 3.0.0 **yes** |
 | 5 | node-as-caller gateway dispatch (`GatewayCallerProfile::Legacy`) | 2.5.0 — **removed in 3.0.0** (§261) | `GatewayCaller` (item 7) | **Yes**, in 3.0.0 — the enum and the field are gone; a file or variable naming `legacy` refuses the start |
-| 6 | `BoardConfig` not `#[non_exhaustive]` | 2.8.0 | `..Default::default()` | No — it breaks at 3.0.0 |
-| 7 | `GossipConfig` (and sibling config structs) not `#[non_exhaustive]` | — | `default()` plus assignment | **Resolved in 2.41.0** for `GossipConfig`, `TlsConfig`, `GatewayTlsConfig` and `OidcConfig` — `#[non_exhaustive]`, §109; the other config structs as below |
+| 6 | a struct literal of `BoardConfig`, with or without `..Default::default()` | 2.8.0; **`#[non_exhaustive]` in 3.0.0** ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) | `let mut c = BoardConfig::default();` and assign the fields | No on 2.x; from 3.0.0 **yes** — `E0639` |
+| 7 | a struct literal of `GossipConfig` or a sibling settings type, with or without `..Default::default()` | 2.41.0 for `GossipConfig`, `TlsConfig`, `GatewayTlsConfig` and `OidcConfig` (§109); **3.0.0 for those §266 lists** ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) | `default()`, or `new(…)` where a field is required, plus assignment | **Yes** — `E0639` |
 | 8 | exhaustive `match` on `RecordKind` | 2.10.0 | add a `_` arm | **Yes** — `#[non_exhaustive]` from 2.10.0 |
 | 9 | exhaustive `match` on `Execution` | 2.10.0 | add a `_` arm that reads as **unknown**, not as *nothing ran* | **Yes** — `#[non_exhaustive]` from 2.10.0 |
 | 10 | `FederationEdge::authorize(presented, export, now_ms)` | 2.12.0 | `authorize(presented, export, **body**, now_ms)` | **Yes** — it will not compile |
@@ -212,16 +212,18 @@ the notice.
 | 263 | Rust code that names `persisted` in a `ConsensusResult::Committed` pattern or builds the variant; an HTTP client of `POST /gateway/overlay/consistent/set` or `POST /gateway/consensus/cross_group_propose` that reads `"persisted"`; a Python caller of `CommitResult.persisted` or `if result:`; a TypeScript caller of `CommitResult.persisted` | 3.0.0 | the receipt: `cluster_propose_receipt`, `group_propose_receipt`, `cross_group_propose_receipt`, `exclusive_propose_receipt`; `"local_durability"`; `local_durability` / `on_disk`; `localDurability` | **Yes** in Rust and TypeScript; Python raises where the old name or the truth value is used; **no** for a raw HTTP client or plain JavaScript, where the field is absent ([§263](#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)) |
 | 264 | Rust code that calls `ExecutionAuthority::assess_arguments` or names `DigestForm`, `legacy_arguments_digest` or a `legacy_digest*` item; a dashboard on the three `legacy_digest_matches` fields of `GET /stats` | 3.0.0 | use the returned `Assessment` directly; drop the fields | **Yes** for Rust; no for `/stats` ([§264](#264-the-arguments-digest-used-before-2400-has-no-trace-left-in-the-api-300)) |
 | 265 | a node or fetcher that reads an AgentFacts document, board or stored field signed by 2.x; code that names `FactsForm`, `TraceDigestForm`, `signature_jcs_b64` or `signature_jcs`, or matches `TraceAdapterError` without a `_` arm; a tool that stores or joins `observation` record ids or parses their body; a dashboard on `mycelium_agentfacts_legacy_form_verified_total`; a holder of a trace anchor sealed by mycelium-reason 0.12.x; a publisher of a value nested past 122 levels; a signer whose document names, in `certification.publicKey`, a key other than the one it is served under, or that key in another encoding | 3.0.0 (#1104, #933) | upgrade every signer; publish each field again; read `verified_document` and `verified_value` without a form; watch `mycelium_agentfacts_records_refused_total{record}`; check an old anchor with the release that sealed it | **Yes** for the Rust items; **no** for what no longer verifies and for the metric ([§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104)) |
-| 268 | **every fleet with `[tls]`**: its CA, every node's key and certificate, every client's certificate and every consent key; a CA made with another tool; a node whose `ca_cert_pem` names a CA it holds no key for, without `cert_pem`; code that calls `sign_app`, `mint_ca_at` or `fleet_ca_subject`, or matches `HandshakeRefusal` or `CaCommitError` | 3.0.0 | make a new CA with `mycelium tls ca` and issue everything again under it ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
+| 266 | Rust code outside the defining crate that builds one of the settings types §266 lists with a struct expression, or destructures one without `..` | 3.0.0 | `X::default()`, or `X::new(…)` where a field is required, then assign what differs | **Yes** — `E0639`, or `E0638` for a pattern ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) |
+| 267 | an application that passes `GossipAgent::sign_with_identity`, or a software consent key's `sign`, bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why; the consent key answers `consent_key_envelope` ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
+| 268 | **every fleet with `[tls]`**: its CA, every node's key and certificate, every client's certificate and every consent key; a CA made with another tool; a node whose `ca_cert_pem` names a CA it holds no key for, without `cert_pem`; code that calls `mint_ca_at` or `fleet_ca_subject`, or matches `HandshakeRefusal` or `CaCommitError` | 3.0.0 | make a new CA with `mycelium tls ca` and issue everything again under it ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
 which body it is — see §10 below.
 
-Entries 6 and 7 are the inverse of the usual case: nothing is deprecated *today*, but a future
-`#[non_exhaustive]` will break one specific pattern, so the pattern is worth abandoning now. **Entry 7 arrived early
-for four structs**: `GossipConfig`, `TlsConfig`, `GatewayTlsConfig` and `OidcConfig` are `#[non_exhaustive]` from
-2.41.0, so `..Default::default()` stops compiling for them too (§109).
+Entries 6 and 7 are the inverse of the usual case: no item goes, one way of building a value does. The struct literal
+of a settings type is refused from 2.41.0 for four types (§109) and from 3.0.0 for those §266 lists,
+**`..Default::default()` included**. An earlier entry on this page that recommends `..Default::default()` for one of
+these types is right on 2.x only.
 **Entry 8 is that same case already done**: `RecordKind` was marked `#[non_exhaustive]` in 2.10.0
 *before* AE0 §5's remaining record kinds arrive, so their arrival costs nothing. Add the `_` arm
 once; that is the whole of it.
@@ -326,26 +328,27 @@ which is the point. Operational detail: [`operations/rbac.md`](../operations/rba
 
 ## 6 & 7. Exhaustive struct literals over config structs
 
-`GossipConfig`, `BoardConfig` and the operator-constructed config structs beside them are **not**
-`#[non_exhaustive]` today. Every release adds config fields, and each addition silently breaks an
+`GossipConfig`, `BoardConfig` and the operator-constructed config structs beside them were **not**
+`#[non_exhaustive]`. Every release adds config fields, and each addition silently broke an
 exhaustive struct literal — 2.5.0, 2.7.0, 2.8.0, 2.19.0 (`GossipConfig.profile`), 2.20.0
 (`PersistenceConfig.on_unreadable`, which has no `Default`, so the literal must list it; `StemOptions.trace`)
-and 2.21.0 (`RuntimeCtx.trace` + `install_token`) each did. Marking them `#[non_exhaustive]` at
-`3.0.0` trades that series of unannounced breaks for one announced one.
+and 2.21.0 (`RuntimeCtx.trace` + `install_token`) each did. Marking them `#[non_exhaustive]`
+trades that series of unannounced breaks for one announced one: §109 in 2.41.0 for four of them, §266 in 3.0.0 for the
+others it lists. §266 also names what stays unmarked, and why.
 
 ```rust
-// breaks on any release that adds a field
+// refused, and so is the same literal ending in `..Default::default()`
 let cfg = GossipConfig { bind_port: 7000, bootstrap_peers: peers, /* ...every field... */ };
-// unaffected, now and after 3.0.0
+// compiles on 2.x and 3.0.0
 let mut cfg = GossipConfig::default();
 cfg.bind_port = 7000;
 cfg.bootstrap_peers = peers;
 ```
 
-The `Default` + assignment pattern is the supported one. **Since 2.41.0 it is the only one for `GossipConfig`,
-`TlsConfig`, `GatewayTlsConfig` and `OidcConfig`**, which are `#[non_exhaustive]`: a literal with
-`..Default::default()` is refused for them as well (§109). For `BoardConfig` and the other config structs,
-`..Default::default()` still compiles.
+**`..Default::default()` does not survive the change.** Rust refuses any struct expression for a `#[non_exhaustive]`
+type outside the crate that defines it, with a base or without (`E0639`). This page said until 3.0.0 that the form keeps
+working; it does not. Assignment after `default()` is the supported pattern, and it already compiles on 2.x, so a caller
+can move before upgrading.
 
 ---
 
@@ -12254,6 +12257,109 @@ release, or seal the run again.
   `src/crdt.rs` (`SignedField::verified_at`, `domain_facts`); `mycelium-reason/src/trace.rs` (`trace_digest`,
   `verify_anchor`), `src/knowledge.rs` (`observation`).
 
+## 266. The settings types an embedder builds are `#[non_exhaustive]` (3.0.0)
+
+**What changes.** Outside the crate that defines it, a settings type is no longer built with a struct expression, neither
+exhaustive nor with `..Default::default()`: both are `E0639`. A setting added later then breaks no caller. §109 did this
+for four types in 2.41.0; these follow. No file key or file default changes. Two Rust defaults do, below.
+
+| Crate | Start from `default()` | Start from `new(…)`, which takes the fields that have no default |
+|---|---|---|
+| `mycelium-core`, re-exported by `mycelium` | `EgressPolicy`, `GroupTopologyPolicy`, `decision::SinkConfig`, `signal::OpacityHint` | `PersistenceConfig::new(base_path)`, `AuthorityConfig::new(declarations, unit, journal)`, `CredentialBinding::new(name, host, form)`, `GatewayToken::new(token, scopes)`, `GatewayNamedToken::new(name, token, scopes)` |
+| `mycelium` | `ConsensusConfig`, `AgentPolicy`, `federation::call::CallPolicy`, `ReaderPolicy`, `IncumbencyRules`, `ConfidenceBound`, `wire_check::CheckOptions`, `faults::Options` | `declare::WatchConfig::new(gateway, project)`, `federation::PartnerTrust::new(domain, key)`, `exposure::ExposureLimit::new(max_unresolved, max_oldest_age_ms, scope)` (checked), `OpenAiBackend::new(base_url, api_key, model)`, `control::ControlSpec::new(governor, actuator, spacing_ms, settle_timeout_ms, bound, profile)` |
+| `mycelium`, a unit file's tables | `NodeCapabilityConfig`, `HostsDecl`, `ConfineDecl`, `EgressDecl`, `ExposureDecl` | `CapabilityProbeEntry::new(ns, name)`, `FilterDecl::new(ns, name)`, `CapDecl::new(ns, name)`, `GroupDecl::new(name, filter)`, `MandateDecl::new(holder, scope)`, `PresenceDecl::new(filter, min_providers)`, `ScheduleDecl::new(id, period_secs, holders)`, `ServeDecl::new(name, endpoint, model)`, `ActivationDecl::new(ns, name, command)` |
+| `mycelium-tuple-space`, `mycelium-blackboard` | `TupleConfig`; `BoardConfig` | |
+| `mycelium-wiki` | `GitStoreConfig` (or `for_group`), `GitMirrorConfig`, `CuratorBrain` | `WikiConfig::new(group)` |
+| `mycelium-reason` | `RouterConfig` | `ModelProfile::new(model)` |
+| `mycelium-agentfacts` | `FactsOptions` | |
+| `mycelium-wasm-host` | `StemOptions`, `FuelPolicy`, `ProxyLimits` | `LibrarianConfig::new(manifest_path, publisher, sync_interval)`, `SupervisionPolicy::new(filter, min_providers)`, `ProxyOptions::new(label, decl, node_egress)`, `RuntimeCtx::new(agent, install_token)` |
+
+`WikiConfig::new`, `GitStoreConfig::for_group`, `ModelProfile::new`, `OpenAiBackend::new` and `CuratorBrain`'s builder
+methods are as they were. The other constructors are new in 3.0.0.
+
+```rust
+// before: refused from 3.0.0
+cfg.persistence = Some(PersistenceConfig { base_path: dir, sync_mode: SyncMode::Flush, /* … */ });
+let board = BoardConfig { namespace: "microgrid".into(), ..Default::default() };
+
+// after
+let mut persistence = PersistenceConfig::new(dir);
+persistence.sync_mode = SyncMode::Flush;
+cfg.persistence = Some(persistence);
+let mut board = BoardConfig::default();
+board.namespace = "microgrid".into();
+```
+
+`default()` and assignment compiles on 2.x too, so that half can be done before the upgrade.
+
+**A constructor's defaults are the file's.** `new` gives every other field the value a configuration or unit file that
+names only the required keys gives it. The two gateway tokens also take `scopes`, which a file may leave out: a token
+without one is admitted at no scoped route, so there is no useful default. `ControlSpec::new` takes every field: each is
+a promise the governor's author makes, and none is filled in.
+
+**`PersistenceConfig::new(path)` does not sync each write.** Its `sync_mode` is `SyncMode::Async`, as a file's is when it
+names none: an acknowledged write can be lost on a power failure. A 2.x literal had to state the mode. Assign
+`sync_mode = SyncMode::Flush` where the last writes must survive one.
+
+**Two Rust defaults are corrected.** The compiler says nothing about either.
+
+- `ExposureDecl::default()` has the `scope` a file that omits it gets, `"enforcement_point"`. It was empty, and refused
+  when the rule was built.
+- `FactsOptions::default()` has `ttl_secs` 300 (`mycelium_agentfacts::DEFAULT_TTL_SECS`). It was 0, which left every
+  published field off the domain board as too old and served both routes `max-age=0`, in a document stating `ttl: 0`. A
+  caller that assigns `ttl_secs` sees no change. **To keep a cache from reusing your node's document, assign 0 yourself**;
+  the domain board is then empty, as before.
+  **What a cache can now carry:** for up to `ttl_secs`, a document with an old revocation head, capability list or key;
+  for up to twice that, a board with an old field. Choose the value for the staleness your readers can take.
+
+**What is not marked.** Types whose every field is the content of a record (`DomainPolicy`, `Capability`, `CapFilter`,
+`CapabilityGroupDef`, `PromptTemplate`, the governors' intents), one call's request (`GroupQuorum`, `HistoryRequest`,
+`GatewayEndpoint`), and closed sets (`FreshnessPolicy`, `ClockModel`, `ProbeBudget`, `LaneDecl`, `RankingDecl`).
+Three more are left so that a new field does break their authors, because a value filled in would be wrong:
+
+- `StopContract`: the drain bound is computed from exactly its fields, and what a class of work does not declare must not
+  be read as bounded.
+- `ExposureRule`: whom and what it selects; a selector filled in would widen or narrow a rule nobody edited. Its
+  unit-file form, `RuleDecl` with `ExposureDecl`, is marked.
+
+The wasm host's `ActivationCtx` and `TraceCtx` are not exported, so no other crate can name or build one: an activation
+hook only reads what it is handed.
+
+**Who is affected.** Rust code that builds or destructures one of the types above. Configuration files, unit files, the
+environment and the Python and TypeScript SDKs are not. A node that mounts AgentFacts without assigning `ttl_secs` serves a
+board and a `max-age` it did not before.
+
+**Will the compiler tell me?** **Yes**: `E0639` for a struct expression, `E0638` for a pattern without `..`. **No** for
+the two defaults.
+
+- ***Check:*** `cargo check --all-targets` of your crate. In this repository, `cargo test --test settings_types`: each
+  type keeps the attribute, is built from outside its crate by the pattern above, and has the same defaults in Rust as in
+  a file; `cargo test -p mycelium-agentfacts --lib -- the_default_options_serve_a_board a_zero_ttl_serves_an_empty_board`.
+- **Code:** each type's own documentation names how it is built; `tests/settings_types.rs` holds the list, and refuses a new public
+  `…Config`, `…Options`, `…Policy`, `…Decl`, `…Limits`, `…Rules`, `…Spec` or `…Backend` that is neither marked nor exempted
+  there with a reason.
+
+## 267. Raw signing refuses bytes that begin `mycelium/sig/` (3.0.0)
+
+**What changes.** `GossipAgent::sign_with_identity` signs the bytes it is given, except those that begin `mycelium/sig/`: it
+answers `None`, as it does on a node without an identity, and logs why. A software consent key
+(`SoftwareConsentKey::sign`) refuses them as `consent_key_envelope`.
+
+**Why.** That is how the bytes of the [signing envelope](../reference/signatures.md) begin. A node promises that a signature
+in that form is about the kind of record it names, and a function that signs whatever it is handed cannot keep that.
+
+**Who is affected.** Only a caller whose own messages begin so. Every other message is signed as before.
+
+**What you do.** Sign an application's data with `GossipAgent::sign_app`, which puts it in the envelope under a name of the
+application's own, and check it with `sig::verify_app`.
+
+**Will the compiler tell me?** **No.** It is a refusal at run time.
+
+- ***Check:*** `cargo test --lib --features tls -- raw_signing_refuses`; `cargo test -p mycelium-core --features tls --lib --
+  the_signing_envelopes_bytes_are_refused`.
+- **Code:** `src/agent/mod.rs` (`sign_with_identity`, `sign_app`), `mycelium-core/src/consent_key.rs`,
+  `mycelium-core/src/sig.rs` (`is_enveloped`).
+
 ## 268. A fleet has an id, and 3.0 takes only a CA and keys made for it (3.0.0)
 
 **What changes.** A 3.0 node, and every `mycelium tls` command, refuses a CA certificate, a CA key or a node key that a 2.x
@@ -12324,7 +12430,6 @@ told to trust. It now refuses to start and says to issue its certificate (`cert_
 
 | Rust, before | Now |
 |---|---|
-| `agent.sign_app(fleet, name, payload)` | `agent.sign_app(name, payload)`; the node's own fleet, `agent.fleet_id()` |
 | `mint_ca_at(dir, Option<u64>, generation)`, `fleet_ca_subject(u64, …)` | the fleet is a `FleetId`, given for a successor and never for a first CA |
 | a match on `HandshakeRefusal`, `CaCommitError` | `OtherFleet`; `OtherFleet`, `PredecessorProfile`, `SuccessorProfile` (both enums are `#[non_exhaustive]`) |
 

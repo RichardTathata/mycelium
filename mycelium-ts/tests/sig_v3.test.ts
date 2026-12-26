@@ -2,7 +2,11 @@
  * The signing envelope's golden vectors (`tests/fixtures/sig-v3/`, `docs/reference/signatures.md`): the signed bytes
  * rebuilt in TypeScript from their fields, OpenSSL's signatures checked, and every changed vector refused by the name it
  * states. The Rust and Python tests read the same files. The SDK has no public function for this form yet; the builder
- * below is the test's own.
+ * and the verifier below are the test's own.
+ *
+ * A library's ordinary Ed25519 `verify` accepts signatures Mycelium refuses, so `ed25519Holds` makes the other checks of
+ * the reference itself. One it does not make: a key with a part of small order (`mixed_order`) needs curve arithmetic,
+ * and only the Rust test refuses those.
  *
  * Node checks ML-DSA from version 24 on. On an older one the ML-DSA half of a pair is not checked here: its Ed25519 half
  * is, over bytes that name both, and the cases that only the ML-DSA half tells apart are left to the other two suites.
@@ -23,6 +27,31 @@ const PKCS8_ED25519 = Buffer.from("302e020100300506032b657004220420", "hex");
 
 const unhex = (s: string) => Buffer.from(s, "hex");
 const publicKey = (prefix: Buffer, raw: Buffer): KeyObject => createPublicKey({ key: Buffer.concat([prefix, raw]), format: "der", type: "spki" });
+
+const [P, L] = [2n ** 255n - 19n, 2n ** 252n + 27742317777372353535851937790883648493n];
+const P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+const KEYS = JSON.parse(readFileSync(join(DIR, "refused-keys", "ed25519.json"), "utf8"));
+const SMALL_ORDER = new Set<string>(KEYS.refused.filter((k: any) => k.expect === "small_order").map((k: any) => k.key_hex));
+const littleEndian = (b: Buffer): bigint => BigInt("0x" + Buffer.from(b).reverse().toString("hex"));
+
+function ed25519KeyRefusal(key: Buffer): string | null {
+  const n = littleEndian(key);
+  const y = n & ((1n << 255n) - 1n);
+  if (y >= P || (n >> 255n === 1n && (y === 1n || y === P - 1n))) return "encoding";
+  return SMALL_ORDER.has(key.toString("hex")) ? "small_order" : null;
+}
+
+/** The library's check, and those it leaves out: a sound key, `S` below the order, an `R` not of small order. */
+function ed25519Holds(key: Buffer, sig: Buffer, message: Buffer): boolean {
+  if (ed25519KeyRefusal(key) || SMALL_ORDER.has(sig.subarray(0, 32).toString("hex")) || littleEndian(sig.subarray(32)) >= L) return false;
+  return verify(null, message, publicKey(SPKI.ed25519, key), sig);
+}
+
+/** `s` of a DER signature whose integers are where the vectors have them, or `null`. */
+function p256S(sig: Buffer): bigint | null {
+  const at = 4 + sig[3];
+  return sig[0] === 0x30 && sig[1] === sig.length - 2 && sig[at] === 2 && at + 2 + sig[at + 1] === sig.length ? BigInt("0x" + sig.subarray(at + 2).toString("hex")) : null;
+}
 
 const checksMlDsa = (() => {
   try {
@@ -58,14 +87,19 @@ function refusal(file: any, carried: Buffer, payload: Buffer, domain: string, sc
   const key = keyId(suite, raw);
   if (!carried.subarray(1, 9).equals(key.subarray(0, 8))) return "key_hint";
   const message = signedBytes(suite, domain, file.scope_kind, scopeId, key, payload);
+  if (suite === P256) {
+    const s = p256S(sig);
+    if (s === null) return "signature";
+    if (s > P256_N / 2n) return "p256_high_s";
+  }
   if (suite === P256) return verify("sha256", message, publicKey(SPKI.p256, raw), sig) ? null : "signature";
-  const ed = publicKey(SPKI.ed25519, raw.subarray(0, 32));
-  if (suite === ED25519) return verify(null, message, ed, sig) ? null : "signature";
-  const first = verify(null, message, ed, sig.subarray(0, 64));
+  const ed = raw.subarray(0, 32);
+  if (suite === ED25519) return ed25519Holds(ed, sig, message) ? null : "signature";
+  const first = ed25519Holds(ed, sig.subarray(0, 64), message);
   const second = checksMlDsa ? verify(null, message, publicKey(SPKI.mlDsa65, raw.subarray(32)), sig.subarray(64)) : first;
   if (first && second) return null;
   if (first !== second) return first ? "pair_ml_dsa_half" : "pair_ed25519_half";
-  return verify(null, message, ed, sig.subarray(3309)) ? "pair_halves_swapped" : "signature";
+  return ed25519Holds(ed, sig.subarray(3309), message) ? "pair_halves_swapped" : "signature";
 }
 
 test("there are vectors of every suite", () => {
@@ -106,4 +140,11 @@ test("every changed vector is refused by the name it states", () => {
     }
   }
   expect(checked).toBeGreaterThan(200);
+});
+
+test("a key that is not sound is refused by name", () => {
+  expect(ed25519KeyRefusal(unhex(KEYS.accepted_hex))).toBeNull();
+  const checked = KEYS.refused.filter((k: any) => k.expect !== "mixed_order");
+  expect([SMALL_ORDER.size, checked.length]).toEqual([8, 13]);
+  for (const c of checked) expect([c.name, ed25519KeyRefusal(unhex(c.key_hex))]).toEqual([c.name, c.expect]);
 });

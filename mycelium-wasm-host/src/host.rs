@@ -1099,7 +1099,9 @@ mod tests {
     /// unmetered host reported `[hosts]`' fuel, and the deadline truncated to 60 000.
     #[test]
     fn an_unmetered_host_reports_no_fuel_and_its_deadline_rounded_up() {
-        let h = mycelium::HostsDecl { fuel_per_call: Some(1_000), operator_fuel_per_call: Some(2_000), ..Default::default() };
+        let mut h = mycelium::HostsDecl::default();
+        h.fuel_per_call = Some(1_000);
+        h.operator_fuel_per_call = Some(2_000);
         let unmetered = WasmHost::new().unwrap().host_policy(&h);
         assert_eq!((unmetered.fuel_per_call, unmetered.operator_fuel_per_call), (None, None), "it meters nothing");
         let metered = WasmHost::metered().unwrap().host_policy(&h);

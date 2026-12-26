@@ -120,9 +120,15 @@ pub(super) async fn node(opts: Opts) -> N {
         tls_cfg
     });
     if opts.persist {
-        use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+        use crate::config::{PersistenceConfig, SyncMode};
         let (sync_mode, snapshot_wal_threshold) = opts.wal.unwrap_or((SyncMode::Flush, 1_000));
-        cfg.persistence = Some(PersistenceConfig { base_path: dir.join("persist"), sync_mode, snapshot_wal_threshold, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(dir.join("persist"));
+            persistence.sync_mode = sync_mode;
+            persistence.snapshot_wal_threshold = snapshot_wal_threshold;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
+        });
     }
     cfg.gateway_mint_call_mandates = opts.mint;
     cfg.max_store_entries = opts.cap;
@@ -139,12 +145,12 @@ pub(super) async fn node(opts: Opts) -> N {
     }
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens = vec![
-        crate::config::GatewayNamedToken { name: "alice".into(), token: "alice-secret".into(), scopes: vec!["mcp:invoke".into()] },
-        crate::config::GatewayNamedToken { name: "bob".into(), token: "bob-secret".into(), scopes: vec!["mcp:invoke".into()] },
+        crate::config::GatewayNamedToken::new("alice", "alice-secret", vec!["mcp:invoke".into()]),
+        crate::config::GatewayNamedToken::new("bob", "bob-secret", vec!["mcp:invoke".into()]),
         // B1's T4b: a client that may emit signals.
-        crate::config::GatewayNamedToken { name: "mesher".into(), token: "mesher-secret".into(), scopes: vec!["mesh:write".into()] },
+        crate::config::GatewayNamedToken::new("mesher", "mesher-secret", vec!["mesh:write".into()]),
         // #974: an SDK application that provides a tool through its stream.
-        crate::config::GatewayNamedToken { name: "prov".into(), token: "prov-secret".into(), scopes: vec!["mcp:provide".into()] },
+        crate::config::GatewayNamedToken::new("prov", "prov-secret", vec!["mcp:provide".into()]),
     ];
     let a = GossipAgent::new(id.clone(), cfg);
     #[cfg(feature = "a2a")]

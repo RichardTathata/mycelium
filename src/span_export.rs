@@ -696,7 +696,13 @@ mod tests {
     /// decision point drop its record `Contended` — 1,250 in the reviewer's probe. Through the tap, none.
     #[test]
     fn a_collector_never_makes_a_decision_point_drop_a_record() {
-        let sink = Arc::new(DecisionSink::new(crate::decision::SinkConfig { max_records: 1 << 20, max_bytes: 1 << 30, max_input_bytes: 256 }));
+        let sink = Arc::new(DecisionSink::new({
+            let mut bounds = crate::decision::SinkConfig::default();
+            bounds.max_records = 1 << 20;
+            bounds.max_bytes = 1 << 30;
+            bounds.max_input_bytes = 256;
+            bounds
+        }));
         // A ring already holding ten thousand records, as a node's would: a reader that took its lock would hold it for
         // as long as a copy of all of them takes, and every decision meanwhile would drop.
         for _ in 0..10_000 {
@@ -729,7 +735,7 @@ mod tests {
     /// the collector says how many, per call.
     #[test]
     fn a_full_sink_is_reported_not_silent() {
-        let sink = Arc::new(DecisionSink::new(crate::decision::SinkConfig { max_records: 2, ..Default::default() }));
+        let sink = Arc::new(DecisionSink::new({ let mut bounds = crate::decision::SinkConfig::default(); bounds.max_records = 2; bounds }));
         let mut c = SpanCollector::new().with_decision_sink(Arc::clone(&sink), 8).unwrap();
         for _ in 0..5 {
             let _ = sink.record(decision());
@@ -779,7 +785,13 @@ mod tests {
     /// skipped its copy silently. Now a refusal never takes the write lock, and a skipped copy is counted.
     #[test]
     fn a_refused_tap_never_makes_a_kept_record_vanish() {
-        let sink = Arc::new(DecisionSink::new(crate::decision::SinkConfig { max_records: 1 << 20, max_bytes: 1 << 30, max_input_bytes: 256 }));
+        let sink = Arc::new(DecisionSink::new({
+            let mut bounds = crate::decision::SinkConfig::default();
+            bounds.max_records = 1 << 20;
+            bounds.max_bytes = 1 << 30;
+            bounds.max_input_bytes = 256;
+            bounds
+        }));
         let mut c = SpanCollector::new().with_decision_sink(Arc::clone(&sink), crate::decision::MAX_TAP_CAPACITY).unwrap();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let retrier = {
@@ -842,7 +854,7 @@ mod tests {
         // A directory where the journal file should be: reading it is an I/O error, not "no journal yet".
         let path = dir.join("evidence.log");
         std::fs::create_dir_all(&path).unwrap();
-        let sink = Arc::new(DecisionSink::new(crate::decision::SinkConfig { max_records: 1, ..Default::default() }));
+        let sink = Arc::new(DecisionSink::new({ let mut bounds = crate::decision::SinkConfig::default(); bounds.max_records = 1; bounds }));
         let mut c = SpanCollector::new().with_decision_sink(Arc::clone(&sink), 8).unwrap().with_evidence_journal(&path);
         sink.record(decision()).unwrap();
         let _ = sink.record(decision()); // dropped: the ring holds one

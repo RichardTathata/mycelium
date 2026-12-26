@@ -86,6 +86,57 @@
    "expect": "signature_length"
   },
   {
+   "name": "S + L for S",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    },
+    {
+     "hex": "7afca6c6a93b896d63c820ba28f34a8f4b3ff49ca7d0be8fa11e077c2119598c7849d64adab621a389019b82b02d3f1433c83b6a77702a1955b2f86e363f0316"
+    },
+    {
+     "at": 73,
+     "len": 3309
+    }
+   ],
+   "expect": "pair_ed25519_half"
+  },
+  {
+   "name": "an R of small order",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    },
+    {
+     "hex": "01000000000000000000000000000000000000000000000000000000000000002eb113a3f8e316f867546ac2eb1bf2664792644c4a24c5b34f3e00f8709cac0d"
+    },
+    {
+     "at": 73,
+     "len": 3309
+    }
+   ],
+   "expect": "pair_ed25519_half"
+  },
+  {
+   "name": "an R with a part of small order",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    },
+    {
+     "hex": "738204c36ed5ae40fe22783967bcca6835b96ab74716ceb2807ab8cb20dca70f7349be40c7145deb67d6518cf5ba78bc29a32cbd47b8e1b0a3f7f6329ab4dd02"
+    },
+    {
+     "at": 73,
+     "len": 3309
+    }
+   ],
+   "expect": "pair_ed25519_half"
+  },
+  {
    "name": "the Ed25519 half alone",
    "carried": [
     {

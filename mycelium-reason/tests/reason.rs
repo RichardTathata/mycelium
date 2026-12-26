@@ -73,12 +73,10 @@ fn echo_template() -> PromptTemplate {
 }
 
 fn profile(model: &str) -> ModelProfile {
-    ModelProfile {
-        model: model.into(),
-        ctx_window: Some(8192),
-        family: Some("fable".into()),
-        extra: Vec::new(),
-    }
+    let mut profile = ModelProfile::new(model);
+    profile.ctx_window = Some(8192);
+    profile.family = Some("fable".into());
+    profile
 }
 
 /// Wedge ①: both nodes serve; the router answers, and after the winning provider is
@@ -94,13 +92,12 @@ async fn route_and_failover_across_providers() {
         .await
         .unwrap();
 
-    let cfg = RouterConfig {
-        max_attempts: 3,
-        call_timeout: Duration::from_secs(2), // fast per-attempt failover under test
-        failover_timeout: Duration::from_secs(1),
-        load_max_age: Duration::from_secs(10),
-        ..RouterConfig::default()
-    };
+    let mut cfg = RouterConfig::default();
+    cfg.max_attempts = 3;
+    // fast per-attempt failover under test
+    cfg.call_timeout = Duration::from_secs(2);
+    cfg.failover_timeout = Duration::from_secs(1);
+    cfg.load_max_age = Duration::from_secs(10);
     let router_a = InferenceRouter::new(Arc::clone(&agent_a), cfg.clone());
     let q = ModelQuery::new("fable-mini");
 
@@ -491,12 +488,10 @@ async fn probe_reservations_release_on_timeout_and_cancellation() {
     let _ra = serve_model(&agent_a, profile("fable-mini"), echo_template(), slow()).await.unwrap();
     let _rb = serve_model(&agent_b, profile("fable-mini"), echo_template(), slow()).await.unwrap();
 
-    let cfg = RouterConfig {
-        max_attempts: 2,
-        call_timeout: Duration::from_millis(600),
-        failover_timeout: Duration::from_millis(300),
-        ..RouterConfig::default()
-    };
+    let mut cfg = RouterConfig::default();
+    cfg.max_attempts = 2;
+    cfg.call_timeout = Duration::from_millis(600);
+    cfg.failover_timeout = Duration::from_millis(300);
     let router = Arc::new(InferenceRouter::new(Arc::clone(&agent_a), cfg));
     let q = ModelQuery::new("fable-mini");
     assert!(poll_until(|| router.candidates(&q).len() == 2, Duration::from_secs(20)).await);
@@ -583,7 +578,10 @@ async fn a_cancelled_call_is_not_retried_on_the_next_provider() {
             }
         });
     }
-    let cfg = RouterConfig { max_attempts: 3, call_timeout: Duration::from_secs(5), failover_timeout: Duration::from_secs(5), ..RouterConfig::default() };
+    let mut cfg = RouterConfig::default();
+    cfg.max_attempts = 3;
+    cfg.call_timeout = Duration::from_secs(5);
+    cfg.failover_timeout = Duration::from_secs(5);
     let router = InferenceRouter::new(Arc::clone(&agent_a), cfg);
     let q = ModelQuery::new("fable-c");
     assert!(poll_until(|| router.candidates(&q).len() == 2, Duration::from_secs(20)).await, "both providers visible");

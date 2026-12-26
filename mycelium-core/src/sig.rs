@@ -43,6 +43,13 @@
 //! assert!(verify(&domain::IDENTITY_ROLE, fleet, &[key.public().clone()], b"claim", &signature).is_ok());
 //! ```
 //!
+//! The module of deliberately wrong signatures, `forge`, is in test builds only:
+//!
+#![cfg_attr(not(feature = "test-support"), doc = "```compile_fail,E0432")]
+#![cfg_attr(feature = "test-support", doc = "```")]
+//! use mycelium_core::sig::forge;
+//! ```
+//!
 //! # What a verifier does
 //!
 //! The domain fixes exactly one suite. The suite byte a record carries selects nothing: it can only cause a refusal,
@@ -50,8 +57,8 @@
 //! there is no way to look a key up by its hint. Every refusal has a name ([`Refusal::code`]) and, in a build with
 //! `metrics`, is counted by domain and name (`mycelium_signatures_refused_total`).
 //!
-//! **Signature bytes are never an identity.** An ECDSA signature can be altered and still verify, and ML-DSA signs
-//! differently each time: de-duplicate and replay-check on the payload.
+//! **Signature bytes are never an identity.** ECDSA and ML-DSA sign the same message differently each time: de-duplicate
+//! and replay-check on the payload.
 //!
 //! # What is not here
 //!
@@ -84,9 +91,10 @@ const PAIR_KEY: usize = ED25519_KEY + ML_DSA_65_KEY;
 const PAIR_SIG: usize = ED25519_SIG + ML_DSA_65_SIG;
 const HINT: usize = 8;
 const HEADER: usize = 1 + HINT;
-/// No accepted signature is longer; [`Signature::from_bytes`] keeps nothing above twice this, so that a pair with a half
-/// repeated is still refused by name.
-const MAX_SIGNATURE: usize = HEADER + 2 * ML_DSA_65_SIG;
+/// The longest carried signature [`Signature::from_bytes`] keeps: the header and two ML-DSA halves. The longest one that
+/// can verify is a pair, `HEADER + PAIR_SIG`; the room above it is so that a pair with its larger half repeated is refused
+/// by that name.
+const MAX_CARRIED: usize = HEADER + 2 * ML_DSA_65_SIG;
 
 /// How many keys that fit the hint [`verify`] tries: the cap on a node's kept keys.
 pub const MAX_KEYS_TRIED: usize = 16;
@@ -105,7 +113,7 @@ pub fn is_enveloped(msg: &[u8]) -> bool {
 pub enum Suite {
     /// Ed25519, verified strictly.
     Ed25519,
-    /// ECDSA over P-256 with SHA-256, DER-encoded.
+    /// ECDSA over P-256 with SHA-256, strict DER, with the lower of the two values of `s` that verify.
     P256,
     /// Ed25519 **and** ML-DSA-65 over the same bytes. Both must verify.
     Pair,
@@ -441,6 +449,20 @@ pub enum KeyRefused {
     Encoding,
     /// An Ed25519 point of small order, under which one signature fits many messages.
     SmallOrder,
+    /// An Ed25519 point with a part of small order: verifiers disagree on what it signed.
+    MixedOrder,
+}
+
+impl KeyRefused {
+    /// The refusal's stable name.
+    pub const fn code(self) -> &'static str {
+        match self {
+            KeyRefused::Length => "length",
+            KeyRefused::Encoding => "encoding",
+            KeyRefused::SmallOrder => "small_order",
+            KeyRefused::MixedOrder => "mixed_order",
+        }
+    }
 }
 
 impl fmt::Display for KeyRefused {
@@ -449,6 +471,7 @@ impl fmt::Display for KeyRefused {
             KeyRefused::Length => "the public key has the wrong length for its suite",
             KeyRefused::Encoding => "the public key is not the canonical encoding of a point on its curve",
             KeyRefused::SmallOrder => "the public key is a point of small order",
+            KeyRefused::MixedOrder => "the public key has a part of small order",
         })
     }
 }
@@ -506,8 +529,10 @@ pub struct PublicKey {
 }
 
 impl PublicKey {
-    /// Read a key of `suite`. An Ed25519 key, alone or in a pair, must be canonically encoded and not of small order; a
-    /// P-256 key must be an uncompressed point on the curve.
+    /// Read a key of `suite`. An Ed25519 key, alone or in a pair, must be canonically encoded and in the group's
+    /// prime-order part, which every key made from a seed is; a P-256 key must be an uncompressed point on the curve.
+    ///
+    /// Reading an Ed25519 key costs about as much as a verification, so keep the value rather than read it for each record.
     pub fn from_bytes(suite: Suite, bytes: &[u8]) -> Result<PublicKey, KeyRefused> {
         match suite {
             Suite::Ed25519 => check_ed25519_key(bytes)?,
@@ -515,7 +540,8 @@ impl PublicKey {
                 if bytes.len() != P256_POINT {
                     return Err(KeyRefused::Length);
                 }
-                if bytes[0] != 4 || p256::PublicKey::from_sec1_bytes(bytes).is_err() {
+                // Of 65 bytes only the uncompressed form parses.
+                if p256::PublicKey::from_sec1_bytes(bytes).is_err() {
                     return Err(KeyRefused::Encoding);
                 }
             }
@@ -564,6 +590,9 @@ fn check_ed25519_key(bytes: &[u8]) -> Result<(), KeyRefused> {
     }
     if key.is_weak() {
         return Err(KeyRefused::SmallOrder);
+    }
+    if !key.to_edwards().is_torsion_free() {
+        return Err(KeyRefused::MixedOrder);
     }
     Ok(())
 }
@@ -619,10 +648,8 @@ impl SecretKey {
                     let sig = key.sign(&aws_lc_rs::rand::SystemRandom::new(), msg).ok()?;
                     Some(sig.as_ref().to_vec())
                 })?;
-                if !(P256_SIG_MIN..=P256_SIG_MAX).contains(&sig.len()) {
-                    return Err(SignError::Backend);
-                }
-                sig
+                let (r, s) = p256_read(&sig).ok_or(SignError::Backend)?;
+                if p256_is_high(&s) { p256_write(&r, &p256_negate(&s)) } else { sig }
             }
             Secret::Pair(ed25519, ml_dsa) => {
                 let mut both = ed25519_sign(ed25519, msg);
@@ -680,7 +707,7 @@ impl Signature {
         let refused = |r| Err(counted("unread", r));
         let Some(&suite) = carried.first() else { return refused(Refusal::SignatureLength) };
         let Some(suite) = Suite::from_byte(suite) else { return refused(Refusal::SuiteUnknown) };
-        if carried.len() <= HEADER || carried.len() > MAX_SIGNATURE {
+        if carried.len() <= HEADER || carried.len() > MAX_CARRIED {
             return refused(Refusal::SignatureLength);
         }
         let mut hint = [0; HINT];
@@ -700,7 +727,7 @@ impl Signature {
     /// Read the base64 form. Only the one canonical spelling is read.
     pub fn from_base64(text: &str) -> Result<Signature, Refusal> {
         use base64::Engine;
-        if text.len() > MAX_SIGNATURE.div_ceil(3) * 4 {
+        if text.len() > MAX_CARRIED.div_ceil(3) * 4 {
             return Err(counted("unread", Refusal::SignatureLength));
         }
         let bytes = base64::engine::general_purpose::STANDARD.decode(text).map_err(|_| counted("unread", Refusal::Encoding))?;
@@ -775,6 +802,8 @@ pub enum Refusal {
     KeyHint,
     /// More than [`MAX_KEYS_TRIED`] keys fit the hint, and none of those tried verified.
     TooManyKeys,
+    /// A P-256 signature with the higher of the two values of `s` that verify.
+    P256HighS,
     /// A pair whose ML-DSA half verifies and whose Ed25519 half does not.
     PairEd25519Half,
     /// A pair whose Ed25519 half verifies and whose ML-DSA half does not.
@@ -798,6 +827,7 @@ impl Refusal {
             Refusal::KeyKind => "key_kind",
             Refusal::KeyHint => "key_hint",
             Refusal::TooManyKeys => "too_many_keys",
+            Refusal::P256HighS => "p256_high_s",
             Refusal::PairEd25519Half => "pair_ed25519_half",
             Refusal::PairMlDsaHalf => "pair_ml_dsa_half",
             Refusal::Signature => "signature",
@@ -973,6 +1003,10 @@ fn verify_raw(key: &PublicKey, msg: &[u8], sig: &[u8]) -> Result<(), Refusal> {
     match key.suite {
         Suite::Ed25519 => ed25519_verify(&key.bytes, msg, sig).then_some(()).ok_or(Refusal::Signature),
         Suite::P256 => {
+            let (_, s) = p256_read(sig).ok_or(Refusal::Signature)?;
+            if p256_is_high(&s) {
+                return Err(Refusal::P256HighS);
+            }
             #[allow(clippy::disallowed_methods)] // the one place
             let ok = UnparsedPublicKey::new(&aws_lc_rs::signature::ECDSA_P256_SHA256_ASN1, &key.bytes).verify(msg, sig).is_ok();
             ok.then_some(()).ok_or(Refusal::Signature)
@@ -993,6 +1027,69 @@ fn verify_raw(key: &PublicKey, msg: &[u8], sig: &[u8]) -> Result<(), Refusal> {
             }
         }
     }
+}
+
+/// Half of the P-256 group's order, rounded down: the highest `s` made or read here.
+const P256_HALF_ORDER: [u8; 32] = [
+    0x7f, 0xff, 0xff, 0xff, 0x80, 0, 0, 0, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xde, 0x73, 0x7d, 0x56, 0xd3, 0x8b, 0xcf, 0x42, 0x79, 0xdc,
+    0xe5, 0x61, 0x7e, 0x31, 0x92, 0xa8,
+];
+const P256_ORDER: [u8; 32] = [
+    0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9,
+    0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51,
+];
+
+/// `(r, s)` of a DER signature, big-endian. `None` for anything but the one DER encoding of two integers of 1 to 32 bytes
+/// that are not negative; whether they are in range is the verifier's to say.
+fn p256_read(der: &[u8]) -> Option<([u8; 32], [u8; 32])> {
+    fn integer(der: &[u8]) -> Option<([u8; 32], &[u8])> {
+        let (&[tag, len], rest) = der.split_first_chunk::<2>()?;
+        let (body, rest) = rest.split_at_checked(len as usize)?;
+        let digits = match body {
+            [0, next, ..] if *next < 0x80 => return None, // a zero nothing needs
+            [0, digits @ ..] if !digits.is_empty() => digits,
+            [first, ..] if *first < 0x80 => body,
+            _ => return None,
+        };
+        let mut out = [0; 32];
+        let at = out.len().checked_sub(digits.len())?;
+        out[at..].copy_from_slice(digits);
+        (tag == 2).then_some((out, rest))
+    }
+    let (&[tag, len], body) = der.split_first_chunk::<2>()?;
+    if tag != 0x30 || len as usize != body.len() {
+        return None;
+    }
+    let (r, rest) = integer(body)?;
+    let (s, rest) = integer(rest)?;
+    rest.is_empty().then_some((r, s))
+}
+
+fn p256_write(r: &[u8; 32], s: &[u8; 32]) -> Vec<u8> {
+    let mut out = vec![0x30, 0];
+    for n in [r, s] {
+        let digits = &n[n.iter().position(|b| *b != 0).unwrap_or(31)..];
+        let pad = usize::from(digits[0] >= 0x80);
+        out.extend_from_slice(&[2, (digits.len() + pad) as u8, 0][..2 + pad]);
+        out.extend_from_slice(digits);
+    }
+    out[1] = (out.len() - 2) as u8;
+    out
+}
+
+fn p256_is_high(s: &[u8; 32]) -> bool {
+    *s > P256_HALF_ORDER
+}
+
+/// The order less `s`, for an `s` below it.
+fn p256_negate(s: &[u8; 32]) -> [u8; 32] {
+    let (mut out, mut borrow) = ([0; 32], 0);
+    for i in (0..32).rev() {
+        let d = i16::from(P256_ORDER[i]) - i16::from(s[i]) - borrow;
+        out[i] = d.rem_euclid(256) as u8;
+        borrow = i16::from(d < 0);
+    }
+    out
 }
 
 fn ed25519_sign(key: &SigningKey, msg: &[u8]) -> Vec<u8> {

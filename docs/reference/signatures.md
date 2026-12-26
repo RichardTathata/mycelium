@@ -38,16 +38,41 @@ certificate of the fleet carries it ([oid-arcs.md](oid-arcs.md#the-fleet-profile
 | Suite | Algorithms | Public key bytes | Signature bytes |
 |---|---|---|---|
 | `1` | Ed25519 | 32, raw | 64 |
-| `2` | ECDSA over P-256 with SHA-256 | 65, the uncompressed X9.63 point | 8 to 72, DER |
+| `2` | ECDSA over P-256 with SHA-256 | 65, the uncompressed X9.63 point | 8 to 71, DER with the low `s` |
 | `3` | Ed25519 **and** ML-DSA-65 | 1984: Ed25519 (32), then ML-DSA-65 (1952) | 3373: Ed25519 (64), then ML-DSA-65 (3309) |
 
-- **Ed25519 is verified strictly**, alone and in a pair: `S` below the group's order, a canonical `R`, neither `R` nor the
-  key of small order. A key that is of small order, or not canonically encoded, is refused when it is read.
+- **Ed25519 is verified strictly**, alone and in a pair ([the exact checks](#what-ed25519-checks)).
+- **P-256 has two values of `s` that verify**, `s` and `n − s`. Only the lower one, at most half the group's order `n`,
+  is made or accepted, in the one DER encoding of its integers. **A key store outside this library must do the same:** when
+  the `s` it returns is above `n / 2`, replace it with `n − s` before carrying the signature. Do not count on the
+  store doing it: aws-lc does not.
 - **A pair is two signatures over the same bytes**, and those bytes name suite `3`. One half is therefore not a valid
   suite `1` signature, although the Ed25519 key may be one a node also uses alone.
 - **ML-DSA-65** is FIPS 204's pure mode with an empty context. It comes from aws-lc-rs, the library a `tls` build already
   uses for its key exchange. A build without `tls` has none of this module, and nothing here changes which algorithms TLS
   offers or accepts.
+
+### What Ed25519 checks
+
+A public key, when it is read, alone or as half of a pair:
+
+1. its `y` is below the field's prime `p`, and a point whose `x` is 0 has the sign bit clear;
+2. it is a point on the curve;
+3. it is not of small order (`small_order`);
+4. it has no part of small order (`mixed_order`): it is in the subgroup of prime order `L`, as every key made from a seed is.
+
+A signature `R ‖ S`:
+
+1. `S` is below `L`;
+2. `R` is a point, and not one of small order;
+3. `[S]B − [k]A`, with `k` the SHA-512 of `R ‖ A ‖ message`, written out as 32 bytes, **is** the `R` that was carried. The
+   equation is not multiplied by the cofactor.
+
+**A library's ordinary `verify` accepts some signatures refused here.** OpenSSL's, and the plain one of the Rust library
+Mycelium uses, accept an `R` of small order. An implementation that calls one makes the missing checks itself, or it will
+accept a record every node refuses. The vectors hold a small-order `R`, an `R` with a part of small order (which only the
+equation multiplied by the cofactor accepts) and an `S + L` for every domain with Ed25519, and
+`refused-keys/ed25519.json` the keys. The Python and TypeScript tests make every check above but the fourth on the key.
 
 ## What a record carries
 
@@ -58,12 +83,14 @@ The hint is not signed, so it is held to one value. The verifier starts from the
 names, tries each of those whose id begins with the hint, 16 at most, and refuses the record when none does, even if
 another allowed key would verify it. Nothing looks a key up by its hint.
 
-**Signature bytes are not an identity.** An ECDSA signature can be altered and still verify, and ML-DSA and ECDSA sign
-differently each time. De-duplicate and check for replays on the payload.
+**Signature bytes are not an identity.** ECDSA and ML-DSA sign the same bytes differently each time. De-duplicate
+and check for replays on the payload.
 
 ## Refusals
 
-The domain fixes one suite. The suite byte in a record chooses nothing; it can only be refused. Checks run in this order.
+The domain fixes one suite. The suite byte in a record chooses nothing; it can only be refused. Checks run in the order of
+the table: the first three rows when the carried bytes are read, before a domain is known, and the rest when they are
+verified. An empty value is `signature_length`.
 With the `metrics` feature each refusal is counted by domain and name, as
 [`mycelium_signatures_refused_total`](../operations/metrics.md).
 
@@ -71,12 +98,14 @@ With the `metrics` feature each refusal is counted by domain and name, as
 |---|---|
 | `signature_encoding` | not canonical base64 |
 | `suite_unknown` | the suite byte names no suite |
+| `signature_length` | a header and nothing after it, or longer than any pair with a half repeated |
 | `suite_unexpected` | a suite, but not the domain's |
 | `pair_half_missing`, `pair_half_repeated` | one half of a pair alone, or twice |
 | `signature_length` | another length the suite does not have |
 | `no_key` | the verifier holds no key for the author |
 | `key_kind` | it holds keys, none of the domain's suite |
 | `key_hint` | no allowed key's id begins with the hint |
+| `p256_high_s` | a P-256 signature with the higher of the two values of `s`; whether it verifies is not looked at |
 | `pair_ed25519_half`, `pair_ml_dsa_half` | that half does not verify and the other does |
 | `pair_halves_swapped` | both halves, in the wrong order |
 | `signature` | not this key's signature over these bytes: another payload, domain, scope, fleet or key |
@@ -141,7 +170,8 @@ Set aside for records that do not exist in this form, and signable by nothing: `
 `.` and `-`, and the prefix is always added, so an application cannot make a record of the substrate.
 
 `GossipAgent::sign_with_identity` signs the bytes it is given, as they are. It refuses any that begin `mycelium/sig/`, so
-it never makes a signature this format would accept. A software consent key refuses them too.
+it never makes a signature this format would accept. A software consent key refuses them too. `tls::sign_bytes` does not:
+it takes the key itself, and whoever holds the key could sign without it.
 
 ## Checking an implementation
 
@@ -150,4 +180,5 @@ the exact signed bytes, the signature, and changed signatures with the name each
 signatures, from a script that uses no Mycelium code. The Rust, Python and TypeScript tests read the same files.
 
 `scripts/check-signature-sites.py` fails CI on a signature or a verification made outside `sig.rs` that the baseline does
-not list, in Rust, Python, TypeScript and shell, examples and templates included; and on a listed one that is gone.
+not list, in Rust, Python, TypeScript and shell, examples and templates included; on a listed one that is gone; and on a
+line added to the baseline, or raised, without a reason on it. What it does not see is at the top of the script.

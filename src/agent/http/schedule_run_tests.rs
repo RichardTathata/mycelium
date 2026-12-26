@@ -289,9 +289,9 @@ async fn the_stream_needs_schedule_run_and_a_run_is_answered_by_its_own_principa
     cfg.http_addr = "127.0.0.1".to_string();
     cfg.gateway_identity_issuer = Some("fleet.example".into());
     cfg.gateway_scoped_tokens = vec![
-        crate::GatewayToken { token: "sched-1".into(), scopes: vec!["schedule:run".into()] },
-        crate::GatewayToken { token: "sched-2".into(), scopes: vec!["schedule:run".into()] },
-        crate::GatewayToken { token: "serve".into(),   scopes: vec!["mesh:serve".into()] },
+        crate::GatewayToken::new("sched-1", vec!["schedule:run".into()]),
+        crate::GatewayToken::new("sched-2", vec!["schedule:run".into()]),
+        crate::GatewayToken::new("serve", vec!["mesh:serve".into()]),
     ];
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     agent.start().await.unwrap();
@@ -572,8 +572,8 @@ async fn two_principals_schedules_of_one_id_run_independently() {
     cfg.http_addr = "127.0.0.1".to_string();
     cfg.gateway_identity_issuer = Some("fleet.example".into());
     cfg.gateway_scoped_tokens = vec![
-        crate::GatewayToken { token: "sched-1".into(), scopes: vec!["schedule:run".into()] },
-        crate::GatewayToken { token: "sched-2".into(), scopes: vec!["schedule:run".into()] },
+        crate::GatewayToken::new("sched-1", vec!["schedule:run".into()]),
+        crate::GatewayToken::new("sched-2", vec!["schedule:run".into()]),
     ];
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     agent.start().await.unwrap();
@@ -652,7 +652,7 @@ async fn a_static_token_without_a_fleet_issuer_is_refused_by_name() {
     cfg.bind_port = gossip_port;
     cfg.http_port = Some(http_port);
     cfg.http_addr = "127.0.0.1".to_string();
-    cfg.gateway_named_tokens = vec![crate::GatewayNamedToken { name: "worker".into(), token: "secret".into(), scopes: vec!["schedule:run".into()] }];
+    cfg.gateway_named_tokens = vec![crate::GatewayNamedToken::new("worker", "secret", vec!["schedule:run".into()])];
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     agent.start().await.unwrap();
     let r = reqwest::Client::new().get(format!("http://127.0.0.1:{http_port}/gateway/schedules/run"))
@@ -682,7 +682,7 @@ async fn one_token_through_two_gateways_sharing_an_issuer_is_one_schedule() {
         cfg.http_addr = "127.0.0.1".to_string();
         cfg.bootstrap_peers = vec![ids[1 - i].clone()];
         cfg.gateway_identity_issuer = Some("fleet.example".into());
-        cfg.gateway_named_tokens = vec![crate::GatewayNamedToken { name: "worker".into(), token: "secret".into(), scopes: vec!["schedule:run".into()] }];
+        cfg.gateway_named_tokens = vec![crate::GatewayNamedToken::new("worker", "secret", vec!["schedule:run".into()])];
         let agent = Arc::new(GossipAgent::new(ids[i].clone(), cfg));
         agent.start().await.unwrap();
         agents.push(agent);

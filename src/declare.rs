@@ -30,7 +30,11 @@ use crate::wire_check::{check, CheckOptions, Unit};
 use crate::NodeCapabilityConfig;
 
 /// Where to declare, as what, and how often the gateway should hear from us.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `WatchConfig::new(gateway, project)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct WatchConfig {
     /// The gateway's base URL, e.g. `http://127.0.0.1:8300`.
     pub gateway: String,
@@ -44,6 +48,14 @@ pub struct WatchConfig {
     /// a watch that dies is retracted by the node when the lease lapses. `None` — the once mode — binds the
     /// declaration to the node's lifetime, as the SDKs' `declare_units` does without a lease (#667's review, D3).
     pub lease_secs: Option<u64>,
+}
+
+impl WatchConfig {
+    /// Declare `project` at `gateway` once, with no bearer and no lease, at the 30 s refresh interval that both
+    /// `mycelium declare` and `POST /gateway/units/declare` use when none is named.
+    pub fn new(gateway: impl Into<String>, project: impl Into<PathBuf>) -> Self {
+        Self { gateway: gateway.into(), token: None, project: project.into(), interval_secs: 30, lease_secs: None }
+    }
 }
 
 /// What one tick did.

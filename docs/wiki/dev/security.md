@@ -139,16 +139,24 @@ signatures, each converted by a later change. The rules a conversion keeps:
 - **A caller names a domain, never a suite.** `Domain<S>` holds both, and `S` (`Fleet`, `Origin`, `Unscoped`) decides
   what the caller must state, so a missing fleet id does not compile. The wrong *constant* does: each converted
   reader needs a forged-record test of its own.
-- **Candidate keys come from the author the record names**, never from the hint. The hint only filters them, so one
-  signature has one accepted encoding. Never store or index by hint, and never use signature bytes as an identity.
+- **Candidate keys come from the author the record names**, never from the hint. The hint only filters them. Never store or
+  index by hint, and never use signature bytes as an identity: the same payload signs differently each time.
+- **A signature has one accepted encoding**, which takes more than the hint: strict DER and the low `s` for P-256 (either
+  value verifies, so `p256_high_s` refuses the other), `S` below the order for Ed25519, canonical base64. A signer outside
+  the library must normalise `s`.
+- **Reading a public key is not free**: the prime-order check costs about a verification. Keep the `PublicKey`.
+- **Another library's Ed25519 `verify` is laxer than ours** (a small-order `R`): the reference lists the exact checks.
 - **A raw signing function refuses `mycelium/sig/`** (`sig::is_enveloped`): `GossipAgent::sign_with_identity` and
-  `SoftwareConsentKey::sign`. Add the test to any new function that signs bytes it is handed.
+  `SoftwareConsentKey::sign`, and the test builds' `sign_consent_p256_in_test_build`. Add the test to any new function that
+  signs bytes it is handed. **The one exception is `tls::sign_bytes`**, which most records signed today go through: its
+  callers build the message and hold the key. The signature-sites check lists each of its callers.
 - **ML-DSA and ECDSA are randomised inside the backend**, so the seam records the signature, not the randomness
   (`sim_seam::input_bytes`).
 - **A new domain** is a line of `registry!` and a line of `tests/fixtures/sig-v3/generate.py`'s own table; the test
   `the_registry_and_the_vectors_agree` fails on one without the other.
 - **A new signing site fails CI** (`scripts/check-signature-sites.py`, by type through clippy's `--force-warn`, which an
-  `allow` does not silence), and so does a baseline line whose site is gone. A conversion lowers its lines.
+  `allow` does not silence), and so does a baseline line whose site is gone. A conversion lowers its lines. The list can
+  also grow, but a new or raised line must say why on the line.
 
 ## Every signature the substrate verifies is domain-tagged (2026-10-09, 2.32.0)
 

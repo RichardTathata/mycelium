@@ -439,7 +439,7 @@ let _grp = agent.capabilities().define_capability_group(
     "overlay",
     CapabilityGroupDef {
         filter: CapFilter::new("role", "overlay"),
-        topology_policy: None,    // or Some(GroupTopologyPolicy { .. })
+        topology_policy: None,    // or Some(a GroupTopologyPolicy)
         provides: vec![],
         requires: vec![],
     },
@@ -468,7 +468,8 @@ once it lapses the slot **reopens**: the value stops being served and the next p
 fresh round.
 
 ```rust
-let cfg = ConsensusConfig { committed_lease_secs: Some(30), ..Default::default() };
+let mut cfg = ConsensusConfig::default();
+cfg.committed_lease_secs = Some(30);
 agent.consensus().group_propose("workers", "epoch/leader", value, cfg).await;
 ```
 
@@ -643,7 +644,8 @@ use bytes::Bytes;
 let _listener = agent.consensus().start_consensus_listener(ConsensusConfig::default());
 
 // Propose within a group — blocks until quorum or timeout.
-let cfg = ConsensusConfig { quorum_size: 0, ..ConsensusConfig::default() };
+let mut cfg = ConsensusConfig::default();
+cfg.max_ballots = 5;   // quorum_size stays 0: a majority of the group
 match agent.consensus().group_propose("workers", "coordinator", Bytes::from("node-7"), cfg).await {
     ConsensusResult::Committed { slot, value, ballot, .. } => {
         println!("committed: {} = {:?} @ ballot {}", slot, value, ballot);

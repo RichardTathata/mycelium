@@ -37,6 +37,10 @@ pub fn librarian_filter() -> CapFilter {
 const LIBRARIAN_ADVERTISE_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Configuration for [`spawn_librarian`].
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `LibrarianConfig::new(manifest_path, publisher, sync_interval)` and assign what differs (`docs/guide/deprecations.md` §266).
+#[non_exhaustive]
 pub struct LibrarianConfig {
     /// Path to the library's manifest ([`Manifest`] line-hex format). Updating the manifest is
     /// the *library's* concern (CI adds a blob + a signed entry row); the librarian only reads.
@@ -52,6 +56,13 @@ pub struct LibrarianConfig {
     /// `Some` reads from a store (an object-store library, D14 — the manifest lives at
     /// `<prefix>/manifest` beside the blobs, so nothing has to sync it down).
     pub manifest_source: Option<Arc<dyn ManifestSource>>,
+}
+
+impl LibrarianConfig {
+    /// A librarian for `publisher`'s entries that reads the manifest file at `manifest_path` every `sync_interval`.
+    pub fn new(manifest_path: impl Into<PathBuf>, publisher: [u8; 32], sync_interval: Duration) -> Self {
+        Self { manifest_path: manifest_path.into(), publisher, sync_interval, manifest_source: None }
+    }
 }
 
 /// Where a librarian reads its manifest from — a file by default, an object store when the

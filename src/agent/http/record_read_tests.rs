@@ -54,8 +54,8 @@ async fn node(tag: &str, prepare: impl FnOnce(&GossipAgent, &std::path::Path)) -
         tls
     });
     cfg.gateway_scoped_tokens = vec![
-        GatewayToken { token: "auditor".into(), scopes: vec!["audit:read".into()] },
-        GatewayToken { token: "reader".into(), scopes: vec!["kv:read".into(), "fleet:read".into()] },
+        GatewayToken::new("auditor", vec!["audit:read".into()]),
+        GatewayToken::new("reader", vec!["kv:read".into(), "fleet:read".into()]),
     ];
     let agent = Arc::new(GossipAgent::new(id, cfg));
     prepare(&agent, &dir);
@@ -117,7 +117,7 @@ async fn a_decision_record_is_served_by_the_hash_its_span_carries_under_the_audi
 /// `a_collector_never_makes_a_decision_point_drop_a_record`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn by_hash_reads_under_load_never_make_a_decision_point_drop_a_record() {
-    let sink = Arc::new(DecisionSink::new(SinkConfig { max_records: 50_000, max_bytes: 256 << 20, ..SinkConfig::default() }));
+    let sink = Arc::new(DecisionSink::new({ let mut bounds = SinkConfig::default(); bounds.max_records = 50_000; bounds.max_bytes = 256 << 20; bounds }));
     let s2 = Arc::clone(&sink);
     let n = Arc::new(node("load", move |a, _| a.with_decision_trace(s2)).await);
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -156,7 +156,7 @@ async fn by_hash_reads_under_load_never_make_a_decision_point_drop_a_record() {
 /// them, then the 5000th — the span a collector just exported — is served; the oldest are the ones let go, and counted.
 #[tokio::test]
 async fn the_index_keeps_the_newest_records_when_no_one_reads_between_them() {
-    let sink = Arc::new(DecisionSink::new(SinkConfig { max_records: 10_000, max_bytes: 64 << 20, ..SinkConfig::default() }));
+    let sink = Arc::new(DecisionSink::new({ let mut bounds = SinkConfig::default(); bounds.max_records = 10_000; bounds.max_bytes = 64 << 20; bounds }));
     let s2 = Arc::clone(&sink);
     let n = node("newest", move |a, _| a.with_decision_trace(s2)).await;
     for i in 0..5000 {
@@ -255,7 +255,7 @@ async fn not_found_names_what_the_counters_cannot_rule_out() {
     let absent = "ab".repeat(32);
     let path = format!("/gateway/records/decision/{absent}");
 
-    let sink = Arc::new(DecisionSink::new(SinkConfig { max_records: 2, ..SinkConfig::default() }));
+    let sink = Arc::new(DecisionSink::new({ let mut bounds = SinkConfig::default(); bounds.max_records = 2; bounds }));
     let s2 = Arc::clone(&sink);
     let n = node("nf", move |a, _| a.with_decision_trace(s2)).await;
     sink.record(decision(0)).unwrap();

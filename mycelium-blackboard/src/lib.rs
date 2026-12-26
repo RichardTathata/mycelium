@@ -257,7 +257,11 @@ pub enum BoardRole {
 }
 
 /// Board configuration.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `BoardConfig::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct BoardConfig {
     /// Namespace, e.g. `"microgrid"`. Must not contain `/`. Advertised as capability
     /// `blackboard`/`{ns}.primary`; RPC kinds are `blackboard.{ns}.claim` etc.

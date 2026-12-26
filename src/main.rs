@@ -420,7 +420,10 @@ fn declare_cli(args: Vec<String>) -> i32 {
         eprintln!("--poll-ms {poll_ms} is not shorter than a third of --lease-secs {lease_secs}: the declaration would lapse between heartbeats\n{USAGE}");
         return 2;
     }
-    let cfg = mycelium::declare::WatchConfig { gateway, token, project, interval_secs, lease_secs: watch.then_some(lease_secs) };
+    let mut cfg = mycelium::declare::WatchConfig::new(gateway, project);
+    cfg.token = token;
+    cfg.interval_secs = interval_secs;
+    cfg.lease_secs = watch.then_some(lease_secs);
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => { eprintln!("declare: {e}"); return 2; }
@@ -604,15 +607,23 @@ fn test_cli(args: Vec<String>) -> i32 {
             }
         }
     }
-    let mut check_opts = CheckOptions { revision: git_revision(&dir), ..CheckOptions::default() };
+    let mut check_opts = CheckOptions::default();
+    check_opts.revision = git_revision(&dir);
     if let Some(dir) = &schemas {
         match schema_ids(std::path::Path::new(dir)) {
             Ok(ids) => check_opts.known_schemas = Some(ids),
             Err(e) => { eprintln!("test: {e}"); return 2; }
         }
     }
+    let mut opts = Options::default();
+    opts.classes = classes;
+    opts.config = config;
+    opts.against = against;
+    opts.seed = seed;
+    opts.keep = keep;
+    opts.decisions = decisions;
     // Every node is built inside a runtime context of its own; the command itself needs none.
-    let report = match faults::run(&units, &artifacts, &check_opts, &Options { classes, config, against, seed, keep, decisions }) {
+    let report = match faults::run(&units, &artifacts, &check_opts, &opts) {
         Ok(r) => r,
         Err(Refused::WireCheck(r)) => {
             let r = *r;

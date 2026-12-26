@@ -613,7 +613,8 @@ mod tests {
     /// value (doc-coverage run 20, code gap 5).
     #[test]
     fn with_egress_takes_the_policy_by_reference_or_by_value() {
-        let policy = mycelium::EgressPolicy { allow_hosts: vec!["artifacts.internal".into()] };
+        let mut policy = mycelium::EgressPolicy::default();
+        policy.allow_hosts = vec!["artifacts.internal".into()];
         let _ = HttpLibrarySource::new("http://artifacts.internal").with_egress(&policy);
         let _ = HttpLibrarySource::new("http://artifacts.internal").with_egress(policy.clone());
     }
@@ -1021,7 +1022,7 @@ mod tests {
 
         // 127.0.0.1 is not in the allowlist → denied *before* dispatch.
         let gated = HttpLibrarySource::new(&base)
-            .with_egress(EgressPolicy { allow_hosts: vec!["library.allowed.example".into()] });
+            .with_egress({ let mut egress = EgressPolicy::default(); egress.allow_hosts = vec!["library.allowed.example".into()]; egress });
         let id = ArtifactId::of(b"x");
         let err = gated.fetch_remote(&id).await.expect_err("denied host errors");
         assert!(err.contains("egress policy denies"), "got: {err}");
@@ -1051,11 +1052,13 @@ mod tests {
         let _ = fetch(HttpLibrarySource::new(format!("http://localhost:{hop}"))).await;
         assert_eq!(hits.load(Ordering::SeqCst), 0, "no policy, no redirect");
 
-        let one = EgressPolicy { allow_hosts: vec!["localhost".into()] };
+        let mut one = EgressPolicy::default();
+        one.allow_hosts = vec!["localhost".into()];
         let _ = fetch(HttpLibrarySource::new(format!("http://localhost:{hop}")).with_egress(one)).await;
         assert_eq!(hits.load(Ordering::SeqCst), 0, "a denied hop is refused");
 
-        let both = EgressPolicy { allow_hosts: vec!["localhost".into(), "127.0.0.1".into()] };
+        let mut both = EgressPolicy::default();
+        both.allow_hosts = vec!["localhost".into(), "127.0.0.1".into()];
         let _ = fetch(HttpLibrarySource::new(format!("http://localhost:{hop}")).with_egress(both.clone())).await;
         assert!(hits.load(Ordering::SeqCst) > 0, "the plant: an allowed hop is followed");
 

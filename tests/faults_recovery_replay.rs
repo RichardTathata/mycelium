@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use mycelium::config::{OnUnreadable, PersistenceConfig, SyncMode};
+use mycelium::config::{PersistenceConfig, SyncMode};
 use mycelium::faults::{run_recovery_seamed, ClassState, Seamed};
 use mycelium::wire_check::Unit;
 use mycelium::GossipConfig;
@@ -39,7 +39,13 @@ fn units() -> Vec<Unit> {
 
 fn persisted(dir: &Path) -> GossipConfig {
     let mut cfg = GossipConfig::default();
-    cfg.persistence = Some(PersistenceConfig { base_path: dir.join("persist"), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(dir.join("persist"));
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
+    });
     cfg
 }
 

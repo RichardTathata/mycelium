@@ -191,7 +191,7 @@ async fn propose(State(s): State<Admin>, Json(req): Json<ProposeReq>) -> Json<Va
         .cluster_propose(
             &req.slot,
             Bytes::from(req.value.into_bytes()),
-            ConsensusConfig { safety_sensitive: req.safety_sensitive, ..ConsensusConfig::default() },
+            { let mut round = ConsensusConfig::default(); round.safety_sensitive = req.safety_sensitive; round },
         )
         .await;
     let committed = matches!(outcome, ConsensusResult::Committed { .. });
@@ -394,12 +394,12 @@ async fn run_node(role: &str) {
         cfg.require_identity_proofs = true;
         cfg.egress.allow_hosts = env_or("FED_EGRESS_HOSTS", "")
             .split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
-        cfg.persistence = Some(mycelium::PersistenceConfig {
-            base_path: std::path::PathBuf::from(env_or("FED_DATA_DIR", "/data")).join("kv"),
-            sync_mode: mycelium::SyncMode::Flush,
-            snapshot_wal_threshold: 1_000_000,
-            snapshot_interval_secs: 3_600,
-            on_unreadable: Default::default(),
+        cfg.persistence = Some({
+            let mut persistence = mycelium::PersistenceConfig::new(std::path::PathBuf::from(env_or("FED_DATA_DIR", "/data")).join("kv"));
+            persistence.sync_mode = mycelium::SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 1_000_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
         cfg.consensus_require_electorate = true;
     } else {
@@ -423,7 +423,10 @@ async fn run_node(role: &str) {
                 // Bodies bound into the credential and a per-partner slot count (`fed.body_bound`,
                 // `fed.partner_slots`); the dev posture keeps the defaults.
                 if secure {
-                    CallPolicy { require_body_binding: true, max_in_flight_per_partner: 4, ..CallPolicy::default() }
+                    let mut calls = CallPolicy::default();
+                    calls.require_body_binding = true;
+                    calls.max_in_flight_per_partner = 4;
+                    calls
                 } else {
                     CallPolicy::default()
                 },

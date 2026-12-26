@@ -73,12 +73,10 @@ fn echo_template() -> PromptTemplate {
 
 /// The advertised profile for `model` — the metadata half of the served skill.
 fn echo_profile(model: &str) -> ModelProfile {
-    ModelProfile {
-        model: model.to_string(),
-        ctx_window: Some(8192),
-        family: Some("echo".into()),
-        extra: Vec::new(),
-    }
+    let mut profile = ModelProfile::new(model.to_string());
+    profile.ctx_window = Some(8192);
+    profile.family = Some("echo".into());
+    profile
 }
 
 /// KV key under which node A advertises the artifact blob id for `model` (hex).

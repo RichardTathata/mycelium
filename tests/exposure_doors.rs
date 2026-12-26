@@ -94,13 +94,19 @@ async fn node_with(tag: &str, policy: Option<ExposurePolicy>, evaluator: Referen
     agent.with_exposure_source(Arc::new(Fixed(Mutex::new(vec![source]))));
     let ts = TupleSpace::new(
         Arc::clone(&agent),
-        TupleConfig { namespace: Arc::from("work"), role: TupleRole::Primary, persist: false, ..Default::default() },
+        { let mut tuples = TupleConfig::default(); tuples.namespace = Arc::from("work"); tuples.role = TupleRole::Primary; tuples.persist = false; tuples },
     )
     .await
     .unwrap();
     let bb = Blackboard::new(
         Arc::clone(&agent),
-        BoardConfig { namespace: Arc::from("board"), role: BoardRole::Primary, persist: false, ..Default::default() },
+        {
+            let mut board_cfg = BoardConfig::default();
+            board_cfg.namespace = Arc::from("board");
+            board_cfg.role = BoardRole::Primary;
+            board_cfg.persist = false;
+            board_cfg
+        },
     )
     .await
     .unwrap();

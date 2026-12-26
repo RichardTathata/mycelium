@@ -270,7 +270,7 @@ check:
 	python3 scripts/test-check-no-history.py                     # …and each planted pattern fails it; allowed forms, exempt paths, code and untouched lines pass
 	python3 scripts/check-lock-order.py && python3 scripts/test-check-lock-order.py     # every library lock has a lock-order row and every row a lock; planted faults fail
 	python3 scripts/check-identifiers.py && python3 scripts/test-check-identifiers.py   # every code name a wiki page cites is in the code (baselined misses reported); planted faults fail
-	python3 scripts/check-signature-sites.py --text && python3 scripts/test-check-signature-sites.py  # nothing in Python, TypeScript or shell signs outside its baselined sites; planted sites fail (the Rust half: check-full)
+	python3 scripts/check-signature-sites.py --base origin/main && python3 scripts/check-signature-sites.py --text && python3 scripts/test-check-signature-sites.py  # nothing in Python, TypeScript or shell signs outside its baselined sites; planted sites fail (the Rust half: check-full)
 	python3 scripts/check-pilot-kit.py                           # the pilot kit (Y10): the matrix's doctor-line table covers the catalogue, the report has a section per exercised guarantee
 	$(MAKE) doc-check                                            # rustdoc, warnings denied, for each crate made clean so far
 

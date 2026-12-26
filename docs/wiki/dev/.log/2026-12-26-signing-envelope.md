@@ -12,3 +12,9 @@
 - **No lint had reached** the root examples, `examples/coop` or `templates/`: the new job is the first, for this one lint.
 - Vectors: `tests/fixtures/sig-v3/`, signed by OpenSSL 3.6 with no Mycelium code. CI's Node 20 cannot check ML-DSA, so the
   TypeScript test checks a pair's Ed25519 half there; Rust and Python check both.
+- **After review:** P-256 has two values of `s` that verify, so the low one is made and the other refused; an Ed25519 key
+  with a part of small order is refused when read. The public functions are tied to OpenSSL's vectors, scope by scope: a
+  function that writes the wrong scope agrees with itself, so signing and verifying a record is not a test of it.
+- **Clippy matches a method by its trait**, so each trait of the `signature` crate is a line of its own in the list, and so
+  is every digest, algorithm and context form of ring and aws-lc-rs. `rcgen` 0.14 added one: `KeyPair`, which holds the CA key, signs any
+  bytes through `rcgen::SigningKey`. The self-test plants eighteen.

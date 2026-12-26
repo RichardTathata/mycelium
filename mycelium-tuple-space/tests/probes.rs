@@ -18,15 +18,16 @@ async fn shutdown_flushes_wal_and_restart_recovers() {
     let wal = std::env::temp_dir().join(format!("mts-probe-{}.wal", std::process::id()));
     let _ = std::fs::remove_file(&wal);
 
-    let ts_cfg = |role| TupleConfig {
-        namespace: Arc::from("probe"),
-        role,
-        persist: true,
-        wal_path: wal.clone(),
+    let ts_cfg = |role| {
+        let mut tuples = TupleConfig::default();
+        tuples.namespace = Arc::from("probe");
+        tuples.role = role;
+        tuples.persist = true;
+        tuples.wal_path = wal.clone();
         // Low checkpoint threshold exercises the periodic sync path too.
-        checkpoint_every: 4,
-        cap_refresh: Duration::from_millis(300),
-        ..Default::default()
+        tuples.checkpoint_every = 4;
+        tuples.cap_refresh = Duration::from_millis(300);
+        tuples
     };
 
     // ── Generation 1: traffic, then shutdown with items in every state ──────

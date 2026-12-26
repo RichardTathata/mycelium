@@ -164,7 +164,8 @@ The wiki has a genuinely different operational model: a **node-independent store
     `Wiki::erase_page(page, label)` on the curator node (curator-local by design — no mesh RPC, no
     gateway route): it removes the page from the system of record (`WikiStore::remove_page`),
     after which you run the mirror step above.
-  - Config: `GitMirrorConfig { dir, branch, remote, egress, author_name, author_email }`; zero new
+  - Config: `GitMirrorConfig::default()`, then assign `dir`, `branch`, `remote`, `egress`, `author_name`,
+    `author_email`; zero new
     dependencies (shells to the `git` CLI — install git on the curator node). Design + the rejected
     git-as-datastore alternative: [`docs/design/wiki-git-store.md`](../design/wiki-git-store.md).
 - **Git-as-truth deployments (`GitStore`, feature `git-store`) — envelope-gated.** Only for corpora

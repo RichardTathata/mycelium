@@ -57,7 +57,11 @@ fn a_report_generated_now_validates_and_a_shape_change_would_not() {
         if artifacts.is_some_and(|a| !Path::new(a).is_dir()) {
             continue; // a fixture from a branch not yet merged (the proposed library, F2)
         }
-        let r = check(&load_units(units), &artifacts.map(load_artifacts).unwrap_or_default(), &CheckOptions { revision: Some("test".into()), ..Default::default() });
+        let r = check(&load_units(units), &artifacts.map(load_artifacts).unwrap_or_default(), &{
+            let mut check = CheckOptions::default();
+            check.revision = Some("test".into());
+            check
+        });
         let doc = serde_json::to_value(&r).unwrap();
         let errs = errors(&v, &doc);
         assert!(errs.is_empty(), "{units}: {errs:#?}");

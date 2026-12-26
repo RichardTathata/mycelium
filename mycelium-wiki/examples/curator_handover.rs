@@ -144,7 +144,8 @@ fn main() {
         kind: EntryKind::Conclusion,
         text: "the supplier list should be reviewed before anything is ordered".into(),
     });
-    let rules = IncumbencyRules { max_consecutive_terms: Some(1), ..IncumbencyRules::default() };
+    let mut rules = IncumbencyRules::default();
+    rules.max_consecutive_terms = Some(1);
     let term = |n: u64, who: &str, prev: Option<&str>| ChainedTerm {
         record: TermRecord { holder: pid(who), term: tid(&format!("term-{n}")), started_ms: n * 10, ended_ms: n * 10 + 9 },
         previous: prev.map(tid),

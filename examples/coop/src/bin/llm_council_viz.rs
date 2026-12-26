@@ -320,12 +320,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     let buf_ts = TupleSpace::new(
         Arc::clone(&buffer.agent),
-        TupleConfig {
-            namespace: Arc::clone(&ns),
-            role: TupleRole::Primary,
-            persist: false,
-            ..Default::default()
-        },
+        { let mut tuples = TupleConfig::default(); tuples.namespace = Arc::clone(&ns); tuples.role = TupleRole::Primary; tuples.persist = false; tuples },
     )
     .await?;
     let seed = buffer.gossip_port;
@@ -357,12 +352,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         async move {
             TupleSpace::new(
                 a,
-                TupleConfig {
-                    namespace: ns,
-                    role: TupleRole::Client,
-                    persist: false,
-                    ..Default::default()
-                },
+                { let mut tuples = TupleConfig::default(); tuples.namespace = ns; tuples.role = TupleRole::Client; tuples.persist = false; tuples },
             )
             .await
         }

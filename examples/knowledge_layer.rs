@@ -84,7 +84,9 @@ fn main() {
     println!("3. two independent labs ASSESS it — judgements, with authors\n");
 
     // ---- 4. A reader resolves, with its own policy.
-    let policy = ReaderPolicy { min_supporting: 2, min_independent: 2, ..Default::default() };
+    let mut policy = ReaderPolicy::default();
+    policy.min_supporting = 2;
+    policy.min_independent = 2;
     let verdict = classify(&store, &release, &provider, &policy, 1_300);
     println!("== A reader resolves ==");
     println!("policy: 2 supporting, 2 independent");
@@ -95,12 +97,10 @@ fn main() {
     let mut group = BTreeSet::new();
     group.insert(issuer("fen-field-lab"));
     group.insert(issuer("broads-soil-trust"));
-    let informed = ReaderPolicy {
-        min_supporting: 2,
-        min_independent: 2,
-        control_groups: vec![group],
-        ..Default::default()
-    };
+    let mut informed = ReaderPolicy::default();
+    informed.min_supporting = 2;
+    informed.min_independent = 2;
+    informed.control_groups = vec![group];
     let verdict = classify(&store, &release, &provider, &informed, 1_300);
     println!("== The same records; the reader has learned the two labs share a funder ==");
     println!("verdict: {verdict:?}");

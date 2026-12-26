@@ -3011,12 +3011,18 @@ async fn a_sealed_record_signed_by_a_revoked_key_is_not_exempt() {
 #[cfg(all(feature = "tls", feature = "compliance", unix))]
 #[tokio::test]
 async fn a_revocation_still_filters_after_the_verifier_restarts() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use crate::config::{PersistenceConfig, SyncMode};
     let base = std::env::temp_dir().join(format!("myc-rev-restart-{}-{}", std::process::id(), alloc_port()));
     let _ = std::fs::remove_dir_all(&base);
     let data = base.join("data");
     let (a, b, c, nb, nc, dir) = three_signed_nodes_with("rev-restart", false, |cfg, _| {
-        cfg.persistence = Some(PersistenceConfig { base_path: data.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(data.clone());
+            persistence.sync_mode = SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 1_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
+        });
     }).await;
     let k0_sk = c.task_ctx.tls.get().unwrap().signing_key();
     let k0 = k0_sk.verifying_key().to_bytes();
@@ -3242,8 +3248,12 @@ async fn plant_lands(c: &GossipAgent, b: &GossipAgent, key: &str) -> bool {
 
 #[cfg(all(feature = "tls", feature = "compliance", unix))]
 fn persisted(base: &std::path::Path) -> crate::config::PersistenceConfig {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
-    PersistenceConfig { base_path: base.to_path_buf(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse }
+    use crate::config::{PersistenceConfig, SyncMode};
+    let mut persistence = PersistenceConfig::new(base.to_path_buf());
+    persistence.sync_mode = SyncMode::Flush;
+    persistence.snapshot_wal_threshold = 1_000;
+    persistence.snapshot_interval_secs = 3_600;
+    persistence
 }
 
 /// Restart `b` over its own configuration and wait for it to have a peer again.
@@ -3593,7 +3603,7 @@ async fn an_owner_republishes_its_overwritten_certificate_record() {
 #[cfg(all(feature = "compliance", unix))]
 #[tokio::test]
 async fn an_audit_chain_sealed_under_a_key_without_a_certificate_record_survives_restarts() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode, TlsConfig};
+    use crate::config::{PersistenceConfig, SyncMode, TlsConfig};
     use crate::{AuditAction, AuditOutcome};
     let port = alloc_port();
     let id = NodeId::new("127.0.0.1", port).unwrap();
@@ -3606,7 +3616,13 @@ async fn an_audit_chain_sealed_under_a_key_without_a_certificate_record_survives
         tls.auto_cert_dir = base.join("certs");
         tls
     });
-    cfg.persistence = Some(PersistenceConfig { base_path: base.join("data"), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(base.join("data"));
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
+    });
     let a = GossipAgent::new(id.clone(), cfg.clone());
     a.start().await.unwrap();
     let k0 = a.identity_public_key().unwrap();
@@ -3693,7 +3709,7 @@ async fn a_revoked_key_restored_at_its_node_does_not_regain_trust_at_a_peer() {
 #[cfg(all(feature = "compliance", unix))]
 #[tokio::test]
 async fn a_node_whose_key_pem_names_a_retired_key_refuses_to_start() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode, TlsConfig};
+    use crate::config::{PersistenceConfig, SyncMode, TlsConfig};
     let port = alloc_port();
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let base = std::env::temp_dir().join(format!("myc-q4-keypem-{port}"));
@@ -3709,7 +3725,13 @@ async fn a_node_whose_key_pem_names_a_retired_key_refuses_to_start() {
         tls.key_pem = Some(base.join("k0.pem"));
         tls
     });
-    cfg.persistence = Some(PersistenceConfig { base_path: base.join("data"), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(base.join("data"));
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
+    });
     let a = GossipAgent::new(id.clone(), cfg.clone());
     a.start().await.unwrap();
     assert_eq!(a.identity_public_key(), Some(k0_sk.verifying_key().to_bytes()));
@@ -3948,7 +3970,7 @@ async fn a_thiefs_revocation_judged_before_the_successors_certificate_does_not_l
 #[cfg(all(feature = "tls", unix))]
 #[tokio::test]
 async fn a_planted_record_does_not_refuse_a_start_whose_own_certificate_record_is_missing() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode, TlsConfig};
+    use crate::config::{PersistenceConfig, SyncMode, TlsConfig};
     let port = alloc_port();
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let base = std::env::temp_dir().join(format!("myc-q5-plant-{port}"));
@@ -3960,7 +3982,13 @@ async fn a_planted_record_does_not_refuse_a_start_whose_own_certificate_record_i
         tls.auto_cert_dir = base.join("certs");
         tls
     });
-    cfg.persistence = Some(PersistenceConfig { base_path: base.join("data"), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(base.join("data"));
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
+    });
     let a = GossipAgent::new(id.clone(), cfg.clone());
     a.start().await.unwrap();
     let k0_sk = a.task_ctx.tls.get().unwrap().signing_key();
@@ -4046,7 +4074,7 @@ async fn a_raw_identity_value_a_member_writes_does_not_enter_the_owners_history(
 #[cfg(all(feature = "compliance", unix))]
 #[tokio::test]
 async fn an_audit_genesis_survives_an_upgrade_after_an_old_version_rotation() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode, TlsConfig};
+    use crate::config::{PersistenceConfig, SyncMode, TlsConfig};
     use crate::{audit_key, AuditAction, AuditOutcome, AuditRecord, SignedAuditRecord};
     let port = alloc_port();
     let id = NodeId::new("127.0.0.1", port).unwrap();
@@ -4059,7 +4087,13 @@ async fn an_audit_genesis_survives_an_upgrade_after_an_old_version_rotation() {
         tls.auto_cert_dir = base.join("certs");
         tls
     });
-    cfg.persistence = Some(PersistenceConfig { base_path: base.join("data"), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(base.join("data"));
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
+    });
     let a = GossipAgent::new(id.clone(), cfg.clone());
     a.start().await.unwrap();
     let k0 = a.identity_public_key().unwrap();
@@ -4136,7 +4170,7 @@ async fn two_compromise_rotations_learned_out_of_order_leave_the_oldest_key_revo
 /// A persisted, gateway-fronted single node for the audit tests: `(id, cfg, base, http_port)`.
 #[cfg(all(feature = "compliance", unix))]
 fn audit_test_node(tag: &str) -> (NodeId, GossipConfig, std::path::PathBuf, u16) {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode, TlsConfig};
+    use crate::config::{PersistenceConfig, SyncMode, TlsConfig};
     let port = alloc_port();
     let http_port = alloc_port();
     let id = NodeId::new("127.0.0.1", port).unwrap();
@@ -4145,13 +4179,19 @@ fn audit_test_node(tag: &str) -> (NodeId, GossipConfig, std::path::PathBuf, u16)
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
     cfg.http_port = Some(http_port);
-    cfg.gateway_scoped_tokens = vec![crate::GatewayToken { token: "auditor".into(), scopes: vec!["audit:read".into()] }];
+    cfg.gateway_scoped_tokens = vec![crate::GatewayToken::new("auditor", vec!["audit:read".into()])];
     cfg.tls = Some({
         let mut tls = TlsConfig::default();
         tls.auto_cert_dir = base.join("certs");
         tls
     });
-    cfg.persistence = Some(PersistenceConfig { base_path: base.join("data"), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(base.join("data"));
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
+    });
     (id, cfg, base, http_port)
 }
 
@@ -9037,7 +9077,7 @@ async fn probe_a_family_wildcard_scope_refuses_to_start_not_just_to_validate() {
     let port = alloc_port();
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
-    cfg.gateway_scoped_tokens = vec![crate::GatewayToken { token: "t".into(), scopes: vec!["llm:*".into()] }];
+    cfg.gateway_scoped_tokens = vec![crate::GatewayToken::new("t", vec!["llm:*".into()])];
     let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
     match agent.start().await {
         Err(crate::error::GossipError::InvalidField { field, reason }) => {
@@ -10417,7 +10457,7 @@ async fn test_ws2_audit_chain_writes_and_verifies_on_a_node() {
 #[cfg(all(feature = "compliance", unix))]
 #[tokio::test]
 async fn the_audit_chain_head_is_recovered_from_persistence_at_restart() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode, TlsConfig};
+    use crate::config::{PersistenceConfig, SyncMode, TlsConfig};
     use crate::{audit_stream_prefix, verify_stream_from_genesis, AuditAction, AuditOutcome, SignedAuditRecord};
 
     let port = alloc_port();
@@ -10431,7 +10471,13 @@ async fn the_audit_chain_head_is_recovered_from_persistence_at_restart() {
         tls.auto_cert_dir = base.join("certs");
         tls
     });
-    cfg.persistence = Some(PersistenceConfig { base_path: base.join("data"), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(base.join("data"));
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
+    });
 
     let stream = |a: &GossipAgent| -> Vec<SignedAuditRecord> {
         let mut entries = a.kv().scan_prefix(&audit_stream_prefix(&id));
@@ -10472,7 +10518,7 @@ async fn the_audit_chain_head_is_recovered_from_persistence_at_restart() {
 #[cfg(all(feature = "compliance", unix))]
 #[tokio::test]
 async fn a_forged_record_in_the_persisted_audit_stream_does_not_seed_the_chain_head() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode, TlsConfig};
+    use crate::config::{PersistenceConfig, SyncMode, TlsConfig};
     use crate::{audit_key, audit_stream_prefix, AuditAction, AuditOutcome, AuditRecord, SignedAuditRecord};
 
     let port = alloc_port();
@@ -10486,7 +10532,13 @@ async fn a_forged_record_in_the_persisted_audit_stream_does_not_seed_the_chain_h
         tls.auto_cert_dir = base.join("certs");
         tls
     });
-    cfg.persistence = Some(PersistenceConfig { base_path: base.join("data"), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(base.join("data"));
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
+    });
 
     let a = GossipAgent::new(id.clone(), cfg.clone());
     a.start().await.unwrap();
@@ -10782,11 +10834,13 @@ async fn test_ws3_data_at_rest_cipher_encrypts_wal_and_round_trips() {
     let mk = || {
         let mut cfg = GossipConfig::default();
         cfg.bind_port = port;
-        cfg.persistence = Some(PersistenceConfig {
-            base_path: base.clone(),
-            sync_mode: SyncMode::Flush,
-            snapshot_wal_threshold: 1_000_000, // keep data in wal.bin, no auto-snapshot
-            snapshot_interval_secs: 3_600, on_unreadable: Default::default(),
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(base.clone());
+            persistence.sync_mode = SyncMode::Flush;
+            // keep data in wal.bin, no auto-snapshot
+            persistence.snapshot_wal_threshold = 1_000_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
         GossipAgent::new(id.clone(), cfg)
     };
@@ -11009,7 +11063,7 @@ async fn an_audit_sink_without_tls_refuses_the_start() {
 /// `enforced` for a node writing plaintext.
 #[tokio::test]
 async fn a_cipher_attached_after_start_is_rejected_and_the_report_says_so() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use crate::config::{PersistenceConfig, SyncMode};
     struct Xor;
     impl crate::DataAtRestCipher for Xor {
         fn encrypt(&self, b: &[u8]) -> Vec<u8> { b.iter().map(|x| x ^ 0x5A).collect() }
@@ -11020,7 +11074,12 @@ async fn a_cipher_attached_after_start_is_rejected_and_the_report_says_so() {
     let _ = std::fs::remove_dir_all(&base);
     let mut cfg = GossipConfig::auto();
     cfg.bind_port = port;
-    cfg.persistence = Some(PersistenceConfig { base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 10, snapshot_interval_secs: 300, on_unreadable: OnUnreadable::Refuse });
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(base.clone());
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 10;
+        persistence
+    });
     let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
     a.start().await.unwrap();
     a.with_data_at_rest_cipher(Arc::new(Xor));
@@ -11048,7 +11107,12 @@ async fn a_node_refuses_to_start_over_an_unreadable_snapshot_unless_told_to_quar
     std::fs::write(dir.join("snapshot.bin"), b"this is not a snapshot").unwrap();
     let mut cfg = GossipConfig::auto();
     cfg.bind_port = port;
-    cfg.persistence = Some(PersistenceConfig { base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 10, snapshot_interval_secs: 300, on_unreadable: OnUnreadable::Refuse });
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(base.clone());
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 10;
+        persistence
+    });
 
     let a = GossipAgent::new(id.clone(), cfg.clone());
     let e = a.start().await.expect_err("an unreadable snapshot must refuse the start");
@@ -11075,8 +11139,12 @@ async fn a_node_refuses_to_start_over_an_unreadable_snapshot_unless_told_to_quar
 /// small thresholds.
 #[cfg(unix)]
 fn r2_persistence(base: &std::path::Path) -> crate::config::PersistenceConfig {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
-    PersistenceConfig { base_path: base.to_path_buf(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse }
+    use crate::config::{PersistenceConfig, SyncMode};
+    let mut persistence = PersistenceConfig::new(base.to_path_buf());
+    persistence.sync_mode = SyncMode::Flush;
+    persistence.snapshot_wal_threshold = 1_000;
+    persistence.snapshot_interval_secs = 3_600;
+    persistence
 }
 
 /// **Realignment repairs R2 (the review's F01), the pin.** A torn WAL tail is repaired by the
@@ -11487,9 +11555,12 @@ async fn a_commit_whose_wal_refuses_the_decision_is_failed_at_every_door() {
         ca.http_port = Some(http);
         ca.bootstrap_peers = vec![ib.clone()];
         ca.health_check_max_jitter_ms = 50;
-        ca.persistence = Some(PersistenceConfig {
-            base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000_000,
-            snapshot_interval_secs: 3_600, on_unreadable: Default::default(),
+        ca.persistence = Some({
+            let mut persistence = PersistenceConfig::new(base.clone());
+            persistence.sync_mode = SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 1_000_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
         let mut cb = GossipConfig::default();
         cb.bind_port = pb;
@@ -11593,7 +11664,7 @@ async fn an_identical_reproposal_is_already_decided_not_superseded() {
 #[tokio::test]
 #[cfg(feature = "consensus")]
 async fn a_commit_receipt_on_disk_survives_a_restart() {
-    use crate::{ConsensusConfig, LocalDurability, PersistenceConfig, SyncMode};
+    use crate::{ConsensusConfig, LocalDurability, PersistenceConfig};
 
     let port = alloc_port();
     let id = NodeId::new("127.0.0.1", port).unwrap();
@@ -11602,11 +11673,12 @@ async fn a_commit_receipt_on_disk_survives_a_restart() {
     let mk = || {
         let mut cfg = GossipConfig::default();
         cfg.bind_port = port;
-        cfg.persistence = Some(PersistenceConfig {
-            base_path: base.clone(),
-            sync_mode: SyncMode::Async, // append_sync must force the fsync here
-            snapshot_wal_threshold: 1_000_000,
-            snapshot_interval_secs: 3_600, on_unreadable: Default::default(),
+        cfg.persistence = Some({
+            // append_sync must force the fsync here
+            let mut persistence = PersistenceConfig::new(base.clone());
+            persistence.snapshot_wal_threshold = 1_000_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
         GossipAgent::new(id.clone(), cfg)
     };
@@ -12218,7 +12290,8 @@ fn hot_timing_setters_refuse_what_validate_refuses() {
 #[cfg(feature = "llm")]
 #[test]
 fn every_with_egress_takes_the_policy_by_reference_or_by_value() {
-    let policy = crate::config::EgressPolicy { allow_hosts: vec!["llm.internal".into()] };
+    let mut policy = crate::config::EgressPolicy::default();
+    policy.allow_hosts = vec!["llm.internal".into()];
     let _ = crate::OpenAiBackend::new("http://llm.internal/v1", "", "m").with_egress(&policy);
     let _ = crate::OpenAiBackend::new("http://llm.internal/v1", "", "m").with_egress(policy.clone());
 }
@@ -13303,11 +13376,12 @@ async fn gateway_consistent_set_answers_local_durability_and_no_persisted_bool()
         let mut cfg = GossipConfig::default();
         cfg.bind_port = gossip_port;
         cfg.http_port = Some(http_port);
-        cfg.persistence = (expected_tag == "on_disk").then(|| PersistenceConfig {
-            base_path: base.clone(),
-            sync_mode: SyncMode::Flush,
-            snapshot_wal_threshold: 1_000_000,
-            snapshot_interval_secs: 3_600, on_unreadable: Default::default(),
+        cfg.persistence = (expected_tag == "on_disk").then(|| {
+            let mut persistence = PersistenceConfig::new(base.clone());
+            persistence.sync_mode = SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 1_000_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
         let agent = GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg);
         agent.start().await.expect("start");
@@ -13399,11 +13473,12 @@ mod receipt_tests {
         let base = std::env::temp_dir().join(format!("myc-receipt-{tag}-{}", alloc_port()));
         let _ = std::fs::remove_dir_all(&base);
         (
-            PersistenceConfig {
-                base_path: base.clone(),
-                sync_mode,
-                snapshot_wal_threshold: 1_000_000,
-                snapshot_interval_secs: 3_600, on_unreadable: Default::default(),
+            {
+                let mut persistence = PersistenceConfig::new(base.clone());
+                persistence.sync_mode = sync_mode;
+                persistence.snapshot_wal_threshold = 1_000_000;
+                persistence.snapshot_interval_secs = 3_600;
+                persistence
             },
             base,
         )
@@ -16580,8 +16655,8 @@ mod federation_gateway_verbs {
         cfg.http_port = Some(http_port);
         cfg.health_check_max_jitter_ms = 50;
         cfg.gateway_named_tokens = vec![
-            crate::GatewayNamedToken { name: "viewer".into(), token: "look".into(), scopes: vec!["federation:read".into()] },
-            crate::GatewayNamedToken { name: "caller".into(), token: "act".into(), scopes: vec!["federation:invoke".into()] },
+            crate::GatewayNamedToken::new("viewer", "look", vec!["federation:read".into()]),
+            crate::GatewayNamedToken::new("caller", "act", vec!["federation:invoke".into()]),
         ];
         let b = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg)
             .with_federation_clients([client]);
@@ -17304,7 +17379,7 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
     });
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens =
-        vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+        vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a());
     let me = agent.node_id().clone();
     let resource = format!("skill:depot/dispatch@{me}");
@@ -17498,7 +17573,7 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
         tls
     });
     cfg.gateway_identity_issuer = Some("gw".into());
-    cfg.gateway_named_tokens = vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+    cfg.gateway_named_tokens = vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a());
     let me = agent.node_id().clone();
     let elsewhere = NodeId::new("127.0.0.1", 9).unwrap();
@@ -17701,7 +17776,7 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
         tls
     });
     cfg.gateway_identity_issuer = Some("gw".into());
-    cfg.gateway_named_tokens = vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+    cfg.gateway_named_tokens = vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
     // A client for `b.example` that never connected: its link is down, so `call_as` refuses before sending.
     let client = Arc::new(FederationClient::new(
         DomainId::new("a.example").unwrap(),
@@ -17824,7 +17899,7 @@ async fn raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
         tls
     });
     cfg.gateway_identity_issuer = Some("gw".into());
-    cfg.gateway_named_tokens = vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+    cfg.gateway_named_tokens = vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     let me = agent.node_id().to_string();
     let elsewhere = NodeId::new("127.0.0.1", 9).unwrap().to_string();
@@ -18001,7 +18076,7 @@ impl GrantNode {
             tls
         });
         cfg.gateway_identity_issuer = Some("gw".into());
-        cfg.gateway_named_tokens = vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+        cfg.gateway_named_tokens = vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
         let mut evaluator = ReferenceEvaluator::new("rev-grant-node").with_catalogue("cat-grant-node", "1");
         for (op, resource) in rules {
@@ -18552,7 +18627,7 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
     });
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens =
-        vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+        vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a());
     let me = agent.node_id().clone();
     let resource = format!("skill:depot/dispatch@{me}");
@@ -18805,7 +18880,7 @@ async fn c7_node(federation: bool) -> C7Node {
     });
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens =
-        vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+        vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
     cfg.protected_rpc_kinds = vec!["depot.custom".into()];
     let me = NodeId::new("127.0.0.1", gossip_port).unwrap();
     let mut agent = GossipAgent::new(me.clone(), cfg).with_a2a();
@@ -19508,6 +19583,8 @@ mod member_removal {
         assert!(poll(|| a.peers().contains(&node_b) && b.peers().contains(&node_a)).await, "the pair failed to peer");
         // B's identity key, from B itself: what A has gossiped of it is not what this test is about.
         let key_b = b.identity_public_key().expect("B has an identity key");
+        // B refuses a write of A until it has judged A's certificate record.
+        assert!(poll(|| !b.task_ctx.trusted_keys(&node_a).is_empty()).await, "B never trusted A's key");
         // The channel works before the removal, so the silence after it is the removal's.
         let _ = a.kv().set("c5w/before", b"a".to_vec());
         assert!(poll(|| b.kv().get("c5w/before").is_some()).await, "A's write never reached B before the removal");
@@ -19552,9 +19629,9 @@ async fn a_token_table_this_build_cannot_enforce_refuses_to_start() {
         cfg.http_port = Some(alloc_port());
         if named {
             cfg.gateway_named_tokens =
-                vec![GatewayNamedToken { name: "ops".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+                vec![GatewayNamedToken::new("ops", "s3cret", vec!["*".into()])];
         } else {
-            cfg.gateway_scoped_tokens = vec![GatewayToken { token: "s3cret".into(), scopes: vec!["*".into()] }];
+            cfg.gateway_scoped_tokens = vec![GatewayToken::new("s3cret", vec!["*".into()])];
         }
         let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
         let started = agent.start().await;
@@ -19627,7 +19704,7 @@ async fn an_exposed_gateway_with_no_credential_refuses_to_start() {
         cfg.http_addr = addr.to_string();
         cfg.gateway_auth_token = token.map(String::from);
         if blank_table {
-            cfg.gateway_scoped_tokens = vec![crate::GatewayToken { token: String::new(), scopes: vec!["*".into()] }];
+            cfg.gateway_scoped_tokens = vec![crate::GatewayToken::new(String::new(), vec!["*".into()])];
         }
         let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
         match agent.start().await {
@@ -19989,11 +20066,12 @@ async fn a_node_providing_every_requirement_starts_under_the_secure_profile() {
     cfg.gateway_auth_token = Some("s3cret".into());
     cfg.require_identity_proofs = true;
     cfg.egress.allow_hosts = vec!["idp.coop.example".into()];
-    cfg.persistence = Some(PersistenceConfig {
-        base_path: root.join("data"),
-        sync_mode: SyncMode::Flush,
-        snapshot_wal_threshold: 1_000_000,
-        snapshot_interval_secs: 3_600, on_unreadable: Default::default(),
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(root.join("data"));
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
     });
     // Rev 3 requires `cons.safety_profile`: an exclusive outcome is decided only by an electorate group.
     cfg.consensus_require_electorate = true;
@@ -20134,11 +20212,12 @@ async fn secure_node_under(profile: &str, tag: &str, federated: bool) -> (Gossip
     cfg.gateway_auth_token = Some("s3cret".into());
     cfg.require_identity_proofs = true;
     cfg.egress.allow_hosts = vec!["idp.coop.example".into(), "beta.example".into()];
-    cfg.persistence = Some(PersistenceConfig {
-        base_path: root.join("data"),
-        sync_mode: SyncMode::Flush,
-        snapshot_wal_threshold: 1_000_000,
-        snapshot_interval_secs: 3_600, on_unreadable: Default::default(),
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(root.join("data"));
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
     });
     cfg.consensus_require_electorate = true;
     cfg.profile = Some(profile.into());
@@ -20378,7 +20457,7 @@ async fn a_federation_client_refuses_an_endpoint_the_egress_policy_denies() {
         vec![GatewayEndpoint { id: "gw".into(), base_url: format!("http://127.0.0.1:{port}") }],
         1, Duration::from_secs(30),
     // By reference, as `agent.egress_policy()` hands it (doc-coverage run 20, code gap 5).
-    ).with_egress(&crate::EgressPolicy { allow_hosts: vec!["partner.example".into()] });
+    ).with_egress(&{ let mut egress = crate::EgressPolicy::default(); egress.allow_hosts = vec!["partner.example".into()]; egress });
     let r = client.connect().await;
     assert!(matches!(r, Err(ClientError::Egress { .. })), "{r:?}");
     assert_eq!(client.link_state(), LinkState::Down);
@@ -20408,7 +20487,7 @@ async fn a_federation_client_refuses_an_endpoint_the_egress_policy_denies() {
 /// **empty** store keeps the same config with `fresh = false` and the directory removed by the test.
 #[cfg(feature = "consensus")]
 fn electorate_cfg(port: u16, peers: Vec<NodeId>, fresh: bool) -> GossipConfig {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use crate::config::{PersistenceConfig, SyncMode};
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
     cfg.bootstrap_peers = peers;
@@ -20420,9 +20499,12 @@ fn electorate_cfg(port: u16, peers: Vec<NodeId>, fresh: bool) -> GossipConfig {
     cfg.reconnect_backoff_secs = 1;
     let base = std::env::temp_dir().join(format!("mycelium-electorate-{port}"));
     if fresh { let _ = std::fs::remove_dir_all(&base); }
-    cfg.persistence = Some(PersistenceConfig {
-        base_path: base, sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600,
-        on_unreadable: OnUnreadable::Refuse,
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(base);
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
     });
     cfg
 }
@@ -20789,9 +20871,12 @@ async fn the_governor_and_the_watcher_leave_an_electorate_group_alone() {
     // An electorate member must configure `[persistence]` (`acceptor_guard`, detection 1).
     let base = std::env::temp_dir().join(format!("mycelium-electorate-{port}"));
     let _ = std::fs::remove_dir_all(&base);
-    cfg.persistence = Some(crate::config::PersistenceConfig {
-        base_path: base, sync_mode: crate::config::SyncMode::Flush, snapshot_wal_threshold: 1_000,
-        snapshot_interval_secs: 3_600, on_unreadable: crate::config::OnUnreadable::Refuse,
+    cfg.persistence = Some({
+        let mut persistence = crate::config::PersistenceConfig::new(base);
+        persistence.sync_mode = crate::config::SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
     });
     let a = GossipAgent::new(id.clone(), cfg);
     a.start().await.unwrap();
@@ -22320,11 +22405,13 @@ async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_reti
 #[cfg(feature = "consensus")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_completion_stands_as_proof_when_the_predecessor_is_gone_and_the_successor_crashed() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use crate::config::PersistenceConfig;
     let base = std::env::temp_dir().join(format!("mycelium-migration-crash-{}-{}", std::process::id(), alloc_port()));
-    let persistence = |port: u16| PersistenceConfig {
-        base_path: base.join(port.to_string()), sync_mode: SyncMode::Async, snapshot_wal_threshold: 100_000,
-        snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse,
+    let persistence = |port: u16| {
+        let mut persistence = PersistenceConfig::new(base.join(port.to_string()));
+        persistence.snapshot_wal_threshold = 100_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
     };
     let (mut agents, mut listeners, _serial) = electorate_mesh(6, |c| c.persistence = Some(persistence(c.bind_port))).await;
     let ids: Vec<NodeId> = agents.iter().map(|a| a.node_id().clone()).collect();
@@ -23339,11 +23426,14 @@ async fn with_the_group_unrecorded_a_recarry_whose_own_refusal_is_late_completes
 #[cfg(feature = "consensus")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn after_the_completion_the_successor_survives_the_predecessors_departure_and_its_own_restart() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use crate::config::{PersistenceConfig, SyncMode};
     let base = std::env::temp_dir().join(format!("mycelium-migration-{}-{}", std::process::id(), alloc_port()));
-    let persistence = |port: u16| PersistenceConfig {
-        base_path: base.join(port.to_string()), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000,
-        snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse,
+    let persistence = |port: u16| {
+        let mut persistence = PersistenceConfig::new(base.join(port.to_string()));
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
     };
     let (mut agents, mut listeners, _serial) = electorate_mesh(6, |c| c.persistence = Some(persistence(c.bind_port))).await;
     let ids: Vec<NodeId> = agents.iter().map(|a| a.node_id().clone()).collect();
@@ -23828,13 +23918,19 @@ async fn an_honest_write_after_a_stamp_on_the_bound_is_counted_at_a_same_clock_p
 /// `u64::MAX` stamp (the WAL never held the record).
 #[tokio::test]
 async fn a_counted_entry_is_persisted_as_before_and_replay_does_not_count_it() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use crate::config::{PersistenceConfig, SyncMode};
     let port = alloc_port();
     let base = std::env::temp_dir().join(format!("myc-fs-wal-{}-{port}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
-    cfg.persistence = Some(PersistenceConfig { base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(base.clone());
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
+    });
     let node = NodeId::new("127.0.0.1", port).unwrap();
     let a = GossipAgent::new(node.clone(), cfg.clone());
     a.start().await.unwrap();

@@ -3,7 +3,7 @@
 //! the existing door, the client proves possession with its client-certificate key at `/mcp`, and the supervisor
 //! revokes it against the tool's provider.
 
-use crate::config::{AuthorityConfig, AuthorityTier, GatewayNamedToken, GrantEntitlement, GossipConfig, TlsConfig};
+use crate::config::{AuthorityConfig, GatewayNamedToken, GossipConfig, TlsConfig};
 use super::grant_test_signer;
 use crate::test_util::alloc_port;
 use crate::{GossipAgent, NodeId};
@@ -62,7 +62,7 @@ struct Node {
 }
 
 fn config(dir: &Path, http_port: u16, n: &Node) -> (NodeId, GossipConfig) {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use crate::config::{PersistenceConfig, SyncMode};
     let port = n.port.unwrap_or_else(alloc_port);
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
@@ -74,7 +74,13 @@ fn config(dir: &Path, http_port: u16, n: &Node) -> (NodeId, GossipConfig) {
         tls.auto_cert_dir = n.certs.clone();
         tls
     });
-    cfg.persistence = Some(PersistenceConfig { base_path: dir.join("persist"), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(dir.join("persist"));
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
+    });
     // Identity-and-lifecycle I7-S, PR 2: a node whose grant-decision journal did not exist before it started cannot
     // vouch for an earlier process's answers, and fences signed issues for the drift bound (#886's review, finding 1).
     // These tests decide at once, so a node's first start is as one that ran before: its journal exists and holds an
@@ -88,24 +94,15 @@ fn config(dir: &Path, http_port: u16, n: &Node) -> (NodeId, GossipConfig) {
     }
     cfg.gateway_identity_issuer = Some(ISSUER.into());
     cfg.gateway_named_tokens = vec![
-        GatewayNamedToken { name: "forecaster".into(), token: "fc-secret".into(), scopes: vec!["mcp:invoke".into()] },
-        GatewayNamedToken { name: "nobody".into(), token: "nobody-secret".into(), scopes: vec!["mcp:invoke".into()] },
-        GatewayNamedToken { name: "treasurer".into(), token: "treasurer-secret".into(), scopes: vec!["grant:read".into(), "grant:issue".into()] },
+        GatewayNamedToken::new("forecaster", "fc-secret", vec!["mcp:invoke".into()]),
+        GatewayNamedToken::new("nobody", "nobody-secret", vec!["mcp:invoke".into()]),
+        GatewayNamedToken::new("treasurer", "treasurer-secret", vec!["grant:read".into(), "grant:issue".into()]),
         // Identity-and-lifecycle I3: a relay carries a decision someone else signed, and decides nothing itself.
-        GatewayNamedToken { name: "relay".into(), token: "relay-secret".into(), scopes: vec!["grant:read".into(), "grant:relay".into()] },
+        GatewayNamedToken::new("relay", "relay-secret", vec!["grant:read".into(), "grant:relay".into()]),
         // #756's review, M2: a decider holding `grant:issue` whom no rule of the unit permits to issue.
-        GatewayNamedToken { name: "auditor".into(), token: "auditor-secret".into(), scopes: vec!["grant:read".into(), "grant:issue".into()] },
+        GatewayNamedToken::new("auditor", "auditor-secret", vec!["grant:read".into(), "grant:issue".into()]),
     ];
-    cfg.authority = n.authority.then(|| AuthorityConfig {
-        declarations: dir.join("units"),
-        unit: "weather".into(),
-        journal: dir.join("evidence.log"),
-        tier: AuthorityTier::Serialised,
-        freshness_ms: 120_000,
-        skew_ms: 1_000,
-        entitle_grants: GrantEntitlement::Node,
-        scope: None,
-    });
+    cfg.authority = n.authority.then(|| AuthorityConfig::new(dir.join("units"), "weather", dir.join("evidence.log")));
     (NodeId::new("127.0.0.1", port).unwrap(), cfg)
 }
 

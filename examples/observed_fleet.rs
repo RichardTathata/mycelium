@@ -56,12 +56,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", first_gossip + i)?, cfg));
         let ts = TupleSpace::new(
             Arc::clone(&agent),
-            TupleConfig {
-                namespace: Arc::from("observed"),
-                role: if i == 0 { TupleRole::Primary } else { TupleRole::Client },
-                cap_refresh: Duration::from_secs(2),
-                heartbeat_interval: Duration::from_secs(1),
-                ..Default::default()
+            {
+                let mut tuples = TupleConfig::default();
+                tuples.namespace = Arc::from("observed");
+                tuples.role = if i == 0 { TupleRole::Primary } else { TupleRole::Client };
+                tuples.cap_refresh = Duration::from_secs(2);
+                tuples.heartbeat_interval = Duration::from_secs(1);
+                tuples
             },
         )
         .await?;

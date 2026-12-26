@@ -142,7 +142,8 @@ fn main() {
 
     // An edge that will carry at most ONE call per partner at a time — small enough to exhaust
     // in a demonstration, and the same mechanism at any limit.
-    let metered = CallPolicy { max_in_flight_per_partner: 1, ..CallPolicy::default() };
+    let mut metered = CallPolicy::default();
+    metered.max_in_flight_per_partner = 1;
     let edge = std::sync::Arc::new(FederationEdge::new(
         alpha.clone(),
         ["delivery.book"],

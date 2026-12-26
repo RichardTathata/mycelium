@@ -84,12 +84,9 @@ async fn main() {
         temperature: 0.0,
         metadata: HashMap::new(),
     };
-    let profile = ModelProfile {
-        model: model.clone(),
-        ctx_window: Some(8192),
-        family: Some("echo".into()),
-        extra: Vec::new(),
-    };
+    let mut profile = ModelProfile::new(model.clone());
+    profile.ctx_window = Some(8192);
+    profile.family = Some("echo".into());
     let _model = serve_model(&agent, profile, template, Arc::new(EchoBackend))
         .await
         .expect("serve_model failed");

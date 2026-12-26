@@ -13,7 +13,9 @@ fn the_replay_class_replays_the_fleet_decision_for_decision() {
         name: "p".into(),
         config: mycelium::NodeCapabilityConfig::from_toml_str("principal = \"p\"\n[[capability]]\nns = \"demo\"\nname = \"thing\"\nttl_secs = 5\n").unwrap(),
     }];
-    let opts = Options { classes: vec![Class::Replay], seed: 11, ..Default::default() };
+    let mut opts = Options::default();
+    opts.classes = vec![Class::Replay];
+    opts.seed = 11;
     let report = run(&units, &[], &CheckOptions::default(), &opts).expect("the run");
     let c = &report.classes[0];
     assert_eq!(c.state, ClassState::Passed, "{}", report.render());
@@ -76,7 +78,10 @@ fn two_units() -> Vec<Unit> {
 #[test]
 fn the_replay_class_records_each_nodes_heartbeat_stop_once_last_and_at_the_head_of_shutdown() {
     let units = two_units();
-    let opts = Options { classes: vec![Class::Replay], seed: 11, keep: true, ..Default::default() };
+    let mut opts = Options::default();
+    opts.classes = vec![Class::Replay];
+    opts.seed = 11;
+    opts.keep = true;
     let report = run(&units, &[], &CheckOptions::default(), &opts).expect("the run");
     let kept = report.kept.clone().expect("keep names the run's directory");
     let _cleanup = RemoveOnDrop(kept.clone());
@@ -114,7 +119,9 @@ fn a_loaded_runner_at_shutdown_replays_because_the_replay_waits_for_the_heartbea
         name: "p".into(),
         config: mycelium::NodeCapabilityConfig::from_toml_str("principal = \"p\"\n[[capability]]\nns = \"demo\"\nname = \"thing\"\nttl_secs = 5\n").unwrap(),
     }];
-    let opts = Options { classes: vec![Class::Replay], seed: 11, ..Default::default() };
+    let mut opts = Options::default();
+    opts.classes = vec![Class::Replay];
+    opts.seed = 11;
     let report = run(&units, &[], &CheckOptions::default(), &opts).expect("the run");
     assert_eq!(report.classes[0].state, ClassState::Passed, "{}", report.render());
 }
