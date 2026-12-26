@@ -213,8 +213,8 @@ pub enum LocalDurability {
     /// never established (found while implementing PR 2, 2026-09-15). PR 3's required-sync write is
     /// how a caller demands `OnDisk` instead.
     Buffered,
-    /// Durability was **not established**: the writer was gone, or the write or sync returned an
-    /// error. Never read as "the record is absent".
+    /// Durability was **not established**: the node is configured to persist and its log is not open
+    /// (it was never started), the writer was gone, or the write or sync returned an error. Never read as "the record is absent".
     Failed(String),
     /// No persistence is configured on this node, so nothing was promised and nothing is claimed.
     NotConfigured,
@@ -399,11 +399,8 @@ impl WriteReceipt {
 
 /// What a consensus commit established on **this** node.
 ///
-/// This is the receipt-shaped answer that replaces reading `ConsensusResult::Committed`'s
-/// `persisted: bool`. It is a **new type returned by a new verb**, not a new field on that
-/// variant: the variant's fields are not `#[non_exhaustive]`, so adding one would break every
-/// exhaustive destructure and construction — not additive by Rust's rules, whatever the intent
-/// (D24, corrected after review 2026-09-14).
+/// The only answer about a commit's durability. `ConsensusResult::Committed` says what was decided and carried a
+/// `persisted: bool` until 3.0.0, which read `true` both for a record on disk and for a node that promised nothing.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitReceipt {
@@ -661,8 +658,7 @@ impl std::fmt::Display for ReceiptError {
             ),
             ReceiptError::DurabilityNotEstablished { reason, .. } => write!(
                 f,
-                "a required-sync write did not establish durability ({reason}); this attempt applied \
-                 nothing, though a written-but-unsynced record may still replay after a restart"
+                "a required-sync write did not establish durability ({reason}); this attempt applied nothing"
             ),
             ReceiptError::StoreFull { key, cap } => write!(
                 f,

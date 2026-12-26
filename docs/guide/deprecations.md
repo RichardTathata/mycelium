@@ -25,7 +25,7 @@ the notice.
 | 1 | `system_propose` | 2.1.0 | `cluster_propose` | **Yes** — `#[deprecated]` |
 | 2 | `cluster_name` as an isolation boundary | — | `DomainId` (item 2) | No — it stays as a display label |
 | 3 | the inferred `>=` ack in `set_with_min_acks` | — | exact-identity (`content_hash`) ack | **Yes** — `#[deprecated]` *(resolved 2026-09-15)* |
-| 4 | `ConsensusResult::Committed { persisted: bool }` | 2.4.2 | `cluster_propose_receipt` / `group_propose_receipt` | No |
+| 4 | `ConsensusResult::Committed { persisted: bool }` | 2.4.2; **removed in 3.0.0** ([§263](#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)) | `cluster_propose_receipt` / `group_propose_receipt` | No on 2.x; from 3.0.0 **yes** |
 | 5 | node-as-caller gateway dispatch (`GatewayCallerProfile::Legacy`) | 2.5.0 — **removed in 3.0.0** (§261) | `GatewayCaller` (item 7) | **Yes**, in 3.0.0 — the enum and the field are gone; a file or variable naming `legacy` refuses the start |
 | 6 | `BoardConfig` not `#[non_exhaustive]` | 2.8.0 | `..Default::default()` | No — it breaks at 3.0.0 |
 | 7 | `GossipConfig` (and sibling config structs) not `#[non_exhaustive]` | — | `default()` plus assignment | **Resolved in 2.41.0** for `GossipConfig`, `TlsConfig`, `GatewayTlsConfig` and `OidcConfig` — `#[non_exhaustive]`, §109; the other config structs as below |
@@ -208,6 +208,8 @@ the notice.
 | 247 | an application whose agent asks a grant (`AgentPolicy::require_grant_for`, `transition_invoking`) for a tool name over 1 KiB; a dashboard on `/stats` | 2.45.0 (#1089) | nothing: such a request could never be answered; keep a tool that needs a grant under 1 KiB; read the new `grant_requests_refused` counter | **No** — a refusal at once instead of a wait that ended in the same `GrantNotPresented`, and a new counter ([§247](#247-an-agents-grant-request-for-a-tool-name-over-1-kib-is-refused-at-once-tool_name_too_long-2450-1089)) |
 | 260 | code that calls an item §260 lists; an HTTP client that emits with `"scope": "system"` | 3.0.0 | each item's named replacement ([§260](#260-what-2x-deprecated-is-removed-the-plain-items-300)); `"cluster"` | **Yes** for Rust; no for the scope string (HTTP 400) |
 | 261 | a node whose file or environment sets `gateway_caller_profile`; Rust code naming `GatewayCallerProfile` or the field; a provider whose allow-list names the gateway node to admit HTTP clients | 3.0.0 | delete the setting; delete the line of code; list the clients' principals | **Yes** for Rust code; for a configuration, `legacy` refuses the start by name |
+| 262 | a node whose configuration file names `consensus_votes_to_proposer`, or whose environment sets `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, at any value; code that sets or reads `GossipConfig::consensus_votes_to_proposer`; an operator who opted out because an electorate's voters cannot dial its proposer; a dashboard on the rate of `consensus.vote` signals | 3.0.0 (#874) | delete the key and the variable before upgrading; make an electorate's proposer reachable from its voters; re-baseline `gossip_signals_delivered_total{kind="consensus.vote"}` (a third to a half less) | **Yes** for the field; **no** for the file and the environment, which refuse the start by name ([§262](#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874)) |
+| 263 | Rust code that names `persisted` in a `ConsensusResult::Committed` pattern or builds the variant; an HTTP client of `POST /gateway/overlay/consistent/set` or `POST /gateway/consensus/cross_group_propose` that reads `"persisted"`; a Python caller of `CommitResult.persisted` or `if result:`; a TypeScript caller of `CommitResult.persisted` | 3.0.0 | the receipt: `cluster_propose_receipt`, `group_propose_receipt`, `cross_group_propose_receipt`, `exclusive_propose_receipt`; `"local_durability"`; `local_durability` / `on_disk`; `localDurability` | **Yes** in Rust and TypeScript; Python raises where the old name or the truth value is used; **no** for a raw HTTP client or plain JavaScript, where the field is absent ([§263](#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -268,6 +270,8 @@ needed, because the success path a flag would have preserved turned out to be un
 [chapter 18](18-contracts-and-receipts.md) and `docs/design/contracts-receipts.md` §1a.
 
 ## 4. `Committed { persisted: bool }` → the receipt verbs
+
+**Closed in 3.0.0:** the field is removed, from Rust, the gateway's JSON and both SDKs ([§263](#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)).
 
 A `bool` cannot distinguish *"the bytes are on disk"* from *"the write was queued and nothing is
 promised"*, and the field's own documentation has to spend a paragraph saying so. Ask for a receipt
@@ -8153,6 +8157,8 @@ successor again with `tls commit` from a fresh CA (a CA commits once).
 
 ## 197. Phase-2 votes addressed to the proposer, behind `consensus_votes_to_proposer`; off by default (2.42.0, #874)
 
+**Closed in 3.0.0:** the switch and the legacy vote are removed ([§262](#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874)).
+
 **What changes.** A consensus acceptor answers a proposal it accepts with two phase-2 votes, the bound `VoteForValue`
 and the legacy `VoteWithLocality`. Until now both went at the scope the proposal arrived with: `Group(g)` for a group
 proposal, `Groups(…)` for a cross-group one, `Cluster` for a cluster one. So every member admitted every other
@@ -9913,6 +9919,8 @@ writer has failed: the frames flood through relays instead of being lost.
 
 ## 227. Electorate routes: a voter holds a direct route to a proposer it heard, while `consensus_votes_to_proposer` is on (2.44.0)
 
+**Amended in 3.0.0:** the switch is removed, so every node opens these routes ([§262](#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874)).
+
 **What changes.** With [`consensus_votes_to_proposer`](#197-phase-2-votes-addressed-to-the-proposer-behind-consensus_votes_to_proposer-off-by-default-2420-874)
 on, a node's phase-2 votes go `Individual` to the proposer, and a vote with no direct route floods. A node now opens an
 **electorate route** to a proposer: a third kind of direct route for an `Individual` frame, beside a forwarding target
@@ -10040,6 +10048,8 @@ Turning `consensus_record_acceptance_group` on at the carrier prevents it.
 - **Code:** `src/agent/migration.rs` (`carry_slot`, `own_acceptance_above_differs`).
 
 ## 229. `consensus_votes_to_proposer` is on by default; votes go to the proposer only for a `Cluster` or `Groups` proposal, or a verified electorate (2.44.0, #874)
+
+**Amended in 3.0.0:** the rule below stands and the opt-out is removed ([§262](#262-consensus_votes_to_proposer-is-removed-a-vote-always-goes-where-2440s-default-sent-it-and-there-is-one-vote-form-300-874)).
 
 **What changes.** `GossipConfig::consensus_votes_to_proposer`, a switch since 2.42.0 and off by default in 2.42.0 and
 2.43.0 ([§197](#197-phase-2-votes-addressed-to-the-proposer-behind-consensus_votes_to_proposer-off-by-default-2420-874)),
@@ -12003,7 +12013,111 @@ configuration file: the node refuses to start.
 - ***Check:*** `mycelium doctor <file>` names no refusal; `cargo test -p mycelium-core --lib
   the_removed_gateway_caller_profile_is_refused_by_name`; `cargo test --lib --features tls,a2a,llm --
   every_dispatching_door_carries_the_client_never_the_node a_gateway_refuses_a_provider_without_the_marker`.
-- **Code:** `mycelium-core/src/config.rs` (`check_removed_caller_profile`), `src/agent/gateway_caller.rs`
+- **Code:** `mycelium-core/src/config.rs` (`REMOVED_SETTINGS`), `src/agent/gateway_caller.rs`
   (`gateway_rpc_call_with_mandate`, `promises_envelopes`).
 
 Wire: this change alters no frame.
+
+<a id="262"></a>
+## 262. `consensus_votes_to_proposer` is removed: a vote always goes where 2.44.0's default sent it, and there is one vote form (3.0.0, #874)
+
+**What changes.**
+
+- **The switch is gone.** `GossipConfig::consensus_votes_to_proposer` and `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER` no longer
+  exist. Every node does what `true`, the default since 2.44.0, did ([§229](#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)),
+  no more and no less:
+
+  | Proposal | Where this node's phase-2 vote goes |
+  |---|---|
+  | `Cluster`, `Groups` | to the proposer |
+  | `Group(g)`, `g` a verified electorate this node holds, of at most `k` members | to the proposer; a route opens to it ([§227](#227-electorate-routes-a-voter-holds-a-direct-route-to-a-proposer-it-heard-while-consensus_votes_to_proposer-is-on-2440)) |
+  | the same, more than `k` members, the proposer a forwarding target or pinned here | to the proposer |
+  | the same, more than `k` members, no direct route to the proposer | at the group's scope |
+  | `Group(g)`, a plain `grp/` group, or an electorate this node does not hold | at the group's scope |
+
+  The proposer's own listener answers itself locally for an electorate of any size. A vote to a proposer with no direct
+  route still floods: forwarding is unconditional.
+- **A configuration that still names it is refused at start**, whatever the value: the refusal names the field and says
+  where it was read, the key in the file or the variable. It is not one
+  more unknown key, warned about and ignored ([§221](#221-an-unknown-key-in-the-node-configuration-is-warned-about-by-its-dotted-path-2430)):
+  a node that had opted out would start and vote the other way. `mycelium doctor` reports the refusal. The removed
+  settings are listed in `GossipConfig::REMOVED_SETTINGS`.
+- **The second vote form is gone.** A voter sent two frames for each vote: `VoteForValue`, bound to the value it
+  accepted, and the unbound `VoteWithLocality`, for a proposer older than 2.14.0. No proposer since 2.14.0 counts the
+  second, and the voter's locality, which a Hard topology policy reads, travels in the first. Only `VoteForValue` is
+  sent now. The old message's number on the wire stays reserved: it decodes to nothing and is not given to another
+  message.
+
+**Why.** The switch existed so that a fleet could turn the new address on one node at a time, and off again; the second
+form existed for proposers that predate the bound vote. A 3.0 fleet has neither.
+
+**Who is affected.** The table's row above. An operator who opted out because an electorate's voters cannot dial its
+proposer loses that remedy: such votes flood, at about 1.7× the group scope's sends as measured (§229's degraded
+cases). Fix the path or the proposer's connection caps, or propose from a member the others can dial
+([tuning § electorate routes](../operations/tuning.md#electorate-routes)).
+
+**What you do.** Delete the key and the variable from every node's configuration before starting 3.0.0. Lower what you
+expect of `gossip_signals_delivered_total{kind="consensus.vote"}` by one signal for each vote admitted. The kind also
+counts phase-1 promises, so that is about a third less at a proposer whose votes are addressed to it, and nearer half in
+a large plain group. Halve the votes' share of `individual_flood_fallbacks` and `electorate_route_floods`.
+
+**Beside a 2.x node**, which 3.0 does not support: each old vote it sends adds one to `consensus_messages_refused.unverified`
+at a 3.0 proposer, and the bound vote beside it is still counted. **Replay:** a recording of a 2.x voter holds a second
+vote that 3.0 does not send, so replaying it here diverges.
+
+**Will the compiler tell me?** Yes for the field; no for a file or the environment, which refuse the start. **Not
+covered:** a program that deserialises `GossipConfig` itself, through neither `GossipConfig::parse_file_text` nor
+`apply_env_overrides`: serde ignores a key the struct does not have, as it always has.
+
+- ***Check:*** `cargo test -p mycelium-core --lib -- a_removed_setting_is_refused_by_name`; `cargo test --lib --
+  consensus_votes_to_proposer_tests:: electorate_routes:: the_retired_votes_number_is_not_reused`; on a node's own file,
+  `mycelium doctor node.toml`.
+- **Code:** `mycelium-core/src/config.rs` (`REMOVED_SETTINGS`, `parse_file_text`, `apply_env_overrides`);
+  `src/consensus.rs` (`ConsensusEngine::phase2_vote_scope`, `ConsensusMsg::Retired4`, `decode_consensus_msg`).
+
+<a id="263"></a>
+## 263. A commit's durability is on its receipt alone: `persisted` is removed (3.0.0)
+
+**What changes.** `persisted` was `true` both when the committed slot was on this node's disk and when the node has no
+persistence and promised nothing ([§4](#4-committed--persisted-bool---the-receipt-verbs)). It is gone, and the receipt
+beside it since 2.5.0 is the only answer:
+
+| Where | Was | Now |
+|---|---|---|
+| Rust | `ConsensusResult::Committed { slot, value, ballot, persisted }` | `Committed { slot, value, ballot }`; ask `cluster_propose_receipt`, `group_propose_receipt`, `exclusive_propose_receipt`, or the new **`cross_group_propose_receipt`** for `CommitReceipt::local_durability` |
+| Gateway, `POST /gateway/overlay/consistent/set` and `POST /gateway/consensus/cross_group_propose` | `{"ok", "persisted", "local_durability", …}` | `{"ok", "local_durability", "local_durability_error"?}` |
+| Python | `CommitResult.persisted`; `bool(result)` was `persisted is True` | `local_durability`, `on_disk`; `bool(result)` raises `TypeError` |
+| TypeScript | `CommitResult.persisted` | `localDurability` |
+
+**How to translate.**
+
+| `persisted` | `local_durability` |
+|---|---|
+| `true` | `on_disk`, **or** `not_configured`: that node has no `[persistence]` |
+| `false` | `failed`: committed and applied, and durability on that node was not established |
+
+A check for a disk fault, `if !persisted`, becomes `failed`, not *anything but `on_disk`*: the second would also fire on
+every node that has no persistence.
+
+**One answer is corrected.** A commit on a node configured to persist whose log is not open, one that was never started,
+read `persisted: true` and `OnDisk`. Nothing had been written. It is `Failed`. A KV write's receipt on such a node said
+`NotConfigured`; it is `Failed` too.
+
+**Why Python's truth value raises.** `if result:` meant `persisted is True`. With the field gone, a result with no truth
+value of its own is always true, a failed write included, and nothing would say so. The call still returns only after a
+commit; the error is in reading the answer, not in making it. **Do not retry on this `TypeError`: the value is
+committed.** `CommitResult`'s fields are keyword-only, so a test fake that built `CommitResult(True)` fails by name rather
+than setting another field.
+
+**What you do.** Move each reader to the receipt before upgrading: every name in the right-hand column but
+`cross_group_propose_receipt` exists on 2.x. An SDK older than this release reads `None` / `null` for `persisted` from a
+3.0.0 gateway, and Python's `bool(result)` is then `False` on a healthy commit: upgrade the SDKs with the gateways. In
+plain JavaScript, search for `.persisted`.
+
+- ***Check:*** `cargo test --lib --features gateway -- floor_a_commit_with_no_persistence
+  a_commit_whose_wal_refuses_the_decision a_commit_with_persistence_configured_and_no_wal_open
+  gateway_consistent_set_answers_local_durability commit_json_renders_the_receipt_alone`; `pytest
+  mycelium-py/tests/test_commit_result.py`; `npx jest tests/commit_result.test.ts`.
+- **Code:** `src/consensus.rs` (`ConsensusEngine::commit_decision`, `Proposed`, `outcome`);
+  `src/agent/consensus_handle.rs` (the receipt verbs); `src/agent/http/overlay.rs` (`commit_json`);
+  `mycelium-py/src/mycelium/agent.py`, `mycelium-ts/src/types.ts` (`CommitResult`).

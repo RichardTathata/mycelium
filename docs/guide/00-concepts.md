@@ -92,8 +92,8 @@ an edge standard.
 
 **Ack vs. receipt (v3 contracts axis, item 1).** Today's `bool` / `Ok` acknowledgements each
 prove something different — `kv().set` proves *queued for gossip*, `set_with_replica_sync`
-asks each peer and names those that hold the write on disk, `Committed { persisted }` folds *fsynced* and *never promised*
-into one `true`. A **receipt** names its rung on the ladder and nothing above it:
+asks each peer and names those that hold the write on disk, and a consensus `Committed` says what was decided and nothing
+about this node's disk. A **receipt** names its rung on the ladder and nothing above it:
 **local application** (`Applied` / `AlreadyCurrent` / `Superseded` / `Refused` — four, because the
 store's "nothing changed" covers three different truths) · **local sync** (this exact operation
 crossed this node's persistence barrier: `OnDisk` / `Buffered` / `Failed` / `NotConfigured`) ·

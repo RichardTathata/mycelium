@@ -1,7 +1,7 @@
 //! **Electorate routes** (#874 PR 3a; `docs/design/consensus-votes-individual.md` §8, revised 2026-12-15 for §226;
 //! `docs/guide/deprecations.md` §227).
 //!
-//! With `GossipConfig::consensus_votes_to_proposer` on, a voter sends its phase-2 votes `Individual` to the proposer,
+//! A voter sends its phase-2 votes for a verified electorate `Individual` to the proposer,
 //! and a vote with no direct route floods. An electorate route is a third kind of direct route, beside a forwarding
 //! target and a pin (`connect_peer`): the consensus listener opens one to a proposer whose `Group(g)` proposal it
 //! admitted, when the group is no larger than this node's fan-out `k` ([`route_wanted`], [`ElectorateRoutes::warm`]).
@@ -244,7 +244,7 @@ impl ElectorateRoutes {
     }
 }
 
-/// **The group's conditions for a route** (§8.2 point 2), once the listener has checked the switch and the `Group`
+/// **The group's conditions for a route** (§8.2 point 2), once the listener has checked the `Group`
 /// scope (`ConsensusEngine::warm_electorate_route`), beside [`ElectorateRoutes::warm`]'s own (the proposer not already
 /// a forwarding target or pinned; the set's bound): the verified electorate (`g` members, from `electorate_view`; a
 /// plain `grp/` roster is never read, so a group without one opens no route) no larger than `k`; the proposer a member; and the proposer in this node's own view of the membership (`peers`).
@@ -423,10 +423,9 @@ mod tests {
         }
     }
 
-    fn agent(switch_on: bool) -> crate::GossipAgent {
+    fn agent() -> crate::GossipAgent {
         let mut cfg = GossipConfig::default();
         cfg.bind_port = crate::test_util::alloc_port();
-        cfg.consensus_votes_to_proposer = switch_on;
         crate::GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg)
     }
 
@@ -447,20 +446,17 @@ mod tests {
 
     /// **The listener's own checks** (#1013's review, M1; electorates only since 2026-12-16), driven through
     /// `ConsensusEngine::warm_electorate_route` itself: a route opens for a member of a small verified electorate (the
-    /// control); and none for a plain group's member, with the switch off, for a `Cluster` or `Groups` proposal, for an
+    /// control); and none for a plain group's member, for a `Cluster` or `Groups` proposal, for an
     /// electorate larger than `k` (whatever the roster says), for a proposer outside the electorate (even if the roster
     /// names it), or for one outside `peers`. `k` = 8: the node knows ten peers. Seen failing first (2026-12-16) under
-    /// three plants in `warm_electorate_route`: membership forced `true` failed at "an electorate non-member the roster
-    /// names"; `g` forced to 0 failed at "an electorate of k + 1 whose roster is 2"; the switch check dropped failed at
-    /// "the switch off".
+    /// two plants in `warm_electorate_route`: membership forced `true` failed at "an electorate non-member the roster
+    /// names"; `g` forced to 0 failed at "an electorate of k + 1 whose roster is 2".
     #[tokio::test]
-    async fn the_listener_opens_a_route_only_with_the_switch_on_to_a_member_of_a_group_no_larger_than_k() {
-        let (on, off) = (agent(true), agent(false));
+    async fn the_listener_opens_a_route_only_to_a_member_of_an_electorate_no_larger_than_k() {
+        let on = agent();
         let peers: Vec<NodeId> = (0..10).map(|_| NodeId::new("127.0.0.1", crate::test_util::alloc_port()).unwrap()).collect();
-        for a in [&on, &off] {
-            for p in &peers { a.peers.pin().insert(p.clone(), mycelium_core::sim_seam::mono_instant()); }
-        }
-        let (me, off_me) = (on.node_id().clone(), off.node_id().clone());
+        for p in &peers { on.peers.pin().insert(p.clone(), mycelium_core::sim_seam::mono_instant()); }
+        let me = on.node_id().clone();
         let outsider = NodeId::new("127.0.0.1", crate::test_util::alloc_port()).unwrap();
         let grp = |g: &str| SignalScope::Group(Arc::from(g));
         let opened = |a: &crate::GossipAgent, scope: SignalScope, p: &NodeId| {
@@ -476,7 +472,6 @@ mod tests {
         electorate(&on, "e-unpeered", &[&me, &outsider]);
         electorate(&on, "e2", &[&me, &peers[8]]);
         roster(&on, "r", &[&me, &peers[0]]);
-        electorate(&off, "e", &[&off_me, &peers[4]]);
 
         assert!(opened(&on, grp("e"), &peers[4]), "control: an electorate member of a group of 2");
         assert!(!opened(&on, grp("r"), &peers[0]), "a plain group's member (a roster, not an electorate)");
@@ -485,13 +480,12 @@ mod tests {
         assert!(!opened(&on, grp("e-unpeered"), &outsider), "a member outside this node's peers");
         assert!(!opened(&on, SignalScope::Cluster, &peers[7]), "a Cluster proposal");
         assert!(!opened(&on, SignalScope::Groups(vec![Arc::from("e2")]), &peers[8]), "a Groups proposal");
-        assert!(!opened(&off, grp("e"), &peers[4]), "the switch off");
         assert_eq!(on.task_ctx.electorate_routes.len(), 1, "only the control opened a route");
     }
 
-    /// A node with ten peers (`k` = 8) and the switch on, and `p`, one of them, in the plain group `r` with it.
+    /// A node with ten peers (`k` = 8), and `p`, one of them, in the plain group `r` with it.
     fn plain_group_node() -> (crate::GossipAgent, NodeId) {
-        let a = agent(true);
+        let a = agent();
         let peers: Vec<NodeId> = (0..10).map(|_| NodeId::new("127.0.0.1", crate::test_util::alloc_port()).unwrap()).collect();
         for p in &peers { a.peers.pin().insert(p.clone(), mycelium_core::sim_seam::mono_instant()); }
         let me = a.node_id().clone();
@@ -520,7 +514,7 @@ mod tests {
     #[tokio::test]
     async fn a_prepare_re_scoped_under_a_forged_group_opens_no_route() {
         use crate::consensus::{consensus_kind, encode_consensus_msg, run_consensus_listener, ConsensusMsg};
-        let x = agent(true);
+        let x = agent();
         let peers: Vec<NodeId> = (0..10).map(|_| NodeId::new("127.0.0.1", crate::test_util::alloc_port()).unwrap()).collect();
         for p in &peers { x.peers.pin().insert(p.clone(), mycelium_core::sim_seam::mono_instant()); }
         let (p, forger) = (peers[0].clone(), peers[1].clone());
@@ -600,7 +594,6 @@ mod tests {
         use crate::consensus::ConsensusMsg;
         let mut cfg = GossipConfig::default();
         cfg.bind_port = crate::test_util::alloc_port();
-        cfg.consensus_votes_to_proposer = true;
         cfg.persistence = Some(PersistenceConfig {
             base_path: std::env::temp_dir().join(format!("mycelium-routes-genesis-{}", cfg.bind_port)),
             sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600,

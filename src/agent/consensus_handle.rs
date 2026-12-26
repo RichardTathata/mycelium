@@ -8,8 +8,8 @@
 //! Obtain a handle via [`GossipAgent::consensus`](crate::GossipAgent::consensus).
 
 use crate::consensus::{
-    consensus_kind, consensus_ns, ConsensusConfig, ConsensusListenerHandle,
-    ConsensusResult, OpaqueRecompute,
+    consensus_kind, consensus_ns, outcome, ConsensusConfig, ConsensusListenerHandle,
+    ConsensusResult, OpaqueRecompute, Proposed,
 };
 use crate::node_id::NodeId;
 use crate::signal::SignalScope;
@@ -47,30 +47,18 @@ pub struct ConsensusHandle {
     pub(crate) ctx: Arc<TaskCtx>,
 }
 
-/// Translate a [`ConsensusResult`] into the receipt vocabulary (item 1 PR 2).
-///
-/// The one judgement here: `persisted: true` on a node with **no persistence configured** means
-/// *nothing was promised*, not *on disk* — the collapse D24 names. The receipt separates them by
-/// reading the node's own configuration, which is the only place that distinction exists.
-pub(crate) fn receipt_from(
-    result: ConsensusResult,
-    ctx: &Arc<TaskCtx>,
-) -> Result<crate::CommitReceipt, crate::CommitError> {
-    use crate::{CommitError, CommitReceipt, LocalDurability};
-    match result {
-        ConsensusResult::Committed { slot, value, ballot, persisted, .. } => {
-            let durability = match (ctx.config.persistence.as_ref(), persisted) {
-                (None, _) => LocalDurability::NotConfigured,
-                // The commit path forces `append_sync`, which fsyncs in every `SyncMode`, so a
-                // `true` from a persisted node is genuinely on disk — unlike the ordinary write
-                // path, where `Async`/`Os` leaves the record `Buffered`.
-                (Some(_), true) => LocalDurability::OnDisk,
-                (Some(_), false) => LocalDurability::Failed(
-                    "the commit's WAL append did not acknowledge; durability not established".into(),
-                ),
-            };
-            Ok(CommitReceipt::new(slot, value, ballot, durability))
-        }
+/// A proposal's outcome in the receipt vocabulary (item 1 PR 2): the commit's receipt as the engine built it, or the
+/// refusal by its name in [`CommitError`](crate::CommitError).
+pub(crate) fn receipt_from(proposed: crate::consensus::Proposed) -> Result<crate::CommitReceipt, crate::CommitError> {
+    use crate::CommitError;
+    let refused = match proposed {
+        Ok(receipt) => return Ok(receipt),
+        Err(refused) => refused,
+    };
+    match refused {
+        // Not reachable (`Proposed`): a commit is a receipt. Were one to arrive here it carries no durability, so it is
+        // not turned into a receipt that would have to invent one.
+        ConsensusResult::Committed { slot, .. } => Err(CommitError::DeliveryUnknown { slot, ballots_tried: 0 }),
         ConsensusResult::Timeout { slot, ballots_tried, .. } => {
             Err(CommitError::DeliveryUnknown { slot, ballots_tried })
         }
@@ -198,7 +186,9 @@ impl ConsensusHandle {
     ///
     /// Quorum defaults to `floor(N/2)+1` where N is the current group member
     /// count. Set `config.quorum_size > 0` to override.
-    #[tracing::instrument(level = "debug", skip(self, value), fields(node = %self.ctx.node_id))]
+    ///
+    /// [`group_propose_receipt`](Self::group_propose_receipt) is the same proposal, answering with what the commit
+    /// established on this node's disk too.
     pub async fn group_propose(
         &self,
         group:  &str,
@@ -206,6 +196,18 @@ impl ConsensusHandle {
         value:  Bytes,
         config: ConsensusConfig,
     ) -> ConsensusResult {
+        outcome(self.propose_to_group(group, slot, value, config).await)
+    }
+
+    /// The proposal behind [`group_propose`](Self::group_propose) and its receipt form.
+    #[tracing::instrument(level = "debug", name = "group_propose", skip(self, value), fields(node = %self.ctx.node_id))]
+    async fn propose_to_group(
+        &self,
+        group:  &str,
+        slot:   &str,
+        value:  Bytes,
+        config: ConsensusConfig,
+    ) -> Proposed {
         let local_opacity = effective_opacity_ctx(&self.ctx, consensus_kind::PROPOSE);
         if local_opacity > 0.0 && config.ballot_retry_jitter_ms > 0 {
             let defer_ms = (local_opacity * config.ballot_retry_jitter_ms as f32 * 2.0) as u64;
@@ -232,12 +234,12 @@ impl ConsensusHandle {
         let raw_members = match resolve_electorate(member_ids.len(), declared_min) {
             Electorate::Established(n) => n,
             Electorate::Unavailable { observed, declared_min } =>
-                return ConsensusResult::ElectorateUnavailable {
+                return Err(ConsensusResult::ElectorateUnavailable {
                     slot:  Arc::from(slot),
                     group: Arc::from(group),
                     observed_members: observed,
                     declared_min,
-                },
+                }),
         };
         let active_members = if config.count_opaque_as_absent {
             let opaque_count = count_opaque_members_ctx(&self.ctx, &member_ids, freshness);
@@ -267,17 +269,10 @@ impl ConsensusHandle {
             config.abstain_when_opaque, config.use_trust_slices, config.max_abstain_ballots,
             topology_policy,
         )
-            .propose(SignalScope::Group(Arc::from(group)), Arc::from(slot), value, quorum, config, opaque_recompute)
+            .propose_receipt(SignalScope::Group(Arc::from(group)), Arc::from(slot), value, quorum, config, opaque_recompute)
             .await
     }
 
-    /// Proposes `value` for **cluster-wide** consensus (all known peers vote) — the consensus
-    /// mirror of [`SignalScope::Cluster`](crate::SignalScope::Cluster). For a subset, use
-    /// [`group_propose`](Self::group_propose).
-    ///
-    /// Quorum defaults to `floor(N/2)+1` where N is `peers + 1` (including self).
-    /// Set `config.quorum_size > 0` to override.
-    #[tracing::instrument(level = "debug", skip(self, value), fields(node = %self.ctx.node_id))]
     /// [`cluster_propose`](Self::cluster_propose), answering with a **receipt** instead of a
     /// four-variant result (contracts axis item 1 PR 2; `docs/design/contracts-receipts.md`).
     ///
@@ -288,18 +283,16 @@ impl ConsensusHandle {
     /// "the cluster agreed" and "this node has it on disk" are two separate statements instead of
     /// one collapsed `bool`.
     ///
-    /// This is a **new verb**, not a new field on `ConsensusResult::Committed`: that variant's
-    /// fields are not `#[non_exhaustive]`, so growing it would break every exhaustive destructure
-    /// and construction (D24, corrected after review). The old verb and its `persisted: bool`
-    /// remain; `persisted == true` still folds *on disk* together with *nothing was promised*,
-    /// which is exactly what [`LocalDurability`](crate::LocalDurability) separates.
+    /// [`LocalDurability`](crate::LocalDurability) keeps three answers apart: `OnDisk`, `NotConfigured` (no
+    /// `[persistence]`, so nothing was promised) and `Failed` (a node that should have written it did not establish
+    /// that it had). [`ConsensusResult`] carries none of them.
     pub async fn cluster_propose_receipt(
         &self,
         slot:   &str,
         value:  Bytes,
         config: ConsensusConfig,
     ) -> Result<crate::CommitReceipt, crate::CommitError> {
-        receipt_from(self.cluster_propose(slot, value, config).await, &self.ctx)
+        receipt_from(self.propose_to_cluster(slot, value, config).await)
     }
 
     /// [`group_propose`](Self::group_propose), answering with a receipt. See
@@ -311,15 +304,35 @@ impl ConsensusHandle {
         value:  Bytes,
         config: ConsensusConfig,
     ) -> Result<crate::CommitReceipt, crate::CommitError> {
-        receipt_from(self.group_propose(group, slot, value, config).await, &self.ctx)
+        receipt_from(self.propose_to_group(group, slot, value, config).await)
     }
 
+    /// Proposes `value` for **cluster-wide** consensus (all known peers vote) — the consensus
+    /// mirror of [`SignalScope::Cluster`](crate::SignalScope::Cluster). For a subset, use
+    /// [`group_propose`](Self::group_propose).
+    ///
+    /// Quorum defaults to `floor(N/2)+1` where N is `peers + 1` (including self).
+    /// Set `config.quorum_size > 0` to override.
+    ///
+    /// [`cluster_propose_receipt`](Self::cluster_propose_receipt) is the same proposal, answering with what the commit
+    /// established on this node's disk too.
     pub async fn cluster_propose(
         &self,
         slot:   &str,
         value:  Bytes,
         config: ConsensusConfig,
     ) -> ConsensusResult {
+        outcome(self.propose_to_cluster(slot, value, config).await)
+    }
+
+    /// The proposal behind [`cluster_propose`](Self::cluster_propose) and its receipt form.
+    #[tracing::instrument(level = "debug", name = "cluster_propose", skip(self, value), fields(node = %self.ctx.node_id))]
+    async fn propose_to_cluster(
+        &self,
+        slot:   &str,
+        value:  Bytes,
+        config: ConsensusConfig,
+    ) -> Proposed {
         let local_opacity = effective_opacity_ctx(&self.ctx, consensus_kind::PROPOSE);
         if local_opacity > 0.0 && config.ballot_retry_jitter_ms > 0 {
             let defer_ms = (local_opacity * config.ballot_retry_jitter_ms as f32 * 2.0) as u64;
@@ -365,7 +378,7 @@ impl ConsensusHandle {
             config.abstain_when_opaque, config.use_trust_slices, config.max_abstain_ballots,
             None,
         )
-            .propose(SignalScope::Cluster, Arc::from(slot), value, quorum, config, opaque_recompute)
+            .propose_receipt(SignalScope::Cluster, Arc::from(slot), value, quorum, config, opaque_recompute)
             .await
     }
 
@@ -380,8 +393,24 @@ impl ConsensusHandle {
         groups: Vec<crate::GroupQuorum>,
         config: ConsensusConfig,
     ) -> ConsensusResult {
+        outcome(self.propose_across_groups(slot, value, &groups, config).await)
+    }
+
+    /// [`cross_group_propose`](Self::cross_group_propose), answering with a receipt. See
+    /// [`cluster_propose_receipt`](Self::cluster_propose_receipt).
+    pub async fn cross_group_propose_receipt(
+        &self,
+        slot:   &str,
+        value:  Bytes,
+        groups: Vec<crate::GroupQuorum>,
+        config: ConsensusConfig,
+    ) -> Result<crate::CommitReceipt, crate::CommitError> {
+        receipt_from(self.propose_across_groups(slot, value, &groups, config).await)
+    }
+
+    async fn propose_across_groups(&self, slot: &str, value: Bytes, groups: &[crate::GroupQuorum], config: ConsensusConfig) -> Proposed {
         make_consensus_engine_ctx(&self.ctx, false, false, 0, None)
-            .cross_propose(Arc::from(slot), value, &groups, config)
+            .cross_propose(Arc::from(slot), value, groups, config)
             .await
     }
 
@@ -491,13 +520,17 @@ impl ConsensusHandle {
     /// the whole cluster otherwise (P2, `docs/design/consensus-electorate.md` §8). A local
     /// `consensus_electorate` that disagrees with the fleet is refused `ElectorateMismatch`.
     pub async fn exclusive_propose(&self, slot: &str, value: Bytes, config: ConsensusConfig) -> ConsensusResult {
+        outcome(self.propose_exclusively(slot, value, config).await)
+    }
+
+    async fn propose_exclusively(&self, slot: &str, value: Bytes, config: ConsensusConfig) -> Proposed {
         let config = ConsensusConfig { safety_sensitive: true, ..config };
         match crate::agent::electorate::exclusive_electorate(&self.ctx) {
-            Ok(Some(group)) => self.group_propose(&group, slot, value, config).await,
-            Ok(None) => self.cluster_propose(slot, value, config).await,
-            Err(detail) => ConsensusResult::ElectorateMismatch {
+            Ok(Some(group)) => self.propose_to_group(&group, slot, value, config).await,
+            Ok(None) => self.propose_to_cluster(slot, value, config).await,
+            Err(detail) => Err(ConsensusResult::ElectorateMismatch {
                 slot: Arc::from(slot), group: None, detail: Arc::from(detail.as_str()),
-            },
+            }),
         }
     }
 
@@ -509,7 +542,7 @@ impl ConsensusHandle {
         value:  Bytes,
         config: ConsensusConfig,
     ) -> Result<crate::CommitReceipt, crate::CommitError> {
-        receipt_from(self.exclusive_propose(slot, value, config).await, &self.ctx)
+        receipt_from(self.propose_exclusively(slot, value, config).await)
     }
 
     /// Read the latest ballot-committed value for `key` visible to this node.

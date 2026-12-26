@@ -5,7 +5,7 @@ warning and the three places that branched on it (the dispatch, `promises_envelo
 `promises_envelopes` is now *this node has an HTTP port*.
 
 - **A removed setting is not an unknown key.** Unknown keys and variables are warned about, never refused (§221), so
-  dropping the field alone would have turned `legacy` into a line in a log. `check_removed_caller_profile` refuses it by
+  dropping the field alone would have turned `legacy` into a line in a log. `GossipConfig::REMOVED_SETTINGS` refuses it by
   name in `parse_file_text` and `apply_env_overrides`. The next setting whose removal changes behaviour needs the same.
   A hidden field that refuses at deserialisation does not fit: `unknown_keys` needs every field to serialise back.
   So `toml::from_str::<GossipConfig>` in an embedder's code is told nothing.

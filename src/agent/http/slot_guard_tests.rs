@@ -106,7 +106,7 @@ fn assert_refused(answer: &(u16, serde_json::Value), what: &str) {
     let (status, body) = answer;
     assert_eq!((*status, body["error"].as_str(), &body["ok"]), (403, Some("protected_slot"), &serde_json::json!(false)), "{what}: {body}");
     assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()), "{what}: a refusal names the door: {body}");
-    for field in ["committed", "ballot", "lease_ms", "lease_expired", "slot", "persisted"] {
+    for field in ["committed", "ballot", "lease_ms", "lease_expired", "slot", "persisted", "local_durability"] {
         assert!(body.get(field).is_none(), "{what}: `{field}` in a refusal: {body}");
     }
 }
