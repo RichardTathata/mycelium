@@ -49,10 +49,10 @@ or a secondary promotes because it cannot *see* a primary that is alive. Each th
 either node uses that node's. Every other caller uses the primary whose node id comes first **as text**:
 `10.0.0.10:7100` before `10.0.0.9:7100`. Nothing is lost while both live, but work given to one is invisible at the other.
 
-**What makes it rarer.** A candidate elects only after its settle: 2 × `cap_refresh`, at least 2 s, and with bootstrap peers
-at least 2 × `reconnect_backoff_secs` (the live value, where the timing governor changes it). By then the candidates it sees
-must have held still for a `cap_refresh` and, once it has any peer to hear, another node's advertisement must have reached
-it. These two waits end at twice the settle: 20 s and 40 s at the defaults, for each node from its own start. A node whose peers
+**What makes it rarer.** A candidate elects only after its settle: 2 × `cap_refresh`, at least 2 s, and at least
+2 × `reconnect_backoff_secs` (the live value, where the timing governor changes it) if it was given bootstrap peers or a
+peer has found it. By then the candidates it sees must have held still for a `cap_refresh` and, for a node with such peers,
+another node's advertisement must have reached it. These two waits end at twice the settle: 20 s and 40 s at the defaults, for each node from its own start. A node whose peers
 answer but advertise nothing waits the whole time, like one whose peers do not answer.
 
 Two primaries still arise where a node cannot see another for longer than that: a partition; a slower start; or **a peer

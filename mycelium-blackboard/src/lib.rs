@@ -850,9 +850,8 @@ impl Blackboard {
             }
             let ids = candidates.iter().map(|(n, _)| n.clone()).collect();
             let settle = mycelium::election::settle(&self.agent, self.cfg.cap_refresh);
-            // A node given no peers has nobody to hear, until a peer finds it.
-            let alone = self.agent.config().bootstrap_peers.is_empty() && self.agent.peers().is_empty();
-            if !look.ready(begun.elapsed(), settle, alone || *heard.borrow() > 0, ids) {
+            let heard = *heard.borrow() > 0 || !mycelium::election::has_peers(&self.agent);
+            if !look.ready(begun.elapsed(), settle, heard, ids) {
                 continue;
             }
             // The ring's own name is what makes rendezvous spread: two rings must order the same

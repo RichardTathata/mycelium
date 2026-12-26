@@ -185,18 +185,22 @@ pub fn rule_attribute() -> (&'static str, CapValue) {
     (RULE_ATTR, CapValue::Integer(Rule::CURRENT.as_u64() as i64))
 }
 
+/// Whether a node has anybody to hear: peers it was given, or one that has found it (issue #1176).
+pub fn has_peers(agent: &crate::GossipAgent) -> bool {
+    !agent.config().bootstrap_peers.is_empty() || !agent.peers().is_empty()
+}
+
 /// How long a candidate looks at its ring before it may elect itself (issue #1176): two refreshes of its advertisement,
-/// at least 2 s, and at least twice the reconnect backoff when it was given peers — a node restarted under its old
-/// address is sent nothing by a peer until that peer's backoff, up to half as long again, ends. The backoff is the live one, which a governor can
-/// change, and this node's own: a peer with a longer one is not covered.
+/// at least 2 s, and at least twice the reconnect backoff when it [`has_peers`] — a node restarted under its old address
+/// is sent nothing by a peer until that peer's backoff, up to half as long again, ends. The backoff is the live one,
+/// which a governor can change, and this node's own: a peer with a longer one is not covered.
 pub fn settle(agent: &crate::GossipAgent, refresh: std::time::Duration) -> std::time::Duration {
     let base = (refresh * 2).max(std::time::Duration::from_secs(2));
-    let config = agent.config();
-    if config.bootstrap_peers.is_empty() {
+    if !has_peers(agent) {
         return base;
     }
     let backoff = match agent.timing_tunables().1 {
-        0 => config.reconnect_backoff_secs,
+        0 => agent.config().reconnect_backoff_secs,
         live => live,
     };
     base.max(std::time::Duration::from_secs(backoff * 2))
@@ -409,7 +413,7 @@ mod tests {
         assert!(deaf.ready(s(12), s(10), true, vec![a]));
     }
 
-    /// The settle outlasts the backoff now in force, for a node that was given peers.
+    /// The settle outlasts the backoff now in force, for a node that has peers.
     #[test]
     fn the_settle_covers_the_live_backoff() {
         let s = std::time::Duration::from_secs;
@@ -419,7 +423,10 @@ mod tests {
             cfg.bootstrap_peers = peers;
             crate::GossipAgent::new(node(9), cfg)
         };
-        assert_eq!(settle(&agent(vec![]), s(1)), s(2));
+        let seed = agent(vec![]);
+        assert_eq!(settle(&seed, s(1)), s(2));
+        seed.task_ctx.peers.pin().insert(node(8), std::time::Instant::now());
+        assert_eq!(settle(&seed, s(1)), s(8), "once a peer has found it");
         let a = agent(vec![node(8)]);
         assert_eq!((settle(&a, s(1)), settle(&a, s(10))), (s(8), s(20)));
         a.set_reconnect_backoff_secs(6).unwrap();

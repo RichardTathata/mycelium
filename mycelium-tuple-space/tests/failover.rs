@@ -795,7 +795,7 @@ async fn a_candidate_waits_past_its_settle_for_the_peer_it_was_given() {
 async fn a_seed_that_a_peer_has_found_waits_to_hear_it() {
     let ns = "seed";
     let ports = [alloc_port(), alloc_port()];
-    let seed = agent_with(ports[0], &[], None).await;
+    let seed = agent_backing_off(ports[0], &[], None, 1).await;
     let peer = agent_with(ports[1], &[ports[0]], None).await;
     wait_peered(&[&seed, &peer]).await;
     let refresh = Duration::from_secs(2);
@@ -824,7 +824,7 @@ async fn an_election_waits_for_a_view_that_holds_still() {
     let refresh = Duration::from_secs(2);
     let cfg = || { let mut c = ts_cfg(ns, TupleRole::Auto); c.cap_refresh = refresh; c };
     let ports = ranked_ports(ns, 2);
-    let a = agent_with(ports[0], &[], None).await;
+    let a = agent_backing_off(ports[0], &[], None, 1).await;
     let b = agent_with(ports[1], &[ports[0]], None).await;
     wait_peered(&[&a, &b]).await;
     let xa = TupleSpace::new(Arc::clone(&a), cfg()).await.unwrap();
