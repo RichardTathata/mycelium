@@ -97,6 +97,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
   never started wrote nothing, and its receipt named the disk. A KV write's receipt there is `Failed` too, where it said
   `NotConfigured`, and a required-sync write is refused for its true reason (§263).
+- **`mycelium test --faults`: the `revoke` class fails when its forged write never reached the peer** (#1117). It sent a
+  write signed by the revoked key once and passed if the write had not landed, which a lost frame also satisfies. It now
+  sends it again until the peer counts it refused, and says `never reached the peer` when none was.
 
 ## [2.46.0] — 2026-12-25
 

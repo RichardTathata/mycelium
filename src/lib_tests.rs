@@ -2478,13 +2478,30 @@ async fn three_signed_nodes_tweaked(tag: &str, proofs: bool, tweak_b: impl Fn(&m
     (a, b, c, nb, nc, cert_dir)
 }
 
-/// A frame A forges in C's name: unsigned, `sender` = C.
+/// A frame A forges in C's name: unsigned, `sender` = C. Returns the frame's nonce, which
+/// `unsigned_forgery_reaches` reads the receipt by.
 #[cfg(feature = "tls")]
-fn forge_unsigned_as(a: &GossipAgent, victim: &NodeId, key: String, value: Bytes, tomb: bool) {
+fn forge_unsigned_as(a: &GossipAgent, victim: &NodeId, key: String, value: Bytes, tomb: bool) -> u64 {
     let mut u = crate::framing::make_gossip_update(&a.node_id, a.task_ctx.default_ttl, Arc::from(key.as_str()), value, tomb, &a.task_ctx.hlc);
     u.sender = victim.id_hash();
+    let nonce = u.nonce;
     crate::framing::dispatch_gossip_try_send(&a.task_ctx.gossip_txs, crate::framing::WireMessage::Data(u), a.node_id.id_hash(),
         crate::framing::ForwardHint::All, &a.task_ctx.kv_state.dropped_frames);
+    nonce
+}
+
+/// Re-send [`forge_unsigned_as`] until `b`'s reader has read a copy, as [`forgery_reaches`] does for a signed forgery:
+/// the reader marks a `Data` frame's nonce as it comes off the wire and judges the frame without yielding, so once this
+/// returns `true` the verdict is in `b`'s store and counters.
+#[cfg(feature = "tls")]
+async fn unsigned_forgery_reaches(a: &GossipAgent, b: &GossipAgent, victim: &NodeId, key: &str, value: Bytes, tomb: bool) -> bool {
+    assert_eq!(tokio::runtime::Handle::current().runtime_flavor(), tokio::runtime::RuntimeFlavor::CurrentThread,
+        "the receipt is read on a current-thread runtime only");
+    for _ in 0..20 {
+        let nonce = forge_unsigned_as(a, victim, key.to_string(), value.clone(), tomb);
+        if within_3s(|| b.task_ctx.seen.contains(nonce)).await { return true; }
+    }
+    false
 }
 
 /// **The reviewer's impersonation, lifted** (#611's second review). With proofs off, A garbled C's
@@ -2496,21 +2513,25 @@ fn forge_unsigned_as(a: &GossipAgent, victim: &NodeId, key: String, value: Bytes
 async fn an_unsigned_identity_forgery_cannot_make_a_member_sign_as_another() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("forge-imp", false).await;
     let a_vk = a.task_ctx.tls.get().unwrap().signing_key().verifying_key().to_bytes();
-    forge_unsigned_as(&a, &nc, format!("sys/identity-signed/{nc}"), Bytes::from_static(b"x"), false);
-    forge_unsigned_as(&a, &nc, format!("sys/identity-proof/{nc}"), Bytes::from_static(b"x"), false);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    forge_unsigned_as(&a, &nc, format!("sys/identity/{nc}"), Bytes::copy_from_slice(&a_vk), false);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let a_sk = a.task_ctx.tls.get().unwrap().signing_key();
+    // Each forgery has B's receipt and is in B's count of refused unsigned frames: a lost one would pass every check below.
+    let refused = |b: &GossipAgent| b.task_ctx.transport_bounds.kv_unsigned_refused.load(Ordering::Relaxed);
+    let refused0 = refused(&b);
+    for (key, value) in [("sys/identity-signed", Bytes::from_static(b"x")), ("sys/identity-proof", Bytes::from_static(b"x")), ("sys/identity", Bytes::copy_from_slice(&a_vk))] {
+        let was = refused(&b);
+        assert!(unsigned_forgery_reaches(&a, &b, &nc, &format!("{key}/{nc}"), value.clone(), false).await, "a copy of the forged {key} reached B (A's losses: {})", a_loss_counts(&a));
+        let landed = b.kv().get(&format!("{key}/{nc}")) == Some(value);
+        assert!(!landed && refused(&b) > was, "IMPERSONATION: B took an unsigned {key} in C's name (landed {landed})");
+    }
+    assert!(refused(&b) >= refused0 + 3);
+    tokio::time::sleep(Duration::from_millis(500)).await; // B's identity watcher would merge a key it was given
     assert!(!b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&a_vk)), "A's key did not enter C's set at B");
-    let mut u = crate::framing::make_gossip_update(&a.node_id, a.task_ctx.default_ttl, Arc::from("forged/as-c"), Bytes::from_static(b"by-A"), false, &a.task_ctx.hlc);
-    u.sender = nc.id_hash();
-    let msg = crate::framing::make_kv_wire_msg(u, nc.id_hash(), a.task_ctx.tls.get().map(Arc::as_ref));
-    crate::framing::dispatch_gossip_try_send(&a.task_ctx.gossip_txs, msg, a.node_id.id_hash(),
-        crate::framing::ForwardHint::All, &a.task_ctx.kv_state.dropped_frames);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let received = forgery_reaches(&a, &b, &nc, &a_sk, "forged/as-c", b"by-A").await;
     let landed = b.kv().get("forged/as-c").is_some();
+    let a_losses = a_loss_counts(&a);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+    assert!(received, "a copy of the signed forgery reached B's reader (A's losses: {a_losses})");
     assert!(!landed, "IMPERSONATION: A wrote as C at a node requiring signed frames");
 }
 
@@ -2547,7 +2568,8 @@ fn legacy_certificate_for(cfg: &mut GossipConfig, node: &NodeId) {
 
 /// Row S: A garbles C's sealed record and proof and writes C's bare identity as `ka ‖ k0` — each its
 /// own signed write, signer = sender = A, a valid frame. Returns A's signing key and whether B came
-/// to hold `ka` for C within the bound.
+/// to hold `ka` for C within the bound. B's store holding the bare record is asserted: `held` is
+/// read as `false` by the tests, and a record that never came would say the same.
 #[cfg(feature = "tls")]
 async fn poison_identity(a: &GossipAgent, b: &GossipAgent, c: &GossipAgent, nc: &NodeId) -> (Arc<ed25519_dalek::SigningKey>, bool) {
     let a_sk = a.task_ctx.tls.get().unwrap().signing_key();
@@ -2555,7 +2577,14 @@ async fn poison_identity(a: &GossipAgent, b: &GossipAgent, c: &GossipAgent, nc: 
     let k0 = c.identity_public_key().unwrap();
     let _ = a.kv().set(format!("sys/identity-signed/{nc}"), b"x".to_vec());
     let _ = a.kv().set(format!("sys/identity-proof/{nc}"), b"x".to_vec());
-    let _ = a.kv().set(format!("sys/identity/{nc}"), [ka, k0].concat());
+    let bare = [ka, k0].concat();
+    let mut stored = false;
+    for _ in 0..20 {
+        let _ = a.kv().set(format!("sys/identity/{nc}"), bare.clone());
+        stored = within_3s(|| b.kv().get(&format!("sys/identity/{nc}")).is_some_and(|v| v.as_ref() == bare.as_slice())).await;
+        if stored { break; }
+    }
+    assert!(stored, "A's bare identity record for C never reached B's store (A's losses: {})", a_loss_counts(a));
     let held = within_3s(|| b.task_ctx.peer_keys.pin().get(nc).is_some_and(|k| k.contains(&ka))).await;
     (a_sk, held)
 }
@@ -2619,7 +2648,7 @@ async fn by_default_a_poisoned_identity_key_does_not_reach_the_history_set() {
         use crate::{audit_key, AuditAction, AuditOutcome, AuditRecord, SignedAuditRecord};
         let r1 = AuditRecord { node_id: nc.clone(), seq: 1, hlc: 9, principal: "attacker".into(), action: AuditAction::Admin, target: "role/grant".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: h0 };
         let _ = a.kv().set(audit_key(&nc, 1), SignedAuditRecord::sign(r1, &a_sk).encode());
-        let _ = within_3s(|| b.kv().get(&audit_key(&nc, 1)).is_some()).await;
+        assert!(within_3s(|| b.kv().get(&audit_key(&nc, 1)).is_some()).await, "A's forged audit record reached B");
         tokio::time::sleep(Duration::from_millis(300)).await;
         b.audit_verify(&nc).is_ok()
     };
@@ -2772,9 +2801,11 @@ async fn an_explicit_false_still_opts_out_of_identity_proofs() {
 async fn an_identity_tombstone_does_not_erase_a_members_keys() {
     for proofs in [false, true] {
         let (a, b, c, _nb, nc, dir) = three_signed_nodes(if proofs { "forge-tomb-p" } else { "forge-tomb" }, proofs).await;
-        forge_unsigned_as(&a, &nc, format!("sys/identity/{nc}"), Bytes::new(), true);
-        // And the same tombstone signed by A as itself — a member's own write, signer == sender.
-        assert!(a.kv().delete(format!("sys/identity/{nc}")));
+        let bare = format!("sys/identity/{nc}");
+        let received = unsigned_forgery_reaches(&a, &b, &nc, &bare, Bytes::new(), true).await;
+        // And the same tombstone signed by A as itself — a member's own write, signer == sender. B holds it.
+        assert!(a.kv().delete(bare.clone()));
+        let tombstoned = within_3s(|| b.task_ctx.kv_state.store.pin().get(bare.as_str()).is_some_and(|e| e.data.is_none())).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         let forgotten = b.task_ctx.peer_keys.pin().get(&nc).is_none_or(|k| k.is_empty());
         let _ = c.kv().set("after/c", b"v".to_vec());
@@ -2785,6 +2816,7 @@ async fn an_identity_tombstone_does_not_erase_a_members_keys() {
         }
         a.shutdown().await; b.shutdown().await; c.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
+        assert!(received && tombstoned, "proofs={proofs}: both tombstones reached B (unsigned {received}, A's own {tombstoned})");
         assert!(!forgotten, "proofs={proofs} DOS: an identity tombstone erased C's key at B");
         assert!(arrived, "proofs={proofs}: and C's later signed write reached B by gossip");
     }
@@ -2813,12 +2845,12 @@ async fn a_replayed_pre_rotation_sealed_record_does_not_replace_the_current_one(
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&k1)), "B learned C's rotated key");
-    forge_unsigned_as(&a, &nc, sealed_key.clone(), old.clone(), false);
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    let received = unsigned_forgery_reaches(&a, &b, &nc, &sealed_key, old.clone(), false).await;
     let b_holds_old = b.kv().get(&sealed_key) == Some(old.clone());
     let stale = b.task_ctx.transport_bounds.kv_identity_stale_refused.load(Ordering::Relaxed);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+    assert!(received, "a copy of the replay reached B's reader");
     assert!(!b_holds_old, "REPLAY: a genuine pre-rotation sealed record, replayed unsigned with a fresh timestamp, replaced C's current one");
     assert!(stale >= 1, "and the refusal is counted");
 }
@@ -3329,19 +3361,20 @@ async fn a_poisoned_identity_key_neither_revokes_nor_signs_for_an_anchored_membe
     let _ = a.kv().set(format!("sys/identity-signed/{nc}"), b"x".to_vec());
     let _ = a.kv().set(format!("sys/identity-proof/{nc}"), b"x".to_vec());
     let _ = a.kv().set(format!("sys/identity/{nc}"), [ka, k0].concat());
-    let _ = within_3s(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&ka))).await;
-    let _ = a.kv().set(crate::agent::revocation::revocation_key(&nc, &k0), revocation_signed_by(&nc, k0, &a_sk));
+    let poisoned = within_3s(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&ka))).await;
+    let p1 = crate::agent::revocation::revocation_key(&nc, &k0);
+    let _ = a.kv().set(p1.clone(), revocation_signed_by(&nc, k0, &a_sk));
     let (p2, v2) = revocation_v2_by(&nc, k0, &a_sk, vec![]);
     let _ = a.kv().set(p2.clone(), v2);
-    let _ = within_3s(|| b.kv().get(&p2).is_some()).await;
+    let revocations = within_3s(|| b.kv().get(&p1).is_some() && b.kv().get(&p2).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    send_signed_as(&a, &nc, &a_sk, "poison/as-c", b"by-ka");
+    let received = forgery_reaches(&a, &b, &nc, &a_sk, "poison/as-c", b"by-ka").await;
     let plant = plant_lands(&c, &b, "poison/plant").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
     let k0_trusted = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
     let landed = b.kv().get("poison/as-c").is_some();
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+    assert!(poisoned && revocations && received, "the setup: B holds ka for C ({poisoned}), A's revocations ({revocations}) and has read A's write as C ({received})");
     assert!(k0_trusted, "POISON: a key A wrote into C's identity revoked C's key at B");
     assert!(plant, "C's writes still arrive at B");
     assert!(!landed, "POISON: a key A wrote into C's identity signs as C at B");

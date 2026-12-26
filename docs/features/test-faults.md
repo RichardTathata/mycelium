@@ -124,7 +124,8 @@ tests are in [`src/faults.rs`](../../src/faults.rs): `a_declaration_wire_check_r
   class reports it as its first divergence; the single-node proof on the [proof page](../operations/what-is-proven.md)
   is over a node without persistence.
 - `revoke` runs on three nodes of the fleet (the compromised node, the holder of its old key, the verifying peer),
-  whatever the fleet's size; `restart` replays the fleet's own WAL, not the regression floor's golden fixtures under
+  whatever the fleet's size, and passes its first check only when the peer has counted the write signed by the revoked
+  key as refused; `restart` replays the fleet's own WAL, not the regression floor's golden fixtures under
   `tests/fixtures/persistence/`, which CI replays on their own; `partition`'s cut is a dropped runtime on wall time,
   not a seam.
 - **Not built, stated:** a two-sided partition (the Docker suites', D6 — `--faults two-sided` says so); a load class ([V1 on the proof page](../operations/what-is-proven.md#v1-nightly-scale-runner)); the verifiers an in-process fleet cannot reach from outside the
