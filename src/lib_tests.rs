@@ -2766,9 +2766,8 @@ async fn an_identity_tombstone_does_not_erase_a_members_keys() {
 async fn a_replayed_pre_rotation_sealed_record_does_not_replace_the_current_one() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("replay-sealed", false).await;
     let sealed_key = format!("sys/identity-signed/{nc}");
-    let mut old = None;
-    for _ in 0..200 { if let Some(v) = a.kv().get(&sealed_key) { old = Some(v); break; } tokio::time::sleep(Duration::from_millis(25)).await; }
-    let old = old.expect("A holds C's sealed record");
+    // The record as C published it, which any member may have kept a copy of.
+    let old = c.kv().get(&sealed_key).expect("C's own sealed record");
     let k1 = c.rotate_identity(Duration::from_millis(500)).await.unwrap();
     for _ in 0..200 {
         if b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&k1)) && b.kv().get(&sealed_key) != Some(old.clone()) { break; }
