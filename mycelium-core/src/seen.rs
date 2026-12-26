@@ -69,14 +69,6 @@ impl ShardedSeen {
         self.shard(nonce).pin().insert(nonce, SeenEntry { ts, first_budget: None, counted: false }).is_some()
     }
 
-    /// Forget `nonce`: the frame it marked was refused only because this node has not judged its signer's certificate
-    /// record yet, so a later copy of that frame, by another path, is one to look at again and no duplicate. Never for a
-    /// frame whose signature failed, nor for a signer this node trusts under another key.
-    #[cfg(feature = "tls")]
-    pub fn forget(&self, nonce: u64) {
-        self.shard(nonce).pin().remove(&nonce);
-    }
-
     /// The signal reader's mark (RG5 step 1): records `nonce` with receive timestamp `ts` and, for a first copy, the
     /// hop budget it is passed on with (`budget`, the clamped TTL; `None` for a frame addressed to this node, whose
     /// route ends here). A later copy is a duplicate as with [`Self::mark_and_check`] (its timestamp refreshed the
@@ -113,9 +105,9 @@ impl ShardedSeen {
         self.shard(nonce).pin().get(&nonce).and_then(|e| e.first_budget)
     }
 
-    /// Whether `nonce` is held, read without marking it: a test's receipt that a frame reached this node's reader
-    /// (#1084). The `SignedData` reader arm (`connection`) marks a frame's nonce before it checks its signature.
-    #[cfg(any(test, feature = "test-support"))]
+    /// Whether `nonce` is held, read without marking it. The `SignedData` reader arm (`connection`) marks a frame's nonce
+    /// before it checks its signature, unless it holds no key it trusts for the signer: that frame may come again. Also a
+    /// test's receipt that a frame reached this node's reader (#1084).
     pub fn contains(&self, nonce: u64) -> bool {
         self.shard(nonce).pin().contains_key(&nonce)
     }

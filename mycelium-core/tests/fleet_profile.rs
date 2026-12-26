@@ -235,3 +235,31 @@ fn a_node_with_a_named_ca_never_founds_a_fleet_of_its_own() {
     assert!(!node.join("ca-cert.pem").exists() && !node.join("ca-key.pem").exists(), "no CA made");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// **A key file that is a link stays one, and the file it names is the one replaced.** A new file in the link's place would
+/// leave the old key where the operator keeps it.
+///
+/// Seen failing first: the link was replaced, and the old key stayed at its target. A link to nothing is refused.
+#[cfg(unix)]
+#[test]
+fn a_linked_key_file_is_replaced_at_its_target() {
+    let dir = fresh("linked");
+    let (tls_dir, kept) = (dir.join("tls"), dir.join("kept"));
+    std::fs::create_dir_all(&kept).unwrap();
+    start(&over(&tls_dir), &id()).unwrap();
+    let (link, target) = (tls_dir.join("127_0_0_1_9000.key"), kept.join("node.key"));
+    std::fs::rename(&link, &target).unwrap();
+    std::os::unix::fs::symlink("../kept/node.key", &link).unwrap();
+    let was = std::fs::read(&target).unwrap();
+    let rotate = || tls::generate_rotation(&over(&tls_dir), &id(), Arc::new(RemovedSet::default()), Default::default()).map(|_| ()).map_err(|e| e.to_string());
+    rotate().unwrap();
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink(), "THE LINK IS GONE");
+    assert!(std::fs::read(&target).unwrap() != was, "THE OLD KEY IS STILL AT ITS PLACE");
+    assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 1, "nothing left beside it");
+    start(&over(&tls_dir), &id()).expect("and the node starts on it");
+
+    std::fs::remove_file(&target).unwrap();
+    let refused = rotate().unwrap_err();
+    assert!(refused.contains("127_0_0_1_9000.key") && refused.contains("link"), "{refused}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

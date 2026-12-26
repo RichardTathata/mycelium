@@ -235,7 +235,8 @@ the profile whose certificate was minted on-node refuses to start, naming `id.ca
 (announced in v2.20.0, one release ahead, per the plan's G12). The issuer's `mycelium` binary needs
 `--features tls`; without it `tls ca` and `tls issue` exit 2 saying so. On unix every private key is written `0600`,
 every certificate `0644`, and a directory these steps (or a node) create for them `0700`, whatever the umask; a
-directory that already exists is left as you made it — a node at start, and `tls ca` / `tls issue`, warn when the
+directory that already exists is left as you made it. **A key file that is a link stays one**: a rotation, or `tls issue --force`,
+replaces the file the link names, and a link to nothing is refused by name. A node at start, and `tls ca` / `tls issue`, warn when the
 directory or its `ca-cert.pem` is writable by group or others, naming the `chmod` to run (`chmod 700 <dir>`,
 `chmod 644 <dir>/ca-cert.pem`); missing parents are created `0700` too. `tls ca` holds the `ca.lock` a starting node
 takes. A `ca-key.pem` without `ca-cert.pem` means one of two things, and every door names which: beside `ca.lock` or a
@@ -341,9 +342,10 @@ new CA and a restart of every node. What this release changes, and an operator s
 **A node is trusted by its certificate record alone**: `sys/identity-cert/{node}/{key}`, a
 certificate the fleet CA issued that names the node. No key is trusted because an identity record carried it, a first sighting
 included, whatever the setting below says. A node sends its record first on each connection it makes, and the peer checks
-it before it reads what the node signed, so writes are taken from the first one on. The rest of the fleet hears by gossip. A signed
-write that another node passes on before the record is there is refused, logged as `identity not yet received`, and comes with the
-next state pull: within `health_check_interval_secs` × `peer_eviction_intervals`, 30 seconds at the defaults.
+it before it reads what the node signed. A peer to which the record is new passes it on to its own peers, ahead of the node's
+writes, so the first writes of a node that joins are taken as they arrive. A write that overtakes the record all the same, on
+another path, is refused, logged as `identity not yet received`, and comes with the next state pull: within
+`health_check_interval_secs` × `peer_eviction_intervals`, 30 seconds at the defaults.
 
 **What `require_identity_proofs` still decides** (`true` by default) is which keys enter a node's
 **history** set, which only audit verification reads. An older key signed older audit records, so they are kept to verify those.

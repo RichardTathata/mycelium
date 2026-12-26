@@ -451,3 +451,107 @@ async fn a_write_right_behind_the_signers_record_is_taken() {
     assert!(unjudged && landed, "setup: {unjudged} {landed} (pulled first: {pulled})");
     assert!(took < Duration::from_secs(5), "LATE: the first writes landed after {took:?}");
 }
+
+/// How often `x` judges certificate records from now on: one count for each pass, whoever runs it.
+fn count_judgings(x: &GossipAgent) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
+    let n = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let count = std::sync::Arc::clone(&n);
+    x.task_ctx.identity_ledger.fold_plant.store(Some(std::sync::Arc::new(Box::new(move || { count.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }))));
+    n
+}
+
+/// **A member cannot make a node judge over and over by sending one record again.** The record is genuine and its key stays
+/// untrusted, because the store holds a later delete marker for it, or because it is dated ahead of this node's clock; each
+/// copy has a nonce of its own.
+///
+/// Seen failing first: every copy started a judging of the whole fleet on the connection's reader.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_record_sent_again_and_again_is_judged_once() {
+    for case in ["deleted", "dated ahead"] {
+        let dir = fresh("replayed");
+        let [(ia, a), (ib, b)] = pair(&dir, false);
+        a.start().await.unwrap();
+        b.start().await.unwrap();
+        let met = within(20, || !a.trusted_identity_keys(&ib).is_empty() && b.connected_peers().contains(&ia)).await;
+        let ic = NodeId::new("127.0.0.1", alloc_port()).unwrap();
+        let vk = ed25519_dalek::SigningKey::from_bytes(&[0x36; 32]).verifying_key().to_bytes();
+        let ahead = if case == "deleted" { 0 } else { mycelium_core::sim_seam::wall_now_ms() + 3_600_000 };
+        let record = mycelium_core::tls::issue_node_cert_for_key(&dir.join("tls"), &ic, vk, ahead).unwrap();
+        let path = super::revocation::cert_record_key(&ic, &vk);
+        let old_stamp = b.task_ctx.hlc.tick();
+        if case == "deleted" {
+            let _ = b.kv().set(path.clone(), b"x".to_vec());
+            assert!(within(20, || a.kv().get(&path).is_some()).await);
+            let _ = b.kv().delete(path.clone());
+            assert!(within(20, || a.kv().get(&path).is_none()).await);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let judged = count_judgings(&a);
+        let taken = || a.task_ctx.transport_bounds.kv_identity_exempt.load(std::sync::atomic::Ordering::Relaxed);
+        let before = taken();
+        for _ in 0..200 {
+            let mut u = crate::framing::make_gossip_update_stamped(&ic, 1, path.as_str().into(), record.clone().into(), false, old_stamp);
+            u.sender = ic.id_hash();
+            crate::framing::dispatch_gossip_try_send(&b.task_ctx.gossip_txs, crate::framing::WireMessage::Data(u), ib.id_hash(), crate::framing::ForwardHint::All, &b.task_ctx.kv_state.dropped_frames);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let read = within(20, || taken() - before >= 150).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let judged = judged.load(std::sync::atomic::Ordering::Relaxed);
+        a.shutdown().await;
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(met && read, "{case}: setup: {met} {read}");
+        // One for the record, and the identity watcher's own for the store's one change.
+        assert!(judged <= 4, "{case}: JUDGED {judged} times for one record");
+    }
+}
+
+/// **A node that joins is known where its first writes are heard.** X meets R, and cannot dial C, so C hears X's writes from
+/// R alone. X published its record when it knew nobody, so what R has of it is the first frame of X's connection. R passes X's record on ahead of them.
+///
+/// Seen failing first: R kept the record to itself, C refused the writes, and they came with a state pull up to 30 s later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_record_is_passed_on_ahead_of_the_writes_behind_it() {
+    let dir = fresh("passed-on");
+    let mk = |boot: Vec<NodeId>| {
+        let (id, mut cfg) = over(&dir.join("tls"));
+        cfg.bootstrap_peers = boot;
+        cfg.reconnect_backoff_secs = 1;
+        cfg.health_check_interval_secs = 1;
+        // The pull's window: 30 s, as at the defaults, with a tick every second.
+        cfg.peer_eviction_intervals = 30;
+        (id.clone(), GossipAgent::new(id, cfg))
+    };
+    let (ir, r) = mk(vec![]);
+    r.start().await.unwrap();
+    let (ic, c) = mk(vec![ir.clone()]);
+    c.start().await.unwrap();
+    let met = within(30, || !r.trusted_identity_keys(&ic).is_empty() && !c.trusted_identity_keys(&ir).is_empty()
+        && r.connected_peers().contains(&ic) && c.connected_peers().contains(&ir)).await;
+    // C pulls from R when R joins its peers, and then once in 30 s.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (ix, x) = mk(vec![]);
+    let to_c = mycelium_core::writer::test_dial_key(&x.kv_state.dropped_frames, &ic.to_string());
+    mycelium_core::writer::TEST_CONNECT_PAUSE_FROM_MS.pin().insert(to_c.clone(), 600_000);
+    x.start().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    x.task_ctx.peers.pin().insert(ir.clone(), mycelium_core::sim_seam::mono_instant());
+    let known = within(30, || !r.trusted_identity_keys(&ix).is_empty() && x.connected_peers().contains(&ir)).await;
+    let t = Instant::now();
+    for i in 0..5 {
+        let _ = x.kv().set(format!("first/{i}"), b"v".to_vec());
+    }
+    let has = |g: &GossipAgent| (0..5).all(|i| g.kv().get(&format!("first/{i}")).is_some());
+    let at_r = within(10, || has(&r)).await;
+    let at_c = within(60, || has(&c)).await;
+    let took = t.elapsed();
+    let trusted = !c.trusted_identity_keys(&ix).is_empty();
+    mycelium_core::writer::TEST_CONNECT_PAUSE_FROM_MS.pin().remove(&to_c);
+    for n in [x, c, r] {
+        n.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(met && known && at_r && at_c, "setup: {met} {known} {at_r} {at_c}");
+    assert!(took < Duration::from_secs(4) && trusted, "LATE: X's first writes reached C after {took:?}");
+}

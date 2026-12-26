@@ -20,10 +20,9 @@ pub type AnchorSink = std::sync::Arc<dyn Fn(&crate::node_id::NodeId, [u8; 32]) +
 #[cfg(feature = "tls")]
 pub type OwnRecord = std::sync::Arc<dyn Fn() -> Option<bytes::Bytes> + Send + Sync>;
 
-/// Judge the certificate records in the store ([`NodeTls::set_record_hooks`]): called with `None` first and with the same
-/// variable again until it is `true`, once a judging that began after the first call has ended.
+/// Judge one node's certificate records, as the store holds them, before this returns ([`NodeTls::set_record_hooks`]).
 #[cfg(feature = "tls")]
-pub type RecordJudge = std::sync::Arc<dyn Fn(&mut Option<u64>) -> bool + Send + Sync>;
+pub type RecordJudge = std::sync::Arc<dyn Fn(&crate::node_id::NodeId) + Send + Sync>;
 
 pub struct NodeTls {
     #[cfg(feature = "tls")]
@@ -2891,13 +2890,20 @@ mod imp {
 
     /// Write `path` whole, by `write` under a temporary name and then a rename: a rotation replaces the node's only
     /// identity key, and a crash part-way through the write would otherwise leave neither the old file nor the new one.
+    /// Where `path` is a link the file it names is replaced, and the link stays: a key an operator keeps elsewhere must not
+    /// go on lying there after it was replaced.
     fn write_whole(path: &Path, contents: &[u8], write: fn(&Path, &[u8]) -> std::io::Result<()>) -> std::io::Result<()> {
+        let path = match fs::symlink_metadata(path) {
+            Ok(m) if m.is_symlink() => fs::canonicalize(path)
+                .map_err(|e| std::io::Error::new(e.kind(), format!("it is a link to a file that cannot be reached ({e}): mend the link, or remove it")))?,
+            _ => path.to_path_buf(),
+        };
         let mut tmp = path.as_os_str().to_owned();
         tmp.push(format!(".tmp-{}", std::process::id()));
         let tmp = std::path::PathBuf::from(tmp);
         write(&tmp, contents)
             .and_then(|()| fs::File::open(&tmp)?.sync_all())
-            .and_then(|()| fs::rename(&tmp, path))
+            .and_then(|()| fs::rename(&tmp, &path))
             .inspect_err(|_| {
                 let _ = fs::remove_file(&tmp);
             })
