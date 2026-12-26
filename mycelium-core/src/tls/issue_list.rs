@@ -7,7 +7,7 @@
 //! was written) is passed over; any other line that cannot be read refuses the file.
 //!
 //! Whoever issues holds the list (`Held`) from reading it to adding to it, so two issues at one time are dated one after the
-//! other.
+//! other. No wait for it is without an end ([`Asks`]).
 
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -38,25 +38,65 @@ impl Issued {
     }
 }
 
+/// Who asks for the list: how long it waits while another process holds it, and what it does then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asks {
+    /// A command: 30 s, as for the CA's own lock, and then it is refused.
+    Command,
+    /// A node that starts and signs for itself: 5 s, and then it goes on without the list.
+    Start,
+    /// A node that runs, at a rotation: not at all, and it goes on without the list.
+    Rotation,
+}
+
+impl Asks {
+    /// Steps of 100 ms.
+    fn steps(self) -> u32 {
+        match self {
+            Self::Command => if cfg!(test) { 10 } else { 300 },
+            Self::Start => if cfg!(test) { 5 } else { 50 },
+            Self::Rotation => 0,
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The steps this thread has waited.
+    pub(crate) static WAITED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// The list, and nobody else's to read or add to until this is dropped.
 pub(crate) struct Held {
     dir: PathBuf,
     pub(crate) list: Vec<Issued>,
     _lock: Option<std::fs::File>,
+    /// Another process holds the list, so nothing may be added to it here.
+    busy: bool,
 }
 
 impl Held {
-    /// Wait for the list in `ca_dir`, and read it. `may_go_without`: for a node, which runs all the same when its directory
-    /// cannot be written to.
-    pub(crate) fn wait(ca_dir: &Path, may_go_without: bool) -> Result<Self, String> {
+    /// Take the list in `ca_dir`, waiting for it as `asks` may, and read it. A node runs all the same when its directory
+    /// cannot be written to, or another process keeps the list.
+    pub(crate) fn wait(ca_dir: &Path, asks: Asks) -> Result<Self, String> {
         let path = ca_dir.join(ISSUE_LOCK_FILE);
-        let locked = private(std::fs::OpenOptions::new().write(true).create(true).truncate(false)).open(&path).and_then(|f| f.lock().map(|()| f));
-        let lock = match locked {
-            Ok(f) => Some(f),
-            Err(_) if may_go_without => None,
-            Err(e) => return Err(format!("{path:?} cannot be locked: {e}")),
+        let (lock, busy) = match lock(&path, asks) {
+            Ok(Some(f)) => (Some(f), false),
+            Ok(None) if asks == Asks::Command => {
+                return Err(format!(
+                    "another process has held {path:?} for {} s, so nothing was issued. It is another `mycelium tls` command or a \
+                     node starting in this directory: see what it waits for, or stop it, and issue again. The lock ends with the \
+                     process; removing the file does not free it", asks.steps() / 10
+                ));
+            }
+            Ok(None) => {
+                tracing::warn!("TLS: another process holds {path:?}: this node goes on, and puts its key on the CA's issue list at its next start");
+                (None, true)
+            }
+            Err(e) if asks == Asks::Command => return Err(format!("{path:?} cannot be locked: {e}")),
+            Err(_) => (None, false),
         };
-        Ok(Self { dir: ca_dir.to_path_buf(), list: read(ca_dir)?, _lock: lock })
+        Ok(Self { dir: ca_dir.to_path_buf(), list: read(ca_dir).map_err(|why| unreadable(ca_dir, &why))?, _lock: lock, busy })
     }
 
     pub(crate) fn path(&self) -> PathBuf {
@@ -66,6 +106,9 @@ impl Held {
     /// Add a line, on disk before this returns. What a crash left of a line is dropped first, so the lines after it can be
     /// read; a last line that is whole and lacks only its end is kept.
     pub(crate) fn append(&mut self, issued: Issued) -> std::io::Result<()> {
+        if self.busy {
+            return Err(std::io::Error::other("another process holds it"));
+        }
         let mut file = private(std::fs::OpenOptions::new().append(true).read(true).create(true)).open(self.path())?;
         let mut held = Vec::new();
         std::io::Read::read_to_end(&mut file, &mut held)?;
@@ -87,6 +130,33 @@ impl Held {
         self.list.push(issued);
         Ok(())
     }
+}
+
+/// The lock on `path`, or `None` when another process kept it for all the steps `asks` waits.
+fn lock(path: &Path, asks: Asks) -> std::io::Result<Option<std::fs::File>> {
+    let file = private(std::fs::OpenOptions::new().write(true).create(true).truncate(false)).open(path)?;
+    for step in 0..=asks.steps() {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+        if step == asks.steps() {
+            break;
+        }
+        if step == 0 {
+            tracing::warn!("TLS: another process holds {path:?}: waiting for it, {} s at most", asks.steps() / 10);
+        }
+        #[cfg(test)]
+        WAITED.set(WAITED.get() + 1);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(None)
+}
+
+/// Why a list that cannot be read refuses, and what to do.
+pub(crate) fn unreadable(ca_dir: &Path, why: &str) -> String {
+    format!("the CA's issue list {:?} is refused: {why}. Put a whole copy back: it says which keys were replaced", ca_dir.join(ISSUE_LIST_FILE))
 }
 
 fn private(options: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
@@ -142,7 +212,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(read(&dir), Ok(vec![]), "no list");
         let (a, b) = (issued("node:10.0.0.7:7946", "aa", 1), issued("token:fleet/svc", "bb", 2));
-        let append = |i: &Issued| Held::wait(&dir, false).unwrap().append(i.clone()).unwrap();
+        let append = |i: &Issued| Held::wait(&dir, Asks::Command).unwrap().append(i.clone()).unwrap();
         append(&a);
         let path = dir.join(ISSUE_LIST_FILE);
         let whole = std::fs::read_to_string(&path).unwrap();

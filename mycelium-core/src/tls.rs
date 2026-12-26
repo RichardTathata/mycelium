@@ -1885,7 +1885,7 @@ thread_local! {
 
 #[cfg(feature = "tls")]
 mod imp {
-    use super::{issue_list, key_file::{KeyFileError, PairKey}, node_record, FleetProfile, IssuedAt, NodeRecord, NodeTls};
+    use super::{issue_list::{self, Asks}, key_file::{KeyFileError, PairKey}, node_record, FleetProfile, IssuedAt, NodeRecord, NodeTls};
     use crate::{config::TlsConfig, error::GossipError, node_id::NodeId};
 
     use ed25519_dalek::{SigningKey, VerifyingKey};
@@ -2185,7 +2185,7 @@ mod imp {
                     }
                 };
                 // ── 3. The node cert, and the CA's endorsement of the key ──
-                let (node_record, held) = certify_own_key(cfg, node_id, key.secret().public(), &ca_cert_der, &ca_key, 0)?;
+                let (node_record, held) = certify_own_key(cfg, node_id, key.secret().public(), &ca_cert_der, &ca_key, 0, Asks::Start)?;
                 list_own_key(held, node_id, &node_record);
                 (ca_cert_der, node_record, key.ed25519().clone())
             }
@@ -2275,7 +2275,7 @@ mod imp {
         let key = generate_node_key()?;
         let signing_key = key.ed25519().clone();
         let verifying_key = signing_key.verifying_key().to_bytes();
-        let (node_record, held) = certify_own_key(cfg, node_id, key.secret().public(), &ca_cert_der, &ca_key, issued_floor_ms)?;
+        let (node_record, held) = certify_own_key(cfg, node_id, key.secret().public(), &ca_cert_der, &ca_key, issued_floor_ms, Asks::Rotation)?;
         // Persist the new key where load_or_generate reads it.
         save_node_key(&key, &auto_key_path)?;
         list_own_key(held, node_id, &node_record);
@@ -2832,15 +2832,8 @@ mod imp {
     }
 
     /// The CA's issue list, held until the caller has listed what it issues.
-    fn hold_issue_list(ca_dir: &Path, by_hand: bool) -> Result<issue_list::Held, GossipError> {
-        issue_list::Held::wait(ca_dir, !by_hand).map_err(|why| issue_list_refused(ca_dir, &why))
-    }
-
-    fn issue_list_refused(ca_dir: &Path, why: &str) -> GossipError {
-        GossipError::InvalidField { field: "tls", reason: format!(
-            "TLS: the CA's issue list {:?} is refused: {why}. Put a whole copy back: it says which keys were replaced",
-            ca_dir.join(issue_list::ISSUE_LIST_FILE)
-        ) }
+    fn hold_issue_list(ca_dir: &Path, asks: Asks) -> Result<issue_list::Held, GossipError> {
+        issue_list::Held::wait(ca_dir, asks).map_err(|why| GossipError::InvalidField { field: "tls", reason: format!("TLS: {why}") })
     }
 
     /// Put a key just certified on the CA's issue list.
@@ -2853,8 +2846,8 @@ mod imp {
 
     /// The certificate record a node signs for its own key, with the CA's key beside it: at a start, and at a rotation. The
     /// list stays held for [`list_own_key`].
-    fn certify_own_key(cfg: &TlsConfig, node_id: &NodeId, key: &PublicKey, ca_cert_der: &CertificateDer<'_>, ca_key: &CaKey, floor_ms: u64) -> Result<(Vec<u8>, issue_list::Held), GossipError> {
-        let held = hold_issue_list(&cfg.auto_cert_dir, false)?;
+    fn certify_own_key(cfg: &TlsConfig, node_id: &NodeId, key: &PublicKey, ca_cert_der: &CertificateDer<'_>, ca_key: &CaKey, floor_ms: u64, asks: Asks) -> Result<(Vec<u8>, issue_list::Held), GossipError> {
+        let held = hold_issue_list(&cfg.auto_cert_dir, asks)?;
         let (at, _) = date_issue(&held, &node_name(node_id), key, floor_ms, false)?;
         Ok((node_record_under(node_id, key, ca_cert_der, ca_key, at)?, held))
     }
@@ -2911,7 +2904,7 @@ mod imp {
         let (ca_cert_der, ca_key) = load_existing_ca(&ca_cfg)?;
         let key = generate_node_key()?;
         let (name, public) = (node_name(node_id), key.secret().public());
-        let mut held = hold_issue_list(ca_dir, true)?;
+        let mut held = hold_issue_list(ca_dir, Asks::Command)?;
         let (at, _) = date_issue(&held, &name, public, 0, true)?;
         let record = node_record_under(node_id, public, &ca_cert_der, &ca_key, at)?;
         let text = node_record::to_pem(&record).map_err(|e| err(format!("TLS: write the certificate: {e}")))?;
@@ -3136,7 +3129,9 @@ mod imp {
             (None, key) => {
                 if ca_at_rest(cfg)? {
                     load_existing_ca(cfg)?;
-                    issue_list::read(&cfg.auto_cert_dir).map_err(|why| issue_list_refused(&cfg.auto_cert_dir, &why))?;
+                    issue_list::read(&cfg.auto_cert_dir).map_err(|why| GossipError::InvalidField {
+                        field: "tls", reason: format!("TLS: {}", issue_list::unreadable(&cfg.auto_cert_dir, &why)),
+                    })?;
                 }
                 match key {
                     Some(key) => drop(load_node_key(key)?),
@@ -3563,7 +3558,7 @@ mod imp {
         let fleet = root_profile(ca_cert_der.as_ref(), &format!("{:?}", ca_dir.join("ca-cert.pem")))?.fleet;
         let signing_key = generate_key()?;
         let (listed_as, public) = (format!("token:{issuer}/{name}"), crate::sig::SecretKey::ed25519(&signing_key).public().clone());
-        let mut held = hold_issue_list(ca_dir, true)?;
+        let mut held = hold_issue_list(ca_dir, Asks::Command)?;
         let (at, _) = date_issue(&held, &listed_as, &public, 0, true)?;
         let cert_der = client_cert_under(issuer, name, &public_key_of(&signing_key), &ca_cert_der, &ca_key.issuer, at)?;
         create_private_dir(out_dir).map_err(|e| err(format!("TLS: create {out_dir:?}: {e}")))?;
@@ -3690,7 +3685,7 @@ mod imp {
         let (ca_cert_der, ca_key) = load_existing_ca(&ca_cfg)?;
         let listed_as = format!("consent:{issuer}/{name}");
         let public = PublicKey::from_bytes(crate::sig::Suite::P256, &point).map_err(|e| err(format!("TLS: --public-key: {e}")))?;
-        let mut held = hold_issue_list(ca_dir, true)?;
+        let mut held = hold_issue_list(ca_dir, Asks::Command)?;
         let (at, listed) = date_issue(&held, &listed_as, &public, 0, true)?;
         let cert_der = consent_cert_under(issuer, name, &point, grade, &ca_cert_der, &ca_key.issuer, at)?;
         create_private_dir(out_dir).map_err(|e| err(format!("TLS: create {out_dir:?}: {e}")))?;

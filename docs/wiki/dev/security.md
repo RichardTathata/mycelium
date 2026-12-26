@@ -324,7 +324,8 @@ nobody has met. Audit verification still reads the history set.
   16 keys, or sixteen forged certificates would push the real key out.
 - **Rank is the first issue** (`first_issued_ms`, OID 67762.3.1), not the serial, for a node's keys and for a client's and a consent
   key's (`client_cert::Mark`; there the serial breaks the tie between two certificates of one key, which a grade depends on). The CA's
-  issue list (`tls/issue_list.rs`) is what keeps a key's first issue when it is certified again.
+  issue list (`tls/issue_list.rs`) is what keeps a key's first issue when it is certified again. One process holds it at a time (`issued.lock`): a
+  command waits 30 s and is refused, a node goes on without it.
 - **A date ahead of the clock is nobody's rank.** Peers ignore such a certificate, so its key is dated again (`date_issue`), the later
   line for a key holds in the list, and neither the list nor a stored record dated ahead sets a floor for the next key
   (`revocation::dated_ahead`). A record this node owns is written over whatever stamp the store holds (`ops::kv_set_over`): one

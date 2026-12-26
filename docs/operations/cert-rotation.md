@@ -78,12 +78,20 @@ earlier one, and only a later one can revoke an earlier one, however often a cer
   the clock first:
   - **This host's clock is behind.** Set it right, and issue again.
   - **It is right, and the entry was made while it ran ahead.** No peer believes that certificate before its date. But on that date
-    it would rank above whatever you issue now, so have its key destroyed. Then take the entry's line out of `issued.jsonl` (the
+    it ranks above whatever you issue now, so have its key destroyed. Then take the entry's line out of `issued.jsonl` (the
     refusal names the key id; keep a copy of the file), and issue again.
+  - **If that key may have been stolen, destroying your copy does not help.** Revoking it has no effect either, before its date or
+    after it: the key you issue now ranks below it. Whoever has it is believed under that name from that date on. Only a new CA
+    for the whole fleet closes that ([Whose CA, and which fleet](#whose-ca-and-which-fleet)): have it in place before the date.
+- **Five minutes is fixed here.** The CA's host does not know a fleet's `max_clock_drift_ms` (300 s by default). In a fleet that
+  allows less, a certificate dated up to five minutes ahead is issued, and is believed once its date is within that fleet's bound.
 - **A node refuses a certificate dated ahead** at its start, and names the date. The same two cases apply. A node that signs for itself
   goes by its clock and dates its key again: restart it once the clock is right.
 - `tls commit` copies the list to the successor CA. If you issue under the old CA after that, copy it again before the successor's
   first issue.
+- **One process at a time holds the list**, by a lock on `issued.lock` beside it. A command waits 30 s for another one, says so, and
+  is then refused. A node that signs for itself waits 5 s at its start, and not at all at a rotation; it then goes on, with a
+  warning, and puts its key on the list at its next start. The lock ends with the process that holds it: leave the file where it is.
 - `mycelium tls show` marks a certificate whose name has a newer key on the list beside it.
 
 ### Whose CA, and which fleet

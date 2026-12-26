@@ -1,5 +1,5 @@
 //! **When a CA dates a key**: a clock that ran ahead, two issues at one time, and what a successor CA knows of the keys before it.
-use super::issue_list::{self, Issued, ISSUE_LIST_FILE};
+use super::issue_list::{self, Issued, ISSUE_LIST_FILE, ISSUE_LOCK_FILE, WAITED};
 use super::*;
 use crate::config::TlsConfig;
 use crate::node_id::NodeId;
@@ -135,7 +135,7 @@ fn a_new_key_is_dated_after_the_newest_its_name_has_had() {
     mint_ca(&ca).unwrap();
     let soon = wall_now_ms() + 60_000;
     let had = |name: &str, at| Issued::new(name.into(), "aa".into(), at, u64::MAX);
-    issue_list::Held::wait(&ca, false).unwrap().append(had("token:fleet/svc", soon)).unwrap();
+    issue_list::Held::wait(&ca, issue_list::Asks::Command).unwrap().append(had("token:fleet/svc", soon)).unwrap();
     for name in ["svc", "other"] {
         issue_client_cert(&ca, "fleet", name, &dir.join(name)).unwrap();
     }
@@ -168,5 +168,42 @@ fn a_successor_refuses_a_key_replaced_before_it() {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(next.join(ISSUE_LIST_FILE)).unwrap().permissions().mode() & 0o777, 0o600);
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// **Nobody waits for the list without an end**: with another process holding it, a command is refused and names the lock, a node
+/// starts and runs, and a node that runs rotates its key without waiting at all. What went without the list is on it later.
+///
+/// Seen failing first: each of the three waited for as long as the lock was held.
+#[test]
+fn a_held_issue_list_refuses_a_command_and_stops_no_node() {
+    let dir = fresh("held");
+    let first = start(&over(&dir)).unwrap();
+    let other = std::fs::File::options().write(true).open(dir.join(ISSUE_LOCK_FILE)).unwrap();
+    other.lock().unwrap();
+    let (tx, done) = std::sync::mpsc::channel();
+    let at = dir.clone();
+    let asked = std::thread::spawn(move || {
+        let issued = issue_node_cert(&at, &NodeId::new("127.0.0.1", 9001).unwrap(), &at.join("out")).map(drop).map_err(|e| e.to_string());
+        let started = start(&over(&at)).map(|t| t.verifying_key_bytes());
+        WAITED.set(0);
+        let rotated = generate_rotation_after(&over(&at), &id(), Arc::default(), Default::default(), 0).map(|m| m.verifying_key).map_err(|e| e.to_string());
+        tx.send((issued, started, rotated, WAITED.get())).unwrap();
+    });
+    let Ok((issued, started, rotated, waited)) = done.recv_timeout(std::time::Duration::from_secs(60)) else {
+        panic!("WAITS WITHOUT AN END");
+    };
+    asked.join().unwrap();
+    let refused = issued.unwrap_err();
+    assert!(refused.contains(ISSUE_LOCK_FILE) && !refused.contains("Put a whole copy back"), "{refused}");
+    assert_eq!(started, Ok(first.verifying_key_bytes()));
+    assert!(rotated.is_ok(), "{rotated:?}");
+    assert_eq!(waited, 0, "A RUNNING NODE WAITED");
+    assert_eq!(issue_list::read(&dir).unwrap().len(), 1, "nobody wrote into a list another process holds");
+    drop(other);
+    let again = start(&over(&dir)).unwrap();
+    assert_eq!(again.verifying_key_bytes(), rotated.unwrap(), "the rotated key");
+    let list = issue_list::read(&dir).unwrap();
+    assert!(list.len() == 2 && list[1].first_issued_ms > list[0].first_issued_ms, "NOT LISTED: {list:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
