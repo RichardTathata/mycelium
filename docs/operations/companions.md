@@ -89,8 +89,8 @@ either node uses that node's. Every other caller uses the primary whose node id 
 
 **What makes it rarer.** A candidate elects only after its settle: 2 × `cap_refresh`, at least 2 s, and at least
 2 × `reconnect_backoff_secs` (the live value, where the timing governor changes it) if it was given bootstrap peers or a
-peer has found it. By then the candidates it sees must have held still for a `cap_refresh` and, for a node with such peers,
-another node's advertisement must have reached it. These two waits end at twice the settle: 20 s and 40 s at the defaults,
+peer has found it: a seed that a peer has found settles like the others. By then the candidates it sees must have held
+still for a `cap_refresh` and, for a node with peers of either kind, another node's advertisement must have reached it. These two waits end at twice the settle: 20 s and 40 s at the defaults,
 for each node from its own start. A node whose peers answer but advertise nothing waits the whole time, like one whose
 peers do not answer.
 
@@ -100,6 +100,14 @@ two candidates that both reach a third, but not yet each other, can both elect, 
 have shown. So can a node with no bootstrap peers, a seed, that no peer has found when its settle ends. Keep
 `reconnect_backoff_secs` the same on every node; a longer `cap_refresh` lengthens every settle. Where one node must be the
 primary, say so: one `Primary`, the others `Secondary`.
+
+**When a clock is wrong, a namespace may have no primary.** Advertisements carry the time of the furthest clock in the
+cluster, and one stamped too far ahead of a node's own clock does not count there. So while a clock is more than 2 ×
+`cap_refresh` ahead (20 s by default), a node can see neither the other candidates nor a living primary. An `Auto` node then
+does not elect itself, and a mirror does not promote, even if its primary has died. A primary that is already serving goes
+on, but other nodes may not find it. The log says at ERROR, once a minute, `the cluster's clock runs ahead of this node's`,
+with `ahead_secs`. **Correct the clock**, which may be this node's (behind) or any peer's (ahead). The namespace has a
+primary again once real time has caught up with the wrong stamps: after a clock was 5 minutes ahead, about 5 minutes.
 
 **How you see it.** Each primary looks for another every `cap_refresh`. One counts when its advertisement is refreshed after
 it was first seen, so the last advertisement of a node that died does not. The primary then logs an error that names both
@@ -121,6 +129,10 @@ starts again. **Alert on `rivals` above 0.**
    by default), and is then queued again.
 4. Restart the other node. An `Auto` node finds the primary and becomes its mirror. If both were configured `Primary`, make
    it `Secondary` first.
+5. **Tuple space: restart every other mirror too, one at a time**, and wait for `join-time wal backfill drained` in its log
+   before the next. A mirror that followed the other node never had what the kept one stored before they met, and would
+   serve without it after a failover. A blackboard's mirror finds this by itself, within about two and a half minutes at the
+   defaults, and logs `the mirror's digest differs from the primary's — re-syncing`.
 
 - **An item put again has a new id.** An effect recorded under the old one
   ([destination commit](../features/destination-commit.md)) does not recognise it, so move only items whose work has not

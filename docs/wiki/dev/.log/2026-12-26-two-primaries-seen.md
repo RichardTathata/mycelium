@@ -13,4 +13,9 @@
   format changes.
 - **A runbook step is tested by doing it:** *take and ack until empty* destroyed the work it meant to save. The recovery is
   now a test that counts every item (`src/two_primaries_tests.rs`, both crates).
+- **A clock ahead hides every advertisement**, so an election and a promotion each saw nobody. Letting a candidate count
+  itself was tried and split the namespace for longer than the clock was wrong. Nobody leads until the clocks agree.
+- **A node's own old `primary` advertisement kept a mirror from being sent anything**: `mirrors()` leaves out a node that seems
+  to be a primary. A node takes back what its earlier life advertised as it starts.
+- **A mirror of the other side of a split** has to be restarted (tuple space) to hold what the kept side stored before.
 - Pages: `docs/operations/companions.md`, both feature pages, [companions/tuple-space](../companions/tuple-space.md).

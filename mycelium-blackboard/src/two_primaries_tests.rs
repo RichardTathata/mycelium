@@ -152,6 +152,12 @@ async fn recovery(ns: &str, role: BoardRole, logs: bool) {
     let kept = space(&ga, ns, role, la).await;
     let other = space(&gb, ns, role, lb).await;
     until("both serve while neither sees the other", &[&kept, &other], || kept.is_primary() && other.is_primary()).await;
+    // A mirror that has only ever seen the other node.
+    let gc_port = mycelium::test_util::alloc_port();
+    let gc = agent(gc_port, &[p[1]]).await;
+    let mirror = space(&gc, ns, BoardRole::Secondary, None).await;
+    until("it mirrors the other node", &[&other, &mirror], || resolved(&gb, ns, "secondary") == 1 && resolved(&gc, ns, "primary") == 1).await;
+    tokio::time::sleep(REFRESH * 3).await;
     let mut ids = Vec::new();
     for i in 0..5 {
         ids.push(put(&kept, &format!("a{i}")).await);
@@ -179,6 +185,11 @@ async fn recovery(ns: &str, role: BoardRole, logs: bool) {
     let other = space(&gb, ns, back, lb).await;
     until("the other is the kept one's mirror", &[&kept, &other], || other.is_secondary() && held(&other) == all).await;
     until("nobody counts a rival", &[&kept, &other], || kept.rivals().rivals == 0 && other.rivals().rivals == 0).await;
+    // No step 5: a board's mirror finds by the digest what it never held.
+    until("so is the mirror that followed the other node", &[&kept, &mirror], || mirror.is_secondary() && held(&mirror) == all).await;
+    // One mirror takes over here: two that promote together are two primaries again.
+    mirror.shutdown().await;
+    gc.shutdown().await;
     kept.shutdown().await;
     ga.shutdown().await;
     until("the mirror takes over", &[&other], || other.is_primary()).await;
@@ -286,16 +297,174 @@ async fn a_primary_seen_on_one_look_is_not_a_rival() {
     ga.shutdown().await;
 }
 
-/// A candidate counts itself, whether or not its own advertisement resolves — which it does not while the node's hybrid
-/// clock runs further ahead of its wall clock than an advertisement may be. It waited for ever with no role, and the
-/// namespace with no primary once the other node died. Here the advertisement is simply gone.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_candidate_that_does_not_resolve_itself_still_serves() {
-    let g = agent(mycelium::test_util::alloc_port(), &[]).await;
-    let x = space(&g, "unseen", BoardRole::Auto, None).await;
-    until("it is a candidate", &[&x], || x.role_reg.lock().is_some()).await;
-    drop(x.role_reg.lock().take());
-    until("it serves", &[&x], || x.is_primary()).await;
-    x.shutdown().await;
-    g.shutdown().await;
+/// A node with no space of its own whose clock runs `ahead`, writing all the time, until told to stop.
+fn fast_node(peers: &[u16], ahead: Duration) -> (u16, impl FnOnce()) {
+    let (port, peers) = (mycelium::test_util::alloc_port(), peers.to_vec());
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let fast = std::thread::spawn(move || {
+        mycelium::sim_seam::step_wall_clock_for_test(ahead.as_millis() as i64);
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
+            let g = agent(port, &peers).await;
+            let _ad = g.capabilities().advertise_capability(Capability::new("some", "thing"), REFRESH);
+            while stopped.try_recv().is_err() {
+                let _ = g.kv().set("x/y", Bytes::from_static(b"z"));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            g.shutdown().await;
+        });
+    });
+    (port, move || {
+        stop.send(()).unwrap();
+        fast.join().unwrap();
+    })
+}
+
+/// Another node's clock is ahead: the cluster's stamps follow it, and no advertisement resolves on a node whose clock is
+/// right. No `Auto` node may take that for being alone, however far ahead: at 20 refreshes no advertisement resolves
+/// anywhere, at 3.5 each does for a part of its refresh. When the clock is right again exactly one serves.
+async fn a_clock_ahead(ns: &str, ahead: Duration) {
+    let p = ports_in_text_order(3);
+    let (h, stop) = fast_node(&p, ahead);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut nodes = Vec::new();
+    for i in 0..3 {
+        let peers: Vec<u16> = p.iter().copied().filter(|q| *q != p[i]).chain([h]).collect();
+        let g = agent(p[i], &peers).await;
+        nodes.push((space(&g, ns, BoardRole::Auto, None).await, g));
+        tokio::time::sleep(REFRESH / 3).await;
+    }
+    let primaries = || nodes.iter().filter(|(x, _)| x.is_primary()).count();
+    let all = || nodes.iter().map(|(x, _)| dump(x)).collect::<Vec<_>>().join("\n");
+    // Past twice the settle (4 s), where an election acts on the view it has.
+    for _ in 0..140 {
+        assert!(primaries() <= 1, "while the clock is ahead:\n{}", all());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    stop();
+    until("one serves once the clock is right", &nodes.iter().map(|(x, _)| x).collect::<Vec<_>>(), || primaries() == 1).await;
+    for _ in 0..60 {
+        assert_eq!(primaries(), 1, "after it:\n{}", all());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for (x, g) in &nodes {
+        x.shutdown().await;
+        g.shutdown().await;
+    }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clock_far_ahead_never_makes_two_primaries() {
+    a_clock_ahead("clock-far", REFRESH * 20).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clock_just_too_far_ahead_never_makes_two_primaries() {
+    a_clock_ahead("clock-near", REFRESH * 7 / 2).await;
+}
+
+/// The same clock hides a living primary from its mirror, which must not promote beside it, and does once it is gone.
+async fn a_clock_ahead_of_a_pair(ns: &str, ahead: Duration) {
+    let p = ports_in_text_order(2);
+    let ga = agent(p[0], &[]).await;
+    let gb = agent(p[1], &[p[0]]).await;
+    let a = space(&ga, ns, BoardRole::Primary, None).await;
+    let b = space(&gb, ns, BoardRole::Secondary, None).await;
+    until("a primary and its mirror", &[&a, &b], || resolved(&gb, ns, "primary") == 1 && resolved(&ga, ns, "secondary") == 1).await;
+    tokio::time::sleep(REFRESH * 3).await;
+    let (_, stop) = fast_node(&p, ahead);
+    for _ in 0..140 {
+        assert!(!b.is_primary(), "promoted while the clock is ahead:\n{}\n{}", dump(&a), dump(&b));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    stop();
+    until("it sees its primary again", &[&a, &b], || resolved(&gb, ns, "primary") == 1).await;
+    tokio::time::sleep(REFRESH * 4).await;
+    assert!(!b.is_primary(), "promoted after it: {}", dump(&b));
+    a.shutdown().await;
+    ga.shutdown().await;
+    until("it promotes when the primary is gone", &[&b], || b.is_primary()).await;
+    b.shutdown().await;
+    gb.shutdown().await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clock_far_ahead_promotes_no_mirror() {
+    a_clock_ahead_of_a_pair("clock-pair-far", REFRESH * 20).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clock_just_too_far_ahead_promotes_no_mirror() {
+    a_clock_ahead_of_a_pair("clock-pair-near", REFRESH * 7 / 2).await;
+}
+
+/// A primary that was killed left its advertisement, which still resolves when it comes back as a mirror; a primary sends
+/// nothing to a node that seems to be one. Everything put from its return on must reach it.
+async fn killed_primary_returns(ns: &str, back: BoardRole) {
+    let refresh = Duration::from_secs(2);
+    let p = ports_in_text_order(2);
+    let ga = agent(p[0], &[]).await;
+    let kept = space_at(&ga, ns, BoardRole::Primary, None, refresh).await;
+    let live = format!("cap/{}/blackboard/{ns}.primary", ga.node_id());
+    until("it advertises", &[&kept], || ga.kv().get(&live).is_some()).await;
+    let ghost = format!("cap/{}/blackboard/{ns}.primary", node(p[1]));
+    let _ = ga.kv().set(ghost, ga.kv().get(&live).unwrap());
+    let gb = agent(p[1], &[p[0]]).await;
+    let other = space_at(&gb, ns, back, None, refresh).await;
+    let began = std::time::Instant::now();
+    while began.elapsed() < refresh * 5 {
+        put(&kept, &format!("{:05}", began.elapsed().as_millis())).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(other.is_secondary(), "{}", dump(&other));
+    tokio::time::sleep(refresh).await;
+    let (have, all) = (held(&other), held(&kept));
+    let missing: Vec<&String> = all.iter().filter(|x| !have.contains(x)).collect();
+    assert!(missing.is_empty(), "{} of {} never reached the mirror: {missing:?}", missing.len(), all.len());
+    other.shutdown().await;
+    kept.shutdown().await;
+    gb.shutdown().await;
+    ga.shutdown().await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_primary_killed_and_back_misses_nothing() {
+    killed_primary_returns("killed-auto", BoardRole::Auto).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_primary_killed_and_back_as_a_secondary_misses_nothing() {
+    killed_primary_returns("killed-secondary", BoardRole::Secondary).await;
+}
+
+/// A promotion first reads what it can from the last primary it heard, for up to 30 s. A primary that appears meanwhile
+/// is one to mirror, not to promote beside.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_promotion_looks_again_after_its_last_read() {
+    let ns = "looks-again";
+    let p = ports_in_text_order(2);
+    let ga = agent(p[0], &[]).await;
+    let gb = agent(p[1], &[p[0]]).await;
+    let a = space(&ga, ns, BoardRole::Primary, None).await;
+    let b = space(&gb, ns, BoardRole::Secondary, None).await;
+    until("mirrored", &[&a, &b], || resolved(&gb, ns, "primary") == 1 && resolved(&ga, ns, "secondary") == 1).await;
+    tokio::time::sleep(REFRESH * 3).await;
+    // Neither resolves the other, so nothing from the primary replaces the last one heard, below.
+    drop(b.role_reg.lock().take());
+    until("the mirror's advertisement is gone", &[&a, &b], || resolved(&ga, ns, "secondary") == 0).await;
+    drop(a.primary_reg.lock().take());
+    until("its advertisement is gone", &[&a, &b], || resolved(&gb, ns, "primary") == 0).await;
+    // The last one heard is a node that does not answer: the read lasts until its call times out, 10 s.
+    let began = std::time::Instant::now();
+    while began.elapsed() < REFRESH * 5 {
+        *b.last_primary.lock() = Some(node(1));
+        b.mirror_gap.store(true, Ordering::Release);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert!(!b.is_primary(), "still reading");
+    let ad = || ga.capabilities().advertise_capability(Capability::new("blackboard", format!("{ns}.primary")), REFRESH);
+    *a.primary_reg.lock() = Some(ad());
+    until("the primary is seen again", &[&a, &b], || resolved(&gb, ns, "primary") == 1).await;
+    assert!(!b.is_primary(), "seen before the read ended");
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert!(b.is_secondary() && !b.is_primary(), "promoted beside a primary it sees: {}", dump(&b));
+    // It watches again: the primary's end is still its turn.
+    a.shutdown().await;
+    ga.shutdown().await;
+    until("it promotes when the primary is gone", &[&b], || b.is_primary()).await;
+    b.shutdown().await;
+    gb.shutdown().await;
 }

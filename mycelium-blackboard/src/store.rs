@@ -47,7 +47,8 @@ pub(crate) const ID_LIMIT: u64 = 1 << 53;
 const PROMOTION_GAP: u64 = 1 << 20;
 
 /// The random step beyond it. Two that start from one fence at once, and issue *n* ids each, meet with a chance of about
-/// *n* / 2^25; the step is worth at most 65 s of the clock's base, which a later life starts from.
+/// *n* / 2^25. The step is worth up to 65 s of the clock's base, 33 s on average, so a node restarted from its log more
+/// often than that runs ahead of the clock; with the log then deleted it starts at the clock's base, below ids it has issued.
 const PROMOTION_SPREAD: u64 = 1 << 26;
 
 /// The next id after `id`, `None` when it reaches [`ID_LIMIT`] (ER3-F1). Every id a replicated or replayed record

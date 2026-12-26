@@ -61,7 +61,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Two primaries of one tuple-space or blackboard namespace are detected** (2026-12-26, #1176): logged with
   both node ids and the one to keep, and counted in `TupleSpace::rivals`, `Blackboard::rivals` and the tuple overview. **They still do not
   become one**; `docs/operations/companions.md` says what an operator does. New in the core: `election::{has_peers, settle,
-  FirstLook, first_by_text, RivalWatch, RivalStats}`.
+  FirstLook, first_by_text, ClockWatch, RivalWatch, RivalStats}`.
 - **The signing envelope** (2026-12-26): one form for a signature, whose signed bytes name the kind of record, the fleet
   and the key, with a registry of the kinds (`mycelium::sig`, [`docs/reference/signatures.md`](docs/reference/signatures.md)).
   An application signs its own data in it with `GossipAgent::sign_app` and checks it with `sig::verify_app`. **No record of
@@ -83,12 +83,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard
-  any peer it was given** (2026-12-26, #1176), for at most twice the settle, which for a
-  node with peers is now at least twice the reconnect backoff. A node restarted under its old address used to elect itself
-  beside a living primary.
-- **An `Auto` tuple space or blackboard always counts itself as a candidate** (2026-12-26, #1176). One whose own
-  advertisement did not resolve, as when a peer's clock ran more than three `cap_refresh` ahead, stayed without a role for as
-  long as that lasted.
+  any peer it was given** (2026-12-26, #1176), for at most twice the settle, which for a node with peers,
+  given to it or not, is now at least twice the reconnect backoff. A node restarted under its old address used to elect
+  itself beside a living primary.
+- **A clock that runs ahead no longer makes two primaries of a tuple space or blackboard** (2026-12-26, #1176). With a node's
+  clock more than three `cap_refresh` ahead, no advertisement resolves, and a mirror promoted beside its living primary. While
+  one is more than two ahead, no node now elects itself or promotes, and an error names the clock. **A namespace whose primary
+  dies meanwhile has none until the clock is right** (`docs/operations/companions.md`).
+- **A tuple space or blackboard node that was killed as primary and comes back as a mirror misses nothing** (2026-12-26,
+  #1176). Its old advertisement still resolved, for up to three `cap_refresh`, and the primary sent it none of what was put
+  meanwhile. It now takes its old advertisements back as it starts.
+- **A mirror about to promote looks once more after its last read of the old primary** (2026-12-26, #1176), which can take
+  30 s. It promoted beside a primary that had appeared meanwhile.
 - **A promoted mirror, or a primary reopened from a log, no longer issues ids another primary may be issuing** (2026-12-26,
   #1176). Two went on from one fence and gave one id to two items; an ack of one then removed the other from a mirror of both.
 - **A mirror of a large tuple space or blackboard finishes its first sync** (2026-12-26, #1180, `deprecations.md` §273). One answer could pass the

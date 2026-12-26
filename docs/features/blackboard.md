@@ -106,12 +106,15 @@ and `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion`, in the 
 - **Not built: two primaries of one namespace do not become one.** Nodes that elected, or promoted, without seeing each
   other both serve, each with facts the other does not hold, until an operator moves the work of one and restarts it. Each
   primary detects the other once it sees it alive, logs it and counts it (`Blackboard::rivals`). The first election waits for a
-  view that holds still, and for a peer to be heard, up to a bound, which makes this rarer.
+  view that holds still, and for a peer to be heard, up to a bound, which makes this rarer. While a clock in the cluster is
+  more than two `cap_refresh` ahead, no node elects itself or promotes.
   [What to do](../operations/companions.md#two-primaries-of-one-namespace).
 - **A new primary does not go on from ids another may be issuing.** A promoted mirror, and a primary reopened from a log,
   start at least 2^20 past the last id they know, or at the clock's base if that is higher. **The limits:** another primary
   that issues more than those 2^20 ids, with a clock ahead of this one's, reaches them; and two that start at the same moment
-  from copies of one log, each a random step on, meet with a chance of about *n* / 2^25 once each has issued *n*.
+  from copies of one log, each a random step on, meet with a chance of about *n* / 2^25 once each has issued *n*. Each such
+  start uses up about 33 s of the clock's base on average, so a node that restarts more often than that runs ahead of the
+  clock; if its log is then deleted, it issues ids again that it has issued before.
 - **Evidence:** the ledger row
   [a failed WAL append is never followed by an acknowledged one](../operations/what-is-proven.md#failed-wal-append-never-followed-acknowledged),
   both companions' WALs included.

@@ -116,6 +116,16 @@ async fn failover_preserves_items_and_ids() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
+    // An item put before the primary knows of its mirror is not replicated to it.
+    let mirror = mycelium::CapFilter::new("tuple", "fo.secondary");
+    for _ in 0..100 {
+        if !a_primary.capabilities().resolve(&mirror).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!a_primary.capabilities().resolve(&mirror).is_empty(), "the primary never saw its mirror");
+
     // 5 items in; ack 2 of them (take + terminal ack).
     let mut ids = HashSet::new();
     for i in 0..5u32 {
@@ -137,16 +147,14 @@ async fn failover_preserves_items_and_ids() {
 
     // Replication is fire-and-forget: poll the secondary's local mirror
     // until it converges on exactly the 3 live items.
+    let mirrored = || -> u32 { secondary.local_depth(Some("work")).map(|d| d.iter().map(|s| s.depth).sum()).unwrap_or(0) };
     for _ in 0..100 {
-        let depth: u32 = secondary
-            .local_depth(Some("work"))
-            .map(|d| d.iter().map(|s| s.depth).sum())
-            .unwrap_or(0);
-        if depth == 3 {
+        if mirrored() == 3 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    assert_eq!(mirrored(), 3, "the mirror holds the live items before the kill");
 
     // Kill the primary (graceful here; the ad is tombstoned — the same
     // detector path as TTL evaporation, just faster).

@@ -79,8 +79,10 @@ async fn inflight_claim_survives_primary_failover() {
     let bb_a = Blackboard::new(Arc::clone(&agent_a), bb_cfg("microgrid", BoardRole::Primary)).await.unwrap();
     let bb_b = Blackboard::new(Arc::clone(&agent_b), bb_cfg("microgrid", BoardRole::Secondary)).await.unwrap();
 
-    // Let the secondary discover the primary + sync.
+    // Let the secondary discover the primary + sync, and the primary see it: a fact posted before is not replicated to it.
     tokio::time::sleep(Duration::from_secs(2)).await;
+    let mirror = mycelium::CapFilter::new("blackboard", "microgrid.secondary");
+    wait_for("the primary to see its mirror", || !agent_a.capabilities().resolve(&mirror).is_empty()).await;
 
     // Post a finite surplus fact; give live replication time to reach the mirror.
     let _id = bb_a.post(surplus(), Bytes::from("3.2 kWh")).await.unwrap();

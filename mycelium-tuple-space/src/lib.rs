@@ -424,13 +424,16 @@ impl TupleSpace {
         match ts.cfg.role {
             TupleRole::Primary => {
                 ts.init_store()?;
+                ts.retract_earlier_advertisements();
                 ts.become_primary();
             }
             TupleRole::Secondary => {
                 ts.init_store()?;
+                ts.retract_earlier_advertisements();
                 ts.become_secondary();
             }
             TupleRole::Auto => {
+                ts.retract_earlier_advertisements();
                 let me = Arc::clone(&ts);
                 let h = tokio::spawn(async move { me.run_election().await });
                 ts.tasks.lock().push(h);
@@ -464,6 +467,33 @@ impl TupleSpace {
             });
             self.agent.register_door_kind(rpc::rpc_kind(&self.cfg.namespace, op), door, resource_of);
         }
+    }
+
+    /// Take back what an earlier life of this node advertised and, killed, left to lapse. A primary sends nothing to a node
+    /// whose `primary` still resolves ([`mirrors`](Self::mirrors)), and an item put meanwhile never reached it (#1176).
+    fn retract_earlier_advertisements(&self) {
+        for role in ["primary", "secondary", "candidate"] {
+            let _ = self.agent.kv().delete(format!("cap/{}/tuple/{}.{role}", self.agent.node_id(), self.cfg.namespace));
+        }
+    }
+
+    /// Whether a clock is so far ahead that this node may see itself alone when it is not, judged by the stamp of its own
+    /// `role` advertisement: it then neither elects itself nor promotes, and says why at a bounded rate (#1176).
+    fn clock_forbids(&self, clock: &mut mycelium::election::ClockWatch, role: &str) -> bool {
+        let ns = &self.cfg.namespace;
+        let own = format!("cap/{}/tuple/{ns}.{role}", self.agent.node_id());
+        let Some((ahead, say)) = clock.look(&self.agent, &own, self.cfg.cap_refresh) else { return false };
+        if say {
+            tracing::error!(
+                %ns,
+                ahead_secs = ahead.as_secs_f64(),
+                "tuple-space: the cluster's clock runs ahead of this node's, so advertisements may not resolve here and this node \
+                 will not become the primary: the clock of one node is wrong, this one's or a peer's. Until it is right, or time \
+                 has caught up with it, the namespace may have no primary: docs/operations/companions.md, 'Two primaries of \
+                 one namespace'"
+            );
+        }
+        true
     }
 
     fn init_store(&self) -> Result<(), TupleError> {
@@ -1022,6 +1052,7 @@ impl TupleSpace {
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 let mut seen_primary = false;
                 let mut unseen_ticks: u32 = 0;
+                let mut clock = mycelium::election::ClockWatch::default();
                 const ORPHAN_GRACE_TICKS: u32 = 10;
                 loop {
                     tick.tick().await;
@@ -1029,10 +1060,13 @@ impl TupleSpace {
                         seen_primary = true;
                         continue;
                     }
+                    if me.clock_forbids(&mut clock, "secondary") {
+                        continue;
+                    }
                     if seen_primary {
                         // Was there, now gone — confirm one interval later.
                         tokio::time::sleep(interval).await;
-                        if !me.resolve_role("primary").is_empty() {
+                        if !me.resolve_role("primary").is_empty() || me.clock_forbids(&mut clock, "secondary") {
                             continue;
                         }
                         tracing::warn!(
@@ -1052,6 +1086,15 @@ impl TupleSpace {
                         );
                     }
                     me.replay_from_old_primary(PROMOTION_REPLAY_LIMIT).await;
+                    // That can take `PROMOTION_REPLAY_LIMIT`: a primary may have appeared, or be seen again.
+                    if !me.resolve_role("primary").is_empty() {
+                        tracing::info!(ns = %me.cfg.namespace, "tuple-space: a primary is there after all — not promoting");
+                        seen_primary = true;
+                        continue;
+                    }
+                    if me.clock_forbids(&mut clock, "secondary") {
+                        continue;
+                    }
                     me.become_primary();
                     return;
                 }
@@ -1090,10 +1133,13 @@ impl TupleSpace {
         // Which election rules this build can compute, so the ring negotiates rather than
         // flag-days (`mycelium::election`).
         let (attr, value) = mycelium::election::rule_attribute();
-        let own = Capability::new("tuple", format!("{ns}.candidate")).with(attr, value);
-        let reg = self.agent.capabilities().advertise_capability(own.clone(), self.cfg.cap_refresh);
+        let reg = self.agent.capabilities().advertise_capability(
+            Capability::new("tuple", format!("{ns}.candidate")).with(attr, value),
+            self.cfg.cap_refresh,
+        );
         *self.role_reg.lock() = Some(reg);
 
+        let mut clock = mycelium::election::ClockWatch::default();
         let mut look = mycelium::election::FirstLook::default();
         // Any other node's advertisement written from here on: one this node's own log restored was written before, and a
         // connection of its own says nothing about whether anybody sends to it.
@@ -1104,8 +1150,7 @@ impl TupleSpace {
         loop {
             tokio::time::sleep(self.cfg.cap_refresh).await;
             let settle = mycelium::election::settle(&self.agent, self.cfg.cap_refresh);
-            // Not before the settle: a node back at once still resolves the advertisement of its own earlier life, and a
-            // primary sends nothing to a node that seems to be one (`mirrors`).
+            // Not before the settle: what resolves at once may be the last advertisement of a primary that has died.
             if begun.elapsed() >= settle && !self.resolve_role("primary").is_empty() {
                 match self.init_store() {
                     Ok(()) => self.become_secondary(),
@@ -1113,12 +1158,11 @@ impl TupleSpace {
                 }
                 return;
             }
-            let mut candidates = self.resolve_role_pairs("candidate");
-            // This node is one whether or not its own advertisement resolves here: it does not while the hybrid clock,
-            // drawn on by a peer's, runs further ahead of the wall clock than an advertisement may be.
-            if !candidates.iter().any(|(n, _)| n == self.agent.node_id()) {
-                candidates.push((self.agent.node_id().clone(), own.clone()));
+            // While a clock is wrong nobody leads: every candidate would see itself alone.
+            if self.clock_forbids(&mut clock, "candidate") {
+                continue;
             }
+            let candidates = self.resolve_role_pairs("candidate");
             let ids = candidates.iter().map(|(n, _)| n.clone()).collect();
             let heard = *heard.borrow() > 0 || !mycelium::election::has_peers(&self.agent);
             if !look.ready(begun.elapsed(), settle, heard, ids) {
