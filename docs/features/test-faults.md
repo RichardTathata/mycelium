@@ -125,7 +125,7 @@ tests are in [`src/faults.rs`](../../src/faults.rs): `a_declaration_wire_check_r
   is over a node without persistence.
 - `revoke` runs on three nodes of the fleet (the compromised node, the holder of its old key, the verifying peer),
   whatever the fleet's size. Its write signed by the revoked key is held refused only once the peer has counted one: with
-  none counted in 10 s and nothing landed, that check's `ok` is `null`; `restart` replays the fleet's own WAL, not the regression floor's golden fixtures under
+  none counted in 10 s and nothing landed, the check does not hold, and its detail says so; `restart` replays the fleet's own WAL, not the regression floor's golden fixtures under
   `tests/fixtures/persistence/`, which CI replays on their own; `partition`'s cut is a dropped runtime on wall time,
   not a seam.
 - **Not built, stated:** a two-sided partition (the Docker suites', D6 — `--faults two-sided` says so); a load class ([V1 on the proof page](../operations/what-is-proven.md#v1-nightly-scale-runner)); the verifiers an in-process fleet cannot reach from outside the

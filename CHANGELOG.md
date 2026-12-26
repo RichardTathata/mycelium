@@ -99,8 +99,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `NotConfigured`, and a required-sync write is refused for its true reason (§263).
 - **`mycelium test --faults`: the `revoke` class no longer passes a write nobody judged** (#1117). It sent a write signed by
   the revoked key once and passed if the write had not landed, which a lost frame also satisfies. It now sends it again
-  until the peer counts a write refused as signed by a revoked key. If none is within 10 s, the check's `ok` is `null`,
-  neither held nor failed, and its detail says `was not judged within 10 s`.
+  until the peer counts a write refused as signed by a revoked key. If none is within 10 s, the check does
+  not hold and the class fails, and its detail says `was not judged within 10 s`.
 
 ## [2.46.0] — 2026-12-25
 
