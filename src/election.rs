@@ -187,7 +187,7 @@ pub fn rule_attribute() -> (&'static str, CapValue) {
 
 /// How long a candidate looks at its ring before it may elect itself (issue #1176): two refreshes of its advertisement,
 /// at least 2 s, and at least twice the reconnect backoff when it was given peers — a node restarted under its old
-/// address is sent nothing by a peer until that peer's backoff ends. The backoff is the live one, which a governor can
+/// address is sent nothing by a peer until that peer's backoff, up to half as long again, ends. The backoff is the live one, which a governor can
 /// change, and this node's own: a peer with a longer one is not covered.
 pub fn settle(agent: &crate::GossipAgent, refresh: std::time::Duration) -> std::time::Duration {
     let base = (refresh * 2).max(std::time::Duration::from_secs(2));

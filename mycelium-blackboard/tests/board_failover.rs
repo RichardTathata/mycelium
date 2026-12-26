@@ -529,29 +529,28 @@ async fn two_primaries_that_meet_are_counted() {
 /// from the life before for a peer that was heard.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restarted_candidate_waits_until_it_hears_a_peer() {
-    // The peer is silent for longer than the settle that this node's own backoff gives it, 4 s, and for less than twice.
-    restarted_candidate("deaf", false, 7, 2).await;
+    restarted_candidate("deaf", false).await;
 }
 
 /// The same, where one node it reaches at once knows of no primary: hearing that one is not enough, and the settle
 /// outlasts the backoff of the peers that do know.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restarted_candidate_does_not_settle_for_the_first_peer_it_hears() {
-    restarted_candidate("half-deaf", true, 5, 5).await;
+    restarted_candidate("half-deaf", true).await;
 }
 
-async fn restarted_candidate(ns: &str, stranger: bool, hub_backoff: u64, backoff: u64) {
+async fn restarted_candidate(ns: &str, stranger: bool) {
     let cfg = || { let mut c = bb_cfg(ns, BoardRole::Auto); c.cap_refresh = Duration::from_millis(400); c };
     let dir = std::env::temp_dir().join(format!("mycelium-blackboard-{ns}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ports = ranked_ports(ns, 2);
     let hub_port = alloc_port();
-    let hub = agent_backing_off(hub_port, &[], None, hub_backoff).await;
-    let a = agent_backing_off(ports[1], &[hub_port], None, backoff).await;
-    let b = agent_backing_off(ports[0], &[hub_port], Some(&dir), backoff).await;
+    let hub = agent_with(hub_port, &[], None).await;
+    let a = agent_with(ports[1], &[hub_port], None).await;
+    let b = agent_with(ports[0], &[hub_port], Some(&dir)).await;
     wait_peered(&[&hub, &a, &b]).await;
     let xa = Blackboard::new(Arc::clone(&a), cfg()).await.unwrap();
-    // It has heard nobody either (the others advertise nothing), so it elects at the bound, up to 20 s.
+    // It has heard nobody either (the others advertise nothing), so it elects at the bound, 20 s.
     for _ in 0..800 {
         if xa.is_primary() && !resolved(&b, ns, "primary").is_empty() {
             break;
@@ -568,7 +567,7 @@ async fn restarted_candidate(ns: &str, stranger: bool, hub_backoff: u64, backoff
     let d = agent_with(stranger_port, &[], None).await;
     let _ad = d.capabilities().advertise_capability(mycelium::Capability::new("some", "thing"), Duration::from_millis(400));
     let peers = if stranger { vec![hub_port, stranger_port] } else { vec![hub_port] };
-    let b = agent_backing_off(ports[0], &peers, Some(&dir), backoff).await;
+    let b = agent_with(ports[0], &peers, Some(&dir)).await;
     let own = format!("cap/{}/", b.node_id());
     assert!(b.kv().scan_prefix("cap/").iter().any(|(k, _)| !k.starts_with(&own)), "its log restores another node's advertisement");
     let xb = Blackboard::new(Arc::clone(&b), cfg()).await.unwrap();
@@ -583,6 +582,45 @@ async fn restarted_candidate(ns: &str, stranger: bool, hub_backoff: u64, backoff
     xb.shutdown().await;
     xa.shutdown().await;
     for g in [b, a, d, hub] {
+        g.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The only peer a candidate was given starts after the candidate's settle, 4 s, and before the bound, 8 s; that peer
+/// knows the primary. The candidate waits for it — though its own log restores an advertisement from an earlier life.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_candidate_waits_past_its_settle_for_the_peer_it_was_given() {
+    let ns = "late-peer";
+    let cfg = || { let mut c = bb_cfg(ns, BoardRole::Auto); c.cap_refresh = Duration::from_millis(400); c };
+    let dir = std::env::temp_dir().join(format!("mycelium-blackboard-{ns}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ports = ranked_ports(ns, 2);
+    let hub_port = alloc_port();
+    let a = agent_with(ports[1], &[], None).await;
+    let xa = Blackboard::new(Arc::clone(&a), cfg()).await.unwrap();
+    {
+        let earlier = agent_backing_off(ports[0], &[], Some(&dir), 2).await;
+        assert!(earlier.kv().set("cap/127.0.0.1:1/some/thing", Bytes::from_static(b"of an earlier life")));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        earlier.shutdown().await;
+    }
+    let b = agent_backing_off(ports[0], &[hub_port], Some(&dir), 2).await;
+    assert!(b.kv().get("cap/127.0.0.1:1/some/thing").is_some(), "its log restores another node's advertisement");
+    let xb = Blackboard::new(Arc::clone(&b), cfg()).await.unwrap();
+    let begun = std::time::Instant::now();
+    let mut hub = None;
+    while begun.elapsed() < Duration::from_secs(20) && !xb.is_secondary() {
+        if hub.is_none() && begun.elapsed() >= Duration::from_secs(5) {
+            hub = Some(agent_with(hub_port, &[ports[0], ports[1]], None).await);
+        }
+        assert!(!xb.is_primary(), "{:?} on, it elected itself beside a living primary:\n{}", begun.elapsed(), state(ns, &[(&a, &xa), (&b, &xb)]));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(xb.is_secondary(), "{}", state(ns, &[(&a, &xa), (&b, &xb)]));
+    xb.shutdown().await;
+    xa.shutdown().await;
+    for g in [Some(b), Some(a), hub].into_iter().flatten() {
         g.shutdown().await;
     }
     let _ = std::fs::remove_dir_all(&dir);
