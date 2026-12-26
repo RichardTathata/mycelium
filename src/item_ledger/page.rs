@@ -1,9 +1,16 @@
 //! How two stores compare: one asks range by range, the other answers. Pure: the caller sends, logs and applies.
 //!
 //! Whatever comes from another node is checked before it is used: its entries are in order, apart, within the range and no
-//! more than a page holds. So the work and the memory of one message are bounded by a page here, whatever it says.
+//! more than a page holds. So what a message makes this store keep, log and send is bounded by a page. The time it takes is
+//! bounded by a page and by the entries this store holds in the ranges it names: a question is cut to a page of those, and
+//! one completed run in a [message](Ledger::receive) may span all of them.
+//!
+//! **A page names a life.** A store begins a new one, under a new term, each time it is opened or begins to serve, and it may
+//! then have lost what it was sent before. So a pass is made with one term of the other store, questions, answers and
+//! acknowledgements carry it, and one of another term ends the pass ([`PageError::OtherLife`]): begin a new one.
 
-use super::{Body, Change, ItemId, ItemRef, Judge, Ledger, Run, Standing, Ticket, Value};
+use super::{Body, Change, ItemId, ItemRef, Judge, Ledger, Run, Standing, Term, Ticket, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The most one entry takes in a message besides an item's content: an id, a hop, a fingerprint, and room for a length or a
 /// lease. A message's own head is counted as one more.
@@ -48,6 +55,8 @@ impl Limits {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Ask {
+    /// The term of the store that is asked.
+    pub of: Term,
     pub from: ItemId,
     pub to: Option<ItemId>,
     /// The most the answer may hold.
@@ -61,6 +70,8 @@ pub struct Ask {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Answer<B> {
+    /// The term of the store that answers.
+    pub of: Term,
     pub from: ItemId,
     pub to: Option<ItemId>,
     /// Items that stand higher here, each with its content: that an item went on is never said without it.
@@ -74,6 +85,20 @@ pub struct Answer<B> {
     pub refused: u32,
 }
 
+impl Ask {
+    /// A question without entries, for a decoder to fill.
+    pub fn new(of: Term, from: ItemId, to: Option<ItemId>, limits: Limits) -> Ask {
+        Ask { of, from, to, limits, live: Vec::new(), done: Vec::new() }
+    }
+}
+
+impl<B> Answer<B> {
+    /// An answer without entries, for a decoder to fill.
+    pub fn new(of: Term, from: ItemId, to: Option<ItemId>) -> Answer<B> {
+        Answer { of, from, to, live: Vec::new(), done: Vec::new(), want: Vec::new(), took: 0, refused: 0 }
+    }
+}
+
 /// A message from another node breaks a rule of the pages. Nothing of it is used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -84,6 +109,9 @@ pub enum PageError {
     Order,
     /// More than [`PAGE_ENTRIES`].
     Size,
+    /// The other store has begun a new life since the pass began, or the question was for an earlier one of this store. What
+    /// it was sent before may be gone: drop the pass and begin another.
+    OtherLife,
 }
 
 impl std::fmt::Display for PageError {
@@ -92,6 +120,7 @@ impl std::fmt::Display for PageError {
             PageError::Range => "a page whose range is empty, or is not the one that was asked",
             PageError::Order => "a page whose entries are out of order, overlap, or lie outside its range",
             PageError::Size => "a page with more entries than one may have",
+            PageError::OtherLife => "a page for another life of a store: it was opened again, or began to serve again",
         })
     }
 }
@@ -114,6 +143,8 @@ pub struct Step<B> {
 #[derive(Clone, Debug)]
 #[must_use = "a pass gets on only by `Pass::confirm`"]
 pub struct Unconfirmed {
+    pass: u64,
+    messages: usize,
     from: ItemId,
     to: Option<ItemId>,
     moved: u64,
@@ -127,7 +158,16 @@ pub struct Unconfirmed {
 pub struct Received<B> {
     /// What stands higher than what is held. Log it, then apply it.
     pub take: Vec<Change<B>>,
-    /// Completions refused: the sender passes the number to [`Pass::confirm`].
+    /// What to answer the sender, once `take` is logged and applied.
+    pub ack: Ack,
+}
+
+/// The acknowledgement of a message, for the sender's [`Pass::confirm`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ack {
+    /// The term of the store that received it.
+    pub of: Term,
+    /// Completions it refused.
     pub refused: u32,
 }
 
@@ -138,6 +178,9 @@ pub struct Received<B> {
 /// counted. A walk that also moved nothing has [`ended`](Self::ended): the two knew the same of each range when it was asked.
 #[derive(Clone, Debug)]
 pub struct Pass {
+    /// Tells its steps from those of another pass.
+    pass: u64,
+    of: Term,
     /// `None` once the walk is over.
     at: Option<ItemId>,
     moved: u64,
@@ -145,20 +188,16 @@ pub struct Pass {
     refused_there: u64,
 }
 
-impl Default for Pass {
-    fn default() -> Self {
-        Pass { at: Some(ItemId::FIRST), moved: 0, refused_here: 0, refused_there: 0 }
-    }
-}
-
 impl Pass {
-    pub fn new() -> Pass {
-        Pass::default()
+    /// A pass over the store whose present life is `of`: the term it advertises or answered with.
+    pub fn new(of: Term) -> Pass {
+        static PASSES: AtomicU64 = AtomicU64::new(0);
+        Pass { pass: PASSES.fetch_add(1, Ordering::Relaxed), of, at: Some(ItemId::FIRST), moved: 0, refused_here: 0, refused_there: 0 }
     }
 
     /// The next question, or `None` when the walk is over. Asked again, with smaller limits too, it starts at the same id.
     pub fn ask<B: Body>(&self, ledger: &Ledger<B>, limits: &Limits) -> Option<Ask> {
-        self.at.map(|from| ledger.ask(from, None, limits))
+        self.at.map(|from| ledger.ask(self.of, from, None, limits))
     }
 
     /// Read the answer to `ask`. The pass gets on only when the step is [confirmed](Self::confirm).
@@ -166,6 +205,9 @@ impl Pass {
     /// **A wanted item is sent as it stands now:** it may have advanced or been finished since it was asked about, and the
     /// other store may have nothing of it.
     pub fn take<B: Body>(&self, ledger: &Ledger<B>, ask: &Ask, answer: Answer<B>, judge: &Judge<'_>, limits: &Limits) -> Result<Step<B>, PageError> {
+        if ask.of != self.of || answer.of != self.of {
+            return Err(PageError::OtherLife);
+        }
         if self.at != Some(ask.from) || answer.from != ask.from || !before_or_at(answer.to, ask.to) {
             return Err(PageError::Range);
         }
@@ -174,26 +216,31 @@ impl Pass {
         if answer.want.iter().any(|at| ask.live.binary_search_by_key(&at.id, |t| t.at.id).is_err()) {
             return Err(PageError::Order);
         }
-        let mut then = Unconfirmed { from: ask.from, to: answer.to, moved: answer.want.len() as u64 + u64::from(answer.took), refused_here: 0, refused_there: u64::from(answer.refused) };
+        let mut then = Unconfirmed { pass: self.pass, messages: 0, from: ask.from, to: answer.to, moved: answer.want.len() as u64 + u64::from(answer.took), refused_here: 0, refused_there: u64::from(answer.refused) };
         let send = ledger.messages(answer.want.iter().map(|at| at.id), limits);
+        then.messages = send.len();
         let theirs = answer.live.into_iter().map(|(at, body)| Change::Live { at, body }).chain(answer.done.into_iter().map(Change::Done));
         let got = ledger.judge_all(theirs, judge);
         then.moved += got.take.len() as u64;
-        then.refused_here = u64::from(got.refused);
+        then.refused_here = u64::from(got.ack.refused);
         Ok(Step { changes: got.take, send, then })
     }
 
-    /// All of the step is done: its changes are logged and applied, and the other store has received its messages, refusing
-    /// `refused_there` completions of them. `false`, and nothing happens, for a step of a range the pass has left.
-    pub fn confirm(&mut self, step: Unconfirmed, refused_there: u32) -> bool {
-        if self.at != Some(step.from) {
-            return false;
+    /// All of the step is done: its changes are logged and applied, and the other store has received each of its messages and
+    /// answered with `acks`. An error, and the pass stays where it is, for a step of another pass or of a range this one has
+    /// left, for a message without an acknowledgement, and for one by another life of the store.
+    pub fn confirm(&mut self, step: Unconfirmed, acks: &[Ack]) -> Result<(), PageError> {
+        if step.pass != self.pass || self.at != Some(step.from) || acks.len() != step.messages {
+            return Err(PageError::Range);
+        }
+        if acks.iter().any(|a| a.of != self.of) {
+            return Err(PageError::OtherLife);
         }
         self.at = step.to;
         self.moved += step.moved;
         self.refused_here += step.refused_here;
-        self.refused_there += step.refused_there + u64::from(refused_there);
-        true
+        self.refused_there += step.refused_there + acks.iter().map(|a| u64::from(a.refused)).sum::<u64>();
+        Ok(())
     }
 
     /// The walk is over and moved nothing.
@@ -281,10 +328,10 @@ impl<B: Body> Ledger<B> {
     }
 
     /// The question about the ids from `from` and before `to`, cut to `limits`.
-    fn ask(&self, from: ItemId, to: Option<ItemId>, limits: &Limits) -> Ask {
+    fn ask(&self, of: Term, from: ItemId, to: Option<ItemId>, limits: &Limits) -> Ask {
         let fits = (limits.bytes / ENTRY_BYTES).saturating_sub(1).max(1);
         let (entries, to) = self.entries(from, to, limits.entries().min(fits));
-        let mut ask = Ask { from, to, limits: *limits, live: Vec::new(), done: Vec::new() };
+        let mut ask = Ask::new(of, from, to, *limits);
         for e in entries {
             match e {
                 Entry::Live(t) => ask.live.push(t),
@@ -297,6 +344,9 @@ impl<B: Body> Ledger<B> {
     /// Answer `ask`, cut to `limits` again: this store may hold more in the range than the other. Changes nothing. The
     /// second part is what the ask's completions change here: log and apply it.
     pub fn answer(&self, ask: &Ask, judge: &Judge<'_>, limits: &Limits) -> Result<(Answer<B>, Vec<Change<B>>), PageError> {
+        if ask.of != judge.own.term() {
+            return Err(PageError::OtherLife);
+        }
         check(ask.from, ask.to, ask.live.iter().map(|t| t.at.id), &ask.done)?;
         let (most, bytes) = (limits.entries().min(ask.limits.entries()), limits.bytes.min(ask.limits.bytes));
         let theirs = |id: ItemId| -> Option<Value> {
@@ -307,7 +357,7 @@ impl<B: Body> Ledger<B> {
             (r.last() >= id).then_some(Value { hop: r.hop(), standing: Standing::Done })
         };
         let (ours, end) = self.entries(ask.from, ask.to, most);
-        let mut out = Answer { from: ask.from, to: end, live: Vec::new(), done: Vec::new(), want: Vec::new(), took: 0, refused: 0 };
+        let mut out = Answer::new(ask.of, ask.from, end);
         let (mut ours, mut asked) = (ours.into_iter().peekable(), ask.live.iter().peekable());
         let mut used = ENTRY_BYTES;
         // both sides' entries in id order, so that the answer can be cut anywhere
@@ -369,8 +419,8 @@ impl<B: Body> Ledger<B> {
         out
     }
 
-    /// Read a message of changes from another store: a step's, or a change it replicates. Items are always taken, completions
-    /// are [judged](Self::admit).
+    /// Read a message of changes from another store: a step's, or a change it replicates. **In id order, and one change an
+    /// item**; otherwise none of it is taken. Items are always taken, completions are [judged](Self::admit).
     pub fn receive(&self, message: Vec<Change<B>>, judge: &Judge<'_>) -> Result<Received<B>, PageError> {
         if message.len() > PAGE_ENTRIES {
             return Err(PageError::Size);
@@ -386,7 +436,7 @@ impl<B: Body> Ledger<B> {
     }
 
     fn judge_all(&self, changes: impl Iterator<Item = Change<B>>, judge: &Judge<'_>) -> Received<B> {
-        let mut out = Received { take: Vec::new(), refused: 0 };
+        let mut out = Received { take: Vec::new(), ack: Ack { of: judge.own.term(), refused: 0 } };
         for change in changes {
             match change {
                 Change::Live { at, ref body } => {
@@ -396,7 +446,7 @@ impl<B: Body> Ledger<B> {
                 }
                 Change::Done(run) => {
                     let judged = self.admit(run, judge);
-                    out.refused += u32::from(judged.refused);
+                    out.ack.refused += u32::from(judged.refused);
                     out.take.extend(judged.take.into_iter().map(Change::Done));
                 }
             }

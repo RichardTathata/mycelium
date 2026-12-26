@@ -15,9 +15,11 @@ pub struct Ticket {
 pub enum Offer {
     /// Hand it out: it still stands as the ticket says, and nobody has a lease on it.
     Take,
-    /// It will never be handed out: the item has gone on, is done, or was replaced.
+    /// Not by this ticket: the item has gone on, is done or was replaced, or somebody has a lease on it.
     Drop,
-    /// Not now, and it keeps its place: its completion is being logged, say, and may yet be refused.
+    /// Not now, and it keeps its place: its completion is being logged and may yet be refused. **Only for those few.** An
+    /// item that somebody has a lease on is dropped, and [arrives](Lane::arrive) again when the lease ends: each kept ticket
+    /// is looked at again by every take. Whoever frees a kept ticket wakes the takes that wait, or they do not see it.
     Keep,
 }
 

@@ -42,12 +42,28 @@ which forgets; and *absent there, so completed*, which is false after a loss.
   other store had never heard of it. *Copy first, then give way* rests on this rule.
 - **A pass gets on only when its step is confirmed.** A refused log append or a lost message then costs a question, never a
   range that nobody compared.
+- **A pass belongs to one life of the other store.** A store that is opened again may have lost what the pass gave it, and
+  the pass would still end as over. So `Pass` is made with the other store's term, which a question, an answer and an
+  acknowledgement carry, and another term is `PageError::OtherLife`: a new pass. A step also belongs to its own pass. The
+  same term is the store's name for its present life in every later message (roles, replication).
+- **A run that is taken whole is one change**, whatever gaps it fills: as one change for each gap, one honest run of
+  1,000,000 completions was 500,000 log records.
 - **What comes from another node is checked whole before any of it is used:** in order, apart, inside the range, no more
   than a page. Runs over one another made a question of 19 kB into 4,000,000 changes.
 - **Entries and wants count against a message's bytes**, and one that is too large goes alone. `LARGEST_BODY` is what fits a
   frame that way; the companions' write doors must refuse more.
 - **An advance is never announced without its content.** A page says that an item went on only by bringing it, so a store
   never gives up its copy for a word about another.
+
+## For a companion
+
+- A lane keeps a ticket (`Offer::Keep`) only while the item's completion is being logged. A leased item is dropped, and
+  arrives again when its lease ends: every take looks at each kept ticket again.
+- Whoever frees a kept ticket wakes the parked takes.
+- `Ledger::receive` wants changes in id order, one an item; a replicated batch is sorted before it is sent.
+- A page's types are built with `Ask::new` and `Answer::new`, then filled. `tests/item_ledger_outside.rs` does what a
+  decoder does, from outside the crate: `#[non_exhaustive]` without a constructor shuts a companion out and no test inside
+  the crate can see it.
 
 ## What it costs
 
@@ -59,7 +75,7 @@ fingerprints for a pass over two equal stores, which is why the digest is compar
 
 `src/item_ledger/tests.rs`. The plain rule (a map and the larger value) is written out beside the ledger and compared on
 20,000 random pairs of stores. `the_order_is_the_models_and_every_pair_merges_as_it_does` holds the ledger to the numbers
-the protocol's model uses. Each planted fault (one for each rule, 77) fails at least one test.
+the protocol's model uses. Each planted fault (one for each rule, 87) fails at least one test.
 `a_pass_keeps_its_promise_while_items_advance_and_finish_at_both_stores` works at both stores between any two steps of a
 pass; a test of two stores at rest cannot see what that one is for.
 

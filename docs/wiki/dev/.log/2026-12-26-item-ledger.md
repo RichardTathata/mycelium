@@ -14,4 +14,7 @@
 - **A bound on entries is no bound on work** where entries may overlap.
 - Two of the first 43 planted faults were first caught by nothing: one check looked at a single direction of a pass, and one bound was
   asserted on answers and not on what is sent back.
+- **A store that restarts empty during a pass was missed by the code though the model had the rule** (5 of 10 items, pass
+  over). The model's rule had been put down for a later PR; a promise of a type belongs with the type.
+- **`#[non_exhaustive]` without a constructor** made pages that no companion could decode. Only a test outside the crate sees that.
 - `Pass::is_over` is enough to say that a store has compared; `ended` (nothing moved) may never come under steady writes.

@@ -155,12 +155,12 @@ pub struct Applied {
 #[non_exhaustive]
 pub struct Judge<'a> {
     pub now_ms: u64,
-    /// Where this store's own ids come from, if it issues any.
-    pub own: Option<&'a IdSource>,
+    /// Where this store's own ids come from. Its term is also the name of the store's present life.
+    pub own: &'a IdSource,
 }
 
 impl<'a> Judge<'a> {
-    pub fn new(now_ms: u64, own: Option<&'a IdSource>) -> Judge<'a> {
+    pub fn new(now_ms: u64, own: &'a IdSource) -> Judge<'a> {
         Judge { now_ms, own }
     }
 }
@@ -169,7 +169,8 @@ impl<'a> Judge<'a> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Admitted {
-    /// The parts that would change this store. Log them, then apply them.
+    /// What of it to take: the run as it came where nothing is refused and something would change, the parts that may be
+    /// taken where some of it is refused, nothing where nothing would change. Log it, then apply it.
     pub take: Vec<Run>,
     /// Some of the run is refused.
     pub refused: bool,
@@ -336,7 +337,7 @@ impl<B: Body> Ledger<B> {
     }
 
     /// The parts of `run` that stand lower here: what applying it would change.
-    pub fn gaps(&self, run: Run) -> Vec<Run> {
+    pub(super) fn gaps(&self, run: Run) -> Vec<Run> {
         let (term, end) = (run.first.term(), run.last().counter() + 1);
         // what stands at or above: live items further on, and runs of this hop or a later one
         let live = self.live.range(run.first..=run.last()).filter(|(_, h)| h.hop > run.hop).map(|(id, _)| (id.counter(), id.counter() + 1));
@@ -365,12 +366,12 @@ impl<B: Body> Ledger<B> {
     /// refusing them would offer finished work again.
     pub fn admit(&self, run: Run, judge: &Judge<'_>) -> Admitted {
         let far = run.first.term().date_ms() > judge.now_ms.saturating_add(FAR_AHEAD_MS);
-        let not_issued = judge.own.is_some_and(|own| run.first.term() == own.term() && !own.has_issued(run.last()));
+        let not_issued = run.first.term() == judge.own.term() && !judge.own.has_issued(run.last());
         let term = run.first.term();
-        let full = self.terms.len() >= TERMS_KNOWN && !self.terms.contains_key(&term) && judge.own.is_none_or(|own| own.term() != term);
+        let full = self.terms.len() >= TERMS_KNOWN && !self.terms.contains_key(&term) && judge.own.term() != term;
         let gaps = self.gaps(run);
         if !far && !not_issued && !full {
-            return Admitted { take: gaps, refused: false };
+            return Admitted { take: if gaps.is_empty() { gaps } else { vec![run] }, refused: false };
         }
         let mut take: Vec<Run> = Vec::new();
         let mut asked = 0u64;

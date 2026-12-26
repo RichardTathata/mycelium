@@ -57,4 +57,4 @@ mod tests;
 pub use id::{FAR_AHEAD_MS, IdParseError, IdSource, ItemId, ItemRef, LAST_COUNTER, Term};
 pub use lane::{Lane, Offer, Ticket};
 pub use ledger::{Admitted, Applied, Body, Change, Conflict, DONE_RUNS_WARN, Fingerprint, Judge, Ledger, Run, Standing, TERMS_KNOWN, Value};
-pub use page::{Answer, Ask, ENTRY_BYTES, LARGEST_BODY, Limits, PAGE_ENTRIES, PageError, Pass, Received, Step, Unconfirmed};
+pub use page::{Ack, Answer, Ask, ENTRY_BYTES, LARGEST_BODY, Limits, PAGE_ENTRIES, PageError, Pass, Received, Step, Unconfirmed};
