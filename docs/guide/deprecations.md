@@ -215,6 +215,7 @@ the notice.
 | 266 | Rust code outside the defining crate that builds one of the settings types §266 lists with a struct expression, or destructures one without `..` | 3.0.0 | `X::default()`, or `X::new(…)` where a field is required, then assign what differs | **Yes** — `E0639`, or `E0638` for a pattern ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) |
 | 267 | an application that passes `GossipAgent::sign_with_identity`, or a software consent key's `sign`, bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why; the consent key answers `consent_key_envelope` ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
 | 270 | **every domain in a federation, and each of its partners, at the same time**; code that builds a `FederatedCaller`, calls `verify_federated_call`, `verify_federated_credential`, `verify_descriptor`, `CatalogReply::verify` or `PresentedCall::signature_bytes`, sets `CallPolicy::require_body_binding`, calls `FederationEdge::new`, `with_signing_key` or `claim`, or `FederationClient::new` or `with_partner_key`, or names `TAG_POLICY` or `DomainPolicy::canonical_bytes`; a signer of credentials written outside this library; a staging deployment that shares production's domain name and trust bundle | 3.0.0 | give every domain a signing key and every partner its public half first; upgrade with every partner in one window; name the destination; delete the switch; give each environment its own domain name and keys ([§270](#270-a-federation-credential-names-its-destination-and-federated-partners-upgrade-together-300)) | **Yes** for Rust; **no** for the wire, where the older form is refused: HTTP 400 naming the upgrade at a 3.0 gateway, HTTP 401 at an older one |
+| 273 | an application that puts a payload over about 10.4 MB into a mirrored tuple space or blackboard, or from another node; a stage, key or attribute over 65 535 bytes; a configuration with `replay_chunk_bytes` above 5 MiB | 3.0.0 | store the payload elsewhere and put a reference; drop the setting | **No** ([§273](#273-an-item-or-fact-too-large-for-one-frame-is-refused-and-a-replay-chunk-is-at-most-half-a-frame-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12038,6 +12039,7 @@ configuration file: the node refuses to start.
 Wire: this change alters no frame.
 
 <a id="262"></a>
+
 ## 262. `consensus_votes_to_proposer` is removed: a vote always goes where 2.44.0's default sent it, and there is one vote form (3.0.0, #874)
 
 **What changes.**
@@ -12095,6 +12097,7 @@ covered:** a program that deserialises `GossipConfig` itself, through neither `G
   `src/consensus.rs` (`ConsensusEngine::phase2_vote_scope`, `ConsensusMsg::Retired4`, `decode_consensus_msg`).
 
 <a id="263"></a>
+
 ## 263. A commit's durability is on its receipt alone: `persisted` is removed (3.0.0)
 
 **What changes.** `persisted` was `true` both when the committed slot was on this node's disk and when the node has no
@@ -12446,3 +12449,28 @@ name or a shared staging name.
   `federation_catalogues_refused` stay 0. In this repository, `cargo test --lib --features tls,a2a -- a_credential_made_for_one_partner
   every_door_refuses a_catalogue_the_partner_did_not_sign a_client_without_a_usable_partner_key a_call_that_binds_no_body`.
 - **Code:** `src/federation.rs` (`PartnerKeys`), `src/federation/call.rs`, `src/federation/edge.rs`, `src/federation/client.rs`.
+
+## 273. An item or fact too large for one frame is refused, and a replay chunk is at most half a frame (3.0.0)
+
+**What changes.** A tuple space refuses an item (`ItemTooLarge`), and a blackboard a fact (`FactTooLarge`), whose payload
+cannot fit one frame, about 10.4 MB, when the namespace has a mirror or the writer is on another node. Such a write was
+accepted on the primary's own node and never reached a mirror; from another node it timed out. A stage or key
+(`NameTooLong`), or an attribute's name or value (`AttributesTooLong`), over 65 535 bytes is refused everywhere, as are more
+than 65 535 attributes: it corrupted the log. The gateway answers `413` and `400`, and its put, complete and post routes take a
+body of a frame in base64, where 2 MB was the bound. Both SDKs put the node's reason in the error they raise.
+`replay_chunk_bytes` defaults to 5 MiB, and the primary caps a chunk at that whatever the mirror asks for, unless one item
+alone is larger. The board's snapshot is sent in pages. An item completed into one over `mirror_payload_limit` is now
+replicated; one put over it still is not.
+
+**What you do.** Keep a large payload elsewhere, in the artifact store for example, and put a reference to it. Drop a
+`replay_chunk_bytes` above 5 MiB: it has no effect. Upgrade a namespace's nodes together.
+A board log written earlier that holds an attribute value over 65 535 bytes still opens, but that fact stops every mirror's
+sync: on the primary's own node, claim it by the attribute's name (`present`), ack it, and post it again with the value in the
+payload.
+
+**Will the compiler tell me?** **No**: the refusal is behaviour at run time, and both error types are `#[non_exhaustive]`.
+
+- ***Check:*** before the upgrade, search each primary's log for `Dropping oversized frame to`: it names a mirror that could
+  not sync. Afterwards, once every mirror has logged that its sync drained, `mycelium_tuple_sync_oversized_total` and
+  `mycelium_blackboard_sync_oversized_total` have no series on the primaries (or `sync.oversized` is 0 in
+  `GET /gateway/tuple/overview`). The primary counts only while it answers a sync, so 0 before a mirror has joined says nothing.

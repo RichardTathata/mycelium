@@ -99,6 +99,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A mirror of a large tuple space or blackboard finishes its first sync** (2026-12-26, #1180, `deprecations.md` §273). One answer could pass the
+  10 MiB frame and was dropped, for ever: from 200 items of about 52 KB each, or a board of 10 MB. A failover then lost what
+  was stored before the mirror joined. The primary now serves the tuple space's log in chunks of at most 5 MiB, whatever
+  `replay_chunk_bytes` asks (its default was 32 MiB), and the board in pages. An item larger than `replay_chunk_bytes` no longer
+  stalls the sync of a logged space.
+  An item written while a mirror joins, before its advertisement reaches the primary, is mirrored too. An item completed
+  into one over `mirror_payload_limit` reaches the mirror; before, the mirror kept the completed item and never had its successor.
+  A promoted mirror applies nothing more of a primary that is still alive.
+  **New refusal:** a payload no frame can carry, on a space or board with a mirror or from another node, is
+  `TupleError::ItemTooLarge` / `BlackboardError::FactTooLarge`, HTTP 413, with the limit; one already stored is left out of the
+  sync, warned of and counted. A stage, key or attribute over 65 535 bytes, or more attributes than that, is
+  `NameTooLong` / `AttributesTooLong`, HTTP 400: it corrupted the log. The routes that take a payload accept a frame of it in base64
+  (they stopped at 2 MB), and both SDKs show the node's reason. A mirror whose sync fails warns once and counts it. The counts are
+  metrics (`mycelium_tuple_sync_*`, `mycelium_blackboard_sync_*`) and in the tuple overview. The board's `snapshot`
+  request and answer changed form: a mirror and its primary must both be 3.0.0. New: `mycelium::MAX_FRAME_BYTES`,
+  `mirror_sync_failures`, `sync_oversized_items`, `sync_oversized_facts`.
 - **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
   never started wrote nothing, and its receipt named the disk. A KV write's receipt there is `Failed` too, where it said
   `NotConfigured`, and a required-sync write is refused for its true reason (§263).
