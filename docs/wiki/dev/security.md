@@ -130,6 +130,26 @@ withdrawing every key — and keys a failed fetch leaves in place serve for at m
 (24 h) after the last success (2026-10-31, external review F4; `.log/2026-10-31-r4-jwks-withdrawal.md`).
 Human-operator auth, not agent identity.
 
+## The signing envelope: one place signs, one place verifies (2026-12-26)
+
+`mycelium-core/src/sig.rs` builds the signed bytes, signs and verifies; format, registry and refusal names:
+`docs/reference/signatures.md`. **No record is signed in it yet**: every other section of this page describes today's
+signatures, each converted by a later change. The rules a conversion keeps:
+
+- **A caller names a domain, never a suite.** `Domain<S>` holds both, and `S` (`Fleet`, `Origin`, `Unscoped`) decides
+  what the caller must state, so a missing fleet id does not compile. The wrong *constant* does: each converted
+  reader needs a forged-record test of its own.
+- **Candidate keys come from the author the record names**, never from the hint. The hint only filters them, so one
+  signature has one accepted encoding. Never store or index by hint, and never use signature bytes as an identity.
+- **A raw signing function refuses `mycelium/sig/`** (`sig::is_enveloped`): `GossipAgent::sign_with_identity` and
+  `SoftwareConsentKey::sign`. Add the test to any new function that signs bytes it is handed.
+- **ML-DSA and ECDSA are randomised inside the backend**, so the seam records the signature, not the randomness
+  (`sim_seam::input_bytes`).
+- **A new domain** is a line of `registry!` and a line of `tests/fixtures/sig-v3/generate.py`'s own table; the test
+  `the_registry_and_the_vectors_agree` fails on one without the other.
+- **A new signing site fails CI** (`scripts/check-signature-sites.py`, by type through clippy's `--force-warn`, which an
+  `allow` does not silence), and so does a baseline line whose site is gone. A conversion lowers its lines.
+
 ## Every signature the substrate verifies is domain-tagged (2026-10-09, 2.32.0)
 
 The identity proof was a bare signature over the key history (`32 × N` bytes, nothing more) and a consensus

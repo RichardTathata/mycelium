@@ -294,6 +294,13 @@ example = "identity_one_record"
 ids = ["guarantee:id.proofs_required", "guarantee:id.ca_key_off_node", "guarantee:id.revocation_authority"]
 
 [[feature]]
+name = "Signing envelope"
+page = "signing-envelope.md"
+example = "none"
+example_watch = ["sign_app", "verify_app"]
+ids = []
+
+[[feature]]
 name = "Egress allow-list"
 page = "egress-allow-list.md"
 example = "none"
