@@ -465,6 +465,10 @@ async fn judged_elsewhere(ctx: &CoreCtx, node: u64) {
 /// straight onto each peer's connection queue, where a frame its shard still holds comes later. A write the new node signed
 /// is forwarded too, and a peer that heard it first would refuse it. Only a new record is passed on, by whoever hears it, so
 /// a reconnect or a restart floods nothing: the next node already holds it.
+///
+/// `true` says that every such peer's queue took it, not that it left: a writer in its reconnect backoff drops what it takes, and
+/// the shard's way would lead to the same writer. Nothing tries again. The writes behind it are dropped there too, and those
+/// after the backoff are refused as from an unknown signer, until the peer's next state pull brings the record and them.
 #[cfg(feature = "tls")]
 fn pass_record_on(ctx: &CoreCtx, writers: &papaya::HashMap<NodeId, crate::writer::WriterEntry>, forward_to: &[NodeId], from: &NodeId, update: &GossipUpdate, ttl: u8) -> bool {
     // signed-dispatch: allow (a certificate record proves itself, and leaves unsigned from every door)

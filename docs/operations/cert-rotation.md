@@ -370,7 +370,7 @@ certificate the fleet CA issued that names the node. No key is trusted because a
 included, whatever the setting below says. A node sends its record first on each connection it makes, and the peer checks
 it before it reads what the node signed. A peer to which the record is new passes it on to its own peers, ahead of the node's
 writes, so the first writes of a node that joins are taken as they arrive. A write that overtakes the record all the same, on
-another path, is refused, logged as `identity not yet received`, and comes with the next state pull: within
+another path, or whose record was lost on a connection that had just failed, is refused, logged as `identity not yet received`, and comes with the next state pull: within
 `health_check_interval_secs` × `peer_eviction_intervals`, 30 seconds at the defaults.
 
 **What `require_identity_proofs` still decides** (`true` by default) is which keys enter a node's

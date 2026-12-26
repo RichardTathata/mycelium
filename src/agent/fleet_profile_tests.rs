@@ -673,3 +673,50 @@ async fn a_new_record_is_passed_on_ahead_of_the_writes_behind_it() {
     assert!(met && known && at_r && at_c, "setup: {met} {known} {at_r} {at_c}");
     assert!(took < Duration::from_secs(4) && trusted, "LATE: X's first writes reached C after {took:?}");
 }
+
+/// **A record passed on and lost comes with the next state pull, and so do the writes refused without it.** A connection that
+/// failed a moment ago drops what it is given until it may dial again, and passing a record on has no second try. Here C
+/// loses the one R passed on; X cannot reach C itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passed_on_record_that_is_lost_comes_with_the_next_pull() {
+    use mycelium_core::store::FrameView;
+    let dir = fresh("passed-on-lost");
+    let mk = |boot: Vec<NodeId>| {
+        let (id, mut cfg) = over(&dir.join("tls"));
+        cfg.bootstrap_peers = boot;
+        cfg.reconnect_backoff_secs = 1;
+        cfg.health_check_interval_secs = 1;
+        cfg.peer_eviction_intervals = 5;
+        (id.clone(), GossipAgent::new(id, cfg))
+    };
+    let (ir, r) = mk(vec![]);
+    r.start().await.unwrap();
+    let (ic, c) = mk(vec![ir.clone()]);
+    c.start().await.unwrap();
+    let met = within(30, || r.connected_peers().contains(&ic) && c.connected_peers().contains(&ir) && !c.trusted_identity_keys(&ir).is_empty()).await;
+    let (ix, x) = mk(vec![ir.clone()]);
+    let lost = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (count, of_x) = (std::sync::Arc::clone(&lost), format!("{}{ix}/", crate::signal::kv_ns::IDENTITY_CERT));
+    c.task_ctx.kv_state.frame_filter.pin().insert(1, std::sync::Arc::new(move |v: &FrameView<'_>| {
+        let hit = matches!(v, FrameView::Kv { key, .. } if key.starts_with(&of_x));
+        count.fetch_add(u64::from(hit), std::sync::atomic::Ordering::Relaxed);
+        hit
+    }));
+    let to_c = mycelium_core::writer::test_dial_key(&x.kv_state.dropped_frames, &ic.to_string());
+    mycelium_core::writer::TEST_CONNECT_PAUSE_FROM_MS.pin().insert(to_c.clone(), 600_000);
+    x.start().await.unwrap();
+    let dropped = within(20, || !r.trusted_identity_keys(&ix).is_empty() && lost.load(std::sync::atomic::Ordering::Relaxed) > 0).await;
+    let _ = x.kv().set("first".to_string(), b"v".to_vec());
+    let at_r = within(10, || r.kv().get("first").is_some()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let unknown = c.trusted_identity_keys(&ix).is_empty();
+    c.task_ctx.kv_state.frame_filter.pin().remove(&1);
+    let healed = within(30, || c.kv().get("first").is_some() && !c.trusted_identity_keys(&ix).is_empty()).await;
+    mycelium_core::writer::TEST_CONNECT_PAUSE_FROM_MS.pin().remove(&to_c);
+    for n in [x, c, r] {
+        n.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(met && dropped && at_r && unknown, "setup: {met} {dropped} {at_r} {unknown}");
+    assert!(healed, "LOST: neither X's key nor its write reached C with a pull");
+}
