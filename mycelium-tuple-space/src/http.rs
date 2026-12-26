@@ -292,6 +292,7 @@ async fn gw_overview(State(ts): State<Arc<TupleSpace>>) -> Response {
         wal_bytes: Option<u64>,
         stages: StageMap,
         pressure: Vec<String>,
+        rivals: BTreeMap<String, u64>,
         sync: BTreeMap<String, u64>,
     }
     let mut acc: BTreeMap<(String, String), NodeNs> = BTreeMap::new();
@@ -310,6 +311,8 @@ async fn gw_overview(State(ts): State<Arc<TupleSpace>>) -> Response {
             entry.role = Some(text);
         } else if tail == "wal_bytes" {
             entry.wal_bytes = text.parse().ok();
+        } else if let Some(f) = tail.strip_prefix("rivals/") {
+            entry.rivals.extend(text.parse().ok().map(|v| (f.to_string(), v)));
         } else if let Some(f) = tail.strip_prefix("sync/") {
             entry.sync.extend(text.parse().ok().map(|v| (f.to_string(), v)));
         } else if let Some(p) = tail.strip_prefix("pressure/") {
@@ -346,6 +349,7 @@ async fn gw_overview(State(ts): State<Arc<TupleSpace>>) -> Response {
                 "wal_bytes": e.wal_bytes,
                 "stages": stages,
                 "pressure": e.pressure,
+                "rivals": e.rivals,
                 "sync": e.sync,
             })
         })

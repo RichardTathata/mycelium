@@ -70,6 +70,12 @@ Design: `docs/plans/mycelium-tuple-space.md`. Key facts:
   (compaction drops `Ack`s, the state chunk carries no acked ids, the mirror index unseeded at
   restart, and a replicated `Ack` lost to a running mirror with no restart — a re-drain fires
   only on `mirror_gap`) are not built.
+- **Two primaries do not become one** (#1176, open). What there is (2026-12-26), in both companions, the rules pure in
+  `src/election.rs`: `FirstLook` (after `settle`, elect on a view that held still, after a foreign `cap/` write *since the
+  candidacy began*, both under one bound) and `RivalWatch` (another primary counts once its advertisement is written again
+  after it was first seen: a dead one's lingers three refreshes). Every primary with a past, promoted or reopened from a
+  log, jumps the id fence (`leave_the_old_primarys_ids`): from one fence two primaries give one id to two items, and a
+  shared mirror drops the one when the other is acked. `src/two_primaries_tests.rs` performs the runbook's recovery.
 - **A sync chunk is the primary's to bound** (#1180): `SYNC_CHUNK_BYTES`, half a frame, whatever the mirror asks, and always
   one whole record. A record over `MAX_RECORD_BYTES` goes as a stand-in (`encode_or_stand_in`: a `Take` naming its id, and for a
   `Complete` the `Ack` of the item it finished) — dropping it in silence would leave that item live on a mirror. Both

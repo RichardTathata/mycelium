@@ -351,6 +351,9 @@ pub struct TupleSpace {
     store: parking_lot::Mutex<Option<Arc<TupleStore>>>,
     is_primary: AtomicBool,
     is_secondary: AtomicBool,
+    /// [`rivals`](Self::rivals), as the primary's watch last saw them.
+    rivals_now: AtomicU64,
+    rivals_detected: AtomicU64,
     /// Holding a registration keeps the capability advertised; dropping it
     /// tombstones the ad.
     primary_reg: parking_lot::Mutex<Option<CapabilityReg>>,
@@ -400,6 +403,8 @@ impl TupleSpace {
             store: parking_lot::Mutex::new(None),
             is_primary: AtomicBool::new(false),
             is_secondary: AtomicBool::new(false),
+            rivals_now: AtomicU64::new(0),
+            rivals_detected: AtomicU64::new(0),
             primary_reg: parking_lot::Mutex::new(None),
             role_reg: parking_lot::Mutex::new(None),
             replay_cursor: parking_lot::Mutex::new((0, 0)),
@@ -432,8 +437,17 @@ impl TupleSpace {
             }
             TupleRole::Client => {}
         }
+        ts.clear_rival_counters(); // an earlier life's: this one has seen none
         ts.register_door_kinds();
         Ok(ts)
+    }
+
+    /// Take this node's published counters of other primaries off the overview.
+    fn clear_rival_counters(&self) {
+        self.rivals_now.store(0, Ordering::Relaxed);
+        for counter in ["now", "detected"] {
+            let _ = self.agent.kv().delete(format!("sys/tuple/{}/{}/rivals/{counter}", self.agent.node_id(), self.cfg.namespace));
+        }
     }
 
     /// The take door's kinds (adopter-surface Y11, #708's review, finding 1): a raw gateway call of `tuple.{ns}.take` or
@@ -624,6 +638,55 @@ impl TupleSpace {
         self.store().map_or(0, |s| s.refused_ids())
     }
 
+    /// Other primaries of this namespace that this node, a primary, resolves: how many now, and how often it began to
+    /// (issue #1176). Two primaries do not become one by themselves.
+    pub fn rivals(&self) -> mycelium::election::RivalStats {
+        mycelium::election::RivalStats {
+            rivals: self.rivals_now.load(Ordering::Relaxed),
+            detected: self.rivals_detected.load(Ordering::Relaxed),
+        }
+    }
+
+    /// A primary goes on looking for another of its namespace, and says so (issue #1176). It changes nothing: neither
+    /// gives way, so an operator has to act.
+    async fn watch_rivals(self: Arc<Self>) {
+        let mut watch = mycelium::election::RivalWatch::default();
+        // How often each other primary's advertisement was written since it was first resolved.
+        let mut writes: Vec<(NodeId, tokio::sync::watch::Receiver<u64>)> = Vec::new();
+        let mut tick = tokio::time::interval(self.cfg.cap_refresh);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let mut others = self.resolve_role("primary");
+            others.retain(|n| n != self.agent.node_id());
+            writes.retain(|(n, _)| others.contains(n));
+            for n in &others {
+                if !writes.iter().any(|(w, _)| w == n) {
+                    let ad = format!("cap/{n}/tuple/{}.primary", self.cfg.namespace);
+                    writes.push((n.clone(), self.agent.kv().subscribe_prefix(ad)));
+                }
+            }
+            let new = watch.look(writes.iter().map(|(n, w)| (n.clone(), *w.borrow())).collect());
+            let seen = watch.stats();
+            self.rivals_now.store(seen.rivals, Ordering::Relaxed);
+            self.rivals_detected.store(seen.detected, Ordering::Relaxed);
+            if !new.is_empty() {
+                let new: Vec<String> = new.iter().map(NodeId::to_string).collect();
+                others.push(self.agent.node_id().clone());
+                let keep = mycelium::election::first_by_text(others).map(|n| n.to_string());
+                tracing::error!(
+                    ns = %self.cfg.namespace,
+                    this = %self.agent.node_id(),
+                    others = ?new,
+                    keep,
+                    "tuple-space: another primary serves this namespace, each with work the other does not hold, and they do \
+                     not become one. Keep the node named here, and move the work of the other to it before you restart \
+                     that one: docs/operations/companions.md, 'Two primaries of one namespace'"
+                );
+            }
+        }
+    }
+
     /// This space's namespace.
     pub fn namespace(&self) -> &Arc<str> {
         &self.cfg.namespace
@@ -644,6 +707,12 @@ impl TupleSpace {
     fn become_primary(self: &Arc<Self>) {
         self.gate.close(); // before anything is accepted here
         let store = self.store_expect();
+        // A mirror, or a space reopened from a log another node may hold a copy of, goes on from a fence it can share.
+        if (self.is_secondary() || store.reopened())
+            && let Err(e) = store.leave_the_old_primarys_ids()
+        {
+            tracing::error!(ns = %self.cfg.namespace, error = %e, "tuple-space: the new primary's id fence was set but not logged");
+        }
         let ns = &self.cfg.namespace;
         let mut tasks = rpc::spawn_primary_handlers(self);
 
@@ -713,6 +782,8 @@ impl TupleSpace {
             tasks.push(t);
         }
 
+        tasks.push(tokio::spawn(Arc::clone(self).watch_rivals()));
+
         self.tasks.lock().extend(tasks);
         self.is_secondary.store(false, Ordering::Release);
         self.is_primary.store(true, Ordering::Release);
@@ -760,6 +831,12 @@ impl TupleSpace {
                     format!("{base}/wal_bytes"),
                     Bytes::from(store.wal_bytes().to_string()),
                 );
+                // Once there was something to say: a namespace that never had a second primary writes neither.
+                let seen = me.rivals();
+                if seen.detected > 0 {
+                    let _ = kv.set(format!("{base}/rivals/now"), Bytes::from(seen.rivals.to_string()));
+                    let _ = kv.set(format!("{base}/rivals/detected"), Bytes::from(seen.detected.to_string()));
+                }
                 let _ = kv.set(format!("{base}/sync/failures"), Bytes::from(me.mirror_sync_failures().to_string()));
                 let _ = kv.set(format!("{base}/sync/oversized"), Bytes::from(me.sync_oversized_items().to_string()));
                 for m in store.metrics_snapshot() {
@@ -1013,38 +1090,51 @@ impl TupleSpace {
         // Which election rules this build can compute, so the ring negotiates rather than
         // flag-days (`mycelium::election`).
         let (attr, value) = mycelium::election::rule_attribute();
-        let reg = self.agent.capabilities().advertise_capability(
-            Capability::new("tuple", format!("{ns}.candidate")).with(attr, value),
-            self.cfg.cap_refresh,
-        );
+        let own = Capability::new("tuple", format!("{ns}.candidate")).with(attr, value);
+        let reg = self.agent.capabilities().advertise_capability(own.clone(), self.cfg.cap_refresh);
         *self.role_reg.lock() = Some(reg);
 
-        let settle = (self.cfg.cap_refresh * 2).max(Duration::from_secs(2));
-        tokio::time::sleep(settle).await;
+        let mut look = mycelium::election::FirstLook::default();
+        // Any other node's advertisement written from here on: one this node's own log restored was written before, and a
+        // connection of its own says nothing about whether anybody sends to it.
+        let mine = format!("cap/{}/", self.agent.node_id());
+        let heard = self.agent.kv().subscribe_prefix_with_predicate("cap/", move |key| !key.starts_with(&mine));
+        let begun = tokio::time::Instant::now();
 
         loop {
-            if !self.resolve_role("primary").is_empty() {
+            tokio::time::sleep(self.cfg.cap_refresh).await;
+            let settle = mycelium::election::settle(&self.agent, self.cfg.cap_refresh);
+            // Not before the settle: a node back at once still resolves the advertisement of its own earlier life, and a
+            // primary sends nothing to a node that seems to be one (`mirrors`).
+            if begun.elapsed() >= settle && !self.resolve_role("primary").is_empty() {
                 match self.init_store() {
                     Ok(()) => self.become_secondary(),
                     Err(e) => self.withdraw_after_store_refusal(&e),
                 }
                 return;
             }
-            // The ring's own name orders the candidates, so this ring and the blackboard's do not
-            // hand the same node both jobs (P10).
+            let mut candidates = self.resolve_role_pairs("candidate");
+            // This node is one whether or not its own advertisement resolves here: it does not while the hybrid clock,
+            // drawn on by a peer's, runs further ahead of the wall clock than an advertisement may be.
+            if !candidates.iter().any(|(n, _)| n == self.agent.node_id()) {
+                candidates.push((self.agent.node_id().clone(), own.clone()));
+            }
+            let ids = candidates.iter().map(|(n, _)| n.clone()).collect();
+            let heard = *heard.borrow() > 0 || !mycelium::election::has_peers(&self.agent);
+            if !look.ready(begun.elapsed(), settle, heard, ids) {
+                continue;
+            }
+            // The ring's own name is what makes rendezvous spread: two rings must order the same
+            // candidates differently, or every ring lands on one node (P10 — a coordinator nobody
+            // declared).
             let ring = format!("tuple/{ns}.primary");
-            let candidates = self.resolve_role_pairs("candidate");
-            let self_id = self.agent.node_id().to_string();
-            match mycelium::election::elect(&ring, &candidates) {
-                Some(winner) if winner.to_string() == self_id => {
-                    match self.init_store() {
-                        Ok(()) => self.become_primary(),
-                        Err(e) => self.withdraw_after_store_refusal(&e),
-                    }
-                    return;
+            // Another candidate that wins is waited for: it claims the role, or its advertisement lapses.
+            if mycelium::election::elect(&ring, &candidates) == Some(self.agent.node_id()) {
+                match self.init_store() {
+                    Ok(()) => self.become_primary(),
+                    Err(e) => self.withdraw_after_store_refusal(&e),
                 }
-                // A lower candidate exists — wait for it to claim primary.
-                _ => tokio::time::sleep(self.cfg.cap_refresh).await,
+                return;
             }
         }
     }
@@ -1374,14 +1464,9 @@ impl TupleSpace {
 
     /// Resolve the current primary from the capability ring.
     fn resolve_primary(&self) -> Result<NodeId, TupleError> {
-        let mut providers = self.resolve_role("primary");
-        if providers.is_empty() {
-            return Err(TupleError::NoProvider);
-        }
-        // Deterministic pick if more than one claims primary (split-brain is
-        // at-least-once-acceptable; the watch task converges it).
-        providers.sort_by_key(NodeId::to_string);
-        let primary = providers.remove(0);
+        // With more than one primary every caller picks the same, so callers agree; nothing makes the primaries one
+        // (`watch_rivals` reports them).
+        let primary = mycelium::election::first_by_text(self.resolve_role("primary")).ok_or(TupleError::NoProvider)?;
         // Pin a direct forwarding route to the primary: client ops (put/take/complete) are
         // Individual-scoped RPCs, and an unpinned non-active peer would degrade them to
         // flood-relay latency → request-response timeouts (#150). Idempotent + cheap.
@@ -1759,6 +1844,7 @@ impl TupleSpace {
         for t in &tasks {
             t.abort();
         }
+        self.clear_rival_counters();
         if let Some(store) = self.store() {
             let _ = tokio::task::spawn_blocking(move || store.checkpoint_if_due(true)).await;
         }
@@ -1848,6 +1934,9 @@ fn rpc_err(e: RpcError) -> TupleError {
         other => TupleError::Rpc(other.to_string()),
     }
 }
+
+#[cfg(test)]
+mod two_primaries_tests;
 
 #[cfg(test)]
 mod wal_role_tests {
@@ -2517,4 +2606,44 @@ mod wal_role_tests {
         ts.shutdown().await;
     }
 
+    /// Issue #1176: a mirror promotes while its primary lives (it only cannot see it), and both are put to. Before, both
+    /// went on from the one fence and gave the same id to different items.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_promoted_mirror_does_not_issue_its_living_primarys_ids() {
+        let a = agent().await;
+        let port = mycelium::test_util::alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.bootstrap_peers = vec![a.node_id().clone()];
+        let b = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+        b.start().await.unwrap();
+        let mut pcfg = mirror_cfg("living", false, temp_wal("unused-living-p"));
+        pcfg.role = TupleRole::Primary;
+        let primary = TupleSpace::new(a, pcfg).await.unwrap();
+        let mirror = TupleSpace::new(b, mirror_cfg("living", false, temp_wal("unused-living-m"))).await.unwrap();
+        let (old, new) = (primary.store().unwrap(), mirror.store().unwrap());
+        // A primary whose clock is ahead of the mirror's, so that the clock alone does not part them; the mirrored item
+        // brings the mirror's fence level with it.
+        old.fence_past(store::fresh_id_base() + (1 << 22)).unwrap();
+        primary.put("s", Bytes::from("x")).await.unwrap();
+        let wait = async |what: &str, cond: &dyn Fn() -> bool| {
+            for _ in 0..300 {
+                if cond() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("{what}: not within 15 s");
+        };
+        wait("the item is mirrored", &|| new.depth(Some("s")).first().is_some_and(|d| d.depth == 1)).await;
+        primary.primary_reg.lock().take(); // alive and serving, but out of the mirror's sight
+        wait("the mirror promotes", &|| mirror.is_primary()).await;
+        assert!(primary.is_primary());
+        let put = |s: &TupleStore| (0..50).map(|_| s.put("s", Bytes::new()).unwrap()).collect::<Vec<u64>>();
+        let (from_old, from_new) = (put(&old), put(&new));
+        assert!(from_old.iter().all(|id| !from_new.contains(id)), "both issued from {} and {}", from_old[0], from_new[0]);
+        assert!(from_new[0] >= from_old[0] + (1 << 20), "and there is room for more: {} and {}", from_old[0], from_new[0]);
+        mirror.shutdown().await;
+        primary.shutdown().await;
+    }
 }

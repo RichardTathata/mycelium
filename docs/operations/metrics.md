@@ -12,7 +12,9 @@ Prometheus recorder — without it every emit below is a no-op). Some families c
 companion crates (`mycelium-wasm-host`, `mycelium-guardrails`, `mycelium-reason`, `mycelium-tuple-space`,
 `mycelium-blackboard`) whose
 metric calls are always compiled but stay silent until *the node* has that recorder; a
-couple additionally need another feature or an env toggle, called out per family. Every
+couple additionally need another feature or an env toggle, called out per family. A
+second primary of a tuple-space or blackboard namespace is not among them: it shows in the companions' own counters
+([companions](companions.md#two-primaries-of-one-namespace)). Every
 series carries a `cluster="<name>"` label when `GOSSIP_CLUSTER_NAME` is set
 ([observability.md](observability.md#naming-environments--monitoring-many-clusters)), and
 Prometheus adds the usual `instance` label per node — so `sum by (cluster) (…)` aggregates

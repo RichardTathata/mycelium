@@ -104,7 +104,7 @@ async fn inflight_claim_survives_primary_failover() {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    let f = recovered.expect("G-G3.3: the in-flight claim must survive failover and be re-claimable");
+    let f = recovered.unwrap_or_else(|| panic!("G-G3.3: the in-flight claim must survive failover and be re-claimable:\n{}", state("microgrid", &[(&agent_b, &bb_b)])));
     assert_eq!(f.payload.as_ref(), b"3.2 kWh", "the same finite fact survives under its payload");
 
     // And acking it on the new primary terminates it (no resurrection).
@@ -138,7 +138,7 @@ async fn auto_election_settles_on_one_primary_that_serves() {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    assert!(posted, "an Auto cluster must elect a primary that serves posts");
+    assert!(posted, "an Auto cluster must elect a primary that serves posts:\n{}", state("elect", &[(&agent_lo, &bb_lo), (&agent_hi, &bb_hi)]));
     // The elected primary serves the fact to a reader on either node.
     let mut seen = false;
     for _ in 0..40 {
@@ -148,7 +148,7 @@ async fn auto_election_settles_on_one_primary_that_serves() {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    assert!(seen, "the elected primary serves reads to the other node");
+    assert!(seen, "the elected primary serves reads to the other node:\n{}", state("elect", &[(&agent_lo, &bb_lo), (&agent_hi, &bb_hi)]));
 
     bb_lo.shutdown().await;
     bb_hi.shutdown().await;
@@ -208,7 +208,7 @@ async fn never_seen_primary_promotes_after_orphan_grace() {
         if bb2.is_primary() { promoted = true; break; }
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
-    assert!(promoted, "orphaned secondary never promoted (availability hole)");
+    assert!(promoted, "orphaned secondary never promoted (availability hole):\n{}", state("orph", &[(&a2, &bb2)]));
 
     bb2.shutdown().await;
     a2.shutdown().await;
@@ -283,7 +283,12 @@ async fn two_rings_over_the_same_candidates_do_not_elect_the_same_node() {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    let (got_a, got_b) = got.expect("both rings must elect a primary");
+    // What each node sees, when a ring has none or two: which of the two it was is the whole diagnosis.
+    let seen: Vec<String> = [&ns_a, &ns_b]
+        .iter()
+        .flat_map(|ns| boards.iter().filter(|b| b.namespace().as_ref() == ns.as_str()).zip(&agents).map(move |(b, a)| format!("{ns}: {}", state(ns, &[(a, b)]))))
+        .collect();
+    let (got_a, got_b) = got.unwrap_or_else(|| panic!("both rings must elect one primary (want {want_a}, {want_b}):\n{}", seen.join("\n")));
 
     assert_eq!(got_a, want_a, "ring {ns_a} must land where the rendezvous rule says");
     assert_eq!(got_b, want_b, "ring {ns_b} must land where the rendezvous rule says");
@@ -432,4 +437,273 @@ async fn a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion() {
     drop(reopened);
     let _ = std::fs::remove_file(&pwal);
     let _ = std::fs::remove_file(&mwal);
+}
+
+// ── Issue #1176: the first election, and two primaries ─────────────────────────────────────────────
+
+/// An agent that keeps its KV on disk under `dir` when given.
+async fn agent_with(port: u16, peers: &[u16], dir: Option<&std::path::Path>) -> Arc<GossipAgent> {
+    agent_backing_off(port, peers, dir, 5).await
+}
+
+/// [`agent_with`] at a given reconnect backoff, in seconds.
+async fn agent_backing_off(port: u16, peers: &[u16], dir: Option<&std::path::Path>, backoff: u64) -> Arc<GossipAgent> {
+    let id = |p: u16| NodeId::new("127.0.0.1", p).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.health_check_max_jitter_ms = 50;
+    cfg.swim_failure_detector = false;
+    cfg.bootstrap_peers = peers.iter().map(|p| id(*p)).collect();
+    cfg.reconnect_backoff_secs = backoff;
+    cfg.persistence = dir.map(mycelium::config::PersistenceConfig::new);
+    let agent = Arc::new(GossipAgent::new(id(port), cfg));
+    agent.start().await.expect("agent start");
+    agent
+}
+
+/// `n` ports, the one the ring elects first.
+fn ranked_ports(ns: &str, n: usize) -> Vec<u16> {
+    let ids: Vec<NodeId> = (0..n).map(|_| NodeId::new("127.0.0.1", alloc_port()).unwrap()).collect();
+    let ring = format!("blackboard/{ns}.primary");
+    mycelium::election::rank(&ring, &ids, mycelium::election::Rule::CURRENT)
+        .into_iter()
+        .map(|n| n.to_string().rsplit(':').next().unwrap().parse().unwrap())
+        .collect()
+}
+
+fn resolved(a: &GossipAgent, ns: &str, role: &str) -> Vec<String> {
+    let f = mycelium::CapFilter::new("blackboard", format!("{ns}.{role}"));
+    a.capabilities().resolve(&f).into_iter().map(|(n, _)| n.to_string()).collect()
+}
+
+fn state(ns: &str, nodes: &[(&Arc<GossipAgent>, &Arc<Blackboard>)]) -> String {
+    let of = |a: &GossipAgent| ["primary", "secondary", "candidate"].map(|r| format!("{r} {:?}", resolved(a, ns, r))).join(", ");
+    nodes
+        .iter()
+        .map(|(a, x)| format!("{} primary={} secondary={} {:?}; resolves {}", a.node_id(), x.is_primary(), x.is_secondary(), x.rivals(), of(a)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Two `Auto` primaries that elected before they could see each other: once a third node connects them, each counts the
+/// other for as long as both serve; a primary that is alone counts none. They stay two — that is the known gap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_primaries_that_meet_are_counted() {
+    let ns = "met";
+    let cfg = || { let mut c = bb_cfg(ns, BoardRole::Auto); c.cap_refresh = Duration::from_millis(400); c };
+    let ports = [alloc_port(), alloc_port(), alloc_port()];
+    let a = agent_with(ports[0], &[], None).await;
+    let b = agent_with(ports[1], &[], None).await;
+    let xa = Blackboard::new(Arc::clone(&a), cfg()).await.unwrap();
+    let xb = Blackboard::new(Arc::clone(&b), cfg()).await.unwrap();
+    let both = [(&a, &xa), (&b, &xb)];
+    let wait = async |what: &str, cond: &dyn Fn() -> bool| {
+        for _ in 0..300 {
+            if cond() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("not within 30 s: {what}\n{}", state(ns, &both));
+    };
+    wait("each elects itself while it sees no other", &|| xa.is_primary() && xb.is_primary()).await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let none = mycelium::election::RivalStats::default();
+    assert_eq!((xa.rivals(), xb.rivals()), (none, none), "neither has met another:\n{}", state(ns, &both));
+
+    let c = agent_with(ports[2], &[ports[0], ports[1]], None).await;
+    // One split can be more than one episode, if a view flickers.
+    let counted = |r: mycelium::election::RivalStats| r.rivals == 1 && r.detected >= 1;
+    wait("each counts the other", &|| counted(xa.rivals()) && counted(xb.rivals())).await;
+    xb.shutdown().await;
+    wait("one is left, and the episode is over", &|| xa.rivals().rivals == 0).await;
+    assert!(xa.rivals().detected >= 1);
+    xa.shutdown().await;
+    for g in [a, b, c] {
+        g.shutdown().await;
+    }
+}
+
+/// A node restarted under its old address is sent nothing until its peers dial it again, though its own dial works. It
+/// must not elect itself meanwhile beside a primary it cannot see — nor take the advertisements its own log restores
+/// from the life before for a peer that was heard.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_candidate_waits_until_it_hears_a_peer() {
+    restarted_candidate("deaf", false).await;
+}
+
+/// The same, where one node it reaches at once knows of no primary: hearing that one is not enough, and the settle
+/// outlasts the backoff of the peers that do know.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_candidate_does_not_settle_for_the_first_peer_it_hears() {
+    restarted_candidate("half-deaf", true).await;
+}
+
+async fn restarted_candidate(ns: &str, stranger: bool) {
+    let cfg = || { let mut c = bb_cfg(ns, BoardRole::Auto); c.cap_refresh = Duration::from_millis(400); c };
+    let dir = std::env::temp_dir().join(format!("mycelium-blackboard-{ns}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ports = ranked_ports(ns, 2);
+    let hub_port = alloc_port();
+    let hub = agent_with(hub_port, &[], None).await;
+    let a = agent_with(ports[1], &[hub_port], None).await;
+    let b = agent_with(ports[0], &[hub_port], Some(&dir)).await;
+    wait_peered(&[&hub, &a, &b]).await;
+    let xa = Blackboard::new(Arc::clone(&a), cfg()).await.unwrap();
+    // It has heard nobody either (the others advertise nothing), so it elects at the bound, 20 s.
+    for _ in 0..800 {
+        if xa.is_primary() && !resolved(&b, ns, "primary").is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(xa.is_primary() && !resolved(&b, ns, "primary").is_empty(), "{}", state(ns, &[(&a, &xa)]));
+    b.shutdown().await;
+    drop(b);
+    // The hub notices, and backs off.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let stranger_port = alloc_port();
+    let d = agent_with(stranger_port, &[], None).await;
+    let _ad = d.capabilities().advertise_capability(mycelium::Capability::new("some", "thing"), Duration::from_millis(400));
+    let peers = if stranger { vec![hub_port, stranger_port] } else { vec![hub_port] };
+    let b = agent_with(ports[0], &peers, Some(&dir)).await;
+    let own = format!("cap/{}/", b.node_id());
+    assert!(b.kv().scan_prefix("cap/").iter().any(|(k, _)| !k.starts_with(&own)), "its log restores another node's advertisement");
+    let xb = Blackboard::new(Arc::clone(&b), cfg()).await.unwrap();
+    for _ in 0..200 {
+        assert!(!xb.is_primary(), "it elected itself beside a living primary:\n{}", state(ns, &[(&a, &xa), (&b, &xb)]));
+        if xb.is_secondary() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(xb.is_secondary(), "{}", state(ns, &[(&a, &xa), (&b, &xb)]));
+    xb.shutdown().await;
+    xa.shutdown().await;
+    for g in [b, a, d, hub] {
+        g.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The only peer a candidate was given starts after the candidate's settle, 4 s, and before the bound, 8 s; that peer
+/// knows the primary. The candidate waits for it — though its own log restores an advertisement from an earlier life.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_candidate_waits_past_its_settle_for_the_peer_it_was_given() {
+    let ns = "late-peer";
+    let cfg = || { let mut c = bb_cfg(ns, BoardRole::Auto); c.cap_refresh = Duration::from_millis(400); c };
+    let dir = std::env::temp_dir().join(format!("mycelium-blackboard-{ns}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ports = ranked_ports(ns, 2);
+    let hub_port = alloc_port();
+    let a = agent_with(ports[1], &[], None).await;
+    let xa = Blackboard::new(Arc::clone(&a), cfg()).await.unwrap();
+    {
+        let earlier = agent_backing_off(ports[0], &[], Some(&dir), 2).await;
+        assert!(earlier.kv().set("cap/127.0.0.1:1/some/thing", Bytes::from_static(b"of an earlier life")));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        earlier.shutdown().await;
+    }
+    let b = agent_backing_off(ports[0], &[hub_port], Some(&dir), 2).await;
+    assert!(b.kv().get("cap/127.0.0.1:1/some/thing").is_some(), "its log restores another node's advertisement");
+    let xb = Blackboard::new(Arc::clone(&b), cfg()).await.unwrap();
+    let begun = std::time::Instant::now();
+    let mut hub = None;
+    while begun.elapsed() < Duration::from_secs(20) && !xb.is_secondary() {
+        if hub.is_none() && begun.elapsed() >= Duration::from_secs(5) {
+            hub = Some(agent_with(hub_port, &[ports[0], ports[1]], None).await);
+        }
+        assert!(!xb.is_primary(), "{:?} on, it elected itself beside a living primary:\n{}", begun.elapsed(), state(ns, &[(&a, &xa), (&b, &xb)]));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(xb.is_secondary(), "{}", state(ns, &[(&a, &xa), (&b, &xb)]));
+    xb.shutdown().await;
+    xa.shutdown().await;
+    for g in [Some(b), Some(a), hub].into_iter().flatten() {
+        g.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A seed is given no peers, but one that a peer has found has somebody to hear: it does not elect at its settle, 4 s, on
+/// its own silence. Here the peer names a primary after that, and before the bound, 8 s.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_seed_that_a_peer_has_found_waits_to_hear_it() {
+    let ns = "seed";
+    let ports = [alloc_port(), alloc_port()];
+    let seed = agent_backing_off(ports[0], &[], None, 1).await;
+    let peer = agent_with(ports[1], &[ports[0]], None).await;
+    wait_peered(&[&seed, &peer]).await;
+    let refresh = Duration::from_secs(2);
+    let x = Blackboard::new(Arc::clone(&seed), { let mut c = bb_cfg(ns, BoardRole::Auto); c.cap_refresh = refresh; c }).await.unwrap();
+    let begun = std::time::Instant::now();
+    let mut ad = None;
+    while begun.elapsed() < Duration::from_secs(20) && !x.is_secondary() {
+        if ad.is_none() && begun.elapsed() >= Duration::from_secs(5) {
+            let primary = mycelium::Capability::new("blackboard", format!("{ns}.primary"));
+            ad = Some(peer.capabilities().advertise_capability(primary, refresh));
+        }
+        assert!(!x.is_primary(), "{:?} on, it elected itself beside its peer's primary:\n{}", begun.elapsed(), state(ns, &[(&seed, &x)]));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(x.is_secondary(), "{}", state(ns, &[(&seed, &x)]));
+    x.shutdown().await;
+    peer.shutdown().await;
+    seed.shutdown().await;
+}
+
+/// A candidate that comes into view just before the first election makes the electing node look once more, though it
+/// would win against it: others may be arriving with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_election_waits_for_a_view_that_holds_still() {
+    let ns = "moving";
+    let refresh = Duration::from_secs(2);
+    let cfg = || { let mut c = bb_cfg(ns, BoardRole::Auto); c.cap_refresh = refresh; c };
+    let ports = ranked_ports(ns, 2);
+    let a = agent_backing_off(ports[0], &[], None, 1).await;
+    let b = agent_with(ports[1], &[ports[0]], None).await;
+    wait_peered(&[&a, &b]).await;
+    let xa = Blackboard::new(Arc::clone(&a), cfg()).await.unwrap();
+    // The settle is 4 s, the last look before its end at 2 s.
+    tokio::time::sleep(Duration::from_millis(2_800)).await;
+    let xb = Blackboard::new(Arc::clone(&b), cfg()).await.unwrap();
+    let mut arrived = None;
+    let mut elected = None;
+    for _ in 0..1_000 {
+        if arrived.is_none() && resolved(&a, ns, "candidate").len() == 2 {
+            arrived = Some(std::time::Instant::now());
+        }
+        if xa.is_primary() {
+            elected = Some(std::time::Instant::now());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (Some(arrived), Some(elected)) = (arrived, elected) else { panic!("no election:\n{}", state(ns, &[(&a, &xa), (&b, &xb)])) };
+    let held = elected.duration_since(arrived);
+    assert!(held >= Duration::from_millis(1_700), "it elected {held:?} after a candidate arrived:\n{}", state(ns, &[(&a, &xa), (&b, &xb)]));
+    xb.shutdown().await;
+    xa.shutdown().await;
+    b.shutdown().await;
+    a.shutdown().await;
+}
+
+/// A node whose only peer never answers still serves, within twice the settle, which twice the reconnect backoff
+/// sets here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_candidate_whose_peer_never_answers_serves_in_the_end() {
+    let ns = "alone";
+    let a = agent_with(alloc_port(), &[alloc_port()], None).await;
+    let x = Blackboard::new(Arc::clone(&a), { let mut c = bb_cfg(ns, BoardRole::Auto); c.cap_refresh = Duration::from_millis(400); c }).await.unwrap();
+    let begun = std::time::Instant::now();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(!x.is_primary(), "it has heard nobody, and the bound has not passed");
+    // Twice the settle of 2 × 5 s.
+    while !x.is_primary() && begun.elapsed() < Duration::from_secs(40) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(x.is_primary(), "{}", state(ns, &[(&a, &x)]));
+    x.shutdown().await;
+    a.shutdown().await;
 }

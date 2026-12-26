@@ -58,6 +58,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Two primaries of one tuple-space or blackboard namespace are detected** (2026-12-26, #1176): logged with
+  both node ids and the one to keep, and counted in `TupleSpace::rivals`, `Blackboard::rivals` and the tuple overview. **They still do not
+  become one**; `docs/operations/companions.md` says what an operator does. New in the core: `election::{has_peers, settle,
+  FirstLook, first_by_text, RivalWatch, RivalStats}`.
 - **The signing envelope** (2026-12-26): one form for a signature, whose signed bytes name the kind of record, the fleet
   and the key, with a registry of the kinds (`mycelium::sig`, [`docs/reference/signatures.md`](docs/reference/signatures.md)).
   An application signs its own data in it with `GossipAgent::sign_app` and checks it with `sig::verify_app`. **No record of
@@ -78,6 +82,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard
+  any peer it was given** (2026-12-26, #1176), for at most twice the settle, which for a
+  node with peers is now at least twice the reconnect backoff. A node restarted under its old address used to elect itself
+  beside a living primary.
+- **An `Auto` tuple space or blackboard always counts itself as a candidate** (2026-12-26, #1176). One whose own
+  advertisement did not resolve, as when a peer's clock ran more than three `cap_refresh` ahead, stayed without a role for as
+  long as that lasted.
+- **A promoted mirror, or a primary reopened from a log, no longer issues ids another primary may be issuing** (2026-12-26,
+  #1176). Two went on from one fence and gave one id to two items; an ack of one then removed the other from a mirror of both.
 - **A mirror of a large tuple space or blackboard finishes its first sync** (2026-12-26, #1180, `deprecations.md` §273). One answer could pass the
   10 MiB frame and was dropped, for ever: from 200 items of about 52 KB each, or a board of 10 MB. A failover then lost what
   was stored before the mirror joined. The primary now serves the tuple space's log in chunks of at most 5 MiB, whatever
