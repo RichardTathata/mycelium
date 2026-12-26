@@ -8,7 +8,7 @@
 //!
 //! ## Lock order
 //!
-//! Three lock families exist here. When held simultaneously they must be
+//! Four lock families exist here. When held simultaneously they must be
 //! acquired in this order (release in reverse):
 //!
 //! 1. `WalInner` — held across the whole compaction rewrite; appends are
@@ -18,6 +18,8 @@
 //! 2. `StageInner` — the put/take hot-path lock; never held across `await`.
 //! 3. `inflight` — leaf lock. `dispatch` and `take` acquire it while holding
 //!    a `StageInner` lock (stage → inflight), never the reverse.
+//! 4. `index` — leaf lock, always taken alone: never while holding another, and
+//!    nothing is taken under it.
 //!
 //! No path holds a stage or inflight lock while *waiting* for the WAL lock
 //! (appends happen after the stage guard is dropped), and compaction no longer
@@ -25,13 +27,14 @@
 //! never nest.
 
 use bytes::Bytes;
+use mycelium::ring_handover::{HandOver, Judged, Lineage, Name, Offer, Origin, Term, Verdict, get_terms, put_terms};
 use parking_lot::Mutex;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
 
@@ -166,6 +169,65 @@ impl Drop for KeyedWait {
     }
 }
 
+// ─── Item index ──────────────────────────────────────────────────────────────
+
+/// How many acked ids a store remembers (oldest forgotten first). A re-drain re-delivers a `Put` only while the
+/// primary's log still holds it, and the primary compacts once acked records outnumber live ones, so the window this must
+/// cover is bounded by the primary's log, not by history. In memory only: a reopened store remembers none.
+const ACKED_MEMORY: usize = 100_000;
+
+/// What a store knows of its items by id, wherever they are — queued, in flight, or between the two. A mirror's before
+/// issue #1176, every store's since: a primary must say what it holds and what it completed to another primary.
+#[derive(Default)]
+struct ItemIndex {
+    /// Live items: id → stage.
+    live: HashMap<u64, Arc<str>>,
+    /// Ids seen acked (bounded by `ACKED_MEMORY`), in arrival order.
+    acked: HashSet<u64>,
+    acked_order: VecDeque<u64>,
+    /// Which terms issued the ids above, and the items another store knows by another name.
+    lineage: Lineage,
+}
+
+impl ItemIndex {
+    /// Whether a `Put` for `id` should be applied: not already live, and never seen acked — a re-drain re-delivering an
+    /// acked item's `Put` must not resurrect it.
+    fn admit(&mut self, id: u64, stage: &Arc<str>) -> bool {
+        if self.acked.contains(&id) || self.live.contains_key(&id) {
+            return false;
+        }
+        self.live.insert(id, Arc::clone(stage));
+        true
+    }
+
+    /// Record `id` as acked; returns its stage if it was live here.
+    fn ack(&mut self, id: u64) -> Option<Arc<str>> {
+        if self.acked.insert(id) {
+            self.acked_order.push_back(id);
+            if self.acked_order.len() > ACKED_MEMORY
+                && let Some(oldest) = self.acked_order.pop_front()
+            {
+                self.acked.remove(&oldest);
+            }
+        }
+        self.live.remove(&id)
+    }
+}
+
+/// What [`TupleStore::answer`] says to an offer: this store's terms, one verdict per live name, and the ids it completed
+/// because the other store had.
+pub(crate) type Answer = (Vec<Term>, Vec<Verdict>, Vec<u64>);
+
+/// One queued item: id, stage, payload, correlation key.
+type Queued = (u64, Arc<str>, Bytes, Option<Arc<str>>);
+
+/// The least a new term starts above the last id this store knows of: more than an old primary issues before anybody
+/// can tell the two apart, and drawn up to twice this, so two mirrors promoting together do not start as one.
+const TERM_GAP: u64 = 1 << 20;
+
+/// The most of one adopt request: well inside a frame, and an item larger than it goes alone.
+const ADOPT_BYTES: usize = 1 << 20;
+
 // ─── TupleStore ──────────────────────────────────────────────────────────────
 
 pub(crate) struct TupleStore {
@@ -177,6 +239,13 @@ pub(crate) struct TupleStore {
     /// Records refused because the id they name has no next id below [`ID_LIMIT`] (ER3-F1).
     refused_ids: AtomicU64,
     high_watermark: u32,
+    index: Mutex<ItemIndex>,
+    /// Set while the store is being handed to another primary: a take is refused, and a parked one was woken.
+    closed: AtomicBool,
+    /// The ids here may continue another life's, or another primary's: the next primary here begins a new term.
+    has_history: AtomicBool,
+    /// The log names this store's terms.
+    terms_logged: AtomicBool,
     wal: Option<WalWriter>,
 }
 
@@ -208,6 +277,10 @@ impl TupleStore {
             next_id: AtomicU64::new(fresh_id_base()),
             refused_ids: AtomicU64::new(0),
             high_watermark,
+            index: Mutex::new(ItemIndex::default()),
+            closed: AtomicBool::new(false),
+            has_history: AtomicBool::new(false),
+            terms_logged: AtomicBool::new(false),
             wal: None,
         }
     }
@@ -220,7 +293,7 @@ impl TupleStore {
         checkpoint_every: u64,
         high_watermark: u32,
     ) -> io::Result<Self> {
-        let (wal, live, max_id) = WalWriter::open(path, checkpoint_every)?;
+        let (wal, live, max_id, terms) = WalWriter::open(path, checkpoint_every)?;
         let store = Self {
             stages: papaya::HashMap::new(),
             inflight: Mutex::new(HashMap::new()),
@@ -231,13 +304,21 @@ impl TupleStore {
             next_id: AtomicU64::new(max_id.map_or_else(fresh_id_base, |m| id_after(m).unwrap_or(ID_LIMIT - 1))),
             refused_ids: AtomicU64::new(0),
             high_watermark,
+            index: Mutex::new(ItemIndex::default()),
+            closed: AtomicBool::new(false),
+            has_history: AtomicBool::new(max_id.is_some()),
+            terms_logged: AtomicBool::new(!terms.is_empty()),
             wal: Some(wal),
         };
+        if !terms.is_empty() {
+            store.index.lock().lineage = Lineage::of(terms);
+        }
         for (id, stage, payload, key) in live {
             // A live record past the limit (a pre-ER3-F1 WAL) is refused and counted, as on the wire (ER3-F1 review).
             if !store.admits_id(id) {
                 continue;
             }
+            store.index.lock().admit(id, &stage);
             let state = store.stage(&stage);
             // Direct enqueue: no waiters can exist yet, no WAL write needed
             // (the records being replayed are already in the log). A keyed item re-queues into the
@@ -294,8 +375,10 @@ impl TupleStore {
         }
         #[cfg(test)]
         self.between_append_and_apply();
+        let stage: Arc<str> = Arc::from(stage);
+        self.index.lock().admit(id, &stage);
         state.put_total.fetch_add(1, Ordering::Relaxed);
-        let hot = self.dispatch(&state, Arc::from(stage), id, payload)?;
+        let hot = self.dispatch(&state, stage, id, payload)?;
         if hot {
             // Release: the dispatch's `take_total` increment for this hand-off precedes this one in
             // program order, so a snapshot that Acquire-loads `hot_total` first sees it.
@@ -375,6 +458,11 @@ impl TupleStore {
         let state = self.stage(stage);
         let mut rx = {
             let mut g = state.inner.lock();
+            // Read under the stage lock: `close` sets it, then empties each stage's waiters under that lock, so a take
+            // either sees it here or is among the waiters woken.
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(TupleError::NotServing);
+            }
             if let Some((id, payload, enqueued)) = g.entries.pop_front() {
                 state.depth.fetch_sub(1, Ordering::Relaxed);
                 state.record_queue_wait(enqueued.elapsed());
@@ -402,7 +490,7 @@ impl TupleStore {
         }; // stage lock released before parking
         tokio::select! {
             // The dispatcher counted the hand-off in `take_total` when it sent.
-            item = &mut rx => item.map_err(|_| TupleError::Timeout), // sender dropped: store shutdown
+            item = &mut rx => item.map_err(|_| self.waiter_dropped()),
             _ = tokio::time::sleep(timeout) => {
                 // Close first, so a dispatcher that has popped our sender but not yet sent
                 // fails its send and keeps the item (ER7): without the close, a send after
@@ -441,8 +529,10 @@ impl TupleStore {
                 key: Some(Arc::clone(&key)),
             })?;
         }
+        let stage: Arc<str> = Arc::from(stage);
+        self.index.lock().admit(id, &stage);
         state.put_total.fetch_add(1, Ordering::Relaxed);
-        let hot = self.dispatch_keyed(&state, Arc::from(stage), key, id, payload)?;
+        let hot = self.dispatch_keyed(&state, stage, key, id, payload)?;
         if hot {
             // Release: the dispatch's `take_total` increment for this hand-off precedes this one in
             // program order, so a snapshot that Acquire-loads `hot_total` first sees it.
@@ -547,6 +637,9 @@ impl TupleStore {
         let key: Arc<str> = Arc::from(key);
         let rx = {
             let mut g = state.inner.lock();
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(TupleError::NotServing);
+            }
             let popped = match g.keyed_entries.get_mut(&key) {
                 Some(q) => {
                     let item = q.pop_front();
@@ -589,7 +682,7 @@ impl TupleStore {
                 if item.is_ok() {
                     wait.armed = false;
                 }
-                item.map_err(|_| TupleError::Timeout) // sender dropped: store shutdown
+                item.map_err(|_| self.waiter_dropped())
             }
             _ = tokio::time::sleep(timeout) => {
                 // Close, then drain (as in `take`): a dispatcher holding our sender now fails its send
@@ -605,12 +698,34 @@ impl TupleStore {
         }
     }
 
+    /// Why a parked take's sender went away without an item: the store closed under it, or is gone.
+    fn waiter_dropped(&self) -> TupleError {
+        if self.closed.load(Ordering::SeqCst) { TupleError::NotServing } else { TupleError::Timeout }
+    }
+
+    /// Refuse takes from now on, and wake every parked one (issue #1176).
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        for (_, state) in self.stage_states() {
+            let mut g = state.inner.lock();
+            let woken = g.waiters.len() + g.keyed_waiters.values().map(VecDeque::len).sum::<usize>();
+            g.waiters.clear();
+            g.keyed_waiters.clear();
+            state.waiters_count.fetch_sub(woken as u32, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn open_takes(&self) {
+        self.closed.store(false, Ordering::SeqCst);
+    }
+
     /// Terminal ack: removes the in-flight entry and writes `AckRecord`.
     pub(crate) fn ack(&self, id: u64) -> Result<(), TupleError> {
         let removed = self.inflight.lock().remove(&id);
         match removed {
             None => Err(TupleError::NotFound),
             Some(_) => {
+                self.index.lock().ack(id);
                 #[cfg(test)]
                 self.between_append_and_apply();
                 if let Some(wal) = &self.wal {
@@ -650,6 +765,7 @@ impl TupleStore {
             })?;
             wal.note_acked();
         }
+        self.advance(id, new_id, next_stage);
         let state = self.stage(next_stage);
         state.put_total.fetch_add(1, Ordering::Relaxed);
         let hot = self.dispatch(&state, Arc::from(next_stage), new_id, payload)?;
@@ -659,6 +775,14 @@ impl TupleStore {
             state.hot_total.fetch_add(1, Ordering::Release);
         }
         Ok(new_id)
+    }
+
+    /// The index's half of a `complete`: the old id acked, the new one live, in one step.
+    fn advance(&self, old_id: u64, new_id: u64, next_stage: &str) {
+        let stage: Arc<str> = Arc::from(next_stage);
+        let mut g = self.index.lock();
+        g.ack(old_id);
+        g.admit(new_id, &stage);
     }
 
     /// Atomic keyed pipeline advance (WS-G / M13): acks `id` AND puts `payload` on `next_stage`
@@ -686,6 +810,7 @@ impl TupleStore {
             })?;
             wal.note_acked();
         }
+        self.advance(id, new_id, next_stage);
         let state = self.stage(next_stage);
         state.put_total.fetch_add(1, Ordering::Relaxed);
         let hot = self.dispatch_keyed(&state, Arc::from(next_stage), key, new_id, payload)?;
@@ -750,31 +875,193 @@ impl TupleStore {
         self.refused_ids.load(Ordering::Relaxed)
     }
 
+    // ── Two primaries (issue #1176) ──────────────────────────────────────────
+
+    /// Log the term a new store drew, once, before the space is served: an item's identity must outlive a restart.
+    pub(crate) fn log_first_term(&self) -> Result<(), TupleError> {
+        if self.wal.is_some() && !self.terms_logged.load(Ordering::Relaxed) {
+            self.log_terms(self.terms())?;
+        }
+        Ok(())
+    }
+
+    fn log_terms(&self, terms: Vec<Term>) -> Result<(), TupleError> {
+        if let Some(wal) = &self.wal {
+            wal.append(&Record::Terms(terms))?;
+            self.terms_logged.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn terms(&self) -> Vec<Term> {
+        self.index.lock().lineage.terms().to_vec()
+    }
+
+    /// The term now issuing ids.
+    pub(crate) fn term(&self) -> u64 {
+        self.index.lock().lineage.current()
+    }
+
+    /// Whether `at` names here what it named where it was issued.
+    pub(crate) fn knows(&self, at: Origin) -> bool {
+        self.index.lock().lineage.knows(at)
+    }
+
+    /// Whether this store's ids mean the same in a store of these terms.
+    pub(crate) fn within(&self, terms: &[Term]) -> bool {
+        self.index.lock().lineage.within(terms)
+    }
+
+    /// Whether the store holds nothing and remembers nothing: joining a primary then takes no exchange.
+    pub(crate) fn blank(&self) -> bool {
+        let g = self.index.lock();
+        g.live.is_empty() && g.acked.is_empty()
+    }
+
+    /// Become the primary of a store that has a past: issue from a new term, above every id the past could have issued.
+    /// The old primary may be alive and still issuing — a mirror promotes when it cannot *see* the primary — and from
+    /// one fence the two would give the same number to two items at once.
+    pub(crate) fn begin_term(&self) -> Result<(), TupleError> {
+        if !self.has_history.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let next = self.next_id.load(Ordering::Relaxed);
+        let past = next.saturating_add(TERM_GAP + mycelium::sim_seam::rng_u64_below("tuple/term-gap", TERM_GAP));
+        // At the edge of the id space there is no room to move: the term is new, the numbers go on.
+        let start = Some(fresh_id_base().max(past)).filter(|s| *s < ID_LIMIT - 1).unwrap_or(next);
+        // The new term stands whether or not the log took it: a refusal is reported, and costs a restart the term.
+        let fenced = self.fence_past(start);
+        let terms = {
+            let mut g = self.index.lock();
+            g.lineage.begin(start, next);
+            g.lineage.terms().to_vec()
+        };
+        self.log_terms(terms)?;
+        fenced.map(|_| ())
+    }
+
+    /// Take a primary's terms: this store is its mirror, and names items as it does.
+    pub(crate) fn follow_terms(&self, terms: Vec<Term>) -> Result<(), TupleError> {
+        self.has_history.store(true, Ordering::Relaxed);
+        {
+            let mut g = self.index.lock();
+            if g.lineage.terms() == terms {
+                return Ok(());
+            }
+            g.lineage = Lineage::of(terms.clone());
+        }
+        self.log_terms(terms)
+    }
+
+    /// Empty the store into a mirror of a primary with these terms, after everything here was handed to it: the log
+    /// first, so a refusal changes nothing. The ids issued here stay fenced.
+    pub(crate) fn restart_as_mirror(&self, terms: Vec<Term>) -> Result<(), TupleError> {
+        if let Some(wal) = &self.wal {
+            let fence = self.next_id.load(Ordering::Relaxed).saturating_sub(1);
+            wal.rewrite(&[Record::Terms(terms.clone()), Record::Take { id: fence, taken_at_ms: 0 }])?;
+            self.terms_logged.store(true, Ordering::Relaxed);
+        }
+        self.has_history.store(true, Ordering::Relaxed);
+        for (_, state) in self.stage_states() {
+            let mut g = state.inner.lock();
+            g.entries.clear();
+            g.keyed_entries.clear();
+            state.depth.store(0, Ordering::Relaxed);
+        }
+        self.inflight.lock().clear();
+        *self.index.lock() = ItemIndex { lineage: Lineage::of(terms), ..ItemIndex::default() };
+        Ok(())
+    }
+
+    /// Answer another primary's offer: complete here what it completed, and say of each item it holds whether it is here.
+    pub(crate) fn answer(&self, offer: &Offer) -> Result<Answer, TupleError> {
+        let done: Vec<u64> = {
+            let mut g = self.index.lock();
+            offer.completed.iter().filter_map(|n| g.lineage.completed_elsewhere(n)).collect()
+        };
+        for id in &done {
+            self.discard(*id);
+        }
+        let mut guard = self.index.lock();
+        let g = &mut *guard;
+        let mut verdicts = Vec::with_capacity(offer.live.len());
+        for name in &offer.live {
+            let next = self.next_id.load(Ordering::Relaxed);
+            verdicts.push(match g.lineage.judge(name, next, |id| g.live.contains_key(&id), |id| g.acked.contains(&id)) {
+                Judged::Answer(v) => v,
+                Judged::Foreign => {
+                    let id = self.issue_id()?;
+                    g.lineage.take_over(name, id)
+                }
+            });
+        }
+        Ok((g.lineage.terms().to_vec(), verdicts, done))
+    }
+
+    /// End an item completed at another store — a mirror's ack, or another primary's — wherever it is here, and
+    /// remember the id. Returns whether it was live.
+    pub(crate) fn discard(&self, id: u64) -> bool {
+        let Some(stage) = self.index.lock().ack(id) else { return false };
+        // Queued, or in flight. An item on its way from one to the other is `requeue_expired`'s to drop: it looks at the
+        // index after it has queued the item, and the index says acked before this looks.
+        if !self.remove_queued(&stage, id) && self.inflight.lock().remove(&id).is_some() {
+            self.log_discard(id);
+        }
+        true
+    }
+
+    fn log_discard(&self, id: u64) {
+        if let Some(wal) = &self.wal {
+            // Count the terminal record only when the log has it. A refused one (a poisoned writer) leaves the item
+            // live in the log: a restart re-queues it — at-least-once, never a loss.
+            match wal.append(&Record::Ack { id }) {
+                Ok(()) => wal.note_acked(),
+                Err(e) => tracing::error!(id, error = %e, "tuple-space: mirror ack not logged"),
+            }
+        }
+    }
+
+    /// Every item queued, each lane and key in its order.
+    fn queued(&self) -> Vec<Queued> {
+        let mut out = Vec::new();
+        for (stage, state) in self.stage_states() {
+            let g = state.inner.lock();
+            out.extend(g.entries.iter().map(|(id, p, _)| (*id, Arc::clone(&stage), p.clone(), None)));
+            for (key, q) in &g.keyed_entries {
+                out.extend(q.iter().map(|(id, p, _)| (*id, Arc::clone(&stage), p.clone(), Some(Arc::clone(key)))));
+            }
+        }
+        out
+    }
+
     /// Applies a replicated or replayed item under its ORIGINAL id: enqueue
     /// bypassing the watermark (replication must not drop), and fence
     /// `next_id` past it so a promoted secondary never re-issues an id that
-    /// the old primary already assigned.
+    /// the old primary already assigned. `false`: an id already live here, one seen acked, or one refused.
     pub(crate) fn put_with_id(
         &self,
         stage: &str,
         id: u64,
         payload: Bytes,
         key: Option<Arc<str>>,
-    ) -> Result<(), TupleError> {
+    ) -> Result<bool, TupleError> {
         // An id with no next id below the limit is refused and counted, never wrapped (ER3-F1). `Ok`: a mirror
         // must not treat it as a gap to re-fetch — the primary's record is the same on every fetch.
         let Some(next) = id_after(id) else {
             self.refuse_id(id);
-            return Ok(());
+            return Ok(false);
         };
         self.next_id.fetch_max(next, Ordering::Relaxed);
-        if let Some(wal) = &self.wal {
-            wal.append(&Record::Put {
-                id,
-                stage: Arc::from(stage),
-                payload: payload.clone(),
-                key: key.clone(),
-            })?;
+        let stage_name: Arc<str> = Arc::from(stage);
+        if !self.index.lock().admit(id, &stage_name) {
+            return Ok(false);
+        }
+        if let Some(wal) = &self.wal
+            && let Err(e) = wal.append(&Record::Put { id, stage: stage_name, payload: payload.clone(), key: key.clone() })
+        {
+            // Not applied: forget it was seen, so a re-delivery applies it.
+            self.index.lock().live.remove(&id);
+            return Err(e);
         }
         let state = self.stage(stage);
         state.put_total.fetch_add(1, Ordering::Relaxed);
@@ -789,7 +1076,7 @@ impl TupleStore {
             // program order, so a snapshot that Acquire-loads `hot_total` first sees it.
             state.hot_total.fetch_add(1, Ordering::Release);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Removes a queued (not in-flight) item by id — used when a mirror
@@ -820,16 +1107,8 @@ impl TupleStore {
         }
         if removed > 0 {
             state.depth.fetch_sub(removed as u32, Ordering::Relaxed);
-            if let Some(wal) = &self.wal {
-                drop(g);
-                // Count the terminal record only when the log has it. A refused one (a poisoned
-                // writer) leaves the item live in the log: a restart re-queues it — at-least-once,
-                // never a loss.
-                match wal.append(&Record::Ack { id }) {
-                    Ok(()) => wal.note_acked(),
-                    Err(e) => tracing::error!(id, error = %e, "tuple-space: mirror ack not logged"),
-                }
-            }
+            drop(g);
+            self.log_discard(id);
             true
         } else {
             false
@@ -861,6 +1140,11 @@ impl TupleStore {
                 Some(k) => self.dispatch_keyed(&state, Arc::clone(&item.stage), k, id, item.payload).is_ok(),
                 None => self.dispatch(&state, Arc::clone(&item.stage), id, item.payload).is_ok(),
             };
+            // Completed by another store while it was in neither place (`discard`).
+            if self.index.lock().acked.contains(&id) {
+                self.remove_queued(&item.stage, id);
+                continue;
+            }
             if ok {
                 requeued.push(id);
             }
@@ -1102,6 +1386,64 @@ impl TupleStore {
     }
 }
 
+impl HandOver for TupleStore {
+    fn held(&self) -> Vec<(u64, bool)> {
+        let queued: Vec<u64> = self.queued().into_iter().map(|(id, ..)| id).collect();
+        let mut live: HashSet<u64> = self.index.lock().live.keys().copied().collect();
+        // Queued items first, in their lanes' order, which the winner's ids and queues then keep. What is live and not
+        // queued is in flight, or on its way back from there.
+        let mut out: Vec<(u64, bool)> = queued.into_iter().filter(|id| live.remove(id)).map(|id| (id, true)).collect();
+        out.extend(live.into_iter().map(|id| (id, false)));
+        out
+    }
+    fn completed(&self) -> Vec<u64> {
+        self.index.lock().acked_order.iter().copied().collect()
+    }
+    fn name(&self, id: u64) -> Name {
+        self.index.lock().lineage.name(id)
+    }
+    fn known_as(&self, id: u64, at: Origin) {
+        self.index.lock().lineage.link(at, Some(id));
+    }
+    fn batches(&self, items: &[(u64, Origin)]) -> Vec<Bytes> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let wanted: HashSet<u64> = items.iter().map(|(id, _)| *id).collect();
+        let mut here: HashMap<u64, _> =
+            self.queued().into_iter().filter(|(id, ..)| wanted.contains(id)).map(|(id, stage, payload, key)| (id, (stage, payload, key))).collect();
+        let mut out = Vec::new();
+        let mut buf = Vec::new();
+        for (id, at) in items {
+            let Some((stage, payload, key)) = here.remove(id) else { continue };
+            let before = buf.len();
+            buf.extend_from_slice(&at.term.to_le_bytes());
+            Record::Put { id: at.id, stage, payload, key }.encode(&mut buf);
+            if buf.len() > ADOPT_BYTES && before > 0 {
+                let last = buf.split_off(before);
+                out.push(Bytes::from(std::mem::replace(&mut buf, last)));
+            }
+        }
+        if !buf.is_empty() {
+            out.push(Bytes::from(buf));
+        }
+        out
+    }
+}
+
+/// Decode an adopt request: `([u64 term][Put record])…`.
+pub(crate) fn decode_adopted(p: &[u8]) -> Option<Vec<(u64, Record)>> {
+    let mut rest = p;
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        let (term, tail) = rest.split_first_chunk::<8>()?;
+        let (rec, n) = Record::decode(tail)?;
+        out.push((u64::from_le_bytes(*term), rec));
+        rest = &tail[n..];
+    }
+    Some(out)
+}
+
 /// The last base [`fresh_id_base`] handed out in this process, so two stores created in the same
 /// millisecond still get disjoint bases.
 static LAST_FRESH_BASE: AtomicU64 = AtomicU64::new(0);
@@ -1196,8 +1538,10 @@ pub(crate) fn now_ms() -> u64 {
 const WAL_MAGIC: &[u8; 6] = b"MTSWAL";
 /// v2 (WS-G / M13) adds the keyed record kinds (`REC_PUT_KEYED` / `REC_COMPLETE_KEYED`). Unkeyed
 /// records are byte-identical to v1, so a v1 WAL replays unchanged and a v2 WAL with no keyed items
-/// is byte-identical to a v1 one. v1 is accepted on read (rolling-upgrade window).
-const WAL_VERSION: u16 = 2;
+/// is byte-identical to a v1 one. Every version from v1 on is accepted on read.
+///
+/// v3 (issue #1176) adds the `Terms` record; every earlier record is unchanged, so v1 and v2 logs replay as they did.
+const WAL_VERSION: u16 = 3;
 const PREV_WAL_VERSION: u16 = 1;
 const WAL_HEADER_LEN: u64 = 8; // magic + u16 LE version
 
@@ -1218,6 +1562,8 @@ const REC_COMPLETE: u8 = 4;
 // WS-G / M13 (WAL v2): keyed variants carry a correlation key after the stage.
 const REC_PUT_KEYED: u8 = 5;
 const REC_COMPLETE_KEYED: u8 = 6;
+/// v3: the terms this log's ids were issued under. The last one in the log stands.
+const REC_TERMS: u8 = 7;
 
 /// One chunk of raw WAL records served to a replaying secondary.
 pub(crate) struct WalChunkData {
@@ -1236,6 +1582,7 @@ pub(crate) enum Record {
     Take { id: u64, taken_at_ms: u64 },
     Ack { id: u64 },
     Complete { old_id: u64, new_id: u64, stage: Arc<str>, payload: Bytes, key: Option<Arc<str>> },
+    Terms(Vec<Term>),
 }
 
 impl Record {
@@ -1265,6 +1612,11 @@ impl Record {
                 buf.push(REC_ACK);
                 buf.extend_from_slice(&[0; 4]);
                 buf.extend_from_slice(&id.to_le_bytes());
+            }
+            Record::Terms(terms) => {
+                buf.push(REC_TERMS);
+                buf.extend_from_slice(&[0; 4]);
+                put_terms(buf, terms);
             }
             Record::Complete { old_id, new_id, stage, payload, key } => {
                 buf.push(if key.is_some() { REC_COMPLETE_KEYED } else { REC_COMPLETE });
@@ -1352,6 +1704,7 @@ impl Record {
                     key,
                 }
             }
+            REC_TERMS => Record::Terms(get_terms(body)?),
             _ => return None, // unknown kind — treat as corrupt tail
         };
         Some((rec, 5 + body_len))
@@ -1430,12 +1783,12 @@ fn fs_trace(_op: &'static str) {
 impl WalWriter {
     /// Opens (or creates) the WAL at `path`, replays it, and returns the
     /// writer plus the live items `(id, stage, payload)` in id order and the
-    /// highest id seen (for the `next_id` fence).
+    /// highest id seen (for the `next_id` fence), and the last terms the log names.
     #[allow(clippy::type_complexity)]
     fn open(
         path: &Path,
         checkpoint_every: u64,
-    ) -> io::Result<(Self, Vec<(u64, Arc<str>, Bytes, Option<Arc<str>>)>, Option<u64>)> {
+    ) -> io::Result<(Self, Vec<(u64, Arc<str>, Bytes, Option<Arc<str>>)>, Option<u64>, Vec<Term>)> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -1483,12 +1836,12 @@ impl WalWriter {
             // Accept the current and the previous format (rolling upgrade); refuse a *newer* one
             // (no silent truncation of a format this build does not understand). v1 unkeyed records
             // are byte-identical, so a v1 WAL replays unchanged here.
-            if version != WAL_VERSION && version != PREV_WAL_VERSION {
+            if !(PREV_WAL_VERSION..=WAL_VERSION).contains(&version) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!(
                         "{} is WAL format v{version}, but this build supports v{WAL_VERSION} \
-                         (and reads v{PREV_WAL_VERSION}); refusing to open (no silent truncation \
+                         (and reads from v{PREV_WAL_VERSION}); refusing to open (no silent truncation \
                          of newer formats)",
                         path.display()
                     ),
@@ -1502,7 +1855,7 @@ impl WalWriter {
         // inside the sync.
         mycelium::sync_parent_dir_observed(path, &mut |d| fs_dir("open.parent.sync", d))?;
 
-        let Folded { items, total, acked, end: offset, high_water } = fold_wal(&data).map_err(|offset| {
+        let Folded { items, total, acked, end: offset, high_water, terms } = fold_wal(&data).map_err(|offset| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
@@ -1558,7 +1911,7 @@ impl WalWriter {
             #[cfg(test)]
             post_rename_fault: std::sync::atomic::AtomicBool::new(false),
         };
-        Ok((writer, live, max_id))
+        Ok((writer, live, max_id, terms))
     }
 
     fn append(&self, rec: &Record) -> Result<(), TupleError> {
@@ -1686,6 +2039,9 @@ impl WalWriter {
             )
         })?;
         let mut live: Vec<Record> = Vec::new();
+        if !folded.terms.is_empty() {
+            live.push(Record::Terms(folded.terms));
+        }
         let mut highest_live = None;
         for (id, it) in folded.items.into_iter().filter(|(_, it)| !it.acked) {
             live.push(Record::Put { id, stage: it.stage, payload: it.payload, key: it.key });
@@ -1703,6 +2059,16 @@ impl WalWriter {
         {
             live.push(Record::Ack { id: hw });
         }
+        self.install(g, &live)
+    }
+
+    /// Replace the log with `records` — what a hand-over leaves of a store that joins another primary's (issue #1176).
+    fn rewrite(&self, records: &[Record]) -> io::Result<()> {
+        self.install(&mut self.inner.lock(), records)
+    }
+
+    /// Write `live` as the whole log, crash-durably, and append to it from here on.
+    fn install(&self, g: &mut WalInner, live: &[Record]) -> io::Result<()> {
         // Named after the whole WAL file, so two WALs sharing a stem never share a temp file.
         let tmp_path = {
             let mut name = g.path.as_os_str().to_owned();
@@ -1713,7 +2079,7 @@ impl WalWriter {
         let mut buf = Vec::new();
         buf.extend_from_slice(&wal_header());
         let mut total = 0u64;
-        for rec in &live {
+        for rec in live {
             if matches!(rec, Record::Put { .. } | Record::Complete { .. }) {
                 total += 1;
             }
@@ -1860,6 +2226,7 @@ struct Folded {
     end: usize,
     /// The highest item id any record names, acked or live — what `next_id` is fenced past.
     high_water: Option<u64>,
+    terms: Vec<Term>,
 }
 
 /// Fold a whole WAL image (header included) record by record. `Err(offset)` names a corrupt record
@@ -1869,6 +2236,7 @@ fn fold_wal(data: &[u8]) -> Result<Folded, usize> {
     let mut total = 0u64;
     let mut acked = 0u64;
     let mut high_water: Option<u64> = None;
+    let mut terms = Vec::new();
     let mut offset = WAL_HEADER_LEN as usize;
     while offset < data.len() {
         match scan_frame(&data[offset..]) {
@@ -1879,11 +2247,13 @@ fn fold_wal(data: &[u8]) -> Result<Folded, usize> {
             Frame::Record(rec, consumed) => {
                 offset += consumed;
                 let named = match &rec {
-                    Record::Put { id, .. } | Record::Take { id, .. } | Record::Ack { id } => *id,
-                    Record::Complete { old_id, new_id, .. } => (*old_id).max(*new_id),
+                    Record::Put { id, .. } | Record::Take { id, .. } | Record::Ack { id } => Some(*id),
+                    Record::Complete { old_id, new_id, .. } => Some((*old_id).max(*new_id)),
+                    Record::Terms(_) => None,
                 };
-                high_water = high_water.max(Some(named));
+                high_water = high_water.max(named);
                 match rec {
+                    Record::Terms(t) => terms = t,
                     Record::Put { id, stage, payload, key } => {
                         total += 1;
                         items.insert(id, ItemState { stage, payload, acked: false, key, taken_at_ms: None });
@@ -1914,7 +2284,7 @@ fn fold_wal(data: &[u8]) -> Result<Folded, usize> {
             }
         }
     }
-    Ok(Folded { items, total, acked, end: offset, high_water })
+    Ok(Folded { items, total, acked, end: offset, high_water, terms })
 }
 
 /// What a WAL image holds at a record boundary — the difference between a crash and corruption
@@ -1933,7 +2303,7 @@ fn scan_frame(data: &[u8]) -> Frame {
     if let Some((rec, n)) = Record::decode(data) {
         return Frame::Record(rec, n);
     }
-    if !(REC_PUT..=REC_COMPLETE_KEYED).contains(&data[0]) {
+    if !(REC_PUT..=REC_TERMS).contains(&data[0]) {
         // Not the start of any record this build writes. Zeros only (preallocation after a crash)
         // read as a torn tail, as in the core; anything else is corruption.
         return if data.iter().any(|b| *b != 0) { Frame::Corrupt } else { Frame::Torn };
@@ -2032,6 +2402,70 @@ mod tests {
         assert_eq!((got_a, pa.as_ref()), (id_a, &b"alpha"[..]));
         assert_eq!((got_b, pb.as_ref()), (id_b, &b"beta"[..]));
         assert_eq!(store.depth(Some("s"))[0].depth, 0);
+    }
+
+    // ── Issue #1176: the terms and the emptying ─────────────────────────────
+
+    /// The terms survive a compaction and a reopen; a log from before them (v2) opens, and is given one that lasts.
+    #[tokio::test]
+    async fn terms_survive_compaction_and_reopen() {
+        let path = temp_wal("terms");
+        let mut v2 = WAL_MAGIC.to_vec();
+        v2.extend_from_slice(&2u16.to_le_bytes());
+        Record::Put { id: 7, stage: Arc::from("s"), payload: b("old"), key: None }.encode(&mut v2);
+        std::fs::write(&path, &v2).unwrap();
+        let store = TupleStore::persistent(&path, 1, 500).unwrap();
+        store.log_first_term().unwrap();
+        store.begin_term().unwrap();
+        let terms = store.terms();
+        assert_eq!(terms.len(), 2, "the log had a past, so the primary's term is a new one");
+        assert_eq!(terms[0].end, 8);
+        store.compact_now().unwrap();
+        drop(store);
+        let store = TupleStore::persistent(&path, 1, 500).unwrap();
+        assert_eq!(store.terms(), terms);
+        assert_eq!(store.take("s", Duration::from_millis(20)).await.unwrap().0, 7);
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Emptied into a mirror: nothing of the old life is served or remembered, here or after a reopen, but its ids
+    /// stay used.
+    #[tokio::test]
+    async fn an_emptied_store_keeps_only_its_fence() {
+        let path = temp_wal("emptied");
+        let store = TupleStore::persistent(&path, 1, 500).unwrap();
+        let acked = store.put("s", b("a")).unwrap();
+        store.take("s", Duration::from_millis(20)).await.unwrap();
+        store.ack(acked).unwrap();
+        store.put("s", b("b")).unwrap();
+        let last = store.put_keyed("s", Arc::from("k"), b("c")).unwrap();
+        let terms = Lineage::default().terms().to_vec();
+        store.restart_as_mirror(terms.clone()).unwrap();
+        assert!(store.blank() && store.held().is_empty() && store.depth(Some("s"))[0].depth == 0);
+        // The primary's own item under a number this store once acked is the primary's.
+        assert!(store.put_with_id("s", acked, b("theirs"), None).unwrap());
+        drop(store);
+        let store = TupleStore::persistent(&path, 1, 500).unwrap();
+        assert_eq!(store.terms(), terms);
+        assert_eq!(store.held(), vec![(acked, true)]);
+        assert!(store.put("s", b("d")).unwrap() > last);
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// `discard` finds an item queued, keyed or in flight, and one that expires meanwhile does not come back.
+    #[tokio::test]
+    async fn a_discarded_item_does_not_requeue() {
+        let store = TupleStore::transient(500);
+        let ids = [store.put("s", b("taken")).unwrap(), store.put("s", b("queued")).unwrap(), store.put_keyed("s", Arc::from("k"), b("keyed")).unwrap()];
+        store.take("s", Duration::from_millis(20)).await.unwrap();
+        for id in ids {
+            assert!(store.discard(id));
+            assert!(!store.discard(id));
+        }
+        assert!(store.requeue_expired(Duration::ZERO).is_empty());
+        assert!(store.held().is_empty() && store.depth(Some("s"))[0].depth == 0);
     }
 
     // ── M13 / WS-G · G-G1a: keyed-exact-match rendezvous ────────────────────

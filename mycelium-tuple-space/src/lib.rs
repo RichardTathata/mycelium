@@ -92,12 +92,17 @@ mod store;
 mod http;
 
 use bytes::Bytes;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use mycelium::election::{self, Standing};
+use mycelium::ring_handover::{
+    self, ClaimBook, ClaimedAt, Gate, HandOver, Kinds, Offer, Origin, Phase, Reach, RivalCounters, RivalStats, Round, RoundError,
+    Term, Verdict,
+};
 use mycelium::{
     CapFilter, Capability, CapabilityReg, GossipAgent, NodeId, RpcError, SignalScope,
 };
@@ -113,7 +118,8 @@ pub enum TupleRole {
     /// settle, then become primary if none exists (the ring's negotiated election rule wins
     /// the tie) or secondary otherwise. No coordinator assigns the role.
     Auto,
-    /// Serve the store immediately.
+    /// Serve the store immediately, and never give way: an `Auto` or promoted primary of the same namespace hands over
+    /// to this one, and two configured `Primary` spaces both go on serving, counted and logged ([`TupleSpace::rivals`]).
     Primary,
     /// Mirror the primary and promote when its advertisement evaporates.
     Secondary,
@@ -210,6 +216,10 @@ pub enum TupleError {
     /// This store has no next id below 2^53 (ER3-F1): it issues nothing new rather than an id a mirror would refuse,
     /// or wrap its counter. Reached only through a record or a WAL naming an id at the edge.
     IdSpaceExhausted,
+    /// The node asked is not this space's primary, or is giving the role up to another (issue #1176) — a parked take is
+    /// woken with this. Nothing was put, taken or completed: ask again — the ring names the primary within a few
+    /// `cap_refresh`.
+    NotServing,
 }
 
 /// What a take did, for the door's record: an item, nothing (it timed out), or unknown (a transport error — the
@@ -236,6 +246,7 @@ impl std::fmt::Display for TupleError {
             TupleError::Rpc(s) => write!(f, "rpc error: {s}"),
             TupleError::Refused(r) => r.fmt(f),
             TupleError::IdSpaceExhausted => write!(f, "id space exhausted: no next id below 2^53"),
+            TupleError::NotServing => write!(f, "the node asked is not this space's primary now; nothing was done, retry"),
         }
     }
 }
@@ -296,8 +307,23 @@ pub struct TupleSpace {
     cfg: TupleConfig,
     /// Created when this node assumes a serving role (primary or mirror).
     store: parking_lot::Mutex<Option<Arc<TupleStore>>>,
-    is_primary: AtomicBool,
-    is_secondary: AtomicBool,
+    /// This node's role, and the operations now running under it.
+    gate: Gate,
+    /// Counts role changes: a background task of an earlier role sees it moved, and ends.
+    role_gen: AtomicU64,
+    /// The RPC handlers are started once each and answer by the role of the moment.
+    primary_handlers: AtomicBool,
+    mirror_handlers: AtomicBool,
+    /// The primary this mirror follows: the one it synced from, and the only one whose records it applies.
+    following: parking_lot::Mutex<Option<NodeId>>,
+    /// The primary followed sent a record under a term this mirror does not know: join it again.
+    rejoin: AtomicBool,
+    /// Where each claim made through this handle was granted.
+    claims: parking_lot::Mutex<ClaimBook>,
+    rivals: RivalCounters,
+    /// Test seam: this primary does not look for rivals — the partition is still there.
+    #[cfg(test)]
+    blind: AtomicBool,
     /// Holding a registration keeps the capability advertised; dropping it
     /// tombstones the ad.
     primary_reg: parking_lot::Mutex<Option<CapabilityReg>>,
@@ -309,9 +335,6 @@ pub struct TupleSpace {
     /// Node that sent the last heartbeat — the replay target at promotion
     /// (the capability ad is gone by then, so the ring can't name it).
     last_heartbeat_sender: parking_lot::Mutex<Option<NodeId>>,
-    /// Mirror bookkeeping: item id → stage for dedupe and ack routing, plus a bounded memory of the
-    /// ids this mirror saw acked, so a re-drain never re-applies one (#597 re-review).
-    mirror_stages: parking_lot::Mutex<MirrorIndex>,
     /// Set when a mirrored record could not be applied (its WAL append was refused): the backfill
     /// drains the primary again, so the record is re-delivered once the WAL is repaired.
     mirror_gap: AtomicBool,
@@ -334,13 +357,20 @@ impl TupleSpace {
             agent,
             cfg,
             store: parking_lot::Mutex::new(None),
-            is_primary: AtomicBool::new(false),
-            is_secondary: AtomicBool::new(false),
+            gate: Gate::default(),
+            role_gen: AtomicU64::new(0),
+            primary_handlers: AtomicBool::new(false),
+            mirror_handlers: AtomicBool::new(false),
+            following: parking_lot::Mutex::new(None),
+            rejoin: AtomicBool::new(false),
+            claims: parking_lot::Mutex::new(ClaimBook::default()),
+            rivals: RivalCounters::default(),
+            #[cfg(test)]
+            blind: AtomicBool::new(false),
             primary_reg: parking_lot::Mutex::new(None),
             role_reg: parking_lot::Mutex::new(None),
             replay_cursor: parking_lot::Mutex::new((0, 0)),
             last_heartbeat_sender: parking_lot::Mutex::new(None),
-            mirror_stages: parking_lot::Mutex::new(MirrorIndex::default()),
             shutting_down: AtomicBool::new(false),
             mirror_gap: AtomicBool::new(false),
             metrics_running: AtomicBool::new(false),
@@ -397,6 +427,7 @@ impl TupleSpace {
             } else {
                 TupleStore::transient(self.cfg.high_watermark)
             });
+            store.log_first_term()?;
             *g = Some(Arc::clone(&store));
             store
         };
@@ -435,11 +466,10 @@ impl TupleSpace {
         *self.replay_cursor.lock()
     }
 
-    /// A mirrored record's WAL append was refused: forget it was seen, so a re-delivery applies it,
-    /// and ask the backfill to drain the primary again.
+    /// A mirrored record's WAL append was refused (it was not applied, so a re-delivery applies it): ask
+    /// the backfill to drain the primary again.
     fn note_mirror_gap(&self, id: u64, e: &TupleError) {
         tracing::error!(id, error = %e, "tuple-space: mirror record refused; it is re-fetched once the WAL is repaired");
-        self.mirror_stages.lock().forget(id);
         self.mirror_gap.store(true, Ordering::Release);
     }
 
@@ -467,6 +497,15 @@ impl TupleSpace {
         &self.agent
     }
 
+    pub(crate) fn gate(&self) -> &Gate {
+        &self.gate
+    }
+
+    /// What this node saw and did about a second primary of its namespace (issue #1176).
+    pub fn rivals(&self) -> RivalStats {
+        self.rivals.read()
+    }
+
     fn store_expect(&self) -> Arc<TupleStore> {
         self.store().expect("serving role requires a store")
     }
@@ -474,18 +513,27 @@ impl TupleSpace {
     // ── Role assumption ──────────────────────────────────────────────────────
 
     /// Registers handlers, advertises `tuple`/`{ns}.primary`, and spawns the
-    /// re-queue, checkpoint, and replication-heartbeat tasks.
-    fn become_primary(self: &Arc<Self>) {
+    /// re-queue, checkpoint, and replication-heartbeat tasks. From a mirror, a new
+    /// term first, so nothing issued here can be mistaken for the old primary's.
+    /// `false`, and nothing changed, when the mirror is at that moment being
+    /// emptied into another primary's.
+    fn become_primary(self: &Arc<Self>) -> bool {
+        if !self.gate.shift(Phase::Mirroring, Phase::Changing) && !self.gate.shift(Phase::Idle, Phase::Changing) {
+            return false;
+        }
         let store = self.store_expect();
-        let ns = &self.cfg.namespace;
-        let mut tasks = rpc::spawn_primary_handlers(self);
-
-        let reg = self.agent.capabilities().advertise_capability(
-            Capability::new("tuple", format!("{ns}.primary")),
-            self.cfg.cap_refresh,
-        );
-        *self.primary_reg.lock() = Some(reg);
-        *self.role_reg.lock() = None; // retract candidate/secondary ad
+        if let Err(e) = store.begin_term() {
+            tracing::error!(ns = %self.cfg.namespace, error = %e, "tuple-space: the new primary's term is not in its log");
+        }
+        store.open_takes();
+        *self.following.lock() = None;
+        let role = self.role_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut tasks = Vec::new();
+        if !self.primary_handlers.swap(true, Ordering::SeqCst) {
+            tasks = rpc::spawn_primary_handlers(self);
+        }
+        self.gate.set(Phase::Serving);
+        self.advertise_primary();
 
         // Re-queue scan: items taken but not acked within worker_timeout are
         // returned to their stage (at-least-once delivery). Also evaporates
@@ -499,6 +547,9 @@ impl TupleSpace {
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     tick.tick().await;
+                    if me.role_gen.load(Ordering::SeqCst) != role {
+                        return;
+                    }
                     for id in store2.requeue_expired(timeout) {
                         me.clear_inflight_key(id);
                         tracing::warn!(id, "tuple-space: re-queued expired in-flight item");
@@ -521,6 +572,9 @@ impl TupleSpace {
                 let kind = rpc::rpc_kind(&me.cfg.namespace, "heartbeat");
                 loop {
                     tick.tick().await;
+                    if me.role_gen.load(Ordering::SeqCst) != role {
+                        return;
+                    }
                     let (epoch, head) = store2.wal_position();
                     let mut payload = Vec::with_capacity(16);
                     payload.extend_from_slice(&epoch.to_le_bytes());
@@ -546,10 +600,290 @@ impl TupleSpace {
             tasks.push(t);
         }
 
-        self.tasks.lock().extend(tasks);
-        self.is_secondary.store(false, Ordering::Release);
-        self.is_primary.store(true, Ordering::Release);
+        let me = Arc::clone(self);
+        tasks.push(tokio::spawn(async move { me.watch_rivals(role).await }));
+
+        self.keep(tasks);
         tracing::info!(ns = %self.cfg.namespace, "tuple-space: serving as primary");
+        true
+    }
+
+    fn advertise_primary(&self) {
+        let cap = election::holder_attributes(self.pinned())
+            .into_iter()
+            .fold(Capability::new("tuple", format!("{}.primary", self.cfg.namespace)), |c, (k, v)| c.with(k, v));
+        let reg = self.agent.capabilities().advertise_capability(cap, self.cfg.cap_refresh);
+        *self.primary_reg.lock() = Some(reg);
+        *self.role_reg.lock() = None; // retract the candidate, secondary or draining ad
+    }
+
+    fn advertise_role(&self, role: &str) {
+        let cap = Capability::new("tuple", format!("{}.{role}", self.cfg.namespace));
+        let reg = self.agent.capabilities().advertise_capability(cap, self.cfg.cap_refresh);
+        *self.role_reg.lock() = Some(reg);
+    }
+
+    /// An operator configured this node as the primary.
+    fn pinned(&self) -> bool {
+        self.cfg.role == TupleRole::Primary
+    }
+
+    /// Hold a role's tasks for `shutdown`, letting go of the ones that ended.
+    fn keep(&self, new: Vec<tokio::task::JoinHandle<()>>) {
+        let mut tasks = self.tasks.lock();
+        if self.shutting_down.load(Ordering::SeqCst) {
+            new.iter().for_each(|t| t.abort());
+            return;
+        }
+        tasks.retain(|t| !t.is_finished());
+        tasks.extend(new);
+    }
+
+    // ── A second primary (issue #1176) ───────────────────────────────────────
+
+    /// A primary goes on looking for another of its namespace. Seen on two ticks in a row, the ring's own rule says
+    /// which stands ([`election::standing`]); the other gives way. A hand-over that had to be given up is not tried
+    /// again for a while, longer each time, so a link that comes and goes does not make the role do the same.
+    async fn watch_rivals(self: Arc<Self>, role: u64) {
+        let mut tick = tokio::time::interval(self.cfg.cap_refresh);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last: Option<NodeId> = None;
+        let mut seeing = false;
+        let (mut wait, mut backoff) = (0u32, RETRY_TICKS);
+        loop {
+            tick.tick().await;
+            if self.role_gen.load(Ordering::SeqCst) != role {
+                return;
+            }
+            #[cfg(test)]
+            if self.blind.load(Ordering::SeqCst) {
+                continue;
+            }
+            wait = wait.saturating_sub(1);
+            let holders = self.resolve_role_pairs("primary");
+            let me = self.agent.node_id();
+            self.rivals.rivals.store(holders.iter().filter(|(n, _)| n != me).count() as u64, Ordering::Relaxed);
+            let standing = election::standing(&self.ring(), me, self.pinned(), &holders);
+            if standing != Standing::Alone && !seeing {
+                self.rivals.detected.fetch_add(1, Ordering::Relaxed);
+                if standing == Standing::Contested {
+                    self.rivals.pinned_conflicts.fetch_add(1, Ordering::Relaxed);
+                }
+                let others: Vec<String> = holders.iter().filter(|(n, _)| n != me).map(|(n, _)| n.to_string()).collect();
+                tracing::warn!(ns = %self.cfg.namespace, ?others, ?standing, "tuple-space: another primary of this namespace");
+            }
+            seeing = standing != Standing::Alone;
+            let Standing::Yields(to) = standing else {
+                last = None;
+                continue;
+            };
+            if last.as_ref() != Some(&to) {
+                last = Some(to);
+                continue;
+            }
+            if wait == 0 {
+                if self.give_way(to).await {
+                    return;
+                }
+                last = None;
+                wait = backoff;
+                backoff = (backoff * 2).min(RETRY_TICKS_MAX);
+            }
+        }
+    }
+
+    /// Hand over to `to` and become its mirror. Nothing changes until `to` has answered as the primary. From then this
+    /// space takes nothing new: parked takes are woken, the items workers hold are finished here, the rest is sent, and
+    /// it is a mirror once the winner has confirmed every item. If the winner goes and no other primary is left, it serves again with all it had.
+    async fn give_way(self: &Arc<Self>, to: NodeId) -> bool {
+        if ring_handover::hello(&self.agent, &self.exchange(), &to).await.is_err() || !self.gate.shift(Phase::Serving, Phase::Draining) {
+            return false;
+        }
+        self.gate.quiesce().await;
+        self.store_expect().close();
+        tracing::warn!(ns = %self.cfg.namespace, %to, "tuple-space: giving way to another primary; handing over");
+        self.advertise_role("draining");
+        *self.primary_reg.lock() = None;
+        let store = self.store_expect();
+        let lease = Duration::from_secs(self.cfg.worker_timeout_secs);
+        let pause = self.cfg.cap_refresh.min(Duration::from_secs(1));
+        let mut to = Some(to);
+        let mut told = HashSet::new();
+        let (mut alone, mut failed) = (0u32, 0u32);
+        loop {
+            for id in store.requeue_expired(lease) {
+                self.clear_inflight_key(id);
+            }
+            let next = match election::standing(&self.ring(), self.agent.node_id(), false, &self.resolve_role_pairs("primary")) {
+                Standing::Yields(w) => Some(w),
+                _ => None,
+            };
+            if next != to {
+                told.clear(); // what one winner was told another was not
+            }
+            to = next;
+            let Some(winner) = &to else {
+                alone += 1;
+                if alone >= 2 {
+                    break;
+                }
+                tokio::time::sleep(self.cfg.cap_refresh).await;
+                continue;
+            };
+            alone = 0;
+            match self.exchange_round(winner, &mut told, Reach::All).await {
+                Ok(round) => {
+                    failed = 0;
+                    if round.done && self.empty_into(winner, round, &told, Phase::Draining).await {
+                        self.rivals.stepped_down.fetch_add(1, Ordering::Relaxed);
+                        self.become_secondary();
+                        return true;
+                    }
+                }
+                Err(e) => {
+                    failed += 1;
+                    tracing::warn!(ns = %self.cfg.namespace, to = %winner, ?e, failed, "tuple-space: a hand-over round failed");
+                    if failed >= GIVE_UP_ROUNDS {
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(pause).await;
+        }
+        if self.gate.shift(Phase::Draining, Phase::Serving) {
+            self.rivals.abandoned.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(ns = %self.cfg.namespace, "tuple-space: the hand-over was given up; serving again");
+            store.open_takes();
+            self.advertise_primary();
+        }
+        false
+    }
+
+    /// One round with `to`, its results applied here.
+    async fn exchange_round(self: &Arc<Self>, to: &NodeId, told: &mut HashSet<u64>, reach: Reach) -> Result<Round, RoundError> {
+        let store = self.store_expect();
+        let round = ring_handover::round(&self.agent, &self.exchange(), to, &*store, told, reach).await?;
+        self.rivals.handed_over.fetch_add(round.sent as u64, Ordering::Relaxed);
+        for id in &round.completed {
+            store.discard(*id);
+            told.insert(*id);
+            self.clear_inflight_key(*id);
+            self.replicate(Record::Ack { id: *id });
+        }
+        Ok(round)
+    }
+
+    /// After a round that left nothing behind: replace this store by a mirror of `to`'s. Checked again with every
+    /// operation stopped, since a take can end between the round and here. The winner's items are fetched first, so there is
+    /// no moment at which this node has let go of the items and the winner's death would lose them here.
+    async fn empty_into(self: &Arc<Self>, to: &NodeId, round: Round, told: &HashSet<u64>, from: Phase) -> bool {
+        let mut records = Vec::new();
+        if !self.drive_wal_replay(to.clone(), 0, 0, |chunk| match chunk {
+            Some(chunk) => records.extend(chunk),
+            None => records.clear(),
+        }).await
+        {
+            return false;
+        }
+        if !self.gate.shift(from, Phase::Changing) {
+            return false;
+        }
+        self.gate.quiesce().await;
+        let store = self.store_expect();
+        let all_there = store.held().iter().all(|(id, movable)| *movable && round.settled.contains(id))
+            && store.completed().iter().all(|id| told.contains(id));
+        let emptied = all_there
+            && store
+                .restart_as_mirror(round.terms)
+                .inspect_err(|e| tracing::error!(error = %e, "tuple-space: the store could not be emptied; still handing over"))
+                .is_ok();
+        if emptied {
+            self.apply_records(&records);
+        }
+        self.gate.set(from);
+        emptied
+    }
+
+    /// Join `to` as its mirror. A store with no past, or one whose history the primary shares, keeps what it has and
+    /// sends only items the primary certainly never held. Any other — a former primary's, back from its log, or a
+    /// mirror whose primary died giving way — hands over everything first: its numbers do not mean there what they
+    /// mean here.
+    async fn join(self: &Arc<Self>, to: &NodeId) -> bool {
+        let store = self.store_expect();
+        let Ok(terms) = ring_handover::hello(&self.agent, &self.exchange(), to).await else { return false };
+        let shared = store.blank() || store.within(&terms);
+        let mut told = HashSet::new();
+        for _ in 0..JOIN_ROUNDS {
+            if self.gate.phase() != Phase::Mirroring {
+                return false;
+            }
+            if shared && store.blank() {
+                break;
+            }
+            let reach = if shared { Reach::Join } else { Reach::All };
+            let Ok(round) = self.exchange_round(to, &mut told, reach).await else { return false };
+            if !round.done {
+                continue;
+            }
+            if shared {
+                break;
+            }
+            return self.empty_into(to, round, &told, Phase::Mirroring).await;
+        }
+        shared && store.follow_terms(terms).is_ok()
+    }
+
+    /// Whether this mirror applies `from`'s records, sent under `term`.
+    pub(crate) fn mirrors(&self, from: &NodeId, term: u64) -> bool {
+        if self.gate.phase() != Phase::Mirroring || self.following.lock().as_ref() != Some(from) {
+            return false;
+        }
+        let known = self.store().is_some_and(|s| s.terms().iter().any(|t| t.token == term));
+        if !known {
+            self.rejoin.store(true, Ordering::Release);
+        }
+        known
+    }
+
+    pub(crate) fn serve_offer(self: &Arc<Self>, offer: &Offer) -> Result<(Vec<Term>, Vec<Verdict>), TupleError> {
+        let _pass = self.gate.enter().ok_or(TupleError::NotServing)?;
+        let (terms, verdicts, completed) = self.store_expect().answer(offer)?;
+        for id in completed {
+            self.clear_inflight_key(id);
+            self.replicate(Record::Ack { id });
+        }
+        Ok((terms, verdicts))
+    }
+
+    /// Take in items another primary handed over, each under the id this one gave it; answered once they are in the log
+    /// and the log is synced, because the sender lets go of them on that answer.
+    pub(crate) fn serve_adopt(&self, items: Vec<(u64, Record)>) -> Result<usize, TupleError> {
+        let _pass = self.gate.enter().ok_or(TupleError::NotServing)?;
+        let store = self.store_expect();
+        let mut n = 0;
+        for (term, rec) in items {
+            let Record::Put { id, stage, payload, key } = rec else { continue };
+            if !store.knows(Origin { term, id }) {
+                continue; // asked for by another primary, under a term this one never had
+            }
+            n += 1;
+            if store.put_with_id(&stage, id, payload.clone(), key.clone())? {
+                self.rivals.taken_over.fetch_add(1, Ordering::Relaxed);
+                self.replicate(Record::Put { id, stage, payload, key });
+            }
+        }
+        store.checkpoint_if_due(true)?;
+        Ok(n)
+    }
+
+    fn exchange(&self) -> Kinds {
+        Kinds { offer: rpc::rpc_kind(&self.cfg.namespace, "offer"), adopt: rpc::rpc_kind(&self.cfg.namespace, "adopt") }
+    }
+
+    /// The ring's own name, which is what makes rendezvous spread: two rings must order the same candidates
+    /// differently, or every ring lands on one node (P10 — a coordinator nobody declared).
+    fn ring(&self) -> String {
+        format!("tuple/{}.primary", self.cfg.namespace)
     }
 
     /// Periodic monitoring writer: per-stage counters under
@@ -586,13 +920,32 @@ impl TupleSpace {
                 let Some(store) = me.store() else { continue };
                 // Role is read each tick: a promoted secondary's writer
                 // starts reporting (and pressure-marking) as primary.
-                let role: &str = if me.is_primary() { "primary" } else { "secondary" };
+                let role: &str = match me.gate.phase() {
+                    Phase::Serving => "primary",
+                    Phase::Draining => "draining",
+                    _ => "secondary",
+                };
                 let kv = me.agent.kv();
                 let _ = kv.set(format!("{base}/role"), Bytes::from(role.to_string()));
                 let _ = kv.set(
                     format!("{base}/wal_bytes"),
                     Bytes::from(store.wal_bytes().to_string()),
                 );
+                // Only once there was something to say: a namespace that never had a second primary writes none.
+                let seen = me.rivals();
+                if seen != RivalStats::default() {
+                    for (field, v) in [
+                        ("rivals", seen.rivals),
+                        ("detected", seen.detected),
+                        ("pinned_conflicts", seen.pinned_conflicts),
+                        ("stepped_down", seen.stepped_down),
+                        ("abandoned", seen.abandoned),
+                        ("handed_over", seen.handed_over),
+                        ("taken_over", seen.taken_over),
+                    ] {
+                        let _ = kv.set(format!("{base}/rivals/{field}"), Bytes::from(v.to_string()));
+                    }
+                }
                 for m in store.metrics_snapshot() {
                     let sb = format!("{base}/stage/{}", m.stage);
                     let _ = kv.set(format!("{sb}/depth"), Bytes::from(m.depth.to_string()));
@@ -649,14 +1002,15 @@ impl TupleSpace {
     /// primary's WAL position, and promotes when the primary's capability
     /// evaporates.
     fn become_secondary(self: &Arc<Self>) {
-        let ns = &self.cfg.namespace;
-        let mut tasks = rpc::spawn_mirror_handlers(self);
-
-        let reg = self.agent.capabilities().advertise_capability(
-            Capability::new("tuple", format!("{ns}.secondary")),
-            self.cfg.cap_refresh,
-        );
-        *self.role_reg.lock() = Some(reg);
+        let role = self.role_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.following.lock() = None;
+        self.rejoin.store(false, Ordering::Release);
+        let mut tasks = Vec::new();
+        if !self.mirror_handlers.swap(true, Ordering::SeqCst) {
+            tasks = rpc::spawn_mirror_handlers(self);
+        }
+        self.gate.set(Phase::Mirroring);
+        self.advertise_role("secondary");
 
         // Heartbeat receiver: record the primary's (epoch, wal_head) so
         // promotion knows where replay starts.
@@ -668,8 +1022,12 @@ impl TupleSpace {
                 .signal_rx(rpc::rpc_kind(&self.cfg.namespace, "heartbeat"));
             tasks.push(tokio::spawn(async move {
                 while let Some(sig) = rx.recv().await {
+                    if me.role_gen.load(Ordering::SeqCst) != role {
+                        return;
+                    }
                     let p = &sig.payload;
-                    if p.len() >= 16 {
+                    // The followed primary's only: another's position is in another log (issue #1176).
+                    if p.len() >= 16 && me.following.lock().as_ref() == Some(&sig.sender) {
                         let epoch = u64::from_le_bytes(p[..8].try_into().unwrap());
                         let head = u64::from_le_bytes(p[8..16].try_into().unwrap());
                         *me.replay_cursor.lock() = (epoch, head);
@@ -692,33 +1050,60 @@ impl TupleSpace {
             let me = Arc::clone(self);
             let interval = self.cfg.cap_refresh;
             tasks.push(tokio::spawn(async move {
-                let me_id = me.agent.node_id().clone();
                 let mut tick = tokio::time::interval(interval);
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     tick.tick().await;
-                    if me.is_primary() {
+                    if me.role_gen.load(Ordering::SeqCst) != role {
                         return; // promoted while waiting — the replay path owns catch-up now
                     }
-                    let Some(primary) =
-                        me.resolve_role("primary").into_iter().find(|p| *p != me_id)
-                    else {
-                        continue;
+                    // The primary this mirror follows, or the one the ring prefers, joined first (issue #1176).
+                    let followed = me.following.lock().clone();
+                    let primary = match followed {
+                        Some(f) => f,
+                        None => {
+                            let Ok(p) = me.resolve_primary() else { continue };
+                            if !me.join(&p).await {
+                                continue;
+                            }
+                            // What was heard from an earlier primary is a position in another log.
+                            *me.replay_cursor.lock() = (0, 0);
+                            *me.last_heartbeat_sender.lock() = None;
+                            *me.following.lock() = Some(p.clone());
+                            p
+                        }
                     };
-                    if me.drive_wal_replay(primary, 0, 0).await {
+                    let drained = me
+                        .drive_wal_replay(primary.clone(), 0, 0, |chunk| {
+                            if let Some(records) = chunk {
+                                me.apply_records(&records);
+                            }
+                        })
+                        .await;
+                    if drained {
                         tracing::info!(
                             ns = %me.cfg.namespace,
                             "tuple-space: join-time wal backfill drained"
                         );
                         // Drained once. Stay, to drain again whenever a mirrored record was refused
-                        // (`mirror_gap`), so it is re-delivered after the WAL repairs.
+                        // (`mirror_gap`), so it is re-delivered after the WAL repairs. An item acked before the
+                        // primary knew to replicate here, and compacted away since, is in no log: ask after what this
+                        // mirror holds, twice, once replication is under way.
+                        let mut ticks = 0u32;
                         loop {
                             tick.tick().await;
-                            if me.is_primary() {
+                            if me.role_gen.load(Ordering::SeqCst) != role {
                                 return;
                             }
-                            if me.should_redrain() {
+                            if me.rejoin.swap(false, Ordering::AcqRel) {
+                                *me.following.lock() = None;
+                            }
+                            if me.following.lock().as_ref() != Some(&primary) || me.should_redrain() {
                                 break;
+                            }
+                            ticks = ticks.saturating_add(1);
+                            if VERIFY_TICKS.contains(&ticks) {
+                                let _ = me.exchange_round(&primary, &mut HashSet::new(), Reach::Join).await;
                             }
                         }
                     }
@@ -744,6 +1129,9 @@ impl TupleSpace {
                 let me_id = me.agent.node_id().clone();
                 loop {
                     tick.tick().await;
+                    if me.role_gen.load(Ordering::SeqCst) != role {
+                        return;
+                    }
                     for primary in me.resolve_role("primary") {
                         if primary != me_id {
                             me.agent.connect_peer(primary);
@@ -778,14 +1166,22 @@ impl TupleSpace {
                 const ORPHAN_GRACE_TICKS: u32 = 10;
                 loop {
                     tick.tick().await;
-                    if !me.resolve_role("primary").is_empty() {
+                    if me.role_gen.load(Ordering::SeqCst) != role {
+                        return;
+                    }
+                    if me.primary_in_sight() {
                         seen_primary = true;
                         continue;
                     }
                     if seen_primary {
                         // Was there, now gone — confirm one interval later.
                         tokio::time::sleep(interval).await;
+                        if me.primary_in_sight() {
+                            continue;
+                        }
+                        // The one followed is gone and another serves: join that one, do not add a third.
                         if !me.resolve_role("primary").is_empty() {
+                            *me.following.lock() = None;
                             continue;
                         }
                         tracing::warn!(
@@ -805,8 +1201,9 @@ impl TupleSpace {
                         );
                     }
                     me.replay_from_old_primary().await;
-                    me.become_primary();
-                    return;
+                    if me.become_primary() {
+                        return;
+                    }
                 }
             }));
         }
@@ -815,8 +1212,7 @@ impl TupleSpace {
             tasks.push(t);
         }
 
-        self.tasks.lock().extend(tasks);
-        self.is_secondary.store(true, Ordering::Release);
+        self.keep(tasks);
         tracing::info!(ns = %self.cfg.namespace, "tuple-space: mirroring as secondary");
     }
 
@@ -833,6 +1229,17 @@ impl TupleSpace {
         *self.role_reg.lock() = None;
     }
 
+    /// Whether the primary this mirror depends on is still there: the one it follows, serving or giving way — or, before
+    /// it follows one, any.
+    fn primary_in_sight(&self) -> bool {
+        let followed = self.following.lock().clone();
+        let there = |role: &str| {
+            let nodes = self.resolve_role(role);
+            followed.as_ref().map_or(!nodes.is_empty(), |f| nodes.contains(f))
+        };
+        there("primary") || there("draining")
+    }
+
     /// `TupleRole::Auto`: advertise as candidate, let candidates settle,
     /// then self-assign. The plan's bare resolve-then-promote races when two
     /// candidates start together; the ring's negotiated election rule breaks the tie
@@ -840,19 +1247,28 @@ impl TupleSpace {
     /// conclusion from its own view of the ring.
     async fn run_election(self: Arc<Self>) {
         let ns = &self.cfg.namespace;
-        // Which election rules this build can compute, so the ring negotiates rather than
-        // flag-days (`mycelium::election`).
-        let (attr, value) = mycelium::election::rule_attribute();
+        // The candidate ad carries which election rules this build can compute, so the ring
+        // negotiates rather than flag-days (`mycelium::election`). On the *candidate*, not the
+        // primary: the negotiation is over who might win, not over who did.
+        let (attr, value) = election::rule_attribute();
         let reg = self.agent.capabilities().advertise_capability(
             Capability::new("tuple", format!("{ns}.candidate")).with(attr, value),
             self.cfg.cap_refresh,
         );
         *self.role_reg.lock() = Some(reg);
 
+        // A node elects itself only on a view that held still for the last interval of the settle, and — when it was
+        // given peers to find — not before it has heard from another node, for a bounded time (issue #1176): a node
+        // restarted under its old address sends at once and is sent nothing until its peers' reconnect backoff ends. A
+        // node with no bootstrap peers waits no longer than the settle.
         let settle = (self.cfg.cap_refresh * 2).max(Duration::from_secs(2));
-        tokio::time::sleep(settle).await;
-
+        tokio::time::sleep(settle - self.cfg.cap_refresh).await;
+        let mut view = self.candidates();
+        let config = self.agent.config();
+        let grace = Duration::from_secs(if config.bootstrap_peers.is_empty() { 0 } else { config.reconnect_backoff_secs * 2 });
+        let deaf_until = tokio::time::Instant::now() + self.cfg.cap_refresh + grace;
         loop {
+            tokio::time::sleep(self.cfg.cap_refresh).await;
             if !self.resolve_role("primary").is_empty() {
                 match self.init_store() {
                     Ok(()) => self.become_secondary(),
@@ -860,23 +1276,38 @@ impl TupleSpace {
                 }
                 return;
             }
-            // The ring's own name orders the candidates, so this ring and the blackboard's do not
-            // hand the same node both jobs (P10).
-            let ring = format!("tuple/{ns}.primary");
+            let before = std::mem::replace(&mut view, self.candidates());
+            if !self.heard_another() && tokio::time::Instant::now() < deaf_until {
+                continue;
+            }
+            // A space giving way will be somebody's mirror, or serve again; either way the ring has its primary.
+            if before != view || !self.resolve_role("draining").is_empty() {
+                continue;
+            }
             let candidates = self.resolve_role_pairs("candidate");
-            let self_id = self.agent.node_id().to_string();
-            match mycelium::election::elect(&ring, &candidates) {
-                Some(winner) if winner.to_string() == self_id => {
-                    match self.init_store() {
-                        Ok(()) => self.become_primary(),
-                        Err(e) => self.withdraw_after_store_refusal(&e),
+            if election::elect(&self.ring(), &candidates) == Some(self.agent.node_id()) {
+                match self.init_store() {
+                    Ok(()) => {
+                        self.become_primary();
                     }
-                    return;
+                    Err(e) => self.withdraw_after_store_refusal(&e),
                 }
-                // A lower candidate exists — wait for it to claim primary.
-                _ => tokio::time::sleep(self.cfg.cap_refresh).await,
+                return;
             }
         }
+    }
+
+    /// Whether any other node's advertisement, of any capability, has reached this one.
+    fn heard_another(&self) -> bool {
+        let own = format!("cap/{}/", self.agent.node_id());
+        self.agent.kv().scan_prefix("cap/").iter().any(|(key, _)| !key.starts_with(&own))
+    }
+
+    /// Every candidate now resolved, in one order.
+    fn candidates(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.resolve_role("candidate").iter().map(NodeId::to_string).collect();
+        v.sort();
+        v
     }
 
     /// Best-effort catch-up from the (possibly dead) old primary's WAL,
@@ -894,7 +1325,12 @@ impl TupleSpace {
         };
         let Some(target) = old_primary else { return };
         let (epoch, offset) = self.promotion_replay_cursor();
-        if self.drive_wal_replay(target, epoch, offset).await {
+        let apply = |chunk: Option<Vec<Record>>| {
+            if let Some(records) = chunk {
+                self.apply_records(&records);
+            }
+        };
+        if self.drive_wal_replay(target, epoch, offset, apply).await {
             tracing::info!("tuple-space: wal replay drained before promotion");
         } else {
             tracing::warn!(
@@ -903,9 +1339,10 @@ impl TupleSpace {
         }
     }
 
-    /// Drive the paginated `wal_replay` RPC against `target`, applying records into the
-    /// mirror (idempotent — the id→stage map dedupes overlap with live `replicate` RPCs
-    /// and epoch restarts). Shared by the promotion replay and the join-time backfill.
+    /// Drive the paginated `wal_replay` RPC against `target`, giving each chunk's records to `take` — `None` when the
+    /// target's log was compacted meanwhile and its records start again. Applying them is idempotent: the store's index
+    /// dedupes overlap with live `replicate` RPCs and epoch restarts. Shared by the promotion replay, the join-time
+    /// backfill and the end of a hand-over.
     /// Returns `true` when the target's WAL reported drained, `false` on unreachable /
     /// undecodable / loop-exhausted (callers decide the log severity).
     async fn drive_wal_replay(
@@ -913,6 +1350,7 @@ impl TupleSpace {
         target: NodeId,
         mut epoch: u64,
         mut offset: u64,
+        mut take: impl FnMut(Option<Vec<Record>>),
     ) -> bool {
         let kind = rpc::rpc_kind(&self.cfg.namespace, "wal_replay");
         for _ in 0..10_000 {
@@ -934,9 +1372,10 @@ impl TupleSpace {
                 // map dedupes re-applied puts.
                 epoch = chunk.epoch;
                 offset = 0;
+                take(None);
                 continue;
             }
-            self.apply_records(&store::decode_records(&chunk.raw));
+            take(Some(store::decode_records(&chunk.raw)));
             offset = chunk.next_offset;
             if chunk.done {
                 return true;
@@ -946,7 +1385,7 @@ impl TupleSpace {
     }
 
     /// Mirror application of replicated/replayed records. Identical for the
-    /// live path and the promotion replay; the id → stage map dedupes.
+    /// live path and the promotion replay; the store's index dedupes.
     pub(crate) fn apply_records(&self, records: &[Record]) {
         let Some(store) = self.store() else { return };
         for rec in records {
@@ -956,7 +1395,7 @@ impl TupleSpace {
             let named = match rec {
                 Record::Take { id, .. } | Record::Ack { id } => Some(*id),
                 Record::Complete { old_id, .. } => Some(*old_id),
-                Record::Put { .. } => None,
+                Record::Put { .. } | Record::Terms(_) => None,
             };
             if let Some(named) = named
                 // Saturating: an id at `u64::MAX` reaches `fence_past` past the limit, which refuses it (ER3-F1).
@@ -965,38 +1404,23 @@ impl TupleSpace {
                 tracing::error!(id = named, error = %e, "tuple-space: the mirror's id fence was set but not logged");
             }
             match rec {
+                // An id past the limit is refused, and counted, by the store.
                 Record::Put { id, stage, payload, key } => {
-                    // Refused (and counted) before it is admitted, so the mirror index holds no id the store refused.
-                    if !store.admits_id(*id) {
-                        continue;
-                    }
-                    let fresh = self.mirror_stages.lock().admit(*id, stage);
-                    if fresh && let Err(e) = store.put_with_id(stage, *id, payload.clone(), key.clone())
-                    {
+                    if let Err(e) = store.put_with_id(stage, *id, payload.clone(), key.clone()) {
                         self.note_mirror_gap(*id, &e);
                     }
                 }
                 Record::Ack { id } => {
-                    let stage = self.mirror_stages.lock().ack(*id);
-                    if let Some(stage) = stage {
-                        store.remove_queued(&stage, *id);
-                    }
+                    store.discard(*id);
                 }
                 Record::Complete { old_id, new_id, stage, payload, key } => {
-                    let old_stage = self.mirror_stages.lock().ack(*old_id);
-                    if let Some(old_stage) = old_stage {
-                        store.remove_queued(&old_stage, *old_id);
-                    }
-                    if !store.admits_id(*new_id) {
-                        continue;
-                    }
-                    let fresh = self.mirror_stages.lock().admit(*new_id, stage);
-                    if fresh
-                        && let Err(e) = store.put_with_id(stage, *new_id, payload.clone(), key.clone())
-                    {
+                    store.discard(*old_id);
+                    if let Err(e) = store.put_with_id(stage, *new_id, payload.clone(), key.clone()) {
                         self.note_mirror_gap(*new_id, &e);
                     }
                 }
+                // The primary's terms are taken when this mirror joins it, not from its log (issue #1176).
+                Record::Terms(_) => {}
                 // A mirror keeps taken items queued: on promotion they are
                 // simply still available — the at-least-once contract.
                 Record::Take { .. } => {}
@@ -1007,6 +1431,7 @@ impl TupleSpace {
     // ── Serving paths (primary) — shared by RPC handlers and local calls ────
 
     pub(crate) fn serve_put(&self, stage: &str, payload: Bytes) -> Result<u64, TupleError> {
+        let _pass = self.gate.enter().ok_or(TupleError::NotServing)?;
         let store = self.store_expect();
         let id = store.put(stage, payload.clone())?;
         self.replicate(Record::Put {
@@ -1018,25 +1443,32 @@ impl TupleSpace {
         Ok(id)
     }
 
+    /// The item taken, its id and the term that id is of. A take can park, so it does not enter the gate: the store itself
+    /// refuses and wakes takes once it is closed.
     pub(crate) async fn serve_take(
         &self,
         stage: &str,
         timeout: Duration,
         worker: &NodeId,
-    ) -> Result<(u64, Bytes), TupleError> {
+    ) -> Result<(u64, u64, Bytes), TupleError> {
+        if self.gate.phase() != Phase::Serving {
+            return Err(TupleError::NotServing);
+        }
         let store = self.store_expect();
         let (id, payload) = store.take(stage, timeout).await?;
         self.write_inflight_key(id, stage, worker);
-        Ok((id, payload))
+        Ok((id, store.name(id).native.term, payload))
     }
 
     pub(crate) fn serve_complete(
         &self,
         id: u64,
+        term: u64,
         next_stage: &str,
         payload: Bytes,
     ) -> Result<u64, TupleError> {
-        let store = self.store_expect();
+        let _pass = self.gate.enter_to_finish().ok_or(TupleError::NotServing)?;
+        let store = self.store_of_take(id, term)?;
         let new_id = store.complete(id, next_stage, payload.clone())?;
         self.clear_inflight_key(id);
         self.replicate(Record::Complete {
@@ -1049,8 +1481,18 @@ impl TupleSpace {
         Ok(new_id)
     }
 
-    pub(crate) fn serve_ack(&self, id: u64) -> Result<(), TupleError> {
+    /// The store, if the take `(id, term)` can be one it granted: another store's number names nothing here.
+    fn store_of_take(&self, id: u64, term: u64) -> Result<Arc<TupleStore>, TupleError> {
         let store = self.store_expect();
+        if term != 0 && !store.knows(Origin { term, id }) {
+            return Err(TupleError::NotFound);
+        }
+        Ok(store)
+    }
+
+    pub(crate) fn serve_ack(&self, id: u64, term: u64) -> Result<(), TupleError> {
+        let _pass = self.gate.enter_to_finish().ok_or(TupleError::NotServing)?;
+        let store = self.store_of_take(id, term)?;
         store.ack(id)?;
         self.clear_inflight_key(id);
         self.replicate(Record::Ack { id });
@@ -1061,6 +1503,7 @@ impl TupleSpace {
     // The key is carried on the WAL record AND on replication (G1b) so a keyed in-flight item
     // re-queues under its key across a primary crash / promotion.
     pub(crate) fn serve_put_keyed(&self, stage: &str, key: Arc<str>, payload: Bytes) -> Result<u64, TupleError> {
+        let _pass = self.gate.enter().ok_or(TupleError::NotServing)?;
         let store = self.store_expect();
         let id = store.put_keyed(stage, Arc::clone(&key), payload.clone())?;
         self.replicate(Record::Put { id, stage: Arc::from(stage), payload, key: Some(key) });
@@ -1073,21 +1516,26 @@ impl TupleSpace {
         key: &str,
         timeout: Duration,
         worker: &NodeId,
-    ) -> Result<(u64, Bytes), TupleError> {
+    ) -> Result<(u64, u64, Bytes), TupleError> {
+        if self.gate.phase() != Phase::Serving {
+            return Err(TupleError::NotServing);
+        }
         let store = self.store_expect();
         let (id, payload) = store.take_by_key(stage, key, timeout).await?;
         self.write_inflight_key(id, stage, worker);
-        Ok((id, payload))
+        Ok((id, store.name(id).native.term, payload))
     }
 
     pub(crate) fn serve_complete_keyed(
         &self,
         id: u64,
+        term: u64,
         next_stage: &str,
         key: Arc<str>,
         payload: Bytes,
     ) -> Result<u64, TupleError> {
-        let store = self.store_expect();
+        let _pass = self.gate.enter_to_finish().ok_or(TupleError::NotServing)?;
+        let store = self.store_of_take(id, term)?;
         let new_id = store.complete_keyed(id, next_stage, Arc::clone(&key), payload.clone())?;
         self.clear_inflight_key(id);
         self.replicate(Record::Complete { old_id: id, new_id, stage: Arc::from(next_stage), payload, key: Some(key) });
@@ -1107,7 +1555,7 @@ impl TupleSpace {
         if secondaries.is_empty() {
             return;
         }
-        let body = rpc::enc_record(&rec);
+        let body = rpc::enc_replicate(self.store_expect().term(), &rec);
         let kind = rpc::rpc_kind(&self.cfg.namespace, "replicate");
         let agent = Arc::clone(&self.agent);
         tokio::spawn(async move {
@@ -1185,16 +1633,15 @@ impl TupleSpace {
         self.agent.capabilities().resolve(&filter)
     }
 
-    /// Resolve the current primary from the capability ring.
+    /// Resolve the current primary from the capability ring. With more than one resolved, the one the ring's rule lets
+    /// stand, so callers gather there while the others give way (issue #1176). Never this node unless it serves: its own
+    /// advertisement can outlive its role.
     fn resolve_primary(&self) -> Result<NodeId, TupleError> {
-        let mut providers = self.resolve_role("primary");
-        if providers.is_empty() {
-            return Err(TupleError::NoProvider);
+        let mut holders = self.resolve_role_pairs("primary");
+        if !self.is_primary() {
+            holders.retain(|(n, _)| n != self.agent.node_id());
         }
-        // Deterministic pick if more than one claims primary (split-brain is
-        // at-least-once-acceptable; the watch task converges it).
-        providers.sort_by_key(NodeId::to_string);
-        let primary = providers.remove(0);
+        let primary = election::preferred(&self.ring(), &holders).cloned().ok_or(TupleError::NoProvider)?;
         // Pin a direct forwarding route to the primary: client ops (put/take/complete) are
         // Individual-scoped RPCs, and an unpinned non-active peer would degrade them to
         // flood-relay latency → request-response timeouts (#150). Idempotent + cheap.
@@ -1233,7 +1680,7 @@ impl TupleSpace {
     }
 
     fn serving_locally(&self) -> Option<Arc<TupleStore>> {
-        if self.is_primary.load(Ordering::Acquire) {
+        if self.is_primary() {
             self.store()
         } else {
             None
@@ -1246,7 +1693,8 @@ impl TupleSpace {
     ///
     /// With [`BackpressureMode::Raise`] a saturated primary surfaces
     /// [`TupleError::Backpressure`] immediately; with `Block` the call
-    /// retries with exponential backoff until its deadline.
+    /// retries — that, and [`TupleError::NotServing`] — with exponential
+    /// backoff until its deadline.
     pub async fn put(&self, stage: &str, payload: Bytes) -> Result<u64, TupleError> {
         match self.cfg.backpressure_mode {
             BackpressureMode::Raise => self.put_once(stage, &payload).await,
@@ -1255,7 +1703,7 @@ impl TupleSpace {
                 let mut backoff = Duration::from_millis(100);
                 loop {
                     match self.put_once(stage, &payload).await {
-                        Err(TupleError::Backpressure { .. } | TupleError::NoProvider)
+                        Err(TupleError::Backpressure { .. } | TupleError::NoProvider | TupleError::NotServing)
                             if tokio::time::Instant::now() + backoff < deadline =>
                         {
                             tokio::time::sleep(backoff).await;
@@ -1304,14 +1752,16 @@ impl TupleSpace {
     ) -> Result<(u64, Bytes), TupleError> {
         if self.serving_locally().is_some() {
             let me = self.agent.node_id().clone();
-            return self.serve_take(stage, timeout, &me).await;
+            let (id, term, payload) = self.serve_take(stage, timeout, &me).await?;
+            self.claims.lock().record(id, &me, term);
+            return Ok((id, payload));
         }
         let primary = self.resolve_primary_blocking().await?;
         let resp = self
             .agent
             .service()
             .rpc_call(
-                primary,
+                primary.clone(),
                 rpc::rpc_kind(&self.cfg.namespace, "take"),
                 rpc::enc_take_req(stage, timeout),
                 // The handler parks up to `timeout`; pad the RPC deadline so
@@ -1320,7 +1770,9 @@ impl TupleSpace {
             )
             .await
             .map_err(rpc_err)?;
-        rpc::dec_take_resp(&resp)
+        let (id, term, payload) = rpc::dec_take_resp(&resp)?;
+        self.claims.lock().record(id, &primary, term);
+        Ok((id, payload))
     }
 
     /// [`take`](Self::take) through the take door (adopter-surface Y11): decided under `tuple.take` on
@@ -1353,22 +1805,8 @@ impl TupleSpace {
         next_stage: &str,
         payload: Bytes,
     ) -> Result<u64, TupleError> {
-        if self.serving_locally().is_some() {
-            return self.serve_complete(id, next_stage, payload);
-        }
-        let primary = self.resolve_primary_blocking().await?;
-        let resp = self
-            .agent
-            .service()
-            .rpc_call(
-                primary,
-                rpc::rpc_kind(&self.cfg.namespace, "complete"),
-                rpc::enc_complete_req(id, next_stage, &payload),
-                Duration::from_secs(10),
-            )
-            .await
-            .map_err(rpc_err)?;
-        rpc::dec_id_resp(&resp)
+        let done = Finish::Complete { stage: next_stage, key: None, payload };
+        self.finish(id, done).await?.ok_or_else(|| TupleError::Rpc("a complete was answered without its new id".into()))
     }
 
     // ── M13 / WS-G: keyed-exact-match rendezvous (fan-in joins) ──────────────
@@ -1414,21 +1852,25 @@ impl TupleSpace {
     ) -> Result<(u64, Bytes), TupleError> {
         if self.serving_locally().is_some() {
             let me = self.agent.node_id().clone();
-            return self.serve_take_by_key(stage, key, timeout, &me).await;
+            let (id, term, payload) = self.serve_take_by_key(stage, key, timeout, &me).await?;
+            self.claims.lock().record(id, &me, term);
+            return Ok((id, payload));
         }
         let primary = self.resolve_primary_blocking().await?;
         let resp = self
             .agent
             .service()
             .rpc_call(
-                primary,
+                primary.clone(),
                 rpc::rpc_kind(&self.cfg.namespace, "take_by_key"),
                 rpc::enc_take_by_key_req(stage, key, timeout),
                 timeout + Duration::from_secs(5),
             )
             .await
             .map_err(rpc_err)?;
-        rpc::dec_take_resp(&resp)
+        let (id, term, payload) = rpc::dec_take_resp(&resp)?;
+        self.claims.lock().record(id, &primary, term);
+        Ok((id, payload))
     }
 
     /// [`take_by_key`](Self::take_by_key) through the keyed take door (Y11): decided under `tuple.take_by_key` on
@@ -1460,42 +1902,79 @@ impl TupleSpace {
         key: &str,
         payload: Bytes,
     ) -> Result<u64, TupleError> {
-        if self.serving_locally().is_some() {
-            return self.serve_complete_keyed(id, next_stage, Arc::from(key), payload);
-        }
-        let primary = self.resolve_primary_blocking().await?;
-        let resp = self
-            .agent
-            .service()
-            .rpc_call(
-                primary,
-                rpc::rpc_kind(&self.cfg.namespace, "complete_keyed"),
-                rpc::enc_complete_keyed_req(id, next_stage, key, &payload),
-                Duration::from_secs(10),
-            )
-            .await
-            .map_err(rpc_err)?;
-        rpc::dec_id_resp(&resp)
+        let done = Finish::Complete { stage: next_stage, key: Some(key), payload };
+        self.finish(id, done).await?.ok_or_else(|| TupleError::Rpc("a complete was answered without its new id".into()))
     }
 
     /// Terminal ack: last stage of a pipeline or explicit abandonment.
     pub async fn ack(&self, id: u64) -> Result<(), TupleError> {
-        if self.serving_locally().is_some() {
-            return self.serve_ack(id);
+        self.finish(id, Finish::Ack).await.map(|_| ())
+    }
+
+    /// End a take: at the store that granted it, which honours it while it is giving way to another primary too.
+    async fn finish(&self, id: u64, op: Finish<'_>) -> Result<Option<u64>, TupleError> {
+        let taken = self.claims.lock().of(id);
+        let ended = match taken {
+            // Two stores granted this handle one number: neither take can be told from the other, so neither ends here
+            // and both items are re-queued at their deadline.
+            ClaimedAt::Ambiguous => Err(TupleError::NotFound),
+            ClaimedAt::Node(node, term) => {
+                let there = node == *self.agent.node_id() && !self.is_secondary()
+                    || self.resolve_role("primary").contains(&node)
+                    || self.resolve_role("draining").contains(&node);
+                let node = if there { node } else { self.resolve_primary_blocking().await? };
+                self.finish_at(node, id, term, &op).await
+            }
+            // Taken through another handle: the primary's, or one still held by a space giving way.
+            ClaimedAt::Unknown => {
+                let mut ended = match self.resolve_primary_blocking().await {
+                    Ok(p) => self.finish_at(p, id, 0, &op).await,
+                    Err(e) => Err(e),
+                };
+                if matches!(ended, Err(TupleError::NotFound | TupleError::NoProvider)) {
+                    for node in self.resolve_role("draining") {
+                        let there = self.finish_at(node, id, 0, &op).await;
+                        if there.is_ok() {
+                            ended = there;
+                            break;
+                        }
+                    }
+                }
+                ended
+            }
+        };
+        if matches!(ended, Ok(_) | Err(TupleError::NotFound)) {
+            self.claims.lock().finished(id);
         }
-        let primary = self.resolve_primary_blocking().await?;
-        let resp = self
-            .agent
-            .service()
-            .rpc_call(
-                primary,
-                rpc::rpc_kind(&self.cfg.namespace, "ack"),
-                rpc::enc_ack_req(id),
-                Duration::from_secs(10),
-            )
-            .await
-            .map_err(rpc_err)?;
-        rpc::dec_unit_resp(&resp)
+        ended
+    }
+
+    async fn finish_at(&self, node: NodeId, id: u64, term: u64, op: &Finish<'_>) -> Result<Option<u64>, TupleError> {
+        if node == *self.agent.node_id() {
+            return match op {
+                Finish::Ack => self.serve_ack(id, term).map(|()| None),
+                Finish::Complete { stage, key: None, payload } => self.serve_complete(id, term, stage, payload.clone()).map(Some),
+                Finish::Complete { stage, key: Some(k), payload } => {
+                    self.serve_complete_keyed(id, term, stage, Arc::from(*k), payload.clone()).map(Some)
+                }
+            };
+        }
+        self.agent.connect_peer(node.clone());
+        let ns = &self.cfg.namespace;
+        let (kind, body) = match op {
+            Finish::Ack => (rpc::rpc_kind(ns, "ack"), rpc::enc_ack_req(id, term)),
+            Finish::Complete { stage, key: None, payload } => {
+                (rpc::rpc_kind(ns, "complete"), rpc::enc_complete_req(id, term, stage, payload))
+            }
+            Finish::Complete { stage, key: Some(k), payload } => {
+                (rpc::rpc_kind(ns, "complete_keyed"), rpc::enc_complete_keyed_req(id, term, stage, k, payload))
+            }
+        };
+        let resp = self.agent.service().rpc_call(node, kind, body, Duration::from_secs(10)).await.map_err(rpc_err)?;
+        match op {
+            Finish::Ack => rpc::dec_unit_resp(&resp).map(|()| None),
+            Finish::Complete { .. } => rpc::dec_id_resp(&resp).map(Some),
+        }
     }
 
     // ── Inspection ───────────────────────────────────────────────────────────
@@ -1547,12 +2026,19 @@ impl TupleSpace {
 
     /// True when this node is currently serving the store.
     pub fn is_primary(&self) -> bool {
-        self.is_primary.load(Ordering::Acquire)
+        self.gate.phase() == Phase::Serving
     }
 
     /// True when this node is mirroring the primary.
     pub fn is_secondary(&self) -> bool {
-        self.is_secondary.load(Ordering::Acquire)
+        self.gate.phase() == Phase::Mirroring
+    }
+
+    /// True while this node, a primary until now, is handing its items to
+    /// another primary of the namespace: it takes no put and no take, and still
+    /// answers for the items workers took from it.
+    pub fn is_handing_over(&self) -> bool {
+        self.gate.phase() == Phase::Draining
     }
 
     /// Stops background tasks and retracts every advertisement. The WAL is
@@ -1565,56 +2051,28 @@ impl TupleSpace {
         for t in &tasks {
             t.abort();
         }
+        self.gate.set(Phase::Idle);
         if let Some(store) = self.store() {
             let _ = tokio::task::spawn_blocking(move || store.checkpoint_if_due(true)).await;
         }
     }
 }
 
-/// How many acked ids a mirror remembers (oldest forgotten first). A re-drain re-delivers a `Put` only
-/// while the primary's log still holds it, and the primary compacts once acked records outnumber
-/// live ones, so the window this must cover is bounded by the primary's log, not by history.
-const MIRROR_ACKED_MEMORY: usize = 100_000;
-
-/// The mirror's id bookkeeping, under the one `mirror_stages` lock.
-#[derive(Default)]
-struct MirrorIndex {
-    /// Live mirrored items: id → stage.
-    live: HashMap<u64, Arc<str>>,
-    /// Ids this mirror saw acked (bounded by `MIRROR_ACKED_MEMORY`), in arrival order.
-    acked: std::collections::HashSet<u64>,
-    acked_order: std::collections::VecDeque<u64>,
+/// How a take ends.
+enum Finish<'a> {
+    Ack,
+    Complete { stage: &'a str, key: Option<&'a str>, payload: Bytes },
 }
 
-impl MirrorIndex {
-    /// Whether a `Put` for `id` should be applied: not already live, and never seen acked — a
-    /// re-drain re-delivering an acked item's `Put` must not resurrect it.
-    fn admit(&mut self, id: u64, stage: &Arc<str>) -> bool {
-        if self.acked.contains(&id) || self.live.contains_key(&id) {
-            return false;
-        }
-        self.live.insert(id, Arc::clone(stage));
-        true
-    }
-
-    /// Record `id` as acked; returns its stage if it was live here.
-    fn ack(&mut self, id: u64) -> Option<Arc<str>> {
-        if self.acked.insert(id) {
-            self.acked_order.push_back(id);
-            if self.acked_order.len() > MIRROR_ACKED_MEMORY
-                && let Some(oldest) = self.acked_order.pop_front()
-            {
-                self.acked.remove(&oldest);
-            }
-        }
-        self.live.remove(&id)
-    }
-
-    /// A `Put` the mirror could not apply: forget it was seen, so a re-delivery applies it.
-    fn forget(&mut self, id: u64) {
-        self.live.remove(&id);
-    }
-}
+/// Ticks (each `cap_refresh`) before a hand-over that was given up is tried again; doubled each time, to the maximum.
+const RETRY_TICKS: u32 = 10;
+const RETRY_TICKS_MAX: u32 = 160;
+/// Failed rounds in a row after which a space stops waiting for a winner that is advertised and does not answer.
+const GIVE_UP_ROUNDS: u32 = 10;
+/// Rounds one attempt to join a primary may take before it starts again on the next tick.
+const JOIN_ROUNDS: u32 = 100;
+/// Ticks after its first drain at which a mirror asks the primary after every item it holds.
+const VERIFY_TICKS: [u32; 2] = [3, 10];
 
 /// The WAL's periodic sync and its compaction, off the hot path, on every node that holds a WAL. A
 /// failing repair backs off inside the WAL; a failing sync does not skip the repair.
@@ -2019,4 +2477,96 @@ mod wal_role_tests {
         ts.shutdown().await;
     }
 
+    // ── Issue #1176: two primaries with one history ──────────────────────────
+
+    fn queue_of(ts: &TupleSpace, stage: &str) -> u32 {
+        ts.local_depth(Some(stage)).unwrap_or_default().iter().map(|d| d.depth).sum()
+    }
+
+    fn dump(ts: &TupleSpace) -> String {
+        format!("{} {:?} following {:?} holds {:?} {:?}", ts.agent.node_id(), ts.gate.phase(), ts.following.lock(), ts.local_depth(None), ts.rivals())
+    }
+
+    async fn settled(a: &Arc<TupleSpace>, b: &Arc<TupleSpace>, what: &str, cond: impl Fn() -> bool) {
+        for _ in 0..300 {
+            if cond() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{what}: not within 15 s\n{}\n{}", dump(a), dump(b));
+    }
+
+    /// A partition, again and again: the mirror promotes while its primary lives, both advance and finish items they
+    /// share, both take new ones, then they meet. What either finished stays finished — the winner compacts its log in
+    /// between, so only its memory can say so — what neither did is there once, and only what the winner lacks is sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_partition_that_heals_again_and_again_loses_and_revives_nothing() {
+        let a = agent().await;
+        let port = mycelium::test_util::alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.bootstrap_peers = vec![a.node_id().clone()];
+        let b = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+        b.start().await.unwrap();
+        let path = temp_wal("heals");
+        let mut pcfg = mirror_cfg("heals", true, path.clone());
+        pcfg.role = TupleRole::Primary; // configured: it stands every time, whoever the rule names
+        let a = TupleSpace::new(a, pcfg).await.unwrap();
+        let b = TupleSpace::new(b, mirror_cfg("heals", false, temp_wal("unused-heals"))).await.unwrap();
+        for round in 0..3u32 {
+            for lane in ["by-a", "by-b", "kept"] {
+                a.serve_put(lane, Bytes::from(format!("{lane}{round}"))).unwrap();
+            }
+            settled(&a, &b, "the mirror holds what the primary holds", || {
+                b.following.lock().is_some() && ["by-a", "by-b", "kept", "next", "new"].iter().all(|l| queue_of(&a, l) == queue_of(&b, l))
+            })
+            .await;
+            a.blind.store(true, Ordering::SeqCst);
+            b.blind.store(true, Ordering::SeqCst);
+            assert!(b.become_primary(), "{}", dump(&b));
+            for (ts, lane) in [(&a, "by-a"), (&b, "by-b")] {
+                let me = ts.agent.node_id().clone();
+                let (id, term, p) = ts.serve_take(lane, Duration::from_secs(1), &me).await.unwrap();
+                ts.serve_complete(id, term, "next", p).unwrap();
+                ts.serve_put("new", Bytes::from("new")).unwrap();
+            }
+            a.store().unwrap().compact_now().unwrap();
+            let taken = a.rivals().taken_over;
+            a.blind.store(false, Ordering::SeqCst);
+            b.blind.store(false, Ordering::SeqCst);
+            let n = round + 1;
+            settled(&a, &b, "one primary, every item in one stage", || {
+                a.is_primary() && b.is_secondary()
+                    && [&a, &b].iter().all(|ts| {
+                        [("by-a", 0), ("by-b", 0), ("kept", n), ("next", 2 * n), ("new", 2 * n)].iter().all(|(l, want)| queue_of(ts, l) == *want)
+                    })
+            })
+            .await;
+            assert_eq!(a.rivals().taken_over - taken, 2, "the item B advanced and the one put to it: {}", dump(&a));
+        }
+        a.shutdown().await;
+        b.shutdown().await;
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A take's end names the term it was granted under, so another store's number finishes nothing here; and a space
+    /// giving way refuses by name while it still answers for what workers hold.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_space_giving_way_refuses_by_name_and_finishes_its_own() {
+        let mut cfg = mirror_cfg("refuses", false, temp_wal("unused-refuses"));
+        cfg.role = TupleRole::Primary;
+        let ts = TupleSpace::new(agent().await, cfg).await.unwrap();
+        let me = ts.agent.node_id().clone();
+        ts.serve_put("s", Bytes::from("x")).unwrap();
+        let (id, term, _) = ts.serve_take("s", Duration::from_secs(1), &me).await.unwrap();
+        assert!(matches!(ts.serve_ack(id, term ^ 1), Err(TupleError::NotFound)));
+        ts.blind.store(true, Ordering::SeqCst);
+        assert!(ts.gate.shift(Phase::Serving, Phase::Draining));
+        assert!(matches!(ts.serve_put("s", Bytes::new()), Err(TupleError::NotServing)));
+        assert!(matches!(ts.serve_take("s", Duration::from_secs(1), &me).await, Err(TupleError::NotServing)));
+        ts.serve_complete(id, term, "t", Bytes::from("x")).unwrap();
+        assert_eq!(queue_of(&ts, "t"), 1);
+        ts.shutdown().await;
+    }
 }

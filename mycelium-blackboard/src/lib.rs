@@ -334,8 +334,6 @@ const RETRY_TICKS_MAX: u32 = 160;
 const GIVE_UP_ROUNDS: u32 = 10;
 /// Rounds one attempt to join a primary may take before it starts again on the next tick.
 const JOIN_ROUNDS: u32 = 100;
-/// Ticks a candidate that was given peers waits to reach one before it may elect itself.
-const UNMET_TICKS: u32 = 10;
 
 /// What one digest probe found (ER6 PR B).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1136,12 +1134,15 @@ impl Blackboard {
         *self.role_reg.lock() = Some(reg);
 
         // A node elects itself only on a view that held still for the last interval of the settle, and — when it was
-        // given peers to find — not before it has reached one, for a bounded time (issue #1176). A node with no
-        // bootstrap peers and no other candidate waits no longer than the settle.
+        // given peers to find — not before it has heard from another node, for a bounded time (issue #1176): a node
+        // restarted under its old address sends at once and is sent nothing until its peers' reconnect backoff ends. A
+        // node with no bootstrap peers waits no longer than the settle.
         let settle = (self.cfg.cap_refresh * 2).max(Duration::from_secs(2));
         tokio::time::sleep(settle - self.cfg.cap_refresh).await;
         let mut view = self.candidates();
-        let mut unmet: u32 = if self.agent.config().bootstrap_peers.is_empty() { 0 } else { UNMET_TICKS };
+        let config = self.agent.config();
+        let grace = Duration::from_secs(if config.bootstrap_peers.is_empty() { 0 } else { config.reconnect_backoff_secs * 2 });
+        let deaf_until = tokio::time::Instant::now() + self.cfg.cap_refresh + grace;
         loop {
             tokio::time::sleep(self.cfg.cap_refresh).await;
             if !self.resolve_role("primary").is_empty() {
@@ -1152,8 +1153,7 @@ impl Blackboard {
                 return;
             }
             let before = std::mem::replace(&mut view, self.candidates());
-            if unmet > 0 && self.agent.connected_peers().is_empty() {
-                unmet -= 1;
+            if !self.heard_another() && tokio::time::Instant::now() < deaf_until {
                 continue;
             }
             // A board giving way will be somebody's mirror, or serve again; either way the ring has its primary.
@@ -1171,6 +1171,12 @@ impl Blackboard {
                 return;
             }
         }
+    }
+
+    /// Whether any other node's advertisement, of any capability, has reached this one.
+    fn heard_another(&self) -> bool {
+        let own = format!("cap/{}/", self.agent.node_id());
+        self.agent.kv().scan_prefix("cap/").iter().any(|(key, _)| !key.starts_with(&own))
     }
 
     /// Every candidate now resolved, in one order.

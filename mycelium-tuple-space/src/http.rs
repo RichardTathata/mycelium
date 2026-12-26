@@ -49,7 +49,7 @@ impl TupleSpace {
 
 fn err_response(e: &TupleError) -> Response {
     let (status, mut headers) = match e {
-        TupleError::Backpressure { .. } | TupleError::NoProvider => {
+        TupleError::Backpressure { .. } | TupleError::NoProvider | TupleError::NotServing => {
             let mut h = HeaderMap::new();
             h.insert("Retry-After", HeaderValue::from_static("1"));
             (StatusCode::SERVICE_UNAVAILABLE, h)
@@ -286,6 +286,7 @@ async fn gw_overview(State(ts): State<Arc<TupleSpace>>) -> Response {
         wal_bytes: Option<u64>,
         stages: StageMap,
         pressure: Vec<String>,
+        rivals: BTreeMap<String, u64>,
     }
     let mut acc: BTreeMap<(String, String), NodeNs> = BTreeMap::new();
 
@@ -303,6 +304,8 @@ async fn gw_overview(State(ts): State<Arc<TupleSpace>>) -> Response {
             entry.role = Some(text);
         } else if tail == "wal_bytes" {
             entry.wal_bytes = text.parse().ok();
+        } else if let Some(f) = tail.strip_prefix("rivals/") {
+            entry.rivals.extend(text.parse().ok().map(|v| (f.to_string(), v)));
         } else if let Some(p) = tail.strip_prefix("pressure/") {
             entry.pressure.push(p.to_string());
         } else if let Some(rest) = tail.strip_prefix("stage/")
@@ -337,6 +340,7 @@ async fn gw_overview(State(ts): State<Arc<TupleSpace>>) -> Response {
                 "wal_bytes": e.wal_bytes,
                 "stages": stages,
                 "pressure": e.pressure,
+                "rivals": e.rivals,
             })
         })
         .collect();

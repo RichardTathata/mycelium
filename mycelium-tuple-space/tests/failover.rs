@@ -69,6 +69,24 @@ fn ts_cfg(ns: &str, role: TupleRole) -> TupleConfig {
     }
 }
 
+/// What each node is, resolves and holds — an election test that fails prints it, because which of *none* and *two* it
+/// was is the whole diagnosis.
+fn seen(ns: &str, nodes: &[(&Arc<GossipAgent>, &Arc<TupleSpace>)]) -> String {
+    let lines: Vec<String> = nodes
+        .iter()
+        .map(|(a, ts)| {
+            let of = |role: &str| -> Vec<String> {
+                a.capabilities().resolve(&mycelium::CapFilter::new("tuple", format!("{ns}.{role}"))).into_iter().map(|(n, _)| n.to_string()).collect()
+            };
+            format!(
+                "{}: primary={} secondary={}; resolves primary {:?} secondary {:?} candidate {:?}; holds {:?}",
+                a.node_id(), ts.is_primary(), ts.is_secondary(), of("primary"), of("secondary"), of("candidate"), ts.local_depth(None)
+            )
+        })
+        .collect();
+    lines.join("\n")
+}
+
 /// Primary + secondary + client: items put through the primary survive its
 /// death — the secondary's mirror serves them under their ORIGINAL ids, and
 /// acked items do not resurrect.
@@ -144,7 +162,7 @@ async fn failover_preserves_items_and_ids() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(secondary.is_primary(), "secondary never promoted");
+    assert!(secondary.is_primary(), "secondary never promoted:\n{}", seen("fo", &[(&a_secondary, &secondary), (&a_client, &client)]));
 
     // The client's view converges behind the promotion: it may briefly
     // resolve nothing (old ad tombstoned, new ad not yet gossiped) or the
@@ -228,9 +246,8 @@ async fn auto_election_is_deterministic() {
     // Exactly one primary, whichever it is — the property that never depended on the rule.
     assert!(
         ts1.is_primary() != ts2.is_primary(),
-        "split brain or no primary: ts1={} ts2={}",
-        ts1.is_primary(),
-        ts2.is_primary(),
+        "split brain or no primary:\n{}",
+        seen("elect", &[(&a1, &ts1), (&a2, &ts2)]),
     );
 
     // And it is the node the rule names. Both candidates are this build, so the negotiated rule is
@@ -246,12 +263,13 @@ async fn auto_election_is_deterministic() {
     let winner_is_lo = expected == ids[0];
     assert_eq!(
         ts1.is_primary(), winner_is_lo,
-        "the fleet elected the other node: rule says {expected}, lo={} hi={}",
-        ids[0], ids[1],
+        "the fleet elected the other node: rule says {expected}, lo={} hi={}\n{}",
+        ids[0], ids[1], seen("elect", &[(&a1, &ts1), (&a2, &ts2)]),
     );
     assert!(
         if winner_is_lo { ts2.is_secondary() } else { ts1.is_secondary() },
-        "loser did not become secondary",
+        "loser did not become secondary:\n{}",
+        seen("elect", &[(&a1, &ts1), (&a2, &ts2)]),
     );
 
     // The elected space actually works.
@@ -365,7 +383,7 @@ async fn never_seen_primary_promotes_after_orphan_grace() {
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
-    assert!(promoted, "orphaned secondary never promoted (availability hole)");
+    assert!(promoted, "orphaned secondary never promoted (availability hole):\n{}", seen("orph", &[(&a2, &ts2)]));
 
     // The promoted space serves.
     let id = ts2.put("s", Bytes::from_static(b"x")).await.expect("put");
@@ -441,7 +459,7 @@ async fn succession_chain_late_secondary_joins_promoted_primary() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(ts_b.is_primary(), "B never promoted after A died");
+    assert!(ts_b.is_primary(), "B never promoted after A died:\n{}", seen("succ", &[(&a2, &ts_b)]));
 
     // C joins fresh, bootstrapped to B (A is gone), as secondary — NO restart of B.
     let a3 = start_agent(pc, Some(pb)).await;
@@ -494,7 +512,7 @@ async fn succession_chain_late_secondary_joins_promoted_primary() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(ts_c.is_primary(), "C never promoted after B died (second-generation failover)");
+    assert!(ts_c.is_primary(), "C never promoted after B died (second-generation failover):\n{}", seen("succ", &[(&a3, &ts_c)]));
 
     let mut survived = HashSet::new();
     let mut attempts = 0;
