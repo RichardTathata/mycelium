@@ -94,7 +94,7 @@ rustls         = { version = "0.23", default-features = false, features = ["aws_
 # stable API since 1.18. **No features are named here**: rustls picks the backend (`aws-lc-sys`, or the FIPS module if a
 # build asks rustls for it), so this line can neither add a second one nor turn anything on. No new compiled crate.
 aws-lc-rs      = { version = "1.18.1", default-features = false, optional = true }
-rcgen          = { version = "0.13", optional = true }
+rcgen          = { version = "0.14.12", optional = true }
 # ed25519-dalek 3 (curve25519-dalek 5, RUSTSEC-2026-0620; rust-ecosystem-watch W10).
 ed25519-dalek  = { version = "3",    features = ["pkcs8", "alloc"], optional = true }
 # The OS random source for key material and unguessable ids (`sim_seam::os_random_fill`). 0.4 is already in the tree

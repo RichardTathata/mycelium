@@ -64,6 +64,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
   That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses
   them too, as `consent_key_envelope` (`deprecations.md` §267).
+- **Certificates are issued with rcgen 0.14** (0.13.2 → 0.14.12, 2026-12-26). Nothing changes for a user, so there is no
+  upgrade note: every certificate and CA key file is byte for byte what 0.13 wrote for the same key, serial and dates
+  (pinned in `mycelium-core/tests/fixtures/certs/`), and certificates already issued stay valid.
 
 ### Fixed
 
