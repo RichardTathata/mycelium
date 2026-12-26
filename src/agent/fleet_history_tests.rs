@@ -969,15 +969,18 @@ async fn a_seat_is_reclaimed_after_its_window() {
 /// declared, the seat is decided there and the call admitted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn under_a_required_electorate_the_seats_are_decided_in_it() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use crate::config::{PersistenceConfig, SyncMode};
     let p1 = port();
     let base = std::env::temp_dir().join(format!("k2-electorate-{p1}"));
     let _ = std::fs::remove_dir_all(&base);
     let a = node_with(p1, &[], posts(3, TEN_MIN, HistoryScope::FleetConsensus), |c| {
         c.consensus_require_electorate = true;
-        c.persistence = Some(PersistenceConfig {
-            base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000,
-            snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse,
+        c.persistence = Some({
+            let mut persistence = PersistenceConfig::new(base.clone());
+            persistence.sync_mode = SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 1_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
     })
     .await;
@@ -1686,7 +1689,7 @@ impl Drop for Released {
 #[cfg(feature = "test-frame-filter")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_returning_nodes_newer_records_survive_a_collector() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use crate::config::{PersistenceConfig, SyncMode};
     use crate::store::FrameView;
     use std::sync::atomic::{AtomicBool, Ordering};
     let (p1, p2) = (port(), port());
@@ -1695,9 +1698,12 @@ async fn a_returning_nodes_newer_records_survive_a_collector() {
         move |c: &mut GossipConfig| {
             c.control_max_staleness_ms = 1_500; // a heartbeat tick every 500 ms
             c.max_clock_drift_ms = 500;
-            c.persistence = Some(PersistenceConfig {
-                base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000,
-                snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse,
+            c.persistence = Some({
+                let mut persistence = PersistenceConfig::new(base.clone());
+                persistence.sync_mode = SyncMode::Flush;
+                persistence.snapshot_wal_threshold = 1_000;
+                persistence.snapshot_interval_secs = 3_600;
+                persistence
             });
         }
     };

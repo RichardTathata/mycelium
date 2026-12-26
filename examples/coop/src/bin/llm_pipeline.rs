@@ -101,8 +101,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         name: "buffer".into(), gossip_port: p[0], http_port: p[1],
         zone: "hub".into(), bootstrap: vec![], cert_dir: cert_dir.clone(), health_secs: None,
     }).await?;
-    let _buf_ts = TupleSpace::new(Arc::clone(&buffer.agent), TupleConfig {
-        namespace: Arc::clone(&ns), role: TupleRole::Primary, persist: false, ..Default::default()
+    let _buf_ts = TupleSpace::new(Arc::clone(&buffer.agent), {
+        let mut tuples = TupleConfig::default();
+        tuples.namespace = Arc::clone(&ns);
+        tuples.role = TupleRole::Primary;
+        tuples.persist = false;
+        tuples
     }).await?;
     let seed = buffer.gossip_port;
     println!("[buffer] up — tuple-space primary (ns pipeline)");
@@ -115,14 +119,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let agent_a = spawn_depot(mk("agent-a", p[4], p[5])).await?;
     let agent_b = spawn_depot(mk("agent-b", p[6], p[7])).await?;
 
-    let seeder_ts = TupleSpace::new(Arc::clone(&seeder.agent), TupleConfig {
-        namespace: Arc::clone(&ns), role: TupleRole::Client, persist: false, ..Default::default()
+    let seeder_ts = TupleSpace::new(Arc::clone(&seeder.agent), {
+        let mut tuples = TupleConfig::default();
+        tuples.namespace = Arc::clone(&ns);
+        tuples.role = TupleRole::Client;
+        tuples.persist = false;
+        tuples
     }).await?;
-    let a_ts = TupleSpace::new(Arc::clone(&agent_a.agent), TupleConfig {
-        namespace: Arc::clone(&ns), role: TupleRole::Client, persist: false, ..Default::default()
+    let a_ts = TupleSpace::new(Arc::clone(&agent_a.agent), {
+        let mut tuples = TupleConfig::default();
+        tuples.namespace = Arc::clone(&ns);
+        tuples.role = TupleRole::Client;
+        tuples.persist = false;
+        tuples
     }).await?;
-    let b_ts = TupleSpace::new(Arc::clone(&agent_b.agent), TupleConfig {
-        namespace: Arc::clone(&ns), role: TupleRole::Client, persist: false, ..Default::default()
+    let b_ts = TupleSpace::new(Arc::clone(&agent_b.agent), {
+        let mut tuples = TupleConfig::default();
+        tuples.namespace = Arc::clone(&ns);
+        tuples.role = TupleRole::Client;
+        tuples.persist = false;
+        tuples
     }).await?;
     println!("[seeder|agent-a|agent-b] up — two LLM workers over the pipeline");
 

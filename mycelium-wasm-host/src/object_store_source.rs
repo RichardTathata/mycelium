@@ -608,7 +608,8 @@ mod tests {
     /// on the endpoint the store dials.
     #[test]
     fn a_bucket_named_like_an_allowed_host_does_not_open_a_store_on_another_endpoint() {
-        let gated = EgressPolicy { allow_hosts: vec!["library.allowed.example".into()] };
+        let mut gated = EgressPolicy::default();
+        gated.allow_hosts = vec!["library.allowed.example".into()];
         let r = ObjectStoreFetcher::from_url("s3://library.allowed.example/prefix", gated);
         let err = r.expect_err("the bucket name is not the endpoint, so the store must be refused");
         assert!(err.contains("egress"), "{err}");
@@ -645,7 +646,7 @@ mod tests {
     /// changes this test and the documents in the open. An `https://` URL on an S3 host still opens.
     #[test]
     fn azure_and_plain_https_stores_are_refused_when_opened() {
-        let open = |url: &str| ObjectStoreFetcher::from_url(url, EgressPolicy { allow_hosts: Vec::new() });
+        let open = |url: &str| ObjectStoreFetcher::from_url(url, { let mut egress = EgressPolicy::default(); egress.allow_hosts = Vec::new(); egress });
         for url in ["az://account/container", "https://acct.blob.core.windows.net/c/p", "https://store.example/prefix"] {
             let err = open(url).expect_err(url);
             assert!(err.contains("not enabled"), "{url}: {err}");
@@ -655,7 +656,8 @@ mod tests {
 
     #[test]
     fn the_egress_gate_refuses_a_store_host_before_any_client_is_built() {
-        let gated = EgressPolicy { allow_hosts: vec!["library.allowed.example".into()] };
+        let mut gated = EgressPolicy::default();
+        gated.allow_hosts = vec!["library.allowed.example".into()];
         let err = ObjectStoreFetcher::from_url("s3://some-bucket/prefix", gated).unwrap_err();
         assert!(err.contains("egress policy denies"), "{err}");
     }

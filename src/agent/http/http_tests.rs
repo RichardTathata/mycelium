@@ -1102,7 +1102,7 @@ async fn test_rotate_on_compromise_revokes_old_key() {
 #[cfg(unix)]
 #[tokio::test]
 async fn health_says_when_the_wal_writer_refuses_appends() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use crate::config::{PersistenceConfig, SyncMode};
     let gossip_port = alloc_port();
     let http_port   = alloc_port();
     let base = std::env::temp_dir().join(format!("myc-health-wal-{gossip_port}"));
@@ -1111,7 +1111,13 @@ async fn health_says_when_the_wal_writer_refuses_appends() {
     let mut cfg = GossipConfig::default();
     cfg.bind_port = gossip_port;
     cfg.http_port = Some(http_port);
-    cfg.persistence = Some(PersistenceConfig { base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+    cfg.persistence = Some({
+        let mut persistence = PersistenceConfig::new(base.clone());
+        persistence.sync_mode = SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
+    });
     let agent = Arc::new(GossipAgent::new(id, cfg));
     agent.start().await.unwrap();
     let url = format!("http://127.0.0.1:{http_port}/health");
@@ -1636,13 +1642,8 @@ fn resolve_token_scopes_legacy_is_wildcard() {
     use super::resolve_token;
     let mut cfg = GossipConfig::default();
     cfg.gateway_auth_token = Some("legacy-tok".to_string());
-    cfg.gateway_scoped_tokens = vec![crate::GatewayToken {
-        token:  "ro-tok".to_string(),
-        scopes: vec!["kv:read".to_string()],
-    }];
-    cfg.gateway_named_tokens = vec![crate::GatewayNamedToken {
-        name: "ci-bot".to_string(), token: "named-tok".to_string(), scopes: vec!["kv:write".to_string()],
-    }];
+    cfg.gateway_scoped_tokens = vec![crate::GatewayToken::new("ro-tok".to_string(), vec!["kv:read".to_string()])];
+    cfg.gateway_named_tokens = vec![crate::GatewayNamedToken::new("ci-bot".to_string(), "named-tok".to_string(), vec!["kv:write".to_string()])];
     // Legacy token → superuser wildcard (unchanged upgrade path), principal qualified by the issuer.
     assert_eq!(resolve_token(&cfg, "gw-1", "legacy-tok"),
                Some(("token:gw-1/legacy".to_string(), vec!["*".to_string()])));
@@ -1665,8 +1666,8 @@ fn resolve_token_never_matches_an_empty_presented_bearer() {
     cfg.gateway_auth_token = Some(String::new());
     #[cfg(feature = "compliance")]
     {
-        cfg.gateway_scoped_tokens = vec![crate::GatewayToken { token: String::new(), scopes: vec!["*".into()] }];
-        cfg.gateway_named_tokens = vec![crate::GatewayNamedToken { name: "ops".into(), token: "  ".into(), scopes: vec!["*".into()] }];
+        cfg.gateway_scoped_tokens = vec![crate::GatewayToken::new(String::new(), vec!["*".into()])];
+        cfg.gateway_named_tokens = vec![crate::GatewayNamedToken::new("ops", "  ", vec!["*".into()])];
     }
     for presented in ["", " ", "  ", "\t"] {
         assert_eq!(resolve_token(&cfg, "gw-1", presented), None, "{presented:?} must not authenticate");
@@ -2118,8 +2119,8 @@ async fn a_merged_route_requires_its_declared_scope() {
     let (agent, base) = sr1_node(|cfg| {
         cfg.gateway_auth_token = None;
         cfg.gateway_scoped_tokens = vec![
-            crate::GatewayToken { token: "app-tok".into(), scopes: vec!["app:read".into()] },
-            crate::GatewayToken { token: "kv-tok".into(),  scopes: vec!["kv:read".into()] },
+            crate::GatewayToken::new("app-tok", vec!["app:read".into()]),
+            crate::GatewayToken::new("kv-tok", vec!["kv:read".into()]),
         ];
     }, |a| {
         a.with_declared_routes(crate::DeclaredRoutes::new().gated("/app/report", "app:read", axum::routing::get(ok)));
@@ -2153,9 +2154,9 @@ async fn node_level_routes_honour_scoped_tokens() {
     cfg.bind_port = gossip_port;
     cfg.http_port = Some(http_port);
     cfg.gateway_scoped_tokens = vec![
-        crate::GatewayToken { token: "mcp-tok".into(),  scopes: vec!["mcp:invoke".into()] },
-        crate::GatewayToken { token: "mesh-tok".into(), scopes: vec!["mesh:read".into()] },
-        crate::GatewayToken { token: "kv-tok".into(),   scopes: vec!["kv:read".into()] },
+        crate::GatewayToken::new("mcp-tok", vec!["mcp:invoke".into()]),
+        crate::GatewayToken::new("mesh-tok", vec!["mesh:read".into()]),
+        crate::GatewayToken::new("kv-tok", vec!["kv:read".into()]),
     ];
     let agent = Arc::new(GossipAgent::new(id, cfg));
     agent.start().await.unwrap();
@@ -2271,7 +2272,7 @@ async fn sse_doors_refuse_protected_kinds() {
     cfg.http_port = Some(http_port);
     cfg.protected_rpc_kinds = vec!["depot.dispatch".into()];
     cfg.gateway_scoped_tokens = vec![
-        crate::GatewayToken { token: "mesh-tok".into(), scopes: vec!["mesh:read".into()] },
+        crate::GatewayToken::new("mesh-tok", vec!["mesh:read".into()]),
     ];
     let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
     agent.start().await.unwrap();
@@ -2314,9 +2315,9 @@ async fn mesh_serve_serves_and_responds_but_cannot_call() {
     cfg.bind_port = gossip_port;
     cfg.http_port = Some(http_port);
     cfg.gateway_scoped_tokens = vec![
-        crate::GatewayToken { token: "serve-tok".into(),  scopes: vec!["mesh:serve".into()] },
-        crate::GatewayToken { token: "legacy-tok".into(), scopes: vec!["mesh:read".into()] },
-        crate::GatewayToken { token: "kv-tok".into(),     scopes: vec!["kv:read".into()] },
+        crate::GatewayToken::new("serve-tok", vec!["mesh:serve".into()]),
+        crate::GatewayToken::new("legacy-tok", vec!["mesh:read".into()]),
+        crate::GatewayToken::new("kv-tok", vec!["kv:read".into()]),
     ];
     let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
     agent.start().await.unwrap();
@@ -2381,8 +2382,8 @@ async fn rpc_respond_answers_only_a_request_this_principal_was_handed() {
     cfg.bind_port = gossip_port;
     cfg.http_port = Some(http_port);
     cfg.gateway_scoped_tokens = vec![
-        crate::GatewayToken { token: "serve-1".into(), scopes: vec!["mesh:serve".into()] },
-        crate::GatewayToken { token: "serve-2".into(), scopes: vec!["mesh:serve".into()] },
+        crate::GatewayToken::new("serve-1", vec!["mesh:serve".into()]),
+        crate::GatewayToken::new("serve-2", vec!["mesh:serve".into()]),
     ];
     let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
     agent.start().await.unwrap();
@@ -2478,7 +2479,7 @@ async fn a_replicated_serve_loop_answers_idempotently() {
     cfg.bind_port = gossip_port;
     cfg.http_port = Some(http_port);
     cfg.gateway_scoped_tokens = vec![
-        crate::GatewayToken { token: "serve-1".into(), scopes: vec!["mesh:serve".into()] },
+        crate::GatewayToken::new("serve-1", vec!["mesh:serve".into()]),
     ];
     let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
     agent.start().await.unwrap();
@@ -2547,7 +2548,7 @@ async fn sse_doors_refuse_reply_kinds() {
     cfg.bind_port = gossip_port;
     cfg.http_port = Some(http_port);
     cfg.gateway_scoped_tokens = vec![
-        crate::GatewayToken { token: "mesh-tok".into(), scopes: vec!["mesh:read".into()] },
+        crate::GatewayToken::new("mesh-tok", vec!["mesh:read".into()]),
     ];
     let agent = Arc::new(GossipAgent::new(id, cfg));
     agent.start().await.unwrap();
@@ -2675,11 +2676,11 @@ async fn test_scoped_tokens_on_merged_companion_routes() {
     cfg.bind_port = gossip_port;
     cfg.http_port = Some(http_port);
     cfg.gateway_scoped_tokens = vec![
-        crate::GatewayToken { token: "llmro".into(), scopes: vec!["llm:read".into()] },
-        crate::GatewayToken { token: "wikiw".into(), scopes: vec!["wiki:write".into()] },
-        crate::GatewayToken { token: "artpub".into(), scopes: vec!["artifact:publish".into()] },
-        crate::GatewayToken { token: "kvw".into(), scopes: vec!["kv:write".into()] },
-        crate::GatewayToken { token: "super".into(), scopes: vec!["*".into()] },
+        crate::GatewayToken::new("llmro", vec!["llm:read".into()]),
+        crate::GatewayToken::new("wikiw", vec!["wiki:write".into()]),
+        crate::GatewayToken::new("artpub", vec!["artifact:publish".into()]),
+        crate::GatewayToken::new("kvw", vec!["kv:write".into()]),
+        crate::GatewayToken::new("super", vec!["*".into()]),
     ];
     let agent = Arc::new(GossipAgent::new(id, cfg));
     async fn ok() -> &'static str { "ok" }
@@ -2730,8 +2731,8 @@ async fn test_gateway_scoped_token_acl_end_to_end() {
     cfg.bind_port = gossip_port;
     cfg.http_port = Some(http_port);
     cfg.gateway_scoped_tokens = vec![
-        crate::GatewayToken { token: "ro".into(),    scopes: vec!["kv:read".into()] },
-        crate::GatewayToken { token: "super".into(), scopes: vec!["*".into()] },
+        crate::GatewayToken::new("ro", vec!["kv:read".into()]),
+        crate::GatewayToken::new("super", vec!["*".into()]),
     ];
 
     let agent = Arc::new(GossipAgent::new(id, cfg));
@@ -3137,9 +3138,12 @@ async fn every_governance_write_route_audits_its_change() {
     let port = gossip_port;
     let base = std::env::temp_dir().join(format!("mycelium-electorate-{port}"));
     let _ = std::fs::remove_dir_all(&base);
-    cfg.persistence = Some(crate::config::PersistenceConfig {
-        base_path: base, sync_mode: crate::config::SyncMode::Flush, snapshot_wal_threshold: 1_000,
-        snapshot_interval_secs: 3_600, on_unreadable: crate::config::OnUnreadable::Refuse,
+    cfg.persistence = Some({
+        let mut persistence = crate::config::PersistenceConfig::new(base);
+        persistence.sync_mode = crate::config::SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
     });
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     agent.start().await.unwrap();
@@ -3295,9 +3299,12 @@ async fn an_exclusive_outcome_at_the_gateway_needs_an_electorate_group() {
     // An electorate member must configure `[persistence]` (`acceptor_guard`, detection 1).
     let base = std::env::temp_dir().join(format!("mycelium-gw-electorate-{gossip_port}"));
     let _ = std::fs::remove_dir_all(&base);
-    cfg.persistence = Some(crate::config::PersistenceConfig {
-        base_path: base.clone(), sync_mode: crate::config::SyncMode::Flush, snapshot_wal_threshold: 1_000,
-        snapshot_interval_secs: 3_600, on_unreadable: crate::config::OnUnreadable::Refuse,
+    cfg.persistence = Some({
+        let mut persistence = crate::config::PersistenceConfig::new(base.clone());
+        persistence.sync_mode = crate::config::SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
     });
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     agent.start().await.unwrap();
@@ -3444,9 +3451,7 @@ async fn governance_changes_are_sealed_with_an_identity() {
         tls.auto_cert_dir = cert_dir.clone();
         tls
     });
-    cfg.gateway_scoped_tokens = vec![crate::GatewayToken {
-        token: "gov".into(), scopes: vec!["govern:write".into(), "identity:write".into()],
-    }];
+    cfg.gateway_scoped_tokens = vec![crate::GatewayToken::new("gov", vec!["govern:write".into(), "identity:write".into()])];
     let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
     agent.start().await.unwrap();
     tokio::time::sleep(Duration::from_millis(80)).await;
@@ -3497,7 +3502,7 @@ async fn a_revocation_waits_for_its_fold_off_the_executor() {
         tls.auto_cert_dir = cert_dir.clone();
         tls
     });
-    cfg.gateway_scoped_tokens = vec![crate::GatewayToken { token: "id".into(), scopes: vec!["identity:write".into()] }];
+    cfg.gateway_scoped_tokens = vec![crate::GatewayToken::new("id", vec!["identity:write".into()])];
     let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
     agent.start().await.unwrap();
     tokio::time::sleep(Duration::from_millis(80)).await;
@@ -3547,8 +3552,8 @@ async fn test_gateway_govern_scope_gating() {
     cfg.bind_port = gossip_port;
     cfg.http_port = Some(http_port);
     cfg.gateway_scoped_tokens = vec![
-        crate::GatewayToken { token: "gov-ro".into(), scopes: vec!["govern:read".into()] },
-        crate::GatewayToken { token: "gov-rw".into(), scopes: vec!["govern:write".into()] },
+        crate::GatewayToken::new("gov-ro", vec!["govern:read".into()]),
+        crate::GatewayToken::new("gov-rw", vec!["govern:write".into()]),
     ];
 
     let agent = Arc::new(GossipAgent::new(id, cfg));
@@ -3600,8 +3605,8 @@ async fn test_gateway_fleet_snapshot_endpoint_scope_gated() {
     cfg.http_port = Some(http_port);
     cfg.emergent_detectors_enabled = true;
     cfg.gateway_scoped_tokens = vec![
-        crate::GatewayToken { token: "fleet-ro".into(), scopes: vec!["fleet:read".into()] },
-        crate::GatewayToken { token: "kv-ro".into(),    scopes: vec!["kv:read".into()] },
+        crate::GatewayToken::new("fleet-ro", vec!["fleet:read".into()]),
+        crate::GatewayToken::new("kv-ro", vec!["kv:read".into()]),
     ];
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     agent.start().await.unwrap();
@@ -3747,8 +3752,8 @@ async fn test_gateway_audit_endpoint_verifies_and_scope_gates() {
         tls
     });
     cfg.gateway_scoped_tokens = vec![
-        GatewayToken { token: "auditor".into(), scopes: vec!["audit:read".into()] },
-        GatewayToken { token: "noaudit".into(), scopes: vec!["kv:read".into()] },
+        GatewayToken::new("auditor", vec!["audit:read".into()]),
+        GatewayToken::new("noaudit", vec!["kv:read".into()]),
     ];
 
     let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
@@ -3810,8 +3815,8 @@ async fn test_gateway_transparency_inclusion_proof_verifies_and_scope_gates() {
         tls
     });
     cfg.gateway_scoped_tokens = vec![
-        GatewayToken { token: "auditor".into(), scopes: vec!["transparency:read".into()] },
-        GatewayToken { token: "noaudit".into(), scopes: vec!["kv:read".into()] },
+        GatewayToken::new("auditor", vec!["transparency:read".into()]),
+        GatewayToken::new("noaudit", vec!["kv:read".into()]),
     ];
 
     let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
@@ -3887,11 +3892,11 @@ async fn raw_routes_require_a_companion_kinds_family_scope() {
     let raw = vec!["mesh:write".to_string(), "consensus:write".to_string()];
     let with = |extra: &str| { let mut s = raw.clone(); s.push(extra.into()); s };
     cfg.gateway_scoped_tokens = vec![
-        crate::GatewayToken { token: "raw-only".into(),    scopes: raw.clone() },
-        crate::GatewayToken { token: "board-write".into(), scopes: with("board:write") },
-        crate::GatewayToken { token: "board-read".into(),  scopes: with("board:read") },
-        crate::GatewayToken { token: "tuple-write".into(), scopes: with("tuple:write") },
-        crate::GatewayToken { token: "star".into(),        scopes: vec!["*".into()] },
+        crate::GatewayToken::new("raw-only", raw.clone()),
+        crate::GatewayToken::new("board-write", with("board:write")),
+        crate::GatewayToken::new("board-read", with("board:read")),
+        crate::GatewayToken::new("tuple-write", with("tuple:write")),
+        crate::GatewayToken::new("star", vec!["*".into()]),
     ];
     let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
     agent.start().await.unwrap();
@@ -3977,7 +3982,7 @@ async fn raw_routes_require_a_companion_kinds_family_scope() {
     let mut cfg2 = GossipConfig::default();
     cfg2.bind_port = alloc_port();
     cfg2.http_port = Some(alloc_port());
-    cfg2.gateway_scoped_tokens = vec![crate::GatewayToken { token: "board-only".into(), scopes: vec!["board:write".into()] }];
+    cfg2.gateway_scoped_tokens = vec![crate::GatewayToken::new("board-only", vec!["board:write".into()])];
     let agent2 = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", cfg2.bind_port).unwrap(), cfg2.clone()));
     agent2.start().await.unwrap();
     let r = client.post(format!("http://127.0.0.1:{}/gateway/rpc/call", cfg2.http_port.unwrap())).header(AUTHORIZATION, "Bearer board-only")
@@ -4008,12 +4013,12 @@ async fn the_signal_streams_and_the_serve_stream_need_a_companion_kinds_family_s
     cfg.bind_port = gossip_port;
     cfg.http_port = Some(http_port);
     cfg.gateway_scoped_tokens = vec![
-        crate::GatewayToken { token: "mesh-read".into(),   scopes: vec!["mesh:read".into()] },
-        crate::GatewayToken { token: "board-read".into(),  scopes: vec!["mesh:read".into(), "board:read".into()] },
-        crate::GatewayToken { token: "board-write".into(), scopes: vec!["mesh:read".into(), "board:write".into()] },
-        crate::GatewayToken { token: "serve-only".into(),  scopes: vec!["mesh:serve".into()] },
-        crate::GatewayToken { token: "serve-board".into(), scopes: vec!["mesh:serve".into(), "board:write".into()] },
-        crate::GatewayToken { token: "serve-read".into(),  scopes: vec!["mesh:serve".into(), "board:read".into()] },
+        crate::GatewayToken::new("mesh-read", vec!["mesh:read".into()]),
+        crate::GatewayToken::new("board-read", vec!["mesh:read".into(), "board:read".into()]),
+        crate::GatewayToken::new("board-write", vec!["mesh:read".into(), "board:write".into()]),
+        crate::GatewayToken::new("serve-only", vec!["mesh:serve".into()]),
+        crate::GatewayToken::new("serve-board", vec!["mesh:serve".into(), "board:write".into()]),
+        crate::GatewayToken::new("serve-read", vec!["mesh:serve".into(), "board:read".into()]),
     ];
     let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
     agent.start().await.unwrap();
@@ -4115,7 +4120,7 @@ async fn the_raw_route_gate_decides_before_the_handlers_extractor() {
     let mut cfg = GossipConfig::default();
     cfg.bind_port = gossip_port;
     cfg.http_port = Some(http_port);
-    cfg.gateway_scoped_tokens = vec![crate::GatewayToken { token: "raw-only".into(), scopes: vec!["mesh:write".into()] }];
+    cfg.gateway_scoped_tokens = vec![crate::GatewayToken::new("raw-only", vec!["mesh:write".into()])];
     let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
     agent.start().await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -4247,9 +4252,12 @@ async fn hard_topology_node() -> (Arc<GossipAgent>, u16, crate::consensus::Conse
     cfg.http_port = Some(http_port);
     cfg.gateway_auth_token = Some("t".into());
     cfg.locality_path = vec!["eu".into(), "az1".into()];
-    cfg.topology_policies.insert("council".into(), crate::GroupTopologyPolicy {
-        spread_depth: Some(0), spread_min_distinct: 2, enforcement: crate::TopologyEnforcement::Hard,
-        ..crate::GroupTopologyPolicy::default()
+    cfg.topology_policies.insert("council".into(), {
+        let mut topology = crate::GroupTopologyPolicy::default();
+        topology.spread_depth = Some(0);
+        topology.spread_min_distinct = 2;
+        topology.enforcement = crate::TopologyEnforcement::Hard;
+        topology
     });
     cfg.validate().expect("a valid Hard policy");
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
@@ -4329,9 +4337,12 @@ async fn the_elect_route_answers_topology_unsatisfied_under_a_hard_policy() {
 #[cfg(all(feature = "gateway", feature = "consensus"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_gateway_self_vote_carries_this_nodes_locality_into_the_gate() {
-    let hard = || crate::GroupTopologyPolicy {
-        spread_depth: Some(0), spread_min_distinct: 2, enforcement: crate::TopologyEnforcement::Hard,
-        ..crate::GroupTopologyPolicy::default()
+    let hard = || {
+        let mut topology = crate::GroupTopologyPolicy::default();
+        topology.spread_depth = Some(0);
+        topology.spread_min_distinct = 2;
+        topology.enforcement = crate::TopologyEnforcement::Hard;
+        topology
     };
     let (a_port, b_port) = (alloc_port(), alloc_port());
     let (a_id, b_id) = (NodeId::new("127.0.0.1", a_port).unwrap(), NodeId::new("127.0.0.1", b_port).unwrap());

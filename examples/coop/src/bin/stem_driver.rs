@@ -93,8 +93,12 @@ async fn provisioning(agent: Arc<GossipAgent>) -> Result<(), Box<dyn std::error:
         .split(',')
         .filter_map(|kv| kv.split_once('=').map(|(ip, name)| (ip.to_string(), name.to_string())))
         .collect();
-    let ts = TupleSpace::new(Arc::clone(&agent), TupleConfig {
-        namespace: Arc::from("rescue"), role: TupleRole::Primary, persist: false, ..Default::default()
+    let ts = TupleSpace::new(Arc::clone(&agent), {
+        let mut tuples = TupleConfig::default();
+        tuples.namespace = Arc::from("rescue");
+        tuples.role = TupleRole::Primary;
+        tuples.persist = false;
+        tuples
     }).await?;
     assert!(wait_until(60, || agent.peers().len() >= 2).await, "both provider stems must peer with the driver");
     println!("[phase 1] two stem providers peered; seeding {N} donations into lane '{LANE}' — no route/optimize provider exists yet");

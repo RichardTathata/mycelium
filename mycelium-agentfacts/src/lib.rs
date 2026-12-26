@@ -87,14 +87,29 @@ pub struct AgentFacts {
 
 /// Operator-supplied facets the substrate doesn't itself know: the public edge URLs, an optional
 /// jurisdiction/locality string, the publish TTL, and (optionally) the revocation-log head.
-#[derive(Clone, Debug, Default)]
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `FactsOptions::default()` and assign what differs (`docs/guide/deprecations.md` §266).
+#[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct FactsOptions {
     pub endpoints: Vec<String>,
     pub locality:  Option<String>,
+    /// The `max-age` of both routes, the `ttl` this node's document states, and the age past which a field is left off
+    /// the domain board: publish each field again within it. Default [`DEFAULT_TTL_SECS`]. `0` is an empty board.
     pub ttl_secs:  u64,
     /// WS-D / D3: the revocation head from `GossipAgent::revocation_head()`, if the operator wants
     /// to surface it in the federation edge. Decouples this crate from the `compliance` feature.
     pub revocation: Option<RevocationHead>,
+}
+
+/// [`FactsOptions::ttl_secs`]'s default: five minutes.
+pub const DEFAULT_TTL_SECS: u64 = 300;
+
+impl Default for FactsOptions {
+    fn default() -> Self {
+        Self { endpoints: Vec::new(), locality: None, ttl_secs: DEFAULT_TTL_SECS, revocation: None }
+    }
 }
 
 impl AgentFacts {

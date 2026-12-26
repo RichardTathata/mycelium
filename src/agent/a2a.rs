@@ -2224,8 +2224,8 @@ mod tests {
         cfg.bind_port = gossip_port;
         cfg.http_port = Some(http_port);
         cfg.gateway_scoped_tokens = vec![
-            crate::GatewayToken { token: "alice-tok".into(), scopes: vec!["kv:read".into()] },
-            crate::GatewayToken { token: "bob-tok".into(), scopes: vec!["kv:read".into()] },
+            crate::GatewayToken::new("alice-tok", vec!["kv:read".into()]),
+            crate::GatewayToken::new("bob-tok", vec!["kv:read".into()]),
         ];
         let agent = Arc::new(
             GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg)
@@ -2658,8 +2658,8 @@ mod tests {
         cfg.bind_port = gossip_port;
         cfg.http_port = Some(http_port);
         cfg.gateway_scoped_tokens = vec![
-            crate::GatewayToken { token: "alice-tok".into(), scopes: vec!["kv:read".into()] },
-            crate::GatewayToken { token: "bob-tok".into(), scopes: vec!["kv:read".into()] },
+            crate::GatewayToken::new("alice-tok", vec!["kv:read".into()]),
+            crate::GatewayToken::new("bob-tok", vec!["kv:read".into()]),
         ];
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a());
         agent.start().await.unwrap();
@@ -2738,8 +2738,8 @@ mod tests {
         cfg.bind_port = gossip_port;
         cfg.http_port = Some(http_port);
         cfg.gateway_scoped_tokens = vec![
-            crate::GatewayToken { token: "alice-tok".into(), scopes: vec!["kv:read".into()] },
-            crate::GatewayToken { token: "bob-tok".into(), scopes: vec!["kv:read".into()] },
+            crate::GatewayToken::new("alice-tok", vec!["kv:read".into()]),
+            crate::GatewayToken::new("bob-tok", vec!["kv:read".into()]),
         ];
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a());
         agent.start().await.unwrap();

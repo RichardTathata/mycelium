@@ -132,9 +132,9 @@ async fn granted_scopes_are_the_intersection_never_the_wildcard() {
     let http_port = alloc_port();
     let agent = node(Some(http_port), vec![], |c| {
         c.gateway_scoped_tokens = vec![
-            crate::GatewayToken { token: "narrow".into(), scopes: vec!["mcp:invoke".into(), "kv:read".into()] },
-            crate::GatewayToken { token: "root".into(),   scopes: vec!["*".into()] },
-            crate::GatewayToken { token: "kvonly".into(), scopes: vec!["kv:read".into()] },
+            crate::GatewayToken::new("narrow", vec!["mcp:invoke".into(), "kv:read".into()]),
+            crate::GatewayToken::new("root", vec!["*".into()]),
+            crate::GatewayToken::new("kvonly", vec!["kv:read".into()]),
         ];
     });
     agent.start().await.unwrap();
@@ -482,8 +482,8 @@ async fn token_identities_are_qualified_by_the_issuing_gateway() {
     let boot = vec![provider.node_id().clone()];
     let p1 = alloc_port(); let p2 = alloc_port();
     let tokens = |c: &mut GossipConfig| {
-        c.gateway_scoped_tokens = vec![crate::GatewayToken { token: "pos".into(), scopes: vec!["*".into()] }];
-        c.gateway_named_tokens = vec![crate::GatewayNamedToken { name: "ci-bot".into(), token: "named".into(), scopes: vec!["*".into()] }];
+        c.gateway_scoped_tokens = vec![crate::GatewayToken::new("pos", vec!["*".into()])];
+        c.gateway_named_tokens = vec![crate::GatewayNamedToken::new("ci-bot", "named", vec!["*".into()])];
     };
     let g1 = node(Some(p1), boot.clone(), |c| { tokens(c); });
     let g2 = node(Some(p2), boot, |c| { tokens(c); c.gateway_identity_issuer = Some("fleet-gw".into()); });
@@ -640,9 +640,7 @@ async fn every_dispatching_door_carries_the_client_never_the_node() {
 #[tokio::test]
 async fn named_tokens_alone_still_close_the_gateway() {
     let g = node(Some(alloc_port()), vec![], |c| {
-        c.gateway_named_tokens = vec![crate::GatewayNamedToken {
-            name: "ci-bot".into(), token: "named".into(), scopes: vec!["kv:read".into()],
-        }];
+        c.gateway_named_tokens = vec![crate::GatewayNamedToken::new("ci-bot", "named", vec!["kv:read".into()])];
     });
     g.start().await.unwrap();
     let port = g.config().http_port.unwrap();
@@ -672,9 +670,7 @@ async fn named_tokens_alone_still_close_the_gateway() {
 
     // The write's receipt (doc-coverage run 17, code gap 2): a writer sees rung 2, not a bare ok.
     let g = node(Some(alloc_port()), vec![], |c| {
-        c.gateway_named_tokens = vec![crate::GatewayNamedToken {
-            name: "writer".into(), token: "w".into(), scopes: vec!["kv:write".into()],
-        }];
+        c.gateway_named_tokens = vec![crate::GatewayNamedToken::new("writer", "w", vec!["kv:write".into()])];
     });
     g.start().await.unwrap();
     let port = g.config().http_port.unwrap();

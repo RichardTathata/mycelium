@@ -27,12 +27,11 @@ async fn kv_num(agent: &GossipAgent, key: &str) -> Option<u64> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn metrics_keys_reflect_activity() {
     let agent = start_agent(mycelium::test_util::alloc_port()).await;
-    let cfg = TupleConfig {
-        namespace: Arc::from("mon"),
-        role: TupleRole::Primary,
-        cap_refresh: Duration::from_millis(200), // metrics cadence
-        ..Default::default()
-    };
+    let mut cfg = TupleConfig::default();
+    cfg.namespace = Arc::from("mon");
+    cfg.role = TupleRole::Primary;
+    // metrics cadence
+    cfg.cap_refresh = Duration::from_millis(200);
     let ts = TupleSpace::new(Arc::clone(&agent), cfg).await.expect("ts");
 
     // 3 puts, 1 take (left in flight), 1 of the takes acked? No: take one,
@@ -65,13 +64,11 @@ async fn metrics_keys_reflect_activity() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pressure_pheromone_hysteresis() {
     let agent = start_agent(mycelium::test_util::alloc_port()).await;
-    let cfg = TupleConfig {
-        namespace: Arc::from("bp"),
-        role: TupleRole::Primary,
-        high_watermark: 10,
-        cap_refresh: Duration::from_millis(200),
-        ..Default::default()
-    };
+    let mut cfg = TupleConfig::default();
+    cfg.namespace = Arc::from("bp");
+    cfg.role = TupleRole::Primary;
+    cfg.high_watermark = 10;
+    cfg.cap_refresh = Duration::from_millis(200);
     let ts = TupleSpace::new(Arc::clone(&agent), cfg).await.expect("ts");
 
     // Saturate to the watermark; the 11th put must raise.

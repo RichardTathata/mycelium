@@ -273,7 +273,7 @@ async fn dev_publishes_its_certificate_through_the_door_and_signed_is_not_admitt
     let unit = unit_with(&decides(ALEX, ""));
     let a = started_with(&dir, http_port, None, &unit, |cfg| {
         cfg.gateway_consent_principals = consent_table(&["alex"]);
-        cfg.gateway_named_tokens.push(crate::config::GatewayNamedToken { name: "operator".into(), token: "operator-secret".into(), scopes: vec!["identity:write".into()] });
+        cfg.gateway_named_tokens.push(crate::config::GatewayNamedToken::new("operator", "operator-secret", vec!["identity:write".into()]));
     })
     .await;
     let _ = forecaster_key(&a, &dir);

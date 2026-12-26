@@ -89,7 +89,11 @@ fn block_on<T>(f: impl std::future::Future<Output = T>) -> T {
 fn open_store(url: &str) -> Result<mycelium_wasm_host::ObjectStoreFetcher, String> {
     let egress = std::env::var("MYCELIUM_EGRESS_ALLOW_HOSTS")
         .ok()
-        .map(|v| mycelium::EgressPolicy { allow_hosts: v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect() })
+        .map(|v| {
+            let mut egress = mycelium::EgressPolicy::default();
+            egress.allow_hosts = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            egress
+        })
         .unwrap_or_default();
     mycelium_wasm_host::ObjectStoreFetcher::from_url(url, egress)
 }

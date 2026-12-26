@@ -186,7 +186,11 @@ pub fn parse_hosts(hosts: &[String], node_egress: &EgressPolicy) -> Result<Vec<E
 
 /// How much one proxy holds at once (#644's review, finding 5): any local process can connect to it, so a
 /// slow or idle client must not hold it open without end.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `ProxyLimits::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ProxyLimits {
     /// **Authenticated** connections at once — one that has presented the token, counted until it closes, a
     /// `CONNECT` tunnel's for the tunnel's life (#644's round-2 review, N2, N3). An authenticated request past
@@ -222,6 +226,10 @@ impl Default for ProxyLimits {
 }
 
 /// The options a proxy starts with ([`EgressProxy::start`]).
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `ProxyOptions::new(label, decl, node_egress)` and assign what differs (`docs/guide/deprecations.md` §266).
+#[non_exhaustive]
 pub struct ProxyOptions<'a> {
     /// `ns/name` of the activation.
     pub label: String,
@@ -242,6 +250,24 @@ pub struct ProxyOptions<'a> {
     /// The descriptor budget every proxy of the stem shares — `None` for the process-wide one
     /// ([`FdBudget::stem`]); a test injects its own.
     pub fd_budget: Option<Arc<FdBudget>>,
+}
+
+impl<'a> ProxyOptions<'a> {
+    /// A proxy for the activation `label` (`ns/name`), on a free loopback port, with the default limits, no credential
+    /// gate, and the kernel's and the process's own answers for the two injected seams.
+    pub fn new(label: impl Into<String>, decl: &'a EgressDecl, node_egress: &'a EgressPolicy) -> Self {
+        Self {
+            label: label.into(),
+            decl,
+            node_egress,
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            #[cfg(any(feature = "gateway", feature = "llm"))]
+            gate: None,
+            limits: ProxyLimits::default(),
+            peer_uid: None,
+            fd_budget: None,
+        }
+    }
 }
 
 /// The descriptors every egress proxy in this process may hold together — accepted sockets and the upstream

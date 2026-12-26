@@ -53,13 +53,14 @@ async fn main() {
     // Routes must be registered before agent.start().
     let ts = TupleSpace::new(
         Arc::clone(&agent),
-        TupleConfig {
-            namespace: Arc::from(ns.as_str()),
-            role: TupleRole::Primary,
-            persist: true,
-            wal_path: wal.clone(),
-            worker_timeout_secs: inflight,
-            ..Default::default()
+        {
+            let mut tuples = TupleConfig::default();
+            tuples.namespace = Arc::from(ns.as_str());
+            tuples.role = TupleRole::Primary;
+            tuples.persist = true;
+            tuples.wal_path = wal.clone();
+            tuples.worker_timeout_secs = inflight;
+            tuples
         },
     )
     .await

@@ -179,7 +179,11 @@ async fn a_probe_past_its_budget_is_unresolved_and_egress_gates_a_probe() {
 
     // Egress: a gate that does not name the host refuses the probe (and the effect) before the destination.
     mock.state.probes_silent.store(false, std::sync::atomic::Ordering::SeqCst);
-    let gated = Reconciler::open(ledger_path("egress"), destination(&mock), EgressPolicy { allow_hosts: vec!["payments.internal".into()] }).unwrap();
+    let gated = Reconciler::open(ledger_path("egress"), destination(&mock), {
+        let mut egress = EgressPolicy::default();
+        egress.allow_hosts = vec!["payments.internal".into()];
+        egress
+    }).unwrap();
     let reached = mock.reached();
     let ext = idempotent("pay-6", "6");
     assert_eq!(gated.apply(&ext, None).await, Err(ExternalRefusal::EgressDenied { host: "127.0.0.1".into() }));
@@ -194,7 +198,11 @@ async fn a_probe_past_its_budget_is_unresolved_and_egress_gates_a_probe() {
     // while the first is open is refused by name, so the hand-over below is a drop, then an open.
     assert!(matches!(Reconciler::open(&shared, destination(&mock), EgressPolicy::default()), Err(ExternalRefusal::Ledger(why)) if why.contains("owned by another")));
     drop(open);
-    let denying = Reconciler::open(&shared, destination(&mock), EgressPolicy { allow_hosts: vec!["payments.internal".into()] }).unwrap();
+    let denying = Reconciler::open(&shared, destination(&mock), {
+        let mut egress = EgressPolicy::default();
+        egress.allow_hosts = vec!["payments.internal".into()];
+        egress
+    }).unwrap();
     let reached = mock.reached();
     assert_eq!(denying.probe(&lost.effect.operation_id).await, Err(ExternalRefusal::EgressDenied { host: "127.0.0.1".into() }));
     assert_eq!(mock.reached(), reached, "the gate, not the destination, refused the probe");
@@ -270,7 +278,11 @@ async fn the_sqlite_destination_answers_probes_from_its_dedup_row() {
     use mycelium_effects::{ExternalDestination, IdempotencyKey, SqliteDestination};
     let handler: mycelium_effects::sqlite::Handler = Arc::new(|_, _| Ok(()));
     let dest = Arc::new(SqliteDestination::open(ledger_path("sqlite-dest"), "ledger", handler).unwrap());
-    let r = Reconciler::open(ledger_path("sqlite-rec"), Arc::clone(&dest), EgressPolicy { allow_hosts: vec!["nothing".into()] }).unwrap();
+    let r = Reconciler::open(ledger_path("sqlite-rec"), Arc::clone(&dest), {
+        let mut egress = EgressPolicy::default();
+        egress.allow_hosts = vec!["nothing".into()];
+        egress
+    }).unwrap();
     let ext = idempotent("row-1", "1");
     assert_eq!(r.apply(&ext, None).await.unwrap().dedup, DedupOutcome::Fresh, "a local destination is not egress");
     assert_eq!(dest.observe(&IdempotencyKey { scope: "ledger".into(), operation_id: ext.effect.operation_id.clone() }), ProbeAnswer::Done);

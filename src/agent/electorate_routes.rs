@@ -590,14 +590,16 @@ mod tests {
     /// (`22854be5`, whose exception covered the genesis family too): X held a route to P.
     #[tokio::test]
     async fn a_genesis_prepare_under_a_plain_group_opens_no_route() {
-        use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+        use crate::config::{PersistenceConfig, SyncMode};
         use crate::consensus::ConsensusMsg;
         let mut cfg = GossipConfig::default();
         cfg.bind_port = crate::test_util::alloc_port();
-        cfg.persistence = Some(PersistenceConfig {
-            base_path: std::env::temp_dir().join(format!("mycelium-routes-genesis-{}", cfg.bind_port)),
-            sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600,
-            on_unreadable: OnUnreadable::Refuse,
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(std::env::temp_dir().join(format!("mycelium-routes-genesis-{}", cfg.bind_port)));
+            persistence.sync_mode = SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 1_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
         let x = crate::GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg);
         let peers: Vec<NodeId> = (0..10).map(|_| NodeId::new("127.0.0.1", crate::test_util::alloc_port()).unwrap()).collect();

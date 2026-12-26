@@ -88,10 +88,7 @@ async fn node(cfg_edit: impl FnOnce(&mut GossipConfig)) -> (Arc<GossipAgent>, St
     cfg.health_check_max_jitter_ms = 50;
     cfg.gateway_auth_token = Some(TOKEN.into());
     #[cfg(feature = "compliance")]
-    cfg.gateway_scoped_tokens.push(crate::GatewayToken {
-        token: SCOPED.into(),
-        scopes: ["mesh:read", "mesh:write", "mesh:serve", "consensus:write"].iter().map(|s| s.to_string()).collect(),
-    });
+    cfg.gateway_scoped_tokens.push(crate::GatewayToken::new(SCOPED, ["mesh:read", "mesh:write", "mesh:serve", "consensus:write"].iter().map(|s| s.to_string()).collect()));
     cfg_edit(&mut cfg);
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     agent.start().await.unwrap();
@@ -373,7 +370,7 @@ async fn drain(stream: &mut reqwest::Response, within: Duration) -> Vec<Vec<u8>>
 fn scoped(cfg: &mut GossipConfig, scopes: &[&str]) -> &'static str {
     #[cfg(feature = "compliance")]
     {
-        cfg.gateway_scoped_tokens.push(crate::GatewayToken { token: "scoped".into(), scopes: scopes.iter().map(|s| s.to_string()).collect() });
+        cfg.gateway_scoped_tokens.push(crate::GatewayToken::new("scoped", scopes.iter().map(|s| s.to_string()).collect()));
         "scoped"
     }
     #[cfg(not(feature = "compliance"))]

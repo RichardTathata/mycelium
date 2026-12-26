@@ -117,8 +117,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         name: "buffer".into(), gossip_port: p[0], http_port: p[1],
         zone: "hub".into(), bootstrap: vec![], cert_dir: cert_dir.clone(), health_secs: Some(2),
     }).await?;
-    let _buf_ts = TupleSpace::new(Arc::clone(&buffer.agent), TupleConfig {
-        namespace: Arc::clone(&ns), role: TupleRole::Primary, persist: false, ..Default::default()
+    let _buf_ts = TupleSpace::new(Arc::clone(&buffer.agent), {
+        let mut tuples = TupleConfig::default();
+        tuples.namespace = Arc::clone(&ns);
+        tuples.role = TupleRole::Primary;
+        tuples.persist = false;
+        tuples
     }).await?;
     let seed = buffer.gossip_port;
     println!("[buffer] up — tuple-space primary (ns council)");
@@ -135,9 +139,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let a = Arc::clone(a);
         let ns = Arc::clone(&ns);
         async move {
-            TupleSpace::new(a, TupleConfig {
-                namespace: ns, role: TupleRole::Client, persist: false, ..Default::default()
-            }).await
+            TupleSpace::new(a, { let mut tuples = TupleConfig::default(); tuples.namespace = ns; tuples.role = TupleRole::Client; tuples.persist = false; tuples }).await
         }
     };
     let intake_ts = client(&intake.agent).await?;

@@ -1231,7 +1231,7 @@ pub(super) mod tests {
         let id   = NodeId::new("127.0.0.1", port).unwrap();
         let mut cfg = GossipConfig::default();
         cfg.bind_port = port;
-        cfg.egress = crate::EgressPolicy { allow_hosts: vec!["allowed.example".into()] };
+        cfg.egress = { let mut egress = crate::EgressPolicy::default(); egress.allow_hosts = vec!["allowed.example".into()]; egress };
         let agent = Arc::new(GossipAgent::new(id, cfg));
         agent.start().await.unwrap();
 
@@ -1283,7 +1283,7 @@ pub(super) mod tests {
             let port = alloc_port();
             let mut cfg = GossipConfig::default();
             cfg.bind_port = port;
-            cfg.egress = crate::EgressPolicy { allow_hosts: hosts.iter().map(|h| h.to_string()).collect() };
+            cfg.egress = { let mut egress = crate::EgressPolicy::default(); egress.allow_hosts = hosts.iter().map(|h| h.to_string()).collect(); egress };
             let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
             a.start().await.unwrap();
             a
@@ -1331,7 +1331,7 @@ pub(super) mod tests {
         let port = alloc_port();
         let mut cfg = GossipConfig::default();
         cfg.bind_port = port;
-        cfg.egress = crate::EgressPolicy { allow_hosts: vec!["localhost".into()] };
+        cfg.egress = { let mut egress = crate::EgressPolicy::default(); egress.allow_hosts = vec!["localhost".into()]; egress };
         let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
         a.start().await.unwrap();
 
@@ -1466,7 +1466,7 @@ pub(super) mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_tools_withdrawals_reach_the_wal() {
-        use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+        use crate::config::{PersistenceConfig, SyncMode};
         let port = alloc_port();
         let id = NodeId::new("127.0.0.1", port).unwrap();
         let base = std::env::temp_dir().join(format!("mycelium-er11-tools-wal-{port}"));
@@ -1474,9 +1474,12 @@ pub(super) mod tests {
         let dir = base.join(id.to_string()).join("kv");
         let mut cfg = GossipConfig::default();
         cfg.bind_port = port;
-        cfg.persistence = Some(PersistenceConfig {
-            base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000,
-            snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse,
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(base.clone());
+            persistence.sync_mode = SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 1_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
         let key = format!("tools/er11/{id}");
         let a = Arc::new(GossipAgent::new(id.clone(), cfg.clone()));

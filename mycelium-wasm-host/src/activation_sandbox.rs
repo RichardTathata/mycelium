@@ -1394,7 +1394,7 @@ mod tests {
     fn assess_says_unconfined_confined_or_refused() {
         assert_eq!(assess(None), Confinement::Unconfined);
         let foreign = if cfg!(target_os = "macos") { ConfineBackend::Landlock } else { ConfineBackend::Seatbelt };
-        match assess(Some(&ConfineDecl { backend: foreign, ..Default::default() })) {
+        match assess(Some(&{ let mut confine = ConfineDecl::default(); confine.backend = foreign; confine })) {
             Confinement::Refused { reason } => assert!(reason.contains(foreign.as_str()), "{reason}"),
             other => panic!("a foreign backend must be refused: {other:?}"),
         }
@@ -1408,7 +1408,8 @@ mod tests {
         }
         let dir = std::env::temp_dir();
         let placed = dir.join("whatever");
-        let c = ConfineDecl { read: vec!["/nonexistent/models-7f".into()], ..Default::default() };
+        let mut c = ConfineDecl::default();
+        c.read = vec!["/nonexistent/models-7f".into()];
         match prepare(&c, &placed) {
             Err(Refusal::Failed(m)) => assert!(m.contains("/nonexistent/models-7f") && m.contains("must exist"), "{m}"),
             other => panic!("{other:?}"),
@@ -1488,7 +1489,8 @@ mod tests {
             }
             let root = root.canonicalize().unwrap();
             let (out, outside) = (root.join("out"), root.join("outside"));
-            let c = ConfineDecl { write: vec![out.display().to_string()], ..Default::default() };
+            let mut c = ConfineDecl::default();
+            c.write = vec![out.display().to_string()];
             let (o, x, aside) = (out.clone(), outside.clone(), root.join("out.real"));
             PREPARE_STAGE_HOOK.with(|h| {
                 *h.borrow_mut() = Some(Box::new(move |at: &str| {
@@ -1532,11 +1534,9 @@ mod tests {
             let root = root.canonicalize().unwrap();
             std::fs::write(root.join("out/sub/x"), b"inside").unwrap();
             std::fs::write(root.join("outside/x"), b"outside").unwrap();
-            let c = ConfineDecl {
-                write: vec![root.join("out").display().to_string()],
-                read: vec![root.join("out/sub/x").display().to_string()],
-                ..Default::default()
-            };
+            let mut c = ConfineDecl::default();
+            c.write = vec![root.join("out").display().to_string()];
+            c.read = vec![root.join("out/sub/x").display().to_string()];
             let (sub, real, outside) = (root.join("out/sub"), root.join("out/sub.real"), root.join("outside"));
             // Bit i set: a link at stage i; clear: the real directory.
             let toggle = move |link: bool| {
@@ -1590,11 +1590,9 @@ mod tests {
         std::fs::write(root.join("out/sub/m"), b"inside").unwrap();
         std::fs::write(root.join("outside/m"), b"outside").unwrap();
         std::os::unix::fs::symlink("out/sub", root.join("shortcut")).unwrap();
-        let c = ConfineDecl {
-            write: vec![root.join("out").display().to_string(), root.join("shortcut/w").display().to_string()],
-            read: vec![root.join("shortcut/m").display().to_string()],
-            ..Default::default()
-        };
+        let mut c = ConfineDecl::default();
+        c.write = vec![root.join("out").display().to_string(), root.join("shortcut/w").display().to_string()];
+        c.read = vec![root.join("shortcut/m").display().to_string()];
         let placed = root.join("placed/blob");
         let before = prepare(&c, &placed).expect("the plant: an operator shortcut into the root resolves while untouched");
         assert!(before.read.contains(&root.join("out/sub/m")), "{:?}", before.read);
@@ -1656,11 +1654,9 @@ mod tests {
             let _ = std::fs::remove_dir_all(&root);
             panic!("{T}: MYCELIUM_CONFINE_MOUNT_LIVE_REQUIRED is set and this process cannot bind-mount");
         }
-        let c = ConfineDecl {
-            write: vec![root.join("data").display().to_string()],
-            read: vec![root.join("models/current/m").display().to_string()],
-            ..Default::default()
-        };
+        let mut c = ConfineDecl::default();
+        c.write = vec![root.join("data").display().to_string()];
+        c.read = vec![root.join("models/current/m").display().to_string()];
         // What the confined command (write on `data`) can do: repoint `current` through the root.
         std::fs::remove_file(root.join("data/models/current")).unwrap();
         std::os::unix::fs::symlink(root.join("outside"), root.join("data/models/current")).unwrap();
@@ -1689,7 +1685,8 @@ mod tests {
         }
         let root = root.canonicalize().unwrap();
         std::fs::write(root.join("stem/placement/blob"), b"placed").unwrap();
-        let c = ConfineDecl { write: vec![root.join("stem").display().to_string()], ..Default::default() };
+        let mut c = ConfineDecl::default();
+        c.write = vec![root.join("stem").display().to_string()];
         let placed = root.join("stem/placement/blob");
         let before = prepare(&c, &placed).expect("the plant: untouched, the profile resolves");
         assert_eq!(before.read[0], root.join("stem/placement"));
@@ -1730,7 +1727,8 @@ mod tests {
             cases.push(("caf\u{e9}", "cafe\u{301}")); // NFC declared
         }
         for (declared, on_disk) in cases {
-            let c = ConfineDecl { read: vec![root.join(declared).display().to_string()], ..Default::default() };
+            let mut c = ConfineDecl::default();
+            c.read = vec![root.join(declared).display().to_string()];
             let got = prepare(&c, &root.join("placed/blob")).map(|p| p.read);
             let ok = got.as_ref().map(|r| r.iter().any(|p| p.parent() == Some(root.as_path())
                 && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(on_disk) || n == on_disk || (declared != on_disk && n == declared)))).unwrap_or(false);
@@ -1759,7 +1757,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(root.join("wo"), std::fs::Permissions::from_mode(0o200)).unwrap();
         for name in ["fifo", "sock", "wo"] {
-            let c = ConfineDecl { write: vec![root.join(name).display().to_string()], ..Default::default() };
+            let mut c = ConfineDecl::default();
+            c.write = vec![root.join(name).display().to_string()];
             let placed = root.join("placed/blob");
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
@@ -1796,7 +1795,8 @@ mod tests {
         std::fs::write(root.join("models/v1/m"), b"1").unwrap();
         std::fs::write(root.join("models/v2/m"), b"2").unwrap();
         std::os::unix::fs::symlink(root.join("models/v1"), root.join("models/current")).unwrap();
-        let c = ConfineDecl { read: vec![root.join("models/current/m").display().to_string()], ..Default::default() };
+        let mut c = ConfineDecl::default();
+        c.read = vec![root.join("models/current/m").display().to_string()];
         let p = prepare(&c, &root.join("placed/blob")).expect("an operator's ancestor symlink outside every root is allowed");
         assert!(p.read.contains(&root.join("models/v1/m")));
         assert!(p.is_current());
@@ -1826,11 +1826,9 @@ mod tests {
         let root = root.canonicalize().unwrap();
         std::os::unix::fs::symlink(root.join("real"), root.join("alias")).unwrap();
         std::os::unix::fs::symlink(root.join("elsewhere"), root.join("real/out/link")).unwrap();
-        let c = ConfineDecl {
-            write: vec![root.join("real/out").display().to_string()],
-            read: vec![root.join("alias/out/link/models").display().to_string()],
-            ..Default::default()
-        };
+        let mut c = ConfineDecl::default();
+        c.write = vec![root.join("real/out").display().to_string()];
+        c.read = vec![root.join("alias/out/link/models").display().to_string()];
         let got = prepare(&c, &root.join("placed/blob"));
         let _ = std::fs::remove_dir_all(&root);
         match got {

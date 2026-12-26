@@ -12,7 +12,7 @@
 //! before `ready` runs.)
 
 use super::{AgentState, GossipAgent};
-use crate::config::{GossipConfig, OnUnreadable, PersistenceConfig, SyncMode};
+use crate::config::{GossipConfig, PersistenceConfig, SyncMode};
 use crate::node_id::NodeId;
 use crate::test_util::alloc_port;
 use mycelium_core::persistence::OwnershipLock;
@@ -27,7 +27,11 @@ fn fresh(tag: &str) -> PathBuf {
 }
 
 fn persistence(base: &Path) -> PersistenceConfig {
-    PersistenceConfig { base_path: base.to_path_buf(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse }
+    let mut persistence = PersistenceConfig::new(base.to_path_buf());
+    persistence.sync_mode = SyncMode::Flush;
+    persistence.snapshot_wal_threshold = 1_000;
+    persistence.snapshot_interval_secs = 3_600;
+    persistence
 }
 
 fn config(port: u16, persist: Option<&Path>) -> GossipConfig {

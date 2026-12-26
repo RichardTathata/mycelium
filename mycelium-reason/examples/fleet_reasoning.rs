@@ -77,12 +77,7 @@ async fn main() {
     }
 
     // ── (2) Workers A and B bring the model up; the dependency resolves. ──
-    let profile = || ModelProfile {
-        model: "fable-mini".into(),
-        ctx_window: Some(8192),
-        family: Some("fable".into()),
-        extra: Vec::new(),
-    };
+    let profile = || { let mut profile = ModelProfile::new("fable-mini"); profile.ctx_window = Some(8192); profile.family = Some("fable".into()); profile };
     let _reg_a = serve_model(&worker_a, profile(), template(), Arc::new(EchoBackend)).await.unwrap();
     let _reg_b = serve_model(&worker_b, profile(), template(), Arc::new(EchoBackend)).await.unwrap();
     let providers = dep.await_ready(Duration::from_secs(30)).await.unwrap();
@@ -93,7 +88,7 @@ async fn main() {
     trace.resume("fable-mini", 400, &providers);
     let router = InferenceRouter::new(
         Arc::clone(&coord),
-        RouterConfig { call_timeout: Duration::from_secs(3), ..Default::default() },
+        { let mut router_cfg = RouterConfig::default(); router_cfg.call_timeout = Duration::from_secs(3); router_cfg },
     );
     let q = ModelQuery::new("fable-mini");
     let inputs = [

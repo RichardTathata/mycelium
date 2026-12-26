@@ -35,11 +35,12 @@ async fn keyed_join_over_the_gateway() {
     ));
     let ts = TupleSpace::new(
         Arc::clone(&agent),
-        TupleConfig {
-            namespace: Arc::from("join"),
-            role: TupleRole::Primary,
-            cap_refresh: Duration::from_millis(200),
-            ..Default::default()
+        {
+            let mut tuples = TupleConfig::default();
+            tuples.namespace = Arc::from("join");
+            tuples.role = TupleRole::Primary;
+            tuples.cap_refresh = Duration::from_millis(200);
+            tuples
         },
     )
     .await
@@ -117,14 +118,15 @@ async fn primary(ns: &str, wal: Option<&Path>, high_watermark: u32) -> (Arc<Goss
     let agent = start_agent().await;
     let ts = TupleSpace::new(
         Arc::clone(&agent),
-        TupleConfig {
-            namespace: Arc::from(ns),
-            role: TupleRole::Primary,
-            persist: wal.is_some(),
-            wal_path: wal.map(Path::to_path_buf).unwrap_or_default(),
-            high_watermark,
-            cap_refresh: Duration::from_millis(200),
-            ..Default::default()
+        {
+            let mut tuples = TupleConfig::default();
+            tuples.namespace = Arc::from(ns);
+            tuples.role = TupleRole::Primary;
+            tuples.persist = wal.is_some();
+            tuples.wal_path = wal.map(Path::to_path_buf).unwrap_or_default();
+            tuples.high_watermark = high_watermark;
+            tuples.cap_refresh = Duration::from_millis(200);
+            tuples
         },
     )
     .await

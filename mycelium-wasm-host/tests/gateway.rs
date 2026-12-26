@@ -38,8 +38,8 @@ async fn a_signed_entry_reaches_a_second_node_and_the_refusals_are_by_name() {
     cfg_a.bind_port = ga;
     cfg_a.http_port = Some(ha);
     cfg_a.gateway_scoped_tokens = vec![
-        GatewayToken { token: "artpub".into(), scopes: vec!["artifact:publish".into()] },
-        GatewayToken { token: "kvw".into(), scopes: vec!["kv:write".into()] },
+        GatewayToken::new("artpub", vec!["artifact:publish".into()]),
+        GatewayToken::new("kvw", vec!["kv:write".into()]),
     ];
     let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", ga).unwrap(), cfg_a));
     a.with_http_routes(artifact_router_with_bindings(
@@ -133,7 +133,7 @@ async fn a_node_with_no_trusted_publishers_admits_nothing() {
     let mut cfg = GossipConfig::default();
     cfg.bind_port = g;
     cfg.http_port = Some(h);
-    cfg.gateway_scoped_tokens = vec![GatewayToken { token: "artpub".into(), scopes: vec!["artifact:publish".into()] }];
+    cfg.gateway_scoped_tokens = vec![GatewayToken::new("artpub", vec!["artifact:publish".into()])];
     let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", g).unwrap(), cfg));
     a.with_http_routes(artifact_router_with_bindings(Arc::clone(&a), vec![], PublisherBindings::new(), None));
     a.start().await.unwrap();

@@ -111,12 +111,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _librarian = spawn_librarian(
         Arc::clone(&library.agent),
         Arc::clone(&library_src) as Arc<_>,
-        LibrarianConfig {
-            manifest_path: lib_dir.join(MANIFEST_FILE),
-            publisher: publisher_pub,
-            sync_interval: Duration::from_millis(500),
-            manifest_source: None,
-        },
+        LibrarianConfig::new(lib_dir.join(MANIFEST_FILE), publisher_pub, Duration::from_millis(500)),
     );
     println!("[library] librarian up — serving bytes + syncing the manifest into the catalogue");
 

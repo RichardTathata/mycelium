@@ -507,12 +507,12 @@ async fn a_kept_anchor_survives_its_record_hidden_and_an_old_ca_one_is_dropped_a
     let base = fresh_dir("r4");
     let ((ca1, der1), (ca2, der2)) = ca_and_successor(&base);
     let (ia, mut cfg) = node_cfg(&base, "a", &ca1, &ca1.join("ca-cert.pem"), vec![]);
-    cfg.persistence = Some(crate::config::PersistenceConfig {
-        base_path: base.join("persist"),
-        sync_mode: crate::config::SyncMode::Flush,
-        snapshot_wal_threshold: 1_000,
-        snapshot_interval_secs: 3_600,
-        on_unreadable: crate::config::OnUnreadable::Refuse,
+    cfg.persistence = Some({
+        let mut persistence = crate::config::PersistenceConfig::new(base.join("persist"));
+        persistence.sync_mode = crate::config::SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
     });
     let a = started(&ia, &cfg).await;
     let n = NodeId::new("127.0.0.1", alloc_port()).unwrap();
@@ -598,12 +598,12 @@ async fn client_marks_are_re_judged_at_a_change_of_roots() {
     let base = fresh_dir("m4");
     let ((ca1, der1), (ca2, der2)) = ca_and_successor(&base);
     let (ia, mut cfg) = node_cfg(&base, "a", &ca1, &ca1.join("ca-cert.pem"), vec![]);
-    cfg.persistence = Some(crate::config::PersistenceConfig {
-        base_path: base.join("persist"),
-        sync_mode: crate::config::SyncMode::Flush,
-        snapshot_wal_threshold: 1_000,
-        snapshot_interval_secs: 3_600,
-        on_unreadable: crate::config::OnUnreadable::Refuse,
+    cfg.persistence = Some({
+        let mut persistence = crate::config::PersistenceConfig::new(base.join("persist"));
+        persistence.sync_mode = crate::config::SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
     });
     // A pre-upgrade journal entry for E: a mark with no certificate.
     let (e_cert, _) = crate::tls::issue_client_cert(&ca1, "fleet", "elder", &base.join("e")).unwrap();
@@ -830,12 +830,12 @@ async fn a_failed_anchor_append_is_retried_by_a_later_fold() {
     let base = fresh_dir("n2");
     let ((ca1, _), _) = ca_and_successor(&base);
     let (ia, mut cfg) = node_cfg(&base, "a", &ca1, &ca1.join("ca-cert.pem"), vec![]);
-    cfg.persistence = Some(crate::config::PersistenceConfig {
-        base_path: base.join("persist"),
-        sync_mode: crate::config::SyncMode::Flush,
-        snapshot_wal_threshold: 1_000,
-        snapshot_interval_secs: 3_600,
-        on_unreadable: crate::config::OnUnreadable::Refuse,
+    cfg.persistence = Some({
+        let mut persistence = crate::config::PersistenceConfig::new(base.join("persist"));
+        persistence.sync_mode = crate::config::SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
     });
     let a = started(&ia, &cfg).await;
     let ledger = &a.task_ctx.identity_ledger;
@@ -864,12 +864,12 @@ async fn a_dropped_anchor_takes_its_retry_bookkeeping_with_it() {
     let base = fresh_dir("prune");
     let ((ca1, _), _) = two_cas(&base);
     let (ia, mut cfg) = node_cfg(&base, "a", &ca1, &ca1.join("ca-cert.pem"), vec![]);
-    cfg.persistence = Some(crate::config::PersistenceConfig {
-        base_path: base.join("persist"),
-        sync_mode: crate::config::SyncMode::Flush,
-        snapshot_wal_threshold: 1_000,
-        snapshot_interval_secs: 3_600,
-        on_unreadable: crate::config::OnUnreadable::Refuse,
+    cfg.persistence = Some({
+        let mut persistence = crate::config::PersistenceConfig::new(base.join("persist"));
+        persistence.sync_mode = crate::config::SyncMode::Flush;
+        persistence.snapshot_wal_threshold = 1_000;
+        persistence.snapshot_interval_secs = 3_600;
+        persistence
     });
     let a = started(&ia, &cfg).await;
     let ledger = &a.task_ctx.identity_ledger;
@@ -897,13 +897,11 @@ async fn a_dropped_anchor_takes_its_retry_bookkeeping_with_it() {
 }
 
 fn persisted(base: &Path) -> crate::config::PersistenceConfig {
-    crate::config::PersistenceConfig {
-        base_path: base.join("persist"),
-        sync_mode: crate::config::SyncMode::Flush,
-        snapshot_wal_threshold: 1_000,
-        snapshot_interval_secs: 3_600,
-        on_unreadable: crate::config::OnUnreadable::Refuse,
-    }
+    let mut persistence = crate::config::PersistenceConfig::new(base.join("persist"));
+    persistence.sync_mode = crate::config::SyncMode::Flush;
+    persistence.snapshot_wal_threshold = 1_000;
+    persistence.snapshot_interval_secs = 3_600;
+    persistence
 }
 
 /// **The decision of 2026-11-17, on a live node: a long-lived, often-rotated peer does not exhaust the kept-anchor

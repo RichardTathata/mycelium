@@ -199,8 +199,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         zone: "hub".into(), bootstrap: vec![], cert_dir: cert_dir.clone(), health_secs: None,
     }).await?;
     let seed = buffer.gossip_port;
-    let _buf_ts = TupleSpace::new(Arc::clone(&buffer.agent), TupleConfig {
-        namespace: Arc::from("rescue"), role: TupleRole::Primary, persist: false, ..Default::default()
+    let _buf_ts = TupleSpace::new(Arc::clone(&buffer.agent), {
+        let mut tuples = TupleConfig::default();
+        tuples.namespace = Arc::from("rescue");
+        tuples.role = TupleRole::Primary;
+        tuples.persist = false;
+        tuples
     }).await?;
     println!("[buffer] up — tuple-space primary (ns rescue)");
 
@@ -219,11 +223,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(publish_installable(&buffer.agent.kv(), &v1_entry()));
 
     // Wait for the cluster to peer and the tuple-space primary to be resolvable.
-    let seeder_ts = TupleSpace::new(Arc::clone(&seeder.agent), TupleConfig {
-        namespace: Arc::from("rescue"), role: TupleRole::Client, persist: false, ..Default::default()
+    let seeder_ts = TupleSpace::new(Arc::clone(&seeder.agent), {
+        let mut tuples = TupleConfig::default();
+        tuples.namespace = Arc::from("rescue");
+        tuples.role = TupleRole::Client;
+        tuples.persist = false;
+        tuples
     }).await?;
-    let worker_ts = TupleSpace::new(Arc::clone(&worker.agent), TupleConfig {
-        namespace: Arc::from("rescue"), role: TupleRole::Client, persist: false, ..Default::default()
+    let worker_ts = TupleSpace::new(Arc::clone(&worker.agent), {
+        let mut tuples = TupleConfig::default();
+        tuples.namespace = Arc::from("rescue");
+        tuples.role = TupleRole::Client;
+        tuples.persist = false;
+        tuples
     }).await?;
     // Peers + identity keys (TLS: signed frames from a not-yet-known signer are dropped —
     // testing.md's identity-readiness gate; 5 nodes ⇒ 5 sys/identity/ entries everywhere).

@@ -56,14 +56,13 @@ async fn wait_peered(agents: &[&Arc<GossipAgent>]) {
 }
 
 fn bb_cfg(ns: &str, role: BoardRole) -> BoardConfig {
-    BoardConfig {
-        namespace: Arc::from(ns),
-        role,
-        persist: false,
-        cap_refresh: Duration::from_secs(1),
-        claim_timeout_secs: 300,
-        ..Default::default()
-    }
+    let mut board = BoardConfig::default();
+    board.namespace = Arc::from(ns);
+    board.role = role;
+    board.persist = false;
+    board.cap_refresh = Duration::from_secs(1);
+    board.claim_timeout_secs = 300;
+    board
 }
 
 fn surplus() -> BTreeMap<String, String> {
@@ -164,7 +163,7 @@ async fn auto_election_settles_on_one_primary_that_serves() {
 /// tuple-space guard (`secondary_startup_lag_is_not_evaporation`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn secondary_startup_lag_is_not_evaporation() {
-    let fast = |ns: &str, role| BoardConfig { cap_refresh: Duration::from_millis(300), ..bb_cfg(ns, role) };
+    let fast = |ns: &str, role| { let mut board = bb_cfg(ns, role); board.cap_refresh = Duration::from_millis(300); board };
     let (pa, pb) = alloc_two_sorted_ports();
     let a1 = start_agent(pa, None).await;
     let a2 = start_agent(pb, Some(pa)).await;
@@ -195,7 +194,7 @@ async fn secondary_startup_lag_is_not_evaporation() {
 /// `never_seen_primary_promotes_after_orphan_grace`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn never_seen_primary_promotes_after_orphan_grace() {
-    let fast = |ns: &str, role| BoardConfig { cap_refresh: Duration::from_millis(300), ..bb_cfg(ns, role) };
+    let fast = |ns: &str, role| { let mut board = bb_cfg(ns, role); board.cap_refresh = Duration::from_millis(300); board };
     let (pa, pb) = alloc_two_sorted_ports();
     let a1 = start_agent(pa, None).await;
     let a2 = start_agent(pb, Some(pa)).await;
@@ -307,13 +306,12 @@ fn temp_wal(name: &str) -> std::path::PathBuf {
 }
 
 fn persist_cfg(ns: &str, role: BoardRole, wal: &std::path::Path) -> BoardConfig {
-    BoardConfig {
-        persist: true,
-        wal_path: wal.to_path_buf(),
-        checkpoint_every: 1,
-        cap_refresh: Duration::from_millis(500),
-        ..bb_cfg(ns, role)
-    }
+    let mut board = bb_cfg(ns, role);
+    board.persist = true;
+    board.wal_path = wal.to_path_buf();
+    board.checkpoint_every = 1;
+    board.cap_refresh = Duration::from_millis(500);
+    board
 }
 
 fn item(label: &str) -> BTreeMap<String, String> {

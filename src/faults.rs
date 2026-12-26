@@ -218,7 +218,11 @@ pub enum Refused {
 }
 
 /// What to run.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `Options::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct Options {
     /// The classes asked for by name; empty means every class.
     pub classes: Vec<Class>,
@@ -1740,9 +1744,15 @@ mod tests {
     }
 
     fn persisted(dir: &Path) -> GossipConfig {
-        use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+        use crate::config::{PersistenceConfig, SyncMode};
         let mut cfg = GossipConfig::default();
-        cfg.persistence = Some(PersistenceConfig { base_path: dir.join("persist"), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(dir.join("persist"));
+            persistence.sync_mode = SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 1_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
+        });
         cfg
     }
 

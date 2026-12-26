@@ -210,14 +210,16 @@ async fn main() {
     let mut _ts_primary_guard = None;
     if mode == "pull" {
         use mycelium_tuple_space::{TupleConfig, TupleRole, TupleSpace};
-        let mk_cfg = |role: TupleRole| TupleConfig {
-            namespace: Arc::from(TUPLE_NS),
-            role,
-            persist: false,
-            high_watermark: 1_000_000, // open-loop arrivals must never be refused
-            cap_refresh: Duration::from_secs(2),
-            heartbeat_interval: Duration::from_secs(1),
-            ..Default::default()
+        let mk_cfg = |role: TupleRole| {
+            let mut tuples = TupleConfig::default();
+            tuples.namespace = Arc::from(TUPLE_NS);
+            tuples.role = role;
+            tuples.persist = false;
+            // open-loop arrivals must never be refused
+            tuples.high_watermark = 1_000_000;
+            tuples.cap_refresh = Duration::from_secs(2);
+            tuples.heartbeat_interval = Duration::from_secs(1);
+            tuples
         };
         // The primary lives on a DEDICATED node (same topology slot as the
         // broker arm's broker), so client puts and worker takes both cross a

@@ -226,9 +226,9 @@ async fn the_mcp_door_carries_a_client_signature_refuses_an_unsigned_one_and_nee
     let mut cfg = config(&dir, port, Some("fleet"));
     cfg.http_port = Some(http_port);
     cfg.gateway_named_tokens = vec![
-        GatewayNamedToken { name: "forecaster".into(), token: "fc-secret".into(), scopes: vec!["mcp:invoke".into()] },
+        GatewayNamedToken::new("forecaster", "fc-secret", vec!["mcp:invoke".into()]),
         // No certificate on record: unchanged by O3.
-        GatewayNamedToken { name: "auditor".into(), token: "au-secret".into(), scopes: vec!["mcp:invoke".into()] },
+        GatewayNamedToken::new("auditor", "au-secret", vec!["mcp:invoke".into()]),
     ];
     let a = started(cfg).await;
     let k1 = issue_and_publish(&a, &dir, "forecaster", "k1");
@@ -271,7 +271,7 @@ async fn the_mcp_door_carries_a_client_signature_refuses_an_unsigned_one_and_nee
     let (port2, http2) = (alloc_port(), alloc_port());
     let mut cfg2 = config(&dir2, port2, None);
     cfg2.http_port = Some(http2);
-    cfg2.gateway_named_tokens = vec![GatewayNamedToken { name: "forecaster".into(), token: "fc-secret".into(), scopes: vec!["mcp:invoke".into()] }];
+    cfg2.gateway_named_tokens = vec![GatewayNamedToken::new("forecaster", "fc-secret", vec!["mcp:invoke".into()])];
     let b = started(cfg2).await;
     let ran_b = Arc::new(AtomicUsize::new(0));
     let rb = Arc::clone(&ran_b);
@@ -433,7 +433,7 @@ async fn both_a2a_doors_carry_a_client_signature_and_the_skill_sees_it() {
         let (port, http_port) = (alloc_port(), alloc_port());
         let mut cfg = config(dir, port, issuer);
         cfg.http_port = Some(http_port);
-        cfg.gateway_named_tokens = vec![GatewayNamedToken { name: "forecaster".into(), token: "fc-secret".into(), scopes: vec!["kv:read".into()] }];
+        cfg.gateway_named_tokens = vec![GatewayNamedToken::new("forecaster", "fc-secret", vec!["kv:read".into()])];
         let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg).with_a2a());
         (a, http_port)
     };
@@ -562,7 +562,7 @@ async fn door_node(tag: &str, name: &'static str, tls: bool) -> (Arc<GossipAgent
         cfg.tls = None;
     }
     cfg.http_port = Some(http_port);
-    cfg.gateway_named_tokens = vec![GatewayNamedToken { name: "forecaster".into(), token: "fc-secret".into(), scopes: vec!["mcp:invoke".into()] }];
+    cfg.gateway_named_tokens = vec![GatewayNamedToken::new("forecaster", "fc-secret", vec!["mcp:invoke".into()])];
     let a = started(cfg).await;
     let key = tls.then(|| issue_and_publish(&a, &dir, "forecaster", "k1"));
     let ran = Arc::new(AtomicUsize::new(0));
@@ -684,7 +684,7 @@ async fn a_providers_refusal_is_a_failed_task_at_both_a2a_doors_and_on_the_recor
     let (port, http_port) = (alloc_port(), alloc_port());
     let mut cfg = config(&dir, port, Some("fleet"));
     cfg.http_port = Some(http_port);
-    cfg.gateway_named_tokens = vec![GatewayNamedToken { name: "forecaster".into(), token: "fc-secret".into(), scopes: vec!["kv:read".into()] }];
+    cfg.gateway_named_tokens = vec![GatewayNamedToken::new("forecaster", "fc-secret", vec!["kv:read".into()])];
     let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg).with_a2a());
     let journal = dir.join("evidence.log");
     a.with_evidence_journal(EvidenceJournal::open(journal.clone(), EvidenceProfile::Strict).unwrap());

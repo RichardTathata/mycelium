@@ -73,7 +73,7 @@ async fn a_dead_workers_lease_redelivers_and_the_batch_lands_exactly_once() {
     .await;
     let lanes = TupleSpace::new(
         Arc::clone(&agent),
-        TupleConfig { role: TupleRole::Primary, worker_timeout_secs: 1, ..Default::default() },
+        { let mut tuples = TupleConfig::default(); tuples.role = TupleRole::Primary; tuples.worker_timeout_secs = 1; tuples },
     )
     .await
     .unwrap();

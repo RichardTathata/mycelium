@@ -62,21 +62,17 @@ async fn rpc_roundtrip_two_nodes() {
         client_agent.peers()
     );
 
-    let cfg = TupleConfig {
-        namespace: Arc::from("e2e"),
-        role: TupleRole::Primary,
-        ..Default::default()
-    };
+    let mut cfg = TupleConfig::default();
+    cfg.namespace = Arc::from("e2e");
+    cfg.role = TupleRole::Primary;
     let primary = TupleSpace::new(Arc::clone(&primary_agent), cfg)
         .await
         .expect("primary tuple space");
     assert!(primary.is_primary());
 
-    let cfg = TupleConfig {
-        namespace: Arc::from("e2e"),
-        role: TupleRole::Client,
-        ..Default::default()
-    };
+    let mut cfg = TupleConfig::default();
+    cfg.namespace = Arc::from("e2e");
+    cfg.role = TupleRole::Client;
     let client = TupleSpace::new(Arc::clone(&client_agent), cfg)
         .await
         .expect("client tuple space");

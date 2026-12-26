@@ -255,7 +255,11 @@ impl TermRecord {
 
 /// The rules an operator configured. Every field is optional: unset means unlimited, because a
 /// default limit would be this module deciding an operator's governance for them.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `IncumbencyRules::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct IncumbencyRules {
     /// How many terms in a row one holder may serve.
     pub max_consecutive_terms: Option<u32>,

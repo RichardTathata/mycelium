@@ -37,7 +37,11 @@ pub enum WikiRole {
 }
 
 /// Configuration for an agent-backed [`Wiki`].
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `WikiConfig::new(group)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct WikiConfig {
     /// The group this wiki is scoped to (the capability + KV namespace segment).
     pub group:          Arc<str>,
@@ -67,6 +71,10 @@ impl WikiConfig {
 /// [`Reconciler`] (how proposals merge) and the optional semantic [`SemanticLinter`] (LLM
 /// self-consistency). The structural lint is always on and needs no brain. [`Default`] is the no-LLM
 /// curator: append-merge, structural lint only.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `CuratorBrain::default()` and assign what differs (`docs/guide/deprecations.md` §266).
+#[non_exhaustive]
 pub struct CuratorBrain {
     pub reconciler:    Box<dyn Reconciler>,
     pub semantic_lint: Option<Box<dyn SemanticLinter>>,

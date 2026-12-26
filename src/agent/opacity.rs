@@ -718,16 +718,19 @@ mod restart_tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_requirement_declared_before_start_keeps_its_mark() {
-        use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+        use crate::config::{PersistenceConfig, SyncMode};
         let port = crate::test_util::alloc_port();
         let id = NodeId::new("127.0.0.1", port).unwrap();
         let base = std::env::temp_dir().join(format!("mycelium-f1-declared-early-{port}"));
         let _ = std::fs::remove_dir_all(&base);
         let mut cfg = GossipConfig::default();
         cfg.bind_port = port;
-        cfg.persistence = Some(PersistenceConfig {
-            base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000,
-            snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse,
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(base.clone());
+            persistence.sync_mode = SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 1_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
         let a = Arc::new(GossipAgent::new(id.clone(), cfg));
         let _req = a.capabilities().declare_requirement(crate::CapFilter::new("f1", "unwired"), std::time::Duration::from_secs(3600));
@@ -751,7 +754,7 @@ mod restart_tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_restarted_node_does_not_inherit_its_own_opacity_marks() {
-        use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+        use crate::config::{PersistenceConfig, SyncMode};
         let port = crate::test_util::alloc_port();
         let id = NodeId::new("127.0.0.1", port).unwrap();
         let other = NodeId::new("127.0.0.1", 1).unwrap();
@@ -760,9 +763,12 @@ mod restart_tests {
         let dir = base.join(id.to_string()).join("kv");
         let mut cfg = GossipConfig::default();
         cfg.bind_port = port;
-        cfg.persistence = Some(PersistenceConfig {
-            base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000,
-            snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse,
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(base.clone());
+            persistence.sync_mode = SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 1_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
         let mark = || encode_load_state(&LoadState {
             fill_ratio: 1.0, is_opaque: true, written_at_ms: mycelium_core::sim_seam::wall_now_ms(),

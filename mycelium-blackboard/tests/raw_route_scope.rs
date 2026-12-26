@@ -31,7 +31,7 @@ fn post_req(attrs: &[(&str, &str)], payload: &[u8]) -> Vec<u8> {
 }
 
 fn token(name: &str, token: &str, scopes: &[&str]) -> GatewayNamedToken {
-    GatewayNamedToken { name: name.into(), token: token.into(), scopes: scopes.iter().map(|s| s.to_string()).collect() }
+    GatewayNamedToken::new(name, token, scopes.iter().map(|s| s.to_string()).collect())
 }
 
 /// Seen failing first with the gate's table returning `None` for every kind: the `mesh:write`-only raw call answered
@@ -53,7 +53,13 @@ async fn a_board_write_through_a_raw_route_needs_board_write_as_the_boards_own_r
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip).unwrap(), cfg));
     let bb = Blackboard::new(
         Arc::clone(&agent),
-        BoardConfig { namespace: Arc::from("board"), role: BoardRole::Primary, persist: false, ..Default::default() },
+        {
+            let mut board_cfg = BoardConfig::default();
+            board_cfg.namespace = Arc::from("board");
+            board_cfg.role = BoardRole::Primary;
+            board_cfg.persist = false;
+            board_cfg
+        },
     ).await.unwrap();
     agent.with_http_routes(Arc::clone(&bb).http_router());
     agent.start().await.unwrap();

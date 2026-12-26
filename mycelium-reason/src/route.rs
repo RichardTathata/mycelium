@@ -105,8 +105,12 @@ pub mod llm_meta {
 
 /// What a serving node says about its model — the payload of the `llm-meta/{model}` ad.
 /// Attribute names: [`llm_meta`].
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `ModelProfile::new(model)` and assign what differs (`docs/guide/deprecations.md` §266).
 #[cfg(feature = "llm")]
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ModelProfile {
     /// Model id — becomes the capability name in both `llm/{model}` and `llm-meta/{model}`.
     pub model: String,
@@ -268,7 +272,11 @@ pub async fn serve_model(
 // ── Call side (core-only — no feature gate) ───────────────────────────────────
 
 /// Routing policy knobs.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `RouterConfig::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct RouterConfig {
     /// How many candidates to try before giving up (failover depth).
     pub max_attempts: usize,

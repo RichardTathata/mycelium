@@ -56,11 +56,12 @@ async fn poll_until(mut cond: impl FnMut() -> bool, timeout: Duration) -> bool {
 }
 
 fn wcfg(role: WikiRole) -> WikiConfig {
-    WikiConfig {
-        group: "ops".into(), role,
-        cap_refresh: Duration::from_millis(300), drain_interval: Duration::from_millis(150),
-        lint_interval: Duration::from_secs(5),
-    }
+    let mut wiki_cfg = WikiConfig::new("ops");
+    wiki_cfg.role = role;
+    wiki_cfg.cap_refresh = Duration::from_millis(300);
+    wiki_cfg.drain_interval = Duration::from_millis(150);
+    wiki_cfg.lint_interval = Duration::from_secs(5);
+    wiki_cfg
 }
 
 /// Retry the broker handshake past the startup window (curator-ad propagation + handler registration);

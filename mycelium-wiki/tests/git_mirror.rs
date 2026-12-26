@@ -67,7 +67,7 @@ fn one_commit_per_round_pure_document_history_retained() {
     let mirror_dir = tmp.path().join("mirror");
     let mirror = GitMirror::open(
         Arc::clone(&store),
-        GitMirrorConfig { dir: mirror_dir.clone(), ..Default::default() },
+        { let mut mirror_cfg = GitMirrorConfig::default(); mirror_cfg.dir = mirror_dir.clone(); mirror_cfg },
     )
     .unwrap();
 
@@ -121,11 +121,12 @@ fn egress_fail_closed_and_local_remote_roundtrip() {
     // Denied host → refused before any git state exists (fail-closed).
     let denied = GitMirror::open(
         Arc::clone(&store),
-        GitMirrorConfig {
-            dir: tmp.path().join("m-denied"),
-            remote: Some("git@github.com:acme/corpus.git".into()),
-            egress: Some(EgressPolicy { allow_hosts: vec!["git.internal".into()] }),
-            ..Default::default()
+        {
+            let mut mirror_cfg = GitMirrorConfig::default();
+            mirror_cfg.dir = tmp.path().join("m-denied");
+            mirror_cfg.remote = Some("git@github.com:acme/corpus.git".into());
+            mirror_cfg.egress = Some({ let mut egress = EgressPolicy::default(); egress.allow_hosts = vec!["git.internal".into()]; egress });
+            mirror_cfg
         },
     );
     assert!(matches!(denied, Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied));
@@ -136,11 +137,12 @@ fn egress_fail_closed_and_local_remote_roundtrip() {
     git(&remote_dir, &["init", "--bare", "-b", "main"]);
     let mirror = GitMirror::open(
         Arc::clone(&store),
-        GitMirrorConfig {
-            dir: tmp.path().join("m-local"),
-            remote: Some(remote_dir.to_string_lossy().into_owned()),
-            egress: Some(EgressPolicy { allow_hosts: vec!["git.internal".into()] }),
-            ..Default::default()
+        {
+            let mut mirror_cfg = GitMirrorConfig::default();
+            mirror_cfg.dir = tmp.path().join("m-local");
+            mirror_cfg.remote = Some(remote_dir.to_string_lossy().into_owned());
+            mirror_cfg.egress = Some({ let mut egress = EgressPolicy::default(); egress.allow_hosts = vec!["git.internal".into()]; egress });
+            mirror_cfg
         },
     )
     .unwrap();
@@ -169,11 +171,12 @@ fn a_remote_whose_authority_two_parsers_could_read_differently_is_refused() {
     {
         let r = GitMirror::open(
             Arc::clone(&store),
-            GitMirrorConfig {
-                dir: tmp.path().join(format!("m-{i}")),
-                remote: Some(remote.into()),
-                egress: Some(EgressPolicy { allow_hosts: vec!["git.internal".into(), ".git.internal".into()] }),
-                ..Default::default()
+            {
+                let mut mirror_cfg = GitMirrorConfig::default();
+                mirror_cfg.dir = tmp.path().join(format!("m-{i}"));
+                mirror_cfg.remote = Some(remote.into());
+                mirror_cfg.egress = Some({ let mut egress = EgressPolicy::default(); egress.allow_hosts = vec!["git.internal".into(), ".git.internal".into()]; egress });
+                mirror_cfg
             },
         );
         assert!(matches!(&r, Err(e) if e.kind() == std::io::ErrorKind::InvalidInput), "{remote:?} must be refused: {:?}", r.as_ref().err());
@@ -189,7 +192,7 @@ fn sink_failure_is_never_load_bearing() {
     store.write_page("p", &[sec("s1", "H", "body", &[])], &BTreeMap::new()).unwrap();
     let mirror_dir = tmp.path().join("mirror");
     let mirror =
-        GitMirror::open(Arc::clone(&store), GitMirrorConfig { dir: mirror_dir.clone(), ..Default::default() })
+        GitMirror::open(Arc::clone(&store), { let mut mirror_cfg = GitMirrorConfig::default(); mirror_cfg.dir = mirror_dir.clone(); mirror_cfg })
             .unwrap();
     std::fs::remove_dir_all(&mirror_dir).unwrap();
     mirror.round_applied(&round("g", &["p"], 1, &["ivy"])); // must log-and-return, not panic
@@ -206,7 +209,7 @@ fn rebuild_regenerates_from_the_record() {
 
     let mirror_dir = tmp.path().join("mirror");
     let mirror =
-        GitMirror::open(Arc::clone(&store), GitMirrorConfig { dir: mirror_dir.clone(), ..Default::default() })
+        GitMirror::open(Arc::clone(&store), { let mut mirror_cfg = GitMirrorConfig::default(); mirror_cfg.dir = mirror_dir.clone(); mirror_cfg })
             .unwrap();
     // Commit a file the store does NOT back (simulating content erased from the record).
     std::fs::write(mirror_dir.join("erased.md"), "to be shredded").unwrap();

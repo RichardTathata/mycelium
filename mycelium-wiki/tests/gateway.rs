@@ -27,11 +27,11 @@ async fn gateway_propose_apply_read_query_lifecycle() {
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", base).unwrap(), cfg));
 
         let store = Arc::new(FsStore::open(dir.path(), "council").unwrap());
-        let wcfg = WikiConfig {
-            group: "council".into(), role: WikiRole::Curator,
-            cap_refresh: Duration::from_millis(300), drain_interval: Duration::from_millis(100),
-            lint_interval: Duration::from_secs(5),
-        };
+        let mut wcfg = WikiConfig::new("council");
+        wcfg.role = WikiRole::Curator;
+        wcfg.cap_refresh = Duration::from_millis(300);
+        wcfg.drain_interval = Duration::from_millis(100);
+        wcfg.lint_interval = Duration::from_secs(5);
         let wiki = Wiki::new(Arc::clone(&agent), wcfg, store).await;
         agent.with_http_routes(Arc::clone(&wiki).http_router());
         if agent.start().await.is_ok() {
@@ -145,11 +145,11 @@ async fn gateway_ingest_submits_a_reference_and_returns_the_summary() {
         cfg.http_port = Some(http_port);
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", base).unwrap(), cfg));
         let store = Arc::new(FsStore::open(dir.path().join("store"), "council").unwrap());
-        let wcfg = WikiConfig {
-            group: "council".into(), role: WikiRole::Curator,
-            cap_refresh: Duration::from_millis(300), drain_interval: Duration::from_millis(100),
-            lint_interval: Duration::from_secs(5),
-        };
+        let mut wcfg = WikiConfig::new("council");
+        wcfg.role = WikiRole::Curator;
+        wcfg.cap_refresh = Duration::from_millis(300);
+        wcfg.drain_interval = Duration::from_millis(100);
+        wcfg.lint_interval = Duration::from_secs(5);
         let wiki = Wiki::with_brain(
             Arc::clone(&agent), wcfg, Arc::clone(&store),
             CuratorBrain::default().with_batch_source(Arc::new(FsBatchSource::new(&stage))),

@@ -631,15 +631,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("pack");
         std::fs::write(&path, b"bytes").unwrap();
-        let decl = ActivationDecl {
-            ns: "data".into(),
-            name: "pack".into(),
-            command: vec!["true".into()],
-            probe: vec!["false".into()],
-            timeout_secs: Some(5),
-            resolve_artifact_refs: false,
-            confine: None,
-        };
+        let mut decl = ActivationDecl::new("data", "pack", vec!["true".into()]);
+        decl.probe = vec!["false".into()];
+        decl.timeout_secs = Some(5);
         let entry = crate::InstallableEntry::new(mycelium::Capability::new("data", "pack"), crate::ArtifactId::from_bytes([7u8; 32]));
         let watch: WatchList = Default::default();
         let sink = Arc::new(mycelium::decision::DecisionSink::default());
@@ -709,15 +703,11 @@ mod tests {
     }
 
     fn confined(command: Vec<String>, probe: Vec<String>, confine: mycelium::ConfineDecl) -> ActivationDecl {
-        ActivationDecl {
-            ns: "data".into(),
-            name: "pack".into(),
-            command,
-            probe,
-            timeout_secs: Some(10),
-            resolve_artifact_refs: false,
-            confine: Some(confine),
-        }
+        let mut activation = ActivationDecl::new("data", "pack", command);
+        activation.probe = probe;
+        activation.timeout_secs = Some(10);
+        activation.confine = Some(confine);
+        activation
     }
 
     fn pack_entry() -> InstallableEntry {
@@ -745,7 +735,7 @@ mod tests {
         let s = Scene::new("foreign");
         let ran = s.p("placed/ran");
         let foreign = foreign_backend();
-        let decl = confined(sh(&format!("touch {ran}")), Vec::new(), mycelium::ConfineDecl { backend: foreign, ..Default::default() });
+        let decl = confined(sh(&format!("touch {ran}")), Vec::new(), { let mut confine = mycelium::ConfineDecl::default(); confine.backend = foreign; confine });
         let (got, recs) = activate(decl, &s.placed);
         let e = got.expect_err("a profile this platform cannot apply must refuse the activation");
         assert!(e.contains(foreign.as_str()) && e.contains("not run unconfined") && e.contains("data/pack"), "names the backend, the activation and the refusal: {e}");
@@ -764,7 +754,9 @@ mod tests {
             return;
         }
         let s = Scene::new("fs");
-        let profile = mycelium::ConfineDecl { read: vec![s.p("models")], write: vec![s.p("out")], ..Default::default() };
+        let mut profile = mycelium::ConfineDecl::default();
+        profile.read = vec![s.p("models")];
+        profile.write = vec![s.p("out")];
         let run = |cmd: String, probe: Vec<String>| activate(confined(sh(&cmd), probe, profile.clone()), &s.placed).0;
 
         // What the profile names: the placed blob ({path}, in the readable placement directory), a declared
@@ -809,7 +801,7 @@ mod tests {
         let tcp = |port: u16| vec![bash.to_string(), "-c".into(), format!("exec 3<>/dev/tcp/127.0.0.1/{port}")];
         let udp = |port: u16| vec![bash.to_string(), "-c".into(), format!("exec 3<>/dev/udp/127.0.0.1/{port} && echo x >&3")];
         let run = |argv: Vec<String>, connect: Vec<String>| {
-            activate(confined(argv, Vec::new(), mycelium::ConfineDecl { connect, ..Default::default() }), &s.placed).0
+            activate(confined(argv, Vec::new(), { let mut confine = mycelium::ConfineDecl::default(); confine.connect = connect; confine }), &s.placed).0
         };
         // Unconfined, both ports open: the plant that shows the listeners answer.
         assert_eq!(super::run(&tcp(a), Duration::from_secs(5)), Ok(()));
@@ -884,7 +876,9 @@ except OSError as e:
         let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let (a, b) = (open.local_addr().unwrap().port(), other.local_addr().unwrap().port());
-        let profile = mycelium::ConfineDecl { read: vec![python_prefix()], connect: vec![format!("*:{a}")], ..Default::default() };
+        let mut profile = mycelium::ConfineDecl::default();
+        profile.read = vec![python_prefix()];
+        profile.connect = vec![format!("*:{a}")];
         let run_c = |argv: Vec<String>| activate(confined(argv, Vec::new(), profile.clone()), &s.placed).0;
         // The plants: unconfined, each call succeeds; confined, the declared port is still reachable.
         assert_eq!(super::run(&net_probe("listen", 0), Duration::from_secs(10)), Ok(()));
@@ -919,7 +913,8 @@ except OSError as e:
         }
         let s = Scene::new("x32");
         let script = "import ctypes,sys\nlibc=ctypes.CDLL(None,use_errno=True)\nr=libc.syscall(41|0x40000000,1,1,0)\ne=ctypes.get_errno()\nprint(r,e,file=sys.stderr)\nsys.exit(0 if r==-1 and e==13 else 3)\n";
-        let profile = mycelium::ConfineDecl { read: vec![python_prefix()], ..Default::default() };
+        let mut profile = mycelium::ConfineDecl::default();
+        profile.read = vec![python_prefix()];
         let got = activate(confined(vec!["python3".into(), "-I".into(), "-S".into(), "-c".into(), script.into()], Vec::new(), profile), &s.placed).0;
         assert_eq!(got, Ok(()), "an x32 socket(2) is refused with the filter's EACCES");
     }
@@ -970,7 +965,9 @@ except OSError as e:
         std::fs::create_dir_all(s.root.join("placed/models")).unwrap();
         std::fs::write(s.root.join("placed/models/m"), b"declared").unwrap();
         let outside = s.p("outside");
-        let profile = mycelium::ConfineDecl { read: vec!["{dir}/models".into()], write: vec!["{dir}".into()], ..Default::default() };
+        let mut profile = mycelium::ConfineDecl::default();
+        profile.read = vec!["{dir}/models".into()];
+        profile.write = vec!["{dir}".into()];
         // One command: the first run plants the symlink, every later run reads through it.
         let cmd = format!(
             "if [ -e {{dir}}/planted ]; then cat {{dir}}/models/secret; else rm -rf {{dir}}/models && ln -s {outside} {{dir}}/models && touch {{dir}}/planted; fi"
@@ -1001,7 +998,8 @@ except OSError as e:
         }
         let s = Scene::new("recreate");
         let out = s.p("out");
-        let profile = mycelium::ConfineDecl { write: vec![out.clone()], ..Default::default() };
+        let mut profile = mycelium::ConfineDecl::default();
+        profile.write = vec![out.clone()];
         let h = hook(vec![confined(sh(&format!("echo run > {out}/f")), Vec::new(), profile)], Default::default());
         let actx = ActivationCtx { install_token: 1, trace: None };
         assert!(h(&pack_entry(), &s.placed, &actx).is_ok(), "the first run writes");
@@ -1046,7 +1044,9 @@ except OSError as e:
         }
         let s = Scene::new("rotate");
         let (out, model) = (s.p("out"), s.p("models/m"));
-        let profile = mycelium::ConfineDecl { read: vec![model.clone()], write: vec![out.clone()], ..Default::default() };
+        let mut profile = mycelium::ConfineDecl::default();
+        profile.read = vec![model.clone()];
+        profile.write = vec![out.clone()];
         let (w, health, sink) = activate_watched(confined(sh("true"), sh(&format!("cat {model} > {out}/probe")), profile), &s.placed);
         assert!(reprobe_one(&w), "the plant: an unchanged profile re-probes healthy");
 
@@ -1076,7 +1076,8 @@ except OSError as e:
         }
         let s = Scene::new("relink");
         let out = s.p("out");
-        let profile = mycelium::ConfineDecl { write: vec![out.clone()], ..Default::default() };
+        let mut profile = mycelium::ConfineDecl::default();
+        profile.write = vec![out.clone()];
         let (w, health, sink) = activate_watched(confined(sh("true"), sh(&format!("echo ok > {out}/probe")), profile), &s.placed);
         std::fs::rename(&out, s.root.join("out.old")).unwrap();
         std::os::unix::fs::symlink(s.root.join("outside"), &out).unwrap();
@@ -1105,7 +1106,9 @@ except OSError as e:
         let s = Scene::new("swap");
         let out = s.p("out");
         std::fs::create_dir(s.root.join("out/models")).unwrap();
-        let profile = mycelium::ConfineDecl { read: vec![format!("{out}/models")], write: vec![out.clone()], ..Default::default() };
+        let mut profile = mycelium::ConfineDecl::default();
+        profile.read = vec![format!("{out}/models")];
+        profile.write = vec![out.clone()];
         let (w, health, sink) = activate_watched(confined(sh("true"), sh("true"), profile), &s.placed);
         let mut w = w;
         w.decl.probe = sh(&format!("mv {out}/models {out}/models.$$ && mkdir {out}/models"));
@@ -1129,7 +1132,9 @@ except OSError as e:
         let s = Scene::new("swap0");
         let out = s.p("out");
         std::fs::create_dir(s.root.join("out/models")).unwrap();
-        let profile = mycelium::ConfineDecl { read: vec![format!("{out}/models")], write: vec![out.clone()], ..Default::default() };
+        let mut profile = mycelium::ConfineDecl::default();
+        profile.read = vec![format!("{out}/models")];
+        profile.write = vec![out.clone()];
         let probe = sh(&format!("mv {out}/models {out}/models.$$ && mkdir {out}/models"));
         let (got, recs) = activate(confined(sh("true"), probe, profile), &s.placed);
         let e = got.expect_err("an initial probe under a profile that changed under it is not trusted");
@@ -1144,9 +1149,11 @@ except OSError as e:
     async fn one_slow_reprobe_does_not_delay_the_others() {
         let s = Scene::new("concurrent");
         let marker = s.root.join("out/second");
-        let unconfined = |name: &str, probe: Vec<String>| ActivationDecl {
-            ns: "data".into(), name: name.into(), command: vec!["true".into()], probe, timeout_secs: Some(10),
-            resolve_artifact_refs: false, confine: None,
+        let unconfined = |name: &str, probe: Vec<String>| {
+            let mut activation = ActivationDecl::new("data", name, vec!["true".into()]);
+            activation.probe = probe;
+            activation.timeout_secs = Some(10);
+            activation
         };
         let watch: WatchList = Default::default();
         let actx = ActivationCtx { install_token: 1, trace: None };
@@ -1182,13 +1189,14 @@ except OSError as e:
         std::fs::create_dir_all(&seen).unwrap();
         let n = 20;
         let decls: Vec<ActivationDecl> = (0..n)
-            .map(|i| ActivationDecl {
-                ns: "data".into(), name: format!("e{i}"), command: vec!["true".into()], timeout_secs: Some(10),
-                probe: sh(&format!(
+            .map(|i| {
+                let mut activation = ActivationDecl::new("data", format!("e{i}"), vec!["true".into()]);
+                activation.timeout_secs = Some(10);
+                activation.probe = sh(&format!(
                     "[ ! -e {g} ] && exit 0; touch {r}/e{i}; ls {r} | wc -l > {s}/e{i}; sleep 0.4; rm {r}/e{i}",
                     g = gate.display(), r = running.display(), s = seen.display()
-                )),
-                resolve_artifact_refs: false, confine: None,
+                ));
+                activation
             })
             .collect();
         let watch: WatchList = Default::default();
@@ -1230,13 +1238,14 @@ except OSError as e:
         // At activation (`armed` absent) the probe passes at once; armed, it records its start and blocks reading a
         // line from the gate.
         let decls: Vec<ActivationDecl> = (0..n)
-            .map(|i| ActivationDecl {
-                ns: "data".into(), name: format!("e{i}"), command: vec!["true".into()], timeout_secs: Some(10),
-                probe: sh(&format!(
+            .map(|i| {
+                let mut activation = ActivationDecl::new("data", format!("e{i}"), vec!["true".into()]);
+                activation.timeout_secs = Some(10);
+                activation.probe = sh(&format!(
                     "[ -e {a} ] || exit 0; touch {st}/e{i}; read x < {g}; exit 0",
                     a = armed.display(), st = started.display(), g = gate.display()
-                )),
-                resolve_artifact_refs: false, confine: None,
+                ));
+                activation
             })
             .collect();
         let watch: WatchList = Default::default();
@@ -1348,15 +1357,8 @@ except OSError as e:
     /// says `did not finish`, so every timeout was recorded as `command_failed`. Seen failing first.
     #[test]
     fn a_hung_activation_is_recorded_as_a_timeout() {
-        let decl = ActivationDecl {
-            ns: "data".into(),
-            name: "pack".into(),
-            command: sh("sleep 30"),
-            probe: Vec::new(),
-            timeout_secs: Some(1),
-            resolve_artifact_refs: false,
-            confine: None,
-        };
+        let mut decl = ActivationDecl::new("data", "pack", sh("sleep 30"));
+        decl.timeout_secs = Some(1);
         let (got, recs) = activate(decl, Path::new("/nonexistent/pack"));
         assert!(got.is_err());
         assert_eq!(recs, [("prov.activation".to_string(), "command_timed_out".to_string())]);
@@ -1367,15 +1369,8 @@ except OSError as e:
     /// the error (which carries the stderr tail) and recorded `command_timed_out`.
     #[test]
     fn an_exit_that_prints_the_timeout_phrase_is_recorded_as_a_failure() {
-        let decl = ActivationDecl {
-            ns: "data".into(),
-            name: "pack".into(),
-            command: sh(&format!("echo 'step {DID_NOT_FINISH} 5s' >&2; exit 1")),
-            probe: Vec::new(),
-            timeout_secs: Some(30),
-            resolve_artifact_refs: false,
-            confine: None,
-        };
+        let mut decl = ActivationDecl::new("data", "pack", sh(&format!("echo 'step {DID_NOT_FINISH} 5s' >&2; exit 1")));
+        decl.timeout_secs = Some(30);
         let (got, recs) = activate(decl, Path::new("/nonexistent/pack"));
         let e = got.expect_err("the command exited 1");
         assert!(e.contains(DID_NOT_FINISH), "precondition: the error carries the printed phrase: {e}");
@@ -1389,15 +1384,9 @@ except OSError as e:
     fn a_render_io_failure_under_a_path_saying_not_placed_is_a_render_failure() {
         let dir = std::env::temp_dir().join(format!("mycelium-er36-not placed-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let decl = ActivationDecl {
-            ns: "data".into(),
-            name: "pack".into(),
-            command: sh("true"),
-            probe: Vec::new(),
-            timeout_secs: Some(30),
-            resolve_artifact_refs: true,
-            confine: None,
-        };
+        let mut decl = ActivationDecl::new("data", "pack", sh("true"));
+        decl.timeout_secs = Some(30);
+        decl.resolve_artifact_refs = true;
         let (got, recs) = activate(decl, &dir.join("missing"));
         let e = got.expect_err("the placed file is missing");
         assert!(e.contains("not placed"), "precondition: the error names the path: {e}");
@@ -1472,7 +1461,11 @@ except Exception as e:
     }
 
     fn proxied(egress: mycelium::EgressDecl, write: Vec<String>) -> mycelium::ConfineDecl {
-        mycelium::ConfineDecl { read: vec![python_prefix()], write, egress: Some(egress), ..Default::default() }
+        let mut confine = mycelium::ConfineDecl::default();
+        confine.read = vec![python_prefix()];
+        confine.write = write;
+        confine.egress = Some(egress);
+        confine
     }
 
     fn proxy_for_test(label: &str, egress: &mycelium::EgressDecl) -> Arc<crate::EgressProxy> {
@@ -1521,7 +1514,8 @@ except Exception as e:
         }
         let s = Scene::new("egress-host");
         let ((a, at_a), (b, at_b)) = (upstream().await, upstream().await);
-        let egress = mycelium::EgressDecl { hosts: vec![format!("http://127.0.0.1:{a}")], ..Default::default() };
+        let mut egress = mycelium::EgressDecl::default();
+        egress.hosts = vec![format!("http://127.0.0.1:{a}")];
         let proxy = proxy_for_test("data/pack", &egress);
         let confine = proxied(egress, Vec::new());
         let run = |args: Vec<String>| activate_via(egress_hook(egress_probe(&args.iter().map(String::as_str).collect::<Vec<_>>()), confine.clone(), Arc::clone(&proxy)), s.placed.clone());
@@ -1558,7 +1552,8 @@ except Exception as e:
         }
         let s = Scene::new("egress-live");
         let ((a, _), (b, at_b)) = (upstream().await, upstream().await);
-        let egress = mycelium::EgressDecl { hosts: vec![format!("http://127.0.0.1:{a}")], ..Default::default() };
+        let mut egress = mycelium::EgressDecl::default();
+        egress.hosts = vec![format!("http://127.0.0.1:{a}")];
         let proxy = proxy_for_test("data/pack", &egress);
         let port = proxy.port();
         let to_b = format!("http://127.0.0.1:{b}/live");
@@ -1603,16 +1598,16 @@ except Exception as e:
         unsafe { std::env::set_var(VAR, SECRET); }
         let s = Scene::new("egress-cred");
         let ((a, at_a), (b, at_b)) = (upstream().await, upstream().await);
-        let bind = |name: &str, port: u16| mycelium::CredentialBinding {
-            name: name.into(), host: "127.0.0.1".into(), port: Some(port), path_prefix: None,
-            form: mycelium::CredentialForm::Bearer, header: None, username: None,
-            value_env: Some(VAR.into()), value_file: None, allow_plaintext: false,
+        let bind = |name: &str, port: u16| {
+            let mut binding = mycelium::CredentialBinding::new(name, "127.0.0.1", mycelium::CredentialForm::Bearer);
+            binding.port = Some(port);
+            binding.value_env = Some(VAR.into());
+            binding
         };
         let gate = Arc::new(mycelium::EgressCredentials::load(&[bind("model", a), bind("other", b)], &mycelium::EgressPolicy::default()).expect("the gate loads"));
-        let egress = mycelium::EgressDecl {
-            hosts: vec![format!("http://127.0.0.1:{a}"), format!("http://127.0.0.1:{b}")],
-            credentials: vec!["model".into()],
-        };
+        let mut egress = mycelium::EgressDecl::default();
+        egress.hosts = vec![format!("http://127.0.0.1:{a}"), format!("http://127.0.0.1:{b}")];
+        egress.credentials = vec!["model".into()];
         let proxy = Arc::new(
             crate::EgressProxy::start(crate::activation_egress::ProxyOptions {
                 label: "data/pack".into(),
@@ -1668,7 +1663,9 @@ except Exception as e:
         }
         let s = Scene::new("cleared");
         let dump = s.p("out/env");
-        let profile = mycelium::ConfineDecl { write: vec![s.p("out")], env: vec!["MYCELIUM_TEST_PASSED_7F".into()], ..Default::default() };
+        let mut profile = mycelium::ConfineDecl::default();
+        profile.write = vec![s.p("out")];
+        profile.env = vec!["MYCELIUM_TEST_PASSED_7F".into()];
         let got = activate(confined(sh(&format!("env > {dump}")), Vec::new(), profile), &s.placed).0;
         assert_eq!(got, Ok(()));
         let env = std::fs::read_to_string(&dump).unwrap();
@@ -1685,7 +1682,8 @@ except Exception as e:
     async fn a_proxy_that_cannot_start_refuses_the_activation() {
         let s = Scene::new("egress-down");
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let egress = mycelium::EgressDecl { hosts: vec!["https://api.example.com".into()], ..Default::default() };
+        let mut egress = mycelium::EgressDecl::default();
+        egress.hosts = vec!["https://api.example.com".into()];
         let failed = crate::EgressProxy::start(crate::activation_egress::ProxyOptions {
             label: "data/pack".into(),
             decl: &egress,
@@ -1700,7 +1698,7 @@ except Exception as e:
         .expect_err("the address is in use");
         assert!(failed.contains("data/pack") && failed.contains("egress proxy could not start"), "{failed}");
         let ran = s.p("placed/ran");
-        let decl = confined(sh(&format!("touch {ran}")), Vec::new(), mycelium::ConfineDecl { egress: Some(egress), ..Default::default() });
+        let decl = confined(sh(&format!("touch {ran}")), Vec::new(), { let mut confine = mycelium::ConfineDecl::default(); confine.egress = Some(egress); confine });
         let sink = Arc::new(mycelium::decision::DecisionSink::default());
         let actx = ActivationCtx { install_token: 5, trace: Some(Arc::new(TraceCtx { sink: Arc::clone(&sink), node: "n".into(), build: "t".into(), config_digest: "d".into(), profile: None })) };
         let proxies: EgressProxies = Arc::new([(0usize, Err(failed))].into_iter().collect());

@@ -336,18 +336,12 @@ mechanism — persistence is purely local recovery.
 
 ```rust
 use mycelium::{GossipConfig, PersistenceConfig, SyncMode};
-use mycelium::config::OnUnreadable;
-use std::path::PathBuf;
 
 // `GossipConfig` is `#[non_exhaustive]` (deprecations §109): default() plus assignment.
 let mut config = GossipConfig::default();
-config.persistence = Some(PersistenceConfig {
-    base_path:               PathBuf::from("/var/lib/mycelium"),
-    sync_mode:               SyncMode::Async,   // default; Flush for hard durability
-    snapshot_wal_threshold:  10_000,             // default
-    snapshot_interval_secs:  300,                // default
-    on_unreadable:           OnUnreadable::Refuse,
-});
+let mut persistence = PersistenceConfig::new("/var/lib/mycelium"); // the rest defaulted (deprecations §266)
+persistence.sync_mode = SyncMode::Async;   // the default; Flush for hard durability
+config.persistence = Some(persistence);
 ```
 
 `persistence: None` (the default) preserves the previous fully-in-memory behaviour.
@@ -2089,8 +2083,8 @@ for SOC 2 Type II controls evidence and HIPAA §164.312(a)(1) access control req
 
 Enterprise procurement almost universally requires SSO against the organisation's IdP
 before IT security will approve deployment. Shipped as WS4: generic-OIDC JWT validation
-at the gateway. `GossipConfig::oidc = Some(OidcConfig { issuer, audience, group_claim,
-group_scopes, jwks_uri, ..Default::default() })`; the gateway validates the bearer JWT (asymmetric-only alg
+at the gateway. `GossipConfig::oidc` holds an `OidcConfig`, built from `OidcConfig::default()` by assigning `issuer`,
+`audience`, `group_claim`, `group_scopes` and `jwks_uri`; the gateway validates the bearer JWT (asymmetric-only alg
 allowlist, `iss`/`aud`/`exp`, discovery + cached JWKS) and maps IdP groups → gateway
 scopes, feeding the existing WS1 scope gate. Static token auth remains the fallback.
 **One code path** covers Entra/Okta/Auth0/Keycloak — per-vendor differences (issuer,

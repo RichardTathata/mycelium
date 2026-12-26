@@ -68,12 +68,10 @@ grep -a 'MY-KNOWN-VALUE' "$BASE/$NODE_ID/kv/wal.bin" && echo "NOT ENCRYPTED" || 
 reach. It is a **node-local posture, not a coordinator** — set it per node.
 
 ```rust
-cfg.egress = mycelium::EgressPolicy {
-    allow_hosts: vec![
-        "tools.internal".into(),   // exact host
-        ".corp.example".into(),    // ".suffix" → host or any subdomain
-    ],
-};
+cfg.egress.allow_hosts = vec![
+    "tools.internal".into(),   // exact host
+    ".corp.example".into(),    // ".suffix" → host or any subdomain
+];
 ```
 
 In a config file (`GossipConfig::load_from_file`, the `mycelium` binary's `-c`, a stem's `--config`):

@@ -88,12 +88,7 @@ async fn main() {
     let _librarian = spawn_librarian(
         Arc::clone(&seed),
         Arc::clone(&lib) as Arc<_>,
-        LibrarianConfig {
-            manifest_path: lib_dir.join(MANIFEST_FILE),
-            publisher: key.verifying_key().to_bytes(),
-            sync_interval: Duration::from_millis(200),
-            manifest_source: None,
-        },
+        LibrarianConfig::new(lib_dir.join(MANIFEST_FILE), key.verifying_key().to_bytes(), Duration::from_millis(200)),
     );
     // --8<-- [end:library]
     let publisher_hex: String = key
@@ -128,18 +123,17 @@ name = "echo"
     println!("Declaration (demo key; never use in production):\n{units_toml}");
     let units = NodeCapabilityConfig::from_toml_str(&units_toml).unwrap();
     // --8<-- [start:stems]
-    let opts = StemOptions {
-        source: StemSource::Mesh {
-            timeout: Duration::from_secs(5),
-        },
-        tick: Duration::from_millis(300),
-        self_elect_p: 1.0,
-        declare_interval: Duration::from_secs(2),
-        reprobe_every: Duration::from_secs(1),
-        trace: None,
-        stage_dir: None,
-        max_stage_bytes: mycelium_wasm_host::DEFAULT_MAX_STAGE_BYTES,
+    let mut opts = StemOptions::default();
+    opts.source = StemSource::Mesh {
+        timeout: Duration::from_secs(5),
     };
+    opts.tick = Duration::from_millis(300);
+    opts.self_elect_p = 1.0;
+    opts.declare_interval = Duration::from_secs(2);
+    opts.reprobe_every = Duration::from_secs(1);
+    opts.trace = None;
+    opts.stage_dir = None;
+    opts.max_stage_bytes = mycelium_wasm_host::DEFAULT_MAX_STAGE_BYTES;
     let mut fleet: Vec<(Arc<GossipAgent>, Stem)> = Vec::new();
     for _ in 0..3 {
         let a = agent(alloc_port(), Some(seed.node_id().to_socket_addr().port()), Some(&units)).await;
@@ -426,7 +420,7 @@ mod flow {
         /// Register the next stem, and return the decision sink its options carry. The recorder reads the sink
         /// through a tap, which never takes the ring's lock, so recording drops no decision as contended.
         pub fn stem(&mut self, agent: &Arc<GossipAgent>) -> Arc<DecisionSink> {
-            let sink = Arc::new(DecisionSink::new(SinkConfig { max_records: 1 << 16, max_bytes: 64 << 20, ..SinkConfig::default() }));
+            let sink = Arc::new(DecisionSink::new({ let mut bounds = SinkConfig::default(); bounds.max_records = 1 << 16; bounds.max_bytes = 64 << 20; bounds }));
             self.taps.push(sink.tap(MAX_TAP_CAPACITY).expect("a new sink has no tap"));
             self.stems.push((agent.node_id().clone(), Arc::clone(agent)));
             self.catalogue.push(false);
