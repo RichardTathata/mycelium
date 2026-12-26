@@ -1442,17 +1442,8 @@ impl GossipAgent {
                 // can tombstone it. This node keeps its own promise visible: each tick re-asserts it (a no-op while the
                 // store holds this node's value), so a tombstone hides the node for at most one period, not until a
                 // restart.
-                //
-                // Post-360 row E: every envelope this node frames carries an id, so a provider may refuse
-                // an id-less one in this node's name as a replay with the id stripped. The marker is this
-                // node's signed, dated statement, re-asserted so a provider honours it only while it is
-                // fresh; it is never tombstoned — at shutdown it lapses on its own, after this node's last
-                // envelopes can no longer be replayed.
-                #[cfg(feature = "tls")]
-                let id_key: Arc<str> = Arc::from(super::gateway_caller::id_marker_key(&ctx.node_id).as_str());
-                // One ticker for both (ID_MARKER_REFRESH_MS is CALLER_CONTEXT_MARKER_REFRESH_MS, 60 s).
                 let mut ticker = mycelium_core::sim_seam::interval_ms(
-                    "caller-context-markers", super::gateway_caller::marker_refresh_ms(&ctx),
+                    "caller-context-marker", super::gateway_caller::marker_refresh_ms(&ctx),
                     tokio::time::MissedTickBehavior::Skip,
                 );
                 loop {
@@ -1460,10 +1451,6 @@ impl GossipAgent {
                         _ = srx.wait_for(|v| *v) => return,
                         _ = ticker.tick() => {
                             super::gateway_caller::publish_caller_context_marker(&ctx);
-                            #[cfg(feature = "tls")]
-                            if let Some(v) = super::gateway_caller::id_marker_value(&ctx) {
-                                let _ = kv_set(&ctx, Arc::clone(&id_key), v);
-                            }
                         }
                     }
                 }

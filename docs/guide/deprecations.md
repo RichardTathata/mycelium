@@ -215,6 +215,7 @@ the notice.
 | 266 | Rust code outside the defining crate that builds one of the settings types §266 lists with a struct expression, or destructures one without `..` | 3.0.0 | `X::default()`, or `X::new(…)` where a field is required, then assign what differs | **Yes** — `E0639`, or `E0638` for a pattern ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) |
 | 267 | an application that passes `GossipAgent::sign_with_identity`, or a software consent key's `sign`, bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why; the consent key answers `consent_key_envelope` ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
 | 268 | **every fleet with `[tls]`**: its CA, every node's key and certificate, every client's certificate and every consent key; a CA made with another tool; a node that holds a CA's certificate and not its key, without `cert_pem`; a node whose `cert_pem` is not its own; code that calls `mint_ca_at` or `fleet_ca_subject`, or matches `HandshakeRefusal` or `CaCommitError` | 3.0.0 | make a new CA with `mycelium tls ca` and issue everything again under it ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
+| 275 | a fleet with `[tls]` whose gateways and providers run different releases; a dashboard on `caller_envelopes_without_id`; code that matches `CallerError::IdStripped`, reads `GatewayCaller::envelope_id` as an `Option`, or matches the cause `no_envelope_id`; a tool that reads `sys/caller-context-id/` or builds a caller envelope | 3.0.0 | nothing for a fleet upgraded as one; drop the counter; delete the arm; `envelope_id` is a `u64` | **Yes** for the Rust items; no for the counter and the key ([§275](#275-a-caller-envelope-is-one-signature-for-one-provider-in-one-fleet-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -1596,6 +1597,9 @@ as before; a key that never had a certificate record naming its node is not refu
 are); a provisional revocation (of a key whose certificate record has not reached this node) refuses no handshake.
 
 ## 45. A caller envelope is served once, at the provider it was signed for (2.35.0, post-360 plan row E)
+
+> **Since 3.0.0** there is one signature and no marker, and no envelope without an id is accepted:
+> [§275](#275-a-caller-envelope-is-one-signature-for-one-provider-in-one-fleet-300).
 
 **What changes.** A gateway's caller envelope gains three fields: `n`, an id unique per gateway (its HLC at framing);
 `o`, the node it is addressed to; and `sn`, an Ed25519 signature over the v1 fields, `n` and `o` under
@@ -12455,3 +12459,45 @@ what to type.
 - **Code:** `mycelium-core/src/tls/fleet_profile.rs` (`fleet_profile`, `first_fleet_id`), `mycelium-core/src/tls/key_file.rs`
   (`PairKey`), `mycelium-core/src/tls.rs` (`root_profile`, `check_identity_files`, `roots_close_legacy`);
   `src/agent/revocation.rs` (`own_certificate_frame`), `mycelium-core/src/context.rs` (`is_key_revoked`); `src/tls_show.rs`.
+
+## 275. A caller envelope is one signature, for one provider in one fleet (3.0.0)
+
+**What changes.** A gateway's statement of who is calling carried two signatures: `sig`, which named neither a provider nor
+the envelope's id, and `sn`, which did. A provider accepted the first alone from a gateway whose `sys/caller-context-id/`
+marker it did not hold. Now there is one.
+
+- **`sig` is `call/envelope` in the [signing envelope](../reference/signatures.md#what-a-caller-envelope-signs)**, over the
+  principal, the gateway, the scopes, the issue time, the payload's digest, the envelope's id and the provider it is
+  addressed to, in the gateway's fleet. `sn` and `k`, the signer's key, are gone: the signature says which key made it.
+- **An envelope without its id or its target is refused** as `malformed`. No form without them is accepted from anyone, so
+  `CallerError::IdStripped` (`id_stripped`) and the count `caller_envelopes_without_id` are gone.
+- **One made in another fleet is refused** as `bad_signature`, also where the same key and node name are used in both.
+- **The marker `sys/caller-context-id/{node}` is neither written nor read.** `sys/caller-context/{node}` stays.
+- **`so`, the signature over an OIDC user's exchanged token, is `call/exchanged-token`**, over what it covered before. The
+  codes `ot_unsigned` and `ot_signature_malformed` stay.
+- **`GatewayCaller::envelope_id` is a `u64`**, and the cause `no_envelope_id` of a `call:` mandate's refusal is gone:
+  there are nine.
+
+What a provider refuses as before: an envelope made for another provider (`misaddressed`) and one received twice
+(`replayed`), both unanswered and counted in `caller_envelopes_replayed`; one too old or too far ahead (`stale`); one by a
+key it does not trust for the gateway (`unknown_signer`). A mesh without `[tls]` signs nothing and keeps no window.
+
+**Two answers change with it.** A call a provider refuses `unknown_signer` is sent again, the same envelope, for at most 1.5 s
+and within the call's timeout: a provider that has just joined may not know the gateway's key yet (#753). One that never
+trusts it, as for a revoked key, is refused that much later than before. And `POST /gateway/rpc/serve/{kind}` answers a call whose
+caller context it refuses, as `rpc_rx` does (`{"error":"caller context refused: …","reason":…}`); the caller waited out its
+timeout before. Replays stay unanswered.
+
+**Why.** A signature that names no provider is good at each of them. Whether a provider asked for the other rested on a
+marker any member could delete. With one form there is nothing to fall back to.
+
+**Who is affected.** Nobody who upgrades a fleet as one, which 3.0 asks for: a 2.x gateway and a 3.0 provider refuse each
+other's envelopes. Clients and both SDKs are not affected: a client's own signature (`cs`, `cn`) is not changed by this entry.
+
+**Will the compiler tell me?** **Yes** for `IdStripped` and `envelope_id`. **No** for the counter, the KV key and the two codes.
+
+- ***Check:*** `caller_envelopes_replayed` on `GET /stats` stays where it was. In this repository,
+  `cargo test --lib --features tls,metrics,a2a,llm -- a_caller_envelope_is_for_one_provider_and_one_fleet
+  every_field_of_the_statement_is_signed_for_one_provider_in_one_fleet a_gateways_keys_are_read_once a_gateways_first_call
+  a_call_refused_for_an_unknown_signer`.
+- **Code:** `src/agent/gateway_caller.rs` (`envelope_payload`, `attest`, `verify_at`, `GatewayKeys`, `call_until_known`).

@@ -5,8 +5,9 @@ inside the signed bytes. A signature made for one kind of record, one fleet or o
 is the format. The code is [`mycelium-core/src/sig.rs`](../../mycelium-core/src/sig.rs); where the two differ, the code
 is right.
 
-> **Not built yet.** No record of the substrate is signed in this form. Each kind moves to it in a change of its own, and
-> until then is signed as before. What an application can use today is [`sign_app`](#an-applications-own-data). The
+> **Not built yet for most records.** A gateway's [caller envelope](#what-a-caller-envelope-signs) is signed in this form,
+> and an application's own data with [`sign_app`](#an-applications-own-data). Each other kind moves to it in a change of its
+> own, and until then is signed as before. The
 > places that still sign by hand are listed in
 > [`scripts/signature-sites-baseline.txt`](../../scripts/signature-sites-baseline.txt).
 
@@ -162,6 +163,21 @@ fleet does not compile.
 Set aside for records that do not exist in this form, and signable by nothing: `kv/entry`, `mesh/message`,
 `mesh/bulk-ticket`, `swim/datagram`, `group/join`, `grant/request`, `catalogue/withdrawal`, `operator/setting`,
 `audit/anchor`.
+
+## What a caller envelope signs
+
+A gateway's statement of whose call it carries. `text` is a `u32` length and UTF-8 bytes; integers are little-endian.
+
+`call/envelope`: `text` principal ‖ `text` gateway node ‖ `u32` count of scopes ‖ each scope as `text` ‖ `u64` issue time in
+ms ‖ SHA-256 of the application payload (32) ‖ `u64` id ‖ `text` target node.
+
+`call/exchanged-token`, beside it when the call carries an OIDC user's exchanged token: `u64` id ‖ `text` target node ‖
+SHA-256 of the token (32).
+
+The verifier takes the keys it trusts for the gateway node, which must be the frame's sender, and its own fleet. It refuses a
+target that is not itself, an issue time outside its window, and an id it has seen from that gateway at that time. What the
+envelope carries and this does not cover proves itself: a mandate, the client's own signature. The kind of call and the
+resource it claims are not covered.
 
 ## An application's own data
 

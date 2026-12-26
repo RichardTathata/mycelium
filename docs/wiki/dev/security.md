@@ -62,8 +62,8 @@ Four layers, all additive/opt-in (`src/agent/rbac.rs`, gateway middleware in
    `rpc/call`, `scatter`, `emit_reliable`, `llm/*`) ran as the **node**, so layer 2's
    `authorized_callers` saw the gateway and never the client. Now the auth layer constructs a
    `GatewayCaller` (principal `oidc:{sub}` / `token:#{i}` / `token:legacy` / `anonymous` · `via`
-   = this node · `scopes` = credential ∩ route, never `*`) and the node attests it (Ed25519 over
-   `principal ‖ via ‖ scopes ‖ issued_at ‖ sha256(payload)` under `tls`); it rides inside the
+   = this node · `scopes` = credential ∩ route, never `*`) and the node attests it (under `tls`, one signature, `call/envelope`, over
+   `principal ‖ via ‖ scopes ‖ issued_at ‖ sha256(payload) ‖ id ‖ target`); it rides inside the
    RPC payload after the nonce (**wire v12 unchanged**), `RpcRequest::payload()` strips it, and
    the provider verifies `via == sender` + the signer against the keys it knows for `via`.
    Providers authorise with **`request_authorized`** (a client by *principal* — listing the
@@ -133,8 +133,15 @@ Human-operator auth, not agent identity.
 ## The signing envelope: one place signs, one place verifies (2026-12-26)
 
 `mycelium-core/src/sig.rs` builds the signed bytes, signs and verifies; format, registry and refusal names:
-`docs/reference/signatures.md`. **No record is signed in it yet**: every other section of this page describes today's
-signatures, each converted by a later change. The rules a conversion keeps:
+`docs/reference/signatures.md`. **Converted so far: the caller envelope** (`call/envelope`, `call/exchanged-token`). The other
+sections of this page describe signatures a later change converts. The rules a conversion keeps:
+
+- **One form, and nothing that says whether to ask for it.** The caller envelope had a second signature without a target, for
+  providers of an older release, and a provider asked for the full one only where it held the gateway's marker. A member that
+  deleted the marker brought the weak form back. A rule that turns on the presence of a record any member can delete fails
+  open; the marker is gone with the form it guarded.
+- **Keep the keys read for an author, and compare with the keys trusted now at each use** (`GatewayKeys` in
+  `src/agent/gateway_caller.rs`): the cache saves the reading and holds no trust.
 
 - **A caller names a domain, never a suite.** `Domain<S>` holds both, and `S` (`Fleet`, `Origin`, `Unscoped`) decides
   what the caller must state, so a missing fleet id does not compile. The wrong *constant* does: each converted
@@ -310,6 +317,11 @@ nobody has met. Audit verification still reads the history set.
   unknown signer is not sent again and comes only with the next state pull, 30 s at the defaults, and a record judged by the
   identity watcher alone loses to the frame right behind it. A lane needs the record as well: a call can leave on one before any
   data connection is up, and was refused `unknown_signer`.
+- **A record handed over on each connection does not reach a call that crosses a third node.** A provider that joins through a hub
+  is known to the gateway before it has pulled the gateway's record: half the first calls were refused (#753). The gateway sends the
+  same envelope again (`gateway_caller::call_until_known`). **Resend the signed bytes, never a new envelope**: the replay window
+  then makes "at most once" the provider's fact, whatever the first answer claimed, and a copy that is not answered is *unknown*.
+  An answer of "refused, nothing ran" is only given when the last copy was refused, or never left.
 - **A record that is new to a node is passed on, and no other** (`connection::pass_record_on`): straight onto each peer's connection
   queue, so it is ahead of the writes behind it, which go through the shards. With the record kept at the direct peer, a joiner's
   first write reached the rest of the fleet up to 31 s late in 3 of 25 runs. "New" is that applying it changed the store, so a

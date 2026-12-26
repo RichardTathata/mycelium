@@ -272,7 +272,7 @@ where
         // while the provider's checks run, and `serve_mcp_call` drops the call then.
         #[cfg(feature = "gateway")]
         let envelope_id = match &principal {
-            RequestPrincipal::Client(c) => c.envelope_id,
+            RequestPrincipal::Client(c) => Some(c.envelope_id),
             RequestPrincipal::Node(_) => None,
         };
         #[cfg(feature = "gateway")]

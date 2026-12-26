@@ -331,10 +331,9 @@ its clients**. A context that fails verification is a denial, never a fall-back 
 as the node. One thing, three names: this guide says **gateway caller**; the code also says **caller
 context** for the same value, and **caller envelope** for its form on the wire — the
 `GatewayCaller` framed into the RPC payload. Under `tls` the envelope is signed by the gateway's
-identity key; without `tls` it is unsigned, and carried exactly as strong as the frame's sender. Either
-way a provider refuses one issued more than 300 s plus the node's clock-drift bound ago. That a provider
-admits each signed envelope only once (per gateway, issue time and id) is post-360 row E's nonce
-cache, 2.35.0 (`src/agent/gateway_caller.rs`). The caller envelope is not the **action envelope** below: the caller
+identity key, for one provider in its fleet; without `tls` it is unsigned, and carried exactly as strong as the frame's sender. Either
+way a provider refuses one issued more than 300 s plus the node's clock-drift bound ago, and
+admits each signed envelope only once, per gateway, issue time and id (`src/agent/gateway_caller.rs`). The caller envelope is not the **action envelope** below: the caller
 envelope tells a provider who called; the action envelope is what an enforcement point hands its
 evaluator. → [09 · Security](09-security.md), [`operations/rbac.md`](../operations/rbac.md).
 
@@ -523,7 +522,7 @@ runtime facts it does not read ([`wire_check.rs`](../../src/wire_check.rs)).
 | <a id="decision-trace"></a>Decision trace | native | a bounded record of what each instrumented decision point read, how it ended and why — off unless attached, changes no decision, never waits; `decisions.jsonl` + `coverage.json` in a bundle, read with `mycelium explain` | guide 19 § reading what a node decided |
 | <a id="assessment"></a>Claim / observation / assessment | native | an assertion · a report · a *judgement with an author*. Only assessments count as evidence, and not one's own | `design/knowledge-layer.md` |
 | <a id="context-selection"></a>Context selection · condensation | native | knowledge records chosen for a run and never blended (decision D14): each keeps its issuer, attribution, standing and the reader's verdict for its subject, and sits in one class; read through a mandate that enumerates `knowledge.read`, inside its window, a record readable only when its subject lies under the scope and every record it was derived from is readable (and verified, by default), verdicts computed over the admitted records whose standing is current. A **condensation** is a new claim signed by its own issuer, linked by `DerivedFrom` to every source, filed under the one subject all its sources are about, its sources in one class, none retracted or expired (adopter-surface Y1) | [feature page](../features/context-selection.md) |
-| <a id="gateway-caller"></a>Gateway caller (caller context, caller envelope) | native | the verified client principal a provider sees behind a gateway call (`GatewayCaller`, item 7); *caller context* is the same value, *caller envelope* its wire form — signed under `tls` (unsigned without it) and refused past 300 s plus the drift bound; a signed envelope admitted once only (post-360 row E's nonce cache, 2.35.0). Not the action envelope | `docs/operations/rbac.md` §7 |
+| <a id="gateway-caller"></a>Gateway caller (caller context, caller envelope) | native | the verified client principal a provider sees behind a gateway call (`GatewayCaller`, item 7); *caller context* is the same value, *caller envelope* its wire form — signed under `tls` (unsigned without it) and refused past 300 s plus the drift bound; a signed envelope admitted once only, at the provider it was made for. Not the action envelope | `docs/operations/rbac.md` §7 |
 | <a id="action-envelope"></a>Action envelope | native | who is asking to do what, to which resource, with which arguments — assembled only by the enforcement point from verified facts (AE0) | `design/action-envelope-ae0.md` |
 | <a id="evaluator"></a>Evaluator · permit / deny / indeterminate | native | a replaceable, deterministic decision over an envelope + authority facts; indeterminate is never permit; the secure profile refuses on it | `design/action-envelope-ae0.md` |
 | <a id="policy-revision"></a>Policy revision · coverage · deployment report | native | the digest of the policy actually evaluated; the routes an enforcement point does not see (`coverage.complete: false`); attributable testimony about activation, never proof of coverage | `design/action-envelope-ae0.md` |

@@ -94,7 +94,7 @@ impl ServiceHandle {
             Some(resource),
         )
         .ok_or(RpcError::ContextTooLarge)?;
-        super::rpc::rpc_call_framed(&self.ctx, target, kind.into(), framed, timeout).await
+        super::gateway_caller::call_until_known(&self.ctx, target, kind.into(), framed, timeout).await
     }
 
     /// [`rpc_call`](Self::rpc_call) **on a gateway client's behalf** — the one dispatch every

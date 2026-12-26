@@ -6,7 +6,8 @@ One form for a signature. The signed bytes say what kind of record it is, which 
 so a signature made for one purpose is refused for every other. An application can sign its own data with a node's
 identity key in this form, under a name of its own.
 
-**Not built yet:** no record of the substrate is signed in it. Each kind moves over in a change of its own.
+A gateway's statement of who is calling is signed in it ([gateway caller identity](gateway-caller-identity.md)). **Not built
+yet:** every other record of the substrate moves over in a change of its own.
 
 ## When to use it, and when not
 

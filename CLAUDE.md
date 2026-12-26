@@ -199,8 +199,7 @@ is the state of play).
   electorate founding on each member's own consent (O16; step 1 *buildable* since the decision of 2026-12-22: a node's
   own vote reads its own journal, a signed copy at `sys/grp-consent/{node}/{group}` for others; step 2 in design), a bounded cancel answer (O17, built in
   v2.44.0, not yet closed on evidence), `PEER_WRITE_STALL_DEFAULT_MS` re-measured (O18,
-  buildable). Beside them, issue #753: a bounded retry for `unknown_signer`
-  (`docs/operations/what-is-proven.md`).
+  buildable).
 
 **Open elsewhere:**
 - **Adopter surface:** Y9 is paused until a cloud credential is held; each row's stated *not built* items are in the

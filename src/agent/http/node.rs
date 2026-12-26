@@ -325,11 +325,9 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             .collect::<serde_json::Map<String, serde_json::Value>>().into();
         body["consensus_split_commits_evicted"] = json!(s.commits_evicted());
     }
-    // Post-360 row E: signed caller envelopes accepted without an id (a pre-row-E gateway's — the
-    // one-release window; `deprecations.md` §45), and envelopes dropped as replays.
+    // Post-360 row E: caller envelopes dropped as replays.
     {
         let r = &ctx.agent_ctx.caller_replay;
-        body["caller_envelopes_without_id"] = json!(r.without_id.load(std::sync::atomic::Ordering::Relaxed));
         body["caller_envelopes_replayed"] = json!(r.replayed.load(std::sync::atomic::Ordering::Relaxed));
         // #974: gateway-hosted calls dropped unanswered because no dispatcher waits for them.
         body["gateway_hosted_calls_dropped"] = json!(ctx.agent_ctx.gateway_hosted_dropped.load(std::sync::atomic::Ordering::Relaxed));

@@ -1025,7 +1025,7 @@ async fn the_worst_case_envelope_fits_the_cap_and_its_bytes_are_stated() {
     let always_fits = MAX_ENVELOPE_BYTES - (most - ot.len());
     let never_fits = MAX_ENVELOPE_BYTES - (least - ot.len()) + 1;
     eprintln!(
-        "i4-pr4 exit 18, the worst-case envelope: at most {most} B of the {MAX_ENVELOPE_BYTES} B cap (this frame {len} B, at least {least} B: two signatures are JSON arrays of decimals) — ot {} B (so {} B), slot 1 (m, a client's grant) {} B, cs {} B, cn {} B, r {} B, slot 2 (cm) {} B of which its checkpoint {} B; the rest (p, via, s, t, k, sig, n, o, sn) {} B. An ot of up to {always_fits} B fits whatever the signatures; one of {never_fits} B never does.",
+        "i4-pr4 exit 18, the worst-case envelope: at most {most} B of the {MAX_ENVELOPE_BYTES} B cap (this frame {len} B, at least {least} B: two signatures are JSON arrays of decimals) — ot {} B (so {} B), slot 1 (m, a client's grant) {} B, cs {} B, cn {} B, r {} B, slot 2 (cm) {} B of which its checkpoint {} B; the rest (p, via, s, t, n, o, sig) {} B. An ot of up to {always_fits} B fits whatever the signatures; one of {never_fits} B never does.",
         field("ot"), field("so"), field("m"), field("cs"), field("cn"), field("r"), field("cm"), serde_json::to_vec(&env["cm"]["checkpoint"]).unwrap().len(),
         len - ["ot", "so", "m", "cs", "cn", "r", "cm"].iter().map(|k| field(k)).sum::<usize>(),
     );

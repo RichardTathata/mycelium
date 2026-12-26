@@ -652,3 +652,112 @@ async fn a_new_record_is_passed_on_ahead_of_the_writes_behind_it() {
     assert!(met && known && at_r && at_c, "setup: {met} {known} {at_r} {at_c}");
     assert!(took < Duration::from_secs(4) && trusted, "LATE: X's first writes reached C after {took:?}");
 }
+
+/// Serve `kind` at `p`: each call that passes the receive boundary is counted and answered with `answer`.
+#[cfg(feature = "gateway")]
+fn serve_counted(p: &GossipAgent, kind: &'static str, answer: &'static [u8]) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    let ran = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (counted, ctx, mut rx) = (std::sync::Arc::clone(&ran), std::sync::Arc::clone(&p.task_ctx), p.service().rpc_rx(kind));
+    tokio::spawn(async move {
+        while let Some(req) = rx.recv().await {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            super::rpc::rpc_respond_ctx(&ctx, &req, bytes::Bytes::from_static(answer));
+        }
+    });
+    ran
+}
+
+/// A call by `g` for alice, as every door that dispatches makes it: what came back, or the error's name.
+#[cfg(feature = "gateway")]
+async fn call_for_alice(g: &GossipAgent, to: &NodeId, kind: &'static str, within: Duration) -> String {
+    let alice = super::gateway_caller::ResolvedPrincipal { principal: "oidc:idp/alice".into(), scopes: vec![], subject_token: None };
+    match super::gateway_caller::gateway_rpc_call(&g.task_ctx, Some(&alice), to.clone(), kind.into(), bytes::Bytes::from_static(b"go"), within).await {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) => format!("{e:?}"),
+    }
+}
+
+/// **A gateway's first call to a provider that has just joined is served** (#753). The provider joins through a third node,
+/// and the gateway calls the moment it knows it for one it may send to: the call can cross the third node before the
+/// provider has pulled the gateway's certificate record.
+///
+/// Seen failing first: refused `unknown_signer` in about half the rounds.
+#[cfg(feature = "gateway")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gateways_first_call_to_a_provider_that_has_just_joined_is_served() {
+    let dir = fresh("first-call");
+    let mk = |boot: Vec<NodeId>| {
+        let (id, mut cfg) = over(&dir.join("tls"));
+        cfg.bootstrap_peers = boot;
+        cfg.reconnect_backoff_secs = 1;
+        (id.clone(), GossipAgent::new(id, cfg))
+    };
+    let (ir, r) = mk(vec![]);
+    let (_, g) = mk(vec![ir.clone()]);
+    r.start().await.unwrap();
+    g.start().await.unwrap();
+    let met = within(20, || r.connected_peers().contains(g.node_id()) && g.connected_peers().contains(&ir)).await;
+    let mut answers = Vec::new();
+    let mut joined = Vec::new();
+    for _ in 0..6 {
+        let (ip, p) = mk(vec![ir.clone()]);
+        let ran = serve_counted(&p, "first.call", b"served");
+        p.start().await.unwrap();
+        let known = within(20, || super::gateway_caller::gateway_sends_to(&g.task_ctx, &ip)).await;
+        let answer = call_for_alice(&g, &ip, "first.call", Duration::from_secs(20)).await;
+        answers.push((known, answer, ran.load(std::sync::atomic::Ordering::SeqCst)));
+        joined.push(p);
+    }
+    for n in joined.into_iter().chain([g, r]) {
+        n.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(met, "setup");
+    assert_eq!(answers, vec![(true, "served".to_string(), 1); 6]);
+}
+
+/// **What sending a call again may do, and what it may not** (#753). A provider that comes to trust the gateway's key a
+/// moment later serves the call, once. One that never does, as for a key the gateway revoked, refuses it still, soon, and
+/// runs nothing. And a handler that **ran** the call and answers with the refusal's own bytes does not get it twice: the
+/// same signed envelope is sent again, which a provider admits once, and the gateway answers that it does not know.
+///
+/// Seen failing first: the first was refused.
+#[cfg(feature = "gateway")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_refused_for_an_unknown_signer_is_sent_again_and_never_run_twice() {
+    use std::sync::atomic::Ordering::SeqCst;
+    const REFUSAL: &[u8] = br#"{"error":"caller context refused: caller context signer is not a trusted key for the gateway","reason":"unknown_signer"}"#;
+    let dir = fresh("sent-again");
+    let [(ig, g), (ip, p)] = pair(&dir, false);
+    let (ran, forged) = (serve_counted(&p, "late.key", b"served"), serve_counted(&p, "forged.refusal", REFUSAL));
+    g.start().await.unwrap();
+    p.start().await.unwrap();
+    let met = within(20, || super::gateway_caller::gateway_sends_to(&g.task_ctx, &ip) && !p.trusted_identity_keys(&ig).is_empty()
+        && g.connected_peers().contains(&ip)).await;
+    let distrust = || p.task_ctx.key_standing.set(&ig, mycelium_core::removal::NodeStanding { anchored: Some(Default::default()), revoked: Default::default(), counted: Default::default() });
+
+    g.task_ctx.identity_ledger.withhold_record.store(true, SeqCst);
+    distrust();
+    let learns = async {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        super::revocation::refresh_through_for_test(&p.task_ctx);
+    };
+    let (late, ()) = tokio::join!(call_for_alice(&g, &ip, "late.key", Duration::from_secs(20)), learns);
+    let ran_late = ran.load(SeqCst);
+
+    let as_forged = call_for_alice(&g, &ip, "forged.refusal", Duration::from_secs(3)).await;
+    let ran_forged = forged.load(SeqCst);
+
+    distrust();
+    let t = Instant::now();
+    let never = call_for_alice(&g, &ip, "late.key", Duration::from_secs(20)).await;
+    let took = t.elapsed();
+    let ran_never = ran.load(SeqCst) - ran_late;
+    g.shutdown().await;
+    p.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(met, "setup");
+    assert_eq!((late.as_str(), ran_late), ("served", 1), "a key learned a moment later");
+    assert_eq!((as_forged.as_str(), ran_forged), ("Rpc(Timeout)", 1), "RUN TWICE, or reported as not run");
+    assert!(never.contains("unknown_signer") && ran_never == 0 && took < Duration::from_secs(5), "{never} after {took:?}, ran {ran_never}");
+}

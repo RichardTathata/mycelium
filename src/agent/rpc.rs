@@ -608,11 +608,10 @@ pub(crate) async fn rpc_call_ctx(
     payload: Bytes,
     timeout: Duration,
 ) -> Result<Bytes, RpcError> {
-    let payload = if super::gateway_caller::promises_envelopes(&ctx.config) {
-        super::gateway_caller::frame_self(ctx, &target, payload)
-    } else {
-        payload
-    };
+    if super::gateway_caller::promises_envelopes(&ctx.config) {
+        let framed = super::gateway_caller::frame_self(ctx, &target, payload);
+        return super::gateway_caller::call_until_known(ctx, target, kind, framed, timeout).await;
+    }
     rpc_call_framed(ctx, target, kind, payload, timeout).await
 }
 
@@ -701,7 +700,7 @@ async fn call_framed(
 /// The reply `rpc_rx` sends for a caller-context refusal: JSON with the message and a machine-readable `reason`
 /// ([`CallerError::code`]), so a requester can tell a transient refusal from a permanent one (#564). Built with
 /// `json!` — the error text can carry quotes (a serde message, a caller's `via`), and an unescaped body was not JSON.
-fn caller_refusal_body(e: &super::gateway_caller::CallerError) -> Vec<u8> {
+pub(crate) fn caller_refusal_body(e: &super::gateway_caller::CallerError) -> Vec<u8> {
     serde_json::json!({ "error": format!("caller context refused: {e}"), "reason": e.code() })
         .to_string()
         .into_bytes()

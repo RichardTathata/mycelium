@@ -514,7 +514,7 @@ struct CallSlot {
     /// The gateway that sent the envelope, `node:{via}`.
     gateway: String,
     /// The envelope's id, which the mandate's term must name (`c{n}`).
-    envelope_id: Option<u64>,
+    envelope_id: u64,
     /// The envelope was signed by its gateway's node key and verified here: its id is authenticated.
     signed: bool,
 }
@@ -697,8 +697,6 @@ pub(crate) enum CallCause {
     NoAuthority,
     /// `cm` is not a `PresentedCallMandate`.
     Malformed,
-    /// The envelope has no id for the term to name.
-    NoEnvelopeId,
     /// The term is not this envelope's: the mandate was minted for another call.
     OtherEnvelope,
     /// The mandate verified and is refused for another reason than revocation (its window, its operation).
@@ -712,14 +710,13 @@ impl CallCause {
     /// Every cause, for the test that pins the set (`the_causes_of_a_call_mandate_refusal_are_a_closed_list`, whose
     /// own exhaustive `match` stops compiling when a variant is added and not listed).
     #[cfg(all(test, feature = "compliance"))]
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Revoked,
         Self::NoEnvelope,
         Self::NoCallMandate,
         Self::UnsignedEnvelope,
         Self::NoAuthority,
         Self::Malformed,
-        Self::NoEnvelopeId,
         Self::OtherEnvelope,
         Self::Refused,
         Self::NotVerified,
@@ -733,7 +730,6 @@ impl CallCause {
             Self::UnsignedEnvelope => "unsigned_envelope",
             Self::NoAuthority => "no_authority",
             Self::Malformed => "malformed",
-            Self::NoEnvelopeId => "no_envelope_id",
             Self::OtherEnvelope => "other_envelope",
             Self::Refused => "refused",
             Self::NotVerified => "not_verified",
@@ -765,10 +761,9 @@ fn assess_call_slot(ctx: &Arc<TaskCtx>, call: &AdmittedCall) -> Result<super::ga
         return not(CallCause::Malformed, "the envelope's call: mandate does not parse");
     };
     let m = &presented.grant.mandate;
-    match slot.envelope_id {
-        Some(n) if m.term.as_str() == format!("c{n}") => {}
-        Some(n) => return Err((CallCause::OtherEnvelope, format!("the call: mandate's term {} is not this envelope's (c{n}): it was minted for another call", m.term.as_str()))),
-        None => return not(CallCause::NoEnvelopeId, "the envelope has no id for a call: mandate's term to name"),
+    let n = slot.envelope_id;
+    if m.term.as_str() != format!("c{n}") {
+        return Err((CallCause::OtherEnvelope, format!("the call: mandate's term {} is not this envelope's (c{n}): it was minted for another call", m.term.as_str())));
     }
     let now = ctx.hlc.decision_now_ms();
     let assessed = authority.assess_call(&slot.gateway, &call.operation, &call.resource, &call.arguments, &presented, now, &super::gateway_member_keys(ctx), |key| {

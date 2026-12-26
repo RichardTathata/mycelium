@@ -652,8 +652,9 @@ seen, not a proof there are no others: its own outbound handshake to the gateway
 `sys/identity-cert/` record, folded into `key_standing` (`src/agent/revocation.rs`, `refresh`) — which, once it
 anchors the gateway, is the only one that counts. None is a precondition of the gateway seeing the provider's records —
 those can reach the gateway through a third member while the provider's own writer to it is still in reconnect
-backoff — so a call sent in that window is refused `-32022 unknown_signer`, before anything runs (at `/mcp` it gives
-back a grant it presented, since #752). The Eve fleet job failed this way once, in run 42752640837 (2026-11-10); a
+backoff — so a call sent in that window is refused `-32022 unknown_signer`, before anything runs. A gateway sends it again for
+at most 1.5 s (`gateway_caller::call_until_known`); after that it is the answer (at `/mcp` it gives back a grant it presented,
+since #752). The Eve fleet job failed this way once, in run 42752640837 (2026-11-10); a
 provider made to learn keys late reproduced it 3/3. The nodes of `examples/eve_fleet_node.rs` and
 `examples/strands_fleet_node.rs` now print `ready` only once `trusted_identity_keys` is non-empty for every other member.
 
