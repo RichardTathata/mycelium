@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 /// The number of completed runs at which the ledger first logs a warning; it logs again at each doubling.
 pub const DONE_RUNS_WARN: usize = 65_536;
 
-/// The number of terms with completions at which [`Ledger::admit`] refuses those of a term that is new here.
+/// The number of terms with completions at which [`Ledger::admit`] refuses those of a term that is new here, but for the items
+/// held live. **Not a hard bound:** an item is always taken and can always be finished, so its term is then remembered too.
+/// It bounds what is remembered for items this store never had. A warning is logged here and at each doubling.
 pub const TERMS_KNOWN: usize = 65_536;
 
 /// What an item says, in 128 bits: the start of a SHA-256 over its parts, each with its length. Orders two contents of
@@ -31,7 +33,8 @@ impl Fingerprint {
 
 /// What a companion keeps for a live item.
 pub trait Body: Clone {
-    /// The same at every node for the same content.
+    /// The same at every node for the same content. **Kept, not computed here:** a ledger asks for it under its caller's
+    /// lock, and a fingerprint of 10 MiB takes milliseconds.
     fn fingerprint(&self) -> Fingerprint;
     /// Its encoded length in a message, counted against a page: all of it, the stage, key or attributes as well as the
     /// payload.
@@ -135,6 +138,7 @@ pub struct Conflict {
 /// What [`Ledger::apply`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[must_use]
+#[non_exhaustive]
 pub struct Applied {
     /// Something here now stands higher.
     pub changed: bool,
@@ -148,19 +152,48 @@ pub struct Applied {
 
 /// By what a store judges completions that come from another store.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct Judge<'a> {
     pub now_ms: u64,
     /// Where this store's own ids come from, if it issues any.
     pub own: Option<&'a IdSource>,
 }
 
+impl<'a> Judge<'a> {
+    pub fn new(now_ms: u64, own: Option<&'a IdSource>) -> Judge<'a> {
+        Judge { now_ms, own }
+    }
+}
+
 /// What [`Ledger::admit`] makes of a run from another store.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Admitted {
     /// The parts that would change this store. Log them, then apply them.
     pub take: Vec<Run>,
     /// Some of the run is refused.
     pub refused: bool,
+}
+
+/// When a gauge that only grows is worth a warning: at a first level, and at each doubling.
+#[derive(Clone, Debug)]
+pub(super) struct Alarm(usize);
+
+impl Alarm {
+    pub(super) fn at(level: usize) -> Alarm {
+        Alarm(level)
+    }
+
+    pub(super) fn rings(&mut self, now: usize) -> bool {
+        let due = now >= self.0;
+        while now >= self.0 {
+            self.0 = self.0.saturating_mul(2).max(1);
+            if self.0 == usize::MAX {
+                break;
+            }
+        }
+        due
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,12 +212,13 @@ pub struct Ledger<B> {
     /// Term → its runs in `done`.
     terms: BTreeMap<Term, u32>,
     digest: u128,
-    warn_at: usize,
+    runs_alarm: Alarm,
+    terms_alarm: Alarm,
 }
 
 impl<B> Default for Ledger<B> {
     fn default() -> Self {
-        Ledger { live: BTreeMap::new(), done: BTreeMap::new(), terms: BTreeMap::new(), digest: 0, warn_at: DONE_RUNS_WARN }
+        Ledger { live: BTreeMap::new(), done: BTreeMap::new(), terms: BTreeMap::new(), digest: 0, runs_alarm: Alarm::at(DONE_RUNS_WARN), terms_alarm: Alarm::at(TERMS_KNOWN) }
     }
 }
 
@@ -235,7 +269,7 @@ impl<B: Body> Ledger<B> {
         self.live.is_empty() && self.done.is_empty()
     }
 
-    /// The newest term an item or a completion here belongs to, for [`Term::draw`].
+    /// The newest term an item or a completion here belongs to, for [`IdSource::open`].
     pub fn newest_term(&self) -> Option<Term> {
         let last = |a: Option<&ItemId>, b: Option<&ItemId>| a.max(b).map(|id| id.term());
         last(self.live.last_key_value().map(|e| e.0), self.done.last_key_value().map(|e| e.0))
@@ -292,9 +326,11 @@ impl<B: Body> Ledger<B> {
             self.join(gap);
             out.changed = true;
         }
-        if self.done.len() >= self.warn_at {
+        if self.runs_alarm.rings(self.done.len()) {
             tracing::warn!(runs = self.done.len(), live = self.live.len(), "item ledger: completions take many runs: items finish at many different hops, and this memory is not given back");
-            self.warn_at = self.done.len().saturating_mul(2);
+        }
+        if self.terms_alarm.rings(self.terms.len()) {
+            tracing::warn!(terms = self.terms.len(), "item ledger: completions of many terms are remembered, one for each opening of a store; those of a new term are refused from here on, but for items held here");
         }
         out
     }
@@ -359,15 +395,14 @@ impl<B: Body> Ledger<B> {
 
     /// Runs that share an id with `run`, in order.
     pub(super) fn runs_over(&self, run: Run) -> impl Iterator<Item = Run> + '_ {
-        self.runs_between(run.first, Some(run.last())).map(|r| r.0)
+        self.runs_between(run.first, Some(run.last()))
     }
 
-    /// Runs with an id from `from` to `last` (that one included; `None`: to the end), whole, and whether each starts
-    /// before `from`.
-    pub(super) fn runs_between(&self, from: ItemId, last: Option<ItemId>) -> impl Iterator<Item = (Run, bool)> + '_ {
-        let before = self.run_at(from).filter(|r| r.first < from).map(|r| (r, true));
+    /// Runs with an id from `from` to `last` (that one included; `None`: to the end), whole.
+    pub(super) fn runs_between(&self, from: ItemId, last: Option<ItemId>) -> impl Iterator<Item = Run> + '_ {
+        let before = self.run_at(from).filter(|r| r.first < from);
         let upper = last.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Included);
-        before.into_iter().chain(self.done.range((std::ops::Bound::Included(from), upper)).map(|(first, (len, hop))| (Run { first: *first, len: *len, hop: *hop }, false)))
+        before.into_iter().chain(self.done.range((std::ops::Bound::Included(from), upper)).map(|(first, (len, hop))| Run { first: *first, len: *len, hop: *hop }))
     }
 
     /// Live entries from `from` and before `to`, as [`live`](Self::live).

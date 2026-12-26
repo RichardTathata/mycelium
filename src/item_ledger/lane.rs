@@ -10,6 +10,17 @@ pub struct Ticket {
     pub print: Fingerprint,
 }
 
+/// What to do with a ticket that came up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offer {
+    /// Hand it out: it still stands as the ticket says, and nobody has a lease on it.
+    Take,
+    /// It will never be handed out: the item has gone on, is done, or was replaced.
+    Drop,
+    /// Not now, and it keeps its place: its completion is being logged, say, and may yet be refused.
+    Keep,
+}
+
 /// One lane's queue. It holds tickets, not items. The ledger decides what is live, so a ticket whose item has gone on, is
 /// done, or was replaced by another content is passed over when it comes up, and nothing ever has to be searched for and
 /// removed.
@@ -47,12 +58,14 @@ impl Lane {
         self.queue.extend(page);
     }
 
-    /// The next item that `free` accepts: it still stands as the ticket says, and nobody has a lease on it. Tickets that
-    /// `free` turns down are dropped.
-    pub fn next(&mut self, mut free: impl FnMut(&Ticket) -> bool) -> Option<Ticket> {
-        while let Some(t) = self.queue.pop_front() {
-            if free(&t) {
-                return Some(t);
+    /// The first ticket that `judge` takes. Those it keeps stay where they are, ahead of what comes later.
+    pub fn next(&mut self, mut judge: impl FnMut(&Ticket) -> Offer) -> Option<Ticket> {
+        let mut i = 0;
+        while let Some(t) = self.queue.get(i) {
+            match judge(t) {
+                Offer::Take => return self.queue.remove(i),
+                Offer::Drop => drop(self.queue.remove(i)),
+                Offer::Keep => i += 1,
             }
         }
         None

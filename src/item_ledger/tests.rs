@@ -21,6 +21,7 @@ const FINGERPRINT_AB_C: [u8; 16] = [0x60, 0x1d, 0x54, 0x76, 0xe2, 0xcc, 0xfe, 0x
 const NOW: u64 = 1_800_000_000_000;
 const HOUR: u64 = 3_600_000;
 const HONEST: Judge<'static> = Judge { now_ms: NOW, own: None };
+const HEAD: usize = ENTRY_BYTES;
 
 /// A generator of the test's own, so a failure names a round that fails again.
 struct Rng(u64);
@@ -34,7 +35,7 @@ impl Rng {
     }
 }
 fn term(n: u64) -> Term {
-    Term::dated(NOW + n, None, n)
+    Term::for_test(NOW + n, None, n)
 }
 fn id(t: u64, counter: u32) -> ItemId {
     ItemId::new(term(t), counter).unwrap()
@@ -190,6 +191,20 @@ fn an_advance_passes_a_completion_of_the_hop_before_it_and_not_of_its_own() {
     assert_eq!(l.apply(done(0, 5, 1, 1)).ended, 1);
     assert!(!l.apply(live(at(0, 5, 1), Text("next", 4))).changed, "done stands above every content of its hop");
     assert_eq!(l.body(at(0, 5, 1)), None);
+    set(&mut l, live(at(0, 5, 3), Text("later", 4)));
+    assert_eq!((l.body(at(0, 5, 2)), l.body(at(0, 5, 3)).is_some()), (None, true), "a body is that of its hop only");
+}
+
+#[test]
+fn the_newest_term_is_that_of_an_item_or_of_a_completion() {
+    let mut l = L::new();
+    assert_eq!(l.newest_term(), None);
+    set(&mut l, done(3, 0, 1, 0));
+    assert_eq!(l.newest_term(), Some(term(3)));
+    set(&mut l, live(at(7, 0, 0), Text("item", 1)));
+    assert_eq!(l.newest_term(), Some(term(7)));
+    set(&mut l, done(9, 0, 1, 0));
+    assert_eq!(l.newest_term(), Some(term(9)));
 }
 
 #[test]
@@ -265,11 +280,11 @@ fn completions_at_many_hops_grow_the_gauge_and_lose_no_advance() {
 
 #[test]
 fn an_item_of_a_term_dated_far_ahead_is_taken_and_its_completions_are_refused() {
-    let far = Term::dated(NOW + FAR_AHEAD_MS + HOUR, None, 1);
+    let far = Term::for_test(NOW + FAR_AHEAD_MS + HOUR, None, 1);
     let run = Run::new(ItemId::new(far, 0).unwrap(), 10, 0).unwrap();
     let mut l = L::new();
     assert_eq!(l.admit(run, &HONEST), Admitted { take: vec![], refused: true });
-    let near = Run::new(ItemId::new(Term::dated(NOW + FAR_AHEAD_MS, None, 1), 0).unwrap(), 10, 0).unwrap();
+    let near = Run::new(ItemId::new(Term::for_test(NOW + FAR_AHEAD_MS, None, 1), 0).unwrap(), 10, 0).unwrap();
     assert_eq!(l.admit(near, &HONEST), Admitted { take: vec![near], refused: false }, "to the hour, not past it");
     // items are taken whatever their date; what is held live can still be finished, or finished work is offered again
     for c in [2, 3, 7] {
@@ -278,6 +293,7 @@ fn an_item_of_a_term_dated_far_ahead_is_taken_and_its_completions_are_refused() 
     let judged = l.admit(run, &HONEST);
     let runs: Vec<(u32, u32)> = judged.take.iter().map(|r| (r.first().counter(), r.count())).collect();
     assert_eq!((runs, judged.refused), (vec![(2, 2), (7, 1)], true));
+    assert!(!l.admit(Run::new(ItemId::new(far, 2).unwrap(), 2, 0).unwrap(), &HONEST).refused, "nothing of it is refused where all of it is held");
     judged.take.into_iter().for_each(|r| set(&mut l, Change::Done(r)));
     assert_eq!(l.live_len(), 0);
 }
@@ -291,16 +307,15 @@ fn at_the_bound_of_terms_only_the_completions_of_a_new_one_are_refused() {
     for t in 0..TERMS_KNOWN as u64 - 1 {
         set(&mut l, Change::Done(one(t)));
     }
-    let own = IdSource::new(term(900_000));
+    let mut own = IdSource::for_test(term(900_000));
+    let _ = own.issue();
     let judge = Judge { now_ms: NOW, own: Some(&own) };
     assert!(!l.admit(one(500_000), &HONEST).refused, "one place is left");
     set(&mut l, Change::Done(one(500_000)));
     assert_eq!(l.terms_known(), TERMS_KNOWN);
     assert_eq!(l.admit(one(500_001), &HONEST), Admitted { take: vec![], refused: true });
     assert!(!l.admit(Run::one(at(7, 9, 0)), &HONEST).refused, "a term that is known");
-    let mut mine = own.clone();
-    let first = Run::one(ItemRef { id: mine.issue().unwrap(), hop: 0 });
-    assert!(!l.admit(first, &Judge { own: Some(&mine), ..judge }).refused, "this store's own term");
+    assert!(!l.admit(one(900_000), &judge).refused, "this store's own term");
     assert!(l.apply(live(at(500_002, 0, 0), Text("w", 1))).changed, "an item of a new term is taken");
     assert_eq!(l.admit(Run::new(id(500_002, 0), 3, 0).unwrap(), &HONEST), Admitted { take: vec![one(500_002)], refused: true }, "and finished");
     // a run that parts, joins or goes leaves the count right
@@ -310,9 +325,31 @@ fn at_the_bound_of_terms_only_the_completions_of_a_new_one_are_refused() {
     }
 }
 
+/// The bound is on what is remembered for items this store never had: an item is always taken, and always finished.
+#[test]
+fn an_item_and_its_completion_pass_the_bound_of_terms() {
+    let mut l = L::new();
+    for t in 0..TERMS_KNOWN as u64 + 10 {
+        for c in [live(at(t, 0, 0), Text("w", 1)), Change::Done(Run::one(at(t, 0, 0)))] {
+            let got = l.receive(vec![c], &HONEST).unwrap();
+            assert_eq!(got.refused, 0);
+            got.take.into_iter().for_each(|c| set(&mut l, c));
+        }
+    }
+    assert_eq!((l.terms_known(), l.live_len()), (TERMS_KNOWN + 10, 0));
+}
+
+#[test]
+fn an_alarm_rings_at_its_level_and_at_each_doubling() {
+    let mut a = ledger::Alarm::at(10);
+    let rung: Vec<usize> = (0..100).filter(|n| a.rings(*n)).collect();
+    assert_eq!(rung, [10, 20, 40, 80]);
+    assert_eq!((a.rings(1_000), a.rings(1_100), a.rings(1_280)), (true, false, true), "and a jump rings once");
+}
+
 #[test]
 fn a_completion_of_an_id_this_store_has_not_issued_yet_is_refused() {
-    let mut own = IdSource::new(term(0));
+    let mut own = IdSource::for_test(term(0));
     let first = own.issue().unwrap();
     let l = L::new();
     let judge = Judge { now_ms: NOW, own: Some(&own) };
@@ -323,24 +360,30 @@ fn a_completion_of_an_id_this_store_has_not_issued_yet_is_refused() {
 
 // ── pages ──
 
-/// Walk a whole pass of `a` over `b`, carrying each message out; the largest message of each side.
+fn size(c: &Change<Text>) -> usize {
+    ENTRY_BYTES + if let Change::Live { body, .. } = c { body.size() } else { 0 }
+}
+
+/// Walk a whole pass of `a` over `b`, carrying each message out; the largest message of each side, and the questions.
 fn walk(a: &mut L, b: &mut L, judge: [&Judge<'_>; 2], limits: &Limits) -> (Pass, usize, usize) {
     let (mut pass, mut most, mut asks) = (Pass::new(), 0, 0);
     while let Some(ask) = pass.ask(a, limits) {
         asks += 1;
         assert!(asks < 10_000, "a pass that does not get on");
-        let (answer, changes) = b.answer(&ask, judge[1], limits);
-        assert!(ask.live.len() + ask.done.len() <= limits.entries && answer.live.len() + answer.done.len() <= limits.entries);
-        assert!(answer.live.len() <= 1 || answer.live.iter().map(|x| x.1.size()).sum::<usize>() <= limits.bytes);
+        let (answer, changes) = b.answer(&ask, judge[1], limits).unwrap();
         most = most.max(ask.size()).max(answer.size());
         changes.into_iter().for_each(|c| assert!(b.apply(c).changed));
         let step = pass.take(a, &ask, answer, judge[0], limits).unwrap();
         step.changes.into_iter().for_each(|c| assert!(a.apply(c).changed));
+        let mut refused = 0;
         for message in step.send {
-            let size = |c: &Change<Text>| if let Change::Live { body, .. } = c { body.size() } else { 0 };
-            assert!(message.len() <= limits.entries && (message.len() == 1 || message.iter().map(size).sum::<usize>() <= limits.bytes));
-            message.into_iter().for_each(|c| assert!(b.apply(c).changed));
+            assert!(message.len() <= limits.entries);
+            most = most.max(HEAD + message.iter().map(size).sum::<usize>());
+            let got = b.receive(message, judge[1]).unwrap();
+            refused += got.refused;
+            got.take.into_iter().for_each(|c| assert!(b.apply(c).changed));
         }
+        assert!(pass.confirm(step.then, refused));
     }
     (pass, most, asks)
 }
@@ -355,15 +398,98 @@ fn one_pass_makes_two_stores_equal_and_the_next_ends_with_nothing_moved() {
             let e = want.0.entry(*id).or_insert(*v);
             *e = (*e).max(*v);
         });
-        let limits = Limits { entries: 1 + r.below(4) as usize, bytes: 1 + r.below(12) as usize };
+        let limits = Limits::new(1 + r.below(4) as usize, r.below(6) as usize * ENTRY_BYTES + r.below(12) as usize);
         let equal = a.digest() == b.digest();
         let (pass, most, _) = walk(&mut a, &mut b, [&HONEST; 2], &limits);
         assert_eq!((sound(&a), sound(&b)), (want.clone(), want), "round {round}");
         assert_eq!(a.digest(), b.digest());
         assert_eq!(pass.ended(), equal, "a pass that moved something has not ended, one that moved nothing has");
-        assert!(most <= ENTRY_BYTES * (1 + 2 * limits.entries) + limits.bytes.max(9), "round {round}: {most}");
+        // one id at a time at the least: what stands there on both sides, and its content
+        assert!(most <= limits.bytes.max(HEAD + 2 * ENTRY_BYTES + 9), "round {round}: {most} of {}", limits.bytes);
         assert!(walk(&mut a, &mut b, [&HONEST; 2], &limits).0.ended());
     }
+}
+
+/// What a pass promises, while work goes on at both stores between any two of its steps: once it is over, each knows all
+/// that the other knew when it began, or something further on. An item that advances or is finished while the page that
+/// wants it is on its way is the case that matters: the other store may never have heard of it.
+#[test]
+fn a_pass_keeps_its_promise_while_items_advance_and_finish_at_both_stores() {
+    let mut r = Rng(77);
+    let work = |r: &mut Rng, l: &mut L| {
+        if r.below(3) == 0 {
+            let at = at(0, r.below(4) as u32, 0);
+            match l.value(at.id) {
+                None => set(l, live(at, Text("a", 1))),
+                Some(Value { standing: Standing::Done, .. }) => {}
+                Some(Value { hop, .. }) if r.below(2) == 0 => set(l, Change::Done(Run::one(ItemRef { hop, ..at }))),
+                Some(Value { hop, .. }) => set(l, live(ItemRef { hop: hop + 1, ..at }, Text("a", 1))),
+            }
+        }
+    };
+    for round in 0..60_000 {
+        let (mut a, mut b) = (L::new(), L::new());
+        for l in [&mut a, &mut b] {
+            (0..r.below(5)).for_each(|_| set(l, change(&mut r, 1, 4)));
+        }
+        let (had_a, had_b, mut pass) = (Plain::of(&a), Plain::of(&b), Pass::new());
+        loop {
+            let limits = Limits::new(1 + r.below(5) as usize, r.below(5) as usize * ENTRY_BYTES);
+            let Some(ask) = pass.ask(&a, &limits) else { break };
+            work(&mut r, &mut a);
+            work(&mut r, &mut b);
+            let (answer, changes) = b.answer(&ask, &HONEST, &Limits::default()).unwrap();
+            changes.into_iter().for_each(|c| set(&mut b, c));
+            work(&mut r, &mut a);
+            work(&mut r, &mut b);
+            let step = pass.take(&a, &ask, answer, &HONEST, &limits).unwrap();
+            work(&mut r, &mut a);
+            step.changes.into_iter().for_each(|c| set(&mut a, c));
+            for message in step.send {
+                work(&mut r, &mut b);
+                b.receive(message, &HONEST).unwrap().take.into_iter().for_each(|c| set(&mut b, c));
+            }
+            assert!(pass.confirm(step.then, 0));
+        }
+        assert!(had_a.0.iter().all(|(id, v)| b.value(*id) >= Some(*v)), "round {round}: the answering store lacks what the other had");
+        assert!(had_b.0.iter().all(|(id, v)| a.value(*id) >= Some(*v)), "round {round}: the asking store lacks what the other had");
+    }
+}
+
+/// The smallest case of the one above.
+#[test]
+fn an_item_that_advances_or_finishes_while_it_is_wanted_is_sent_as_it_stands() {
+    for (then, sent) in [(live(at(0, 0, 1), Text("next", 1)), live(at(0, 0, 1), Text("next", 1))), (done(0, 0, 1, 0), done(0, 0, 1, 0))] {
+        let (mut a, b, pass) = (L::new(), L::new(), Pass::new());
+        set(&mut a, live(at(0, 0, 0), Text("first", 1)));
+        let ask = pass.ask(&a, &Limits::default()).unwrap();
+        let (answer, _) = b.answer(&ask, &HONEST, &Limits::default()).unwrap();
+        assert_eq!(answer.want, [at(0, 0, 0)]);
+        set(&mut a, then);
+        assert_eq!(pass.take(&a, &ask, answer, &HONEST, &Limits::default()).unwrap().send, [[sent]]);
+    }
+}
+
+/// A step that was not carried out is not confirmed, and the pass asks about the same range again: a refused log append or
+/// a lost message cannot make it skip one.
+#[test]
+fn a_pass_does_not_get_on_until_its_step_is_confirmed() {
+    let (mut a, mut b, mut pass) = (L::new(), L::new(), Pass::new());
+    (0..4).for_each(|c| set(&mut b, live(at(0, c, 0), Text("item", 1))));
+    let limits = Limits::new(2, 1_000);
+    let step = |pass: &Pass, a: &L| {
+        let ask = pass.ask(a, &limits).unwrap();
+        let (answer, _) = b.answer(&ask, &HONEST, &limits).unwrap();
+        pass.take(a, &ask, answer, &HONEST, &limits).unwrap()
+    };
+    let refused = step(&pass, &a); // its changes were never applied
+    let again = step(&pass, &a);
+    assert_eq!((refused.changes.len(), &refused.changes), (2, &again.changes));
+    again.changes.into_iter().for_each(|c| set(&mut a, c));
+    assert!(pass.confirm(again.then, 0));
+    assert_eq!(pass.ask(&a, &limits).unwrap().from, id(0, 2));
+    assert!(!pass.confirm(refused.then, 0), "the step of a range the pass has left does nothing");
+    assert_eq!(pass.ask(&a, &limits).unwrap().from, id(0, 2));
 }
 
 /// A store of 100,000 items asks an empty one: neither side may send what does not fit, whoever holds the items.
@@ -374,54 +500,76 @@ fn both_sides_cut_a_page() {
     let limits = Limits::default();
     for (mut a, mut b) in [(full.clone(), L::new()), (L::new(), full.clone())] {
         let (_, most, asks) = walk(&mut a, &mut b, [&HONEST; 2], &limits);
-        assert!(most <= limits.bytes + ENTRY_BYTES * (1 + 2 * limits.entries), "{most} bytes in one message");
+        assert!(most <= limits.bytes, "{most} bytes in one message");
         assert_eq!((a.live_len(), b.live_len(), asks), (100_000, 100_000, 25));
     }
 }
 
-/// A link too slow for a page: the asking store asks again for less, and the answer is cut to what was asked for, though
-/// the answering store would send more. The pass goes on from where it was.
+/// A link too slow for a page: the asking store asks again for less, and both its question and the answer are cut to that,
+/// though the answering store would send more. The pass goes on from where it was.
 #[test]
 fn a_store_that_asks_for_smaller_pages_gets_them_in_the_middle_of_a_pass() {
     let (mut a, mut b) = (L::new(), L::new());
-    (0..64).for_each(|c| set(&mut b, live(at(0, c, 0), Text("item", 10))));
-    let (mut pass, mut limits) = (Pass::new(), Limits { entries: 32, bytes: 320 });
-    let mut got = Vec::new();
-    while let Some(lost) = pass.ask(&a, &limits) {
-        let _ = b.answer(&lost, &HONEST, &Limits::default()); // it did not arrive in time
-        limits = Limits { entries: (limits.entries / 2).max(1), bytes: limits.bytes / 2 };
-        let Some(ask) = pass.ask(&a, &limits) else { break };
-        assert_eq!(ask.from, lost.from);
-        let (answer, _) = b.answer(&ask, &HONEST, &Limits::default());
-        got.push(answer.live.len());
-        let step = pass.take(&a, &ask, answer, &HONEST, &limits).unwrap();
-        step.changes.into_iter().for_each(|c| set(&mut a, c));
+    (0..64).for_each(|c| set(&mut b, live(at(0, c, 0), Text("item", 52))));
+    let (mut pass, mut limits, mut got) = (Pass::new(), Limits::new(32, 100_000), Vec::new());
+    let round = |pass: &mut Pass, a: &mut L, limits: &Limits| {
+        let ask = pass.ask(a, limits)?;
+        let (answer, _) = b.answer(&ask, &HONEST, &Limits::default()).unwrap();
+        let (n, step) = (answer.live.len(), pass.take(a, &ask, answer, &HONEST, limits).unwrap());
+        step.changes.into_iter().for_each(|c| set(a, c));
+        assert!(pass.confirm(step.then, 0));
+        Some(n)
+    };
+    // fewer entries, then fewer bytes: an item takes 100 with its entry, a message's head 48
+    for (entries, bytes) in [(16, 100_000), (8, 100_000), (32, 48 + 500), (32, 48 + 499), (32, 0)] {
+        limits = Limits::new(entries, bytes);
+        got.extend(round(&mut pass, &mut a, &limits));
     }
-    assert_eq!((&got[..5], a.live_len()), (&[16, 8, 4, 2, 1][..], 64), "down to one item at a time, and to the end");
+    while round(&mut pass, &mut a, &limits).is_some() {}
+    assert_eq!((got, a.live_len()), (vec![16, 8, 5, 4, 1], 64), "down to one item at a time, and to the end");
+    // the question is cut by bytes too
+    assert_eq!(a.live_len(), 64);
+    assert_eq!(Pass::new().ask(&a, &Limits::new(32, 48 * 6)).unwrap().live.len(), 5);
 }
 
-/// An item larger than a page still moves, alone in its message.
+/// The largest item a write door lets in, beside a page full of entries on both sides: it goes alone, and fits a frame.
 #[test]
-fn an_item_larger_than_a_page_moves_alone() {
-    let limits = Limits { entries: 8, bytes: 100 };
-    let mut full = L::new();
-    [30, 5_000, 30, 5_000].iter().enumerate().for_each(|(c, size)| set(&mut full, live(at(0, c as u32, 0), Text("item", *size))));
-    for (mut a, mut b) in [(full.clone(), L::new()), (L::new(), full.clone())] {
-        walk(&mut a, &mut b, [&HONEST; 2], &limits);
-        assert_eq!((a.live_len(), b.live_len()), (4, 4));
+fn the_largest_item_goes_alone_and_fits_a_frame() {
+    let (mut a, mut b) = (L::new(), L::new());
+    for c in 0..3_000 {
+        set(&mut a, live(at(0, 2 * c, 1), Text("up", 1)));
+        set(&mut b, live(at(0, 2 * c, 0), Text("old", 1)));
+        set(&mut b, done(0, 2 * c + 1, 1, 0));
     }
+    set(&mut b, live(at(0, 2_001, 1), Text("large", LARGEST_BODY)));
+    set(&mut a, live(at(0, 4_001, 1), Text("large", LARGEST_BODY)));
+    let (_, most, _) = walk(&mut a, &mut b, [&HONEST; 2], &Limits::default());
+    assert!((LARGEST_BODY..=crate::framing::MAX_FRAME_BYTES - 64 * 1024).contains(&most), "{most}");
+    assert_eq!(a.digest(), b.digest());
+}
+
+/// What a store sends for wanted items: full messages, not one for each.
+#[test]
+fn wanted_items_are_sent_in_full_messages() {
+    let mut a = L::new();
+    (0..10).for_each(|c| set(&mut a, live(at(0, c, 0), Text("item", 52))));
+    set(&mut a, done(0, 3, 1, 0));
+    let sent = |limits: &Limits| a.messages((0..10).map(|c| id(0, c)), limits).iter().map(Vec::len).collect::<Vec<_>>();
+    assert_eq!(sent(&Limits::new(100, 48 + 400)), [4, 4, 2], "the finished one takes less");
+    assert_eq!(sent(&Limits::new(4, 10_000)), [4, 4, 2]);
+    assert_eq!(sent(&Limits::new(0, 0)), [1; 10]);
 }
 
 /// A store whose clock ran ahead completes its own items; the other refuses to remember them. The two never become equal,
 /// and the pass still ends and says how many it left.
 #[test]
 fn a_pass_ends_though_the_other_side_refuses_completions_and_counts_them() {
-    let far = Term::dated(NOW + 40 * 24 * HOUR, None, 1);
+    let far = Term::for_test(NOW + 40 * 24 * HOUR, None, 1);
     let mut ahead = L::new();
     let _ = ahead.apply(Change::Done(Run::new(ItemId::new(far, 0).unwrap(), 5, 0).unwrap()));
     let _ = ahead.apply(live(ItemRef { id: ItemId::new(far, 9).unwrap(), hop: 0 }, Text("live", 1)));
     let its_own = Judge { now_ms: NOW + 40 * 24 * HOUR, own: None };
-    let limits = Limits { entries: 2, bytes: 100 };
+    let limits = Limits::new(2, 1_000);
     let (mut other, mut asks_first) = (L::new(), L::new());
     assert!(!walk(&mut ahead, &mut other, [&its_own, &HONEST], &limits).0.ended());
     assert!(!walk(&mut asks_first, &mut ahead, [&HONEST, &its_own], &limits).0.ended());
@@ -430,80 +578,182 @@ fn a_pass_ends_though_the_other_side_refuses_completions_and_counts_them() {
     assert_eq!((pass.ended(), pass.refused()), (true, (0, 1)));
     let (pass, ..) = walk(&mut other, &mut ahead, [&HONEST, &its_own], &limits);
     assert_eq!((pass.ended(), pass.refused()), (true, (1, 0)), "and when the refusing store asks");
-}
-
-#[test]
-fn an_answer_outside_what_was_asked_is_refused_and_moves_nothing() {
-    let mut a = L::new();
-    (0..6).for_each(|c| set(&mut a, live(at(0, c, 0), Text("item", 1))));
-    let limits = Limits { entries: 3, bytes: 100 };
+    // a completion that is refused as it is sent, in place of the item that was wanted, counts too
+    let (item, mut a) = (ItemRef { id: ItemId::new(far, 20).unwrap(), hop: 0 }, L::new());
+    set(&mut a, live(item, Text("w", 1)));
     let mut pass = Pass::new();
     let ask = pass.ask(&a, &limits).unwrap();
-    assert_eq!(ask.to, Some(id(0, 3)));
-    let answer = |to| Answer { to, live: vec![], done: vec![Run::new(id(0, 0), 6, 7).unwrap()], want: vec![at(0, 5, 0)], took: 0, refused: 0 };
-    for to in [Some(ItemId::FIRST), Some(id(0, 4)), None] {
-        assert_eq!(pass.take(&a, &ask, answer(to), &HONEST, &limits).unwrap_err(), PageError::Range, "{to:?}");
-    }
-    let step = pass.take(&a, &ask, answer(Some(id(0, 2))), &HONEST, &limits).unwrap();
-    assert_eq!(step.changes, vec![done(0, 0, 2, 7)], "a run is cut to the range the answer speaks of");
-    assert!(step.send.is_empty(), "an item outside it is not sent");
-    assert_eq!(pass.ask(&a, &limits).unwrap().from, id(0, 2));
+    let (answer, _) = L::new().answer(&ask, &HONEST, &limits).unwrap();
+    set(&mut a, Change::Done(Run::one(item)));
+    let mut step = pass.take(&a, &ask, answer, &its_own, &limits).unwrap();
+    let got = L::new().receive(step.send.remove(0), &HONEST).unwrap();
+    assert_eq!((got.take.len(), got.refused), (0, 1));
+    assert!(pass.confirm(step.then, got.refused));
+    assert_eq!(pass.refused(), (0, 1));
 }
 
-/// A question comes from another node: whatever it says, it is answered, and the asker's own check refuses the answer.
+/// Refusal depends on what the store holds, so values that are refused are the exception to *in any order*.
 #[test]
-fn a_question_whose_range_is_empty_or_backwards_is_answered_with_nothing() {
-    let mut b = L::new();
-    (0..6).for_each(|c| set(&mut b, live(at(0, c, 0), Text("item", 1))));
-    set(&mut b, done(1, 0, 9, 0));
-    for (from, to) in [(id(0, 4), id(0, 2)), (id(0, 3), id(0, 3)), (id(1, 5), id(0, 0)), (id(1, 5), id(1, 5))] {
-        let ask = Ask { from, to: Some(to), limits: Limits::default(), live: vec![Ticket { at: at(0, 3, 9), print: Fingerprint([1; 16]) }], done: vec![Run::new(id(0, 0), 6, 7).unwrap()] };
-        let (answer, changes) = b.answer(&ask, &HONEST, &Limits::default());
-        assert_eq!((answer.live.len(), answer.done.len(), answer.want.len(), changes.len()), (0, 0, 0, 0), "{from} to {to}");
-        assert_eq!(Pass::new().take(&b, &ask, answer, &HONEST, &Limits::default()).unwrap_err(), PageError::Range);
-    }
-}
-
-/// Any question and any answer, well formed or not: nothing panics, and an answer stays within its page.
-#[test]
-fn whatever_another_node_sends_nothing_panics_and_a_page_stays_bounded() {
-    let mut r = Rng(5);
-    let ends = [0, 1, 2, 3, 4, 5, LAST_COUNTER - 1, LAST_COUNTER];
-    for _ in 0..20_000 {
-        let ids: Vec<ItemId> = (0..24).map(|_| id(r.below(3), ends[r.below(8) as usize])).collect();
-        let mut hop = |k: usize| ItemRef { id: ids[k], hop: r.below(4) as u32 };
-        let (items, asked, sent): (Vec<_>, Vec<_>, Vec<_>) = ((0..4).map(&mut hop).collect(), (14..18).map(&mut hop).collect(), (20..23).map(&mut hop).collect());
+fn an_item_that_comes_after_its_refused_completion_is_live() {
+    let item = ItemRef { id: ItemId::new(Term::for_test(NOW + 25 * HOUR, None, 1), 0).unwrap(), hop: 0 };
+    let come = |order: [Change<Text>; 2]| {
         let mut l = L::new();
-        items.into_iter().for_each(|at| set(&mut l, live(at, Text("x", at.hop as usize))));
-        let mut runs: Vec<Run> = (4..12).filter_map(|k| Run::new(ids[k], if r.below(9) == 0 { u32::MAX - 9 } else { 1 + r.below(5) as u32 }, r.below(3) as u32)).collect();
-        runs.split_off(runs.len() / 2).into_iter().for_each(|run| set(&mut l, Change::Done(run)));
-        let own = IdSource::new(ids[0].term());
-        let judge = Judge { now_ms: NOW, own: (r.below(2) == 0).then_some(&own) };
-        let limits = Limits { entries: r.below(4) as usize, bytes: r.below(9) as usize };
-        let asks_for = Limits { entries: r.below(3) as usize, bytes: r.below(9) as usize };
-        let mut to = |k: usize| (r.below(4) > 0).then(|| ids[k]);
-        let ask = Ask { from: ids[12], to: to(13), limits: asks_for, live: asked.iter().map(|at| Ticket { at: *at, print: Fingerprint([9; 16]) }).collect(), done: runs.clone() };
-        let (answer, changes) = l.answer(&ask, &judge, &limits);
-        assert!(answer.live.len() + answer.done.len() <= limits.entries.max(1));
-        let bad = Answer { to: to(19), live: sent.into_iter().map(|at| (at, Text("y", 3))).collect(), done: runs, want: asked, took: u32::MAX, refused: u32::MAX };
-        let mine = l.ask(ids[12], ask.to, &limits);
-        let step = Pass::new().take(&l, &mine, bad, &judge, &limits).map_or(vec![], |s| s.changes);
-        changes.into_iter().chain(step).for_each(|c| set(&mut l, c));
-        canonical(&l);
-    }
+        for c in order {
+            l.receive(vec![c], &HONEST).unwrap().take.into_iter().for_each(|c| set(&mut l, c));
+        }
+        l.value(item.id).map(|v| v.standing == Standing::Done)
+    };
+    let (put, finish) = (live(item, Text("w", 1)), Change::Done(Run::one(item)));
+    assert_eq!((come([put.clone(), finish.clone()]), come([finish, put])), (Some(true), Some(false)));
 }
 
 /// The pages say that an item went on only by bringing it. A store never gives up a copy for a word about another.
 #[test]
 fn a_page_never_ends_an_item_that_is_live_further_on() {
     let (mut old, mut new) = (L::new(), L::new());
-    let _ = old.apply(live(at(0, 1, 0), Text("first", 1)));
-    let _ = new.apply(live(at(0, 1, 2), Text("third", 1)));
-    let ask = old.ask(ItemId::FIRST, None, &Limits::default());
-    let (answer, changes) = new.answer(&ask, &HONEST, &Limits::default());
+    set(&mut old, live(at(0, 1, 0), Text("first", 1)));
+    set(&mut new, live(at(0, 1, 2), Text("third", 1)));
+    let ask = Pass::new().ask(&old, &Limits::default()).unwrap();
+    let (answer, changes) = new.answer(&ask, &HONEST, &Limits::default()).unwrap();
     assert_eq!((answer.live.len(), answer.done.len(), changes.len()), (1, 0, 0));
     walk(&mut old, &mut new, [&HONEST; 2], &Limits::default());
     assert_eq!(old.body(at(0, 1, 2)), Some(&Text("third", 1)));
+}
+
+// ── what another node may send ──
+
+fn ticket(at: ItemRef) -> Ticket {
+    Ticket { at, print: Fingerprint([1; 16]) }
+}
+fn run(t: u64, counter: u32, len: u32, hop: u32) -> Run {
+    Run::new(id(t, counter), len, hop).unwrap()
+}
+
+#[test]
+fn a_question_that_is_backwards_out_of_order_overlapping_or_too_long_is_refused() {
+    let mut b = L::new();
+    set(&mut b, done(0, 0, 50, 0));
+    let ask = |from, to, live: &[ItemRef], done: &[Run]| Ask { from, to, limits: Limits::default(), live: live.iter().map(|at| ticket(*at)).collect(), done: done.to_vec() };
+    let answer = |a: &Ask| b.answer(a, &HONEST, &Limits::default()).map(drop);
+    let (first, end) = (id(0, 2), Some(id(0, 20)));
+    assert_eq!(answer(&ask(first, end, &[at(0, 2, 0), at(0, 10, 0), at(0, 19, 0)], &[run(0, 3, 7, 1), run(0, 11, 1, 0), run(0, 12, 7, 0)])), Ok(()), "an honest one");
+    for (from, to) in [(id(0, 4), id(0, 2)), (id(0, 3), id(0, 3)), (id(1, 5), id(0, 0))] {
+        assert_eq!(answer(&ask(from, Some(to), &[], &[])), Err(PageError::Range), "{from} to {to}");
+    }
+    let bad: &[(&[ItemRef], &[Run])] = &[
+        (&[at(0, 5, 0), at(0, 4, 0)], &[]),
+        (&[at(0, 5, 0), at(0, 5, 1)], &[]),
+        (&[], &[run(0, 5, 2, 0), run(0, 3, 1, 0)]),
+        (&[], &[run(0, 5, 3, 0), run(0, 7, 3, 0)]),
+        (&[at(0, 7, 0)], &[run(0, 5, 3, 0)]),
+        (&[at(0, 5, 0)], &[run(0, 5, 3, 0)]),
+        (&[at(0, 1, 0)], &[]),
+        (&[at(0, 20, 0)], &[]),
+        (&[], &[run(0, 1, 2, 0)]),
+        (&[], &[run(0, 19, 2, 0)]),
+    ];
+    for (live, done) in bad {
+        assert_eq!(answer(&ask(first, end, live, done)), Err(PageError::Order), "{live:?} {done:?}");
+    }
+    let many = |n: u32| (0..n).map(|c| at(3, c, 0)).collect::<Vec<_>>();
+    assert_eq!(answer(&ask(first, None, &many(PAGE_ENTRIES as u32 - 1), &[run(4, 0, 1, 0)])), Ok(()));
+    assert_eq!(answer(&ask(first, None, &many(PAGE_ENTRIES as u32), &[run(4, 0, 1, 0)])), Err(PageError::Size));
+}
+
+/// Four hundred runs over one another made a page of 19 kB into 4,000,000 changes. Refused, and whatever is accepted costs
+/// no more than a page of this store's own entries.
+#[test]
+fn the_work_of_one_question_is_bounded_by_a_page() {
+    let mut b = L::new();
+    (0..40_000).filter(|c| c % 2 == 0).for_each(|c| set(&mut b, done(0, c, 1, 5)));
+    let ask = |done| Ask { from: ItemId::FIRST, to: None, limits: Limits::new(usize::MAX, usize::MAX), live: vec![], done };
+    assert_eq!(b.answer(&ask((0..400).map(|i| run(0, 0, 40_000 - i, 1)).collect()), &HONEST, &Limits::new(usize::MAX, usize::MAX)).unwrap_err(), PageError::Order);
+    let (answer, changes) = b.answer(&ask(vec![run(0, 0, 40_000, 1)]), &HONEST, &Limits::new(usize::MAX, usize::MAX)).unwrap();
+    assert_eq!((answer.done.len(), changes.len(), answer.to), (PAGE_ENTRIES, PAGE_ENTRIES, Some(id(0, 2 * PAGE_ENTRIES as u32))));
+}
+
+#[test]
+fn an_answer_that_is_not_to_the_question_or_breaks_a_page_is_refused_whole() {
+    let mut a = L::new();
+    (0..6).for_each(|c| set(&mut a, live(at(0, c, 0), Text("item", 1))));
+    let (limits, pass) = (Limits::new(3, 1_000), Pass::new());
+    let ask = pass.ask(&a, &limits).unwrap();
+    assert_eq!(ask.to, Some(id(0, 3)));
+    let good = Answer { from: ask.from, to: Some(id(0, 2)), live: vec![(at(0, 0, 3), Text("up", 1))], done: vec![run(0, 1, 1, 7)], want: vec![at(0, 0, 0)], took: 0, refused: 0 };
+    let take = |answer: Answer<Text>| pass.take(&a, &ask, answer, &HONEST, &limits).map(|s| s.changes.len());
+    assert_eq!(take(good.clone()), Ok(2));
+    for to in [Some(ItemId::FIRST), Some(id(0, 4)), None] {
+        assert_eq!(take(Answer { to, ..good.clone() }), Err(PageError::Range), "{to:?}");
+    }
+    assert_eq!(take(Answer { from: id(0, 1), ..good.clone() }), Err(PageError::Range), "the answer to another question");
+    assert_eq!(take(Answer { live: vec![(at(0, 2, 3), Text("up", 1))], ..good.clone() }), Err(PageError::Order), "an item outside the answer's range");
+    assert_eq!(take(Answer { done: vec![run(0, 1, 2, 7)], ..good.clone() }), Err(PageError::Order), "a run that leaves it");
+    assert_eq!(take(Answer { done: vec![run(0, 0, 2, 7)], ..good.clone() }), Err(PageError::Order), "a run over an item");
+    assert_eq!(take(Answer { want: vec![at(0, 2, 0)], ..good.clone() }), Err(PageError::Order), "a want outside it");
+    assert_eq!(take(Answer { want: vec![at(0, 0, 0), at(0, 0, 0)], ..good.clone() }), Err(PageError::Order), "a want twice");
+    let mut gone = L::new();
+    set(&mut gone, live(at(0, 0, 0), Text("item", 1)));
+    let small = pass.ask(&gone, &limits).unwrap();
+    assert_eq!(pass.take(&a, &small, Answer { want: vec![at(0, 1, 0)], ..good }, &HONEST, &limits).unwrap_err(), PageError::Order, "a want that was not asked about");
+}
+
+#[test]
+fn a_message_of_changes_out_of_order_or_too_long_is_refused_whole() {
+    let l = L::new();
+    let item = |c| live(at(0, c, 0), Text("item", 1));
+    assert_eq!(l.receive(vec![item(1), done(0, 2, 3, 0), item(5)], &HONEST).unwrap().take.len(), 3);
+    for bad in [vec![item(2), item(1)], vec![item(1), item(1)], vec![done(0, 2, 3, 0), item(4)], vec![done(0, 2, 3, 0), done(0, 4, 3, 0)]] {
+        assert_eq!(l.receive(bad, &HONEST), Err(PageError::Order));
+    }
+    assert_eq!(l.receive((0..=PAGE_ENTRIES as u32).map(item).collect(), &HONEST), Err(PageError::Size));
+}
+
+/// Any question, answer and message, well formed or not: nothing panics, and an answer stays within its page.
+#[test]
+fn whatever_another_node_sends_nothing_panics_and_a_page_stays_bounded() {
+    let mut r = Rng(5);
+    let ends = [0, 1, 2, 3, 4, 5, LAST_COUNTER - 1, LAST_COUNTER];
+    let (mut answered, mut taken) = (0, 0);
+    for round in 0..40_000 {
+        let mut ids: Vec<ItemId> = (0..24).map(|_| id(r.below(3), ends[r.below(8) as usize])).collect();
+        if round % 2 == 0 {
+            ids[12..].sort(); // half of them well formed more often
+            ids[12] = ItemId::FIRST;
+        }
+        let mut l = L::new();
+        for id in &ids[..8] {
+            let hop = r.below(4) as u32;
+            let len = if r.below(9) == 0 { u32::MAX - 9 } else { 1 + r.below(5) as u32 };
+            if r.below(2) == 0 { set(&mut l, live(ItemRef { id: *id, hop }, Text("x", 1))) } else if let Some(run) = Run::new(*id, len, hop) { set(&mut l, Change::Done(run)) }
+        }
+        let (mut lives, mut runs) = (Vec::new(), Vec::new());
+        for id in &ids[13..13 + r.below(5) as usize] {
+            let hop = r.below(4) as u32;
+            if r.below(2) == 0 { lives.push(ItemRef { id: *id, hop }) } else { runs.extend(Run::new(*id, if r.below(9) == 0 { u32::MAX - 9 } else { 1 + r.below(2) as u32 }, hop)) }
+        }
+        let own = IdSource::for_test(ids[0].term());
+        let judge = Judge::new(NOW, (r.below(2) == 0).then_some(&own));
+        let limits = Limits::new(r.below(4) as usize, r.below(300) as usize);
+        let mut to = |k: usize| (r.below(4) > 0).then(|| ids[k]);
+        let ask = Ask { from: ids[12], to: to(20), limits, live: lives.iter().map(|at| ticket(*at)).collect(), done: runs.clone() };
+        let mut changes = Vec::new();
+        if let Ok((answer, take)) = l.answer(&ask, &judge, &limits) {
+            answered += 1;
+            assert!(answer.live.len() + answer.done.len() <= limits.entries.max(1) && answer.size() <= limits.bytes.max(3 * ENTRY_BYTES + 1));
+            changes = take;
+        }
+        let bad = Answer { from: ItemId::FIRST, to: to(20), live: lives.iter().map(|at| (*at, Text("y", 3))).collect(), done: runs.clone(), want: vec![], took: u32::MAX, refused: u32::MAX };
+        let mine = Pass::new().ask(&l, &Limits::default()).unwrap();
+        if let Ok(step) = Pass::new().take(&l, &mine, bad, &judge, &limits) {
+            taken += 1;
+            changes.extend(step.changes);
+        }
+        let message = lives.into_iter().map(|at| live(at, Text("z", 3))).chain(runs.into_iter().map(Change::Done)).collect();
+        changes.extend(l.receive(message, &judge).map_or(vec![], |got| got.take));
+        changes.into_iter().for_each(|c| set(&mut l, c));
+        canonical(&l);
+    }
+    assert!(answered > 5_000 && taken > 5_000, "{answered} and {taken}: too few got past the checks to say anything");
 }
 
 // ── names ──
@@ -536,14 +786,19 @@ fn names_sort_as_their_text_and_by_date_then_counter() {
 
 #[test]
 fn a_term_is_dated_after_the_newest_one_known_unless_that_is_far_ahead() {
-    let newest = Term::dated(NOW, None, 5);
-    let back = Term::dated(NOW - HOUR, Some(newest), 0);
+    let newest = Term::for_test(NOW, None, 5);
+    let back = Term::for_test(NOW - HOUR, Some(newest), 0);
     assert!(back > newest, "a clock an hour back: later work still sorts after earlier work");
-    assert_eq!(Term::dated(NOW + HOUR, Some(newest), 0).date_ms(), NOW + HOUR);
+    assert_eq!(Term::for_test(NOW + HOUR, Some(newest), 0).date_ms(), NOW + HOUR);
+    // followed up to half of what others accept, and no further
+    let ahead = |h: u64| Term::for_test(NOW + h * HOUR, None, 0);
+    assert_eq!(Term::for_test(NOW, Some(ahead(11)), 0).date_ms(), NOW + 11 * HOUR + 1);
+    assert_eq!(Term::for_test(NOW, Some(ahead(12)), 0).date_ms(), NOW);
+    assert_eq!(Term::for_test(NOW, Some(ahead(13)), 0).date_ms(), NOW);
     // a forged term as far ahead as others accept: the next honest one is not dated past what they accept
-    let forged = Term::dated(NOW + FAR_AHEAD_MS, None, 0);
-    assert_eq!(Term::dated(NOW, Some(forged), 0).date_ms(), NOW);
-    assert_eq!(Term::dated(u64::MAX, None, u64::MAX).date_ms(), (1 << 48) - 1, "and it never leaves its bits");
+    let forged = Term::for_test(NOW + FAR_AHEAD_MS, None, 0);
+    assert_eq!(Term::for_test(NOW, Some(forged), 0).date_ms(), NOW);
+    assert_eq!(Term::for_test(u64::MAX, None, u64::MAX).date_ms(), (1 << 48) - 1, "and it never leaves its bits");
 }
 
 /// Two stores open from logs of one earlier life, or a mirror restarts beside a primary it cannot hear. Each draws a term
@@ -555,7 +810,7 @@ fn two_openings_of_one_history_issue_no_id_twice() {
     let mut seen = std::collections::HashSet::new();
     for node in ["10.0.0.1:7000", "10.0.0.2:7000"] {
         for _ in 0..200 {
-            let mut ids = IdSource::new(Term::draw(node, newest));
+            let mut ids = IdSource::open(node, newest);
             assert!(ids.term() > earlier && seen.insert(ids.issue().unwrap()) && seen.insert(ids.issue().unwrap()));
         }
     }
@@ -569,7 +824,7 @@ fn two_nodes_whose_generators_agree_draw_different_terms() {
 
 #[test]
 fn a_source_ends_with_its_term_and_steps_over_an_id_from_elsewhere() {
-    let mut ids = IdSource::new(term(0));
+    let mut ids = IdSource::for_test(term(0));
     assert_eq!(ids.issue().map(ItemId::counter), Some(0));
     ids.step_over(id(1, 900));
     assert_eq!(ids.issue().map(ItemId::counter), Some(1), "another term's id changes nothing");
@@ -592,9 +847,9 @@ fn a_lane_serves_in_order_of_arrival_a_page_in_id_order_and_an_opened_store_by_f
     lane.arrive(t1);
     lane.join([t9, t2]);
     lane.arrive(t3);
-    let order = |lane: &mut Lane| std::iter::from_fn(|| lane.next(|_| true)).map(|t| t.at.id.counter()).collect::<Vec<_>>();
+    let order = |lane: &mut Lane| std::iter::from_fn(|| lane.next(|_| Offer::Take)).map(|t| t.at.id.counter()).collect::<Vec<_>>();
     assert_eq!(order(&mut lane.clone()), [5, 1, 2, 9, 3]);
-    let first = lane.next(|_| true).unwrap();
+    let first = lane.next(|_| Offer::Take).unwrap();
     lane.put_back(first);
     assert_eq!(order(&mut lane), [5, 1, 2, 9, 3], "a failed hand-off keeps its place");
     assert_eq!(order(&mut Lane::in_id_order(l.live().map(|x| x.0))), [1, 2, 3, 5, 9], "item 1 has advanced four times and is still first");
@@ -613,6 +868,22 @@ fn a_ticket_whose_item_went_on_was_finished_or_was_replaced_is_passed_over() {
     assert_eq!(l.apply(done(0, 1, 1, 0)).ended, 1); // finished
     lane.arrive(l.apply(live(at(0, 2, 0), high)).ticket.unwrap()); // replaced
     assert_eq!(lane.tickets(), 6);
-    let got: Vec<ItemRef> = std::iter::from_fn(|| lane.next(|t| l.value(t.at.id) == Some(t.value()))).map(|t| t.at).collect();
+    let got: Vec<ItemRef> = std::iter::from_fn(|| lane.next(|t| if l.value(t.at.id) == Some(t.value()) { Offer::Take } else { Offer::Drop })).map(|t| t.at).collect();
     assert_eq!(got, [at(0, 3, 0), at(0, 0, 1), at(0, 2, 0)], "each live item once");
+}
+
+/// An item whose completion is being logged is not offered, and if the log then refuses it, it is, in its old place.
+#[test]
+fn a_ticket_that_is_kept_keeps_its_place() {
+    let mut l = L::new();
+    let mut lane = Lane::in_id_order((0..4).map(|c| l.apply(live(at(0, c, 0), Text("item", 1))).ticket.unwrap()));
+    let busy = |t: &Ticket| match t.at.id.counter() {
+        0 => Offer::Drop,
+        1 => Offer::Keep,
+        _ => Offer::Take,
+    };
+    assert_eq!(lane.next(busy).map(|t| t.at), Some(at(0, 2, 0)), "the ones behind it are served");
+    assert_eq!(lane.next(|_| Offer::Keep), None);
+    let rest: Vec<u32> = std::iter::from_fn(|| lane.next(|_| Offer::Take)).map(|t| t.at.id.counter()).collect();
+    assert_eq!(rest, [1, 3]);
 }

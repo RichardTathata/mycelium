@@ -1,7 +1,9 @@
 //! The item ledger — **what a companion's store knows of its items, and how two stores become one**.
 //!
+//! **Not yet stable.** No companion uses it yet; until one does, its types may change in any release.
+//!
 //! `mycelium-tuple-space` and `mycelium-blackboard` each hold items on one primary and its mirrors. This module is the
-//! part they share: the name of an item ([`ItemId`], [`ItemRef`]), what a store knows of it ([`Ledger`]), the pages by
+//! part they will share: the name of an item ([`ItemId`], [`ItemRef`]), what a store knows of it ([`Ledger`]), the pages by
 //! which two stores compare ([`Pass`]), and the order of a lane ([`Lane`]). It opens no file, sends nothing and holds no
 //! lock: a companion does that around it.
 //!
@@ -17,6 +19,9 @@
 //! Two contents at one hop are ordered by their [`Fingerprint`]. **There is one operation, [`Ledger::apply`]: hold this
 //! value if it is larger.** A put, an advance, a completion, a replicated change, a page from another store and a record
 //! read back from a log are all that operation, so each may come late, twice or in any order, and the result is the same.
+//! **That holds for values that are not refused.** Whether a completion is refused ([`Ledger::admit`]) can depend on what the
+//! store holds when it comes: a refused completion ends the item if it is live here, and is not remembered if it is not, so an
+//! item that comes after its refused completion is live.
 //!
 //! What follows from the order:
 //!
@@ -32,8 +37,8 @@
 //! Completions of neighbouring ids at one hop are one run, however many. Where items finish at different hops the runs
 //! grow with the number completed: [`Ledger::done_runs`] is the gauge, and a warning is logged each time it doubles past
 //! [`DONE_RUNS_WARN`]. Runs are never joined across hops and new work is never refused for them. A term with
-//! completions is not forgotten either ([`Ledger::terms_known`]); past [`TERMS_KNOWN`] only another store's completions of a
-//! term that is new here are refused.
+//! completions is not forgotten either ([`Ledger::terms_known`]); past [`TERMS_KNOWN`] another store's completions of a
+//! term that is new here are refused, but for items held here.
 //!
 //! # What it does not protect against
 //!
@@ -50,6 +55,6 @@ mod page;
 mod tests;
 
 pub use id::{FAR_AHEAD_MS, IdParseError, IdSource, ItemId, ItemRef, LAST_COUNTER, Term};
-pub use lane::{Lane, Ticket};
+pub use lane::{Lane, Offer, Ticket};
 pub use ledger::{Admitted, Applied, Body, Change, Conflict, DONE_RUNS_WARN, Fingerprint, Judge, Ledger, Run, Standing, TERMS_KNOWN, Value};
-pub use page::{Answer, Ask, ENTRY_BYTES, Limits, PageError, Pass, Step};
+pub use page::{Answer, Ask, ENTRY_BYTES, LARGEST_BODY, Limits, PAGE_ENTRIES, PageError, Pass, Received, Step, Unconfirmed};

@@ -25,7 +25,7 @@ impl Term {
     ///
     /// The clock and the random number come through the replay seam. `node` is mixed in, so two nodes whose clocks and
     /// generators agree still differ.
-    pub fn draw(node: &str, newest: Option<Term>) -> Term {
+    pub(super) fn draw(node: &str, newest: Option<Term>) -> Term {
         let random = Term::mixed(node, sim_seam::rng_u64_below("item-ledger/term", u64::MAX));
         Term::dated(sim_seam::wall_now_ms(), newest, random)
     }
@@ -35,8 +35,14 @@ impl Term {
         mixed.0[..6].iter().fold(0, |a, b| a << 8 | u64::from(*b))
     }
 
+    /// A term of a test's choosing: the rule of [`IdSource::open`] without its clock and generator.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn for_test(now_ms: u64, newest: Option<Term>, random: u64) -> Term {
+        Term::dated(now_ms, newest, random)
+    }
+
     /// The rule of [`draw`](Self::draw) without its clock and generator: the low 48 bits of `random` are used.
-    pub fn dated(now_ms: u64, newest: Option<Term>, random: u64) -> Term {
+    pub(super) fn dated(now_ms: u64, newest: Option<Term>, random: u64) -> Term {
         let date = match newest.map(Term::date_ms) {
             Some(n) if n < now_ms.saturating_add(FOLLOW_MS) => now_ms.max(n + 1),
             _ => now_ms,
@@ -53,8 +59,8 @@ impl Term {
 
 /// The name of one item, for ever: a term and a counter in it. Ids sort by the date of their term, then by counter.
 ///
-/// Written as 32 lower-case hexadecimal digits, which sort as the ids do. **In JSON an id is a string:** it does not fit
-/// a number that JavaScript reads exactly.
+/// Written as 32 lower-case hexadecimal digits, which sort as the ids do. This module reads and writes that text and no
+/// JSON. A companion puts it in JSON **as a string**: it does not fit a number that JavaScript reads exactly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ItemId(u128); // the term, then the counter: as one number, 16 bytes in every map, where two fields take 32
 
@@ -86,7 +92,8 @@ impl ItemId {
     }
 }
 
-/// An item at one hop: what `take` hands out and `ack` or `complete` names. Written `<id>.<hop>`.
+/// An item at one hop: what `take` hands out and `ack` or `complete` names. Written `<id>.<hop>`, the hop in decimal
+/// without padding, so this text does **not** sort by hop: `….10` is before `….2`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ItemRef {
     pub id: ItemId,
@@ -147,15 +154,25 @@ impl std::str::FromStr for ItemRef {
     }
 }
 
-/// Issues the ids of one term. The caller holds it under the lock its ledger is under.
-#[derive(Clone, Debug)]
+/// Issues the ids of one term. The caller holds it under the lock its ledger is under. Not `Clone`: a copy would issue the
+/// same ids.
+#[derive(Debug)]
 pub struct IdSource {
     term: Term,
     next: u32,
 }
 
 impl IdSource {
-    pub fn new(term: Term) -> IdSource {
+    /// A source for a store that `node` opens, or begins to serve or fill: a new term, dated after `newest`, the newest one
+    /// the store knows ([`Ledger::newest_term`](super::Ledger::newest_term)), unless that one is more than half of
+    /// [`FAR_AHEAD_MS`] ahead of the clock.
+    pub fn open(node: &str, newest: Option<Term>) -> IdSource {
+        IdSource { term: Term::draw(node, newest), next: 0 }
+    }
+
+    /// A source of a test's choosing. Two of one term issue the same ids.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn for_test(term: Term) -> IdSource {
         IdSource { term, next: 0 }
     }
 
@@ -163,7 +180,7 @@ impl IdSource {
         self.term
     }
 
-    /// The next id. `None` when the term is used up: go on with an `IdSource` of a new term.
+    /// The next id. `None` when the term is used up: [`open`](Self::open) another.
     pub fn issue(&mut self) -> Option<ItemId> {
         let id = ItemId::new(self.term, self.next)?;
         self.next += 1;

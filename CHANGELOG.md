@@ -68,7 +68,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`mycelium::item_ledger`** (2026-12-26, #1176, #1181): the part that the tuple space's and the blackboard's stores will
   share. An item's id is 128 bits, a string in JSON, and stays the same for the item's whole life; its *hop* counts its
   advances. A store keeps one value for each id, and two stores merge by taking the larger one, in bounded pages. **Neither
-  companion uses it yet**, so no behaviour changes.
+  companion uses it yet**, so no behaviour changes, and its types are not yet stable.
 
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
 

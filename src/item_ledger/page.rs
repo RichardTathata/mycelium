@@ -1,30 +1,52 @@
 //! How two stores compare: one asks range by range, the other answers. Pure: the caller sends, logs and applies.
+//!
+//! Whatever comes from another node is checked before it is used: its entries are in order, apart, within the range and no
+//! more than a page holds. So the work and the memory of one message are bounded by a page here, whatever it says.
 
 use super::{Body, Change, ItemId, ItemRef, Judge, Ledger, Run, Standing, Ticket, Value};
-use std::collections::BTreeMap;
 
-/// The most one entry of a page takes in a message besides an item's content: an id, a hop, a fingerprint, and room for a
-/// length or a lease.
+/// The most one entry takes in a message besides an item's content: an id, a hop, a fingerprint, and room for a length or a
+/// lease. A message's own head is counted as one more.
 pub const ENTRY_BYTES: usize = 48;
 
-/// What one page may hold. Both sides cut by it, and the answering side by the smaller of its own and the ask's, so a store
-/// on a slow link asks again for less.
+/// The most entries one side puts in a message, and the most that is accepted. The same in every build, or a store set to
+/// send more would never be answered.
+pub const PAGE_ENTRIES: usize = 4096;
+
+/// The largest [`Body::size`] that a page can carry: alone in its message, with room for the envelope around it. **A write
+/// door refuses more**; an item over it could never reach another store.
+pub const LARGEST_BODY: usize = crate::framing::MAX_FRAME_BYTES - 64 * 1024 - 2 * ENTRY_BYTES;
+
+/// What one message may hold. Both sides cut by it, and the answering side by the smaller of its own and the ask's, so a
+/// store on a slow link asks again for less.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Limits {
-    /// Live items and completed runs together, on each side. At least 1 is used.
+    /// Live items and completed runs together. At least 1 and at most [`PAGE_ENTRIES`] is used.
     pub entries: usize,
-    /// Content in one message. One item is always allowed, however large.
+    /// The whole message, entries and content. One entry is always allowed, however large, and is then alone.
     pub bytes: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { entries: 4096, bytes: 1024 * 1024 }
+        Limits { entries: PAGE_ENTRIES, bytes: 1024 * 1024 }
     }
 }
 
-/// What the asking store knows of the ids from `from` and before `to` (`None`: to the end).
+impl Limits {
+    pub fn new(entries: usize, bytes: usize) -> Limits {
+        Limits { entries, bytes }
+    }
+
+    fn entries(&self) -> usize {
+        self.entries.clamp(1, PAGE_ENTRIES)
+    }
+}
+
+/// What the asking store knows of the ids from `from` and before `to` (`None`: to the end). Entries are in id order.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Ask {
     pub from: ItemId,
     pub to: Option<ItemId>,
@@ -34,9 +56,12 @@ pub struct Ask {
     pub done: Vec<Run>,
 }
 
-/// The answer, for the ids from the ask's `from` and before `to`, which may be sooner than was asked.
+/// The answer, for the ids from `from`, the ask's, and before `to`, which may be sooner than was asked. Entries are in id
+/// order.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Answer<B> {
+    pub from: ItemId,
     pub to: Option<ItemId>,
     /// Items that stand higher here, each with its content: that an item went on is never said without it.
     pub live: Vec<(ItemRef, B)>,
@@ -49,33 +74,68 @@ pub struct Answer<B> {
     pub refused: u32,
 }
 
-/// The other side's answer cannot belong to the ask.
+/// A message from another node breaks a rule of the pages. Nothing of it is used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PageError {
-    /// It ends at or before the start of the ask, or past its end.
+    /// The range is empty or backwards; or an answer is not to the question this pass is at, or ends past it.
     Range,
+    /// Entries out of order, over one another, outside the range, or never asked about.
+    Order,
+    /// More than [`PAGE_ENTRIES`].
+    Size,
 }
 
 impl std::fmt::Display for PageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the answer ends outside the range that was asked")
+        f.write_str(match self {
+            PageError::Range => "a page whose range is empty, or is not the one that was asked",
+            PageError::Order => "a page whose entries are out of order, overlap, or lie outside its range",
+            PageError::Size => "a page with more entries than one may have",
+        })
     }
 }
 
 impl std::error::Error for PageError {}
 
-/// What to do with one answer, in this order: log and apply `changes`; send each of `send` as one message and wait for it.
+/// What to do with one answer: log and apply `changes`, send each of `send` as one message and wait until the other store
+/// has [received](Ledger::receive) it, and then [`Pass::confirm`]. If any of that fails, drop the step: the pass asks about
+/// the same range again.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
+#[must_use]
 pub struct Step<B> {
     pub changes: Vec<Change<B>>,
     pub send: Vec<Vec<Change<B>>>,
+    pub then: Unconfirmed,
+}
+
+/// What a step will have done once all of it is done.
+#[derive(Clone, Debug)]
+#[must_use = "a pass gets on only by `Pass::confirm`"]
+pub struct Unconfirmed {
+    from: ItemId,
+    to: Option<ItemId>,
+    moved: u64,
+    refused_here: u64,
+    refused_there: u64,
+}
+
+/// What a store makes of a message of changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Received<B> {
+    /// What stands higher than what is held. Log it, then apply it.
+    pub take: Vec<Change<B>>,
+    /// Completions refused: the sender passes the number to [`Pass::confirm`].
+    pub refused: u32,
 }
 
 /// One walk over all ids.
 ///
-/// Once it [`is_over`](Self::is_over), every change is applied and every message is acknowledged, each store knows all that
-/// the other knew when the walk began, whatever either took in meanwhile. Only completions that one of them refuses are left
-/// out, and they are counted. A walk that also moved nothing has [`ended`](Self::ended): the two know the same.
+/// Once it [`is_over`](Self::is_over), each store knows all that the other knew when the walk began, or something further on,
+/// whatever either took in or finished meanwhile. Only completions that one of them refuses are left out, and they are
+/// counted. A walk that also moved nothing has [`ended`](Self::ended): the two knew the same of each range when it was asked.
 #[derive(Clone, Debug)]
 pub struct Pass {
     /// `None` once the walk is over.
@@ -96,34 +156,44 @@ impl Pass {
         Pass::default()
     }
 
-    /// The next question, or `None` when the walk is over.
+    /// The next question, or `None` when the walk is over. Asked again, with smaller limits too, it starts at the same id.
     pub fn ask<B: Body>(&self, ledger: &Ledger<B>, limits: &Limits) -> Option<Ask> {
         self.at.map(|from| ledger.ask(from, None, limits))
     }
 
-    /// Take the answer to `ask`, the one this pass gave last.
-    pub fn take<B: Body>(&mut self, ledger: &Ledger<B>, ask: &Ask, answer: Answer<B>, judge: &Judge<'_>, limits: &Limits) -> Result<Step<B>, PageError> {
-        if !after(answer.to, ask.from) || !before_or_at(answer.to, ask.to) {
+    /// Read the answer to `ask`. The pass gets on only when the step is [confirmed](Self::confirm).
+    ///
+    /// **A wanted item is sent as it stands now:** it may have advanced or been finished since it was asked about, and the
+    /// other store may have nothing of it.
+    pub fn take<B: Body>(&self, ledger: &Ledger<B>, ask: &Ask, answer: Answer<B>, judge: &Judge<'_>, limits: &Limits) -> Result<Step<B>, PageError> {
+        if self.at != Some(ask.from) || answer.from != ask.from || !before_or_at(answer.to, ask.to) {
             return Err(PageError::Range);
         }
-        let inside = |id: ItemId| id >= ask.from && answer.to.is_none_or(|to| id < to);
-        let mut changes = Vec::new();
-        for (at, body) in answer.live {
-            let new = Value { hop: at.hop, standing: Standing::Live(body.fingerprint()) };
-            if inside(at.id) && ledger.value(at.id) < Some(new) {
-                changes.push(Change::Live { at, body });
-            }
+        check(ask.from, answer.to, answer.live.iter().map(|x| x.0.id), &answer.done)?;
+        check(ask.from, answer.to, answer.want.iter().map(|at| at.id), &[])?;
+        if answer.want.iter().any(|at| ask.live.binary_search_by_key(&at.id, |t| t.at.id).is_err()) {
+            return Err(PageError::Order);
         }
-        for run in answer.done.into_iter().filter_map(|r| r.within(ask.from, answer.to)) {
-            let judged = ledger.admit(run, judge);
-            self.refused_here += u64::from(judged.refused);
-            changes.extend(judged.take.into_iter().map(Change::Done));
+        let mut then = Unconfirmed { from: ask.from, to: answer.to, moved: answer.want.len() as u64 + u64::from(answer.took), refused_here: 0, refused_there: u64::from(answer.refused) };
+        let send = ledger.messages(answer.want.iter().map(|at| at.id), limits);
+        let theirs = answer.live.into_iter().map(|(at, body)| Change::Live { at, body }).chain(answer.done.into_iter().map(Change::Done));
+        let got = ledger.judge_all(theirs, judge);
+        then.moved += got.take.len() as u64;
+        then.refused_here = u64::from(got.refused);
+        Ok(Step { changes: got.take, send, then })
+    }
+
+    /// All of the step is done: its changes are logged and applied, and the other store has received its messages, refusing
+    /// `refused_there` completions of them. `false`, and nothing happens, for a step of a range the pass has left.
+    pub fn confirm(&mut self, step: Unconfirmed, refused_there: u32) -> bool {
+        if self.at != Some(step.from) {
+            return false;
         }
-        let send = ledger.messages(answer.want.into_iter().filter(|at| inside(at.id)), limits);
-        self.moved += changes.len() as u64 + send.iter().map(|m| m.len() as u64).sum::<u64>() + u64::from(answer.took);
-        self.refused_there += u64::from(answer.refused);
-        self.at = answer.to;
-        Ok(Step { changes, send })
+        self.at = step.to;
+        self.moved += step.moved;
+        self.refused_here += step.refused_here;
+        self.refused_there += step.refused_there + u64::from(refused_there);
+        true
     }
 
     /// The walk is over and moved nothing.
@@ -131,7 +201,6 @@ impl Pass {
         self.at.is_none() && self.moved == 0
     }
 
-    /// The walk is over; if it has not [`ended`](Self::ended), another is due.
     pub fn is_over(&self) -> bool {
         self.at.is_none()
     }
@@ -155,6 +224,27 @@ fn before_or_at(end: Option<ItemId>, other: Option<ItemId>) -> bool {
     }
 }
 
+/// One pass over what a message lists, which bounds every later one: a range that gets on, no more than a page, each entry
+/// after the end of the one before it and inside the range.
+fn check(from: ItemId, to: Option<ItemId>, live: impl ExactSizeIterator<Item = ItemId>, done: &[Run]) -> Result<(), PageError> {
+    if !after(to, from) {
+        return Err(PageError::Range);
+    }
+    if live.len() + done.len() > PAGE_ENTRIES {
+        return Err(PageError::Size);
+    }
+    let (mut live, mut done) = (live.peekable(), done.iter().peekable());
+    let mut last: Option<ItemId> = None;
+    loop {
+        let run = done.next_if(|r| live.peek().is_none_or(|l| r.first() <= *l));
+        let Some((a, b)) = run.map(|r| (r.first(), r.last())).or_else(|| live.next().map(|l| (l, l))) else { return Ok(()) };
+        if a < from || !after(to, b) || last.is_some_and(|last| a <= last) {
+            return Err(PageError::Order);
+        }
+        last = Some(b);
+    }
+}
+
 enum Entry {
     Live(Ticket),
     Done(Run),
@@ -170,24 +260,20 @@ impl Entry {
 }
 
 impl<B: Body> Ledger<B> {
-    /// What stands here from `from` and before `to`, at most `limits.entries` of it, and where it stopped. A run that
-    /// crosses an end is cut there.
-    fn entries(&self, from: ItemId, to: Option<ItemId>, limits: &Limits) -> (Vec<Entry>, Option<ItemId>) {
-        if !after(to, from) {
-            return (Vec::new(), to); // the ends come from another node; a backward range would panic in the maps
-        }
-        let mut runs = self.runs_between(from, to).filter_map(|(r, _)| r.within(from, to)).map(Entry::Done).peekable();
+    /// What stands here from `from` and before `to`, a range that is not backwards, at most `most` of it, and where it
+    /// stopped. A run that crosses an end is cut there.
+    fn entries(&self, from: ItemId, to: Option<ItemId>, most: usize) -> (Vec<Entry>, Option<ItemId>) {
+        let mut runs = self.runs_between(from, to).filter_map(|r| r.within(from, to)).map(Entry::Done).peekable();
         let mut live = self.live_between(from, to).map(|(t, _)| Entry::Live(t)).peekable();
         let mut out = Vec::new();
         loop {
             let next = match (runs.peek(), live.peek()) {
-                (None, None) => return (out, to),
                 (Some(r), Some(l)) if r.first() < l.first() => runs.next(),
-                (Some(_), None) => runs.next(),
                 (_, Some(_)) => live.next(),
+                (_, None) => runs.next(),
             };
             let Some(entry) = next else { return (out, to) };
-            if out.len() == limits.entries.max(1) {
+            if out.len() == most {
                 return (out, Some(entry.first()));
             }
             out.push(entry);
@@ -195,8 +281,9 @@ impl<B: Body> Ledger<B> {
     }
 
     /// The question about the ids from `from` and before `to`, cut to `limits`.
-    pub fn ask(&self, from: ItemId, to: Option<ItemId>, limits: &Limits) -> Ask {
-        let (entries, to) = self.entries(from, to, limits);
+    fn ask(&self, from: ItemId, to: Option<ItemId>, limits: &Limits) -> Ask {
+        let fits = (limits.bytes / ENTRY_BYTES).saturating_sub(1).max(1);
+        let (entries, to) = self.entries(from, to, limits.entries().min(fits));
         let mut ask = Ask { from, to, limits: *limits, live: Vec::new(), done: Vec::new() };
         for e in entries {
             match e {
@@ -209,63 +296,109 @@ impl<B: Body> Ledger<B> {
 
     /// Answer `ask`, cut to `limits` again: this store may hold more in the range than the other. Changes nothing. The
     /// second part is what the ask's completions change here: log and apply it.
-    pub fn answer(&self, ask: &Ask, judge: &Judge<'_>, limits: &Limits) -> (Answer<B>, Vec<Change<B>>) {
-        let limits = &Limits { entries: limits.entries.min(ask.limits.entries), bytes: limits.bytes.min(ask.limits.bytes) };
-        let theirs: BTreeMap<ItemId, Ticket> = ask.live.iter().map(|t| (t.at.id, *t)).collect();
-        let mut their_runs = ask.done.clone();
-        their_runs.sort_unstable_by_key(|r| r.first());
-        let value = |id: ItemId| -> Option<Value> {
-            if let Some(t) = theirs.get(&id) {
-                return Some(t.value());
+    pub fn answer(&self, ask: &Ask, judge: &Judge<'_>, limits: &Limits) -> Result<(Answer<B>, Vec<Change<B>>), PageError> {
+        check(ask.from, ask.to, ask.live.iter().map(|t| t.at.id), &ask.done)?;
+        let (most, bytes) = (limits.entries().min(ask.limits.entries()), limits.bytes.min(ask.limits.bytes));
+        let theirs = |id: ItemId| -> Option<Value> {
+            if let Ok(i) = ask.live.binary_search_by_key(&id, |t| t.at.id) {
+                return Some(ask.live[i].value());
             }
-            let i = their_runs.partition_point(|r| r.first() <= id).checked_sub(1)?;
-            (their_runs[i].last() >= id).then(|| Value { hop: their_runs[i].hop(), standing: Standing::Done })
+            let r = ask.done[..ask.done.partition_point(|r| r.first() <= id)].last()?;
+            (r.last() >= id).then_some(Value { hop: r.hop(), standing: Standing::Done })
         };
-        let (entries, mut to) = self.entries(ask.from, ask.to, limits);
-        let mut out = Answer { to, live: Vec::new(), done: Vec::new(), want: Vec::new(), took: 0, refused: 0 };
-        let mut bytes = 0;
-        for e in entries {
-            match e {
-                Entry::Live(t) if value(t.at.id) < Some(t.value()) => {
-                    let Some(body) = self.body(t.at) else { continue };
-                    if !out.live.is_empty() && bytes + body.size() > limits.bytes {
-                        to = Some(t.at.id);
-                        break;
-                    }
-                    bytes += body.size();
-                    out.live.push((t.at, body.clone()));
-                }
-                Entry::Live(_) => {}
-                Entry::Done(r) if their_runs.binary_search_by_key(&r.first(), |t| t.first()).is_ok_and(|i| their_runs[i] == r) => {}
-                Entry::Done(r) => out.done.push(r),
+        let (ours, end) = self.entries(ask.from, ask.to, most);
+        let mut out = Answer { from: ask.from, to: end, live: Vec::new(), done: Vec::new(), want: Vec::new(), took: 0, refused: 0 };
+        let (mut ours, mut asked) = (ours.into_iter().peekable(), ask.live.iter().peekable());
+        let mut used = ENTRY_BYTES;
+        // both sides' entries in id order, so that the answer can be cut anywhere
+        while let Some(id) = ours.peek().map(Entry::first).into_iter().chain(asked.peek().map(|t| t.at.id)).min().filter(|id| after(end, *id)) {
+            let here = ours.next_if(|e| e.first() == id).filter(|e| match e {
+                Entry::Live(t) => theirs(id) < Some(t.value()),
+                Entry::Done(r) => ask.done.binary_search_by_key(&id, |t| t.first()).map_or(true, |i| ask.done[i] != *r),
+            });
+            let want = asked.next_if(|t| t.at.id == id).filter(|t| self.value(id) < Some(t.value()));
+            let body = here.as_ref().and_then(|e| if let Entry::Live(t) = e { self.body(t.at).map(|b| (t.at, b)) } else { None });
+            let cost = ENTRY_BYTES * (usize::from(here.is_some()) + usize::from(want.is_some())) + body.map_or(0, |(_, b)| b.size());
+            if used > ENTRY_BYTES && used.saturating_add(cost) > bytes && cost > 0 {
+                out.to = Some(id);
+                break;
+            }
+            used = used.saturating_add(cost);
+            out.want.extend(want.map(|t| t.at));
+            out.live.extend(body.map(|(at, b)| (at, b.clone())));
+            if let Some(Entry::Done(r)) = here {
+                out.done.push(r);
             }
         }
-        out.to = to;
+        out.done = out.done.iter().filter_map(|r| r.within(ask.from, out.to)).collect();
         let mut changes = Vec::new();
-        for run in their_runs.iter().filter_map(|r| r.within(ask.from, to)) {
+        for run in ask.done.iter().filter_map(|r| r.within(ask.from, out.to)) {
             let judged = self.admit(run, judge);
             out.took += u32::from(!judged.take.is_empty());
             out.refused += u32::from(judged.refused);
             changes.extend(judged.take.into_iter().map(Change::Done));
         }
-        let inside = |id: ItemId| id >= ask.from && to.is_none_or(|to| id < to);
-        out.want = theirs.values().filter(|t| inside(t.at.id) && self.value(t.at.id) < Some(t.value())).map(|t| t.at).collect();
-        (out, changes)
+        Ok((out, changes))
     }
 
-    /// The items `wanted` that still stand at their hop, in messages cut to `limits`.
-    pub fn messages(&self, wanted: impl Iterator<Item = ItemRef>, limits: &Limits) -> Vec<Vec<Change<B>>> {
-        let (mut out, mut bytes): (Vec<Vec<Change<B>>>, usize) = (Vec::new(), 0);
-        for at in wanted {
-            let Some(body) = self.body(at) else { continue };
-            let fits = out.last().is_some_and(|m| m.len() < limits.entries.max(1) && bytes + body.size() <= limits.bytes);
-            if !fits {
-                out.push(Vec::new());
-                bytes = 0;
+    /// What this store now holds under `ids`, which are in order, in messages cut to `limits`: each item at the hop where it
+    /// stands, or its completion.
+    pub(super) fn messages(&self, ids: impl Iterator<Item = ItemId>, limits: &Limits) -> Vec<Vec<Change<B>>> {
+        let (mut out, mut used): (Vec<Vec<Change<B>>>, usize) = (Vec::new(), 0);
+        for id in ids {
+            let (change, cost) = match self.value(id) {
+                Some(Value { hop, standing: Standing::Live(_) }) => {
+                    let at = ItemRef { id, hop };
+                    let Some(body) = self.body(at) else { continue };
+                    (Change::Live { at, body: body.clone() }, ENTRY_BYTES + body.size())
+                }
+                Some(Value { hop, standing: Standing::Done }) => (Change::Done(Run::one(ItemRef { id, hop })), ENTRY_BYTES),
+                None => continue, // never: a store does not forget what it asked about
+            };
+            match out.last_mut() {
+                Some(m) if m.len() < limits.entries() && used + cost <= limits.bytes => {
+                    used += cost;
+                    m.push(change);
+                }
+                _ => {
+                    used = ENTRY_BYTES + cost;
+                    out.push(vec![change]);
+                }
             }
-            bytes += body.size();
-            if let Some(m) = out.last_mut() {
-                m.push(Change::Live { at, body: body.clone() });
+        }
+        out
+    }
+
+    /// Read a message of changes from another store: a step's, or a change it replicates. Items are always taken, completions
+    /// are [judged](Self::admit).
+    pub fn receive(&self, message: Vec<Change<B>>, judge: &Judge<'_>) -> Result<Received<B>, PageError> {
+        if message.len() > PAGE_ENTRIES {
+            return Err(PageError::Size);
+        }
+        let ends = |c: &Change<B>| match c {
+            Change::Live { at, .. } => (at.id, at.id),
+            Change::Done(r) => (r.first(), r.last()),
+        };
+        if message.windows(2).any(|w| ends(&w[0]).1 >= ends(&w[1]).0) {
+            return Err(PageError::Order);
+        }
+        Ok(self.judge_all(message.into_iter(), judge))
+    }
+
+    fn judge_all(&self, changes: impl Iterator<Item = Change<B>>, judge: &Judge<'_>) -> Received<B> {
+        let mut out = Received { take: Vec::new(), refused: 0 };
+        for change in changes {
+            match change {
+                Change::Live { at, ref body } => {
+                    if self.value(at.id) < Some(Value { hop: at.hop, standing: Standing::Live(body.fingerprint()) }) {
+                        out.take.push(change);
+                    }
+                }
+                Change::Done(run) => {
+                    let judged = self.admit(run, judge);
+                    out.refused += u32::from(judged.refused);
+                    out.take.extend(judged.take.into_iter().map(Change::Done));
+                }
             }
         }
         out
