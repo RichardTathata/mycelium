@@ -51,7 +51,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **Two primaries of one tuple-space or blackboard namespace become one** (2026-12-26, #1176, `deprecations.md`
-  §TBD-primaries). Nodes that elected before they saw each other both served until one was restarted. Now each primary looks
+  §269). Nodes that elected before they saw each other both served until one was restarted. Now each primary looks
   for another; the ring's election rule names the one that stands (a configured `Primary` before any other), and the
   other finishes the claims it granted, hands over the rest and becomes its mirror. Nothing accepted is lost and nothing
   completed is served again, within at-least-once delivery. Two configured `Primary` are detected and counted, and both

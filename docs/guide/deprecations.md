@@ -212,6 +212,7 @@ the notice.
 | 263 | Rust code that names `persisted` in a `ConsensusResult::Committed` pattern or builds the variant; an HTTP client of `POST /gateway/overlay/consistent/set` or `POST /gateway/consensus/cross_group_propose` that reads `"persisted"`; a Python caller of `CommitResult.persisted` or `if result:`; a TypeScript caller of `CommitResult.persisted` | 3.0.0 | the receipt: `cluster_propose_receipt`, `group_propose_receipt`, `cross_group_propose_receipt`, `exclusive_propose_receipt`; `"local_durability"`; `local_durability` / `on_disk`; `localDurability` | **Yes** in Rust and TypeScript; Python raises where the old name or the truth value is used; **no** for a raw HTTP client or plain JavaScript, where the field is absent ([§263](#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)) |
 | 264 | Rust code that calls `ExecutionAuthority::assess_arguments` or names `DigestForm`, `legacy_arguments_digest` or a `legacy_digest*` item; a dashboard on the three `legacy_digest_matches` fields of `GET /stats` | 3.0.0 | use the returned `Assessment` directly; drop the fields | **Yes** for Rust; no for `/stats` ([§264](#264-the-arguments-digest-used-before-2400-has-no-trace-left-in-the-api-300)) |
 | 265 | a node or fetcher that reads an AgentFacts document, board or stored field signed by 2.x; code that names `FactsForm`, `TraceDigestForm`, `signature_jcs_b64` or `signature_jcs`, or matches `TraceAdapterError` without a `_` arm; a tool that stores or joins `observation` record ids or parses their body; a dashboard on `mycelium_agentfacts_legacy_form_verified_total`; a holder of a trace anchor sealed by mycelium-reason 0.12.x; a publisher of a value nested past 122 levels; a signer whose document names, in `certification.publicKey`, a key other than the one it is served under, or that key in another encoding | 3.0.0 (#1104, #933) | upgrade every signer; publish each field again; read `verified_document` and `verified_value` without a form; watch `mycelium_agentfacts_records_refused_total{record}`; check an old anchor with the release that sealed it | **Yes** for the Rust items; **no** for what no longer verifies and for the metric ([§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104)) |
+| 269 | an operator of a tuple space or blackboard with `Auto` roles, or with two configured `Primary` of one namespace; a caller of either during a hand-over; code calling their RPC kinds raw | 3.0.0 (#1176) | one configured `Primary` at most; retry on `NotServing` / `503`; use the crate or the gateway routes | **No** ([§269](#269-two-primaries-of-one-tuple-space-or-blackboard-namespace-become-one-300-1176)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12252,3 +12253,22 @@ release, or seal the run again.
 - **Code:** `mycelium-agentfacts/src/lib.rs` (`jcs_canonical`, `SignedFacts::verified_bytes`, `refused_records`),
   `src/crdt.rs` (`SignedField::verified_at`, `domain_facts`); `mycelium-reason/src/trace.rs` (`trace_digest`,
   `verify_anchor`), `src/knowledge.rs` (`observation`).
+
+## 269. Two primaries of one tuple-space or blackboard namespace become one (3.0.0, #1176)
+
+**What changes.** An `Auto` or promoted primary that meets another of its namespace hands over what it holds and becomes
+the other's mirror; before, both served until one was restarted. The ring's election rule names the one that stands. A
+configured `Primary` never steps down.
+
+**What you do.**
+
+1. Configure at most one `Primary` per namespace. Two are counted (`rivals().pinned_conflicts`), logged, and both go on.
+2. Retry on `NotServing` (HTTP `503` with `Retry-After`): nothing was done.
+3. If you call the `tuple.{ns}.*` or `blackboard.{ns}.*` kinds raw: `take`, `claim`, `ack`, `complete` and `release` now
+   carry a term. Use the crate, or the `/gateway/tuple` and `/gateway/bb` routes.
+4. Upgrade a namespace's nodes together. The logs are now tuple space v3 and blackboard v2; an older release does not
+   open one this release has written.
+
+**Will the compiler tell me?** **No**: the refusal and the hand-over are behaviour at run time.
+
+- ***Check:*** `rivals().rivals` is 0 on every primary.

@@ -297,6 +297,7 @@ pub mod mesh_manifest;
 pub mod election;
 // What a second primary does once the election names the first: item identity across two stores, the role's gate, and
 // the exchange (issue #1176). For the companions with a single-writer store.
+#[doc(hidden)] // shared by the companions; no promise to other callers
 pub mod ring_handover;
 // Federation identity and policy objects (v3 item 2 — `docs/design/federated-domains.md`).
 // The contract (types, canonical signing bytes) and, under `tls`, the transport's first arm (`edge`,
