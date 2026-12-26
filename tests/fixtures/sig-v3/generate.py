@@ -126,6 +126,7 @@ def small_order_r(public: bytes, message: bytes) -> bytes:
 
 P = 2**255 - 19
 D = -121665 * pow(121666, -1, P) % P
+ORDER_8 = bytes.fromhex('26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05')
 
 
 def add(a: tuple[int, int], b: tuple[int, int]) -> tuple[int, int]:
@@ -149,13 +150,35 @@ def compress(point: tuple[int, int]) -> bytes:
     return (point[1] | (point[0] & 1) << 255).to_bytes(32, 'little')
 
 
+def multiply(n: int, point: tuple[int, int]) -> tuple[int, int]:
+    out = (0, 1)
+    while n:
+        out, point, n = add(out, point) if n & 1 else out, add(point, point), n >> 1
+    return out
+
+
+def mixed_order_r(public: bytes, message: bytes) -> bytes:
+    """An Ed25519 signature by the test key whose `R` is a sound point plus one of order 8. It satisfies the equation
+    multiplied by the cofactor, `[8][S]B = [8]R + [8][k]A`, and not the one without."""
+    h = bytearray(hashlib.sha512(ED_SEED).digest()[:32])
+    h[0] &= 248
+    h[31] = h[31] & 63 | 64
+    base = decompress((4 * pow(5, -1, P) % P).to_bytes(32, 'little'))
+    nonce = int.from_bytes(hashlib.sha512(b'mixed-order R' + message).digest(), 'little') % ED_L
+    r = add(multiply(nonce, base), decompress(ORDER_8))
+    k = int.from_bytes(hashlib.sha512(compress(r) + public + message).digest(), 'little') % ED_L
+    s = (nonce + k * int.from_bytes(h, 'little')) % ED_L
+    left, right = multiply(s, base), add(r, multiply(k, decompress(public)))
+    assert left != right and multiply(8, left) == multiply(8, right)
+    return compress(r) + s.to_bytes(32, 'little')
+
+
 def refused_keys(public: bytes) -> dict:
     """Ed25519 public keys refused when they are read: every encoding of a small-order point, the other points written
     with a y at or above the field's prime, and the test key plus each point of small order but the identity."""
-    order_8 = bytes.fromhex('26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05')
     torsion = [(0, 1)]
     for _ in range(7):
-        torsion.append(add(torsion[-1], decompress(order_8)))
+        torsion.append(add(torsion[-1], decompress(ORDER_8)))
     assert add(torsion[-1], torsion[1]) == (0, 1)
     out = [{'name': f'small order, {n}', 'key_hex': compress(t).hex(), 'expect': 'small_order'} for n, t in enumerate(torsion)]
     for name, y, sign in [('y = p, which is 0', P, 0), ('y = p + 1, which is 1', P + 1, 0), ('y = p + 3', P + 3, 0),
@@ -205,7 +228,8 @@ def cases(suite: int, scope: int, domain: str, carried: bytes, public: bytes, si
         ]
     if suite in (ED, PAIR):
         rest = [{'at': 73, 'len': 3309}] if suite == PAIR else []
-        for name, half in (('S + L for S', s_plus_l(carried[9:73])), ('an R of small order', small_order_r(public[:32], signed))):
+        for name, half in (('S + L for S', s_plus_l(carried[9:73])), ('an R of small order', small_order_r(public[:32], signed)),
+                           ('an R with a part of small order', mixed_order_r(public[:32], signed))):
             out.append({'name': name, 'carried': [{'at': 0, 'len': 9}, {'hex': half.hex()}, *rest],
                         'expect': 'pair_ed25519_half' if suite == PAIR else 'signature'})
     if suite == PAIR:

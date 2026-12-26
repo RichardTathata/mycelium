@@ -134,6 +134,7 @@ def the_whole_text_half() -> None:
         ('a listed file that is gone', {sites.BASELINE: '1 sdk/a.py .sign\n1 sdk/old.py .sign\n'}, 1, 'GONE sdk/old.py'),
         ('a line twice', {sites.BASELINE: '1 sdk/a.py .sign\n1 sdk/a.py .sign\n'}, 1, 'listed twice'),
         ('a file that does not parse', {'sdk/c.py': 'def (:\n'}, 1, 'sdk/c.py: cannot be read'),
+        ('TypeScript whose comment never ends', {'sdk/b.ts': 'const r = /[/*]/;\nkey.sign(d);\n'}, 1, 'sdk/b.ts: cannot be read'),
         ('a tree with nothing to read', {'sdk/b.ts': None}, 1, 'no *.ts file found'),
     ]
     for name, change, code, says in plants:
@@ -158,6 +159,11 @@ def the_baseline_against_another() -> None:
         ('an empty reason', before + '1 c.py .sign  #  \n', 1, 'RAISED c.py'),
         ('a raised count without a reason', before.replace('1 a.py', '2 a.py'), 1, 'RAISED a.py: .sign from 1 to 2'),
         ('a raised count under its old reason', before.replace('2 b.py', '3 b.py'), 1, 'keeps the reason it had for fewer'),
+        ('a raised count under its old reason, respelt', '1 a.py .sign\n3 b.py .sign  # Why, two.\n', 1, 'keeps the reason it had for fewer'),
+        ('a reason of punctuation', before + '1 c.py .sign  # --\n', 1, 'RAISED c.py: .sign from 0 to 1, and the line has no reason'),
+        ("another line's reason, respelt", before + '1 c.py .sign  # WHY TWO!\n', 1, 'RAISED c.py: .sign from 0 to 1, and the line has the reason of another line'),
+        ('two files, one reason', before + '1 c.py .sign  # new\n1 d.py .sign  # New.\n', 1, '2 line(s) raised'),
+        ('one file, one reason', before + '1 c.py .sign  # new\n1 c.py .verify  # new\n', 0, '0 line(s) raised'),
         ('a raised count under a new reason', '1 a.py .sign\n3 b.py .sign  # why three\n', 0, '0 line(s) raised'),
     ]
     with tempfile.TemporaryDirectory() as tmp:
@@ -175,6 +181,14 @@ def the_baseline_against_another() -> None:
             write(root, {sites.BASELINE: text})
             got, out = run(root, '--base', 'HEAD')
             expect(f'against the base: {name}', got == code and says in out, (got, out))
+        # The base lowers a line after this branch left it: the branch, which still has the old count, raised nothing.
+        branch = subprocess.check_output(['git', 'branch', '--show-current'], cwd=root, text=True).strip()
+        git(root, 'checkout', '-q', '-f', '-b', 'base')
+        write(root, {sites.BASELINE: '1 b.py .sign  # why two\n'})
+        git(root, 'commit', '-q', '-a', '-m', 'lowered')
+        git(root, 'checkout', '-q', branch)
+        got, out = run(root, '--base', 'base')
+        expect('against a base that lowered a line since the fork', got == 0 and '0 line(s) raised' in out, (got, out))
         got, out = run(root, '--base', 'no-such-ref')
         expect('against a base that is not there', got == 1 and 'nothing was compared' in out, (got, out))
         write(root, {sites.BASELINE: '# head\n9 a.py .sign  # why\n', 'a.py': 'key.sign\n', 'b.ts': '1\n', 'c.sh': 'true\n'})
@@ -224,6 +238,8 @@ DOORS = {
     'fn m(k: &dyn rustls::sign::Signer) { let _ = k.sign(b"x"); }': 'rustls::sign::Signer::sign',
     'fn n(k: &webpki::EndEntityCert) { let _ = k.verify_signature(webpki::aws_lc_rs::ED25519, b"m", b"s"); }': 'webpki::EndEntityCert::verify_signature',
     'fn o(k: &mycelium_core::sig::SecretKey) { let _ = mycelium_core::sig::forge::raw(k, b"x"); }': 'mycelium_core::sig::forge::raw',
+    'fn q(k: &rcgen::KeyPair) { use rcgen::SigningKey as _; let _ = k.sign(b"x"); }': 'rcgen::SigningKey::sign',
+    'fn r(k: &mycelium_core::sig::SecretKey, f: &mycelium_core::sig::forge::Forged) { let _ = f.sign(k); }': 'mycelium_core::sig::forge::Forged::sign',
     'fn p<T: ed25519_dalek::Signer<Signature>>(k: &T) { let _ = k.sign(b"x"); }': 'ed25519_dalek::Signer::sign',
 }
 DOORS_HEAD = '''#![allow(clippy::all, clippy::disallowed_methods, dead_code, deprecated)]
@@ -238,6 +254,7 @@ ed25519-dalek = "3"
 aws-lc-rs = {{ version = "1.18.1", default-features = false }}
 ring = "0.17"
 jsonwebtoken = "9"
+rcgen = "0.14.12"
 rustls = {{ version = "0.23", default-features = false, features = ["aws_lc_rs"] }}
 webpki = {{ package = "rustls-webpki", version = "0.103", features = ["aws-lc-rs"] }}
 '''

@@ -17,7 +17,9 @@ one fewer is a line somebody must lower or take out. `--update-baseline` rewrite
 keeps their reasons.
 
 `--base REF` compares the baseline itself with the one where this branch left REF, and nothing else: a line that one does
-not have, or whose count is higher, needs a reason, and one that already had a reason needs another. So a line can be added, but not in silence. CI
+not have, or whose count is higher, needs a reason of its own: not the one it had, not one any line had there, and not one this change also gives a line
+of another file, whatever the case, spaces and punctuation. **That a reason is there is all this can tell; whether it is a
+good one is for the person who reads the change.** So a line can be added, but not in silence. CI
 passes the commit a change is merged onto. `scripts/test-check-signature-sites.py` plants a violation of each kind.
 
 What the check does not see:
@@ -27,7 +29,10 @@ What the check does not see:
   * a signature made by a program other than `openssl`, or by a package this file does not list;
   * in Python and TypeScript, a name put together at run time (`c["si" + "gn"]`, an import of a variable), and a function
     of a listed package under another name, past the import that brought it in;
-  * in TypeScript, code on a line after a `//` that a quote inside a regular expression made look like a comment;
+  * in TypeScript, `const { sign } = crypto.subtle`, until the call; and a `.sign` before a `:`, as in `c ? key.sign : g`,
+    which reads as a property's name;
+  * in TypeScript, what a regular expression makes look like a comment: `/^https?:\\/\\//` hides the rest of its line, and
+    `/[/*]/` everything to the next `*/` (with none after it, the file is a fault);
   * a call of an SDK's own signer by a name of its own (`prove_possession`).
 """
 from __future__ import annotations
@@ -227,8 +232,9 @@ def without_comments(text: str) -> str:
             i = text.find('\n', i) if '\n' in text[i:] else len(text)
             continue
         elif two == '/*':
-            end = text.find('*/', i + 2)
-            end = len(text) if end < 0 else end + 2
+            end = text.find('*/', i + 2) + 2
+            if end < 2:
+                raise ValueError(f"line {text.count(chr(10), 0, i) + 1}: a `/*` with no `*/`: what follows would not be read")
             out.append(' ' + '\n' * text.count('\n', i, end))
             i = end
             continue
@@ -274,7 +280,7 @@ def text_sites(root: Path) -> tuple[Sites, list[str]]:
                 continue  # these hold the words they look for
             try:
                 found = read((root / path).read_text())
-            except (SyntaxError, UnicodeDecodeError) as e:
+            except (SyntaxError, ValueError) as e:
                 faults.append(f'{path}: cannot be read ({e})')
                 continue
             for what, n in found.items():
@@ -323,11 +329,20 @@ def against_base(root: Path, ref: str) -> int:
         return 0
     _, now, reasons = parse_baseline((root / BASELINE).read_text())
     _, then, old = parse_baseline(show.stdout)
+    plain = lambda reason: ''.join(c for c in reason.lower() if c.isalnum())
+    before = {key: plain(reason) for key, reason in old.items()}
+    given = {key: plain(reason) for key, reason in reasons.items()}
     faults = []
     for key, n in sorted(now.items()):
         if n <= then[key]:
             continue
-        said = 'has no reason' if key not in reasons else 'keeps the reason it had for fewer' if reasons[key] == old.get(key) else ''
+        reason, said = given.get(key), ''
+        if not reason:
+            said = 'has no reason'
+        elif reason == before.get(key):
+            said = 'keeps the reason it had for fewer'
+        elif reason in before.values() or any(r == reason and k[0] != key[0] for k, r in given.items()):
+            said = 'has the reason of another line'
         if said:
             faults.append(f'RAISED {key[0]}: {key[1]} from {then[key]} to {n}, and the line {said}. Sign and verify through `sig`, or end the line `  # why`')
     print('\n'.join([*faults, f'check-signature-sites: against {ref}: {len(faults)} line(s) raised without a reason']))

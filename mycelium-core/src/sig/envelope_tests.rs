@@ -261,6 +261,7 @@ fn only_the_one_der_encoding_is_read() {
         "3106020101020101",   // not a sequence
         "3007020101020101",   // a length past the end
         "300602010102010100", // a byte after it
+        "300702010102010100", // a byte after `s`, inside the sequence
     ];
     for der in wrong {
         assert_eq!(p256_read(&unhex(der)), None, "{der}");

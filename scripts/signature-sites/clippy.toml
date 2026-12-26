@@ -91,6 +91,7 @@ disallowed-methods = [
     "jsonwebtoken::crypto::verify",
     # A certificate's key, through rustls and webpki
     "rustls::sign::Signer::sign",
+    "rcgen::SigningKey::sign",
     "rustls::crypto::verify_tls12_signature",
     "rustls::crypto::verify_tls13_signature",
     "rustls::crypto::verify_tls13_signature_with_raw_key",
@@ -103,6 +104,7 @@ disallowed-methods = [
     "mycelium_core::tls::verify_consent_p256",
     { path = "mycelium_core::tls::sign_consent_p256_in_test_build", allow-invalid = true },  # behind `provisional-consent-grade`
     { path = "mycelium_core::sig::forge::raw", allow-invalid = true },  # tests' own: behind `test-support`
+    { path = "mycelium_core::sig::forge::Forged::sign", allow-invalid = true },
     "mycelium_core::consent_key::SoftwareConsentKey::sign",
     "mycelium::GossipAgent::sign_with_identity",
 ]

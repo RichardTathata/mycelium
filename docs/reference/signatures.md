@@ -68,7 +68,8 @@ A signature `R ‖ S`:
 
 **A library's ordinary `verify` accepts some signatures refused here.** OpenSSL's, and the plain one of the Rust library
 Mycelium uses, accept an `R` of small order. An implementation that calls one makes the missing checks itself, or it will
-accept a record every node refuses. The vectors hold a small-order `R` and an `S + L` for every domain with Ed25519, and
+accept a record every node refuses. The vectors hold a small-order `R`, an `R` with a part of small order (which only the
+equation multiplied by the cofactor accepts) and an `S + L` for every domain with Ed25519, and
 `refused-keys/ed25519.json` the keys. The Python and TypeScript tests make every check above but the fourth on the key.
 
 ## What a record carries

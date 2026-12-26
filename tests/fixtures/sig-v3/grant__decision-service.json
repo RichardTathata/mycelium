@@ -161,6 +161,19 @@
     }
    ],
    "expect": "signature"
+  },
+  {
+   "name": "an R with a part of small order",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    },
+    {
+     "hex": "109749481b45962253bb26cc6544fa1cdb5411e2c5d3ec5865f2123612d75301f58eee204577ec9d8e7d7c5206bf5bc73c44eced246b6585eb833d75cb58ab09"
+    }
+   ],
+   "expect": "signature"
   }
  ]
 }

@@ -16,4 +16,5 @@
   with a part of small order is refused when read. The public functions are tied to OpenSSL's vectors, scope by scope: a
   function that writes the wrong scope agrees with itself, so signing and verifying a record is not a test of it.
 - **Clippy matches a method by its trait**, so each trait of the `signature` crate is a line of its own in the list, and so
-  is every digest, algorithm and context form of ring and aws-lc-rs. The self-test plants sixteen.
+  is every digest, algorithm and context form of ring and aws-lc-rs. `rcgen` 0.14 added one: `KeyPair`, which holds the CA key, signs any
+  bytes through `rcgen::SigningKey`. The self-test plants eighteen.

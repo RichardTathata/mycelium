@@ -125,6 +125,23 @@
    "expect": "pair_ed25519_half"
   },
   {
+   "name": "an R with a part of small order",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    },
+    {
+     "hex": "897e420e3d6bf70d54c66f0d2ba3b8a28d011423267afae3ca5c1d5272d2dc8eb535b1d59b6f2066ffaf3efe7639a32bbe7fc463623741ca38d5646a7eaebc00"
+    },
+    {
+     "at": 73,
+     "len": 3309
+    }
+   ],
+   "expect": "pair_ed25519_half"
+  },
+  {
    "name": "the Ed25519 half alone",
    "carried": [
     {
