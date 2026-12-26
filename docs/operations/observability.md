@@ -36,6 +36,11 @@ curl -s http://node:8080/stats | jq
   fatal; sustained growth means raise `GOSSIP_WRITER_CHANNEL_DEPTH` ([tuning.md](tuning.md)).
   It also holds every frame a peer writer accepted that never left — a failed connect, a peer down, a
   writer evicted or shut down with frames queued (#867); `frames_dropped_on_evict` is that last door.
+- `local_write_slow_waits`, `local_write_wait_timeouts` — this node's own writes that waited over a second for its log or for
+  room in a gossip shard, and those that stopped waiting at the bound (`wal_ack_timeout_ms`, `gossip_room_timeout_ms`): each of
+  the second was answered `local_durability: unknown`, or was not queued for gossip. Neither is a peer's doing: look at the
+  disk first. By wait, on `gossip_local_write_wait_timeouts_total{wait}`. `evidence_slow_appends` and
+  `evidence_append_timeouts` are the same two for the evidence journal.
 - `frames_fate_unknown` — frames of a writer batch whose write failed or was interrupted: some may
   have arrived, so they are neither delivered nor dropped (#867). Rising beside `outbound_stalls` = a
   peer that stops reading.

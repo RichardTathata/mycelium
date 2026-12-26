@@ -1218,11 +1218,11 @@ within `ACK_TIMEOUT` (5 s) is `DeliveryUnknown`. Under `EvidenceProfile::Strict`
 (`src/agent/http/authz.rs`) then refuses the decision as `evidence_not_recorded`. This applies on every rung, the
 shadow rung included, as `docs/features/exposure-policy.md` states.
 
-**Which runtimes.** Under a **multi-thread** runtime, the journal's writer (a `tokio::spawn` task) blocks one worker in
-`sync_data` while the caller's `tokio::time::timeout` fires on another. A disk that stalls for 5 s therefore refuses
-the decision. Under a **current-thread** runtime the blocking sync runs on the only thread. The writer sends its ack
-before the caller is polled again, and `Timeout::poll` polls the inner future before the deadline (tokio 1.53.3,
-`src/time/timeout.rs`), so the ack wins however long the sync took. That is why `tests/causal_closure.rs` (a
+**Which runtimes.** The writer syncs on the blocking pool (#1160), so the caller's timeout fires under either runtime, and a
+disk that stalls for 5 s refuses the decision. **In a test build on a current-thread runtime the bound is a minute instead**
+(`mycelium_core::local_wait::bound_outside_one_thread_tests`, for the journals and for the KV log's default
+`wal_ack_timeout_ms`): that is what makes such a test independent of the disk. It used to follow from the writer blocking
+the one thread the timeout needed. A test **about** the bound runs on two workers, or sets its own. That is why `tests/causal_closure.rs` (a
 `#[tokio::test]`) and `the_shadow_profile_counts_and_holds_nothing` in `src/agent/exposure_tests.rs` are not exposed.
 
 **The failure.** A CI job hit a general I/O stall: `declaration_schema` took 1.50 s (0.02 s when passing),
@@ -1265,9 +1265,8 @@ them). The sooner answer exposed one ordering race in a test:
 `a_forged_time_in_a_live_members_entry_…` forged before the owner's entry had reached the forger, so the forgery
 could lose LWW to it at both nodes — both ended holding the owner's entry, never the forgery (1 of 4 module runs; the
 inferred mechanism: a forger that has not yet observed the owner's stamp can stamp its write no later than it); it now waits for the owner's entry at the forger, a state only the forgery replaces. Current-thread tests (`a2a.rs`'s, the C7 matrix and the profile tests in
-`lib_tests.rs`) were never exposed, and passed under the plant below unchanged — **they rely on the writer running its
-blocking `sync_data` on an async worker** (`tokio::spawn` in `Journal::open_inner`): moving the sync to `spawn_blocking`
-or a thread of its own would expose every one of them, and answer (2) with it. A scratch journal no test appends to
+`lib_tests.rs`) were never exposed, and passed under the plant below unchanged: **they rely on the one-thread bound above**,
+and answer (2) with them. A scratch journal no test appends to
 (`a_claim_waiting_on_a_quorum_…`) is empty and may stay `Strict`.
 
 **The plant** (temporary, never committed): in `journal.rs`'s writer, `std::thread::sleep` for 6 s before a stream's
@@ -1296,8 +1295,8 @@ The rest of #926 (that test, `call_admission_tests`, `llm_door_tests`, `fleet_hi
 compaction count as failed (`anchor_append_failed`, `compaction.failed`), and `change_roots` answers `Ok` with a kept
 anchor not journaled. `a_change_of_roots_compacts_the_anchor_journal_before_it_answers` (`src/agent/succession_tests.rs`)
 failed that way in the same job. **Fixed by a current-thread runtime**, which is open to it: the fold is synchronous
-on the caller (`refresh_answers` runs it through `fold.run_for`), so it needs no second worker. On one thread the
-writer's blocking rewrite runs on the only thread and acks before `await_ack`'s timeout is polled. It passes under a
+on the caller (`refresh_answers` runs it through `fold.run_for`), so it needs no second worker. On one thread a test
+build's bound is a minute. It passes under a
 planted 6 s stall in the writer's rewrite (5 of 5), which failed it on two workers, and still fails with the
 compaction skipped in `change_roots`. Four siblings in the file that wait on the anchor journal and whose subject is not
 concurrency moved to one thread too. Under a planted 6 s stall before the identity journal's first append, three of

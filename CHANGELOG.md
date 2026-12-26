@@ -69,6 +69,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking: a local write stops waiting, and its durability can be `unknown`** (#1152, `deprecations.md` §272). The wait for
+  the write-ahead log ends at `wal_ack_timeout_ms` (5 000), the wait for room in a gossip shard at `gossip_room_timeout_ms`
+  (2 000); neither had a bound, so a disk that did not answer held a write for good. Past the first a receipt says
+  `LocalDurability::Unknown`, `"unknown"` with `local_durability_detail` over HTTP and in both SDKs: neither durable nor
+  failed, and `Failed` means what it did. The log still writes a record it was handed, in its place. A write that required the
+  sync is refused having applied nothing; a commit is `unknown` within one bound; an acceptor does not vote. Counted
+  (`local_write_wait_timeouts`, `gossip_local_write_wait_timeouts_total{wait}`), and logged at one line a minute for each wait
+  with the number suppressed. **Source breaks**, named by the compiler: `dispatch_gossip_send`, `GossipTxs::send_counted`,
+  `ops::SLOW_WRITE_WAIT`, `SystemStats` literals; in TypeScript, an object typed `KvReceipt` or `CommitResult`. ***Check:*** a
+  `_` arm on `LocalDurability` that means *failed*; every client's timeout, which must be above the two bounds together.
+- **The evidence journal's disk writes hold no runtime worker** (#1160): the write and its `fdatasync` run on the blocking pool,
+  for the evidence journal and the other node-local ones. A permit is still not answered before its record is on disk. An
+  append that waits over a second is counted and logged (`evidence_slow_appends`, `evidence_append_timeouts`,
+  `mycelium_journal_slow_appends_total{journal}`, `mycelium_journal_append_timeouts_total{journal}`). A caller of an enforcing
+  provider must wait longer than the journal's five seconds, which the guide now says.
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
   That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses
   them too, as `consent_key_envelope` (`deprecations.md` §267).
@@ -78,6 +93,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A journal whose handle was dropped while a write was still at the disk could be opened by a second owner**, which scans and
+  truncates the file the first was writing. It stays owned until that write is done.
 - **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
   never started wrote nothing, and its receipt named the disk. A KV write's receipt there is `Failed` too, where it said
   `NotConfigured`, and a required-sync write is refused for its true reason (§263).

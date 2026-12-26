@@ -214,6 +214,7 @@ the notice.
 | 265 | a node or fetcher that reads an AgentFacts document, board or stored field signed by 2.x; code that names `FactsForm`, `TraceDigestForm`, `signature_jcs_b64` or `signature_jcs`, or matches `TraceAdapterError` without a `_` arm; a tool that stores or joins `observation` record ids or parses their body; a dashboard on `mycelium_agentfacts_legacy_form_verified_total`; a holder of a trace anchor sealed by mycelium-reason 0.12.x; a publisher of a value nested past 122 levels; a signer whose document names, in `certification.publicKey`, a key other than the one it is served under, or that key in another encoding | 3.0.0 (#1104, #933) | upgrade every signer; publish each field again; read `verified_document` and `verified_value` without a form; watch `mycelium_agentfacts_records_refused_total{record}`; check an old anchor with the release that sealed it | **Yes** for the Rust items; **no** for what no longer verifies and for the metric ([§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104)) |
 | 266 | Rust code outside the defining crate that builds one of the settings types §266 lists with a struct expression, or destructures one without `..` | 3.0.0 | `X::default()`, or `X::new(…)` where a field is required, then assign what differs | **Yes** — `E0639`, or `E0638` for a pattern ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) |
 | 267 | an application that passes `GossipAgent::sign_with_identity`, or a software consent key's `sign`, bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why; the consent key answers `consent_key_envelope` ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
+| 272 | Rust code that matches `LocalDurability` and handles its `_` arm as a failure, reads `io::Error`s of `WalHandle`, calls `dispatch_gossip_send` or `GossipTxs::send_counted`, or names `ops::SLOW_WRITE_WAIT`; a `SystemStats` literal; an HTTP or SDK client that compares `local_durability` with a closed set, or gives up on a write in 7 s or less; a TypeScript mock of `KvReceipt` or `CommitResult`; a caller of a provider under an evidence journal that waits 5 s or less | 3.0.0 (#1152, #1160) | handle `Unknown` / `"unknown"` as *no answer yet*, neither durable nor failed; raise the client's timeout | **Partly** ([§272](#272-a-local-write-stops-waiting-and-its-durability-can-be-unknown-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12358,3 +12359,50 @@ application's own, and check it with `sig::verify_app`.
   the_signing_envelopes_bytes_are_refused`.
 - **Code:** `src/agent/mod.rs` (`sign_with_identity`, `sign_app`), `mycelium-core/src/consent_key.rs`,
   `mycelium-core/src/sig.rs` (`is_enveloped`).
+
+## 272. A local write stops waiting, and its durability can be unknown (3.0.0)
+
+**What changes.** A write waited for its own node's log, and for room in a gossip shard's queue, for as long as it took. On a
+disk that does not answer it never returned. Both waits now end:
+
+| Wait | Setting | Default | Past it |
+|---|---|---|---|
+| the log: room in its queue and its answer, together | `wal_ack_timeout_ms` (`GOSSIP_WAL_ACK_TIMEOUT_MS`) | 5 000 ms | durability is **unknown** |
+| room in a gossip shard | `gossip_room_timeout_ms` (`GOSSIP_GOSSIP_ROOM_TIMEOUT_MS`) | 2 000 ms | the frame is dropped and counted; a receipt says `queued_for_gossip: false`; anti-entropy carries the value |
+
+`LocalDurability` has a fifth state, `Unknown(why)`: `"unknown"` over HTTP and in both SDKs, with
+`local_durability_detail` (`localDurabilityDetail`). `Failed` keeps its meaning and its `local_durability_error`, which an
+unknown never carries.
+
+**What it means for each caller.**
+
+- **A write with a receipt** is applied and answered `unknown`. The log keeps the record and may still write it, in its
+  place, so a later write to the key still wins after a restart.
+- **A write that requires the sync** (`set_requiring_sync`, a grant's records) is refused, `DurabilityNotEstablished`, having
+  applied nothing. It waited out a slow disk before. Its record may still land, and then come back at a restart.
+- **`set_async` and `delete_async`** return `false` when no shard took the frame in time, and log a log that did not answer.
+- **A consensus commit** answers `Unknown` within one bound of the log. An acceptor that does not know its record to be on
+  disk does not vote; a release answers `release_unrecorded`.
+- **A peer asked whether it holds a record** (replica sync) declines the claim, and is reported missing.
+
+**Also changed.** The evidence journal, and the other node-local journals, write and sync on a thread of the blocking pool,
+not on a runtime worker. Their bound is still five seconds. On a **one-thread runtime** that bound now takes effect: the sync
+used to block the thread the timeout needed, so a stalled disk was waited out. A journal stays owned until its last write
+is finished, so reopening it while one is at the disk answers `WouldBlock`.
+
+**Who is affected.** Rust code that reads a `_` arm as a failure; that passes `dispatch_gossip_send` its arguments (it takes
+the dropped-frames counter) or reads `GossipTxs::send_counted` as a `bool` (it answers a `RoomVerdict`, and takes a name for
+the log line); that names `ops::SLOW_WRITE_WAIT` (now `local_wait::SLOW_WAIT`); that builds a `SystemStats` literal (two new
+fields). A client with its own timeout: **set it above the two bounds together, 7 s with the defaults.** The SDKs wait 30 s. A
+direct `rpc_call` to a provider that keeps an evidence journal: wait longer than five seconds.
+
+**Will the compiler tell me?** **Partly.** The changed signatures, the struct literal and a TypeScript object that lacks
+`localDurabilityDetail`, yes. `LocalDurability` was `#[non_exhaustive]` already, so a `match` has its `_` arm and compiles:
+read that arm. A client's timeout and a comparison of strings, no.
+
+- ***Check:*** `rg 'LocalDurability::|local_durability|localDurability'` in your code, and read each place that treats
+  *anything else* as failed or as durable. `curl -s http://node:8080/stats | jq .local_write_wait_timeouts` is 0 on a healthy
+  disk. In this repository, `cargo test --lib --features tls,a2a -- local_wait_tests` and
+  `cargo test -p mycelium-core --lib -- persistence local_wait`.
+- **Code:** `mycelium-core/src/local_wait.rs`, `mycelium-core/src/persistence.rs` (`handed_and_answered`, `wait_ran_out`),
+  `mycelium-core/src/outbound.rs` (`send_counted`), `src/consensus.rs` (`Synced`), `src/agent/journal.rs` (`Writer`).

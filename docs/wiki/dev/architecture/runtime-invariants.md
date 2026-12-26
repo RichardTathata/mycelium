@@ -1061,13 +1061,32 @@ takes lead units for) entries the node holds; correct under LWW replay, a cost o
 every path that applies a record to the store without its WAL append landing: a received record's append dropped
 under `async` or `os` when the writer's channel is full (`WalHandle::append_inbound` → `queue_without_ack`, a
 `try_send`, `persistence.rs`); a local write's `append_try`, a `try_send` in every sync mode; a poisoned writer; the
-spawned `wal.append` of a control kind's evidence (`mycelium-core/src/ops.rs:133`); and an `append_sync` that fails
-after its apply (`src/consensus.rs:1170`, `:4208`). These drops are counted in `dropped_appends`, not silent, except a writer that has gone (`send_and_await` answers
+spawned `wal.append` of a control kind's evidence (`append_evidence_off_caller`, `mycelium-core/src/ops.rs`); and an `append_sync` that fails
+after its apply (`release_decision_durable` and `persist_sync`, `src/consensus.rs`). These drops are counted in `dropped_appends`, not silent, except a writer that has gone (`send_and_await` answers
 `Err`, and nothing persists). The
 periodic snapshot repairs such a record anyway: `snapshot_body` scans the whole store and merges the WAL tail, every
 `snapshot_interval_secs` (300 by default, `mycelium-core/src/config.rs:1149`) or sooner at the WAL threshold. So a
 later copy's re-append only narrows the crash window before the next snapshot; it is not the only repair. The build
 states, for each path, what that narrower window costs once the re-append stops.
+
+**The wait for the log is bounded, and the bound ends the wait, not the write** (#1152, 3.0.0; `WalHandle::handed_and_answered`,
+`GossipConfig::wal_ack_timeout_ms`). `append` under `flush`, `append_acked`, `append_sync` and `sync` wait for room in the
+writer's queue and its answer together. Rules a change here must keep:
+- **A wait that ran out is told from the log's answer by a type** (`WaitRanOut` inside the `io::Error`, read by `wait_ran_out`),
+  never by `ErrorKind::TimedOut`, which a network disk can answer itself. `LocalDurability::from_append_error` is the one mapping.
+- **Nothing is taken back.** A handed-over record keeps its place, so channel order is still log order; a late failure still
+  counts and poisons. Do not skip a record whose acknowledgement is closed: on every apply-first path the store holds it.
+- **A record that found no room is a dropped append** if the store holds it (`append_sync_before_apply` says it does not), or a
+  replica-sync answer would claim a record the log never had.
+- **After the first record not established, the rest of its set are handed over unawaited** (`append_sync_unawaited`;
+  `ConsensusEngine::persist_next`, `release_decision_durable`), so a commit costs one bound.
+- **An acceptor treats unknown as failed**: it does not answer. A reader of a receipt must not.
+- Left unbounded on purpose: `trigger_snapshot` (as long as the store), `shutdown` (its caller bounds it), the readers' wait
+  at the inbound lead and an anti-entropy reply's wait for its peer's writer (backpressure, not a local write).
+
+The other local wait, room in a gossip shard (`GossipTxs::send_counted`, `gossip_room_timeout_ms`), raises the outbound count
+**before** it waits, so a shutdown's flush waits for a frame that is waiting; giving up lowers it. It reads the clock only once
+the shard is full.
 
 **2. The snapshot merges the WAL tail before truncating.** `do_snapshot` reads `wal.bin` (every
 record since the last truncation) and folds it into the store scan under the store's own
@@ -1113,7 +1132,9 @@ its first append** — both rustdocs say so. The pin is
 `a_torn_wal_tail_is_repaired_at_start_before_the_first_acknowledged_append` (seen failing with the
 trigger toggled off); the refusal and the ownership each have their own witness. The node-local
 `Journal` (`src/agent/journal.rs`) is a different file with the same two invariants since R1, enforced
-in its `open` rather than by a snapshot. **One journal is compacted** (2026-11-17, I2's PR 2b-1): the identity
+in its `open` rather than by a snapshot. Its writes and syncs run on the blocking pool, one message at a time (#1160,
+`Writer::take`), and **each message carries a share of the ownership lock**, let go before its answer: a write still at the
+disk when the handle goes keeps the file owned, and a caller that has its answer and drops the handle finds it free. **One journal is compacted** (2026-11-17, I2's PR 2b-1): the identity
 journal, whose consumer folds it as a set. `Journal::rewrite` writes the records its caller keeps to
 `<journal>.compact`, syncs that file, renames it over the journal and syncs the directory — bytes durable before
 the name, the rename made durable — with the choice made **inside the writer**, so it sees every acknowledged append

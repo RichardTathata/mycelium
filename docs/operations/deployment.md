@@ -219,7 +219,8 @@ What a write acknowledgement means is the one operator decision:
 In every mode: **consensus committed slots and leases are fsynced** (`append_sync` forces it) and
 the commit's receipt says so (`LocalDurability`; gateway JSON `"local_durability"`): `on_disk`; `failed`, with
 `"local_durability_error"` — committed cluster-wide but not established on this node's disk, logged at `error`,
-repaired from peers by anti-entropy after a restart: treat a run of them as a disk or writer fault on that node; or
+repaired from peers by anti-entropy after a restart: treat a run of them as a disk or writer fault on that node;
+`unknown`, with `"local_durability_detail"` — committed, and the log had not answered within `wal_ack_timeout_ms`; or
 `not_configured`, on a node **without** persistence, which promised nothing. Only `on_disk` says the slot is on that
 node's disk. A snapshot merges
 the on-disk WAL tail before truncating, so it never discards a record, and the snapshot rename is
@@ -230,6 +231,13 @@ drive's write cache (`F_FULLFSYNC` would), so a laptop's power-loss durability i
 every sync in the WAL, not only this one — development only. Tune `snapshot_interval_secs` / `snapshot_wal_threshold` so replay time is
 bounded; the snapshot pass raises the node's opacity for its duration. Since v2.4.2
 (`CHANGELOG § [2.4.2]`); the invariants are canon in `mycelium-core/src/persistence.rs`.
+
+**A disk that does not answer holds nobody for long.** Every wait for the log is bounded by
+[`wal_ack_timeout_ms`](../reference/configuration.md#wal_ack_timeout_ms) (5 s). Past it a receipt says
+`local_durability: "unknown"`, a write that required the sync is refused, and a consensus acceptor does not answer; the log
+keeps the records and writes them when the disk is back. Set every client's and load balancer's timeout above it and
+[`gossip_room_timeout_ms`](../reference/configuration.md#gossip_room_timeout_ms) together, 7 s with the defaults, or the
+answer never arrives. Alert on `gossip_local_write_wait_timeouts_total`.
 
 **A failed append stops the writer** (since 2026-10-09): after a write error (`ENOSPC`, `EIO`) the WAL
 writer refuses every later append — `Err` to a caller awaiting one, `local_durability: "failed"` on a
