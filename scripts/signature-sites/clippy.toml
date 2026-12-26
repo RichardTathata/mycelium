@@ -1,0 +1,49 @@
+# The one lint of `scripts/check-signature-sites.py`: every function that makes or checks a signature, wherever it is
+# called. Not in the workspace's own clippy.toml: there each of today's sites would need an `allow`, and an `allow`
+# hides the next one beside it. The script passes `--force-warn`, which no `allow` in the source overrides, and compares
+# what it finds with `scripts/signature-sites-baseline.txt`.
+#
+# The one place these belong is `mycelium-core/src/sig.rs` (docs/reference/signatures.md).
+disallowed-methods = [
+    # Ed25519
+    "ed25519_dalek::Signer::sign",
+    "ed25519_dalek::Signer::try_sign",
+    "ed25519_dalek::Verifier::verify",
+    "ed25519_dalek::SigningKey::verify",
+    "ed25519_dalek::SigningKey::verify_strict",
+    "ed25519_dalek::VerifyingKey::verify_strict",
+    # …and what one of its features would add (`digest`, `hazmat`, `batch`: all off today, so clippy cannot resolve them)
+    { path = "ed25519_dalek::SigningKey::sign_prehashed", allow-invalid = true },
+    { path = "ed25519_dalek::VerifyingKey::verify_prehashed", allow-invalid = true },
+    { path = "ed25519_dalek::VerifyingKey::verify_prehashed_strict", allow-invalid = true },
+    { path = "ed25519_dalek::hazmat::raw_sign", allow-invalid = true },
+    { path = "ed25519_dalek::hazmat::raw_verify", allow-invalid = true },
+    { path = "ed25519_dalek::verify_batch", allow-invalid = true },
+    # ring
+    "ring::signature::Ed25519KeyPair::sign",
+    "ring::signature::EcdsaKeyPair::sign",
+    "ring::rsa::KeyPair::sign",
+    "ring::signature::UnparsedPublicKey::verify",
+    "ring::signature::RsaPublicKeyComponents::verify",
+    "ring::hmac::sign",
+    "ring::hmac::verify",
+    # aws-lc-rs
+    "aws_lc_rs::signature::Ed25519KeyPair::sign",
+    "aws_lc_rs::signature::EcdsaKeyPair::sign",
+    "aws_lc_rs::signature::RsaKeyPair::sign",
+    "aws_lc_rs::signature::PqdsaKeyPair::sign",
+    "aws_lc_rs::signature::UnparsedPublicKey::verify",
+    "aws_lc_rs::signature::ParsedPublicKey::verify_sig",
+    "aws_lc_rs::hmac::sign",
+    "aws_lc_rs::hmac::verify",
+    # Tokens in somebody else's format
+    "jsonwebtoken::encode",
+    "jsonwebtoken::decode",
+    # This repository's own functions over raw bytes
+    "mycelium_core::tls::sign_bytes",
+    "mycelium_core::tls::verify_bytes",
+    "mycelium_core::tls::verify_consent_p256",
+    { path = "mycelium_core::tls::sign_consent_p256_in_test_build", allow-invalid = true },  # behind `provisional-consent-grade`
+    "mycelium_core::consent_key::SoftwareConsentKey::sign",
+    "mycelium::GossipAgent::sign_with_identity",
+]

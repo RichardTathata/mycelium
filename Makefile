@@ -224,6 +224,7 @@ check:
 	cargo clippy -p mycelium-core --lib --tests --features tls -- -D warnings  # the core's TLS module and its tests (R9's review: no line linted them)
 	cargo clippy -p mycelium-sim --all-targets -- -D warnings   # the replay harness (item 6)
 	cargo clippy -p mycelium-core --lib --tests --features sim -- -D warnings  # the seams' OTHER arm
+	cargo clippy -p mycelium-core --lib --tests --features sim,tls -- -D warnings  # …with the signing envelope's recorded signatures
 	cargo build --examples --features tls,metrics,a2a,llm       # CI builds these; `--lib --tests` does not
 	cargo clippy -p mycelium-tuple-space --features gateway,metrics --all-targets -- -D warnings  # CI's Clippy job
 	cargo clippy -p mycelium-gateway-free-tests --all-targets -- -D warnings  # the gateway-free test crate (R8)
@@ -269,6 +270,7 @@ check:
 	python3 scripts/test-check-no-history.py                     # …and each planted pattern fails it; allowed forms, exempt paths, code and untouched lines pass
 	python3 scripts/check-lock-order.py && python3 scripts/test-check-lock-order.py     # every library lock has a lock-order row and every row a lock; planted faults fail
 	python3 scripts/check-identifiers.py && python3 scripts/test-check-identifiers.py   # every code name a wiki page cites is in the code (baselined misses reported); planted faults fail
+	python3 scripts/check-signature-sites.py --text && python3 scripts/test-check-signature-sites.py  # nothing in Python, TypeScript or shell signs outside its baselined sites; planted sites fail (the Rust half: check-full)
 	python3 scripts/check-pilot-kit.py                           # the pilot kit (Y10): the matrix's doctor-line table covers the catalogue, the report has a section per exercised guarantee
 	$(MAKE) doc-check                                            # rustdoc, warnings denied, for each crate made clean so far
 
@@ -305,8 +307,10 @@ check-full: check doc-check-companions
 	cargo test  -p mycelium-tls-free-tests       # …and the one with `gateway` and without `tls`
 	cargo test  -p mycelium-sim           # the kernel + the same-length/different-content gate
 	cargo test  -p mycelium-core --features sim   # the seams actually route through the kernel
+	cargo test  -p mycelium-core --features sim,tls --lib sig::envelope_tests   # a randomised signature is recorded and replayed
 	cargo test  -p mycelium-core --features compliance   # config's `compliance` arm (#926), and with it `tls`: erasure (crypto-shred), key extraction, framing's TLS cases
 	cargo test  -p mycelium-core          # the substrate suite (codec/framing/hlc/store/swim) + the wire back-compat gate
+	python3 scripts/check-signature-sites.py --rust && python3 scripts/test-check-signature-sites.py --rust  # nothing in Rust signs outside `sig.rs` but the baselined sites: every target, every feature, the templates (here, not in `check`: --all-features builds wasmtime)
 	cargo clippy -p mycelium-wasm-host --all-targets -- -D warnings
 	cargo clippy -p mycelium-wasm-host --all-targets --features stem,gateway,llm,object_store,compliance -- -D warnings   # its tests with every feature (CI's line, #896)
 	$(DOC_CHECK) -p mycelium-wasm-host --features stem,gateway,llm,object_store,compliance   # rustdoc, warnings denied (doc-check's wasm-host line: here, not in `check`, as it compiles wasmtime)

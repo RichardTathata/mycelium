@@ -1,0 +1,174 @@
+# Every place that signs or verifies outside `mycelium-core/src/sig.rs`, today: `<count> <path> <what>`.
+# Read by scripts/check-signature-sites.py, which fails on one more and on one fewer. A change that moves a record into
+# the signing envelope lowers its lines here; nothing raises one without a reason in the change that does.
+2 examples/authority_drain.rs ed25519_dalek::Signer::sign
+1 examples/authority_drain.rs mycelium::GossipAgent::sign_with_identity
+3 examples/composed_commit.rs ed25519_dalek::Signer::sign
+3 examples/confined_fleet_node.rs ed25519_dalek::Signer::sign
+1 examples/coop/src/card_feed.rs ed25519_dalek::Signer::sign
+1 examples/coop/src/card_feed.rs ed25519_dalek::Verifier::verify
+1 examples/eve_weather/run_client_grant.mjs import crypto
+1 examples/federated_domains.rs mycelium_core::tls::sign_bytes
+2 examples/federation_trust_is_not_transitive.rs ed25519_dalek::Signer::sign
+1 examples/strands_fleet/fleet.py .sign()
+1 examples/strands_fleet/fleet.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey
+1 examples/strands_fleet/run_demo.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey
+2 examples/strands_fleet_node.rs ed25519_dalek::Signer::sign
+1 examples/strict_eligibility.rs mycelium_core::tls::sign_bytes
+2 mycelium-agentfacts/src/crdt.rs ed25519_dalek::Signer::sign
+1 mycelium-agentfacts/src/crdt.rs ed25519_dalek::Verifier::verify
+5 mycelium-agentfacts/src/crdt.rs mycelium::GossipAgent::sign_with_identity
+2 mycelium-agentfacts/src/crdt.rs mycelium_core::tls::sign_bytes
+1 mycelium-agentfacts/src/knowledge.rs ed25519_dalek::Signer::sign
+1 mycelium-agentfacts/src/lib.rs ed25519_dalek::Signer::sign
+1 mycelium-agentfacts/src/lib.rs ed25519_dalek::Verifier::verify
+1 mycelium-agentfacts/src/lib.rs mycelium::GossipAgent::sign_with_identity
+1 mycelium-agentfacts/src/lib.rs mycelium_core::tls::sign_bytes
+1 mycelium-commitment/examples/redistribution_cn.rs ed25519_dalek::Signer::sign
+6 mycelium-commitment/src/lib.rs ed25519_dalek::Signer::sign
+4 mycelium-commitment/src/lib.rs ed25519_dalek::Verifier::verify
+1 mycelium-commitment/tests/guide_award.rs ed25519_dalek::Signer::sign
+5 mycelium-core/src/connection.rs mycelium_core::tls::verify_bytes
+4 mycelium-core/src/consent_key.rs mycelium_core::consent_key::SoftwareConsentKey::sign
+3 mycelium-core/src/consent_key.rs mycelium_core::tls::verify_consent_p256
+1 mycelium-core/src/consent_key.rs ring::signature::EcdsaKeyPair::sign
+1 mycelium-core/src/ed25519_golden_tests.rs ed25519_dalek::Verifier::verify
+3 mycelium-core/src/ed25519_golden_tests.rs mycelium_core::tls::sign_bytes
+3 mycelium-core/src/ed25519_golden_tests.rs mycelium_core::tls::verify_bytes
+3 mycelium-core/src/framing.rs mycelium_core::tls::sign_bytes
+4 mycelium-core/src/framing.rs mycelium_core::tls::verify_bytes
+1 mycelium-core/src/tls.rs ed25519_dalek::Signer::sign
+1 mycelium-core/src/tls.rs ed25519_dalek::VerifyingKey::verify_strict
+5 mycelium-core/src/tls.rs mycelium_core::tls::sign_bytes
+1 mycelium-core/src/tls.rs mycelium_core::tls::sign_consent_p256_in_test_build
+1 mycelium-core/src/tls.rs mycelium_core::tls::verify_bytes
+7 mycelium-core/src/tls.rs mycelium_core::tls::verify_consent_p256
+1 mycelium-core/src/tls.rs ring::signature::EcdsaKeyPair::sign
+1 mycelium-core/src/tls.rs ring::signature::UnparsedPublicKey::verify
+1 mycelium-py/src/mycelium/a2a.py .sign()
+4 mycelium-py/src/mycelium/client_sig.py .sign()
+1 mycelium-py/src/mycelium/client_sig.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey
+3 mycelium-py/tests/test_client_sig.py .sign()
+5 mycelium-py/tests/test_client_sig.py .verify()
+2 mycelium-py/tests/test_client_sig.py import cryptography.hazmat.primitives.asymmetric.ec
+1 mycelium-py/tests/test_grants.py .verify()
+1 mycelium-py/tests/test_grants.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey
+1 mycelium-py/tests/test_possession.py .sign()
+1 mycelium-py/tests/test_possession.py .verify()
+1 mycelium-py/tests/test_possession.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey
+1 mycelium-py/tests/test_sig_v3.py .sign()
+1 mycelium-py/tests/test_sig_v3.py import cryptography.hazmat.primitives.asymmetric.ec
+1 mycelium-py/tests/test_sig_v3.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey
+1 mycelium-py/tests/test_sig_v3.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey
+1 mycelium-py/tests/test_sig_v3.py import cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA65PublicKey
+1 mycelium-ts/src/a2a.ts .sign()
+1 mycelium-ts/src/client_sig.ts .sign()
+1 mycelium-ts/src/client_sig.ts import crypto
+4 mycelium-ts/src/client_sig.ts sign()
+3 mycelium-ts/tests/client_sig.test.ts .sign()
+1 mycelium-ts/tests/client_sig.test.ts import crypto
+5 mycelium-ts/tests/client_sig.test.ts verify()
+1 mycelium-ts/tests/grants.test.ts import crypto
+1 mycelium-ts/tests/grants.test.ts verify()
+1 mycelium-ts/tests/possession.test.ts import crypto
+1 mycelium-ts/tests/possession.test.ts verify()
+1 mycelium-ts/tests/sig_v3.test.ts import crypto
+1 mycelium-ts/tests/sig_v3.test.ts sign()
+5 mycelium-ts/tests/sig_v3.test.ts verify()
+2 mycelium-wasm-host/src/catalog.rs ed25519_dalek::Signer::sign
+2 mycelium-wasm-host/src/catalog.rs ed25519_dalek::Verifier::verify
+1 mycelium-wasm-host/src/provisioner.rs ed25519_dalek::Signer::sign
+1 mycelium-wasm-host/src/provisioner.rs ed25519_dalek::Verifier::verify
+1 mycelium-wiki/tests/git_store_authority.rs ed25519_dalek::Signer::sign
+2 src/agent/audit.rs mycelium_core::tls::sign_bytes
+2 src/agent/audit.rs mycelium_core::tls::verify_bytes
+2 src/agent/call_admission_tests.rs mycelium_core::tls::sign_bytes
+4 src/agent/call_issuer.rs mycelium_core::tls::sign_bytes
+4 src/agent/call_mint_tests.rs mycelium_core::tls::sign_bytes
+1 src/agent/call_soak_tests.rs jsonwebtoken::encode
+7 src/agent/call_soak_tests.rs mycelium_core::tls::sign_bytes
+2 src/agent/capauthz.rs mycelium_core::tls::sign_bytes
+1 src/agent/client_cert_tests.rs ed25519_dalek::Signer::sign
+5 src/agent/client_grant_tests.rs mycelium_core::tls::sign_bytes
+1 src/agent/client_grant_tests.rs mycelium_core::tls::verify_bytes
+1 src/agent/client_sig.rs ed25519_dalek::Signer::sign
+1 src/agent/client_sig.rs mycelium_core::tls::verify_bytes
+2 src/agent/client_sig_tests.rs ed25519_dalek::Signer::sign
+1 src/agent/consent_decision_tests.rs ed25519_dalek::Signer::sign
+4 src/agent/consent_decision_tests.rs mycelium_core::tls::sign_consent_p256_in_test_build
+2 src/agent/declared_authority_tests.rs mycelium_core::tls::sign_bytes
+1 src/agent/exchanged_token.rs jsonwebtoken::decode
+4 src/agent/exchanged_token_tests.rs jsonwebtoken::encode
+1 src/agent/fault_probes.rs ed25519_dalek::Signer::sign
+1 src/agent/fault_probes.rs mycelium_core::tls::sign_bytes
+16 src/agent/gateway_authority.rs mycelium_core::tls::sign_bytes
+5 src/agent/gateway_caller.rs mycelium_core::tls::sign_bytes
+4 src/agent/gateway_caller.rs mycelium_core::tls::verify_bytes
+1 src/agent/grant_decision.rs ed25519_dalek::Signer::sign
+1 src/agent/grant_decision.rs mycelium_core::tls::verify_bytes
+1 src/agent/grant_decision.rs mycelium_core::tls::verify_consent_p256
+1 src/agent/grant_refusal_evidence_tests.rs mycelium_core::tls::sign_bytes
+1 src/agent/grant_spent_tests.rs mycelium_core::tls::sign_bytes
+1 src/agent/grant_use.rs mycelium_core::tls::sign_bytes
+1 src/agent/grant_use.rs mycelium_core::tls::verify_bytes
+1 src/agent/helpers.rs mycelium_core::tls::sign_bytes
+1 src/agent/helpers.rs mycelium_core::tls::verify_bytes
+3 src/agent/hosted_capability_door_tests.rs mycelium_core::tls::sign_bytes
+3 src/agent/http/grant_tests.rs mycelium_core::tls::sign_bytes
+3 src/agent/http/grants.rs mycelium_core::tls::sign_bytes
+2 src/agent/http/grants.rs mycelium_core::tls::verify_bytes
+2 src/agent/http/http_tests.rs ed25519_dalek::Signer::sign
+1 src/agent/http/http_tests.rs jsonwebtoken::encode
+1 src/agent/knowledge_keys.rs mycelium::GossipAgent::sign_with_identity
+6 src/agent/llm_door_tests.rs mycelium_core::tls::sign_bytes
+2 src/agent/mod.rs mycelium_core::tls::sign_bytes
+1 src/agent/oidc.rs jsonwebtoken::decode
+2 src/agent/oidc.rs jsonwebtoken::encode
+1 src/agent/oidc_exchange.rs mycelium_core::tls::sign_bytes
+1 src/agent/oidc_exchange_tests.rs jsonwebtoken::encode
+1 src/agent/oidc_exchange_tests.rs mycelium_core::tls::verify_bytes
+1 src/agent/provider_enforcement.rs mycelium_core::tls::sign_bytes
+1 src/agent/rbac.rs mycelium_core::tls::sign_bytes
+1 src/agent/rbac.rs mycelium_core::tls::verify_bytes
+1 src/agent/revocation.rs ed25519_dalek::Verifier::verify
+2 src/agent/revocation.rs mycelium_core::tls::sign_bytes
+3 src/agent/revocation.rs mycelium_core::tls::verify_bytes
+1 src/agent/state_machine.rs mycelium_core::tls::sign_bytes
+1 src/consensus.rs mycelium_core::tls::sign_bytes
+1 src/consensus.rs mycelium_core::tls::verify_bytes
+1 src/control/ledger.rs mycelium_core::tls::sign_bytes
+1 src/control/ledger.rs mycelium_core::tls::verify_bytes
+1 src/control_lane_tests.rs ed25519_dalek::Signer::sign
+1 src/dev_consent.rs mycelium_core::consent_key::SoftwareConsentKey::sign
+3 src/ed25519_golden_tests.rs mycelium_core::tls::sign_bytes
+1 src/ed25519_golden_tests.rs mycelium_core::tls::verify_bytes
+1 src/faults.rs ed25519_dalek::Signer::sign
+3 src/federation.rs mycelium_core::tls::sign_bytes
+1 src/federation.rs mycelium_core::tls::verify_bytes
+2 src/federation/call.rs mycelium_core::tls::sign_bytes
+2 src/federation/call.rs mycelium_core::tls::verify_bytes
+2 src/federation/edge.rs mycelium_core::tls::sign_bytes
+1 src/federation/edge.rs mycelium_core::tls::verify_bytes
+1 src/knowledge.rs mycelium_core::tls::sign_bytes
+1 src/knowledge.rs mycelium_core::tls::verify_bytes
+1 src/knowledge/cohort.rs mycelium_core::tls::sign_bytes
+1 src/knowledge/cohort_budget.rs mycelium_core::tls::sign_bytes
+2 src/knowledge/durable.rs mycelium_core::tls::sign_bytes
+1 src/knowledge/heads.rs mycelium_core::tls::sign_bytes
+1 src/knowledge/issuer.rs mycelium_core::tls::sign_bytes
+2 src/knowledge/issuer.rs mycelium_core::tls::verify_bytes
+3 src/knowledge/resolution.rs mycelium_core::tls::sign_bytes
+3 src/knowledge/selection.rs mycelium_core::tls::sign_bytes
+1 src/knowledge/store.rs mycelium_core::tls::sign_bytes
+16 src/lib_tests.rs ed25519_dalek::Signer::sign
+9 src/lib_tests.rs mycelium::GossipAgent::sign_with_identity
+30 src/lib_tests.rs mycelium_core::tls::sign_bytes
+2 src/lib_tests.rs mycelium_core::tls::verify_bytes
+4 src/mandate/authority.rs mycelium_core::tls::sign_bytes
+5 src/mandate/grant.rs mycelium_core::tls::sign_bytes
+2 src/mandate/history_source.rs mycelium_core::tls::sign_bytes
+1 src/mandate/protected.rs mycelium_core::tls::sign_bytes
+1 src/membership.rs ed25519_dalek::Signer::sign
+1 tests/fixtures/sig-v3/generate.py .sign()
+1 tests/fixtures/sig-v3/generate.py openssl
+1 tests/gateway_mandate_external.rs ed25519_dalek::Signer::sign
