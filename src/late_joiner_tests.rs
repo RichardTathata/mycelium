@@ -103,7 +103,7 @@ async fn a_tick_pulls_from_one_member_in_a_fleet_no_larger_than_the_fan_out() {
     let mut late = Vec::new();
     for round in 0..3 {
         let key = format!("tick/{round}");
-        local(&fleet[0], &key);
+        local(&fleet[round], &key); // at each in turn: whoever a node pulls from, it must come round to the others
         if !until(Duration::from_secs(20), || fleet.iter().all(|a| a.kv().get(&key).is_some())).await { late.push(round); }
     }
     for a in fleet { a.shutdown().await; }

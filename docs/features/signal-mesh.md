@@ -78,7 +78,7 @@ does not depend on membership).
   close it, and dials again for the next frame. While the peer is still down, an `Individual` frame (or a `Ping` or
   anti-entropy frame) makes the writer dial again, whatever is left of `reconnect_backoff_secs`: after about 100 ms, then at
   gaps that grow to about a second. A write waits the backoff out and is repaired by anti-entropy. Nothing already written
-  is sent again, because the old process may have acted on it.
+  is sent again, because the old process may have acted on it; nor is a frame this node only relays carried over the restart.
 - **An `Individual` frame with no peer to go to is held** by the node that emitted it, and goes out when the node learns of
   one: a reply to a caller the node has not yet heard from, or a first call after a restart. A request is held while its
   caller waits, anything else for up to 10 s; up to 64 frames or 1 MiB per gossip shard.

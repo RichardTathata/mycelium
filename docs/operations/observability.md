@@ -41,7 +41,7 @@ curl -s http://node:8080/stats | jq
   peer that stops reading.
 - `individual_frames_dropped` — copies of requests, replies and votes this node dropped, by door: `no_route`,
   `relay_no_route`, `shard_full`, `writer_full`, `backoff`, `dial_failed`, `writer_stopped`, `fate_unknown`, `hops_spent`,
-  `oversize`, `rate_limited`. Read it first when a call times out: the sender sees only the timeout, and nothing re-sends
+  `oversize`, `rate_limited`, `relay_late`. Read it first when a call times out: the sender sees only the timeout, and nothing re-sends
   the frame. It counts copies, and a frame that flooded may have arrived by another. Each door also logs a warning, at most
   one every ten seconds, with the number since the last. A frame lost at its target is counted there: `rate_limited` here,
   or `signal_handler_drops` when the handler's queue was full.

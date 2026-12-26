@@ -84,7 +84,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   grow to a second, whatever is left of the reconnect backoff; and a node with no route to a caller, a seed or one just
   restarted, holds its reply up to 10 s for one, and a request while its caller waits. Nothing already written is sent
   again, and a frame a relay has taken is no longer queued for the peer itself as well, where its next process could run it a
-  second time.
+  second time; nor is one a relay still holds when that peer restarts.
 - **A health tick no longer closes a healthy connection in a small fleet** (#990). With every member already a forwarding
   target, each tick evicted one writer and opened it again, and lost the call it carried. A peer that does leave the
   forwarding set now gets what was already accepted for it.

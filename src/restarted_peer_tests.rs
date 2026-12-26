@@ -225,6 +225,23 @@ async fn a_reply_to_a_caller_not_yet_known_waits_for_a_route() {
     assert_eq!(reply.expect("LOST: the reply was dropped before the caller was known").as_ref(), b"\x01\0\0\0\0\0\0\0hello");
 }
 
+/// **A request nobody waits for any more is not run when the peer appears** (#1187's review). Three calls to a peer that is
+/// not there time out; it then starts, and a call made now runs. The three do not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_nobody_waits_for_is_not_run_when_the_peer_appears() {
+    let a = node(alloc_port(), &[], |_| {}).await;
+    let peer = id(alloc_port());
+    for _ in 0..3 { assert!(!call(&a, &peer, Duration::from_millis(100)).await, "precondition: nobody is there"); }
+    let b = node(peer.to_socket_addr().port(), &[a.node_id().clone()], |_| {}).await;
+    let served = Arc::new(AtomicUsize::new(0));
+    serve(&b, &served);
+    assert!(call(&a, &peer, Duration::from_secs(9)).await, "a call its caller waits for is held for the peer and runs");
+    let held = until(Duration::from_secs(2), || served.load(Ordering::SeqCst) > 1).await;
+    a.shutdown().await;
+    b.shutdown().await;
+    assert!(!held, "LATE: a request ran after its caller had gone");
+}
+
 /// **A request the inbound rate limit drops is counted by name.** One frame a second is let through; the rest of a burst
 /// on one connection is not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -26,6 +26,9 @@ Traps met on the way:
   had re-asked one member for its state. Now every tick does so by rule, in turn. The cluster suite's scenario 05 failed on it (a node restarted empty, 40 s without
   the fleet's keys). `src/late_joiner_tests.rs` is its in-process twin. An eviction resets more than a connection: list
   what else it resets before removing one.
+- *Not yet written* is not *never sent*. A frame a relay holds may have reached the old process by another relay; a copy
+  queued beside a flood likewise. Both ran requests twice under the review's probes. Only a node's own, sole copy may
+  outlive its target's process.
 - `peer_list_rx` has two readers in a shard now. Whichever takes the change must route the held frames.
 
 Pages: `architecture/runtime-invariants.md` (the writer reads its socket; retired, not evicted; a held frame),

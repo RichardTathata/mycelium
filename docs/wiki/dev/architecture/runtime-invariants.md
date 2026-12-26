@@ -671,7 +671,9 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   restart and learned of it at the second. `run_peer_writer` waits on the peer's close beside its queue, and asks the kernel
   (`is_closed_now`) with a frame in hand, since the runtime's own readiness can lag the close. Four rules go with it:
   - **What was written is never sent again**: the process that has gone may have acted on it, and the new one's seen-set is
-    empty. Only the frame in hand, which has not left, goes on the new connection.
+    empty. Only a frame that has not left goes on the new connection, and only one this node originated: a relayed
+    one, in hand or queued at the close, may have reached the old process by another relay (3 of 28 727 requests ran
+    twice in a probe with two relays), so it is dropped and counted `relay_late`. The hop budget tells the two apart.
   - **A close is not a failed connect, unless it repeats**: the second connection in a row that ends inside the backoff backs
     off, or a peer that accepts and closes would be dialled per frame. An addressed frame still asks it about once a second.
   - **The backoff holds writes, not frames addressed to the peer** (`framing::addressed_frame`): those dial again after a
