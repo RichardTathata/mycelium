@@ -337,8 +337,8 @@ async fn writes_during_the_sync_are_neither_lost_nor_undone() {
     }
 }
 
-/// A node that calls itself the board's primary and answers every `snapshot` request with bytes that mean nothing.
-async fn false_primary(ns: &str) -> (Rt, u16, mycelium::CapabilityReg) {
+/// A node that calls itself the board's primary and answers every `snapshot` request with `answer`, given how many came before.
+async fn false_primary(ns: &str, answer: fn(u64) -> Vec<u8>) -> (Rt, u16, mycelium::CapabilityReg) {
     let port = mycelium::test_util::alloc_port();
     let rt = Rt(Some(tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap()));
     let ns = ns.to_string();
@@ -351,8 +351,10 @@ async fn false_primary(ns: &str) -> (Rt, u16, mycelium::CapabilityReg) {
         let mut rx = agent.service().rpc_rx(format!("blackboard.{ns}.snapshot"));
         let reg = agent.capabilities().advertise_capability(mycelium::Capability::new("blackboard", format!("{ns}.primary")), Duration::from_secs(1));
         tokio::spawn(async move {
+            let mut n = 0;
             while let Some(req) = rx.recv().await {
-                agent.service().rpc_respond(&req, Bytes::from_static(b"\xffnot an answer"));
+                agent.service().rpc_respond(&req, Bytes::from(answer(n)));
+                n += 1;
             }
         });
         reg
@@ -360,12 +362,31 @@ async fn false_primary(ns: &str) -> (Rt, u16, mycelium::CapabilityReg) {
     (rt, port, reg)
 }
 
+/// A writer on a node that is neither primary nor mirror is told the limit too, before it looks for a primary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_is_told_that_its_fact_is_too_large() {
+    let port = mycelium::test_util::alloc_port();
+    let c = Node::start(port, port, cfg("client", BoardRole::Client, None)).await;
+    let over = Bytes::from(vec![0; mycelium::MAX_FRAME_BYTES]);
+    let refused = c.ts.post(BTreeMap::new(), over).await;
+    assert!(matches!(refused, Err(BlackboardError::FactTooLarge { .. })), "{refused:?}");
+}
+
+/// A primary whose next page starts where this one did is a failed sync, counted and tried again, and not a loop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sync_that_gets_nowhere_fails() {
+    // `[ok][no facts][more][from id 0]`
+    let (_rt, port, _reg) = false_primary("still", |_| [&[0][..], &[0; 4], &[4], &[0; 8]].concat()).await;
+    let mirror = Node::start(mycelium::test_util::alloc_port(), port, cfg("still", BoardRole::Secondary, None)).await;
+    assert!(eventually(Duration::from_secs(15), || mirror.ts.mirror_sync_failures() >= 2).await, "no failure counted");
+}
+
 /// The mirror says that it is not syncing, once however often it fails, naming the board and the primary; it counts
 /// every failure, and still syncs when a primary answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_mirror_that_cannot_sync_says_so_once() {
     capture_logs();
-    let (_rt, port, reg) = false_primary("mute").await;
+    let (_rt, port, reg) = false_primary("mute", |_| b"\xffnot an answer".to_vec()).await;
     let mirror = Node::start(mycelium::test_util::alloc_port(), port, cfg("mute", BoardRole::Secondary, None)).await;
     let failed = eventually(Duration::from_secs(30), || mirror.ts.mirror_sync_failures() >= 3).await;
     assert!(failed, "failures counted: {}", mirror.ts.mirror_sync_failures());

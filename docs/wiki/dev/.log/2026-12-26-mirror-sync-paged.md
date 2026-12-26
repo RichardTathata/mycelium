@@ -12,6 +12,9 @@ first sync never finished and a promotion served only what came after the join. 
 - Found by repeating the tests: a write after the sync was answered, and before the mirror's advertisement reached the
   primary, was in neither the answer nor the replication (1 join in 30, the primary already known); the tuple space never
   repaired it. A node that asks to sync is a mirror from that moment (`note_joining`, before the store is read).
+- The review of #1183 found two more: a promoted mirror still took the old primary's records (`MirrorGate`), and a sync of more
+  than 10 000 chunks never ended. Names past a 16-bit length field corrupted a log and are refused; the gateway's 2 MB default
+  answered before the space could.
 - Lesson: an answer that grows with a store needs a bound where it is built. Left: the board's `read` over RPC is still
   one answer.
 

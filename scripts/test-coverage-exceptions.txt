@@ -43,6 +43,8 @@ rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_primary_whos
 rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_crashed_auto_primary_without_a_log_leaves_its_facts_served — #1181, #[ignore]: passes, 50 to 70 s at the default interval
 rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_stopped_auto_primary_without_a_log_leaves_its_facts_served — #1181, #[ignore]: passes, 50 to 70 s at the default interval
 rust tests/board_mirror_sync_faults.rs::board_mirror_sync_faults::a_configured_primary_back_after_the_promotion_does_not_hide_the_facts — #1181, #[ignore]: fails until its fix
+rust src/lib.rs::mycelium_tuple_space::store::tests::a_lease_expiring_during_a_sync_drops_no_item — #1181, #[ignore]: fails until its fix
+rust src/lib.rs::mycelium_tuple_space::store::tests::a_mirror_past_the_head_of_a_shorter_log_is_not_told_it_is_done — #1181, #[ignore]: fails until its fix
 
 # Illustrative fragments in module docs (`rust,ignore`): they show registration order against an agent
 # the snippet does not construct.

@@ -319,7 +319,8 @@ async fn an_item_no_frame_can_carry_is_refused_or_named() {
         assert_eq!(keyed, limit - 5, "{ns}: the key takes its own bytes from the record");
         // A `complete` refused for size leaves the item with its worker.
         let (id, _) = a.ts.take("s", Duration::from_secs(1)).await.unwrap();
-        refusal(a.ts.complete(id, "s", over).await);
+        refusal(a.ts.complete(id, "s", over.clone()).await);
+        refusal(a.ts.complete_keyed(id, "s", "key", over).await);
         a.ts.ack(id).await.expect("the item is still held");
 
         a.ts.put("largest", Bytes::from(vec![9; limit - 6])).await.expect("the largest is taken");
@@ -366,8 +367,8 @@ async fn writes_during_the_sync_are_neither_lost_nor_undone() {
     }
 }
 
-/// A node that calls itself the space's primary and answers every `wal_replay` request with bytes that mean nothing.
-async fn false_primary(ns: &str) -> (Rt, u16, mycelium::CapabilityReg) {
+/// A node that calls itself the space's primary and answers every `wal_replay` request with `answer`, given how many came before.
+async fn false_primary(ns: &str, answer: fn(u64) -> Vec<u8>) -> (Rt, u16, mycelium::CapabilityReg) {
     let port = mycelium::test_util::alloc_port();
     let rt = Rt(Some(tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap()));
     let ns = ns.to_string();
@@ -380,8 +381,10 @@ async fn false_primary(ns: &str) -> (Rt, u16, mycelium::CapabilityReg) {
         let mut rx = agent.service().rpc_rx(format!("tuple.{ns}.wal_replay"));
         let reg = agent.capabilities().advertise_capability(mycelium::Capability::new("tuple", format!("{ns}.primary")), Duration::from_secs(1));
         tokio::spawn(async move {
+            let mut n = 0;
             while let Some(req) = rx.recv().await {
-                agent.service().rpc_respond(&req, Bytes::from_static(b"\xffnot an answer"));
+                agent.service().rpc_respond(&req, Bytes::from(answer(n)));
+                n += 1;
             }
         });
         reg
@@ -389,12 +392,56 @@ async fn false_primary(ns: &str) -> (Rt, u16, mycelium::CapabilityReg) {
     (rt, port, reg)
 }
 
+/// A writer on a node that is neither primary nor mirror is told the limit too, before it looks for a primary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_is_told_that_its_item_is_too_large() {
+    let port = mycelium::test_util::alloc_port();
+    let c = Node::start(port, port, cfg("client", TupleRole::Client, None)).await;
+    let over = Bytes::from(vec![0; mycelium::MAX_FRAME_BYTES]);
+    let refused = c.ts.put("s", over).await;
+    assert!(matches!(refused, Err(TupleError::ItemTooLarge { .. })), "{refused:?}");
+}
+
+/// A primary whose answers do not move the mirror on is a failed sync, counted and tried again, and not a loop: one whose
+/// next offset stands still, and one whose log is compacted (a new epoch) at every answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sync_that_gets_nowhere_fails() {
+    fn chunk(epoch: u64) -> Vec<u8> {
+        // `[ok][epoch][not done][next offset 0]`, no records
+        [&[0][..], &epoch.to_le_bytes(), &[0], &0u64.to_le_bytes()].concat()
+    }
+    for (ns, answer) in [("still", (|_| chunk(0)) as fn(u64) -> Vec<u8>), ("epochs", |n| chunk(n + 1))] {
+        let (_rt, port, _reg) = false_primary(ns, answer).await;
+        let mirror = Node::start(mycelium::test_util::alloc_port(), port, cfg(ns, TupleRole::Secondary, None)).await;
+        assert!(eventually(Duration::from_secs(15), || mirror.ts.mirror_sync_failures() >= 2).await, "{ns}: no failure counted");
+    }
+}
+
+/// More chunks than a sync used to be allowed (10 000), here of one item each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sync_of_more_than_ten_thousand_chunks_finishes() {
+    let wal = temp_wal("chunks");
+    let mut c = cfg("chunks", TupleRole::Primary, Some(&wal));
+    (c.high_watermark, c.checkpoint_every) = (20_000, 1_000);
+    let (pa, pb) = (mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port());
+    let a = Node::start(pa, pa, c).await;
+    for _ in 0..10_050 {
+        a.ts.put("s", Bytes::from_static(b"x")).await.unwrap();
+    }
+    let mut c = cfg("chunks", TupleRole::Secondary, None);
+    (c.replay_chunk_size, c.replay_chunk_bytes) = (1, 64);
+    let b = Node::start(pb, pa, c).await;
+    let done = eventually(Duration::from_secs(60), || !lines_with("backfill drained", "ns=chunks").is_empty()).await;
+    assert!(done && b.mirrored() == 10_050, "mirrored {}, {} failures", b.mirrored(), b.ts.mirror_sync_failures());
+    let _ = std::fs::remove_file(&wal);
+}
+
 /// The mirror says that it is not syncing, once however often it fails, naming the space and the primary; it counts
 /// every failure, and still syncs when a primary answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_mirror_that_cannot_sync_says_so_once() {
     capture_logs();
-    let (_rt, port, reg) = false_primary("mute").await;
+    let (_rt, port, reg) = false_primary("mute", |_| b"\xffnot an answer".to_vec()).await;
     let mirror = Node::start(mycelium::test_util::alloc_port(), port, cfg("mute", TupleRole::Secondary, None)).await;
     let failed = eventually(Duration::from_secs(30), || mirror.ts.mirror_sync_failures() >= 3).await;
     assert!(failed, "failures counted: {}", mirror.ts.mirror_sync_failures());

@@ -515,10 +515,10 @@ pub(crate) fn spawn_mirror_handlers(
     vec![tokio::spawn(async move {
         while let Some(req) = rx.recv().await {
             let p = req.payload();
-            me.apply_records(&decode_records(&p));
+            let applied = me.apply_records(&decode_records(&p));
             me.agent()
                 .service()
-                .rpc_respond(&req, Bytes::from_static(&[ST_OK]));
+                .rpc_respond(&req, Bytes::from_static(if applied { &[ST_OK] } else { &[ST_ERR] }));
         }
     })]
 }

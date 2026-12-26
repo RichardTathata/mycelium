@@ -13,7 +13,7 @@
 //! Base64 appears only here — the internal RPC path stays binary.
 
 use axum::{Extension, Json};
-use axum::extract::{Query, State};
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -29,15 +29,19 @@ use std::time::Duration;
 use crate::{TupleError, TupleSpace};
 use mycelium::ResolvedPrincipal;
 
+/// The body bound of the routes that carry a payload: a frame's worth in base64, and room for the rest of the JSON. The
+/// web server's own default, 2 MB, answered before the space could name its limit.
+const MAX_PAYLOAD_BODY: usize = mycelium::MAX_FRAME_BYTES / 3 * 4 + 1024 * 1024;
+
 impl TupleSpace {
     /// Returns an axum `Router` with the tuple gateway endpoints, ready for
     /// [`GossipAgent::with_http_routes`](mycelium::GossipAgent::with_http_routes).
     pub fn http_router(self: Arc<Self>) -> axum::Router {
         axum::Router::new()
-            .route("/gateway/tuple/put", post(gw_put))
+            .route("/gateway/tuple/put", post(gw_put).layer(DefaultBodyLimit::max(MAX_PAYLOAD_BODY)))
             .route("/gateway/tuple/take", post(gw_take))
             .route("/gateway/tuple/take_by_key", post(gw_take_by_key))
-            .route("/gateway/tuple/complete", post(gw_complete))
+            .route("/gateway/tuple/complete", post(gw_complete).layer(DefaultBodyLimit::max(MAX_PAYLOAD_BODY)))
             .route("/gateway/tuple/ack", post(gw_ack))
             .route("/gateway/tuple/depth", get(gw_depth))
             // Under `/gateway/` so the library's bearer-then-scope boundary covers it (`tuple:read`);
@@ -56,6 +60,7 @@ fn err_response(e: &TupleError) -> Response {
         }
         TupleError::Timeout => (StatusCode::REQUEST_TIMEOUT, HeaderMap::new()),
         TupleError::NotFound => (StatusCode::NOT_FOUND, HeaderMap::new()),
+        TupleError::NameTooLong { .. } => (StatusCode::BAD_REQUEST, HeaderMap::new()),
         TupleError::ItemTooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, HeaderMap::new()),
         _ => (StatusCode::BAD_GATEWAY, HeaderMap::new()),
     };
@@ -287,6 +292,7 @@ async fn gw_overview(State(ts): State<Arc<TupleSpace>>) -> Response {
         wal_bytes: Option<u64>,
         stages: StageMap,
         pressure: Vec<String>,
+        sync: BTreeMap<String, u64>,
     }
     let mut acc: BTreeMap<(String, String), NodeNs> = BTreeMap::new();
 
@@ -304,6 +310,8 @@ async fn gw_overview(State(ts): State<Arc<TupleSpace>>) -> Response {
             entry.role = Some(text);
         } else if tail == "wal_bytes" {
             entry.wal_bytes = text.parse().ok();
+        } else if let Some(f) = tail.strip_prefix("sync/") {
+            entry.sync.extend(text.parse().ok().map(|v| (f.to_string(), v)));
         } else if let Some(p) = tail.strip_prefix("pressure/") {
             entry.pressure.push(p.to_string());
         } else if let Some(rest) = tail.strip_prefix("stage/")
@@ -338,6 +346,7 @@ async fn gw_overview(State(ts): State<Arc<TupleSpace>>) -> Response {
                 "wal_bytes": e.wal_bytes,
                 "stages": stages,
                 "pressure": e.pressure,
+                "sync": e.sync,
             })
         })
         .collect();

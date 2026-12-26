@@ -46,7 +46,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -187,6 +187,9 @@ pub enum BlackboardError {
     /// mirror, the mirror (#1180). Nothing was posted. `limit` is the largest payload these attributes leave room for. A
     /// board with no mirror takes a larger one from a poster on the primary's own node.
     FactTooLarge { size: usize, limit: usize },
+    /// An attribute's name or value, or their number, past the 16-bit field it is written behind (#1180), in a fact or in a
+    /// predicate. Refused at every door, mirror or not.
+    AttributesTooLong { what: &'static str, size: usize, limit: usize },
 }
 
 impl std::fmt::Display for BlackboardError {
@@ -205,6 +208,7 @@ impl std::fmt::Display for BlackboardError {
             BlackboardError::FactTooLarge { size, limit } => {
                 write!(f, "payload of {size} bytes does not fit a frame; the limit here is {limit}")
             }
+            BlackboardError::AttributesTooLong { what, size, limit } => write!(f, "{what}: {size}; the limit is {limit}"),
         }
     }
 }
@@ -346,6 +350,44 @@ pub(crate) enum Probe {
     Unknown,
 }
 
+/// Lets another primary's records into this store until this node is a primary itself, and none after (#1180). With two
+/// primaries the same id can name different facts, and the other's `Ack` would remove one accepted here.
+#[derive(Default)]
+struct MirrorGate {
+    closed: AtomicBool,
+    inside: AtomicUsize,
+}
+
+/// Held while a record or a page is applied.
+struct Inside<'a>(&'a AtomicUsize);
+
+impl Drop for Inside<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl MirrorGate {
+    /// `None` once the gate is closed: apply nothing. In [`close`](Self::close)'s order reversed, so one sees the other.
+    fn enter(&self) -> Option<Inside<'_>> {
+        self.inside.fetch_add(1, Ordering::SeqCst);
+        let inside = Inside(&self.inside);
+        (!self.closed.load(Ordering::SeqCst)).then_some(inside)
+    }
+
+    /// Returns when nothing is being applied any more; an apply never awaits, so that is soon.
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        while self.inside.load(Ordering::SeqCst) > 0 {
+            std::thread::yield_now();
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+}
+
 /// An agent-backed board: posting/reading/claiming over a coordinator-free primary discovered on the
 /// capability ring, with emergent secondary failover. Construct after `agent.start()`.
 pub struct Blackboard {
@@ -376,6 +418,8 @@ pub struct Blackboard {
     unvouched: parking_lot::Mutex<HashSet<u64>>,
     /// Full syncs a digest mismatch started (ER6 PR B).
     digest_resyncs: AtomicU64,
+    /// Closed at the promotion (#1180).
+    gate: MirrorGate,
     /// Nodes that asked this primary to sync, and when (#1180): mirrors from that moment, before their advertisement is
     /// here. An entry counts for two `cap_refresh`, by when a lost advertisement has been sent again.
     joining: parking_lot::Mutex<HashMap<NodeId, Instant>>,
@@ -408,6 +452,7 @@ impl Blackboard {
             refused_live: parking_lot::Mutex::new(HashSet::new()),
             unvouched: parking_lot::Mutex::new(HashSet::new()),
             digest_resyncs: AtomicU64::new(0),
+            gate: MirrorGate::default(),
             joining: parking_lot::Mutex::new(HashMap::new()),
             sync_failures: AtomicU64::new(0),
             sync_failing: AtomicBool::new(false),
@@ -529,6 +574,7 @@ impl Blackboard {
     pub(crate) fn note_oversized(&self, facts: &[(u64, usize)]) {
         for (id, bytes) in facts {
             self.oversized_facts.fetch_add(1, Ordering::Relaxed);
+            metrics::counter!("mycelium_blackboard_sync_oversized_total", "ns" => self.cfg.namespace.to_string()).increment(1);
             tracing::warn!(ns = %self.cfg.namespace, id, bytes, limit = rpc::MAX_FACT_BYTES,
                 "blackboard: a fact no frame can carry was left out of a mirror's sync; only this node holds it");
         }
@@ -542,7 +588,8 @@ impl Blackboard {
         joining.insert(node.clone(), Instant::now());
     }
 
-    /// Every node that mirrors this board: those that advertise it, and those that have just asked to sync.
+    /// Every node that mirrors this board: those that advertise it, and those that have just asked to sync, but
+    /// none that is a primary itself: a mirror asks the old primary once more as it promotes.
     fn mirrors(&self) -> Vec<NodeId> {
         let mut nodes = self.resolve_role("secondary");
         for (node, asked) in self.joining.lock().iter() {
@@ -550,14 +597,21 @@ impl Blackboard {
                 nodes.push(node.clone());
             }
         }
+        if !nodes.is_empty() {
+            let primaries = self.resolve_role("primary");
+            nodes.retain(|n| !primaries.contains(n));
+        }
         nodes
     }
 
-    /// Refuse a payload no frame can carry: always from a poster on another node (`remote`), whose request would be
+    /// Refuse attributes past their length fields from a poster on another node, whose request would be misread: at the
+    /// primary the store itself refuses them. And refuse a payload no frame can carry: always from a poster on another node (`remote`), whose request would be
     /// dropped, and at the primary while the board has a mirror (#1180).
     fn check_size(&self, attributes: &BTreeMap<String, String>, payload: &Bytes, remote: bool) -> Result<(), BlackboardError> {
-        let empty = Fact { id: 0, attributes: attributes.clone(), payload: Bytes::new() };
-        let limit = rpc::MAX_FACT_BYTES.saturating_sub(rpc::fact_len(&empty));
+        if remote {
+            rpc::check_attributes(attributes)?;
+        }
+        let limit = rpc::MAX_FACT_BYTES.saturating_sub(rpc::empty_fact_len(attributes));
         if payload.len() > limit && (remote || !self.mirrors().is_empty()) {
             return Err(BlackboardError::FactTooLarge { size: payload.len(), limit });
         }
@@ -630,6 +684,7 @@ impl Blackboard {
     // ── Role assumption ──────────────────────────────────────────────────────
 
     fn become_primary(self: &Arc<Self>) {
+        self.gate.close(); // before anything is accepted here
         let store = self.store_expect();
         let ns = &self.cfg.namespace;
         let mut tasks = rpc::spawn_primary_handlers(self);
@@ -863,9 +918,11 @@ impl Blackboard {
         let primary = self.resolve_primary().ok()?;
         let (ns, outcome) = (&self.cfg.namespace, self.sync_from(primary.clone(), floor).await);
         match &outcome {
+            Err(_) if self.gate.is_closed() => {} // promoted meanwhile, which is no failure
             Ok(_) => self.sync_failing.store(false, Ordering::Relaxed),
             Err(reason) => {
                 self.sync_failures.fetch_add(1, Ordering::Relaxed);
+                metrics::counter!("mycelium_blackboard_sync_failures_total", "ns" => ns.to_string()).increment(1);
                 if !self.sync_failing.swap(true, Ordering::Relaxed) {
                     tracing::warn!(%ns, %primary, %reason, "blackboard: this mirror's sync from the primary failed; it may \
                         hold only part of the board until one succeeds (retrying; said once until then)");
@@ -944,6 +1001,9 @@ impl Blackboard {
     /// a release or a post does between two pages is on [`BoardStore::mirror_snapshot`].
     pub(crate) fn apply_page(&self, sync: &mut Sync, resp: &Bytes) -> Result<bool, BlackboardError> {
         let page = rpc::dec_snapshot_resp(resp)?;
+        let Some(_inside) = self.gate.enter() else {
+            return Err(BlackboardError::Rpc("this node was promoted meanwhile".into()));
+        };
         let store = self.store().ok_or(BlackboardError::NoProvider)?;
         for f in page.facts {
             let id = f.id;
@@ -1104,6 +1164,7 @@ impl Blackboard {
 
     /// Non-destructive read (Linda `rd`): all facts matching `predicate`.
     pub async fn read(self: &Arc<Self>, predicate: &Predicate) -> Result<Vec<Fact>, BlackboardError> {
+        rpc::check_predicate(predicate)?;
         if self.serving_locally() {
             return Ok(self.serve_read(predicate));
         }
@@ -1119,6 +1180,7 @@ impl Blackboard {
 
     /// Competitive destructive claim (Linda `in`): claim one fact matching `predicate`, or `None`.
     pub async fn claim(self: &Arc<Self>, predicate: &Predicate) -> Result<Option<Fact>, BlackboardError> {
+        rpc::check_predicate(predicate)?;
         if self.serving_locally() {
             return self.serve_claim(predicate);
         }
@@ -1668,6 +1730,105 @@ mod wal_role_tests {
         assert!(got.is_ok_and(|r| r.is_some()), "the write is replicated to the node that synced");
         ts.shutdown().await;
         asker.shutdown().await;
+    }
+
+    /// #1180's review: a promoted mirror went on applying the old primary's records and pages. Where the two next ids were
+    /// equal, that primary's `Ack` of its own fact removed the one this node had accepted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_promoted_mirror_applies_nothing_of_the_old_primarys() {
+        let bb = Blackboard::new(agent().await, mirror_cfg("own", false, temp_wal("unused-own"))).await.unwrap();
+        let old = BoardStore::transient();
+        old.post(fact(0).attributes, Bytes::from("theirs")).unwrap();
+        let mut sync = Sync::default();
+        let page = snapshot_of(&old);
+        bb.become_primary();
+        let own = bb.serve_post(fact(0).attributes, Bytes::from("own")).unwrap();
+        bb.apply_replicated(&rpc::enc_replicate_ack(own));
+        assert!(bb.apply_page(&mut sync, &page).is_err(), "a sync still running at the promotion stops");
+        let facts = bb.store().unwrap().read(&Predicate::new());
+        assert_eq!(facts.iter().map(|f| (f.id, &f.payload[..])).collect::<Vec<_>>(), [(own, &b"own"[..])]);
+        bb.shutdown().await;
+    }
+
+    /// A node that asked to sync counts as a mirror for two `cap_refresh`, and then only by its advertisement; one that
+    /// advertises primary is none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_joining_node_is_a_mirror_for_two_refreshes_unless_it_is_primary() {
+        let a = agent().await;
+        let mut cfg = mirror_cfg("joining", false, temp_wal("unused-joining"));
+        cfg.role = BoardRole::Primary;
+        cfg.cap_refresh = Duration::from_millis(500);
+        let bb = Blackboard::new(Arc::clone(&a), cfg).await.unwrap();
+        let node = NodeId::new("127.0.0.1", 9).unwrap();
+        bb.note_joining(&node);
+        bb.note_joining(a.node_id()); // this node, which advertises primary
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(bb.mirrors(), vec![node]);
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(bb.mirrors().is_empty());
+        bb.shutdown().await;
+    }
+
+    /// An attribute's name and value are written behind 16-bit lengths, and their number as 16 bits: past those the fact
+    /// corrupted the log or stopped a mirror's sync, and a predicate was read by the primary as another. Refused at every
+    /// door, with or without a mirror.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn attributes_over_their_length_fields_are_refused_at_every_door() {
+        let wal = temp_wal("names");
+        let a = agent().await;
+        let mut cfg = mirror_cfg("names", true, wal.clone());
+        cfg.role = BoardRole::Primary;
+        let primary = Blackboard::new(Arc::clone(&a), cfg.clone()).await.unwrap();
+        let port = mycelium::test_util::alloc_port();
+        let mut g = GossipConfig::default();
+        g.bind_port = port;
+        g.bootstrap_peers = vec![a.node_id().clone()];
+        let b = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), g));
+        b.start().await.unwrap();
+        cfg.role = BoardRole::Client;
+        cfg.persist = false;
+        let client = Blackboard::new(b, cfg).await.unwrap();
+        for _ in 0..200 {
+            if client.depth().await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let one = |k: &str, v: &str| BTreeMap::from([(k.to_string(), v.to_string())]);
+        let many = |n: usize| (0..n).map(|i| (i.to_string(), String::new())).collect::<BTreeMap<_, _>>();
+        let over = "n".repeat(65_536);
+        let told = |e: BlackboardError| {
+            let e = e.to_string();
+            assert!(e.contains("65536") && e.contains("65535"), "{e}");
+        };
+        for bb in [&primary, &client] {
+            for attributes in [one(&over, "v"), one("k", &over), many(65_536)] {
+                told(bb.post(attributes, Bytes::new()).await.expect_err("refused"));
+            }
+            for predicate in [Predicate::new().eq("k", over.as_str()), Predicate::new().present(over.as_str())] {
+                told(bb.read(&predicate).await.expect_err("refused"));
+                told(bb.claim(&predicate).await.expect_err("refused"));
+            }
+            bb.post(one("k", &over[1..]), Bytes::new()).await.expect("the longest value is taken");
+            bb.post(many(65_535), Bytes::new()).await.expect("the most attributes are taken");
+        }
+        let alone = BoardStore::transient();
+        told(alone.post(one("k", &over), Bytes::new()).expect_err("the store refuses it by itself"));
+        let page = page_of(&primary.store().unwrap(), 0, usize::MAX);
+        assert_eq!(rpc::dec_snapshot_resp(&page).unwrap().facts.len(), 4, "a mirror can read the board");
+        primary.shutdown().await;
+        client.shutdown().await;
+        drop(primary);
+        let mut reopened = None;
+        for _ in 0..100 {
+            match BoardStore::persistent(&wal, 1) {
+                Ok(s) => { reopened = Some(s); break; }
+                Err(e) if e.to_string().contains("decode") => panic!("the log is corrupt: {e}"),
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+        assert_eq!(reopened.expect("the log reopens").live_ids().len(), 4);
+        let _ = std::fs::remove_file(&wal);
     }
 
     /// A primary on one agent and a persistent-or-not mirror on a second, peered; the mirror's

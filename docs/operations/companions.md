@@ -34,29 +34,43 @@ left blank. The obligations every companion owes are the
   **loses un-mirrored state**. Provision durability before you depend on it.
 - **`shutdown()` is required.** The background loops hold `Arc<Self>`; dropping a companion without
   `shutdown()` leaks it (the wiki makes this a hard invariant, with a canary test).
-- **No Prometheus metrics.** None of the three emit `metrics::` series. Observe via their API
+- **Four Prometheus counters, and no more:** the tuple space's and the blackboard's
+  [sync counters](metrics.md#companion-syncs). Observe the rest via their API
   (`depth()` / `is_primary()` / `is_curator()` / `last_lint()`), tuple-space's `sys/tuple/…` KV
-  soft-state (`GET /gateway/tuple/overview`, `tuple:read`), and `tracing` logs. A `/metrics`-based companion dashboard will have no
-  data — don't build one.
+  soft-state (`GET /gateway/tuple/overview`, `tuple:read`), and `tracing` logs.
 
 ### What a mirror's sync can carry
 
-A mirror copies its primary when it joins, in answers of at most 5 MiB, half the 10 MiB one frame carries, however large
-the store is.
+A mirror copies its primary when it joins, in answers of at most half a frame (5 MiB of the 10 MiB one frame carries) or
+one whole item, and is then sent each write as it is made. How many items there are is not bounded. A tuple space without
+a log is scanned whole for every 200 items sent, so the time that takes grows with the square of their number.
 
+- **What a tuple space's mirror does not have: an item put with a payload over `mirror_payload_limit`** (1 MiB) after the
+  mirror joined. It gets such an item only from the primary's log at a promotion, if that node still answers. Raise the
+  limit on the primary where larger items must survive it. An item completed into a larger one is replicated, whatever
+  its size, and the blackboard replicates every fact.
 - **One item has a limit.** A payload takes at most a frame less 64 KiB (10 420 224 bytes), less its own encoding: a few
   tens of bytes, with the stage and key, or the attributes. The error states the exact figure.
 - **Over it, the write is refused** when the space or board has a mirror, or when the writer is on another node:
-  `TupleError::ItemTooLarge`, `BlackboardError::FactTooLarge`, HTTP 413 at the gateway. With no mirror, a writer on the
-  primary's own node may still store one.
-- **One stored before the mirror joined does not hold the sync up.** The primary leaves it out, logs `no frame can carry`
-  with its id and size, and counts it (`sync_oversized_items()`, `sync_oversized_facts()`). Only that node holds it: take
-  it there, and keep large payloads elsewhere, with a reference in the item.
+  `TupleError::ItemTooLarge`, `BlackboardError::FactTooLarge`. The gateway answers 413 with that error; a request body over
+  15 029 588 bytes, a frame in base64 and 1 MiB, gets the web server's 413, which names no limit. With no mirror, a writer on
+  the primary's own node may still store a larger one, and so may a gateway there.
+- **A stage, a key, and an attribute's name or value take at most 65 535 bytes, and a fact at most 65 535 attributes**, mirror
+  or not: `TupleError::NameTooLong`, `BlackboardError::AttributesTooLong`, HTTP 400. A `take`, `read` or `claim` that names a
+  longer one is refused too.
+- **An item too large for a frame, stored before the mirror joined, does not hold the sync up.** The primary leaves it out,
+  logs `no frame can carry` with its id and size, and counts it. Only that node holds it: take it there, and keep large
+  payloads elsewhere, with a reference in the item.
 - **A failed sync is retried, counted and said once.** The mirror logs a WARN, `this mirror's sync from the primary
-  failed`, naming the space or board, the primary and the reason, then stays quiet until a sync succeeds.
-  `mirror_sync_failures()` counts every attempt. **Until the first sync succeeds the mirror holds only what was written
-  since it joined, and a promotion would serve only that.** Success is the INFO line `join-time wal backfill drained`
-  (tuple space) or `initial mirror sync drained` (blackboard).
+  failed`, naming the space or board, the primary and the reason, then stays quiet until a sync succeeds. **Until the first
+  sync succeeds the mirror holds only what was replicated since it joined, and a promotion would serve only that.** Success is
+  the INFO line `join-time wal backfill drained` (tuple space) or `initial mirror sync drained` (blackboard).
+
+**Watch both counts, on each node since it started.** `mycelium_tuple_sync_failures_total` and
+`mycelium_blackboard_sync_failures_total` on the mirror, `mycelium_tuple_sync_oversized_total` and
+`mycelium_blackboard_sync_oversized_total` on the primary ([metrics](metrics.md#companion-syncs)). For the tuple space
+`GET /gateway/tuple/overview` shows them for every node, as `sync.failures` and `sync.oversized`. In code they are
+`mirror_sync_failures()`, `sync_oversized_items()` and `sync_oversized_facts()`.
 
 ## mycelium-tuple-space — staged pull pipelines
 
@@ -88,8 +102,8 @@ the store is.
   `complete`d within the window is re-queued (at-least-once); the scan runs every 30 s. Set it above
   your longest task — too low duplicates work, too high slows recovery of a dead worker's item.
 - **Backpressure.** `high_watermark` (default **500**) — `put` signals backpressure above it
-  (hysteresis clears at 0.7×). `mirror_payload_limit` (**1 MiB**) — items above this are **not**
-  live-replicated and rely on WAL replay only.
+  (hysteresis clears at 0.7×). `mirror_payload_limit` (**1 MiB**): an item put with a larger payload is **not** replicated
+  as it is put ([what a mirror holds](#what-a-mirrors-sync-can-carry)).
 - **Failover.** `cap_refresh` default **10 s**; promotion after a primary crash ≈ 3× that.
   **Cold-start subtlety:** the first-ever promotion on a fresh cluster waits a 10× orphan-grace (the
   #150 startup-lag split-brain guard) — a cold secondary that never saw a primary can take ~100 s to

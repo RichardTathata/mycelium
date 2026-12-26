@@ -114,7 +114,38 @@ fn put_fact(buf: &mut Vec<u8>, f: &Fact) {
 }
 /// How many bytes [`put_fact`] appends.
 pub(crate) fn fact_len(f: &Fact) -> usize {
-    8 + 2 + f.attributes.iter().map(|(k, v)| 4 + k.len() + v.len()).sum::<usize>() + 4 + f.payload.len()
+    empty_fact_len(&f.attributes) + f.payload.len()
+}
+
+/// [`fact_len`] with no payload.
+pub(crate) fn empty_fact_len(attributes: &BTreeMap<String, String>) -> usize {
+    8 + 2 + attributes.iter().map(|(k, v)| 4 + k.len() + v.len()).sum::<usize>() + 4
+}
+
+/// Each string is written behind a 16-bit length, in the log and on the wire, and their number as 16 bits: past either, the
+/// bytes that follow are misread (#1180).
+fn check_field(what: &'static str, size: usize) -> Result<(), crate::BlackboardError> {
+    let limit = usize::from(u16::MAX);
+    if size > limit { Err(crate::BlackboardError::AttributesTooLong { what, size, limit }) } else { Ok(()) }
+}
+
+pub(crate) fn check_attributes(attributes: &BTreeMap<String, String>) -> Result<(), crate::BlackboardError> {
+    check_field("number of attributes", attributes.len())?;
+    attributes.iter().try_for_each(|(k, v)| {
+        check_field("attribute name, in bytes", k.len())?;
+        check_field("attribute value, in bytes", v.len())
+    })
+}
+
+pub(crate) fn check_predicate(pred: &Predicate) -> Result<(), crate::BlackboardError> {
+    check_field("number of constraints", pred.len())?;
+    pred.constraints().try_for_each(|(k, m)| {
+        check_field("attribute name, in bytes", k.len())?;
+        match m {
+            AttrMatch::Equals(v) => check_field("attribute value, in bytes", v.len()),
+            AttrMatch::Present => Ok(()),
+        }
+    })
 }
 
 /// Room kept in a frame for what travels around the facts: the RPC and answer headers, and the signal envelope, which
@@ -501,16 +532,18 @@ pub(crate) fn spawn_mirror_handlers(bb: &Arc<Blackboard>) -> Vec<tokio::task::Jo
         while let Some(req) = rx.recv().await {
             let p = req.payload();
             me.note_primary_seen(req.sender());
-            me.apply_replicated(&p);
-            me.agent().service().rpc_respond(&req, Bytes::from_static(&[ST_OK]));
+            let applied = me.apply_replicated(&p);
+            me.agent().service().rpc_respond(&req, Bytes::from_static(if applied { &[ST_OK] } else { &[ST_ERR] }));
         }
     })]
 }
 
 impl Blackboard {
-    /// Apply one replicated record (`Post` or `Ack`) into the mirror store.
-    pub(crate) fn apply_replicated(&self, p: &[u8]) {
-        let Some(store) = self.store() else { return };
+    /// Apply one replicated record (`Post` or `Ack`) into the mirror store. `false`, and nothing applied, once this node is
+    /// a primary (`MirrorGate`).
+    pub(crate) fn apply_replicated(&self, p: &[u8]) -> bool {
+        let Some(_inside) = self.gate.enter() else { return false };
+        let Some(store) = self.store() else { return false };
         match p.first() {
             Some(&REP_POST) => {
                 let mut off = 1;
@@ -537,6 +570,7 @@ impl Blackboard {
             }
             _ => {}
         }
+        true
     }
 }
 

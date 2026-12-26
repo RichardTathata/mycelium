@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::{Extension, Json};
-use axum::extract::{Query, State};
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -23,11 +23,15 @@ use mycelium::ResolvedPrincipal;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
+/// The body bound of the route that carries a payload: a frame's worth in base64, and room for the rest of the JSON. The web
+/// server's own default, 2 MB, answered before the board could name its limit.
+const MAX_PAYLOAD_BODY: usize = mycelium::MAX_FRAME_BYTES / 3 * 4 + 1024 * 1024;
+
 impl Blackboard {
     /// An axum `Router` with the board gateway endpoints, ready for `GossipAgent::with_http_routes`.
     pub fn http_router(self: Arc<Self>) -> axum::Router {
         axum::Router::new()
-            .route("/gateway/bb/post", post(gw_post))
+            .route("/gateway/bb/post", post(gw_post).layer(DefaultBodyLimit::max(MAX_PAYLOAD_BODY)))
             .route("/gateway/bb/read", post(gw_read))
             .route("/gateway/bb/claim", post(gw_claim))
             .route("/gateway/bb/ack", post(gw_ack))
@@ -45,6 +49,7 @@ fn err_response(e: &BlackboardError) -> Response {
             (StatusCode::SERVICE_UNAVAILABLE, h)
         }
         BlackboardError::NotFound => (StatusCode::NOT_FOUND, HeaderMap::new()),
+        BlackboardError::AttributesTooLong { .. } => (StatusCode::BAD_REQUEST, HeaderMap::new()),
         BlackboardError::FactTooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, HeaderMap::new()),
         _ => (StatusCode::BAD_GATEWAY, HeaderMap::new()),
     };

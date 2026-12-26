@@ -275,6 +275,7 @@ impl TupleStore {
 
     /// Write item to `stage`. Returns the assigned item id.
     pub(crate) fn put(&self, stage: &str, payload: Bytes) -> Result<u64, TupleError> {
+        check_names(stage, None)?;
         let state = self.stage(stage);
         if state.depth.load(Ordering::Relaxed) >= self.high_watermark {
             state.rejected_total.fetch_add(1, Ordering::Relaxed);
@@ -425,6 +426,7 @@ impl TupleStore {
     /// key. Hands off to a parked keyed waiter (hot path) or stores under the key. Items under one
     /// key queue in arrival order and same-key waiters are served in arrival order (ER7).
     pub(crate) fn put_keyed(&self, stage: &str, key: Arc<str>, payload: Bytes) -> Result<u64, TupleError> {
+        check_names(stage, Some(&key))?;
         let state = self.stage(stage);
         if state.depth.load(Ordering::Relaxed) >= self.high_watermark {
             state.rejected_total.fetch_add(1, Ordering::Relaxed);
@@ -631,6 +633,7 @@ impl TupleStore {
         next_stage: &str,
         payload: Bytes,
     ) -> Result<u64, TupleError> {
+        check_names(next_stage, None)?;
         // Claim the old item first; if it already expired back to the queue
         // (worker overran worker_timeout_secs) the complete is refused and
         // the at-least-once re-queue path owns the item.
@@ -670,6 +673,7 @@ impl TupleStore {
         key: Arc<str>,
         payload: Bytes,
     ) -> Result<u64, TupleError> {
+        check_names(next_stage, Some(&key))?;
         // The new id first (ER3-F1 review): an exhausted id space refuses before the old item is claimed.
         let new_id = self.issue_id()?;
         let removed = self.inflight.lock().remove(&id);
@@ -1240,6 +1244,18 @@ pub(crate) const SYNC_CHUNK_BYTES: usize = mycelium::MAX_FRAME_BYTES / 2;
 pub(crate) fn max_payload(stage: &str, key: Option<&str>) -> usize {
     let empty = Record::Complete { old_id: 0, new_id: 0, stage: Arc::from(stage), payload: Bytes::new(), key: key.map(Arc::from) };
     MAX_RECORD_BYTES.saturating_sub(empty.encoded_len())
+}
+
+/// A stage and a key are each written behind a 16-bit length, in the log and on the wire: a longer one would be cut to
+/// another name and leave bytes no reader can place (#1180).
+pub(crate) fn check_names(stage: &str, key: Option<&str>) -> Result<(), TupleError> {
+    let limit = usize::from(u16::MAX);
+    for (what, name) in [("stage name", stage), ("key", key.unwrap_or_default())] {
+        if name.len() > limit {
+            return Err(TupleError::NameTooLong { what, size: name.len(), limit });
+        }
+    }
+    Ok(())
 }
 
 /// An item no frame can carry, left out of a sync chunk (#1180).
@@ -3835,6 +3851,57 @@ mod tests {
             rec.encode(&mut buf);
             assert_eq!(buf.len(), rec.encoded_len(), "{rec:?}");
         }
+    }
+
+    /// A sync of a store without a log scans the queued items and then the taken ones; an item whose lease expires in
+    /// between is in neither. A stress, not a proof: it runs until the scan misses one, or 5 s.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "#1181: the one paged join must pass this; today an item whose lease expires during a sync without a log is left out"]
+    async fn a_lease_expiring_during_a_sync_drops_no_item() {
+        let store = std::sync::Arc::new(TupleStore::transient(u32::MAX));
+        let ids: std::collections::BTreeSet<u64> = (0..20_000).map(|_| store.put("s", b("x")).unwrap()).collect();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker = tokio::spawn({
+            let (store, stop) = (std::sync::Arc::clone(&store), std::sync::Arc::clone(&stop));
+            async move {
+                while !stop.load(Ordering::Relaxed) {
+                    for _ in 0..2_000 {
+                        let _ = store.take("s", Duration::from_millis(1)).await;
+                    }
+                    store.requeue_expired(Duration::ZERO);
+                }
+            }
+        });
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        let mut missed = 0;
+        while missed == 0 && std::time::Instant::now() < end {
+            let (records, _) = drain(&store, SYNC_CHUNK_BYTES);
+            let got = records.iter().filter_map(|r| match r { Record::Put { id, .. } => Some(*id), _ => None }).collect();
+            missed = ids.difference(&got).count();
+        }
+        stop.store(true, Ordering::Relaxed);
+        worker.await.unwrap();
+        assert_eq!(missed, 0, "live items the sync left out");
+    }
+
+    /// A primary back with a shorter log, at the same epoch: a mirror's offset is past its head, and it answers "done".
+    #[tokio::test]
+    #[ignore = "#1181: the one paged join must pass this; today a mirror whose offset is past the head of a restarted primary's log is told it has everything"]
+    async fn a_mirror_past_the_head_of_a_shorter_log_is_not_told_it_is_done() {
+        let path = temp_wal("shorter-log");
+        let offset = {
+            let old = TupleStore::persistent(&path, 1, 500).unwrap();
+            for _ in 0..50 {
+                old.put("s", Bytes::from(vec![0; 100])).unwrap();
+            }
+            old.wal_read_chunk(0, 0, 40, SYNC_CHUNK_BYTES).unwrap().unwrap().next_offset
+        };
+        std::fs::remove_file(&path).unwrap();
+        let back = TupleStore::persistent(&path, 1, 500).unwrap();
+        back.put("s", b("accepted after the restart")).unwrap();
+        let c = back.wal_read_chunk(0, offset, 200, SYNC_CHUNK_BYTES).unwrap().unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(!c.done || !c.raw.is_empty(), "the mirror is told it is done, and has not the item");
     }
 
     /// Run-42 falsification probe (semantic correctness): the documented lane invariant —

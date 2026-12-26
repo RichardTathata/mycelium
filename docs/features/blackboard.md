@@ -84,13 +84,15 @@ and `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion`, in the 
   the back-off rarely engages and the cost is closer to one whole-board sync per mirror every 4 probes (about
   2 minutes). Cost, not correctness; deciding the threshold at the next probe is a follow-up. An id the primary holds live that the mirror refuses as acked (its `Ack` was lost before an old primary died)
   is counted in `mirror_refused_acked` at each full sync and folded into the mirror's digest, so it does not start
-  syncs. **A board of any size syncs**, in pages of at most half a frame in id
+  syncs. **A board syncs however many facts it holds**, in pages of at most half a frame in id
   order, each at least one whole fact. A fact claimed or released between two pages is still carried, one posted is on a
   later page, and one acked is discarded at the end, because the acked ids come with the last page. **A fact no frame can
   carry** (a little over 10.4 MB) is refused when it is posted to a board with a mirror, or from another node
-  (`BlackboardError::FactTooLarge`, with the limit; HTTP 413); one stored before is left out, named in a warning and counted
-  (`Blackboard::sync_oversized_facts`). A mirror whose sync fails warns once, naming the board and the primary, and counts
-  each failure (`mirror_sync_failures`) ([companions](../operations/companions.md#what-a-mirrors-sync-can-carry)). **Not
+  (`BlackboardError::FactTooLarge`, with the limit; HTTP 413); one stored before is left out, named in a warning and
+  counted. An attribute name or value over 65 535 bytes, or more than 65 535 attributes, is always refused, in a predicate
+  too (`BlackboardError::AttributesTooLong`; HTTP 400). A mirror whose sync fails warns once, naming the board and the
+  primary, and counts each failure; both counts are [metrics](../operations/metrics.md#companion-syncs)
+  ([what a mirror's sync can carry](../operations/companions.md#what-a-mirrors-sync-can-carry)). **Not
   built:** `read` still answers every match in one frame, so from another node a `read` of more than about 10 MB of facts
   times out; narrow the predicate. A mirror refuses a trailer that names more ids than a board remembers, or a next id above
   2^53, and applies nothing more from that sync. **A healed split-brain:** two primaries of one namespace that issued the same ids

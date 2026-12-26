@@ -24,7 +24,7 @@ use crate::wal::{Replayed, Tombstones, WalRecord, WalWriter};
 thread_local! {
     static COMPACT_BETWEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-use crate::rpc::{fact_len, MAX_FACT_BYTES};
+use crate::rpc::{check_attributes, fact_len, MAX_FACT_BYTES};
 use crate::{BlackboardError, Fact, Predicate};
 
 /// The last base [`fresh_id_base`] handed out in this process, so two stores created in the same
@@ -273,6 +273,7 @@ impl BoardStore {
     }
 
     pub fn post(&self, attributes: BTreeMap<String, String>, payload: Bytes) -> Result<u64, BlackboardError> {
+        check_attributes(&attributes)?;
         if let Some(high_watermark) = self.high_watermark {
             // One short lock for the count, released before the WAL append (row 27 stays a leaf).
             // The check and the insert are not one step: a self-imposed bound, not a hard one.
@@ -314,6 +315,7 @@ impl BoardStore {
     /// bring back a completed fact (ER6). An ack that lands between the check and the insert wins:
     /// the fact is not inserted and an `Ack` follows its `Post` in the log.
     pub fn post_with_id(&self, id: u64, attributes: BTreeMap<String, String>, payload: Bytes) -> Result<(), BlackboardError> {
+        check_attributes(&attributes)?;
         self.apply_with_id(id, attributes, payload).map(|_| ())
     }
 
