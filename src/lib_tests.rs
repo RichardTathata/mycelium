@@ -12484,6 +12484,101 @@ async fn test_wsf_public_identity_signing_round_trips() {
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
+/// The two signing doors of a node beside each other: what `sign_app` makes verifies as that application's record and
+/// nothing else, and `sign_with_identity` refuses to sign the bytes of the signing envelope, of any version.
+#[cfg(feature = "tls")]
+#[tokio::test]
+async fn an_application_signs_under_its_own_name_and_raw_signing_refuses_the_envelopes_bytes() {
+    use crate::sig::{self, domain, forge, AppName, FleetId, PublicKey, Refusal, Suite};
+    use crate::SignAppError;
+
+    let port = alloc_port();
+    let cert_dir = std::env::temp_dir().join(format!("myc-sign-app-{port}"));
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    let (id, fleet) = (NodeId::new("127.0.0.1", port).unwrap(), FleetId::from_bytes([1; 32]).unwrap());
+    let bare = GossipAgent::new(id.clone(), GossipConfig::default());
+    assert_eq!(bare.sign_app(fleet, "orders", b"x"), Err(SignAppError::NoIdentity));
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.tls = Some({
+        let mut tls = crate::config::TlsConfig::default();
+        tls.auto_cert_dir = cert_dir.clone();
+        tls
+    });
+    let a = GossipAgent::new(id, cfg);
+    a.start().await.unwrap();
+    let keys = [PublicKey::from_bytes(Suite::Ed25519, &a.identity_public_key().unwrap()).unwrap()];
+
+    let (orders, other) = (AppName::new("orders").unwrap(), AppName::new("other").unwrap());
+    let signed = a.sign_app(fleet, "orders", b"x").unwrap();
+    assert_eq!(sig::verify_app(fleet, &orders, &keys, b"x", &signed), Ok(&keys[0]));
+    assert_eq!(sig::verify_app(fleet, &other, &keys, b"x", &signed), Err(Refusal::Signature));
+    assert_eq!(sig::verify(&domain::IDENTITY_ROLE, fleet, &keys, b"x", &signed), Err(Refusal::Signature));
+    for bad in ["", "Orders", "a/b"] {
+        assert_eq!(a.sign_app(fleet, bad, b"x"), Err(SignAppError::Name), "{bad:?}");
+    }
+
+    // A whole role claim in the new form, naming this node's key, handed to the function that signs what it is given.
+    let any = sig::SecretKey::ed25519(&ed25519_dalek::SigningKey::from_bytes(&[3; 32]));
+    let message = forge::Forged { suite: 1, domain: "identity/role", scope_kind: 1, scope_id: [1; 32], key_id: Some(*keys[0].id().as_bytes()), payload: b"admin" }.signed_bytes(&any);
+    let mut hint = [0; 8];
+    hint.copy_from_slice(&keys[0].id().as_bytes()[..8]);
+    if let Some(raw) = a.sign_with_identity(&message) {
+        let accepted = sig::verify(&domain::IDENTITY_ROLE, fleet, &keys, b"admin", &forge::carry(Suite::Ed25519, hint, &raw));
+        panic!("signed; and read as a role claim: {accepted:?}");
+    }
+    assert_eq!(a.sign_with_identity(b"mycelium/sig/v4\0"), None, "a later version's bytes too");
+    assert_eq!(a.sign_with_identity(b"mycelium/sig/"), None);
+    for allowed in [&b"mycelium/sig"[..], b"a document", b"", b" mycelium/sig/v3"] {
+        assert!(a.sign_with_identity(allowed).is_some(), "{allowed:?}");
+    }
+    a.shutdown_with_timeout(Duration::from_secs(5)).await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// A refused signature is counted by domain and refusal name, an application's name under one label.
+#[cfg(all(feature = "tls", feature = "metrics"))]
+#[test]
+fn a_refused_signature_is_counted_by_domain_and_reason() {
+    use crate::sig::{self, domain, AppName, FleetId, SecretKey, Signature};
+    use metrics::{Counter, Gauge, Histogram, Key, KeyName, Metadata, SharedString, Unit};
+    use std::sync::{atomic::AtomicU64, Mutex};
+
+    #[derive(Default)]
+    struct Counted(Mutex<std::collections::BTreeMap<String, Arc<AtomicU64>>>);
+    impl metrics::Recorder for Counted {
+        fn describe_counter(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+        fn describe_gauge(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+        fn describe_histogram(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+        fn register_counter(&self, key: &Key, _: &Metadata<'_>) -> Counter {
+            let labels: Vec<&str> = key.labels().map(|l| l.value()).collect();
+            Counter::from_arc(Arc::clone(self.0.lock().unwrap().entry(format!("{} {}", key.name(), labels.join(" "))).or_default()))
+        }
+        fn register_gauge(&self, _: &Key, _: &Metadata<'_>) -> Gauge { Gauge::noop() }
+        fn register_histogram(&self, _: &Key, _: &Metadata<'_>) -> Histogram { Histogram::noop() }
+    }
+
+    let key = SecretKey::ed25519(&ed25519_dalek::SigningKey::from_bytes(&[3; 32]));
+    let (keys, fleet) = ([key.public().clone()], FleetId::from_bytes([1; 32]).unwrap());
+    let signed = sig::sign(&domain::IDENTITY_ROLE, fleet, &key, b"x").unwrap();
+    let counted = Counted::default();
+    metrics::with_local_recorder(&counted, || {
+        assert!(sig::verify(&domain::IDENTITY_ROLE, fleet, &keys, b"x", &signed).is_ok());
+        assert!(sig::verify(&domain::AUDIT_RECORD, fleet, &keys, b"x", &signed).is_err());
+        assert!(sig::verify(&domain::AUDIT_RECORD, fleet, &[], b"x", &signed).is_err());
+        for name in ["a", "b"] {
+            assert!(sig::verify_app(fleet, &AppName::new(name).unwrap(), &keys, b"x", &signed).is_err());
+        }
+        assert!(Signature::from_bytes(&[9; 73]).is_err());
+    });
+    let counts: Vec<(String, u64)> = counted.0.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.load(Ordering::Relaxed))).collect();
+    let name = "mycelium_signatures_refused_total";
+    assert_eq!(
+        counts,
+        [(format!("{name} app signature"), 2), (format!("{name} audit/record no_key"), 1), (format!("{name} audit/record signature"), 1), (format!("{name} unread suite_unknown"), 1)],
+    );
+}
+
 // ── M2 Run-28 falsification probes ────────────────────────────────────────
 
 /// M2 Run-28 probe (dim 6 — error model), **flipped to a regression gate** same-day:

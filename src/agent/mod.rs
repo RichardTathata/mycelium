@@ -1629,6 +1629,33 @@ impl std::ops::Deref for TaskCtx {
 // (the `task_handles` JoinSet it drives is a core field). `Arc<TaskCtx>` call sites
 // Deref-coerce to it unchanged.
 
+/// Why [`GossipAgent::sign_app`] signed nothing.
+#[cfg(feature = "tls")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SignAppError {
+    /// The name is not 1 to 64 of `a-z`, `0-9`, `.` and `-`.
+    Name,
+    /// This node has no `[tls]` identity.
+    NoIdentity,
+    /// The signature could not be made.
+    Sign(crate::sig::SignError),
+}
+
+#[cfg(feature = "tls")]
+impl std::fmt::Display for SignAppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Name => f.write_str("an application's record name is 1 to 64 of a-z, 0-9, '.' and '-'"),
+            Self::NoIdentity => f.write_str("this node has no TLS identity to sign with"),
+            Self::Sign(e) => e.fmt(f),
+        }
+    }
+}
+
+#[cfg(feature = "tls")]
+impl std::error::Error for SignAppError {}
+
 /// Core gossip agent.
 ///
 /// All fields are private. Use the public methods to interact with the agent.
@@ -3086,9 +3113,29 @@ impl GossipAgent {
     /// over untagged canonical bytes (`docs/operations/what-is-proven.md`), so a message that could
     /// parse as one of those is the caller's to avoid. AgentFacts signs canonical JSON, whose first
     /// byte is `{`, so it is safe by shape as well as by rule.
+    ///
+    /// **Refuses a message that begins `mycelium/sig/`** (`None`): that is how the signing envelope's bytes begin, so
+    /// this never makes a signature that [`sig::verify`](crate::sig::verify) accepts. To sign an application's data so
+    /// that it cannot be read as anything else, use [`sign_app`](Self::sign_app).
     pub fn sign_with_identity(&self, msg: &[u8]) -> Option<[u8; 64]> {
+        if crate::sig::is_enveloped(msg) {
+            tracing::warn!("sign_with_identity refused a message that begins as the signing envelope does; nothing was signed");
+            return None;
+        }
         let tls = self.task_ctx.tls.get()?;
         Some(crate::tls::sign_bytes(&tls.signing_key(), msg))
+    }
+
+    /// Sign an application's own data with this node's identity key, as `app/{name}` in `fleet`
+    /// (`docs/reference/signatures.md`). A reader checks it with [`sig::verify_app`](crate::sig::verify_app) against the
+    /// keys it trusts for this node ([`trusted_identity_keys`](Self::trusted_identity_keys)). `name` is 1 to 64 of `a-z`,
+    /// `0-9`, `.` and `-`; the prefix is always added, so no name makes a record of the substrate.
+    ///
+    /// **The caller states the fleet**: a node does not know its fleet's id yet. Signer and reader must hold the same one.
+    pub fn sign_app(&self, fleet: crate::sig::FleetId, name: &str, payload: &[u8]) -> Result<crate::sig::Signature, SignAppError> {
+        let name = crate::sig::AppName::new(name).ok_or(SignAppError::Name)?;
+        let tls = self.task_ctx.tls.get().ok_or(SignAppError::NoIdentity)?;
+        crate::sig::sign_app(fleet, &name, &crate::sig::SecretKey::ed25519(&tls.signing_key()), payload).map_err(SignAppError::Sign)
     }
 
     /// This node's Ed25519 identity **public** (verifying) key, or `None` without the `tls`
