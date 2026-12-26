@@ -115,7 +115,7 @@
 4 src/agent/exchanged_token_tests.rs jsonwebtoken::encode
 1 src/agent/fault_probes.rs ed25519_dalek::Signer::sign
 1 src/agent/fault_probes.rs mycelium_core::tls::sign_bytes
-4 src/agent/fleet_profile_tests.rs mycelium_core::tls::sign_bytes  # makes the identity records and one write of a node whose certificate is not here, to show what is refused and how it is counted
+5 src/agent/fleet_profile_tests.rs mycelium_core::tls::sign_bytes  # makes the identity records and two writes of a node whose certificate is not here, to show what is refused and how it is counted
 16 src/agent/gateway_authority.rs mycelium_core::tls::sign_bytes
 5 src/agent/gateway_caller.rs mycelium_core::tls::sign_bytes
 4 src/agent/gateway_caller.rs mycelium_core::tls::verify_bytes
