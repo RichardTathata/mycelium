@@ -72,6 +72,8 @@ pub enum ConsentKeyRefusal {
     Io(PathBuf, std::io::Error),
     /// A platform without POSIX file modes: the user-only ACL that would stand for them is not built.
     PlatformNotBuilt,
+    /// The message begins as the signing envelope does ([`crate::sig`]): this key signs raw bytes, and never those.
+    EnvelopeBytes,
     /// The system's random generator failed.
     Random,
 }
@@ -90,6 +92,7 @@ impl ConsentKeyRefusal {
             Self::NotAKey(_) => "consent_key_unreadable",
             Self::Io(..) => "consent_key_io",
             Self::PlatformNotBuilt => "consent_key_platform_not_built",
+            Self::EnvelopeBytes => "consent_key_envelope",
             Self::Random => "consent_key_random",
         }
     }
@@ -110,6 +113,7 @@ impl std::fmt::Display for ConsentKeyRefusal {
             Self::NotAKey(p) => write!(f, "{} does not hold a P-256 PKCS#8 key", p.display()),
             Self::Io(p, e) => write!(f, "{}: {e}", p.display()),
             Self::PlatformNotBuilt => f.write_str("a software consent key is not kept on this platform: the user-only ACL that would stand for the 0600 file in a 0700 directory is not built (identity-and-lifecycle I7)"),
+            Self::EnvelopeBytes => f.write_str("the message begins `mycelium/sig/`, as a record signed in the signing envelope does; a consent key does not sign those as raw bytes"),
             Self::Random => f.write_str("the system's random generator failed"),
         }
     }
@@ -165,9 +169,13 @@ impl SoftwareConsentKey {
         crate::tls::p256_spki_pem(&self.point)
     }
 
-    /// An ASN.1 DER ECDSA signature over the SHA-256 of `msg`.
+    /// An ASN.1 DER ECDSA signature over the SHA-256 of `msg`. Refused when `msg` begins `mycelium/sig/`
+    /// ([`ConsentKeyRefusal::EnvelopeBytes`]).
     pub fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, ConsentKeyRefusal> {
         gate()?;
+        if crate::sig::is_enveloped(msg) {
+            return Err(ConsentKeyRefusal::EnvelopeBytes);
+        }
         let rng = ring::rand::SystemRandom::new();
         let pair = ring::signature::EcdsaKeyPair::from_pkcs8(&ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING, &self.pkcs8, &rng).map_err(|_| ConsentKeyRefusal::Random)?;
         pair.sign(&rng, msg).map(|s| s.as_ref().to_vec()).map_err(|_| ConsentKeyRefusal::Random)
@@ -493,6 +501,18 @@ mod tests {
     fn chmod(p: &Path, m: u32) {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    }
+
+    /// A key that signs what it is handed signs nothing that begins as the signing envelope does, of any version.
+    #[test]
+    fn the_signing_envelopes_bytes_are_refused() {
+        let key = SoftwareConsentKey::generate().unwrap();
+        for msg in [&b"mycelium/sig/v3\0\x02"[..], b"mycelium/sig/v4\0", b"mycelium/sig/"] {
+            assert_eq!(key.sign(msg).expect_err("nothing is signed").code(), "consent_key_envelope");
+        }
+        assert!(key.sign(b"mycelium/sig").is_ok());
+        // …and the test build's own signer over raw bytes.
+        assert_eq!(crate::tls::sign_consent_p256_in_test_build(&key.pkcs8, b"mycelium/sig/v3\0"), None);
     }
 
     /// **A software consent key signs what the one P-256 verifier reads** (I7, P7; exit 6's key half): generated

@@ -1238,6 +1238,34 @@ pub fn input(seam: &str, request: &str, observed: impl FnOnce() -> String) -> St
     )
 }
 
+/// Bytes produced by an operation that draws its own randomness — a hedged ML-DSA or ECDSA signature: no kernel here.
+///
+/// The backend takes its randomness inside the call and offers no way to supply it, so the seam is around the **result**.
+/// What a recording holds is the signature, which is public; never the randomness, and never a key.
+#[cfg(all(feature = "tls", not(feature = "sim")))]
+#[inline]
+pub(crate) fn input_bytes(_seam: &str, _request: impl FnOnce() -> String, observed: impl FnOnce() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    observed()
+}
+
+/// Bytes through the kernel: recorded as hex (`-` for a failure) when recording, **not produced** when replaying. A
+/// recorded answer that is not hex stops the replay, as any divergence does.
+#[cfg(all(feature = "tls", feature = "sim"))]
+pub(crate) fn input_bytes(seam: &str, request: impl FnOnce() -> String, observed: impl FnOnce() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let answer = input(seam, &request(), || match observed() {
+        Some(bytes) => bytes.iter().map(|b| format!("{b:02x}")).collect(),
+        None => "-".to_string(),
+    });
+    if answer == "-" {
+        return None;
+    }
+    let digits: Option<Vec<u8>> = answer.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect();
+    match digits {
+        Some(d) if d.len() % 2 == 0 => Some(d.chunks(2).map(|p| (p[0] << 4) | p[1]).collect()),
+        _ => panic!("replay diverged at input {seam}: the recorded answer is not hex"),
+    }
+}
+
 /// An index below `n` — the shape every "pick one" and every shuffle step uses.
 #[cfg(not(feature = "sim"))]
 #[inline]

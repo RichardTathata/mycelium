@@ -1,0 +1,50 @@
+# The signing envelope
+
+## What it is
+
+One form for a signature. The signed bytes say what kind of record it is, which fleet it belongs to and which key made it,
+so a signature made for one purpose is refused for every other. An application can sign its own data with a node's
+identity key in this form, under a name of its own.
+
+**Not built yet:** no record of the substrate is signed in it. Each kind moves over in a change of its own.
+
+## When to use it, and when not
+
+- **Use it when** an application needs a node to vouch for its data and a reader to check which node did.
+- **Not when** the reader is outside the fleet and checks a plain Ed25519 signature: it must build the envelope's bytes
+  first ([the format](../reference/signatures.md)).
+
+## Turn it on
+
+This feature is turned on in code, in a build with `tls`, on a node with an identity.
+
+- [`sign_app`](../../src/agent/mod.rs) — signs bytes as `app/{name}` in the fleet the caller states.
+- [`verify_app`](../../mycelium-core/src/sig.rs) — checks them against the keys the reader allows for that node, which
+  [`trusted_identity_keys`](../../src/agent/mod.rs) gives.
+- [`FleetId`](../../mycelium-core/src/sig.rs) — the fleet's 32-byte id. A node does not know its own yet, so signer and
+  reader agree on one.
+- `an_application_signs_under_its_own_name_and_raw_signing_refuses_the_envelopes_bytes`, in
+  [`src/lib_tests.rs`](../../src/lib_tests.rs).
+
+## See it work
+
+No runnable example exists. The tests are in
+[`mycelium-core/src/sig/envelope_tests.rs`](../../mycelium-core/src/sig/envelope_tests.rs):
+`the_bytes_the_keys_and_the_signatures_are_the_vectors`, over signatures OpenSSL made, and
+`a_signature_of_one_domain_is_refused_in_every_other`.
+
+## What it guarantees, and what it does not
+
+- **A signature verifies only as what it was made for:** the same kind of record, fleet, key and bytes. It is refused by
+  name otherwise ([refusals](../reference/signatures.md#refusals)).
+- **A pair, Ed25519 with ML-DSA-65, needs both halves.** The format has pairs and nothing in use is signed with one yet.
+- **It does not stop a replay.** The same signed bytes verify again; put a time or a sequence in the payload and check it.
+- **It does not say a key is trusted.** The reader brings the keys.
+- **`sign_with_identity` remains** and signs raw bytes. It refuses only the envelope's own, so data signed with it is kept
+  apart from other data by the caller alone.
+
+## Go deeper
+
+- **Reference:** [the format, the registry of domains and the refusals](../reference/signatures.md).
+- **Metric:** [`mycelium_signatures_refused_total`](../operations/metrics.md).
+- **Code:** [`mycelium-core/src/sig.rs`](../../mycelium-core/src/sig.rs). No design record.
