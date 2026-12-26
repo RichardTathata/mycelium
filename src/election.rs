@@ -185,6 +185,58 @@ pub fn rule_attribute() -> (&'static str, CapValue) {
     (RULE_ATTR, CapValue::Integer(Rule::CURRENT.as_u64() as i64))
 }
 
+/// The attribute a holder's advertisement carries when an operator configured it as the holder: `true` pins it.
+pub const PINNED_ATTR: &str = "election_pinned";
+
+/// What a holder attaches to its *role* advertisement, so another holder of the same ring, and every client, can tell
+/// which of them stands: the rules it can compute, and whether an operator pinned it there.
+pub fn holder_attributes(pinned: bool) -> [(&'static str, CapValue); 2] {
+    [rule_attribute(), (PINNED_ATTR, CapValue::Bool(pinned))]
+}
+
+fn is_pinned(cap: &Capability) -> bool {
+    matches!(cap.attributes.get(PINNED_ATTR), Some(CapValue::Bool(true)))
+}
+
+/// Which of a ring's holders to use when more than one is resolved: a pinned one before any other, then the ring's own
+/// rule. Pure, so every node that resolves the same holders names the same one.
+pub fn preferred<'a>(ring: &str, holders: &'a [(NodeId, Capability)]) -> Option<&'a NodeId> {
+    let pinned: Vec<(NodeId, Capability)> = holders.iter().filter(|(_, c)| is_pinned(c)).cloned().collect();
+    let won = elect(ring, if pinned.is_empty() { holders } else { &pinned })?.clone();
+    holders.iter().find(|(n, _)| *n == won).map(|(n, _)| n)
+}
+
+/// What a holder should do about the ring's other holders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// There is no other.
+    Alone,
+    /// There are others, and this one stands: they give way to it.
+    Stands,
+    /// This one gives way to the named holder.
+    Yields(NodeId),
+    /// This one and another are both pinned. Neither gives way: an operator said both, and only an operator can choose.
+    Contested,
+}
+
+/// Where holder `me` stands among `holders` (with or without itself in the list). At most one unpinned holder is ever
+/// told it stands, and a holder that gives way does so to one that is not told to: the order is total.
+pub fn standing(ring: &str, me: &NodeId, pinned: bool, holders: &[(NodeId, Capability)]) -> Standing {
+    let mut all: Vec<(NodeId, Capability)> = holders.iter().filter(|(n, _)| n != me).cloned().collect();
+    if all.is_empty() {
+        return Standing::Alone;
+    }
+    if pinned {
+        return if all.iter().any(|(_, c)| is_pinned(c)) { Standing::Contested } else { Standing::Stands };
+    }
+    let mine = holder_attributes(false).into_iter().fold(Capability::new("election", "holder"), |c, (k, v)| c.with(k, v));
+    all.push((me.clone(), mine));
+    match preferred(ring, &all) {
+        Some(w) if w != me => Standing::Yields(w.clone()),
+        _ => Standing::Stands,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,4 +340,35 @@ mod tests {
         }
     }
 
+    /// Issue #1176: of several holders exactly one stands, each other gives way to it, and a client prefers it —
+    /// whatever order each resolved them in. A pinned holder stands before the rule's winner; two pinned are contested.
+    #[test]
+    fn exactly_one_unpinned_holder_stands() {
+        let ring = "tuple/orders.primary";
+        let holder = |port: u16, pinned: bool| {
+            let c = holder_attributes(pinned).into_iter().fold(Capability::new("tuple", "orders.primary"), |c, (k, v)| c.with(k, v));
+            (node(port), c)
+        };
+        for n in 2..6u16 {
+            let holders: Vec<_> = (0..n).map(|i| holder(53000 + i, false)).collect();
+            let best = preferred(ring, &holders).unwrap().clone();
+            for (i, (me, _)) in holders.iter().enumerate() {
+                let mut view = holders.clone();
+                view.rotate_left(i);
+                let want = if *me == best { Standing::Stands } else { Standing::Yields(best.clone()) };
+                assert_eq!(standing(ring, me, false, &view), want);
+                view.retain(|(n, _)| n != me);
+                assert_eq!(standing(ring, me, false, &view), want, "with or without itself in the view");
+            }
+            // Pin the rule's last choice: it stands, and the rule's winner gives way.
+            let ids: Vec<NodeId> = holders.iter().map(|(n, _)| n.clone()).collect();
+            let last = rank(ring, &ids, Rule::CURRENT).last().copied().unwrap().clone();
+            let pinned: Vec<_> = holders.iter().map(|(n, c)| if *n == last { (n.clone(), c.clone().with(PINNED_ATTR, CapValue::Bool(true))) } else { (n.clone(), c.clone()) }).collect();
+            assert_eq!(preferred(ring, &pinned), Some(&last));
+            assert_eq!(standing(ring, &best, false, &pinned), Standing::Yields(last.clone()));
+            assert_eq!(standing(ring, &last, true, &pinned), Standing::Stands);
+            assert_eq!(standing(ring, &best, true, &pinned), Standing::Contested);
+        }
+        assert_eq!(standing(ring, &node(1), false, &[holder(1, false)]), Standing::Alone);
+    }
 }

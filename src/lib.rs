@@ -295,6 +295,9 @@ pub mod adapter_contract;
 pub mod shutdown;
 pub mod mesh_manifest;
 pub mod election;
+// What a second primary does once the election names the first: item identity across two stores, the role's gate, and
+// the exchange (issue #1176). For the companions with a single-writer store.
+pub mod ring_handover;
 // Federation identity and policy objects (v3 item 2 — `docs/design/federated-domains.md`).
 // The contract (types, canonical signing bytes) and, under `tls`, the transport's first arm (`edge`,
 // `client`, item 2 PR 8); no `federation/` KV prefix.
