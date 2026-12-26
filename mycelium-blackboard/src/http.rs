@@ -39,7 +39,8 @@ impl Blackboard {
 
 fn err_response(e: &BlackboardError) -> Response {
     let (status, mut headers) = match e {
-        BlackboardError::NoProvider => {
+        // Nothing was done, and the ring settles within a few `cap_refresh`: ask again.
+        BlackboardError::NoProvider | BlackboardError::NotServing => {
             let mut h = HeaderMap::new();
             h.insert("Retry-After", HeaderValue::from_static("1"));
             (StatusCode::SERVICE_UNAVAILABLE, h)

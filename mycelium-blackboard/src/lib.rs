@@ -50,6 +50,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use mycelium::election::{self, Standing};
+use mycelium::ring_handover::{
+    self, ClaimBook, ClaimedAt, Gate, HandOver, Kinds, Offer, Origin, Phase, Reach, RivalCounters, RivalStats, Round, RoundError,
+    Term, Verdict,
+};
 use mycelium::{CapFilter, Capability, CapabilityReg, GossipAgent, NodeId};
 
 #[cfg(feature = "gateway")]
@@ -183,6 +188,9 @@ pub enum BlackboardError {
     /// This board has no next id below 2^53 (ER3-F1): it posts nothing new rather than an id a mirror would refuse, or
     /// wrap its counter. Reached only through a fact, a fence or a WAL naming an id at the edge.
     IdSpaceExhausted,
+    /// The node asked is not this board's primary, or is giving the role up to another (issue #1176). Nothing was
+    /// posted, claimed or acked: ask again — the ring names the primary within a few `cap_refresh`.
+    NotServing,
 }
 
 impl std::fmt::Display for BlackboardError {
@@ -198,6 +206,7 @@ impl std::fmt::Display for BlackboardError {
             BlackboardError::Io(e) => write!(f, "wal io error: {e}"),
             BlackboardError::Refused(r) => r.fmt(f),
             BlackboardError::IdSpaceExhausted => write!(f, "id space exhausted: no next id below 2^53"),
+            BlackboardError::NotServing => write!(f, "the node asked is not this board's primary now; nothing was done, retry"),
         }
     }
 }
@@ -248,7 +257,8 @@ pub enum BoardRole {
     /// Advertise as candidate, settle, then become primary (the ring's negotiated election rule —
     /// `mycelium::election`) or secondary.
     Auto,
-    /// Serve the board immediately.
+    /// Serve the board immediately, and never give way: an `Auto` or promoted primary of the same namespace hands over
+    /// to this one, and two configured `Primary` boards both go on serving, counted and logged ([`Blackboard::rivals`]).
     Primary,
     /// Mirror the primary and promote when its advertisement evaporates.
     Secondary,
@@ -317,6 +327,16 @@ const DIGEST_MISMATCHES_MAX: u32 = 32;
 /// (review N1) — each such answer is the whole board.
 const LEGACY_PROBE_BACKOFF: u32 = 10;
 
+/// Ticks (each `cap_refresh`) before a hand-over that was given up is tried again; doubled each time, to the maximum.
+const RETRY_TICKS: u32 = 10;
+const RETRY_TICKS_MAX: u32 = 160;
+/// Failed rounds in a row after which a board stops waiting for a winner that is advertised and does not answer.
+const GIVE_UP_ROUNDS: u32 = 10;
+/// Rounds one attempt to join a primary may take before it starts again on the next tick.
+const JOIN_ROUNDS: u32 = 100;
+/// Ticks a candidate that was given peers waits to reach one before it may elect itself.
+const UNMET_TICKS: u32 = 10;
+
 /// What one digest probe found (ER6 PR B).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Probe {
@@ -336,8 +356,20 @@ pub struct Blackboard {
     agent: Arc<GossipAgent>,
     cfg: BoardConfig,
     store: parking_lot::Mutex<Option<Arc<BoardStore>>>,
-    is_primary: AtomicBool,
-    is_secondary: AtomicBool,
+    /// This node's role, and the operations now running under it.
+    gate: Gate,
+    /// Counts role changes: a background task of an earlier role sees it moved, and ends.
+    role_gen: AtomicU64,
+    /// The RPC handlers are started once each and answer by the role of the moment.
+    primary_handlers: AtomicBool,
+    mirror_handlers: AtomicBool,
+    /// The primary this mirror follows: the one it synced from, and the only one whose records it applies.
+    following: parking_lot::Mutex<Option<NodeId>>,
+    /// The primary followed sent a record under a term this mirror does not know: join it again.
+    rejoin: AtomicBool,
+    /// Where each claim made through this handle was granted.
+    claims: parking_lot::Mutex<ClaimBook>,
+    rivals: RivalCounters,
     primary_reg: parking_lot::Mutex<Option<CapabilityReg>>,
     role_reg: parking_lot::Mutex<Option<CapabilityReg>>,
     /// The primary this mirror last heard from (a replicate, a snapshot), for the promotion-time sync
@@ -364,6 +396,9 @@ pub struct Blackboard {
     /// flight at probe time, with nothing lost.
     #[cfg(test)]
     replicate_delay_ms: AtomicU64,
+    /// Test seam: this primary does not look for rivals — the partition is still there.
+    #[cfg(test)]
+    blind: AtomicBool,
     tasks: parking_lot::Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
@@ -374,8 +409,14 @@ impl Blackboard {
             agent,
             cfg,
             store: parking_lot::Mutex::new(None),
-            is_primary: AtomicBool::new(false),
-            is_secondary: AtomicBool::new(false),
+            gate: Gate::default(),
+            role_gen: AtomicU64::new(0),
+            primary_handlers: AtomicBool::new(false),
+            mirror_handlers: AtomicBool::new(false),
+            following: parking_lot::Mutex::new(None),
+            rejoin: AtomicBool::new(false),
+            claims: parking_lot::Mutex::new(ClaimBook::default()),
+            rivals: RivalCounters::default(),
             primary_reg: parking_lot::Mutex::new(None),
             role_reg: parking_lot::Mutex::new(None),
             last_primary: parking_lot::Mutex::new(None),
@@ -387,6 +428,8 @@ impl Blackboard {
             digest_resyncs: AtomicU64::new(0),
             #[cfg(test)]
             replicate_delay_ms: AtomicU64::new(0),
+            #[cfg(test)]
+            blind: AtomicBool::new(false),
             tasks: parking_lot::Mutex::new(Vec::new()),
         });
         match bb.cfg.role {
@@ -427,6 +470,7 @@ impl Blackboard {
                 }
                 .with_high_watermark(self.cfg.high_watermark),
             );
+            store.log_first_term()?;
             *g = Some(Arc::clone(&store));
             store
         };
@@ -461,6 +505,14 @@ impl Blackboard {
     }
     pub(crate) fn agent(&self) -> &Arc<GossipAgent> {
         &self.agent
+    }
+    pub(crate) fn gate(&self) -> &Gate {
+        &self.gate
+    }
+
+    /// What this node saw and did about a second primary of its namespace (issue #1176).
+    pub fn rivals(&self) -> RivalStats {
+        self.rivals.read()
     }
     /// This board's namespace.
     pub fn namespace(&self) -> &Arc<str> {
@@ -552,49 +604,335 @@ impl Blackboard {
 
     // ── Role assumption ──────────────────────────────────────────────────────
 
-    fn become_primary(self: &Arc<Self>) {
+    /// Serve: from a mirror, a new term first, so nothing issued here can be mistaken for the old primary's.
+    /// `false`, and nothing changed, when the mirror is at that moment being emptied into another primary's.
+    fn become_primary(self: &Arc<Self>) -> bool {
+        if !self.gate.shift(Phase::Mirroring, Phase::Changing) && !self.gate.shift(Phase::Idle, Phase::Changing) {
+            return false;
+        }
         let store = self.store_expect();
-        let ns = &self.cfg.namespace;
-        let mut tasks = rpc::spawn_primary_handlers(self);
-
-        let reg = self.agent.capabilities().advertise_capability(
-            Capability::new("blackboard", format!("{ns}.primary")),
-            self.cfg.cap_refresh,
-        );
-        *self.primary_reg.lock() = Some(reg);
-        *self.role_reg.lock() = None; // retract candidate/secondary ad
+        if let Err(e) = store.begin_term() {
+            tracing::error!(ns = %self.cfg.namespace, error = %e, "blackboard: the new primary's term is not in its log");
+        }
+        *self.following.lock() = None;
+        let role = self.role_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut tasks = Vec::new();
+        if !self.primary_handlers.swap(true, Ordering::SeqCst) {
+            tasks = rpc::spawn_primary_handlers(self);
+        }
+        self.gate.set(Phase::Serving);
+        self.advertise_primary();
 
         // Re-queue scan: claims not acked within the deadline return to claimable (at-least-once).
         {
-            let store2 = Arc::clone(&store);
+            let me = Arc::clone(self);
             let timeout = Duration::from_secs(self.cfg.claim_timeout_secs);
             tasks.push(tokio::spawn(async move {
                 let mut tick = tokio::time::interval(Duration::from_secs(30));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     tick.tick().await;
-                    for id in store2.requeue_expired(timeout) {
+                    if me.role_gen.load(Ordering::SeqCst) != role {
+                        return;
+                    }
+                    for id in store.requeue_expired(timeout) {
                         tracing::warn!(id, "blackboard: re-queued expired in-flight claim");
                     }
                 }
             }));
         }
+        let me = Arc::clone(self);
+        tasks.push(tokio::spawn(async move { me.watch_rivals(role).await }));
 
-        self.tasks.lock().extend(tasks);
-        self.is_secondary.store(false, Ordering::Release);
-        self.is_primary.store(true, Ordering::Release);
+        self.keep(tasks);
         tracing::info!(ns = %self.cfg.namespace, "blackboard: serving as primary");
+        true
+    }
+
+    fn advertise_primary(&self) {
+        let cap = election::holder_attributes(self.pinned())
+            .into_iter()
+            .fold(Capability::new("blackboard", format!("{}.primary", self.cfg.namespace)), |c, (k, v)| c.with(k, v));
+        let reg = self.agent.capabilities().advertise_capability(cap, self.cfg.cap_refresh);
+        *self.primary_reg.lock() = Some(reg);
+        *self.role_reg.lock() = None; // retract the candidate, secondary or draining ad
+    }
+
+    fn advertise_role(&self, role: &str) {
+        let cap = Capability::new("blackboard", format!("{}.{role}", self.cfg.namespace));
+        let reg = self.agent.capabilities().advertise_capability(cap, self.cfg.cap_refresh);
+        *self.role_reg.lock() = Some(reg);
+    }
+
+    /// An operator configured this node as the primary.
+    fn pinned(&self) -> bool {
+        self.cfg.role == BoardRole::Primary
+    }
+
+    /// Hold a role's tasks for `shutdown`, letting go of the ones that ended.
+    fn keep(&self, new: Vec<tokio::task::JoinHandle<()>>) {
+        let mut tasks = self.tasks.lock();
+        if self.shutting_down.load(Ordering::SeqCst) {
+            new.iter().for_each(|t| t.abort());
+            return;
+        }
+        tasks.retain(|t| !t.is_finished());
+        tasks.extend(new);
+    }
+
+    // ── A second primary (issue #1176) ───────────────────────────────────────
+
+    /// A primary goes on looking for another of its namespace. Seen on two ticks in a row, the ring's own rule says
+    /// which stands ([`election::standing`]); the other gives way. A hand-over that had to be given up is not tried
+    /// again for a while, longer each time, so a link that comes and goes does not make the role do the same.
+    async fn watch_rivals(self: Arc<Self>, role: u64) {
+        let mut tick = tokio::time::interval(self.cfg.cap_refresh);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last: Option<NodeId> = None;
+        let mut seeing = false;
+        let (mut wait, mut backoff) = (0u32, RETRY_TICKS);
+        loop {
+            tick.tick().await;
+            if self.role_gen.load(Ordering::SeqCst) != role {
+                return;
+            }
+            #[cfg(test)]
+            if self.blind.load(Ordering::SeqCst) {
+                continue;
+            }
+            wait = wait.saturating_sub(1);
+            let holders = self.resolve_role_pairs("primary");
+            let me = self.agent.node_id();
+            self.rivals.rivals.store(holders.iter().filter(|(n, _)| n != me).count() as u64, Ordering::Relaxed);
+            let standing = election::standing(&self.ring(), me, self.pinned(), &holders);
+            if standing != Standing::Alone && !seeing {
+                self.rivals.detected.fetch_add(1, Ordering::Relaxed);
+                if standing == Standing::Contested {
+                    self.rivals.pinned_conflicts.fetch_add(1, Ordering::Relaxed);
+                }
+                let others: Vec<String> = holders.iter().filter(|(n, _)| n != me).map(|(n, _)| n.to_string()).collect();
+                tracing::warn!(ns = %self.cfg.namespace, ?others, ?standing, "blackboard: another primary of this namespace");
+            }
+            seeing = standing != Standing::Alone;
+            let Standing::Yields(to) = standing else {
+                last = None;
+                continue;
+            };
+            if last.as_ref() != Some(&to) {
+                last = Some(to);
+                continue;
+            }
+            if wait == 0 {
+                if self.give_way(to).await {
+                    return;
+                }
+                last = None;
+                wait = backoff;
+                backoff = (backoff * 2).min(RETRY_TICKS_MAX);
+            }
+        }
+    }
+
+    /// Hand over to `to` and become its mirror. Nothing changes until `to` has answered as the primary. From then this
+    /// board takes nothing new: it finishes the claims it handed out, sends the rest, and is a mirror once the winner
+    /// has confirmed every fact. If the winner goes and no other primary is left, it serves again with all it had.
+    async fn give_way(self: &Arc<Self>, to: NodeId) -> bool {
+        if ring_handover::hello(&self.agent, &self.exchange(), &to).await.is_err() || !self.gate.shift(Phase::Serving, Phase::Draining) {
+            return false;
+        }
+        self.gate.quiesce().await;
+        tracing::warn!(ns = %self.cfg.namespace, %to, "blackboard: giving way to another primary; handing over");
+        self.advertise_role("draining");
+        *self.primary_reg.lock() = None;
+        let store = self.store_expect();
+        let lease = Duration::from_secs(self.cfg.claim_timeout_secs);
+        let pause = self.cfg.cap_refresh.min(Duration::from_secs(1));
+        let mut to = Some(to);
+        let mut told = HashSet::new();
+        let (mut alone, mut failed) = (0u32, 0u32);
+        loop {
+            store.requeue_expired(lease);
+            let next = match election::standing(&self.ring(), self.agent.node_id(), false, &self.resolve_role_pairs("primary")) {
+                Standing::Yields(w) => Some(w),
+                _ => None,
+            };
+            if next != to {
+                told.clear(); // what one winner was told another was not
+            }
+            to = next;
+            let Some(winner) = &to else {
+                alone += 1;
+                if alone >= 2 {
+                    break;
+                }
+                tokio::time::sleep(self.cfg.cap_refresh).await;
+                continue;
+            };
+            alone = 0;
+            match self.exchange_round(winner, &mut told, Reach::All).await {
+                Ok(round) => {
+                    failed = 0;
+                    if round.done && self.empty_into(winner, round, &told, Phase::Draining).await {
+                        self.rivals.stepped_down.fetch_add(1, Ordering::Relaxed);
+                        self.become_secondary();
+                        return true;
+                    }
+                }
+                Err(e) => {
+                    failed += 1;
+                    tracing::warn!(ns = %self.cfg.namespace, to = %winner, ?e, failed, "blackboard: a hand-over round failed");
+                    if failed >= GIVE_UP_ROUNDS {
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(pause).await;
+        }
+        if self.gate.shift(Phase::Draining, Phase::Serving) {
+            self.rivals.abandoned.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(ns = %self.cfg.namespace, "blackboard: the hand-over was given up; serving again");
+            self.advertise_primary();
+        }
+        false
+    }
+
+    /// One round with `to`, its results applied here.
+    async fn exchange_round(self: &Arc<Self>, to: &NodeId, told: &mut HashSet<u64>, reach: Reach) -> Result<Round, RoundError> {
+        let store = self.store_expect();
+        let round = ring_handover::round(&self.agent, &self.exchange(), to, &*store, told, reach).await?;
+        self.rivals.handed_over.fetch_add(round.sent as u64, Ordering::Relaxed);
+        for id in &round.completed {
+            if let Err(e) = store.discard(*id) {
+                tracing::error!(id, error = %e, "blackboard: a fact another primary completed: its ack is not logged");
+            }
+            told.insert(*id);
+            self.replicate(rpc::enc_replicate_ack(*id));
+        }
+        Ok(round)
+    }
+
+    /// After a round that left nothing behind: replace this store by a mirror of `to`'s. Checked again with every
+    /// operation stopped, since a claim can end between the round and here. The snapshot is fetched first, so there is
+    /// no moment at which this node has let go of the facts and the winner's death would lose them here.
+    async fn empty_into(self: &Arc<Self>, to: &NodeId, round: Round, told: &HashSet<u64>, from: Phase) -> bool {
+        let snapshot = self.fetch_snapshot(to.clone()).await;
+        // A board larger than a frame has no snapshot to give; a winner that is gone has none either, and must be told apart.
+        if snapshot.is_none() && ring_handover::hello(&self.agent, &self.exchange(), to).await.is_err() {
+            return false;
+        }
+        if !self.gate.shift(from, Phase::Changing) {
+            return false;
+        }
+        self.gate.quiesce().await;
+        let store = self.store_expect();
+        let all_there = store.held().iter().all(|(id, movable)| *movable && round.settled.contains(id))
+            && store.completed().iter().all(|id| told.contains(id));
+        let emptied = all_there
+            && store
+                .restart_as_mirror(round.terms)
+                .inspect_err(|e| tracing::error!(error = %e, "blackboard: the store could not be emptied; still handing over"))
+                .is_ok();
+        if emptied {
+            self.refused_live.lock().clear();
+            self.unvouched.lock().clear();
+            if let Some(resp) = snapshot {
+                self.apply_snapshot(&resp);
+            }
+        }
+        self.gate.set(from);
+        emptied
+    }
+
+    /// Join `to` as its mirror. A store with no past, or one whose history the primary shares, keeps what it has and
+    /// sends only facts the primary certainly never held. Any other — a former primary's, back from its log, or a
+    /// mirror whose primary died giving way — hands over everything first: its numbers do not mean there what they
+    /// mean here.
+    async fn join(self: &Arc<Self>, to: &NodeId) -> bool {
+        let store = self.store_expect();
+        let Ok(terms) = ring_handover::hello(&self.agent, &self.exchange(), to).await else { return false };
+        let shared = store.blank() || store.within(&terms);
+        let mut told = HashSet::new();
+        for _ in 0..JOIN_ROUNDS {
+            if self.gate.phase() != Phase::Mirroring {
+                return false;
+            }
+            if shared && store.blank() {
+                break;
+            }
+            let reach = if shared { Reach::Join } else { Reach::All };
+            let Ok(round) = self.exchange_round(to, &mut told, reach).await else { return false };
+            if !round.done {
+                continue;
+            }
+            if shared {
+                break;
+            }
+            return self.empty_into(to, round, &told, Phase::Mirroring).await;
+        }
+        shared && store.follow_terms(terms).is_ok()
+    }
+
+    /// Whether this mirror applies `from`'s records, sent under `term`.
+    pub(crate) fn mirrors(&self, from: &NodeId, term: u64) -> bool {
+        if self.gate.phase() != Phase::Mirroring || self.following.lock().as_ref() != Some(from) {
+            return false;
+        }
+        let known = self.store().is_some_and(|s| s.terms().iter().any(|t| t.token == term));
+        if !known {
+            self.rejoin.store(true, Ordering::Release);
+        }
+        known
+    }
+
+    pub(crate) fn serve_offer(self: &Arc<Self>, offer: &Offer) -> Result<(Vec<Term>, Vec<Verdict>), BlackboardError> {
+        let _pass = self.gate.enter().ok_or(BlackboardError::NotServing)?;
+        let (terms, verdicts, completed) = self.store_expect().answer(offer)?;
+        for id in completed {
+            self.replicate(rpc::enc_replicate_ack(id));
+        }
+        Ok((terms, verdicts))
+    }
+
+    /// Take in facts another primary handed over, each under the id this one gave it; answered once they are in the log
+    /// and the log is synced, because the sender lets go of them on that answer.
+    pub(crate) fn serve_adopt(self: &Arc<Self>, facts: Vec<(Origin, Fact)>) -> Result<usize, BlackboardError> {
+        let _pass = self.gate.enter().ok_or(BlackboardError::NotServing)?;
+        let store = self.store_expect();
+        let mut n = 0;
+        for (at, f) in facts {
+            if !store.knows(at) {
+                continue; // asked for by another primary, under a term this one never had
+            }
+            n += 1;
+            if store.apply_with_id(at.id, f.attributes.clone(), f.payload.clone())? == store::PostOutcome::Applied {
+                self.rivals.taken_over.fetch_add(1, Ordering::Relaxed);
+                self.replicate(rpc::enc_replicate_post(&f));
+            }
+        }
+        store.sync()?;
+        Ok(n)
+    }
+
+    fn exchange(&self) -> Kinds {
+        Kinds { offer: rpc::rpc_kind(&self.cfg.namespace, "offer"), adopt: rpc::rpc_kind(&self.cfg.namespace, "adopt") }
+    }
+
+    /// The ring's own name, which is what makes rendezvous spread: two rings must order the same candidates
+    /// differently, or every ring lands on one node (P10 — a coordinator nobody declared).
+    fn ring(&self) -> String {
+        format!("blackboard/{}.primary", self.cfg.namespace)
     }
 
     fn become_secondary(self: &Arc<Self>) {
-        let ns = &self.cfg.namespace;
-        let mut tasks = rpc::spawn_mirror_handlers(self);
-
-        let reg = self.agent.capabilities().advertise_capability(
-            Capability::new("blackboard", format!("{ns}.secondary")),
-            self.cfg.cap_refresh,
-        );
-        *self.role_reg.lock() = Some(reg);
+        let role = self.role_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.following.lock() = None;
+        self.rejoin.store(false, Ordering::Release);
+        let mut tasks = Vec::new();
+        if !self.mirror_handlers.swap(true, Ordering::SeqCst) {
+            tasks = rpc::spawn_mirror_handlers(self);
+        }
+        self.gate.set(Phase::Mirroring);
+        self.advertise_role("secondary");
 
         // Initial sync: pull the primary's current live facts so the mirror is COMPLETE before this
         // secondary could ever be promoted. Live Post/Ack replication only ships facts posted *while
@@ -611,10 +949,23 @@ impl Blackboard {
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     tick.tick().await;
-                    if me.is_primary() {
+                    if me.role_gen.load(Ordering::SeqCst) != role {
                         return; // promoted while waiting — it now owns the full board
                     }
-                    if me.sync_from_primary().await {
+                    // The primary this mirror follows, or the one the ring prefers, joined first (issue #1176).
+                    let followed = me.following.lock().clone();
+                    let primary = match followed {
+                        Some(f) => f,
+                        None => {
+                            let Ok(p) = me.resolve_primary() else { continue };
+                            if !me.join(&p).await {
+                                continue;
+                            }
+                            *me.following.lock() = Some(p.clone());
+                            p
+                        }
+                    };
+                    if me.sync_from(primary.clone()).await {
                         tracing::info!(ns = %me.cfg.namespace, "blackboard: initial mirror sync drained");
                         // Drained once. Stay, to re-sync whenever a mirrored fact was refused
                         // (`mirror_gap`), so it is re-delivered after the WAL repairs — and, every
@@ -633,10 +984,13 @@ impl Blackboard {
                         let mut skip: u32 = 0;
                         loop {
                             tick.tick().await;
-                            if me.is_primary() {
+                            if me.role_gen.load(Ordering::SeqCst) != role {
                                 return;
                             }
-                            if me.should_resync() {
+                            if me.rejoin.swap(false, Ordering::AcqRel) {
+                                *me.following.lock() = None;
+                            }
+                            if me.following.lock().as_ref() != Some(&primary) || me.should_resync() {
                                 break;
                             }
                             ticks = ticks.wrapping_add(1);
@@ -647,7 +1001,7 @@ impl Blackboard {
                                 skip -= 1;
                                 continue;
                             }
-                            match me.probe_primary().await {
+                            match me.probe_primary(&primary).await {
                                 Probe::Mismatch { next_id } => {
                                     mismatches += 1;
                                     // The primary's next id when the streak began: a fact below it
@@ -659,7 +1013,7 @@ impl Blackboard {
                                             "blackboard: the mirror's digest differs from the primary's — re-syncing");
                                         mismatches = 0;
                                         floor = None;
-                                        match me.digest_resync(streak_floor).await {
+                                        match me.digest_resync(&primary, streak_floor).await {
                                             Some(0) => {
                                                 threshold = (threshold * 2).min(DIGEST_MISMATCHES_MAX);
                                                 tracing::info!(ns = %me.cfg.namespace, threshold,
@@ -710,14 +1064,22 @@ impl Blackboard {
                 const ORPHAN_GRACE_TICKS: u32 = 10;
                 loop {
                     tick.tick().await;
-                    if !me.resolve_role("primary").is_empty() {
+                    if me.role_gen.load(Ordering::SeqCst) != role {
+                        return;
+                    }
+                    if me.primary_in_sight() {
                         seen_primary = true;
                         continue;
                     }
                     if seen_primary {
                         // Was there, now gone — confirm one interval later (split-brain guard).
                         tokio::time::sleep(interval).await;
+                        if me.primary_in_sight() {
+                            continue;
+                        }
+                        // The one followed is gone and another serves: join that one, do not add a third.
                         if !me.resolve_role("primary").is_empty() {
+                            *me.following.lock() = None;
                             continue;
                         }
                         tracing::warn!(ns = %me.cfg.namespace, "blackboard: primary evaporated — promoting");
@@ -739,15 +1101,26 @@ impl Blackboard {
                                 "blackboard: promoting with a mirror gap the old primary could not fill — facts refused by this mirror's WAL may be missing");
                         }
                     }
-                    me.become_primary();
-                    return;
+                    if me.become_primary() {
+                        return;
+                    }
                 }
             }));
         }
 
-        self.tasks.lock().extend(tasks);
-        self.is_secondary.store(true, Ordering::Release);
+        self.keep(tasks);
         tracing::info!(ns = %self.cfg.namespace, "blackboard: mirroring as secondary");
+    }
+
+    /// Whether the primary this mirror depends on is still there: the one it follows, serving or giving way — or, before
+    /// it follows one, any.
+    fn primary_in_sight(&self) -> bool {
+        let followed = self.following.lock().clone();
+        let there = |role: &str| {
+            let nodes = self.resolve_role(role);
+            followed.as_ref().map_or(!nodes.is_empty(), |f| nodes.contains(f))
+        };
+        there("primary") || there("draining")
     }
 
     async fn run_election(self: Arc<Self>) {
@@ -755,17 +1128,22 @@ impl Blackboard {
         // The candidate ad carries which election rules this build can compute, so the ring
         // negotiates rather than flag-days (`mycelium::election`). On the *candidate*, not the
         // primary: the negotiation is over who might win, not over who did.
-        let (attr, value) = mycelium::election::rule_attribute();
+        let (attr, value) = election::rule_attribute();
         let reg = self.agent.capabilities().advertise_capability(
             Capability::new("blackboard", format!("{ns}.candidate")).with(attr, value),
             self.cfg.cap_refresh,
         );
         *self.role_reg.lock() = Some(reg);
 
+        // A node elects itself only on a view that held still for the last interval of the settle, and — when it was
+        // given peers to find — not before it has reached one, for a bounded time (issue #1176). A node with no
+        // bootstrap peers and no other candidate waits no longer than the settle.
         let settle = (self.cfg.cap_refresh * 2).max(Duration::from_secs(2));
-        tokio::time::sleep(settle).await;
-
+        tokio::time::sleep(settle - self.cfg.cap_refresh).await;
+        let mut view = self.candidates();
+        let mut unmet: u32 = if self.agent.config().bootstrap_peers.is_empty() { 0 } else { UNMET_TICKS };
         loop {
+            tokio::time::sleep(self.cfg.cap_refresh).await;
             if !self.resolve_role("primary").is_empty() {
                 match self.init_store() {
                     Ok(()) => self.become_secondary(),
@@ -773,34 +1151,38 @@ impl Blackboard {
                 }
                 return;
             }
-            // The ring's own name is what makes rendezvous spread: two rings must order the same
-            // candidates differently, or every ring lands on one node (P10 — a coordinator nobody
-            // declared).
-            let ring = format!("blackboard/{ns}.primary");
+            let before = std::mem::replace(&mut view, self.candidates());
+            if unmet > 0 && self.agent.connected_peers().is_empty() {
+                unmet -= 1;
+                continue;
+            }
+            // A board giving way will be somebody's mirror, or serve again; either way the ring has its primary.
+            if before != view || !self.resolve_role("draining").is_empty() {
+                continue;
+            }
             let candidates = self.resolve_role_pairs("candidate");
-            let self_id = self.agent.node_id().to_string();
-            match mycelium::election::elect(&ring, &candidates) {
-                Some(winner) if winner.to_string() == self_id => {
-                    match self.init_store() {
-                        Ok(()) => self.become_primary(),
-                        Err(e) => self.withdraw_after_store_refusal(&e),
+            if election::elect(&self.ring(), &candidates) == Some(self.agent.node_id()) {
+                match self.init_store() {
+                    Ok(()) => {
+                        self.become_primary();
                     }
-                    return;
+                    Err(e) => self.withdraw_after_store_refusal(&e),
                 }
-                _ => tokio::time::sleep(self.cfg.cap_refresh).await,
+                return;
             }
         }
     }
 
-    /// Pull the primary's current live facts into the mirror (one snapshot RPC). Returns `true` iff a
-    /// full snapshot was fetched and applied — the caller retries until this drains once, so a
-    /// transient-unresolvable primary cannot leave a partial mirror (audit 2026-07-15 pass 3).
-    async fn sync_from_primary(self: &Arc<Self>) -> bool {
-        let Ok(primary) = self.resolve_primary() else { return false };
-        self.sync_from(primary).await
+    /// Every candidate now resolved, in one order.
+    fn candidates(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.resolve_role("candidate").iter().map(NodeId::to_string).collect();
+        v.sort();
+        v
     }
 
-    /// One snapshot RPC to `primary`, applied into the mirror.
+    /// One snapshot RPC to `primary`, applied into the mirror. `true` iff a full snapshot was fetched and applied — the
+    /// caller retries until this drains once, so a primary that does not answer cannot leave a partial mirror (audit
+    /// 2026-07-15 pass 3).
     async fn sync_from(self: &Arc<Self>, primary: NodeId) -> bool {
         match self.fetch_snapshot(primary).await {
             Some(resp) => self.apply_snapshot(&resp),
@@ -812,28 +1194,27 @@ impl Blackboard {
     async fn fetch_snapshot(self: &Arc<Self>, primary: NodeId) -> Option<Bytes> {
         self.note_primary_seen(&primary);
         let kind = rpc::rpc_kind(&self.cfg.namespace, "snapshot");
-        self.agent.service().rpc_call(primary, kind, Bytes::new(), Duration::from_secs(10)).await.ok()
+        let resp = self.agent.service().rpc_call(primary, kind, Bytes::new(), Duration::from_secs(10)).await.ok()?;
+        (resp.first() == Some(&rpc::ST_OK)).then_some(resp)
     }
 
     /// The full sync a digest mismatch starts (review round 2): how many facts it repaired —
     /// retired, or refetched with an id below `floor` (issued before the mismatch streak began, so
     /// not merely in flight) — or `None` if no sync was applied.
-    async fn digest_resync(self: &Arc<Self>, floor: u64) -> Option<u64> {
-        let primary = self.resolve_primary().ok()?;
-        let resp = self.fetch_snapshot(primary).await?;
+    async fn digest_resync(self: &Arc<Self>, primary: &NodeId, floor: u64) -> Option<u64> {
+        let resp = self.fetch_snapshot(primary.clone()).await?;
         self.apply_snapshot_counted(&resp, floor)
     }
 
     /// One digest probe (ER6 PR B): ask the primary for its digest only, refresh the id fence from
     /// its next id, and compare its live set with this mirror's vouched facts. A primary older than
     /// PR B answers a full snapshot, which is applied as a sync.
-    async fn probe_primary(self: &Arc<Self>) -> Probe {
-        let Ok(primary) = self.resolve_primary() else { return Probe::Unknown };
+    async fn probe_primary(self: &Arc<Self>, primary: &NodeId) -> Probe {
         let kind = rpc::rpc_kind(&self.cfg.namespace, "snapshot");
         let Ok(resp) = self
             .agent
             .service()
-            .rpc_call(primary, kind, Bytes::from_static(&[rpc::SNAP_REQ_DIGEST]), Duration::from_secs(10))
+            .rpc_call(primary.clone(), kind, Bytes::from_static(&[rpc::SNAP_REQ_DIGEST]), Duration::from_secs(10))
             .await
         else {
             return Probe::Unknown;
@@ -936,24 +1317,42 @@ impl Blackboard {
     // ── Serving paths (primary) ──────────────────────────────────────────────
 
     pub(crate) fn serve_post(self: &Arc<Self>, attrs: BTreeMap<String, String>, payload: Bytes) -> Result<u64, BlackboardError> {
+        let _pass = self.gate.enter().ok_or(BlackboardError::NotServing)?;
         let store = self.store_expect();
         let id = store.post(attrs.clone(), payload.clone())?;
         self.replicate(rpc::enc_replicate_post(&Fact { id, attributes: attrs, payload }));
         Ok(id)
     }
-    pub(crate) fn serve_read(&self, pred: &Predicate) -> Vec<Fact> {
-        self.store().map(|s| s.read(pred)).unwrap_or_default()
+    pub(crate) fn serve_read(&self, pred: &Predicate) -> Result<Vec<Fact>, BlackboardError> {
+        let _pass = self.gate.enter().ok_or(BlackboardError::NotServing)?;
+        Ok(self.store_expect().read(pred))
     }
-    pub(crate) fn serve_claim(&self, pred: &Predicate) -> Result<Option<Fact>, BlackboardError> {
-        self.store_expect().claim(pred)
+    /// The claimed fact, and the term its id is of.
+    pub(crate) fn serve_claim(&self, pred: &Predicate) -> Result<Option<(Fact, u64)>, BlackboardError> {
+        let _pass = self.gate.enter().ok_or(BlackboardError::NotServing)?;
+        let store = self.store_expect();
+        Ok(store.claim(pred)?.map(|f| {
+            let term = store.name(f.id).native.term;
+            (f, term)
+        }))
     }
-    pub(crate) fn serve_ack(self: &Arc<Self>, id: u64) -> Result<(), BlackboardError> {
-        self.store_expect().ack(id)?;
+    pub(crate) fn serve_ack(self: &Arc<Self>, id: u64, term: u64) -> Result<(), BlackboardError> {
+        let _pass = self.gate.enter_to_finish().ok_or(BlackboardError::NotServing)?;
+        self.store_of_claim(id, term)?.ack(id)?;
         self.replicate(rpc::enc_replicate_ack(id));
         Ok(())
     }
-    pub(crate) fn serve_release(&self, id: u64) -> Result<(), BlackboardError> {
-        self.store_expect().release(id)
+    pub(crate) fn serve_release(&self, id: u64, term: u64) -> Result<(), BlackboardError> {
+        let _pass = self.gate.enter_to_finish().ok_or(BlackboardError::NotServing)?;
+        self.store_of_claim(id, term)?.release(id)
+    }
+    /// The store, if the claim `(id, term)` can be one it granted: another board's number names nothing here.
+    fn store_of_claim(&self, id: u64, term: u64) -> Result<Arc<BoardStore>, BlackboardError> {
+        let store = self.store_expect();
+        if term != 0 && !store.knows(Origin { term, id }) {
+            return Err(BlackboardError::NotFound);
+        }
+        Ok(store)
     }
 
     /// Fire-and-forget replication of a `Post`/`Ack` record to every live secondary.
@@ -962,6 +1361,7 @@ impl Blackboard {
         if secondaries.is_empty() {
             return;
         }
+        let body = rpc::enc_replicate(self.store_expect().term(), &body);
         let kind = rpc::rpc_kind(&self.cfg.namespace, "replicate");
         let agent = Arc::clone(&self.agent);
         #[cfg(test)]
@@ -997,26 +1397,33 @@ impl Blackboard {
         let filter = CapFilter::new("blackboard", format!("{}.{role}", self.cfg.namespace));
         self.agent.capabilities().resolve(&filter)
     }
+    /// The primary to ask: with more than one resolved, the one the ring's rule lets stand, so callers gather there
+    /// while the others give way. Never this node unless it serves: its own advertisement can outlive its role.
     fn resolve_primary(&self) -> Result<NodeId, BlackboardError> {
-        let mut providers = self.resolve_role("primary");
-        if providers.is_empty() {
-            return Err(BlackboardError::NoProvider);
+        let mut holders = self.resolve_role_pairs("primary");
+        if !self.serving_locally() {
+            holders.retain(|(n, _)| n != self.agent.node_id());
         }
-        providers.sort_by_key(NodeId::to_string);
-        Ok(providers.remove(0))
+        election::preferred(&self.ring(), &holders).cloned().ok_or(BlackboardError::NoProvider)
     }
     fn serving_locally(&self) -> bool {
-        self.is_primary.load(Ordering::Acquire)
+        self.gate.phase() == Phase::Serving
     }
 
     /// `true` if this node is currently serving as the namespace **primary**.
     pub fn is_primary(&self) -> bool {
-        self.is_primary.load(Ordering::Acquire)
+        self.serving_locally()
     }
 
     /// `true` if this node is currently mirroring as a **secondary**.
     pub fn is_secondary(&self) -> bool {
-        self.is_secondary.load(Ordering::Acquire)
+        self.gate.phase() == Phase::Mirroring
+    }
+
+    /// `true` while this node, a primary until now, is handing its facts to another primary of the namespace: it takes
+    /// no post and no claim, and still answers the acks and releases of the claims it granted.
+    pub fn is_handing_over(&self) -> bool {
+        self.gate.phase() == Phase::Draining
     }
 
     // ── Public API ───────────────────────────────────────────────────────────
@@ -1039,7 +1446,7 @@ impl Blackboard {
     /// Non-destructive read (Linda `rd`): all facts matching `predicate`.
     pub async fn read(self: &Arc<Self>, predicate: &Predicate) -> Result<Vec<Fact>, BlackboardError> {
         if self.serving_locally() {
-            return Ok(self.serve_read(predicate));
+            return self.serve_read(predicate);
         }
         let primary = self.resolve_primary()?;
         let resp = self
@@ -1054,16 +1461,22 @@ impl Blackboard {
     /// Competitive destructive claim (Linda `in`): claim one fact matching `predicate`, or `None`.
     pub async fn claim(self: &Arc<Self>, predicate: &Predicate) -> Result<Option<Fact>, BlackboardError> {
         if self.serving_locally() {
-            return self.serve_claim(predicate);
+            return Ok(self.serve_claim(predicate)?.map(|(f, term)| {
+                self.claims.lock().record(f.id, self.agent.node_id(), term);
+                f
+            }));
         }
         let primary = self.resolve_primary()?;
         let resp = self
             .agent
             .service()
-            .rpc_call(primary, rpc::rpc_kind(&self.cfg.namespace, "claim"), rpc::enc_predicate_req(predicate), Duration::from_secs(10))
+            .rpc_call(primary.clone(), rpc::rpc_kind(&self.cfg.namespace, "claim"), rpc::enc_predicate_req(predicate), Duration::from_secs(10))
             .await
             .map_err(|e| BlackboardError::Rpc(e.to_string()))?;
-        rpc::dec_opt_fact_resp(&resp)
+        Ok(rpc::dec_claim_resp(&resp)?.map(|(f, term)| {
+            self.claims.lock().record(f.id, &primary, term);
+            f
+        }))
     }
 
     /// [`claim`](Self::claim) through the claim door (adopter-surface Y11): decided under `bb.claim` on `bb:{ns}`, this
@@ -1084,31 +1497,61 @@ impl Blackboard {
         claimed
     }
 
-    /// Terminal ack: the claimed fact was consumed.
+    /// Terminal ack: the claimed fact was consumed. It goes to the board that granted the claim, which honours it while
+    /// it is giving way to another primary too.
     pub async fn ack(self: &Arc<Self>, id: u64) -> Result<(), BlackboardError> {
-        if self.serving_locally() {
-            return self.serve_ack(id);
-        }
-        let primary = self.resolve_primary()?;
-        let resp = self
-            .agent
-            .service()
-            .rpc_call(primary, rpc::rpc_kind(&self.cfg.namespace, "ack"), rpc::enc_id_req(id), Duration::from_secs(10))
-            .await
-            .map_err(|e| BlackboardError::Rpc(e.to_string()))?;
-        rpc::dec_unit_resp(&resp)
+        self.end_claim("ack", id).await
     }
 
     /// Release: abandon a claim — the fact returns to claimable.
     pub async fn release(self: &Arc<Self>, id: u64) -> Result<(), BlackboardError> {
-        if self.serving_locally() {
-            return self.serve_release(id);
+        self.end_claim("release", id).await
+    }
+
+    async fn end_claim(self: &Arc<Self>, op: &str, id: u64) -> Result<(), BlackboardError> {
+        let claimed = self.claims.lock().of(id);
+        let ended = match claimed {
+            // Two boards granted this handle one number: neither claim can be told from the other, so neither ends
+            // here and both facts are re-queued at their deadline.
+            ClaimedAt::Ambiguous => Err(BlackboardError::NotFound),
+            ClaimedAt::Node(node, term) => {
+                let there = node == *self.agent.node_id() && self.gate.phase() != Phase::Mirroring
+                    || self.resolve_role("primary").contains(&node)
+                    || self.resolve_role("draining").contains(&node);
+                let node = if there { node } else { self.resolve_primary()? };
+                self.end_claim_at(node, op, id, term).await
+            }
+            // Claimed through another handle: the primary's, or one still held by a board giving way.
+            ClaimedAt::Unknown => {
+                let mut ended = match self.resolve_primary() {
+                    Ok(p) => self.end_claim_at(p, op, id, 0).await,
+                    Err(e) => Err(e),
+                };
+                if matches!(ended, Err(BlackboardError::NotFound | BlackboardError::NoProvider)) {
+                    for node in self.resolve_role("draining") {
+                        if self.end_claim_at(node, op, id, 0).await.is_ok() {
+                            ended = Ok(());
+                            break;
+                        }
+                    }
+                }
+                ended
+            }
+        };
+        if matches!(ended, Ok(()) | Err(BlackboardError::NotFound)) {
+            self.claims.lock().finished(id);
         }
-        let primary = self.resolve_primary()?;
+        ended
+    }
+
+    async fn end_claim_at(self: &Arc<Self>, node: NodeId, op: &str, id: u64, term: u64) -> Result<(), BlackboardError> {
+        if node == *self.agent.node_id() {
+            return if op == "ack" { self.serve_ack(id, term) } else { self.serve_release(id, term) };
+        }
         let resp = self
             .agent
             .service()
-            .rpc_call(primary, rpc::rpc_kind(&self.cfg.namespace, "release"), rpc::enc_id_req(id), Duration::from_secs(10))
+            .rpc_call(node, rpc::rpc_kind(&self.cfg.namespace, op), rpc::enc_claimed_req(id, term), Duration::from_secs(10))
             .await
             .map_err(|e| BlackboardError::Rpc(e.to_string()))?;
         rpc::dec_unit_resp(&resp)
@@ -1137,8 +1580,7 @@ impl Blackboard {
         }
         *self.primary_reg.lock() = None;
         *self.role_reg.lock() = None;
-        self.is_primary.store(false, Ordering::Release);
-        self.is_secondary.store(false, Ordering::Release);
+        self.gate.set(Phase::Idle);
     }
 }
 
@@ -1604,7 +2046,9 @@ mod wal_role_tests {
         let x = primary.store().unwrap().post(fact(0).attributes, Bytes::from("x")).unwrap();
         let mwal = temp_wal("refused-live-mirror");
         {
+            // A mirror of this board's history: its log carries the primary's terms (issue #1176).
             let restarted = BoardStore::persistent(&mwal, 1).unwrap();
+            restarted.follow_terms(primary.store().unwrap().terms()).unwrap();
             restarted.discard(x).unwrap();
         }
         let mirror = Blackboard::new(b, mirror_cfg("refused-live", true, mwal.clone())).await.unwrap();
@@ -1677,5 +2121,113 @@ mod wal_role_tests {
         assert!(syncs <= 3, "{syncs} full syncs in 20 s that repaired nothing: the probe did not back off");
         mirror.shutdown().await;
         primary.shutdown().await;
+    }
+
+    // ── Issue #1176: two primaries with one history ──────────────────────────
+
+    /// What is claimable on the primary, by payload, repeats included.
+    fn payloads(bb: &Blackboard) -> Vec<String> {
+        let mut v: Vec<String> = bb.store().unwrap().read(&Predicate::new()).iter().map(|f| String::from_utf8_lossy(&f.payload).into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    fn dump(bb: &Blackboard) -> String {
+        format!("{} {:?} following {:?} holds {:?} {:?}", bb.agent.node_id(), bb.gate.phase(), bb.following.lock(), payloads(bb), bb.rivals())
+    }
+
+    async fn settled(a: &Arc<Blackboard>, b: &Arc<Blackboard>, what: &str, cond: impl Fn() -> bool) {
+        for _ in 0..300 {
+            if cond() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{what}: not within 15 s\n{}\n{}", dump(a), dump(b));
+    }
+
+    /// A partition: the mirror cannot see its primary and promotes, holding every fact the primary holds under the same
+    /// ids. Both complete some, both take new ones; then they meet. A fact completed on either side stays completed, a
+    /// shared one is there once, a new one is kept — and so on every later partition, with nothing copied that both have.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_partition_that_heals_again_and_again_loses_and_revives_nothing() {
+        let (a, b) = primary_and_mirror("heals").await;
+        // The unpinned board gives way whoever the rule names, so `a`, configured primary, stands every time.
+        let mut want = vec!["handshake".to_string()];
+        for round in 0..4 {
+            for (label, by) in [("both", 2), ("done-a", 0), ("done-b", 1)] {
+                a.post(BTreeMap::from([("n".to_string(), format!("{label}{round}"))]), Bytes::from(format!("{label}{round}"))).await.unwrap();
+                if by == 2 {
+                    want.push(format!("{label}{round}"));
+                }
+            }
+            want.sort();
+            settled(&a, &b, "the mirror holds what the primary holds", || payloads(&a) == payloads(&b)).await;
+
+            a.blind.store(true, Ordering::SeqCst);
+            b.blind.store(true, Ordering::SeqCst);
+            assert!(b.become_primary(), "{}", dump(&b));
+            for (bb, side) in [(&a, "a"), (&b, "b")] {
+                let f = bb.serve_claim(&Predicate::new().eq("n", format!("done-{side}{round}"))).unwrap().unwrap();
+                bb.serve_ack(f.0.id, f.1).unwrap();
+                bb.serve_post(BTreeMap::new(), Bytes::from(format!("new-{side}{round}"))).unwrap();
+                want.push(format!("new-{side}{round}"));
+            }
+            want.sort();
+            let taken = a.rivals().taken_over;
+            a.blind.store(false, Ordering::SeqCst);
+            b.blind.store(false, Ordering::SeqCst);
+            settled(&a, &b, "one primary with the union", || a.is_primary() && b.is_secondary() && payloads(&a) == want && payloads(&b) == want).await;
+            assert_eq!(a.rivals().taken_over - taken, 1, "only the fact the winner lacked was sent: {}", dump(&a));
+        }
+        assert_eq!(b.rivals().stepped_down, 4);
+        a.shutdown().await;
+        b.shutdown().await;
+    }
+
+    /// Two boards that begin a term from one fence issue different ids, though each goes on from the same last one.
+    #[test]
+    fn a_new_term_does_not_continue_the_old_ones_numbers() {
+        let a = BoardStore::transient();
+        let last = a.post(BTreeMap::new(), Bytes::new()).unwrap();
+        let b = BoardStore::transient();
+        b.follow_terms(a.terms()).unwrap();
+        b.fence_past(last + 1).unwrap();
+        b.begin_term().unwrap();
+        let from_a = a.post(BTreeMap::new(), Bytes::new()).unwrap();
+        let from_b = b.post(BTreeMap::new(), Bytes::new()).unwrap();
+        assert!(from_b > from_a + (1 << 19), "{from_a} and {from_b}");
+        assert!(!a.knows(b.name(from_b).native) && b.knows(a.name(last).native));
+    }
+
+    /// An ack names the term its claim was granted under, so another board's number completes nothing here.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_ack_for_another_boards_claim_completes_nothing() {
+        let mut cfg = mirror_cfg("terms", false, temp_wal("unused-terms"));
+        cfg.role = BoardRole::Primary;
+        let bb = Blackboard::new(agent().await, cfg).await.unwrap();
+        bb.serve_post(BTreeMap::new(), Bytes::from("x")).unwrap();
+        let (f, term) = bb.serve_claim(&Predicate::new()).unwrap().unwrap();
+        assert!(matches!(bb.serve_ack(f.id, term ^ 1), Err(BlackboardError::NotFound)));
+        assert_eq!(bb.store().unwrap().depth().inflight, 1, "the claim stands");
+        bb.serve_ack(f.id, term).unwrap();
+        bb.shutdown().await;
+    }
+
+    /// A board that gives way takes nothing new, says so with a typed error a caller retries, and still ends its claims.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_board_giving_way_refuses_by_name() {
+        let (a, b) = primary_and_mirror("refuses").await;
+        let (f, term) = a.serve_claim(&Predicate::new()).unwrap().unwrap();
+        a.blind.store(true, Ordering::SeqCst);
+        assert!(a.gate.shift(Phase::Serving, Phase::Draining));
+        // Over the wire, from a caller whose view is stale.
+        assert!(matches!(b.post(BTreeMap::new(), Bytes::new()).await, Err(BlackboardError::NotServing)));
+        assert!(matches!(b.claim(&Predicate::new()).await, Err(BlackboardError::NotServing)));
+        assert!(matches!(b.read(&Predicate::new()).await, Err(BlackboardError::NotServing)));
+        assert!(a.is_handing_over());
+        a.serve_ack(f.id, term).unwrap();
+        a.shutdown().await;
+        b.shutdown().await;
     }
 }

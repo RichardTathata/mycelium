@@ -12,10 +12,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use mycelium::ring_handover::{HandOver, Judged, Lineage, Name, Offer, Origin, Term, Verdict};
 use parking_lot::Mutex;
 
 use crate::wal::{Replayed, Tombstones, WalRecord, WalWriter};
@@ -130,6 +131,8 @@ struct BoardInner {
     /// from the WAL at open, sent to a mirror with the snapshot, and refused by `post_with_id`. The
     /// one acked-id memory a board has; the mirror's own index went with it.
     tombstones: Tombstones,
+    /// Which terms issued the ids above, and the facts another board knows by another name (issue #1176).
+    lineage: Lineage,
 }
 
 /// What [`BoardStore::apply_with_id`] did with a replicated fact.
@@ -142,6 +145,10 @@ pub(crate) enum PostOutcome {
     /// Refused: the id is one this board remembers acked, or one past the id limit (ER3-F1).
     Refused,
 }
+
+/// What [`BoardStore::answer`] says to an offer: this store's terms, one verdict per live name, and the ids it completed
+/// because the other board had.
+pub(crate) type Answer = (Vec<Term>, Vec<Verdict>, Vec<u64>);
 
 /// What a mirror needs from a primary's snapshot, read under one lock (ER6): the live facts, the
 /// id the primary issues next, and the acked ids it remembers as sorted runs.
@@ -191,6 +198,10 @@ pub struct BoardStore {
     refused_acked: AtomicU64,
     /// Records refused because the id they name has no next id below [`ID_LIMIT`] (ER3-F1).
     refused_ids: AtomicU64,
+    /// The ids here may continue another life's, or another primary's: the next primary here begins a new term.
+    has_history: AtomicBool,
+    /// The log names this store's terms.
+    terms_logged: AtomicBool,
     /// `Some` for a persistent (WAL-backed) board; `None` for a transient one.
     wal: Option<WalWriter>,
 }
@@ -210,11 +221,12 @@ impl BoardStore {
     /// A WAL-backed board: replays `path` (creating it if absent), recovering all live (claimable)
     /// facts and fencing `next_id`. `checkpoint_every` appends between `fdatasync`s.
     pub fn persistent(path: impl AsRef<Path>, checkpoint_every: u64) -> Result<Self, BlackboardError> {
-        let (wal, Replayed { live, max_id, tombstones }) = WalWriter::open(path.as_ref(), checkpoint_every)?;
+        let (wal, Replayed { live, max_id, tombstones, terms }) = WalWriter::open(path.as_ref(), checkpoint_every)?;
         let store = Self::with_wal(Some(wal));
         // A WAL that names ids fences at its highest + 1; one that names none keeps the fresh base
         // `with_wal` gave it (a deleted WAL must not recycle ids, ER3).
         if let Some(m) = max_id {
+            store.has_history.store(true, Ordering::Relaxed);
             // A WAL naming an id at or past the limit (written before ER3-F1 refused one) fences at the limit: the
             // board then issues nothing new (`IdSpaceExhausted`), loudly, rather than an id a mirror refuses.
             store.next_id.store(id_after(m).unwrap_or(ID_LIMIT - 1), Ordering::Relaxed);
@@ -222,6 +234,10 @@ impl BoardStore {
         {
             let mut g = store.inner.lock();
             g.tombstones = tombstones;
+            if !terms.is_empty() {
+                g.lineage = Lineage::of(terms);
+                store.terms_logged.store(true, Ordering::Relaxed);
+            }
             for (id, attributes, payload) in live {
                 // A live fact past the limit (a pre-ER3-F1 WAL) is refused and counted, as on the wire (ER3-F1 review).
                 if id_after(id).is_none() {
@@ -240,7 +256,7 @@ impl BoardStore {
     /// the in-process mark moving on by 1 024 — and left so: one constructor, one place the base is set.
     fn with_wal(wal: Option<WalWriter>) -> Self {
         Self {
-            inner: Mutex::new(BoardInner { available: BTreeMap::new(), inflight: HashMap::new(), tombstones: Tombstones::default() }),
+            inner: Mutex::new(BoardInner { available: BTreeMap::new(), inflight: HashMap::new(), tombstones: Tombstones::default(), lineage: Lineage::default() }),
             // No id history yet: start past every id an earlier life could have issued (ER3).
             next_id: AtomicU64::new(fresh_id_base()),
             posted: AtomicU64::new(0),
@@ -252,6 +268,8 @@ impl BoardStore {
             requeued: AtomicU64::new(0),
             refused_acked: AtomicU64::new(0),
             refused_ids: AtomicU64::new(0),
+            has_history: AtomicBool::new(false),
+            terms_logged: AtomicBool::new(false),
             wal,
         }
     }
@@ -378,6 +396,137 @@ impl BoardStore {
             wal.append(&WalRecord::Claim { id: n - 1 })?;
         }
         Ok(true)
+    }
+
+    // ── Two primaries (issue #1176) ──────────────────────────────────────────
+
+    /// Log the term a new store drew, once, before the board is served: an item's identity must outlive a restart.
+    pub(crate) fn log_first_term(&self) -> Result<(), BlackboardError> {
+        if let Some(wal) = &self.wal
+            && !self.terms_logged.swap(true, Ordering::Relaxed)
+            && let Err(e) = wal.append(&WalRecord::Terms(self.terms()))
+        {
+            self.terms_logged.store(false, Ordering::Relaxed);
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn terms(&self) -> Vec<Term> {
+        self.inner.lock().lineage.terms().to_vec()
+    }
+
+    /// The term now issuing ids.
+    pub(crate) fn term(&self) -> u64 {
+        self.inner.lock().lineage.current()
+    }
+
+    /// Whether `at` names here what it named where it was issued.
+    pub(crate) fn knows(&self, at: Origin) -> bool {
+        self.inner.lock().lineage.knows(at)
+    }
+
+    /// Whether this store's ids mean the same in a store of these terms.
+    pub(crate) fn within(&self, terms: &[Term]) -> bool {
+        self.inner.lock().lineage.within(terms)
+    }
+
+    /// Whether the store holds nothing and remembers nothing: joining a primary then takes no exchange.
+    pub(crate) fn blank(&self) -> bool {
+        let g = self.inner.lock();
+        g.available.is_empty() && g.inflight.is_empty() && g.tombstones.len() == 0
+    }
+
+    /// Become the primary of a store that has a past: issue from a new term, above every id the past could have issued.
+    /// The old primary may be alive and still issuing — a mirror promotes when it cannot *see* the primary — and from
+    /// one fence the two would give the same number to two facts at once.
+    pub(crate) fn begin_term(&self) -> Result<(), BlackboardError> {
+        if !self.has_history.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let next = self.next_id.load(Ordering::Relaxed);
+        let past = next.saturating_add(TERM_GAP + mycelium::sim_seam::rng_u64_below("board/term-gap", TERM_GAP));
+        // At the edge of the id space there is no room to move: the term is new, the numbers go on.
+        let start = Some(fresh_id_base().max(past)).filter(|s| *s < ID_LIMIT - 1).unwrap_or(next);
+        // The new term stands whether or not the log took it: a refusal is reported, and costs a restart the term.
+        let fenced = self.fence_past(start);
+        let terms = {
+            let mut g = self.inner.lock();
+            g.lineage.begin(start, next);
+            g.lineage.terms().to_vec()
+        };
+        self.log_terms(terms)?;
+        fenced.map(|_| ())
+    }
+
+    /// Take a primary's terms: this store is its mirror, and names facts as it does.
+    pub(crate) fn follow_terms(&self, terms: Vec<Term>) -> Result<(), BlackboardError> {
+        self.has_history.store(true, Ordering::Relaxed);
+        {
+            let mut g = self.inner.lock();
+            if g.lineage.terms() == terms {
+                return Ok(());
+            }
+            g.lineage = Lineage::of(terms.clone());
+        }
+        self.log_terms(terms)
+    }
+
+    fn log_terms(&self, terms: Vec<Term>) -> Result<(), BlackboardError> {
+        if let Some(wal) = &self.wal {
+            wal.append(&WalRecord::Terms(terms))?;
+            self.terms_logged.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Empty the store into a mirror of a primary with these terms, after everything here was handed to it: the log
+    /// first, so a refusal changes nothing. The ids issued here stay fenced.
+    pub(crate) fn restart_as_mirror(&self, terms: Vec<Term>) -> Result<(), BlackboardError> {
+        if let Some(wal) = &self.wal {
+            let fence = self.next_id.load(Ordering::Relaxed).saturating_sub(1);
+            wal.rewrite(&[WalRecord::Terms(terms.clone()), WalRecord::Claim { id: fence }])?;
+            self.terms_logged.store(true, Ordering::Relaxed);
+        }
+        self.has_history.store(true, Ordering::Relaxed);
+        let mut g = self.inner.lock();
+        g.available.clear();
+        g.inflight.clear();
+        g.tombstones = Tombstones::default();
+        g.lineage = Lineage::of(terms);
+        Ok(())
+    }
+
+    /// Answer another primary's offer: complete here what it completed, and say of each fact it holds whether it is
+    /// here.
+    pub(crate) fn answer(&self, offer: &Offer) -> Result<Answer, BlackboardError> {
+        let done: Vec<u64> = {
+            let mut g = self.inner.lock();
+            offer.completed.iter().filter_map(|n| g.lineage.completed_elsewhere(n)).collect()
+        };
+        for id in &done {
+            self.discard(*id)?;
+        }
+        let mut g = self.inner.lock();
+        let mut verdicts = Vec::with_capacity(offer.live.len());
+        for name in &offer.live {
+            let next = self.next_id.load(Ordering::Relaxed);
+            let judged = g.lineage.judge(
+                name,
+                next,
+                |id| g.available.contains_key(&id) || g.inflight.contains_key(&id),
+                |id| g.tombstones.contains(id),
+            );
+            verdicts.push(match judged {
+                Judged::Answer(v) => v,
+                Judged::Foreign => {
+                    let id = self.next_id.fetch_update(Ordering::Relaxed, Ordering::Relaxed, id_after)
+                        .map_err(|_| BlackboardError::IdSpaceExhausted)?;
+                    g.lineage.take_over(name, id)
+                }
+            });
+        }
+        Ok((g.lineage.terms().to_vec(), verdicts, done))
     }
 
     /// Count, and log, a record whose id is refused (ER3-F1).
@@ -654,6 +803,49 @@ impl BoardStore {
             requeued: self.requeued.load(Ordering::Relaxed),
             rejected: self.rejected.load(Ordering::Relaxed),
         }
+    }
+}
+
+/// The least a new term starts above the last id this store knows of: more than an old primary issues before anybody
+/// can tell the two apart, and drawn up to twice this, so two mirrors promoting together do not start as one.
+const TERM_GAP: u64 = 1 << 20;
+
+/// The most of one adopt request: well inside a frame, and a fact larger than it goes alone.
+const ADOPT_BYTES: usize = 1 << 20;
+
+impl HandOver for BoardStore {
+    fn held(&self) -> Vec<(u64, bool)> {
+        let g = self.inner.lock();
+        g.available.keys().map(|id| (*id, true)).chain(g.inflight.keys().map(|id| (*id, false))).collect()
+    }
+    fn completed(&self) -> Vec<u64> {
+        self.inner.lock().tombstones.all()
+    }
+    fn name(&self, id: u64) -> Name {
+        self.inner.lock().lineage.name(id)
+    }
+    fn known_as(&self, id: u64, at: Origin) {
+        self.inner.lock().lineage.link(at, Some(id));
+    }
+    fn batches(&self, items: &[(u64, Origin)]) -> Vec<Bytes> {
+        let facts: Vec<(Origin, Fact)> = {
+            let g = self.inner.lock();
+            items.iter().filter_map(|(id, at)| g.available.get(id).map(|f| (*at, f.clone()))).collect()
+        };
+        let mut out = Vec::new();
+        let mut buf = Vec::new();
+        for (at, f) in facts {
+            let before = buf.len();
+            crate::rpc::put_adopted(&mut buf, at, &f);
+            if buf.len() > ADOPT_BYTES && before > 0 {
+                let last = buf.split_off(before);
+                out.push(Bytes::from(std::mem::replace(&mut buf, last)));
+            }
+        }
+        if !buf.is_empty() {
+            out.push(Bytes::from(buf));
+        }
+        out
     }
 }
 

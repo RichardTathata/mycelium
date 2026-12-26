@@ -19,12 +19,15 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
+use mycelium::ring_handover::{Term, get_terms, put_terms};
 use parking_lot::Mutex;
 
 const WAL_MAGIC: &[u8; 6] = b"MBBWAL";
-/// v1. The header refuses any version this build does not understand (no silent truncation of a
-/// future format); a `PREV_WAL_VERSION` read window opens when v2 ever ships.
-const WAL_VERSION: u16 = 1;
+/// The header refuses any version this build does not understand (no silent truncation of a future format). v2 (issue
+/// #1176) adds the `Terms` record; every v1 record is byte-identical, so a v1 log opens and replays unchanged. A build
+/// that reads only v1 refuses a v2 log by its version, and a v1 log this build has appended `Terms` to as corrupt.
+const WAL_VERSION: u16 = 2;
+const PREV_WAL_VERSION: u16 = 1;
 const WAL_HEADER_LEN: u64 = 8; // magic(6) + u16 LE version
 
 /// The back-off ceiling for a failing compaction, in maintenance ticks: 10 × 1 s.
@@ -86,6 +89,11 @@ impl Tombstones {
         v
     }
 
+    /// Every id, oldest first.
+    pub(crate) fn all(&self) -> Vec<u64> {
+        self.order.iter().copied().collect()
+    }
+
     /// The ids as sorted runs `(start, len)` — the snapshot trailer's shape.
     pub(crate) fn ranges(&self) -> Vec<(u64, u32)> {
         let mut ids: Vec<u64> = self.set.iter().copied().collect();
@@ -105,6 +113,8 @@ const REC_POST: u8 = 1;
 const REC_CLAIM: u8 = 2;
 const REC_ACK: u8 = 3;
 const REC_RELEASE: u8 = 4;
+/// v2: the terms this log's ids were issued under (`mycelium::ring_handover::Term`). The last one in the log stands.
+const REC_TERMS: u8 = 5;
 
 fn wal_header() -> [u8; WAL_HEADER_LEN as usize] {
     let mut h = [0u8; WAL_HEADER_LEN as usize];
@@ -120,6 +130,7 @@ pub(crate) enum WalRecord {
     Claim { id: u64 },
     Ack { id: u64 },
     Release { id: u64 },
+    Terms(Vec<Term>),
 }
 
 impl WalRecord {
@@ -143,6 +154,7 @@ impl WalRecord {
             WalRecord::Claim { id } => { buf.push(REC_CLAIM); buf.extend_from_slice(&[0; 4]); buf.extend_from_slice(&id.to_le_bytes()); }
             WalRecord::Ack { id } => { buf.push(REC_ACK); buf.extend_from_slice(&[0; 4]); buf.extend_from_slice(&id.to_le_bytes()); }
             WalRecord::Release { id } => { buf.push(REC_RELEASE); buf.extend_from_slice(&[0; 4]); buf.extend_from_slice(&id.to_le_bytes()); }
+            WalRecord::Terms(terms) => { buf.push(REC_TERMS); buf.extend_from_slice(&[0; 4]); put_terms(buf, terms); }
         }
         let body_len = (buf.len() - body_start) as u32;
         buf[body_start - 4..body_start].copy_from_slice(&body_len.to_le_bytes());
@@ -180,6 +192,7 @@ impl WalRecord {
             REC_CLAIM => WalRecord::Claim { id: u64::from_le_bytes(body.get(..8)?.try_into().ok()?) },
             REC_ACK => WalRecord::Ack { id: u64::from_le_bytes(body.get(..8)?.try_into().ok()?) },
             REC_RELEASE => WalRecord::Release { id: u64::from_le_bytes(body.get(..8)?.try_into().ok()?) },
+            REC_TERMS => WalRecord::Terms(get_terms(body)?),
             _ => return None, // unknown kind — treat as corrupt tail
         };
         Some((rec, 5 + body_len))
@@ -254,6 +267,8 @@ pub(crate) struct Replayed {
     pub(crate) live: Vec<LiveFact>,
     pub(crate) max_id: Option<u64>,
     pub(crate) tombstones: Tombstones,
+    /// The last `Terms` the log holds; empty in a log that never had one.
+    pub(crate) terms: Vec<Term>,
 }
 
 impl WalWriter {
@@ -287,7 +302,7 @@ impl WalWriter {
             ));
         } else {
             let version = u16::from_le_bytes(data[6..8].try_into().expect("two header bytes"));
-            if version != WAL_VERSION {
+            if version != WAL_VERSION && version != PREV_WAL_VERSION {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("{} is WAL format v{version}, but this build supports v{WAL_VERSION}; refusing to open (no silent truncation of newer formats)", path.display()),
@@ -303,7 +318,7 @@ impl WalWriter {
         // inside the sync.
         mycelium::sync_parent_dir_observed(path, &mut |d| fs_dir("open.parent.sync", d))?;
 
-        let Folded { facts, total, acked, end: offset, high_water, tombstones } = fold_wal(&data).map_err(|offset| {
+        let Folded { facts, total, acked, end: offset, high_water, tombstones, terms } = fold_wal(&data).map_err(|offset| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
@@ -346,7 +361,7 @@ impl WalWriter {
                 #[cfg(test)]
                 post_rename_fault: std::sync::atomic::AtomicBool::new(false),
             },
-            Replayed { live, max_id, tombstones },
+            Replayed { live, max_id, tombstones, terms },
         ))
     }
 
@@ -460,7 +475,11 @@ impl WalWriter {
         // replay — which reads a `Post` after an `Ack` as live — can never kill a live fact with one;
         // and an id live at the fold is not a tombstone (the fold forgets it), so none is written.
         let kept = folded.tombstones.newest(COMPACTION_TOMBSTONES);
-        let mut live: Vec<WalRecord> = kept.iter().map(|id| WalRecord::Ack { id: *id }).collect();
+        let mut live: Vec<WalRecord> = Vec::new();
+        if !folded.terms.is_empty() {
+            live.push(WalRecord::Terms(folded.terms));
+        }
+        live.extend(kept.iter().map(|id| WalRecord::Ack { id: *id }));
         let posts_from = live.len();
         live.extend(
             folded
@@ -482,6 +501,18 @@ impl WalWriter {
         {
             live.push(if folded.tombstones.contains(hw) { WalRecord::Ack { id: hw } } else { WalRecord::Claim { id: hw } });
         }
+        self.install(g, &live, posts)
+    }
+
+    /// Replace the log with `records` — what a hand-over leaves of a board that joins another primary's (issue #1176).
+    pub(crate) fn rewrite(&self, records: &[WalRecord]) -> io::Result<()> {
+        let mut g = self.inner.lock();
+        let posts = records.iter().filter(|r| matches!(r, WalRecord::Post { .. })).count() as u64;
+        self.install(&mut g, records, posts)
+    }
+
+    /// Write `live` as the whole log, crash-durably, and append to it from here on.
+    fn install(&self, g: &mut WalInner, live: &[WalRecord], posts: u64) -> io::Result<()> {
         // Named after the whole WAL file, so two WALs sharing a stem never share a temp file.
         let tmp = {
             let mut name = self.path.as_os_str().to_owned();
@@ -489,7 +520,7 @@ impl WalWriter {
             PathBuf::from(name)
         };
         let mut buf = wal_header().to_vec();
-        for rec in &live {
+        for rec in live {
             rec.encode(&mut buf);
         }
         // The core snapshot's install order (`sync_data → rename → fsync_dir`): the temp file's bytes
@@ -575,6 +606,7 @@ struct Folded {
     high_water: Option<u64>,
     /// Every id an `Ack` names, in log order, less any a later `Post` re-made live (ER6).
     tombstones: Tombstones,
+    terms: Vec<Term>,
 }
 
 /// Fold a whole WAL image (header included) record by record. `Err(offset)` names a corrupt record
@@ -585,6 +617,7 @@ fn fold_wal(data: &[u8]) -> Result<Folded, usize> {
     let mut acked = 0u64;
     let mut high_water: Option<u64> = None;
     let mut tombstones = Tombstones::default();
+    let mut terms = Vec::new();
     let mut offset = WAL_HEADER_LEN as usize;
     while offset < data.len() {
         match scan_frame(&data[offset..]) {
@@ -594,8 +627,9 @@ fn fold_wal(data: &[u8]) -> Result<Folded, usize> {
             Frame::Corrupt => return Err(offset),
             Frame::Record(rec, consumed) => {
                 offset += consumed;
-                let (WalRecord::Post { id, .. } | WalRecord::Claim { id } | WalRecord::Ack { id } | WalRecord::Release { id }) = &rec;
-                high_water = high_water.max(Some(*id));
+                if let WalRecord::Post { id, .. } | WalRecord::Claim { id } | WalRecord::Ack { id } | WalRecord::Release { id } = &rec {
+                    high_water = high_water.max(Some(*id));
+                }
                 match rec {
                     WalRecord::Post { id, attributes, payload } => {
                         total += 1;
@@ -612,13 +646,14 @@ fn fold_wal(data: &[u8]) -> Result<Folded, usize> {
                             f.acked = true;
                         }
                     }
+                    WalRecord::Terms(t) => terms = t,
                     // Claim / Release do not change replay liveness.
                     WalRecord::Claim { .. } | WalRecord::Release { .. } => {}
                 }
             }
         }
     }
-    Ok(Folded { facts, total, acked, end: offset, high_water, tombstones })
+    Ok(Folded { facts, total, acked, end: offset, high_water, tombstones, terms })
 }
 
 /// What a WAL image holds at a record boundary — the difference between a crash and corruption
@@ -637,7 +672,7 @@ fn scan_frame(data: &[u8]) -> Frame {
     if let Some((rec, n)) = WalRecord::decode(data) {
         return Frame::Record(rec, n);
     }
-    if !(REC_POST..=REC_RELEASE).contains(&data[0]) {
+    if !(REC_POST..=REC_TERMS).contains(&data[0]) {
         // Not the start of any record this build writes. Zeros only (preallocation after a crash)
         // read as a torn tail, as in the core; anything else is corruption.
         return if data.iter().any(|b| *b != 0) { Frame::Corrupt } else { Frame::Torn };
@@ -681,6 +716,7 @@ mod tests {
             WalRecord::Claim { id: 7 },
             WalRecord::Ack { id: 7 },
             WalRecord::Release { id: 9 },
+            WalRecord::Terms(vec![Term { token: 3, start: 0, end: 9 }, Term { token: 4, start: 9, end: u64::MAX }]),
         ] {
             let mut buf = Vec::new();
             rec.encode(&mut buf);

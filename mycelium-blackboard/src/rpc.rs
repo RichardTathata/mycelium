@@ -13,7 +13,9 @@ use bytes::Bytes;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::{AttrMatch, Blackboard, Fact, Predicate};
+use mycelium::ring_handover::{Offer, Origin, ST_NOT_SERVING, encode_adopted, encode_answer};
+
+use crate::{AttrMatch, Blackboard, BlackboardError, Fact, Predicate};
 
 pub(crate) const ST_OK: u8 = 0;
 /// A `post` refused at admission (item 4 PR 5): `[ST_BACKPRESSURE][available u64][high_watermark u64]`.
@@ -133,8 +135,39 @@ pub(crate) fn enc_predicate_req(pred: &Predicate) -> Bytes {
     put_predicate(&mut buf, pred);
     Bytes::from(buf)
 }
-pub(crate) fn enc_id_req(id: u64) -> Bytes {
-    Bytes::copy_from_slice(&id.to_le_bytes())
+/// `[u64 id][u64 term]`: the claim an ack or a release ends. `term` is the one its grant named (issue #1176), 0 when the
+/// caller does not know it — a claim made through another handle — and then only the number is checked.
+pub(crate) fn enc_claimed_req(id: u64, term: u64) -> Bytes {
+    let mut buf = id.to_le_bytes().to_vec();
+    buf.extend_from_slice(&term.to_le_bytes());
+    Bytes::from(buf)
+}
+fn dec_claimed_req(p: &[u8]) -> Option<(u64, u64)> {
+    let word = |at: usize| p.get(at..at + 8).and_then(|s| s.try_into().ok()).map(u64::from_le_bytes);
+    Some((word(0)?, word(8).unwrap_or(0)))
+}
+/// One fact in an adopt request: the id the primary asked for it under, with its term, then the fact.
+pub(crate) fn put_adopted(buf: &mut Vec<u8>, at: Origin, f: &Fact) {
+    buf.extend_from_slice(&at.term.to_le_bytes());
+    put_fact(buf, &Fact { id: at.id, ..f.clone() });
+}
+fn dec_adopted(p: &[u8]) -> Option<Vec<(Origin, Fact)>> {
+    let mut off = 0;
+    let mut out = Vec::new();
+    while off < p.len() {
+        let term = u64::from_le_bytes(p.get(off..off + 8)?.try_into().ok()?);
+        off += 8;
+        let f = get_fact(p, &mut off)?;
+        out.push((Origin { term, id: f.id }, f));
+    }
+    Some(out)
+}
+/// A replicated record as it goes to a mirror: the primary's current term first, so a mirror that does not know it asks
+/// for the terms again instead of applying a number it could misread (issue #1176).
+pub(crate) fn enc_replicate(term: u64, record: &Bytes) -> Bytes {
+    let mut buf = term.to_le_bytes().to_vec();
+    buf.extend_from_slice(record);
+    Bytes::from(buf)
 }
 pub(crate) fn enc_replicate_post(f: &Fact) -> Bytes {
     let mut buf = vec![REP_POST];
@@ -298,16 +331,18 @@ pub(crate) fn dec_snapshot_resp(resp: &Bytes) -> Result<DecodedSnapshot, crate::
     let digest = SnapshotDigest { count: u64_at(off).ok_or_else(bad)?, mix: u64_at(off + 8).ok_or_else(bad)? };
     Ok(DecodedSnapshot { facts, trailer, digest: Some(digest) })
 }
-/// `[ST_OK][u8 present][fact?]` → `Option<Fact>`.
-pub(crate) fn dec_opt_fact_resp(resp: &Bytes) -> Result<Option<Fact>, crate::BlackboardError> {
+/// `[ST_OK][u8 present]([u64 term][fact])?` → the fact, and the term its id is of.
+pub(crate) fn dec_claim_resp(resp: &Bytes) -> Result<Option<(Fact, u64)>, crate::BlackboardError> {
     if resp.first() != Some(&ST_OK) {
         return Err(status_err(resp));
     }
     match resp.get(1) {
         Some(0) => Ok(None),
         Some(1) => {
-            let mut off = 2;
-            Ok(Some(get_fact(resp, &mut off).ok_or_else(|| crate::BlackboardError::Rpc("malformed claim".into()))?))
+            let bad = || crate::BlackboardError::Rpc("malformed claim".into());
+            let term = resp.get(2..10).and_then(|s| s.try_into().ok()).map(u64::from_le_bytes).ok_or_else(bad)?;
+            let mut off = 10;
+            Ok(Some((get_fact(resp, &mut off).ok_or_else(bad)?, term)))
         }
         _ => Err(crate::BlackboardError::Rpc("malformed claim response".into())),
     }
@@ -316,6 +351,7 @@ pub(crate) fn dec_opt_fact_resp(resp: &Bytes) -> Result<Option<Fact>, crate::Bla
 fn status_err(resp: &Bytes) -> crate::BlackboardError {
     match resp.first() {
         Some(&ST_NOT_FOUND) => crate::BlackboardError::NotFound,
+        Some(&ST_NOT_SERVING) => crate::BlackboardError::NotServing,
         Some(&ST_BACKPRESSURE) => {
             let word = |at: usize| resp.get(at..at + 8).and_then(|s| s.try_into().ok()).map(u64::from_le_bytes);
             match (word(1), word(9)) {
@@ -340,9 +376,31 @@ fn facts_to_bytes(facts: &[Fact]) -> Vec<u8> {
 
 // ── Primary handlers ─────────────────────────────────────────────────────────
 
+/// The status an operation's failure is answered with.
+fn status_of(e: &BlackboardError) -> Vec<u8> {
+    match e {
+        BlackboardError::Backpressure { available, high_watermark } => {
+            let mut b = vec![ST_BACKPRESSURE];
+            b.extend_from_slice(&available.to_le_bytes());
+            b.extend_from_slice(&high_watermark.to_le_bytes());
+            b
+        }
+        BlackboardError::NotFound => vec![ST_NOT_FOUND],
+        BlackboardError::NotServing => vec![ST_NOT_SERVING],
+        _ => vec![ST_ERR],
+    }
+}
+
+fn reply(r: Result<Vec<u8>, BlackboardError>) -> Vec<u8> {
+    r.unwrap_or_else(|e| status_of(&e))
+}
+
+/// The primary's operations. Started once, the first time this node serves, and kept: a node that has given the role up
+/// answers `ST_NOT_SERVING`, so a caller with a stale view hears so at once instead of waiting out its deadline. Each
+/// `serve_*` checks the role itself.
 pub(crate) fn spawn_primary_handlers(bb: &Arc<Blackboard>) -> Vec<tokio::task::JoinHandle<()>> {
     let ns = &bb.cfg().namespace;
-    let mut handles = Vec::with_capacity(6);
+    let mut handles = Vec::with_capacity(9);
 
     macro_rules! handler {
         ($op:literal, $req:ident, $body:expr) => {{
@@ -361,16 +419,11 @@ pub(crate) fn spawn_primary_handlers(bb: &Arc<Blackboard>) -> Vec<tokio::task::J
         let p = req.payload();
         let mut off = 0;
         match (get_attrs(&p, &mut off), get_payload(&p, &mut off)) {
-            (Some(attrs), Some(payload)) => match me.serve_post(attrs, payload) {
-                Ok(id) => { let mut b = vec![ST_OK]; b.extend_from_slice(&id.to_le_bytes()); b }
-                Err(crate::BlackboardError::Backpressure { available, high_watermark }) => {
-                    let mut b = vec![ST_BACKPRESSURE];
-                    b.extend_from_slice(&available.to_le_bytes());
-                    b.extend_from_slice(&high_watermark.to_le_bytes());
-                    b
-                }
-                Err(_) => vec![ST_ERR],
-            },
+            (Some(attrs), Some(payload)) => reply(me.serve_post(attrs, payload).map(|id| {
+                let mut b = vec![ST_OK];
+                b.extend_from_slice(&id.to_le_bytes());
+                b
+            })),
             _ => vec![ST_ERR],
         }
     });
@@ -379,7 +432,7 @@ pub(crate) fn spawn_primary_handlers(bb: &Arc<Blackboard>) -> Vec<tokio::task::J
         let p = req.payload();
         let mut off = 0;
         match get_predicate(&p, &mut off) {
-            Some(pred) => facts_to_bytes(&me.serve_read(&pred)),
+            Some(pred) => reply(me.serve_read(&pred).map(|facts| facts_to_bytes(&facts))),
             None => vec![ST_ERR],
         }
     });
@@ -388,60 +441,70 @@ pub(crate) fn spawn_primary_handlers(bb: &Arc<Blackboard>) -> Vec<tokio::task::J
         let p = req.payload();
         let mut off = 0;
         match get_predicate(&p, &mut off) {
-            Some(pred) => match me.serve_claim(&pred) {
-                Ok(Some(f)) => { let mut b = vec![ST_OK, 1]; put_fact(&mut b, &f); b }
-                Ok(None) => vec![ST_OK, 0],
-                Err(_) => vec![ST_ERR],
-            },
+            Some(pred) => reply(me.serve_claim(&pred).map(|claimed| match claimed {
+                Some((f, term)) => {
+                    let mut b = vec![ST_OK, 1];
+                    b.extend_from_slice(&term.to_le_bytes());
+                    put_fact(&mut b, &f);
+                    b
+                }
+                None => vec![ST_OK, 0],
+            })),
             None => vec![ST_ERR],
         }
     });
 
     handler!("ack", req, |me: &Arc<Blackboard>, req: &mycelium::RpcRequest| {
-        let p = req.payload();
-        match p.get(..8).and_then(|s| <[u8; 8]>::try_from(s).ok()) {
-            Some(b) => match me.serve_ack(u64::from_le_bytes(b)) {
-                Ok(()) => vec![ST_OK],
-                Err(crate::BlackboardError::NotFound) => vec![ST_NOT_FOUND],
-                Err(_) => vec![ST_ERR],
-            },
+        match dec_claimed_req(&req.payload()) {
+            Some((id, term)) => reply(me.serve_ack(id, term).map(|()| vec![ST_OK])),
             None => vec![ST_ERR],
         }
     });
 
     handler!("release", req, |me: &Arc<Blackboard>, req: &mycelium::RpcRequest| {
-        let p = req.payload();
-        match p.get(..8).and_then(|s| <[u8; 8]>::try_from(s).ok()) {
-            Some(b) => match me.serve_release(u64::from_le_bytes(b)) {
-                Ok(()) => vec![ST_OK],
-                Err(crate::BlackboardError::NotFound) => vec![ST_NOT_FOUND],
-                Err(_) => vec![ST_ERR],
-            },
+        match dec_claimed_req(&req.payload()) {
+            Some((id, term)) => reply(me.serve_release(id, term).map(|()| vec![ST_OK])),
             None => vec![ST_ERR],
         }
     });
 
     handler!("snapshot", req, |me: &Arc<Blackboard>, req: &mycelium::RpcRequest| {
-        match me.store() {
+        // Answered while giving way too: this board's mirrors follow it until it has finished.
+        match (me.gate().enter_to_finish(), me.store()) {
             // A digest probe (ER6 PR B).
-            Some(store) if req.payload().as_ref() == [SNAP_REQ_DIGEST] => {
+            (Some(_pass), Some(store)) if req.payload().as_ref() == [SNAP_REQ_DIGEST] => {
                 let (count, mix) = store.live_digest(&std::collections::HashSet::new());
                 digest_to_bytes(store.mirror_snapshot_next_id(), SnapshotDigest { count, mix })
             }
-            Some(store) => snapshot_to_bytes(&store.mirror_snapshot()),
-            None => vec![ST_ERR],
+            (Some(_pass), Some(store)) => snapshot_to_bytes(&store.mirror_snapshot()),
+            _ => vec![ST_NOT_SERVING],
         }
     });
 
     handler!("depth", req, |me: &Arc<Blackboard>, _req: &mycelium::RpcRequest| {
-        match me.store() {
-            Some(store) => {
+        match (me.gate().enter(), me.store()) {
+            (Some(_pass), Some(store)) => {
                 let d = store.depth();
                 let mut b = vec![ST_OK];
                 b.extend_from_slice(&d.available.to_le_bytes());
                 b.extend_from_slice(&d.inflight.to_le_bytes());
                 b
             }
+            _ => vec![ST_NOT_SERVING],
+        }
+    });
+
+    // Another primary, or a mirror with a past, giving this one what it holds (issue #1176).
+    handler!("offer", req, |me: &Arc<Blackboard>, req: &mycelium::RpcRequest| {
+        match Offer::decode(&req.payload()) {
+            Some(offer) => reply(me.serve_offer(&offer).map(|(terms, verdicts)| encode_answer(&terms, &verdicts))),
+            None => vec![ST_ERR],
+        }
+    });
+
+    handler!("adopt", req, |me: &Arc<Blackboard>, req: &mycelium::RpcRequest| {
+        match dec_adopted(&req.payload()) {
+            Some(facts) => reply(me.serve_adopt(facts).map(encode_adopted)),
             None => vec![ST_ERR],
         }
     });
@@ -460,7 +523,8 @@ pub(crate) fn dec_depth_resp(resp: &Bytes) -> Result<crate::BoardDepth, crate::B
     Ok(crate::BoardDepth { available, inflight })
 }
 
-/// The mirror's `replicate` handler: applies `Post`/`Ack` shipped by the live primary.
+/// The mirror's `replicate` handler: applies `Post`/`Ack` shipped by the primary it follows, and refuses any other's —
+/// with two primaries in the ring each replicates to every secondary, under numbers that can meet (issue #1176).
 pub(crate) fn spawn_mirror_handlers(bb: &Arc<Blackboard>) -> Vec<tokio::task::JoinHandle<()>> {
     let ns = &bb.cfg().namespace;
     let me = Arc::clone(bb);
@@ -468,9 +532,15 @@ pub(crate) fn spawn_mirror_handlers(bb: &Arc<Blackboard>) -> Vec<tokio::task::Jo
     vec![tokio::spawn(async move {
         while let Some(req) = rx.recv().await {
             let p = req.payload();
-            me.note_primary_seen(req.sender());
-            me.apply_replicated(&p);
-            me.agent().service().rpc_respond(&req, Bytes::from_static(&[ST_OK]));
+            let status = match p.get(..8).and_then(|s| s.try_into().ok()).map(u64::from_le_bytes) {
+                Some(term) if me.mirrors(req.sender(), term) => {
+                    me.note_primary_seen(req.sender());
+                    me.apply_replicated(&p[8..]);
+                    ST_OK
+                }
+                _ => ST_NOT_SERVING,
+            };
+            me.agent().service().rpc_respond(&req, Bytes::from(vec![status]));
         }
     })]
 }

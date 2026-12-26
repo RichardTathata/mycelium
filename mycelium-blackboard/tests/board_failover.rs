@@ -284,7 +284,14 @@ async fn two_rings_over_the_same_candidates_do_not_elect_the_same_node() {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    let (got_a, got_b) = got.expect("both rings must elect a primary");
+    // What each node sees, when a ring has none or two: which of the two it was is the whole diagnosis.
+    let seen = || -> Vec<String> {
+        agents.iter().flat_map(|a| [&ns_a, &ns_b].map(|ns| {
+            let of = |role: &str| a.capabilities().resolve(&CapFilter::new("blackboard", format!("{ns}.{role}"))).into_iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>();
+            format!("{} sees {ns}: primary {:?}, secondary {:?}, candidate {:?}", a.node_id(), of("primary"), of("secondary"), of("candidate"))
+        })).collect()
+    };
+    let (got_a, got_b) = got.unwrap_or_else(|| panic!("both rings must elect one primary (want {want_a}, {want_b}):\n{}", seen().join("\n")));
 
     assert_eq!(got_a, want_a, "ring {ns_a} must land where the rendezvous rule says");
     assert_eq!(got_b, want_b, "ring {ns_b} must land where the rendezvous rule says");
@@ -434,4 +441,58 @@ async fn a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion() {
     drop(reopened);
     let _ = std::fs::remove_file(&pwal);
     let _ = std::fs::remove_file(&mwal);
+}
+
+/// Issue #1176: two `Auto` boards that elect before they can see each other are both primary, and stayed so until a
+/// node was restarted — a primary never looked for another. A third node then connects them: one of the two, the one
+/// the ring's election rule names, stays primary; the other hands over and mirrors it. The hand-over's own cases are in
+/// `two_primaries.rs`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_auto_primaries_that_meet_late_become_one() {
+    use mycelium::capability::CapFilter;
+    let (p, q) = alloc_two_sorted_ports();
+    let a = start_agent(p, None).await;
+    let b = start_agent(q, None).await;
+    let ba = Blackboard::new(Arc::clone(&a), bb_cfg("late", BoardRole::Auto)).await.unwrap();
+    let bb = Blackboard::new(Arc::clone(&b), bb_cfg("late", BoardRole::Auto)).await.unwrap();
+    wait_for("each elects itself while it sees no other", || ba.is_primary() && bb.is_primary()).await;
+
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.swim_failure_detector = false;
+    cfg.health_check_max_jitter_ms = 50;
+    cfg.bootstrap_peers = vec![a.node_id().clone(), b.node_id().clone()];
+    let c = Arc::new(GossipAgent::new(id, cfg));
+    c.start().await.unwrap();
+
+    let ids = [a.node_id().clone(), b.node_id().clone()];
+    let want = mycelium::election::winner("blackboard/late.primary", &ids, mycelium::election::Rule::CURRENT).unwrap();
+    let primaries = |g: &Arc<GossipAgent>| -> Vec<NodeId> {
+        g.capabilities().resolve(&CapFilter::new("blackboard", "late.primary")).into_iter().map(|(n, _)| n).collect()
+    };
+    let healed = || {
+        ba.is_primary() == (want == a.node_id())
+            && bb.is_primary() == (want == b.node_id())
+            && ba.is_secondary() != bb.is_secondary()
+            && [&a, &b, &c].iter().all(|g| primaries(g) == [want.clone()])
+    };
+    for _ in 0..600 {
+        if healed() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        healed(),
+        "30 s after they met (want {want}): a {} primary={} secondary={}, b {} primary={} secondary={}; resolved by a {:?}, b {:?}, c {:?}",
+        a.node_id(), ba.is_primary(), ba.is_secondary(), b.node_id(), bb.is_primary(), bb.is_secondary(),
+        primaries(&a), primaries(&b), primaries(&c),
+    );
+    ba.shutdown().await;
+    bb.shutdown().await;
+    for g in [a, b, c] {
+        g.shutdown().await;
+    }
 }
