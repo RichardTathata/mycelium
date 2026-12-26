@@ -216,7 +216,7 @@ cargo run -p mycelium-coop-examples --bin rotation
 `depot-a` publishes a signed AgentFacts field, then **rotates its Ed25519 identity** mid-operation
 (routine hygiene). Its peer `depot-b` keeps verifying across the rotation: (1) the field before the
 rotation; (2) the **same old-key-signed field after the rotation** — it still verifies, because A's
-`sys/identity/{a}` retains `new ‖ old` and every verify path tries the whole **retained key set**;
+the certificate records of both keys stay and every verify path tries the whole **retained key set**;
 (3) a fresh field A signs with the new key.
 
 **Philosophy beat:** key hygiene with **no disruption and no re-signing of history** — a retired key

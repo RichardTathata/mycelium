@@ -1,0 +1,48 @@
+{
+  "schema": "mycelium.tls/1",
+  "command": "show",
+  "path": "${CA}",
+  "files": [
+    {
+      "path": "${CA}/127_0_0_1_7973.cert.pem",
+      "kind": "node",
+      "names": "127.0.0.1:7973",
+      "key_id": "<sha256>",
+      "issued_by": "<contains: CA generation 0>",
+      "not_after_ms": 4070908800000,
+      "days_left": "<days>"
+    },
+    {
+      "path": "${CA}/127_0_0_1_7973.key.pem",
+      "kind": "key",
+      "key_id": "<sha256>"
+    },
+    {
+      "path": "${CA}/ca-cert.pem",
+      "kind": "ca",
+      "fleet_id": "<sha256>",
+      "generation": 0,
+      "key_id": "<sha256>",
+      "not_after_ms": 4070908800000,
+      "days_left": "<days>"
+    },
+    {
+      "path": "${CA}/ca-key.pem",
+      "kind": "key",
+      "key_id": "<sha256>"
+    },
+    {
+      "path": "${CA}/client-fleet-svc.cert.pem",
+      "kind": "client",
+      "names": "token:fleet/svc",
+      "key_id": "<sha256>",
+      "issued_by": "<contains: CA generation 0>",
+      "not_after_ms": 4070908800000,
+      "days_left": "<days>"
+    },
+    {
+      "path": "${CA}/client-fleet-svc.key.pem",
+      "kind": "client_key"
+    }
+  ]
+}

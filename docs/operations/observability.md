@@ -71,9 +71,10 @@ curl -s http://node:8080/stats | jq
   verified, on either side (a peer dialling in, a peer this node dials); `mesh_handshakes_refused_by_reason` splits it:
   `removed` (a removed member's key — **on a TLS mesh, where a removed member that keeps redialling shows**),
   `no_identity_key` (no Ed25519 key: no member's certificate), `unreadable_names`, `client` / `consent` (a client or
-  consent certificate offered to the mesh), `revoked` (a key its node revoked, by a revocation this node counted).
-  Handshakes, not peers; a redialling peer counts once a dial. A chain the fleet CA did not issue is not counted
-  (rustls's own refusal). Steady `removed` = a removed member still running; `client`/`consent` = a service or person
+  consent certificate offered to the mesh), `revoked` (a key its node revoked, by a revocation this node counted),
+  `other_fleet` (a certificate another fleet's CA issued: a node in the wrong fleet, or an address that is another
+  fleet's). Handshakes, not peers; a redialling peer counts once a dial. Any other chain the fleet CA did not issue is not
+  counted (rustls's own refusal). Steady `removed` = a removed member still running; `client`/`consent` = a service or person
   key pointed at the gossip port; `revoked` = a revoked key still in use.
 - `swim_local_health_multiplier` — 1 to 4: what this node's SWIM probe and suspicion timeouts are multiplied by,
   because its own timers have been firing late or answers reached it after their probes timed out

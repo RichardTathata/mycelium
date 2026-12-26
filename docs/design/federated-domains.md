@@ -55,7 +55,8 @@ A partner that authenticates (2) is not thereby authorized (3), and is never adm
 - **`DomainId`** — the stable name of a domain.
 - **`DomainDescriptor`** — signed; carries the domain's identity and its **exported** surface. Its *public*
   subset is an AgentFacts profile (§7), not a second well-known document.
-- **`DomainPolicy`** — **revisioned**, so "which rules were in force" is answerable after the fact rather than
+  Signed as `federation/descriptor` in the [signing envelope](../reference/signatures.md).
+- **`DomainPolicy`** — an operator's own configuration, never sent and never signed. **Revisioned**, so "which rules were in force" is answerable after the fact rather than
   inferred. A policy revision is the unit an evidence record names.
 
 Foreign observations — what a partner's catalogue said, and when — are **attributable per-gateway
@@ -245,8 +246,20 @@ credential said *this principal may call this export* and stayed true while the 
 `FederatedCaller::body_sha256` is inside the signature now; `FederationEdge::authorize` takes the request body
 and `POST /a2a` reads it as bytes before parsing, because a digest over a re-serialisation compares our
 encoder against theirs. Stripping the binding is a `BadSignature`, not a downgrade, since presence is signed.
-`CallPolicy::require_body_binding` defaults to `false` as a rolling-upgrade window and the type says, in those
-words, that `false` provides **no integrity guarantee against an active attacker**.
+The rolling-upgrade switch this came with, `CallPolicy::require_body_binding`, is gone in 3.0.0: every call binds its
+body.
+
+**The destination, 3.0.0.** The credential said who asked, for which export and with which body, and not **of whom**. A
+partner receives genuine credentials all day, signed by a key other domains may trust too, so partner B could present one
+at partner C, which trusts the same origin and exports the same name, and be served as the caller; the body binding does
+not help, since B holds the body. `FederatedCaller::destination_domain` is in the signed bytes and an edge refuses one
+that is not its own `DomainId` (`WrongDestination`), after the signature and before the export. It is one string and not a
+list: a credential is one call to one partner. All three signed objects are made in the
+[signing envelope](../reference/signatures.md) with no fleet in it, because a partner is known by its domain name and key;
+**what that leaves** is a second deployment with the same name and keys, which nothing in the credential can tell from the
+first. Partners upgrade together: there is no form both releases accept. The
+catalogue lost its optional signature at the same time: the edge is built with its key and the client with the partner's,
+and *attributed to the gateway asked* is no longer enough to act on.
 
 **Row 11's confidentiality half, closed 2026-09-23 — and the anchor decision it forced.** An on-path observer
 could still *read* every federated call, and closing that needed TLS, which needs a trust anchor. Partner trust
@@ -260,7 +273,7 @@ the choice is recorded rather than defaulted:
 | **Pin the SPKI in the bundle** | **Chosen.** The anchor is the decision the operator already made, nothing new is distributed, and a compromise costs one endpoint rather than a namespace. It is also this record's own rule for descriptors, one layer down: *the bundle decides which key, never the document.* |
 
 `PartnerTrust::tls_spki_sha256` is a **list** (`pin_tls`/`unpin_tls`), for the reason `retiring` is: one pin
-makes a TLS key change a flag day. `FederationClient::with_tls_pins` installs a rustls verifier whose entire
+makes a TLS key change a flag day. A `FederationClient` built from an entry with pins has a rustls verifier whose entire
 trust decision is that list — no chain, no name, no expiry, because there is no authority here to check them
 against. Two refusals, both meaning **nothing was sent**, and neither a `DeliveryUnknown` (which would say *it
 may have run* and bar an at-most-once caller from retrying): `Tls(PinMismatch)` and `Tls(PlaintextEndpoint)`,

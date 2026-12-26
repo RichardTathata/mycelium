@@ -16,6 +16,12 @@
 #      the extension under 1.3.6.1.4.1.67762.2.1, generation 1, and nothing under the retired arc.
 #   3. The binary issues a node certificate under that successor (it reads its own generation-1 CA).
 #
+# Since 3.0 a CA must also carry the fleet marker (1.3.6.1.4.1.67762.2.2), so refusing a CA without one could hide that
+# the retired arc is no longer refused. So:
+#   4. The fleet CA this binary minted, made again with openssl over the same key and with the same marker, is taken: the
+#      binary issues under it. The same with the retired arc beside the marker is refused by name, and the same without
+#      the marker is refused as a CA not made for Mycelium 3.0. Nothing is written for either.
+#
 # USAGE: scripts/check-shipped-ca-generation-refusal.sh <path to a mycelium binary built without provisional-ca-generation>
 set -euo pipefail
 bin="${1:?usage: $0 <mycelium binary>}"
@@ -24,7 +30,7 @@ if ! grep -qE '^pub const CA_GENERATION_OID_IS_PROVISIONAL: bool = false;' mycel
   exit 1
 fi
 work=$(mktemp -d)
-cleanup() { rm -rf -- "${work:?}/ca" "${work:?}/out" "${work:?}/fleet" "${work:?}/successor" "${work:?}/out2"; rm -f -- "${work:?}/err" "${work:?}/text"; rmdir -- "$work"; }
+cleanup() { rm -rf -- "${work:?}/ca" "${work:?}/out" "${work:?}/fleet" "${work:?}/successor" "${work:?}/out2" "${work:?}/again"; rm -f -- "${work:?}/err" "${work:?}/text"; rmdir -- "$work"; }
 trap cleanup EXIT
 
 # 1. The retired arc, written with openssl.
@@ -64,3 +70,32 @@ echo "check-shipped-ca-generation-refusal: tls commit committed; the successor c
   || { echo "::error::a shipped-configuration binary did not issue under its generation-1 successor: $(cat "$work/err")"; exit 1; }
 [[ -e "$work/out2/127_0_0_1_7961.cert.pem" ]] || { echo "::error::no node certificate under the successor"; exit 1; }
 echo "check-shipped-ca-generation-refusal: issued under the generation-1 successor"
+
+# 4. The fleet CA again, from openssl: the marker is read, and each refusal is for its own reason.
+again() { # again <name> <extra -addext arguments…>: the certificate over the fleet CA's key, and that key file beside it
+  mkdir -p "$work/again/$1"
+  cp "$work/fleet/ca-key.pem" "$work/again/$1/ca-key.pem"
+  openssl req -x509 -new -key "$work/fleet/ca-key.pem" -subj "/CN=$subject" -days 3650 \
+    -addext "basicConstraints=critical,CA:TRUE" "${@:2}" -out "$work/again/$1/ca-cert.pem" 2>"$work/err" \
+    || { echo "::error::openssl did not make the CA again ($1): $(cat "$work/err")"; exit 1; }
+}
+issue_again() { "$bin" tls issue --ca-dir "$work/again/$1" --node 127.0.0.1:7962 --out "$work/again/$1-out" 2>"$work/err" >/dev/null; }
+subject=$(openssl x509 -in "$work/fleet/ca-cert.pem" -noout -subject -nameopt multiline | sed -n 's/^ *commonName *= //p')
+der=$(openssl x509 -in "$work/fleet/ca-cert.pem" -outform DER | od -An -v -tx1 | tr -d ' \n')
+# The OID, then its OCTET STRING: 0x07cd = 1997 bytes, the marker's one length.
+marker=${der#*060a2b060104018491320202048207cd}
+[[ "$marker" != "$der" ]] || { echo "::error::the minted fleet CA carries no 1.3.6.1.4.1.67762.2.2 of the expected length"; exit 1; }
+marker=${marker:0:3994}
+again marked -addext "1.3.6.1.4.1.67762.2.2=DER:$marker"
+issue_again marked || { echo "::error::plant: the binary did not issue under its own CA made again with openssl: $(cat "$work/err")"; exit 1; }
+again retired -addext "1.3.6.1.4.1.67762.2.2=DER:$marker" -addext "1.3.6.1.4.1.32473.2.1=DER:02:01:01"
+if issue_again retired || ! grep -q "1.3.6.1.4.1.32473.2.1" "$work/err" || ! grep -q "retired" "$work/err" || [[ -e "$work/again/retired-out" ]]; then
+  echo "::error::a shipped-configuration binary issued under, or did not refuse by name, a marked CA carrying the retired arc: $(cat "$work/err")"
+  exit 1
+fi
+again unmarked
+if issue_again unmarked || ! grep -q "not made for Mycelium 3.0" "$work/err" || [[ -e "$work/again/unmarked-out" ]]; then
+  echo "::error::a shipped-configuration binary issued under, or did not refuse by name, a CA without the fleet marker: $(cat "$work/err")"
+  exit 1
+fi
+echo "check-shipped-ca-generation-refusal: the fleet CA made again with openssl issues; with the retired arc, and without the marker, each is refused by name"

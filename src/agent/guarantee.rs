@@ -1284,27 +1284,28 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           }),
         g("fed.pinned", 1, "federation", Node,
           "every federation client dials its partner only over TLS terminated by a key the trust bundle pins (an `http://` endpoint is then refused, never called in the clear)",
-          "`FederationClient::with_tls_pins` on every client, from `TrustBundle::tls_pins_for`",
+          "a TLS pin (`PartnerTrust::tls_spki_sha256`) in the partner entry every client is built from",
           &["federation::client::FederationClient::call_as (insecure_endpoint)", "federation::pinning::PinnedServerVerifier"], "docs/operations/federation.md",
           fed_client_role,
           |c| {
               #[cfg(all(feature = "gateway", feature = "tls"))]
-              { match first_client_missing(c, |cl| (!cl.tls_pinned()).then_some("`with_tls_pins` on a federation client (empty: no pinning, and an `http://` endpoint is read by anyone on the path)")) {
+              { match first_client_missing(c, |cl| (!cl.tls_pinned()).then_some("a TLS pin (`tls_spki_sha256`) in a federation client's partner entry (none: no pinning, and an `http://` endpoint is read by anyone on the path)")) {
                   None => Resolution::Enforced,
                   Some(missing) => Resolution::NotConfigured { missing },
               } }
               #[cfg(not(all(feature = "gateway", feature = "tls")))]
               { let _ = c; Resolution::NotInBuild { feature: "gateway + tls" } }
           }),
-        g("fed.body_bound", 1, "federation", Node,
-          "the edge refuses a federated credential that does not bind the request body, so a payload rewritten between domains does not verify",
-          "`CallPolicy::require_body_binding = true` on the attached `FederationEdge` (the 2.12.0 rolling-upgrade window closed)",
+        // Rev 2: every edge requires the binding; before 3.0 a `CallPolicy` setting asked for it.
+        g("fed.body_bound", 2, "federation", Node,
+          "the edge refuses a federated call whose credential does not bind the request body, so a payload rewritten between domains does not verify",
+          "an attached `FederationEdge`: every edge requires the binding, and nothing turns it off",
           &["federation::call::verify_federated_call", "federation::edge::FederationEdge::authorize"], "docs/operations/federation.md",
           fed_edge_role,
           |c| {
               #[cfg(all(feature = "gateway", feature = "tls"))]
-              { if c.federation_edge.get().is_some_and(|e| e.call_policy().require_body_binding) { Resolution::Enforced } else {
-                  Resolution::NotConfigured { missing: "`CallPolicy::require_body_binding` (false: an attacker on the path can rewrite a body and strip its binding)" }
+              { if c.federation_edge.get().is_some() { Resolution::Enforced } else {
+                  Resolution::NotConfigured { missing: "a `FederationEdge`" }
               } }
               #[cfg(not(all(feature = "gateway", feature = "tls")))]
               { let _ = c; Resolution::NotInBuild { feature: "gateway + tls" } }
@@ -1330,20 +1331,17 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           in_gateway_build(|c| if gateway_credential_model(&c.config) { Resolution::Enforced } else {
               Resolution::NotConfigured { missing: "a gateway credential model (open: every outbound federated call names `anonymous`)" }
           })),
-        g("fed.catalogue_signed", 1, "federation", Node,
+        // Rev 2: no edge is made without the signing key and no client without the partner's; before 3.0 each was a setting.
+        g("fed.catalogue_signed", 2, "federation", Node,
           "a catalogue is relied on only once it verifies under the partner's key, and the edge signs the catalogue it serves, so neither side acts on an export list a third party wrote",
-          "`FederationEdge::with_signing_key` on the edge; `FederationClient::with_partner_key` on every client",
+          "an attached `FederationEdge` or `FederationClient`: neither can be built without its key, and nothing turns the check off",
           &["federation::edge::CatalogReply::verify", "federation::edge::FederationEdge::catalog_for"], "docs/operations/federation.md",
           fed_role,
           |c| {
               #[cfg(all(feature = "gateway", feature = "tls"))]
               {
-                  if c.federation_edge.get().is_some_and(|e| !e.signs_catalogue()) {
-                      return Resolution::NotConfigured { missing: "`FederationEdge::with_signing_key` (the edge serves an unsigned catalogue, which a partner that verifies refuses)" };
-                  }
-                  match first_client_missing(c, |cl| (!cl.verifies_catalogue()).then_some("`with_partner_key` on a federation client (absent: a catalogue is an observation of the gateway asked, nothing more)")) {
-                      None => Resolution::Enforced,
-                      Some(missing) => Resolution::NotConfigured { missing },
+                  if c.federation_edge.get().is_some() || c.federation_clients.get().is_some_and(|cs| !cs.is_empty()) { Resolution::Enforced } else {
+                      Resolution::NotConfigured { missing: "a `FederationEdge` or a `FederationClient`" }
                   }
               }
               #[cfg(not(all(feature = "gateway", feature = "tls")))]
@@ -1459,8 +1457,9 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           &[], "docs/design/federated-domains.md",
           fed_role,
           external("a fact about both domains — the two-mesh suite (`make test-federation`) shows it for its topology; a node sees only its own admissions")),
-        g("fed.clock_agreement", 1, "federation", Ext,
-          "the partner's clock agrees with this node's within `CallPolicy::skew_tolerance`, which every credential window across the edge assumes",
+        // Rev 2: a catalogue is held to the clock too, by a tolerance of the client's own.
+        g("fed.clock_agreement", 2, "federation", Ext,
+          "the partner's clock agrees with this node's within `CallPolicy::skew_tolerance` for the credentials an edge accepts and within `FederationClient::with_clock_tolerance` for the catalogues a client relies on, 30 s each unless set",
           "time-sync on both sides of the edge",
           &[], "docs/operations/federation.md",
           fed_role,
@@ -1984,7 +1983,7 @@ mod tests {
     /// Which one federation setting a fully-configured node drops, for the per-guarantee refusals.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     #[derive(Clone, Copy, PartialEq)]
-    enum FedDrop { Nothing, DomainOpen, Pins, BodyBinding, Slots, Credential, EdgeKey, PartnerKey, EgressEmpty, EgressOmitsPartner }
+    enum FedDrop { Nothing, DomainOpen, Pins, Slots, Credential, EgressEmpty, EgressOmitsPartner }
 
     /// A node under `secure-multi-domain` with an edge and a client, every federation setting met
     /// but `drop`. Returns the refusal and the live report.
@@ -2016,23 +2015,18 @@ mod tests {
         let beta = DomainId::new("beta.example").unwrap();
         let key = |b: u8| ed25519_dalek::SigningKey::from_bytes(&[b; 32]);
         let edge = FederationEdge::new(
-            alpha.clone(), ["demo/whoami"],
+            alpha.clone(), key(1), ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), key(2).verifying_key().to_bytes())]),
-            CallPolicy {
-                require_body_binding: drop != FedDrop::BodyBinding,
-                max_in_flight_per_partner: if drop == FedDrop::Slots { 0 } else { 4 },
-                ..CallPolicy::default()
-            },
+            CallPolicy { max_in_flight_per_partner: if drop == FedDrop::Slots { 0 } else { 4 }, ..CallPolicy::default() },
         );
-        let edge = if drop == FedDrop::EdgeKey { edge } else { edge.with_signing_key(key(1)) };
-        let mut client = FederationClient::new(
-            alpha, "alpha-gw", key(1), beta.clone(),
+        let mut entry = crate::federation::PartnerTrust::new(beta.clone(), key(2).verifying_key().to_bytes());
+        if drop != FedDrop::Pins { entry.tls_spki_sha256 = vec![[7; 32]]; }
+        let client = FederationClient::new(
+            alpha, "alpha-gw", key(1), entry,
             vec![GatewayEndpoint { id: "b1".into(), base_url: "https://beta.example:8443".into() }],
             4, Duration::from_secs(30),
-        );
-        if drop != FedDrop::Pins { client = client.with_tls_pins(vec![[7; 32]]); }
-        if drop != FedDrop::PartnerKey { client = client.with_partner_key(key(2).verifying_key().to_bytes()); }
+        ).unwrap();
         let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg)
             .with_federation_edge(Arc::new(edge))
             .with_federation_clients([Arc::new(client)]);
@@ -2053,10 +2047,10 @@ mod tests {
         }
     }
 
-    /// Y7's exit, shown for each of the seven: a node under `secure-multi-domain` with one required
-    /// federation guarantee unmet refuses `start()`, naming it and none of the others. Seen failing
-    /// first with each resolver planted to answer `enforced` (no id named), then with the family
-    /// planted out of the profile's required set (no id named).
+    /// Y7's exit, shown for each of the seven but `fed.body_bound` and `fed.catalogue_signed`, which no
+    /// edge or client can leave unmet: a node under `secure-multi-domain` with one required federation
+    /// guarantee unmet refuses `start()`, naming it and none of the others. Seen failing first with each
+    /// resolver planted to answer `enforced` (no id named), then with the family planted out of the profile's required set (no id named).
     #[cfg(all(feature = "gateway", feature = "tls"))]
     #[tokio::test]
     async fn multi_domain_refuses_naming_fed_domain_enforced() { refuses_naming_only(FedDrop::DomainOpen, "fed.domain_enforced").await; }
@@ -2065,19 +2059,10 @@ mod tests {
     async fn multi_domain_refuses_naming_fed_pinned() { refuses_naming_only(FedDrop::Pins, "fed.pinned").await; }
     #[cfg(all(feature = "gateway", feature = "tls"))]
     #[tokio::test]
-    async fn multi_domain_refuses_naming_fed_body_bound() { refuses_naming_only(FedDrop::BodyBinding, "fed.body_bound").await; }
-    #[cfg(all(feature = "gateway", feature = "tls"))]
-    #[tokio::test]
     async fn multi_domain_refuses_naming_fed_partner_slots() { refuses_naming_only(FedDrop::Slots, "fed.partner_slots").await; }
     #[cfg(all(feature = "gateway", feature = "tls"))]
     #[tokio::test]
     async fn multi_domain_refuses_naming_fed_caller_named() { refuses_naming_only(FedDrop::Credential, "fed.caller_named").await; }
-    #[cfg(all(feature = "gateway", feature = "tls"))]
-    #[tokio::test]
-    async fn multi_domain_refuses_naming_fed_catalogue_signed() {
-        refuses_naming_only(FedDrop::EdgeKey, "fed.catalogue_signed").await;
-        refuses_naming_only(FedDrop::PartnerKey, "fed.catalogue_signed").await;
-    }
     #[cfg(all(feature = "gateway", feature = "tls"))]
     #[tokio::test]
     async fn multi_domain_refuses_naming_fed_partner_egress() {
