@@ -686,10 +686,21 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   de-pin and a trimmed fan-out let the writer write what it accepted, within `handshake_timeout_ms`. And a member the
   shuffle draws and picks again keeps its link: with every member already a target, each tick closed a healthy connection
   and opened it again, with whatever call it carried (all of the calls a healthy fleet of three lost, measured).
-- **A frame a relay took is not also queued for its target's backing-off writer** (`nudge!`, `src/agent/tasks.rs`): that
-  writer gets a `Ping` to redial for. A copy written when the dial at last succeeds can reach the target's *next* process,
-  whose seen-set is empty, after the relay's copy ran at the old one: 136 of 4 145 requests ran twice in a probe that
-  healed the road at the restart. With no relay the frame itself is handed over, its only copy.
+- **Whether a frame for a backing-off peer floods depends on how the writer's last try ended** (`PeerLink::found_gone`,
+  `direct_route_usable!` in `src/agent/tasks.rs`). **One copy either way, never a copy beside the flood.**
+  - *The process was gone* — its port refused, or it closed the connection: the frame goes to the writer alone, as while it
+    is dialling, and waits for the next dial. No relay reaches a process that is not there. After a restart every node's
+    writer is in this state, and flooding left the frame by each to the others: in fleets of four and six the first call to a
+    restarted peer was lost 12 times of 12. Flooding *and* keeping a copy is worse: the copy waits out the gap and meets the
+    next process after a relay has served the last (17 930 of 49 382 requests ran twice under a node that kept restarting).
+  - *It may be alive* — the dial timed out, the handshake was refused, a write stalled: the frame floods, since relays may
+    reach it, and the writer gets a `Ping` to redial for (counted `left_to_relays`), or the frame when no relay took it.
+  - A peer passes for gone as long as the configuration may take to declare it dead (`WriterTiming::gone_at_most`, from
+    `declared_dead_within`): one that is down is removed by then, writer and all, and one that is still a member refuses only
+    this node. A fixed five seconds lost the first call after an eight-second outage at four nodes and six, every time.
+  - **A relayed frame never waits for a dial**; between dials it is dropped, counted `relay_late`.
+  - **Test a restart at four nodes and more, and with restarts in quick succession.** With two or three nodes the caller's or
+    the one relay's copy always arrives; with one restart no copy waits long enough to meet a second process.
 - **Writer idle is time since the writer's last activity** (#867) — the end of its last write or failed connect,
   or the last frame it took: `run_peer_writer` refreshes its idle deadline after every batch's write and every
   failed connect, not only when a batch's first frame is taken. A batch drains the queue for as long as it

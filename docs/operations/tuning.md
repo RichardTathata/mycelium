@@ -492,7 +492,7 @@ the pattern to copy is its warm-keeper, `mycelium-tuple-space/src/lib.rs`). Back
 
 **Two other causes of the counter, where pinning is not the remedy** (2.44.0, [deprecations
 §226](../guide/deprecations.md)). The counter also rises when a frame has a direct route (a forwarding target or
-a pin) but that peer's writer is **backing off**, because its last dial or write failed. The frame then floods
+a pin) but that peer's writer is **backing off**, because its last dial timed out, was refused in the handshake, or its last write stalled. The frame then floods
 through relays instead of being lost, and the node logs:
 
 ```
@@ -505,8 +505,12 @@ directly. The peer may be down: a dead pinned peer costs a bounded flood per fra
 (`max_connections`, `max_connections_per_source`, a certificate refusal on its side). Or the path may be
 asymmetric: relays reach the peer and this node does not. Such a frame also makes the writer redial, at gaps that grow to
 about a second, and the counter stops when a dial succeeds. When a relay took the frame, the writer is given a `Ping` to
-redial for rather than the frame; it is counted in `dropped_frames` and `peer_drop_counts` while the dials fail, so for a
-pinned peer those counts overstate loss.
+redial for rather than the frame (`left_to_relays` in `individual_frames_dropped`). The `Ping` is counted in `dropped_frames`
+and `peer_drop_counts` while the dials fail, so for a pinned peer those counts overstate loss.
+
+A peer whose port *refuses* the dial is not flooded to at first: nobody listens there, so the frame waits for this node's
+next dial, and is counted `dial_failed` if that is refused too. Once the peer would have been declared dead (29 s at the
+defaults, 50 s without SWIM) and is still a member, its frames flood as above.
 
 A node with **no forwarding targets at all** (early startup, or one whose only route is a pin) counts every
 Individual frame too. If the target is pinned and its writer is backing off, the frame is handed to that writer

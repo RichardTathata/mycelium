@@ -78,40 +78,214 @@ async fn linked(tune: impl Fn(&mut GossipConfig) + Copy) -> (Arc<GossipAgent>, A
     (a, b, sa, sb)
 }
 
-/// **The first reply to a peer that restarted reaches it** (#746). B holds a connected writer to A; A stops and a new
-/// process takes its address; the new A calls B. B's handler ran and B's reply was written into the connection to A's
-/// previous process.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_reply_to_a_restarted_peer_reaches_it() {
-    let (a, b, _sa, sb) = linked(|_| {}).await;
-    let (na, nb) = (a.node_id().clone(), b.node_id().clone());
-    assert!(connected(&b, &na), "precondition: B holds a connected writer to A");
-    a.shutdown().await;
-    let a2 = node(na.to_socket_addr().port(), std::slice::from_ref(&nb), |_| {}).await;
-    let ok = call(&a2, &nb, Duration::from_secs(3)).await;
-    let ran = sb.load(Ordering::SeqCst);
-    a2.shutdown().await;
-    b.shutdown().await;
-    assert_eq!(ran, 1, "B's handler ran the restarted A's request once");
-    assert!(ok, "LOST: B served the request and its reply never reached the restarted A");
+/// The fleet sizes the tests of a restart run at. With four nodes or more a caller has two relays, each with another to pass
+/// a frame on to, so a rule that leaves the frame to "the others" can leave it to nobody (#1187's review, N1).
+const SIZES: [usize; 4] = [2, 3, 4, 6];
+
+/// A fleet of `n` that all name each other, every node's writer to the last one connected.
+async fn fleet(n: usize, tune: impl Fn(&mut GossipConfig) + Copy) -> (Vec<Arc<GossipAgent>>, Vec<u16>) {
+    let ports: Vec<u16> = (0..n).map(|_| alloc_port()).collect();
+    let mut nodes = Vec::new();
+    for i in 0..n { nodes.push(node(ports[i], &others(&ports, i), tune).await); }
+    let last = id(ports[n - 1]);
+    let mut k = 0;
+    assert!(until(Duration::from_secs(60), || {
+        k += 1;
+        for a in &nodes { let _ = a.kv().set(format!("fleet/{k}"), b"x".to_vec()); }
+        nodes.iter().all(|a| a.peers().len() == n - 1) && nodes[..n - 1].iter().all(|a| connected(a, &last))
+    }).await, "the fleet of {n} never formed");
+    (nodes, ports)
 }
 
-/// **The first request to a peer that restarted reaches it**, and runs once (#746, the other direction).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_request_to_a_restarted_peer_reaches_it() {
-    let (a, b, _sa, _sb) = linked(|_| {}).await;
-    let (na, nb) = (a.node_id().clone(), b.node_id().clone());
-    assert!(connected(&b, &na), "precondition: B holds a connected writer to A");
-    a.shutdown().await;
-    let a2 = node(na.to_socket_addr().port(), std::slice::from_ref(&nb), |_| {}).await;
+fn others(ports: &[u16], i: usize) -> Vec<NodeId> {
+    ports.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, p)| id(*p)).collect()
+}
+
+/// The `Individual` frames `a` has dropped, by door.
+fn doors(a: &GossipAgent) -> Vec<(&'static str, u64)> {
+    let d = &a.task_ctx.transport_bounds.individual_drops;
+    mycelium_core::bounds::IndividualDoor::ALL.iter().map(|x| (x.name(), d.at(*x))).filter(|(_, n)| *n > 0).collect()
+}
+
+/// In a fleet of `n`, the last node restarts `rounds` times; the first call after each, to it or from it by turns, must be
+/// answered. With `backing_off` the others write while it is down, so every writer to it has been refused and backs off;
+/// without, each still holds its connection to the process that went. It is down for `down` at least. Returns the rounds whose first call was lost.
+async fn first_calls_lost(n: usize, rounds: usize, backing_off: bool, down: Duration) -> Vec<String> {
+    // In a long outage the node stays a member, as it does until it is declared dead: without SWIM that is half a minute.
+    let tune = |c: &mut GossipConfig| if !down.is_zero() { c.swim_failure_detector = false; };
+    let (mut nodes, ports) = fleet(n, tune).await;
+    let last = id(ports[n - 1]);
     let served = Arc::new(AtomicUsize::new(0));
-    serve(&a2, &served);
-    let ok = call(&b, &na, Duration::from_secs(3)).await;
-    let ran = served.load(Ordering::SeqCst);
-    a2.shutdown().await;
+    serve(&nodes[0], &served);
+    let first = nodes[0].node_id().clone();
+    let mut lost = Vec::new();
+    for round in 0..rounds {
+        let gone = nodes.pop().unwrap();
+        gone.shutdown().await;
+        drop(gone);
+        if backing_off {
+            let mut k = 0;
+            let stopped = std::time::Instant::now();
+            assert!(until(Duration::from_secs(20) + down, || {
+                k += 1;
+                // Over a long outage at a rate that does not fill a writer's queue between two dials.
+                if !down.is_zero() && k % 20 != 1 { return stopped.elapsed() >= down && nodes.iter().all(|a| a.writer_backing_off(&last)); }
+                for a in &nodes {
+                    let _ = a.kv().set(format!("down/{round}/{k}"), b"x".to_vec());
+                    // Addressed frames, so the writers go on dialling.
+                    if !down.is_zero() { a.mesh().emit("t.beat", crate::signal::SignalScope::Individual(last.clone()), Bytes::from_static(b"beat")); }
+                }
+                stopped.elapsed() >= down && nodes.iter().all(|a| a.writer_backing_off(&last))
+            }).await, "precondition: every writer to the stopped node backs off");
+        }
+        let back = node(ports[n - 1], &others(&ports, n - 1), tune).await;
+        serve(&back, &served);
+        let to_it = round % 2 == 0;
+        let dropped = |a: &GossipAgent| doors(a);
+        let before = (dropped(&nodes[0]), dropped(&back));
+        let answered = if to_it { call(&nodes[0], &last, Duration::from_secs(4)).await } else { call(&back, &first, Duration::from_secs(4)).await };
+        if !answered {
+            lost.push(format!(
+                "{n} nodes, round {round}, {} the restarted node; frames dropped, before and after, by the first node {:?} {:?} and by the restarted one {:?} {:?}",
+                if to_it { "to" } else { "from" }, before.0, dropped(&nodes[0]), before.1, dropped(&back),
+            ));
+        }
+        nodes.push(back);
+        // Connected again before it goes down once more, as the fleet was at the start.
+        let mut k = 0;
+        assert!(until(Duration::from_secs(60), || {
+            k += 1;
+            for a in &nodes { let _ = a.kv().set(format!("up/{round}/{k}"), b"x".to_vec()); }
+            nodes[..n - 1].iter().all(|a| connected(a, &last)) && nodes.iter().all(|a| a.peers().len() == n - 1)
+        }).await, "the fleet of {n} never formed again");
+    }
+    for a in nodes { a.shutdown().await; }
+    lost
+}
+
+/// Every size at once, `rounds` restarts each.
+async fn first_calls_at_every_size(rounds: usize, backing_off: bool, down: Duration) {
+    let runs: Vec<_> = SIZES.iter().map(|n| tokio::spawn(first_calls_lost(*n, rounds, backing_off, down))).collect();
+    let mut lost = Vec::new();
+    for r in runs { lost.extend(r.await.unwrap()); }
+    assert!(lost.is_empty(), "LOST: {lost:?}");
+}
+
+/// **The first call to a node that restarted, and the first from it, are answered** (#746), in a fleet of two to six. The
+/// others hold connections to its previous process, and a frame written into one of those is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn the_first_call_after_a_restart_is_answered_at_every_fleet_size() {
+    first_calls_at_every_size(4, false, Duration::ZERO).await;
+}
+
+/// **The same when every other node was refused while it was down** (#1187's review, `c14`): each writer backs off, so each
+/// node leaves the frame to the others, and somebody has to carry it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn the_first_call_after_a_restart_is_answered_when_every_writer_backs_off() {
+    first_calls_at_every_size(4, true, Duration::ZERO).await;
+}
+
+/// **And when it was down for a while and is still a member**, with frames for it refused all the time. A writer that stopped
+/// taking it for gone after five seconds lost the first call at four nodes and six.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn the_first_call_after_a_long_outage_is_answered_at_every_fleet_size() {
+    first_calls_at_every_size(2, true, Duration::from_secs(8)).await;
+}
+
+/// **Nor when a node restarts again and again under calls** (#1187's review, `c1`). Four nodes, so the caller has two relays;
+/// each process lives for less than a second, so its writers are between dials much of the time, and a copy kept waiting
+/// beside one a relay took would meet the next process: 17 930 of 49 382 requests ran twice under such a rule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn no_request_runs_in_two_processes_of_a_node_that_keeps_restarting() {
+    let (mut nodes, ports) = fleet(4, |_| {}).await;
+    let last = id(ports[3]);
+    let runs: Arc<std::sync::Mutex<std::collections::HashMap<Bytes, Vec<usize>>>> = Arc::default();
+    let log = |on: &Arc<GossipAgent>, process: usize| {
+        let mut rx = on.service().rpc_rx(ECHO);
+        let (runs, on) = (Arc::clone(&runs), Arc::clone(on));
+        tokio::spawn(async move {
+            while let Some(r) = rx.recv().await {
+                runs.lock().unwrap().entry(r.payload()).or_default().push(process);
+                on.service().rpc_respond(&r, r.payload());
+            }
+        });
+    };
+    let mut b = nodes.pop().unwrap();
+    log(&b, 0);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let callers: Vec<_> = (0..8).map(|w| {
+        let (a, to, stop) = (Arc::clone(&nodes[0]), last.clone(), Arc::clone(&stop));
+        tokio::spawn(async move {
+            let mut k = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                k += 1;
+                let _ = a.service().rpc_call(to.clone(), ECHO, Bytes::from(format!("{w}/{k}")), Duration::from_millis(400)).await;
+                tokio::time::sleep(Duration::from_millis(3)).await;
+            }
+        })
+    }).collect();
+    for process in 1..=8 {
+        // Each process runs something before it goes, and goes soon.
+        let ran = |p: usize| runs.lock().unwrap().values().filter(|v| v.contains(&p)).count();
+        assert!(until(Duration::from_secs(20), || ran(process - 1) > 20).await, "process {} runs requests", process - 1);
+        b.shutdown().await;
+        b = node(ports[3], &others(&ports, 3), |_| {}).await;
+        log(&b, process);
+    }
+    stop.store(true, Ordering::Relaxed);
+    for c in callers { c.await.unwrap(); }
     b.shutdown().await;
-    assert!(ok, "LOST: B's request never reached the restarted A (its handler ran {ran} time(s))");
-    assert_eq!(ran, 1, "the restarted A ran the request once");
+    for a in nodes { a.shutdown().await; }
+    let runs = runs.lock().unwrap();
+    let twice: Vec<_> = runs.iter().filter(|(_, v)| v.len() > 1).take(3).collect();
+    assert!(twice.is_empty(), "TWICE: {} of {} requests, e.g. {twice:?}", runs.values().filter(|v| v.len() > 1).count(), runs.len());
+}
+
+/// **A request is run by one process of a node that restarts, whatever road it took** (#1187's review, `c10`). A cannot dial
+/// B — its dials end at their bound — and C relays; B restarts at the moment A's road heals. A's writer must not hand the
+/// next process what C delivered to the last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_a_relay_delivered_is_not_run_again_when_the_road_heals() {
+    use mycelium_core::writer::{evict_peer_writer, test_dial_key, TEST_CONNECT_PAUSE_FROM_MS};
+    let (pa, pb, pc) = (alloc_port(), alloc_port(), alloc_port());
+    let c = node(pc, &[], |_| {}).await;
+    let a = node(pa, &[id(pc)], |c| c.handshake_timeout_ms = 200).await;
+    let runs: Arc<std::sync::Mutex<std::collections::HashMap<Bytes, Vec<usize>>>> = Arc::default();
+    let log = |on: &Arc<GossipAgent>, process: usize| {
+        let mut rx = on.service().rpc_rx(ECHO);
+        let runs = Arc::clone(&runs);
+        tokio::spawn(async move { while let Some(r) = rx.recv().await { runs.lock().unwrap().entry(r.payload()).or_default().push(process); } });
+    };
+    let mut b = node(pb, &[id(pc)], |_| {}).await;
+    log(&b, 0);
+    assert!(until(Duration::from_secs(60), || a.peers().len() == 2).await);
+    let key = test_dial_key(&a.task_ctx.kv_state.dropped_frames, &id(pb).to_string());
+    let mut n = 0u64;
+    let mut request = || {
+        n += 1;
+        let payload = Bytes::from([n.to_le_bytes(), n.to_le_bytes()].concat());
+        a.mesh().emit(ECHO, crate::signal::SignalScope::Individual(id(pb)), payload);
+    };
+    for process in 1..=6 {
+        TEST_CONNECT_PAUSE_FROM_MS.pin().insert(key.clone(), 3_600_000);
+        evict_peer_writer(&a.peer_writers, &id(pb));
+        // Requests until A's dials have ended at their bound and C has carried some.
+        let before = runs.lock().unwrap().len();
+        assert!(until(Duration::from_secs(20), || {
+            request();
+            a.writer_backing_off(&id(pb)) && runs.lock().unwrap().len() > before + 20
+        }).await, "precondition: A backs off and C relays");
+        TEST_CONNECT_PAUSE_FROM_MS.pin().remove(&key);
+        b.shutdown().await;
+        b = node(pb, &[id(pc)], |_| {}).await;
+        log(&b, process);
+        let ran = || runs.lock().unwrap().values().filter(|v| v.contains(&process)).count();
+        assert!(until(Duration::from_secs(20), || { request(); ran() > 20 }).await, "the new process runs requests");
+    }
+    let twice: Vec<_> = runs.lock().unwrap().iter().filter(|(_, v)| v.len() > 1).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let run = runs.lock().unwrap().len();
+    for x in [&a, &b, &c] { x.shutdown().await; }
+    assert!(twice.is_empty(), "TWICE: {} of {run} requests, e.g. {:?}", twice.len(), &twice[..twice.len().min(3)]);
 }
 
 /// **A reply is not dropped in a backoff the peer's return has ended** (#746). While A is down B writes, its dial is

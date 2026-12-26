@@ -29,7 +29,18 @@ Traps met on the way:
 - *Not yet written* is not *never sent*. A frame a relay holds may have reached the old process by another relay; a copy
   queued beside a flood likewise. Both ran requests twice under the review's probes. Only a node's own, sole copy may
   outlive its target's process.
+- **Two and three nodes hid the worst case.** After a restart every node's writer backs off, and each left the frame to the
+  others: at four and six nodes the first call was lost every time, and no door counted it. Three rules were tried. The
+  frame beside the flood, for a peer whose port refused: the call was answered, and 17 930 of 49 382 requests ran twice when
+  the node kept restarting. The frame to the writer alone, for five seconds: neither, until the outage lasted eight. To the
+  writer alone until the peer would have been declared dead: that is what stands. Test a restart at two, three, four and six
+  nodes, in quick succession, and after a long outage.
+- A state read as two atomics needs an order at both edges. `found_gone` was cleared at a connect just before `backing_off`: a
+  call routed between the two was left to the relays, in 2 of 20 loaded runs. It is now set only by a failure, and says
+  something only beside `backing_off`.
+- A test that counts log lines through a thread's subscriber is flaky in a parallel run: `tracing` caches each call site's
+  interest for the process. Test what decides to log.
 - `peer_list_rx` has two readers in a shard now. Whichever takes the change must route the held frames.
 
-Pages: `architecture/runtime-invariants.md` (the writer reads its socket; retired, not evicted; a held frame),
+Pages: `architecture/runtime-invariants.md` (whether a frame for a backing-off peer floods; the writer reads its socket; retired, not evicted; a held frame),
 `testing/testing.md`, `docs/operations/what-is-proven.md`, `docs/plans/identity-and-lifecycle.md` §9 O2.

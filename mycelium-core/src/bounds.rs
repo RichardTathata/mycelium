@@ -181,6 +181,9 @@ pub enum IndividualDoor {
     /// Another node's frame, waiting here when its target closed the connection: another relay may have delivered it to the
     /// process that has gone, so it is not carried to the next one.
     RelayLate,
+    /// Not handed to the target's own writer, which is backing off, because relays have it and the target may be alive. Lost
+    /// if no relay reaches the target either; no node can tell.
+    LeftToRelays,
 }
 
 impl IndividualDoor {
@@ -189,7 +192,7 @@ impl IndividualDoor {
         IndividualDoor::NoRoute, IndividualDoor::RelayNoRoute, IndividualDoor::ShardFull, IndividualDoor::WriterFull,
         IndividualDoor::Backoff, IndividualDoor::DialFailed, IndividualDoor::WriterStopped, IndividualDoor::FateUnknown,
         IndividualDoor::HopsSpent, IndividualDoor::Oversize,
-        IndividualDoor::RateLimited, IndividualDoor::RelayLate,
+        IndividualDoor::RateLimited, IndividualDoor::RelayLate, IndividualDoor::LeftToRelays,
     ];
 
     /// The door's name on `/stats` (`individual_frames_dropped`) and as the metric's `door` label.
@@ -207,11 +210,12 @@ impl IndividualDoor {
             IndividualDoor::Oversize => "oversize",
             IndividualDoor::RateLimited => "rate_limited",
             IndividualDoor::RelayLate => "relay_late",
+            IndividualDoor::LeftToRelays => "left_to_relays",
         }
     }
 }
 
-const INDIVIDUAL_DOORS: usize = 12;
+const INDIVIDUAL_DOORS: usize = 13;
 // One counter per door: a door added to `ALL` without one fails the build here.
 const _: () = assert!(IndividualDoor::ALL.len() == INDIVIDUAL_DOORS);
 

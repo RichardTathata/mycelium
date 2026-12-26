@@ -452,6 +452,8 @@ impl ControlLane {
             // Every frame a lane carries also goes by the shared path, whose loss is the one counted.
             individual_drops: None,
             own_ttl: ctx.config.default_ttl,
+            // A lane tells nobody whether the peer is gone.
+            gone_at_most: std::time::Duration::ZERO,
         };
         let backoff = lane_backoff(ctx.hot.reconnect_backoff_secs(ctx.config.reconnect_backoff_secs), ctx.config.reconnect_backoff_secs);
         let tls = ctx.tls.get().cloned();

@@ -68,11 +68,14 @@ does not depend on membership).
   being admitted, like every `Individual` frame, and `individual_flood_fallbacks` counts it.
 - **An `Individual` frame skips a direct route whose writer is backing off** ([deprecations §226](../guide/deprecations.md)):
   a frame to a forwarding target or a pinned peer (`connect_peer`) goes to that peer's writer alone, as before, while
-  the writer is connected or still dialling (a first contact does not flood). Once a dial or write has failed and the
-  writer is backing off, the frame floods to every forwarding target, and `individual_flood_fallbacks` counts it; the
-  peer's writer is given a `Ping` to redial for, or the frame itself when no relay took it. A pin is still a route when this node has no forwarding targets at all.
-  Before §226 such a frame went to the backing-off writer alone and was lost, though relays reached the peer. A
-  backing-off writer does not close on idle, so sparse traffic keeps flooding. A dial that fails still loses every
+  the writer is connected or still dialling (a first contact does not flood), and also when its last try found the peer's
+  process gone: its port refused, or it closed the connection. When the last dial ended any other way — it timed out, or the
+  handshake was refused — the peer may be alive and reached by others, so the frame floods to every forwarding target and
+  `individual_flood_fallbacks` counts it; the peer's writer is given a `Ping` to redial for, or the frame itself when no relay
+  took it. A peer passes for gone as long as this node may take to declare it dead (29 s at the defaults, 50 s without SWIM);
+  one that is still a member after that refuses only this node, and its frames flood too. A pin is still a route when
+  this node has no forwarding targets at all. A
+  backing-off writer does not close on idle, so sparse traffic keeps redialling. A dial that fails still loses every
   frame taken while it dialled (up to `handshake_timeout_ms` of them), counted; a failed write loses its batch.
 - **A frame to a peer that restarted goes to its new process.** A node watches each connection it writes on, sees the peer
   close it, and dials again for the next frame. While the peer is still down, an `Individual` frame (or a `Ping` or

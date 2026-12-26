@@ -425,7 +425,10 @@ pub(super) async fn run_gossip_shard(
     // Whether an `Individual` frame may take the direct route to `peer` (a forwarding target, a pin or an electorate
     // route, §227), §226: yes unless its live writer is **backing off** (its last connect or write failed,
     // `WriterEntry::backing_off`) — a connected writer, one still on its first dial, and no writer at all (the next
-    // frame spawns one, which dials) take it, as before §226. The entry is read once, and the shard's cached sender
+    // frame spawns one, which dials) take it, as before §226. **So does one backing off because the peer's process was gone**
+    // (`PeerLink::found_gone`: its port refused, or it closed the connection): no relay reaches a process that is not there,
+    // and after a restart every node's writer is in this state, so a frame flooded with no copy to the writer was left by
+    // each node to the others and carried by none; flooded *with* one, it could run in two processes. The entry is read once, and the shard's cached sender
     // for `peer` is checked against it (§226's review, M1): a cached queue of a writer since replaced is swapped for
     // the entry's, so the state judged is the state of the queue the frame goes into; with no live entry the cached
     // sender is dropped and the next lookup spawns. A snapshot all the same: a writer whose dial fails after the read takes the frame in hand with it
@@ -439,7 +442,7 @@ pub(super) async fn run_gossip_shard(
                     if sender_cache.get(peer).is_some_and(|(tx, _)| !tx.same_channel(&e.tx)) {
                         sender_cache.insert(peer.clone(), (e.tx.clone(), writer_stream("forward", peer)));
                     }
-                    !e.backing_off.load(Ordering::Acquire)
+                    !e.backing_off.load(Ordering::Acquire) || e.link.found_gone()
                 }
                 None => {
                     sender_cache.remove(peer);
@@ -666,9 +669,9 @@ pub(super) async fn run_gossip_shard(
                                             "Individual-scoped frame's direct route is in its reconnect backoff; \
                                              flooding via relay");
                                     }
-                                    // The target's own writer comes last: it needs a frame to redial for, and the frame itself
-                                    // only if no relay took it. A relay's copy may reach the target's present process
-                                    // before this node's dial reaches the next one, which would run it again.
+                                    // The target's own writer comes last: it needs something to redial for, and is given the
+                                    // frame itself only if no relay took it. A relay's copy may reach the target's present
+                                    // process before this node's dial reaches the next, which would run it again.
                                     for peer in targets.iter().filter(|p| p.id_hash() != sender_hash && *p != target) {
                                         send_to_peer!(peer, data);
                                     }
@@ -691,7 +694,12 @@ pub(super) async fn run_gossip_shard(
                                         {
                                             t.count(&format!("copy|{}|{l}", if originated { "originated" } else { "relayed" }));
                                         }
-                                        if taken.get() == 0 { send_to_peer!(target, data); } else { nudge!(target); }
+                                        if taken.get() == 0 {
+                                            send_to_peer!(target, data);
+                                        } else {
+                                            note_individual(IndividualDoor::LeftToRelays, target);
+                                            nudge!(target);
+                                        }
                                     }
                                 } else {
                                     // No direct route: fall back to unconditional
@@ -2253,7 +2261,7 @@ mod shard_drop_tests {
             connected: Arc::new(AtomicBool::new(w == W::Connected)),
             backing_off: Arc::new(AtomicBool::new(w == W::BackingOff)),
             yielded: Arc::default(),
-            retire: Arc::default(),
+            link: Arc::default(),
         });
     }
 
@@ -2482,28 +2490,37 @@ mod shard_drop_tests {
 
     /// **A writer that is backing off is handed the frame only when no relay took it** (#1187's review: a request run by a
     /// peer's old process, by a relay, and again by its new one, by this node's late dial). With a relay the target's
-    /// writer gets a `Ping`, which makes it redial; alone, or with the relay's queue full, the frame itself. A target and a
-    /// pin alike.
+    /// writer gets a `Ping`, which makes it redial; alone, or with the relay's queue full, the frame itself. A
+    /// target and a pin alike, this node's own frame and a relayed one. When the target's process was gone at the last try,
+    /// no relay can reach it either: the frame goes to the writer alone.
     #[tokio::test]
-    async fn a_backing_off_writer_gets_the_frame_only_when_no_relay_took_it() {
+    async fn a_backing_off_writer_gets_the_frame_only_when_no_relay_can_have_delivered_it() {
         let (relay, target) = (NodeId::new("127.0.0.1", 15_788).unwrap(), NodeId::new("127.0.0.1", 15_789).unwrap());
-        for (relayed, pin) in [(true, false), (true, true), (false, false), (false, true)] {
+        for (relayed, pin, own, gone) in [
+            (true, false, false, false), (true, true, false, false), (false, false, false, false), (false, true, false, false),
+            (true, false, true, false), (false, false, true, true), (false, true, false, true), (false, false, false, true),
+        ] {
             let (full, _full_rx) = mpsc::channel(1);
             let full = WriterTx::new(full, Unsent::default());
             assert_eq!(full.try_send_counted("t", Bytes::from_static(b"x")), mycelium_core::sim_seam::ChanVerdict::Sent);
             let (_hr, mut at_relay, relay_tx) = tap(&relay);
-            let _hf = (!relayed).then(|| hook(&relay, move || Some(full.clone())));
+            let _hf = (!relayed && !gone).then(|| hook(&relay, move || Some(full.clone())));
             let (_ht, mut at_target, target_tx) = tap(&target);
             let boot = if pin { vec![relay.clone()] } else { vec![relay.clone(), target.clone()] };
             let pins: &[NodeId] = if pin { std::slice::from_ref(&target) } else { &[] };
             let s = shard_with(boot, pins, 0, false);
             entry(&s.writers, &target, W::BackingOff, &target_tx);
-            individual(&s, &target);
+            s.writers.pin().get(&target).unwrap().link.set_found_gone(gone);
+            let origin = if own { own_hash() } else { 7 };
+            s.txs.try_send_counted(0, "t", (Bytes::from_static(b"frame"), origin, ForwardHint::Individual(target.clone())));
+            let lost = Arc::clone(&s.lost);
             s.settle_and_stop().await;
+            let the_frame = !relayed;
             let got = at_target.try_recv().expect("the writer is given something to redial for");
             let is_ping = matches!(mycelium_core::codec::decode_wire(&got), Ok(super::WireMessage::Ping { .. }));
-            assert_eq!((is_ping, got.as_ref() == b"frame"), (relayed, !relayed), "relayed {relayed}, pin {pin}: {got:?}");
+            assert_eq!((is_ping, got.as_ref() == b"frame"), (!the_frame, the_frame), "relayed {relayed}, pin {pin}, own {own}, gone {gone}: {got:?}");
             assert_eq!(copies(&mut at_relay), usize::from(relayed));
+            assert_eq!(lost.at(super::IndividualDoor::LeftToRelays), u64::from(!the_frame), "SILENT: the copy this node kept back");
             drop(relay_tx);
         }
     }
