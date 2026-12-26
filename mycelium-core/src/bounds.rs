@@ -52,17 +52,14 @@ pub struct TransportBounds {
     /// was accepted (#867's enumeration, rows 7, 8 and 9): its queue, and a frame it held before any write. Also in
     /// `dropped_frames`, of which this is the eviction door. `GET /stats` `frames_dropped_on_evict`.
     pub frames_dropped_on_evict: Arc<AtomicU64>,
-    /// `Individual` frames this node lost, by door ([`IndividualDoor`]), and the frames written on a connection the peer
-    /// then closed. `GET /stats` `individual_frames_dropped` and `frames_unconfirmed_at_close`.
+    /// Copies of `Individual` frames this node dropped, by door ([`IndividualDoor`]), and the connections its peers closed.
+    /// `GET /stats` `individual_frames_dropped` and `connections_closed_by_peer`.
     pub individual_drops: Arc<IndividualDrops>,
     /// Outbound dials (a peer data writer's or a control lane's) refused because the socket connected to itself — a
     /// TCP simultaneous open with its own ephemeral port, on a dial to a closed port on this host (#895). The socket is
     /// dropped at once, releasing the port a down peer must bind to come back; the dial fails as a connect failure.
     /// `GET /stats` `outbound_self_connects_refused`, `SystemStats::outbound_self_connects_refused`.
     pub outbound_self_connects_refused: Arc<AtomicU64>,
-    /// Anti-entropy replies received (`StateResponse` frames, a control lane's empty ones included). The health monitor
-    /// reads it to tell a pull that was answered from one that was not.
-    pub state_responses: AtomicU64,
     /// `StateRequest`s this node did not answer because a reply to the same peer was still in
     /// flight. See `SystemStats::anti_entropy_replies_skipped`.
     pub anti_entropy_replies_skipped: AtomicU64,
@@ -147,9 +144,13 @@ const _: () = assert!(StampDoor::ALL.len() == 3);
 // One counter per frame: a frame added to `RemovedFrame::ALL` without one fails the build here.
 const _: () = assert!(RemovedFrame::ALL.len() == 5);
 
-/// Where this node lost a copy of an `Individual` frame — a request, a reply, a vote — by name. No anti-entropy repairs
-/// one: its sender sees a timeout, which is *unknown*. A copy, not always the only one: a frame that floods goes to
-/// several peers, and one lost on the way to one of them may arrive by another.
+/// Where this node dropped a copy of an `Individual` frame — a request, a reply, a vote — by name. No anti-entropy
+/// repairs one: if no other copy arrives, its sender sees a timeout, which is *unknown*. A copy, not always the only one:
+/// a frame that floods goes to several peers.
+///
+/// **What this node knows it dropped, and nothing else.** A frame written on a connection the peer then closed may or may
+/// not have been read: the close is counted ([`IndividualDrops::closed_by_peer`]), no frame is. A frame lost at its
+/// target's own intake (a handler's full queue, its rate limit) is counted there.
 ///
 /// `#[non_exhaustive]`: iterate [`IndividualDoor::ALL`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,8 +164,7 @@ pub enum IndividualDoor {
     ShardFull,
     /// The peer writer's queue was full, or no writer could be had.
     WriterFull,
-    /// In a writer that is backing off: from a peer that answers and refuses this node, or queued behind a frame whose dial
-    /// failed. Frames sent while a writer backs off also flood.
+    /// Queued in a writer behind a frame whose dial failed.
     Backoff,
     /// In a writer's hand when its dial failed.
     DialFailed,
@@ -172,8 +172,6 @@ pub enum IndividualDoor {
     WriterStopped,
     /// In a batch whose write failed or was interrupted: it may have arrived.
     FateUnknown,
-    /// In the last batch written on a connection the peer then closed: it may have arrived.
-    Unconfirmed,
     /// Its hop budget ended here, short of its target.
     HopsSpent,
     /// Larger than a frame may be.
@@ -187,7 +185,7 @@ impl IndividualDoor {
     pub const ALL: &'static [IndividualDoor] = &[
         IndividualDoor::NoRoute, IndividualDoor::RelayNoRoute, IndividualDoor::ShardFull, IndividualDoor::WriterFull,
         IndividualDoor::Backoff, IndividualDoor::DialFailed, IndividualDoor::WriterStopped, IndividualDoor::FateUnknown,
-        IndividualDoor::Unconfirmed, IndividualDoor::HopsSpent, IndividualDoor::Oversize,
+        IndividualDoor::HopsSpent, IndividualDoor::Oversize,
         IndividualDoor::RateLimited,
     ];
 
@@ -202,7 +200,6 @@ impl IndividualDoor {
             IndividualDoor::DialFailed => "dial_failed",
             IndividualDoor::WriterStopped => "writer_stopped",
             IndividualDoor::FateUnknown => "fate_unknown",
-            IndividualDoor::Unconfirmed => "unconfirmed",
             IndividualDoor::HopsSpent => "hops_spent",
             IndividualDoor::Oversize => "oversize",
             IndividualDoor::RateLimited => "rate_limited",
@@ -210,21 +207,29 @@ impl IndividualDoor {
     }
 }
 
-const INDIVIDUAL_DOORS: usize = 12;
+const INDIVIDUAL_DOORS: usize = 11;
 // One counter per door: a door added to `ALL` without one fails the build here.
 const _: () = assert!(IndividualDoor::ALL.len() == INDIVIDUAL_DOORS);
 
 /// Least time between two warnings of one door.
 const INDIVIDUAL_WARN_EVERY_NS: u64 = 10_000_000_000;
 
-/// The counts behind [`IndividualDoor`]. Every loss is counted; each door warns at most once in ten seconds, with the
+/// The counts behind [`IndividualDoor`]. Every drop is counted; each door warns at most once in ten seconds, with the
 /// number since its last warning, so one door's flood hides neither its own count nor another door.
 #[derive(Debug, Default)]
 pub struct IndividualDrops {
     counts: [AtomicU64; INDIVIDUAL_DOORS],
     /// When each door last warned (monotonic nanoseconds, plus one; zero: never), and its count then.
     warned: [(AtomicU64, AtomicU64); INDIVIDUAL_DOORS],
-    unconfirmed_at_close: AtomicU64,
+    closed_by_peer: AtomicU64,
+    close_warned: AtomicU64,
+}
+
+/// Whether a warning last given at `at` (monotonic nanoseconds plus one; zero: never) is due again, claiming it if so.
+fn warn_due(at: &AtomicU64, now: u64) -> bool {
+    let last = at.load(Ordering::Relaxed);
+    (last == 0 || now.saturating_sub(last) >= INDIVIDUAL_WARN_EVERY_NS)
+        && at.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok()
 }
 
 impl IndividualDrops {
@@ -239,23 +244,24 @@ impl IndividualDrops {
         metrics::counter!("gossip_individual_frames_dropped_total", "door" => door.name()).increment(n as u64);
         let now = crate::sim_seam::mono_now_ns().saturating_add(1);
         let (at, count) = &self.warned[i];
-        let last = at.load(Ordering::Relaxed);
-        if (last == 0 || now.saturating_sub(last) >= INDIVIDUAL_WARN_EVERY_NS)
-            && at.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok()
-        {
+        if warn_due(at, now) {
             let since = total.saturating_sub(count.swap(total, Ordering::Relaxed));
             tracing::warn!(door = door.name(), %peer, since_last_warning = since, total,
-                "Individual-scoped frame (a request, a reply or a vote) lost; its sender sees a timeout, unless another copy arrived");
+                "copies of Individual-scoped frames (requests, replies, votes) dropped here; a sender none of whose copies arrived sees a timeout");
         }
     }
 
-    /// Counts the last batch written on a connection `peer` has closed: `all` frames, `individual` of them `Individual`.
-    /// They may have arrived; the connection cannot say.
-    pub fn note_unconfirmed(&self, all: usize, individual: usize, peer: &dyn std::fmt::Display) {
-        self.unconfirmed_at_close.fetch_add(all as u64, Ordering::Relaxed);
+    /// Counts a connection `peer` closed under a data writer. What was written on it just before may not have been read; the
+    /// connection cannot say, so nothing is counted lost.
+    pub fn note_closed_by_peer(&self, peer: &dyn std::fmt::Display) {
+        let total = self.closed_by_peer.fetch_add(1, Ordering::Relaxed) + 1;
         #[cfg(feature = "metrics")]
-        metrics::counter!("gossip_frames_unconfirmed_at_close_total").increment(all as u64);
-        self.note(IndividualDoor::Unconfirmed, individual, peer);
+        metrics::counter!("gossip_connections_closed_by_peer_total").increment(1);
+        let now = crate::sim_seam::mono_now_ns().saturating_add(1);
+        if warn_due(&self.close_warned, now) {
+            tracing::warn!(%peer, total, "a peer closed this node's connection to it (it stopped, restarted or refused this \
+                node); whether it read what was written just before is unknown");
+        }
     }
 
     /// Frames lost at `door` since start.
@@ -263,9 +269,9 @@ impl IndividualDrops {
         self.counts[door as usize].load(Ordering::Relaxed)
     }
 
-    /// Frames of the last batch written on each connection its peer then closed, of every kind, since start.
-    pub fn unconfirmed_at_close(&self) -> u64 {
-        self.unconfirmed_at_close.load(Ordering::Relaxed)
+    /// Connections closed by the peer under one of this node's data writers, since start.
+    pub fn closed_by_peer(&self) -> u64 {
+        self.closed_by_peer.load(Ordering::Relaxed)
     }
 }
 

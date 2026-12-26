@@ -231,14 +231,15 @@ or write failed (`WriterEntry::backing_off`) — and then **falls back to floodi
 it. A connected writer, one still dialling and no writer at all take the direct route, so a first contact does not
 flood: flooding every dial cost a full mesh's votes their one-send path (`consensus_vote_cost_tests`, #1005's review).
 **An `Individual` frame no peer could be handed to is held, not dropped, if this node emitted it** (`src/agent/parked.rs`):
-no other copy exists, so routing it when the forwarding set changes is its first sending. Never hold a relayed one, whose
+no other copy exists, so routing it when the forwarding set changes is its first sending. A request is held only while its
+caller waits (`ForwardHint::Request`); sent later it would run for nobody. Never hold a relayed one, whose
 other copies may have been run by a process that has since restarted with an empty seen-set.
 The price is the frames a failing dial takes (up to `handshake_timeout_ms` of them), lost and counted; the frames
 after it flood. A writer backing off does not close on idle (#1005's review, R2-S1), or sparse traffic would respawn a
 clear-flagged writer and lose each frame at its dial. It ends at eviction, removal, `disconnect_peer` or shutdown, so
 there is at most one per peer this node cannot dial. A pin outside the
-forwarding targets is handed its copy beside the flood, so its writer redials once its backoff ends (a writer dials
-only when it takes a frame); a forwarding target is in the flood anyway. With an empty forwarding set, a pin is still a
+forwarding targets, and a forwarding target, is made to redial beside the flood (a writer dials only when it takes a
+frame). With an empty forwarding set, a pin is still a
 route (direct unless backing off, else handed the copy to redial, counted); only an unpinned frame is dropped there.
 **A third kind of direct route, not a carve-out** (#874 PR 3a, `deprecations.md` §227): a node's consensus listener opens an **electorate route** to a proposer whose `Group` proposal it admitted, in a **verified electorate**
 (`electorate_view`; a plain `grp/` group opens none) of at most `k` members, from a member in its `peers` that is not
@@ -612,14 +613,13 @@ whether a peer refused it; only the receiver can keep itself current, so each no
 `src/agent/tasks.rs`):
 
 - **Under SWIM**, from every member of its forwarding set once per window. The de-pin keeps a seed in only a few
-  forwarding sets (#917), so a responder answers about `k` pulls per window. Two things make a pull due sooner:
-  - **A round nobody answered is made again at the next tick** (`last_round`, `TransportBounds::state_responses`). A node
-    that restarts learns its peers from their SWIM acks before they have learned that it is back, and a node ignores a
-    `StateRequest` from a peer it does not know: the whole first round is lost, and counted as made it left an empty node
-    without the fleet's state for 30 to 40 s. A control lane's empty `StateResponse` counts as an answer; the window is
-    then the bound, as before.
-  - **The member the shuffle draws is pulled from again**, one a tick in a set at its fan-out, whether or not it is
-    replaced. **Do not drop this when the link is kept**: a small fleet's repair of a dropped write rests on it.
+  forwarding sets (#917), so a responder answers about `k` pulls per window. **And in a tick with no pull due, from one
+  member, in turn**: every tick pulls from someone. A pull is queued, not answered. A node that restarts learns its peers
+  from their SWIM acks before they have learned that it is back, and a node ignores a `StateRequest` from a peer it does not
+  know, so its whole first round is lost; counted as made, it left an empty node without the fleet's state for 30 to 40 s.
+  Until 2026-12-26 the shuffle did this by accident, forgetting the pull record of the member it evicted and picked again,
+  but not in a fleet of two, nor for a bootstrap peer a node keeps. Gates: `src/late_joiner_tests.rs`, the in-process twin
+  of the cluster suite's scenario 05.
 - **Without SWIM** (#927; #937's review), from **one** live forwarding member per window, taken in turn (address order,
   `next_in_turn`), plus a newly added member at once (the v1 on-add trigger). Not every member: nothing de-pins the
   bootstrap peers without SWIM, so every node keeps its seed in its set, and a pull from every member made a shared seed
@@ -673,16 +673,21 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   - **What was written is never sent again**: the process that has gone may have acted on it, and the new one's seen-set is
     empty. Only the frame in hand, which has not left, goes on the new connection.
   - **A close is not a failed connect, unless it repeats**: the second connection in a row that ends inside the backoff backs
-    off, or a peer that accepts and closes would be dialled per frame.
-  - **The backoff holds writes, not frames addressed to the peer** (`framing::addressed_frame`): those dial again after at
-    most 100 ms while nothing answers the peer's port. A failed dial drops the whole queue, so no frame outlives one failure
+    off, or a peer that accepts and closes would be dialled per frame. An addressed frame still asks it about once a second.
+  - **The backoff holds writes, not frames addressed to the peer** (`framing::addressed_frame`): those dial again after a
+    gap that grows from 100 ms to a second. A refused handshake waits two yield ticks of the control lane, or the writer
+    would be refused twice past its own node's lane (M1). A failed dial drops the whole queue, so no frame outlives one failure
     after another and reaches the peer long after a copy that flooded.
   - **Nothing is inferred from an inbound frame**: a name on one is not authenticated, and an old connection still delivers
     the old process's frames.
 - **A peer that only leaves the forwarding set is retired, not evicted** (`retire_peer_writer`, #990): the shuffle, the
-  de-pin and a trimmed fan-out let the writer write what it accepted, within `handshake_timeout_ms`. And the shuffle runs
-  only when some member can take the place: with every member already a target it closed a healthy connection each tick,
-  with whatever call it carried (all of the calls a healthy fleet of three lost, measured).
+  de-pin and a trimmed fan-out let the writer write what it accepted, within `handshake_timeout_ms`. And a member the
+  shuffle draws and picks again keeps its link: with every member already a target, each tick closed a healthy connection
+  and opened it again, with whatever call it carried (all of the calls a healthy fleet of three lost, measured).
+- **A frame a relay took is not also queued for its target's backing-off writer** (`nudge!`, `src/agent/tasks.rs`): that
+  writer gets a `Ping` to redial for. A copy written when the dial at last succeeds can reach the target's *next* process,
+  whose seen-set is empty, after the relay's copy ran at the old one: 136 of 4 145 requests ran twice in a probe that
+  healed the road at the restart. With no relay the frame itself is handed over, its only copy.
 - **Writer idle is time since the writer's last activity** (#867) — the end of its last write or failed connect,
   or the last frame it took: `run_peer_writer` refreshes its idle deadline after every batch's write and every
   failed connect, not only when a batch's first frame is taken. A batch drains the queue for as long as it

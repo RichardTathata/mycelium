@@ -163,6 +163,19 @@ pub fn emit_signal(
     scope:   SignalScope,
     payload: Bytes,
 ) -> bool {
+    let hint = forward_hint(&scope);
+    emit_signal_hinted(ctx, kind, scope, payload, hint)
+}
+
+/// [`emit_signal`] for a request to `target` whose caller waits `wait_ms`: with no route for it, it is held no longer
+/// than that ([`ForwardHint::Request`]). A best-effort send otherwise; [`emit_request`] is the one that waits for room.
+pub fn emit_signal_while_awaited(ctx: &CoreCtx, kind: Arc<str>, target: crate::node_id::NodeId, payload: Bytes, wait_ms: u64) -> bool {
+    let until = crate::sim_seam::mono_now_ns().saturating_add(wait_ms.saturating_mul(1_000_000));
+    let hint = ForwardHint::Request(target.clone(), until);
+    emit_signal_hinted(ctx, kind, SignalScope::Individual(target), payload, hint)
+}
+
+fn emit_signal_hinted(ctx: &CoreCtx, kind: Arc<str>, scope: SignalScope, payload: Bytes, hint: ForwardHint) -> bool {
     let nonce = crate::sim_seam::rng_u64_from(NONCE_STREAM, 1);
     let ts = crate::hlc::physical_ms(ctx.hlc.current()); // C11: dedup TTL, fails closed
     ctx.seen.mark_and_check(nonce, ts);
@@ -177,7 +190,6 @@ pub fn emit_signal(
         None => false,
     };
     deliver_here(ctx, &sig, nonce_claimed);
-    let hint = forward_hint(&sig.scope);
     #[cfg(feature = "metrics")]
     {
         let scope_label = scope_label(&sig.scope);
@@ -343,7 +355,7 @@ pub async fn emit_request(
         ttl: ctx.default_ttl, nonce, sender: ctx.node_id.clone(), scope: scope.clone(),
         kind: Arc::clone(&kind), payload: sig.payload, hlc_seq: None,
     });
-    let sent = offer_request(ctx, &kind, &target, &scope, frame, wait_ms).await;
+    let sent = offer_request(ctx, &kind, &target, frame, wait_ms).await;
     if sent == RequestSend::NotSent {
         ctx.signal_handlers.count_drop(&kind, crate::signal::SignalDropDoor::OutboundUnqueued);
     }
@@ -362,7 +374,6 @@ async fn offer_request(
     ctx:     &CoreCtx,
     kind:    &Arc<str>,
     target:  &crate::node_id::NodeId,
-    scope:   &SignalScope,
     frame:   Bytes,
     wait_ms: u64,
 ) -> RequestSend {
@@ -396,7 +407,8 @@ async fn offer_request(
         None => false,
     };
     let shard = crate::framing::shard_for_key(kind, ctx.gossip_txs.len());
-    let item = (frame, ctx.node_id.id_hash(), forward_hint(scope));
+    let until = started.saturating_add(wait_ms.saturating_mul(1_000_000));
+    let item = (frame, ctx.node_id.id_hash(), ForwardHint::Request(target.clone(), until));
     match ctx.gossip_txs.try_send_counted(shard, &crate::framing::gossip_stream(shard), item.clone()) {
         ChanVerdict::Sent => RequestSend::ViaShard { unconnected },
         ChanVerdict::Closed => RequestSend::NotSent,

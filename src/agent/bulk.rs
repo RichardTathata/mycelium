@@ -451,7 +451,8 @@ pub(crate) async fn bulk_call_ctx(
 
     let ticket = encode_ticket(nonce, http_port, ctx.bulk_transport.https(), &kind);
 
-    emit_signal(ctx, Arc::from(signal_kind::INVOKE_BULK), SignalScope::Individual(target.clone()), ticket);
+    let wait_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+    mycelium_core::ops::emit_signal_while_awaited(ctx, Arc::from(signal_kind::INVOKE_BULK), target.clone(), ticket, wait_ms);
     #[cfg(test)]
     super::rpc::after_emit::run(&ctx.node_id);
 

@@ -69,26 +69,27 @@ does not depend on membership).
 - **An `Individual` frame skips a direct route whose writer is backing off** ([deprecations §226](../guide/deprecations.md)):
   a frame to a forwarding target or a pinned peer (`connect_peer`) goes to that peer's writer alone, as before, while
   the writer is connected or still dialling (a first contact does not flood). Once a dial or write has failed and the
-  writer is backing off, the frame floods to every forwarding target, and `individual_flood_fallbacks` counts it; a pin
-  is handed its copy too, so its writer redials. A pin is still a route when this node has no forwarding targets at all.
+  writer is backing off, the frame floods to every forwarding target, and `individual_flood_fallbacks` counts it; the
+  peer's writer is given a `Ping` to redial for, or the frame itself when no relay took it. A pin is still a route when this node has no forwarding targets at all.
   Before §226 such a frame went to the backing-off writer alone and was lost, though relays reached the peer. A
   backing-off writer does not close on idle, so sparse traffic keeps flooding. A dial that fails still loses every
   frame taken while it dialled (up to `handshake_timeout_ms` of them), counted; a failed write loses its batch.
 - **A frame to a peer that restarted goes to its new process.** A node watches each connection it writes on, sees the peer
   close it, and dials again for the next frame. While the peer is still down, an `Individual` frame (or a `Ping` or
-  anti-entropy frame) makes the writer dial again after at most 100 ms, whatever is left of `reconnect_backoff_secs`; a
-  write waits the backoff out and is repaired by anti-entropy. Nothing already written is sent again, because the old
-  process may have acted on it: its fate is unknown and it is counted so.
-- **An `Individual` frame with no peer to go to is held** for up to 10 s, by the node that emitted it, and goes out when the
-  node learns of one: a reply to a caller the node has not yet heard from, or a first call after a restart. Up to 64 frames
-  or 1 MiB per gossip shard.
-- **A request, reply or vote this node loses is counted by name**: `individual_frames_dropped` on `GET /stats`, by door
-  ([observability](../operations/observability.md)).
+  anti-entropy frame) makes the writer dial again, whatever is left of `reconnect_backoff_secs`: after about 100 ms, then at
+  gaps that grow to about a second. A write waits the backoff out and is repaired by anti-entropy. Nothing already written
+  is sent again, because the old process may have acted on it.
+- **An `Individual` frame with no peer to go to is held** by the node that emitted it, and goes out when the node learns of
+  one: a reply to a caller the node has not yet heard from, or a first call after a restart. A request is held while its
+  caller waits, anything else for up to 10 s; up to 64 frames or 1 MiB per gossip shard.
+- **A copy of a request, reply or vote this node drops is counted by name**: `individual_frames_dropped` on `GET /stats`,
+  by door ([observability](../operations/observability.md)). What a peer had not read when it closed a connection is not
+  known here, and is not among them.
 - **An electorate route is a third kind of direct route** (2.44.0, [deprecations §227](../guide/deprecations.md)):
   a node's consensus listener opens a route to a proposer whose `Group`
   proposal of a verified electorate it admitted, in a group of at most `k` members (its fan-out), and holds at most `k` of them. An `Individual`
   frame to a peer that is only routed goes to that peer's writer alone only while the writer is connected; dialling or
-  backing off, it floods (counted in `electorate_route_floods` too) and the writer is handed its copy, as a pin's is.
+  backing off, it floods (counted in `electorate_route_floods` too) and the writer is made to redial, as a pin's is.
   Forwarding targets and pins keep §226's rule. A
   route is not a forwarding target: it carries only frames addressed to its peer, so relays never fan out to it, and
   forwarding stays unconditional. With `group_aware_forwarding` off routes carry nothing.

@@ -485,6 +485,9 @@ pub enum ForwardHint {
     Group(Arc<str>),
     /// Forward only to the named target peer.
     Individual(crate::node_id::NodeId),
+    /// [`Individual`](Self::Individual), for a request whose caller waits until this instant (monotonic nanoseconds): a
+    /// shard that has no route for it holds it no longer than that.
+    Request(crate::node_id::NodeId, u64),
 }
 
 /// Constructs a [`GossipUpdate`] for a locally-originated KV write or tombstone.

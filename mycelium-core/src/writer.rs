@@ -272,9 +272,28 @@ impl WriterTiming {
     }
 }
 
-/// The least time between two dials a frame addressed to the peer ([`addressed_frame`]) may cause while a writer backs off,
-/// and so the longest such a frame waits for one.
-const ADDRESSED_REDIAL_GAP: Duration = Duration::from_millis(100);
+/// While a writer backs off, a frame addressed to the peer ([`addressed_frame`]) may dial again after a gap: the first
+/// after a dial nothing answered, doubled by each further one, up to the most, and jittered as the backoff is. A peer that
+/// closes what it accepts is asked at the longest gap from the start, one that refuses the handshake later still
+/// (`gap_after`).
+const REDIAL_GAP_FIRST: Duration = Duration::from_millis(100);
+const REDIAL_GAP_MOST: Duration = Duration::from_secs(1);
+
+/// The least time between two warnings of one writer about dials that failed.
+const DIAL_WARN_EVERY_NS: u64 = 10_000_000_000;
+
+/// The gap after a failed dial, `next` holding the one an unanswered dial takes. A peer that answered and refused the
+/// handshake may be holding its one slot for this node's control lane, which gives it up within a yield tick: two ticks at
+/// least, so the writer is refused once (M1).
+fn gap_after(refused: bool, backoff: Duration, next: &mut Duration) -> Duration {
+    if refused {
+        let ticks = Duration::from_millis(2 * crate::control_lane::yield_tick_ms(backoff));
+        return ticks + jittered(ticks / 4);
+    }
+    let gap = *next;
+    *next = (gap * 2).min(REDIAL_GAP_MOST);
+    jittered(gap)
+}
 
 /// The connection a writer holds.
 type Conn = BufWriter<crate::stall::StallGuard<GossipStream>>;
@@ -294,23 +313,35 @@ async fn peer_closed(conn: &mut Option<Conn>) {
     }
 }
 
-/// [`peer_closed`], asked once without waiting for it.
+/// [`peer_closed`], asked without waiting for a peer that has not.
 ///
 /// The kernel is asked first: the runtime learns of a close only when it next polls the socket, and a frame can be in hand
-/// before that. Bytes ahead of the close (TLS) hide it from that question; then the runtime polls, and the stream is read.
+/// before that. Bytes ahead of the close hide it from that question, so they are read, with a turn for the runtime between
+/// tries, until the socket is empty or ended; [`CLOSE_LOOKS`] tries at most, for a peer that never stops sending.
 async fn is_closed_now(conn: &mut Option<Conn>) -> bool {
-    let Some(c) = conn.as_ref() else { return false };
-    let mut byte = [std::mem::MaybeUninit::uninit(); 1];
-    match socket2::SockRef::from(c.get_ref().get_ref().tcp()).peek(&mut byte) {
-        Ok(0) => return true,
-        Ok(_) => tokio::task::yield_now().await,
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => return false,
-        Err(_) => return true,
+    for _ in 0..CLOSE_LOOKS {
+        let Some(c) = conn.as_ref() else { return false };
+        let mut byte = [std::mem::MaybeUninit::uninit(); 1];
+        match socket2::SockRef::from(c.get_ref().get_ref().tcp()).peek(&mut byte) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => return false,
+            Err(_) => return true,
+        }
+        {
+            let closed = peer_closed(conn);
+            tokio::pin!(closed);
+            if std::future::poll_fn(|cx| std::task::Poll::Ready(closed.as_mut().poll(cx).is_ready())).await {
+                return true;
+            }
+        }
+        tokio::task::yield_now().await;
     }
-    let closed = peer_closed(conn);
-    tokio::pin!(closed);
-    std::future::poll_fn(|cx| std::task::Poll::Ready(closed.as_mut().poll(cx).is_ready())).await
+    false
 }
+
+/// How often [`is_closed_now`] looks behind bytes a peer has sent.
+const CLOSE_LOOKS: usize = 32;
 
 /// Returns a jittered backoff in `[backoff/2, backoff*3/2]`.
 fn jittered(backoff: Duration) -> Duration {
@@ -346,8 +377,8 @@ fn jittered(backoff: Duration) -> Duration {
 /// socket for the peer's close while it waits, and asks once more with a frame in hand: a closed connection is dropped,
 /// and the frame — which has not left — goes on a new one. The second connection in a row that ends sooner than `backoff`
 /// after it was made counts as a failed connect (a peer that accepts and closes is not redialled per frame). Nothing
-/// already written is ever sent again: the process that has gone may have acted on it. The last batch written before the
-/// close is counted apart ([`IndividualDrops::unconfirmed_at_close`](crate::bounds::IndividualDrops)).
+/// already written is ever sent again: the process that has gone may have acted on it. How much of it the peer read, the
+/// connection cannot say, so the close is counted and no frame is ([`TransportBounds::connections_closed_by_peer`](crate::bounds::TransportBounds)).
 ///
 /// `connected` is set while the task holds a connected socket (after the handshake, until the socket
 /// is dropped or the task exits) — what the control lane's rules read (B1, M1).
@@ -426,10 +457,14 @@ pub async fn run_peer_writer(
     let note_individual = |door: crate::bounds::IndividualDoor, n: usize| {
         if let Some(d) = timing.individual_drops.as_ref() { d.note(door, n, &peer); }
     };
+    let mut redial_gap = REDIAL_GAP_FIRST;
+    // Failed dials are warned about once in a while, with the frames dropped since the last warning.
+    let mut dial_warn = crate::bounds::WarnGate::default();
+    let mut dropped_unsaid = 0usize;
     // A dial failed with `$frame` in hand: that frame and everything queued behind it are dropped, so no frame waits out
     // one failure after another and reaches the peer long after a copy that flooded.
     macro_rules! drop_after_failed_dial {
-        ($frame:expr, $held:expr) => {{
+        ($frame:expr, $held:expr, $why:expr) => {{
             note_individual(crate::bounds::IndividualDoor::DialFailed, usize::from(individual_frame(&$frame)));
             let mut behind = 0;
             while let Some(f) = rx.try_recv_into(&mut $held) {
@@ -437,15 +472,19 @@ pub async fn run_peer_writer(
                 behind += usize::from(individual_frame(&f));
             }
             note_individual(crate::bounds::IndividualDoor::Backoff, behind);
+            dropped_unsaid += $held.len();
+            match dial_warn.admit(crate::sim_seam::mono_now_ns(), DIAL_WARN_EVERY_NS) {
+                Some(dials) => warn!("{}; {} frame(s) dropped since the last such warning, in {} failed dial(s)",
+                    $why, std::mem::take(&mut dropped_unsaid), dials + 1),
+                None => debug!("{}; {} frame(s) dropped", $why, $held.len()),
+            }
         }};
     }
     let mut conn: Option<Conn> = None;
-    // When the connection was made, and what the last batch written on it held (all frames, `Individual` ones).
     let mut connected_at: u64 = 0;
-    let mut last_batch = (0usize, 0usize);
     // Whether a connection that ended after `lived` counts as a failed connect: the second in a row that lasted less
     // than the backoff. The first is most often a peer that restarted soon after it connected, and is redialled at once;
-    // a peer that accepts and closes every time gets at most two dials a backoff.
+    // a peer that accepts and closes every time is dialled at the backoff's gaps.
     let mut quick_closes = 0u32;
     let mut closes_quickly = |lived: Duration| {
         quick_closes = if lived < backoff { quick_closes.saturating_add(1) } else { 0 };
@@ -460,9 +499,9 @@ pub async fn run_peer_writer(
     // Stores (fail_time, actual_backoff) where actual_backoff is jittered so
     // simultaneous reconnects after a partition don't all fire at the same instant.
     // (when it failed, how long to wait) — monotonic nanoseconds from the clock seam, so a replay
-    // reproduces a reconnect backoff instead of spending it. The flag: nothing answered the TCP connect, so the peer may
-    // be starting and a frame addressed to it may dial again (a peer that answers and refuses this node is left alone).
-    let mut last_fail: Option<(u64, Duration, bool)> = None;
+    // reproduces a reconnect backoff instead of spending it. Then the gap after
+    // which a frame addressed to the peer may dial all the same.
+    let mut last_fail: Option<(u64, Duration, Duration)> = None;
     // Idle eviction: track when we last took or wrote a frame (refreshed after every batch's write, #867). None = no
     // timeout configured.
     let idle_timeout = timing.idle;
@@ -552,10 +591,9 @@ pub async fn run_peer_writer(
             let lived = Duration::from_nanos(crate::sim_seam::mono_now_ns().saturating_sub(connected_at));
             debug!("{peer} closed the connection after {lived:?}");
             if lane.is_none() {
-                let (all, individual) = std::mem::take(&mut last_batch);
-                if let Some(d) = timing.individual_drops.as_ref() { d.note_unconfirmed(all, individual, &peer); }
+                if let Some(d) = timing.individual_drops.as_ref() { d.note_closed_by_peer(&peer); }
                 if closes_quickly(lived) {
-                    last_fail = Some((crate::sim_seam::mono_now_ns(), jittered(backoff), false));
+                    last_fail = Some((crate::sim_seam::mono_now_ns(), jittered(backoff), jittered(REDIAL_GAP_MOST)));
                     // Set before `connected` is cleared, as at a failed write (R2-M2).
                     backing_off.store(true, Ordering::Release);
                 }
@@ -630,13 +668,13 @@ pub async fn run_peer_writer(
         }
         idle_deadline = idle_from_now();
 
-        if let Some((fail_time, fail_backoff, unanswered)) = last_fail
+        if let Some((fail_time, fail_backoff, fail_gap)) = last_fail
             && crate::sim_seam::mono_since(fail_time) < fail_backoff {
                 // The backoff waits out a dead peer, and cannot tell one that has just restarted. A frame addressed to the
                 // peer — a request, a reply, an anti-entropy answer — has no one else to carry it, so it dials after a
-                // short gap; a write, which anti-entropy repairs, is dropped.
-                if unanswered && addressed_frame(&data) {
-                    let gap = ADDRESSED_REDIAL_GAP.min(fail_backoff).saturating_sub(crate::sim_seam::mono_since(fail_time));
+                // gap; a write, which anti-entropy repairs, is dropped.
+                if addressed_frame(&data) {
+                    let gap = fail_gap.min(fail_backoff).saturating_sub(crate::sim_seam::mono_since(fail_time));
                     if !gap.is_zero() {
                         let ms = u64::try_from(gap.as_millis()).unwrap_or(u64::MAX).saturating_add(1);
                         tokio::select! { biased;
@@ -647,7 +685,6 @@ pub async fn run_peer_writer(
                     }
                 } else {
                     count_never_left(1);
-                    note_individual(crate::bounds::IndividualDoor::Backoff, usize::from(individual_frame(&data)));
                     debug!("Dropping frame to {} during reconnect backoff", peer);
                     continue;
                 }
@@ -769,6 +806,7 @@ pub async fn run_peer_writer(
                     connected.set(true);
                     connected_at = crate::sim_seam::mono_now_ns();
                     last_fail = None;
+                    redial_gap = REDIAL_GAP_FIRST;
                     backing_off.store(false, Ordering::Release);
                     if let Some(l) = lane.as_ref() {
                         let ms = crate::sim_seam::mono_since(connect_started).as_millis() as u64;
@@ -787,15 +825,14 @@ pub async fn run_peer_writer(
                         warn!("Control lane: {e}; no lane to {peer} for the {} backoff", if refused { "refused" } else { "reconnect" });
                         break Stop::never_left(held, &data);
                     }
-                    last_fail = Some((crate::sim_seam::mono_now_ns(), jittered(backoff), !tcp_up.load(Ordering::Relaxed)));
+                    last_fail = Some((crate::sim_seam::mono_now_ns(), jittered(backoff), gap_after(tcp_up.load(Ordering::Relaxed), backoff, &mut redial_gap)));
                     backing_off.store(true, Ordering::Release);
                     // #867's review: idle counts from here, so a connect slower than the idle timeout does not end the
                     // writer at once and take its backoff with it.
                     idle_deadline = idle_from_now();
                     // Row 3 of #867's enumeration: the frame in hand never left.
                     count_never_left(1);
-                    drop_after_failed_dial!(data, held);
-                    warn!("{e}; 1 frame dropped");
+                    drop_after_failed_dial!(data, held, e);
                     continue;
                 }
                 Err(_) => {
@@ -807,12 +844,11 @@ pub async fn run_peer_writer(
                         warn!("Control lane connect to {peer} timed out after {:?}; no lane for the {} backoff", timing.connect, if refused { "refused" } else { "reconnect" });
                         break Stop::never_left(held, &data);
                     }
-                    last_fail = Some((crate::sim_seam::mono_now_ns(), jittered(backoff), !tcp_up.load(Ordering::Relaxed)));
+                    last_fail = Some((crate::sim_seam::mono_now_ns(), jittered(backoff), gap_after(tcp_up.load(Ordering::Relaxed), backoff, &mut redial_gap)));
                     backing_off.store(true, Ordering::Release);
                     idle_deadline = idle_from_now(); // as above (#867's review)
                     count_never_left(1); // as above (row 3)
-                    drop_after_failed_dial!(data, held);
-                    warn!("Connect to {} timed out after {:?} (handshake_timeout_ms); 1 frame dropped", peer, timing.connect);
+                    drop_after_failed_dial!(data, held, format_args!("Connect to {peer} timed out after {:?} (handshake_timeout_ms)", timing.connect));
                     continue;
                 }
             }
@@ -905,7 +941,6 @@ pub async fn run_peer_writer(
             note_individual(crate::bounds::IndividualDoor::FateUnknown, individual);
             break Stop::fate_unknown(held, unknown)
         };
-        last_batch = (unknown, individual);
 
         if let Err(stalled) = written {
             if stalled {
@@ -940,9 +975,8 @@ pub async fn run_peer_writer(
             // queued behind it is taken during the backoff and dropped there (row 2).
             count_fate_unknown(unknown);
             note_individual(crate::bounds::IndividualDoor::FateUnknown, individual);
-            last_batch = (0, 0);
             if backs_off {
-                last_fail = Some((crate::sim_seam::mono_now_ns(), jittered(backoff), false));
+                last_fail = Some((crate::sim_seam::mono_now_ns(), jittered(backoff), jittered(REDIAL_GAP_MOST)));
             }
             warn!("Write to {} failed; {} frame(s) of the batch may or may not have arrived (fate unknown), and {} queued \
                    frame(s) {}", peer, unknown, rx.len(),
@@ -2479,7 +2513,7 @@ mod tests {
 
     /// **#746: a frame in hand when the peer has gone is written on a new connection, and nothing already written is
     /// sent again.** The peer takes one frame and closes; the next frame must arrive on the connection after, alone. The
-    /// frame of the closed connection is counted unconfirmed, by its kind too, and nothing is counted dropped.
+    /// close is counted; no frame is, since the peer read this one.
     #[tokio::test]
     async fn a_frame_for_a_peer_that_went_away_goes_on_a_new_connection() {
         let (l, peer) = listening().await;
@@ -2495,7 +2529,8 @@ mod tests {
         let (mut s, _) = within("LOST: the frame went into the closed connection", l.accept()).await.unwrap();
         assert_eq!(next_frame(&mut s).await, Some(second), "the frame in hand, and not the one already written");
         assert_eq!(w.dropped.load(Ordering::SeqCst), 0);
-        assert_eq!((b.individual_drops.unconfirmed_at_close(), b.individual_drops.at(crate::bounds::IndividualDoor::Unconfirmed)), (1, 1));
+        assert_eq!(b.individual_drops.closed_by_peer(), 1);
+        assert!(crate::bounds::IndividualDoor::ALL.iter().all(|d| b.individual_drops.at(*d) == 0), "nothing was dropped here");
         let _ = w.sd.send(true);
     }
 
@@ -2538,7 +2573,30 @@ mod tests {
         assert_eq!((b.individual_drops.at(FateUnknown), b.individual_drops.at(Oversize)), (1, 1));
     }
 
-    /// **A peer that accepts and closes is not redialled for every frame**: two dials, then the backoff.
+    /// **The same when the peer sent bytes before it closed**, which hide the close from a look at the socket's next byte.
+    #[tokio::test]
+    async fn a_close_behind_unread_bytes_is_seen_too() {
+        for _ in 0..20 {
+            let (l, peer) = listening().await;
+            let (_b, t) = counted(Duration::ZERO);
+            let w = writer(&peer, Duration::from_secs(60), &t);
+            let _ = w.tx.try_send_counted("t", individual_signal(1));
+            let (mut s, _) = within("the first dial", l.accept()).await.unwrap();
+            assert!(next_frame(&mut s).await.is_some());
+            reaches("the first frame is written", || w.unsent.get() == 0).await;
+            // Written and closed without a turn for the writer between, then the frame: it is in hand before the runtime
+            // has told the writer of either.
+            assert!(s.try_write(b"bytes").is_ok());
+            drop(s);
+            let _ = w.tx.try_send_counted("t", individual_signal(2));
+            let (mut s, _) = within("LOST: the frame went into the closed connection", l.accept()).await.unwrap();
+            assert_eq!(next_frame(&mut s).await, Some(individual_signal(2)));
+            let _ = w.sd.send(true);
+        }
+    }
+
+    /// **A peer that accepts and closes is not redialled for every frame, nor left for a whole backoff**: two dials, then
+    /// one about a second.
     #[tokio::test]
     async fn a_peer_that_accepts_and_closes_is_backed_off() {
         let (l, peer) = listening().await;
@@ -2554,9 +2612,15 @@ mod tests {
             let _ = w.tx.try_send_counted("t", individual_signal(1));
             backing_off()
         }).await;
-        for _ in 0..10 { let _ = w.tx.try_send_counted("t", individual_signal(1)); }
-        reaches("the frames are taken", || w.unsent.get() == 0).await;
-        assert_eq!(accepted.load(Ordering::SeqCst), 2, "STORM: a dial for each frame");
+        let before = accepted.load(Ordering::SeqCst);
+        let began = crate::sim_seam::mono_now_ns();
+        for _ in 0..3 {
+            let _ = w.tx.try_send_counted("t", individual_signal(1));
+            reaches("the frame is taken", || w.unsent.get() == 0).await;
+        }
+        assert!(accepted.load(Ordering::SeqCst) > before, "LEFT: no frame asked again within the backoff");
+        // Three frames, each after a gap of at least half a second.
+        assert!(crate::sim_seam::mono_since(began) >= Duration::from_millis(1_400), "STORM: a dial for each frame");
         let _ = w.sd.send(true);
     }
 
@@ -2586,14 +2650,16 @@ mod tests {
         assert!((2..=3).contains(&refused), "one dial for a burst, or two if it was split: {refused}");
         assert_eq!(b.individual_drops.at(crate::bounds::IndividualDoor::DialFailed), refused - 1);
         assert_eq!(b.individual_drops.at(crate::bounds::IndividualDoor::Backoff), 8 - (refused - 1), "the rest, by name");
-        // One at a time: a dial for each, no more than one a gap.
+        // One at a time: a dial for each, after gaps that double (each at least half of 200, 400, 800 and 1000 ms) and end
+        // at the most.
         let began = crate::sim_seam::mono_now_ns();
         for n in 0..4 {
             let _ = w.tx.try_send_counted("t", individual_signal(n));
             reaches("the frame is taken", || w.unsent.get() == 0).await;
         }
         assert_eq!(dials.load(Ordering::SeqCst), refused + 4);
-        assert!(crate::sim_seam::mono_since(began) >= Duration::from_millis(300), "STORM: four dials without a gap between them");
+        let took = crate::sim_seam::mono_since(began);
+        assert!(took >= Duration::from_millis(1_100), "STORM: four dials in {took:?}, the gaps between them did not grow");
         let sock = tokio::net::TcpSocket::new_v4().unwrap();
         sock.set_reuseaddr(true).unwrap();
         sock.bind(addr).unwrap();
@@ -2603,6 +2669,64 @@ mod tests {
         let (mut s, _) = within("LOST: dropped in the backoff of a peer that is back", l.accept()).await.unwrap();
         assert_eq!(next_frame(&mut s).await, Some(answer));
         TEST_DIALS.pin().remove(&key);
+        let _ = w.sd.send(true);
+    }
+
+    /// The gaps a writer asks a silent peer at double from 100 ms to a second; a refused handshake leaves the control lane two
+    /// yield ticks. Jitter moves each by half at most.
+    #[test]
+    fn the_gap_between_dials_grows_to_a_second_and_a_refusal_waits_for_the_lane() {
+        let backoff = Duration::from_secs(5);
+        let mut next = REDIAL_GAP_FIRST;
+        for want in [100, 200, 400, 800, 1_000, 1_000] {
+            let gap = gap_after(false, backoff, &mut next).as_millis();
+            assert!((want / 2..=want * 3 / 2).contains(&gap), "{gap} ms, about {want} expected");
+        }
+        for secs in [1, 5, 300] {
+            let backoff = Duration::from_secs(secs);
+            let tick = Duration::from_millis(crate::control_lane::yield_tick_ms(backoff));
+            assert!(gap_after(true, backoff, &mut next) >= 2 * tick, "TWICE: a refused writer dials before the lane has yielded");
+        }
+    }
+
+    /// **A dead peer's failed dials are warned about once, with the frames dropped; the rest is counted.** Seven dials fail
+    /// within the interval, one warning is given, and `dropped_frames` holds them all.
+    #[tokio::test]
+    async fn a_dead_peers_failed_dials_are_warned_about_once() {
+        use std::sync::Mutex;
+        struct Count(Arc<Mutex<Vec<String>>>);
+        struct Text(String);
+        impl tracing::field::Visit for Text {
+            fn record_debug(&mut self, _: &tracing::field::Field, v: &dyn std::fmt::Debug) { self.0.push_str(&format!("{v:?} ")); }
+        }
+        impl tracing::Subscriber for Count {
+            fn enabled(&self, m: &tracing::Metadata<'_>) -> bool { *m.level() == tracing::Level::WARN }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id { tracing::span::Id::from_u64(1) }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, e: &tracing::Event<'_>) {
+                let mut t = Text(String::new());
+                e.record(&mut t);
+                self.0.lock().unwrap().push(t.0);
+            }
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+        let said = Arc::new(Mutex::new(Vec::new()));
+        // The test's runtime has one thread, so the writer's task warns under it too.
+        let _here = tracing::subscriber::set_default(Count(Arc::clone(&said)));
+        let (l, peer) = listening().await;
+        drop(l);
+        let (_b, t) = counted(Duration::ZERO);
+        let w = writer(&peer, Duration::from_millis(10), &t);
+        for n in 0..7 {
+            let _ = w.tx.try_send_counted("t", individual_signal(n));
+            reaches("the frame is taken", || w.unsent.get() == 0).await;
+        }
+        let said: Vec<_> = said.lock().unwrap().iter().filter(|m| m.contains("failed dial(s)")).cloned().collect();
+        assert_eq!(said.len(), 1, "FLOOD: {said:?}");
+        assert!(said[0].contains("1 frame(s) dropped"), "{said:?}");
+        assert_eq!(w.dropped.load(Ordering::SeqCst), 7);
         let _ = w.sd.send(true);
     }
 

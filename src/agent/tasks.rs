@@ -319,10 +319,15 @@ pub(super) async fn run_gossip_shard(
     };
     let mut individual: bool;
     let mut hand_offs: usize;
+    // How many of them a writer took.
+    let taken = std::cell::Cell::new(0usize);
     // This node's own `Individual` frames that no peer could be handed to ([`Parked`]), and those to route again.
     let mut parked = Parked::default();
     let mut again: std::collections::VecDeque<ParkedFrame> = std::collections::VecDeque::new();
     let mut peer_list_open = true;
+    // What a writer that is backing off is handed when relays carry the frame: something to redial for, which changes
+    // nothing at a peer that knows this node.
+    let redial = mycelium_core::codec::wire_to_bytes(&WireMessage::Ping { sender: self_id.clone(), known_peers: Vec::new() });
 
     // The writer for `peer`: `get_or_spawn_writer`, or in a test the hook's answer (`TEST_WRITER_FOR`).
     macro_rules! writer_for {
@@ -373,6 +378,7 @@ pub(super) async fn run_gossip_shard(
             };
             match tx.try_send_counted(&stream, $data.clone()) {
                 mycelium_core::sim_seam::ChanVerdict::Sent => {
+                    taken.set(taken.get() + 1);
                     #[cfg(all(test, feature = "consensus"))]
                     if let Some((t, l)) = &tally_label { t.count(l); }
                 }
@@ -395,6 +401,7 @@ pub(super) async fn run_gossip_shard(
                     // channel, and the trace orders the two.
                     match new_tx.try_send_counted(&stream, $data.clone()) {
                         mycelium_core::sim_seam::ChanVerdict::Sent => {
+                            taken.set(taken.get() + 1);
                             #[cfg(all(test, feature = "consensus"))]
                             if let Some((t, l)) = &tally_label { t.count(l); }
                         }
@@ -483,17 +490,29 @@ pub(super) async fn run_gossip_shard(
         }};
     }
 
+    // Gives `peer`'s writer something to redial for, if nothing waits in its queue already.
+    macro_rules! nudge {
+        ($peer:expr) => {{
+            let peer: &NodeId = $peer;
+            if let Some(tx) = writer_for!(peer)
+                && tx.capacity() == tx.max_capacity()
+            {
+                let _ = tx.try_send_counted(&writer_stream("redial", peer), redial.clone());
+            }
+        }};
+    }
+
     // An `Individual` frame that had no peer to go to (none was tried). This node's own waits for the forwarding set to
     // change; another node's ends here, and is counted.
     macro_rules! settle {
-        ($data:expr, $sender_hash:expr, $hint:expr, $since:expr) => {
+        ($data:expr, $sender_hash:expr, $hint:expr, $since:expr, $until:expr) => {
             if hand_offs == 0
                 && let ForwardHint::Individual(target) = &$hint
                 && target.id_hash() != $sender_hash
             {
                 if $sender_hash != self_id.id_hash() {
                     note_individual(IndividualDoor::RelayNoRoute, target);
-                } else if !parked.park(ParkedFrame { data: $data.clone(), sender_hash: $sender_hash, hint: $hint.clone(), since: $since }) {
+                } else if !parked.park(ParkedFrame { data: $data.clone(), sender_hash: $sender_hash, hint: $hint.clone(), since: $since, until: $until }) {
                     note_individual(IndividualDoor::NoRoute, target);
                 }
             }
@@ -507,16 +526,28 @@ pub(super) async fn run_gossip_shard(
             result = async {
                 match retried {
                     Some(f) => Some((f, unsent.held_none())),
-                    None => gossip_rx.recv().await.map(|((data, sender_hash, hint), held)| (ParkedFrame { data, sender_hash, hint, since: None }, held)),
+                    None => gossip_rx.recv().await.map(|((data, sender_hash, hint), held)| {
+                        let (hint, until) = match hint {
+                            ForwardHint::Request(target, until) => (ForwardHint::Individual(target), Some(until)),
+                            hint => (hint, None),
+                        };
+                        (ParkedFrame { data, sender_hash, hint, since: None, until }, held)
+                    }),
                 }
             } => {
                 // `_held` keeps this frame counted until its handling ends — after each writer it is
                 // handed to has counted its own copy — so the outbound count never reads zero while
                 // the frame is between this queue and a writer's (`mycelium_core::outbound`).
-                let (ParkedFrame { data, sender_hash, hint, since }, _held) = match result {
+                let (frame, _held) = match result {
                     Some(u) => u,
                     None => break,
                 };
+                // Held too long already, whether its time ended in the wait or just before this change of the set.
+                if frame.since.is_some() && frame.left_ms() == 0 {
+                    if let ForwardHint::Individual(target) = &frame.hint { note_individual(IndividualDoor::NoRoute, target); }
+                    continue;
+                }
+                let ParkedFrame { data, sender_hash, hint, since, until } = frame;
                 #[cfg(test)]
                 {
                     let pause = TEST_SHARD_PAUSE_MS.pin().get(&self_id.to_string()).copied();
@@ -535,6 +566,7 @@ pub(super) async fn run_gossip_shard(
 
                 individual = matches!(hint, ForwardHint::Individual(_));
                 hand_offs = 0;
+                taken.set(0);
 
                 if peer_list_rx.has_changed().unwrap_or(false) {
                     take_peer_list!();
@@ -579,7 +611,7 @@ pub(super) async fn run_gossip_shard(
                             send_to_peer!(target, data);
                         }
                     }
-                    settle!(data, sender_hash, hint, since);
+                    settle!(data, sender_hash, hint, since, until);
                     continue;
                 }
 
@@ -623,15 +655,10 @@ pub(super) async fn run_gossip_shard(
                                     send_to_peer!(target, data);
                                 } else if is_target || pinned || routed {
                                     // A direct route whose writer is backing off (or, for a peer that is only
-                                    // routed, not connected): flood, as below, counted as a fallback. A forwarding target is in the flood; a pin or an
-                                    // electorate route outside it is handed its copy too, last (the macro's
-                                    // `continue` on a missing writer must not cut the flood short), so its
-                                    // writer redials once its backoff ends — a writer dials only when it
-                                    // takes a frame, and a backing-off data writer does not idle out (§226).
-                                    // In the backoff it drops that copy, counted in `dropped_frames` (which
-                                    // then overstates loss: the relays carry the frame), and the relays carry
-                                    // the frame; a copy that arrives after the relayed one is dropped by the
-                                    // target's seen-set.
+                                    // routed, not connected): flood, as below, counted as a fallback. The
+                                    // writer of a target, a pin or this node's own route is then given something to
+                                    // redial for: a writer dials only when it takes a frame, and a backing-off data
+                                    // writer does not idle out (§226).
                                     let c = individual_flood_fallbacks.fetch_add(1, Ordering::Relaxed);
                                     if routed { electorate_routes.note_flood(); }
                                     if c == 0 || c.is_multiple_of(256) {
@@ -639,10 +666,13 @@ pub(super) async fn run_gossip_shard(
                                             "Individual-scoped frame's direct route is in its reconnect backoff; \
                                              flooding via relay");
                                     }
-                                    for peer in targets.iter().filter(|p| p.id_hash() != sender_hash) {
+                                    // The target's own writer comes last: it needs a frame to redial for, and the frame itself
+                                    // only if no relay took it. A relay's copy may reach the target's present process
+                                    // before this node's dial reaches the next one, which would run it again.
+                                    for peer in targets.iter().filter(|p| p.id_hash() != sender_hash && *p != target) {
                                         send_to_peer!(peer, data);
                                     }
-                                    // A pin's writer is handed the copy on every node (§226). A route's only at the
+                                    // A target's or a pin's writer redials on every node (§226). A route's only at the
                                     // frame's originator (lead's decision, PR 3b's Undialable cell): a relay holding
                                     // a route to the target added a copy per relayed frame, about 255 sends per
                                     // remote frame against 221 without routes. The originator's own frames still
@@ -651,17 +681,17 @@ pub(super) async fn run_gossip_shard(
                                     // frame forged with `sender = self` only restores the one copy per frame a
                                     // relay handed before this rule, with no amplification.
                                     let originated = sender_hash == self_id.id_hash();
-                                    if (pinned || (routed && originated)) && !is_target {
+                                    if is_target || pinned || (routed && originated) {
                                         // The measurement's count of this rule (PR 3b's Undialable cell): each copy
                                         // handed to a peer that is only routed, labelled by whether this node
                                         // originated the frame — a relayed one, which the rule forbids, would show.
                                         #[cfg(all(test, feature = "consensus"))]
-                                        if routed && !pinned
+                                        if routed && !pinned && !is_target
                                             && let Some((t, l)) = &tally_label
                                         {
                                             t.count(&format!("copy|{}|{l}", if originated { "originated" } else { "relayed" }));
                                         }
-                                        send_to_peer!(target, data);
+                                        if taken.get() == 0 { send_to_peer!(target, data); } else { nudge!(target); }
                                     }
                                 } else {
                                     // No direct route: fall back to unconditional
@@ -688,6 +718,8 @@ pub(super) async fn run_gossip_shard(
                                 }
                             }
                         }
+                        // Taken as `Individual` where the frame was received.
+                        ForwardHint::Request(..) => {}
                         ForwardHint::Group(name) => {
                             // Acquire: pairs with Release in store.rs grp_generation.fetch_add.
                             // Ensures that a new gen value is only observed after the grp/ KV
@@ -748,16 +780,16 @@ pub(super) async fn run_gossip_shard(
                         }
                     }
                 }
-                settle!(data, sender_hash, hint, since);
+                settle!(data, sender_hash, hint, since, until);
             }
             // Parked frames wait for the forwarding set to change…
-            changed = peer_list_rx.changed(), if peer_list_open && parked.oldest_left_ms().is_some() => match changed {
+            changed = peer_list_rx.changed(), if peer_list_open && parked.first_left_ms().is_some() => match changed {
                 Ok(()) => take_peer_list!(),
                 Err(_) => peer_list_open = false,
             },
-            // …or for the oldest one's time to end.
-            _ = mycelium_core::sim_seam::sleep_ms("gossip/parked", parked.oldest_left_ms().unwrap_or(0)),
-                if parked.oldest_left_ms().is_some() =>
+            // …or for the first of their times to end.
+            _ = mycelium_core::sim_seam::sleep_ms("gossip/parked", parked.first_left_ms().unwrap_or(0)),
+                if parked.first_left_ms().is_some() =>
             {
                 for f in parked.take_expired() {
                     if let ForwardHint::Individual(target) = &f.hint { note_individual(IndividualDoor::NoRoute, target); }
@@ -1007,8 +1039,6 @@ pub(super) struct HealthMonitorContext {
     /// The node's outbound count, which the pings and state requests this monitor sends raise.
     pub(super) unsent:          mycelium_core::outbound::Unsent,
     pub(super) signal_handlers: Arc<SignalHandlers>,
-    /// Its count of anti-entropy replies says whether a round of pulls was answered.
-    pub(super) transport_bounds: Arc<mycelium_core::bounds::TransportBounds>,
     // policy knobs
     pub(super) interval_secs:            u64,
     pub(super) backoff:                  Duration,
@@ -1034,7 +1064,7 @@ pub(super) struct HealthMonitorContext {
 pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
     let HealthMonitorContext {
         node_id, bootstrap_peers, peers, peer_writers, control_lane, peer_list_tx, hlc, kv_state, hash_acc,
-        dropped_frames, unsent, signal_handlers, transport_bounds, interval_secs, backoff, idle_timeout,
+        dropped_frames, unsent, signal_handlers, interval_secs, backoff, idle_timeout,
         peer_eviction_intervals, ping_peer_sample_size, max_active_connections, gossip_fanout,
         swim_enabled, health_check_max_jitter, signal_window_secs, shutdown_tx, hot,
         health_monitor_alive, depin_rounds, electorate_routes, tls,
@@ -1131,13 +1161,11 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
     // divergence). The resync cooldown reuses the liveness window: re-sync a forwarding member
     // about once per it.
     let mut last_anti_entropy: AHashMap<NodeId, Instant> = AHashMap::new();
-    // The members the last round pulled from, and how many replies this node had received before it. A pull is queued, not
-    // answered: a node that has just restarted asks peers that have not yet learned it is back, and they ignore it.
-    let mut last_round: Option<(u64, Vec<NodeId>)> = None;
     let resync_cooldown =
         Duration::from_secs(interval_secs.saturating_mul(peer_eviction_intervals).max(1));
     // Without SWIM (#927; #937's review): one periodic pull per window, from the forwarding members in turn. The
-    // window starts at the startup pull above; `resync_turn` is the member pulled last.
+    // window starts at the startup pull above; `resync_turn` is the member pulled last (with SWIM, in a tick with no pull
+    // due).
     let mut last_periodic_pull: Instant = mycelium_core::sim_seam::mono_instant();
     let mut resync_turn: Option<NodeId> = None;
 
@@ -1328,11 +1356,9 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                 // Reconcile draws from every member, so it may have picked the shuffled one again — always, in a fleet no
                 // larger than the fan-out — and then its link stays: closing it cost a healthy connection, with any request
                 // or reply its writer held, and opened it again (#990).
-                // It is pulled from again either way: in such a fleet that is one member a tick, which repairs a dropped
-                // write sooner than the window does.
-                if let Some(v) = &shuffled_out { last_anti_entropy.remove(v); }
                 if let Some(v) = shuffled_out.filter(|v| !cached_ping_targets.contains(v)) {
                     ping_sender_cache.remove(&v);
+                    last_anti_entropy.remove(&v);
                     retire_links(&peer_writers, &control_lane, &v, idle_timeout.connect);
                 }
                 // Publish the bounded active set to the gossip shards: it is BOTH the ping
@@ -1375,22 +1401,32 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                 // so the bound is about one window per answered pull from a member that holds the value.
                 let now = mycelium_core::sim_seam::mono_instant();
                 if swim_enabled {
-                    // A round nobody answered is due again now, not a window later.
-                    let answers = transport_bounds.state_responses.load(Ordering::Relaxed);
-                    if let Some((before, asked)) = last_round.take()
-                        && answers == before
-                    {
-                        for p in &asked { last_anti_entropy.remove(p); }
-                    }
-                    let due_peers: Vec<&NodeId> = cached_ping_targets.iter()
+                    let mut due_peers: Vec<&NodeId> = cached_ping_targets.iter()
                         .filter(|peer| last_anti_entropy
                             .get(*peer)
                             .is_none_or(|t| mycelium_core::sim_seam::mono_span(t, &now) >= resync_cooldown))
                         .collect();
+                    // With no pull due, one member is asked all the same, in turn: every tick pulls from someone. A pull is
+                    // queued, not answered — a node that has just restarted asks peers that have not yet learned it is
+                    // back, and they ignore it — so counting it as made and waiting out the window left such a node
+                    // without the fleet's state for 30 to 40 s. It also bounds the repair of a dropped write by the ticks
+                    // it takes to come round, as the shuffle's churn did by accident while it re-opened a link each tick.
+                    if due_peers.is_empty() {
+                        let members = || cached_ping_targets.iter().filter(|p| current_peer_set.contains(*p));
+                        let turn = match resync_turn.as_ref() {
+                            Some(last) => next_in_turn(members(), Some(last)),
+                            None => {
+                                let n = members().count();
+                                (n > 0).then(|| mycelium_core::sim_seam::rng_usize_below(SELECT_STREAM, n))
+                                    .and_then(|offset| first_turn(members(), offset))
+                            }
+                        };
+                        resync_turn = turn.cloned();
+                        due_peers.extend(turn);
+                    }
                     // One digest per tick (not per peer) — a full store scan amortised
                     // across every due peer; the Merkle delta keeps each response small.
                     if !due_peers.is_empty() {
-                        last_round = Some((answers, due_peers.iter().map(|p| (*p).clone()).collect()));
                         let digest = crate::store::store_bucket_hashes(&kv_state);
                         for peer in due_peers {
                             request_state(peer, &peer_writers, hot.writer_depth(), backoff,
@@ -2382,7 +2418,9 @@ mod shard_drop_tests {
         s.settle_and_stop().await;
     }
 
-    /// **A held frame no route appears for is counted `no_route` when its time ends**, not only when the node stops.
+    /// **A held frame no route appears for is counted `no_route` when its time ends**, not only when the node stops, and
+    /// its time runs from when it was first held: a change of the forwarding set that brings no route does not start it
+    /// again.
     #[tokio::test]
     async fn a_held_frame_past_its_time_is_counted() {
         let target = NodeId::new("127.0.0.1", 15_783).unwrap();
@@ -2390,12 +2428,84 @@ mod shard_drop_tests {
         s.txs.try_send_counted(0, "t", (Bytes::from_static(b"frame"), own_hash(), ForwardHint::Individual(target)));
         settled(&s).await;
         assert_eq!(s.lost.at(super::IndividualDoor::NoRoute), 0, "held at first");
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(crate::agent::parked::PARKED_MS) + Duration::from_secs(30);
+        let began = tokio::time::Instant::now();
+        let held = Duration::from_millis(crate::agent::parked::PARKED_MS);
+        while began.elapsed() < held * 7 / 10 { tokio::time::sleep(Duration::from_millis(20)).await; }
+        s._peers.send(Arc::from(Vec::new())).unwrap();
+        let deadline = began + held + Duration::from_secs(30);
         while s.lost.at(super::IndividualDoor::NoRoute) == 0 {
             assert!(tokio::time::Instant::now() < deadline, "SILENT: the held frame was never counted");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        assert!(began.elapsed() < held * 15 / 10, "AGAIN: its time started over when it was held again: {:?}", began.elapsed());
         s.settle_and_stop().await;
+    }
+
+    /// **What is still held when the shard stops is counted.**
+    #[tokio::test]
+    async fn frames_held_when_the_shard_stops_are_counted() {
+        let target = NodeId::new("127.0.0.1", 15_786).unwrap();
+        let s = shard_with(vec![], &[], 0, false);
+        for _ in 0..3 {
+            s.txs.try_send_counted(0, "t", (Bytes::from_static(b"frame"), own_hash(), ForwardHint::Individual(target.clone())));
+        }
+        settled(&s).await;
+        let lost = Arc::clone(&s.lost);
+        assert_eq!(lost.at(super::IndividualDoor::NoRoute), 0);
+        s.settle_and_stop().await;
+        assert_eq!(lost.at(super::IndividualDoor::NoRoute), 3, "SILENT: frames held at the stop");
+    }
+
+    /// **A request is held only while its caller waits.** Two requests with no route, one whose caller waits a moment and
+    /// one a minute; the route appears after the first caller has gone, and only the second request is sent.
+    #[tokio::test]
+    async fn a_request_whose_caller_has_gone_is_not_sent_when_a_route_appears() {
+        let target = NodeId::new("127.0.0.1", 15_787).unwrap();
+        let (_ht, mut at_target, _) = tap(&target);
+        let s = shard_with(vec![], &[], 0, false);
+        let now = mycelium_core::sim_seam::mono_now_ns();
+        for (frame, waits_ms) in [(&b"gone"[..], 50u64), (&b"waits"[..], 60_000)] {
+            s.txs.try_send_counted(0, "t", (Bytes::from_static(frame), own_hash(), ForwardHint::Request(target.clone(), now + waits_ms * 1_000_000)));
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        while s.lost.at(super::IndividualDoor::NoRoute) == 0 {
+            assert!(tokio::time::Instant::now() < deadline, "HELD: past its caller");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        s._peers.send(Arc::from(vec![target.clone()])).unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(30), at_target.recv()).await.expect("the request still awaited is sent");
+        assert_eq!(got.as_deref(), Some(&b"waits"[..]));
+        settled(&s).await;
+        assert_eq!(copies(&mut at_target), 0);
+        s.settle_and_stop().await;
+    }
+
+    /// **A writer that is backing off is handed the frame only when no relay took it** (#1187's review: a request run by a
+    /// peer's old process, by a relay, and again by its new one, by this node's late dial). With a relay the target's
+    /// writer gets a `Ping`, which makes it redial; alone, or with the relay's queue full, the frame itself. A target and a
+    /// pin alike.
+    #[tokio::test]
+    async fn a_backing_off_writer_gets_the_frame_only_when_no_relay_took_it() {
+        let (relay, target) = (NodeId::new("127.0.0.1", 15_788).unwrap(), NodeId::new("127.0.0.1", 15_789).unwrap());
+        for (relayed, pin) in [(true, false), (true, true), (false, false), (false, true)] {
+            let (full, _full_rx) = mpsc::channel(1);
+            let full = WriterTx::new(full, Unsent::default());
+            assert_eq!(full.try_send_counted("t", Bytes::from_static(b"x")), mycelium_core::sim_seam::ChanVerdict::Sent);
+            let (_hr, mut at_relay, relay_tx) = tap(&relay);
+            let _hf = (!relayed).then(|| hook(&relay, move || Some(full.clone())));
+            let (_ht, mut at_target, target_tx) = tap(&target);
+            let boot = if pin { vec![relay.clone()] } else { vec![relay.clone(), target.clone()] };
+            let pins: &[NodeId] = if pin { std::slice::from_ref(&target) } else { &[] };
+            let s = shard_with(boot, pins, 0, false);
+            entry(&s.writers, &target, W::BackingOff, &target_tx);
+            individual(&s, &target);
+            s.settle_and_stop().await;
+            let got = at_target.try_recv().expect("the writer is given something to redial for");
+            let is_ping = matches!(mycelium_core::codec::decode_wire(&got), Ok(super::WireMessage::Ping { .. }));
+            assert_eq!((is_ping, got.as_ref() == b"frame"), (relayed, !relayed), "relayed {relayed}, pin {pin}: {got:?}");
+            assert_eq!(copies(&mut at_relay), usize::from(relayed));
+            drop(relay_tx);
+        }
     }
 
     /// **An Individual frame a full writer queue refuses is counted by name**, beside `dropped_frames`.

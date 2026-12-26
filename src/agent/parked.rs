@@ -6,11 +6,12 @@
 //! route and no other copy, and used to be dropped at once. It waits here instead, and is routed again, by the same
 //! rules, when the forwarding set changes.
 //!
-//! **Only a frame this node originated, and handed to no one, is held**: no copy of it exists anywhere else, so routing
-//! it later is its first sending and cannot run a request twice. A relayed frame is not held, since another relay may
-//! have delivered it. Nor does the node dial the address the frame names: a request's sender is not authenticated, and
+//! **A request is held only while its caller waits** ([`ForwardHint::Request`]): sent later, it would run for nobody.
+//!
+//! **Only a frame this node originated, and handed to no one, is held.** Routed later, it is sent for the first time. A
+//! relayed frame is not held, since another relay may have delivered it, to a process that has since restarted. Nor does the node dial the address the frame names: a request's sender is not authenticated, and
 //! a reply must not make this node connect to an address of a forger's choosing. The bounds are [`PARKED_MAX`],
-//! [`PARKED_MAX_BYTES`] and [`PARKED_MS`], per shard; a frame past one is counted `no_route`.
+//! [`PARKED_MAX_BYTES`] and [`PARKED_MS`], per shard; a frame past one, or past its caller, is counted `no_route`.
 
 use crate::framing::ForwardHint;
 use bytes::Bytes;
@@ -30,6 +31,18 @@ pub(super) struct ParkedFrame {
     pub(super) hint:        ForwardHint,
     /// Monotonic nanoseconds; kept when the frame is parked again, so it is held for [`PARKED_MS`] in all.
     pub(super) since:       Option<u64>,
+    /// The instant a request's caller stops waiting.
+    pub(super) until:       Option<u64>,
+}
+
+impl ParkedFrame {
+    /// Time left before it may no longer be sent. A frame never parked, with no caller, has all of it.
+    pub(super) fn left_ms(&self) -> u64 {
+        let ends = self.since.map(|s| s.saturating_add(PARKED_MS * 1_000_000)).into_iter().chain(self.until).min();
+        let now = mycelium_core::sim_seam::mono_now_ns();
+        // Rounded up: a wait for the time left must not end before it.
+        ends.map_or(PARKED_MS, |e| e.saturating_sub(now).div_ceil(1_000_000))
+    }
 }
 
 /// The frames one shard holds, oldest first.
@@ -51,20 +64,17 @@ impl Parked {
         true
     }
 
-    /// Time left to the oldest frame, or `None` with none held.
-    pub(super) fn oldest_left_ms(&self) -> Option<u64> {
-        self.frames.front().map(left_ms)
+    /// Time left to the frame whose time ends first, or `None` with none held.
+    pub(super) fn first_left_ms(&self) -> Option<u64> {
+        self.frames.iter().map(ParkedFrame::left_ms).min()
     }
 
     /// Takes the frames whose time has ended.
     pub(super) fn take_expired(&mut self) -> Vec<ParkedFrame> {
-        let mut out = Vec::new();
-        while self.frames.front().is_some_and(|f| left_ms(f) == 0) {
-            let Some(f) = self.frames.pop_front() else { break };
-            self.bytes -= f.data.len();
-            out.push(f);
-        }
-        out
+        let (ended, kept): (Vec<_>, Vec<_>) = self.take_all().into_iter().partition(|f| f.left_ms() == 0);
+        self.bytes = kept.iter().map(|f| f.data.len()).sum();
+        self.frames = kept.into();
+        ended
     }
 
     /// Takes every frame.
@@ -74,17 +84,12 @@ impl Parked {
     }
 }
 
-fn left_ms(f: &ParkedFrame) -> u64 {
-    let held = mycelium_core::sim_seam::mono_since(f.since.unwrap_or(0)).as_millis();
-    PARKED_MS.saturating_sub(u64::try_from(held).unwrap_or(u64::MAX))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn frame(len: usize, since: Option<u64>) -> ParkedFrame {
-        ParkedFrame { data: Bytes::from(vec![0; len]), sender_hash: 1, hint: ForwardHint::All, since }
+        ParkedFrame { data: Bytes::from(vec![0; len]), sender_hash: 1, hint: ForwardHint::All, since, until: None }
     }
 
     #[test]
@@ -106,7 +111,7 @@ mod tests {
     #[test]
     fn a_frame_parked_again_keeps_its_first_time() {
         let mut p = Parked::default();
-        assert!(p.oldest_left_ms().is_none());
+        assert!(p.first_left_ms().is_none());
         assert!(p.park(frame(1, None)));
         assert!(p.take_expired().is_empty(), "a fresh frame has time left");
         let mut f = p.take_all().pop_front().unwrap();
@@ -115,5 +120,19 @@ mod tests {
         f.since = first;
         assert!(p.park(f));
         assert_eq!(p.take_all().pop_front().unwrap().since, first);
+    }
+
+    #[test]
+    fn a_request_is_held_no_longer_than_its_caller_waits() {
+        let now = mycelium_core::sim_seam::mono_now_ns;
+        let mut p = Parked::default();
+        assert!(p.park(frame(1, None)));
+        assert!(p.park(ParkedFrame { until: Some(now() + 3_600_000_000_000), ..frame(2, None) }), "a caller that waits an hour");
+        assert!(p.first_left_ms().is_some_and(|ms| (PARKED_MS - 5_000..=PARKED_MS).contains(&ms)), "is held no longer than a reply");
+        assert!(p.park(ParkedFrame { until: Some(now()), ..frame(3, None) }));
+        assert_eq!(p.first_left_ms(), Some(0));
+        let ended = p.take_expired();
+        assert_eq!(ended.iter().map(|f| f.data.len()).collect::<Vec<_>>(), [3], "wherever it stands in the queue");
+        assert_eq!((p.bytes, p.take_all().len()), (3, 2));
     }
 }

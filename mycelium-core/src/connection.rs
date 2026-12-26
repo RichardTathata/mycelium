@@ -986,7 +986,6 @@ pub async fn handle_connection(
             }
 
             WireMessage::StateResponse { entries } => {
-                task_ctx.transport_bounds.state_responses.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 for entry in entries {
                     #[cfg(any(test, feature = "test-frame-filter"))]
                     if crate::store::frame_filtered(&kv_state, &crate::store::FrameView::Kv { key: &entry.key, sender: conn_peer }) {

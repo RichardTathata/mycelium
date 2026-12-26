@@ -262,10 +262,9 @@ cooldown has expired, the startup `StateRequest` must have landed more than
 out at time  `t < 1 s` into the interval.
 
 Separately, the startup `StateRequest`'s *response* travels from the peer back
-via a TCP writer.  If that writer is in reconnect backoff (because the node was
-recently absent), the response is silently dropped.  The backoff must clear
-before the health monitor's first tick fires, so the retry arrives when the
-writer is actually connected.
+via a TCP writer, which may be in reconnect backoff because the node was recently
+absent. The response makes that writer dial again, after a gap of at most about a
+second and a half; the writes dropped meanwhile come with a later pull.
 
 **Combined constraint:**
 ```
@@ -504,20 +503,22 @@ The pair is already pinned or peered, so pinning again changes nothing. Ask why 
 directly. The peer may be down: a dead pinned peer costs a bounded flood per frame until the pin is dropped
 (`disconnect_peer`), as a tuple-space primary's heartbeat to a dead secondary does. The peer may refuse this node
 (`max_connections`, `max_connections_per_source`, a certificate refusal on its side). Or the path may be
-asymmetric: relays reach the peer and this node does not. The writer redials after each backoff, and the counter
-stops when a dial succeeds. A copy handed to the backing-off writer is also counted in `dropped_frames` and
-`peer_drop_counts`, though the relays delivered the frame, so for a pinned peer those counts overstate loss.
+asymmetric: relays reach the peer and this node does not. Such a frame also makes the writer redial, at gaps that grow to
+about a second, and the counter stops when a dial succeeds. When a relay took the frame, the writer is given a `Ping` to
+redial for rather than the frame; it is counted in `dropped_frames` and `peer_drop_counts` while the dials fail, so for a
+pinned peer those counts overstate loss.
 
 A node with **no forwarding targets at all** (early startup, or one whose only route is a pin) counts every
 Individual frame too. If the target is pinned and its writer is backing off, the frame is handed to that writer
-alone; there is nothing to flood to, and the writer may drop it:
+alone; there is nothing to flood to, and the frame is lost if the writer's next dial fails:
 
 ```
-WARN Individual-scoped frame has no forwarding targets and its pin's writer is in its reconnect backoff;
-     handed to the pin's writer only (it may drop it) target_node=…
+WARN Individual-scoped frame has no forwarding targets: held for a route, or handed to its pin's writer in that
+     writer's reconnect backoff target_node=… held=…
 ```
 
-Otherwise the frame is dropped (`Individual-scoped frame dropped: no peers at all …`). The remedy there is
+Otherwise a frame of the node's own is held for up to 10 s, a request no longer than its caller waits, and goes out when
+the node learns of a peer; past that it is dropped, counted `no_route` in `individual_frames_dropped`. The remedy there is
 membership, not pinning: check that the node has discovered its peers (`GossipAgent::peers()`, the bootstrap list).
 
 ### Electorate routes

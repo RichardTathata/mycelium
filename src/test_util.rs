@@ -174,7 +174,7 @@ pub fn peered(x: &crate::GossipAgent, y: &crate::GossipAgent) -> bool {
 ///
 /// [`peered`] alone is not enough before a consensus race between two nodes. A node that dialled the other before it
 /// listened has its writer in the reconnect backoff (`reconnect_backoff_secs`, jittered to half to one and a half of
-/// it), dropping every frame it is handed (`mycelium-core/src/writer.rs`), while the other's SWIM ping or connection
+/// it), dropping every write it is handed (`mycelium-core/src/writer.rs`), while the other's SWIM ping or connection
 /// has already put it in the peers table. With two nodes there is no other route, so a ballot started then loses its
 /// prepares and promises and waits out its phase-1 timeout. A connected writer is not backing off: a successful
 /// connect is what ends the backoff.
@@ -413,15 +413,12 @@ mod tests {
         node.shutdown().await;
     }
 
-    /// **#882: `peered` holds while a writer drops every frame; `linked` waits for the writer.** The consensus pairs'
-    /// old order, made deterministic (the old helpers reached it only when B started more than about 5 s after A, the
-    /// first dial waiting out the marker grace in `src/agent/lifecycle.rs`): A starts with B as its bootstrap peer
-    /// before B listens, so A's first dial is refused and its writer to B backs off (a long backoff here, so the state
-    /// outlasts the test's checks). B then starts with A, and B's SWIM ping or connection makes the pair `peered` — the
-    /// old helpers' gate, which returned here with A's writer still dropping what it is handed. `linked` does not hold,
-    /// and `until_linked` does not return `Ok`, until A's writer is connected (the one-second `until_linked` check is
-    /// illustrative: the backoff outlasts it by far). Seen failing first with `linked` reduced to `peered`: the
-    /// assertion that the pair is not linked failed.
+    /// **#882: `peered` holds while a writer backs off; `linked` waits for the writer.** A's dials to B are held past the
+    /// connect bound (the test hook), so its writer to B backs off, with B listening or not. B then starts with A, and B's
+    /// SWIM ping or connection makes the pair `peered` — the consensus pairs' old gate, which returned here with no way
+    /// from A to B. `linked` does not hold, and `until_linked` does not return `Ok`, until A's writer is connected; then
+    /// both do, long before the backoff of two minutes would have ended. Seen failing first with `linked` reduced to
+    /// `peered`: the assertion that the pair is not linked failed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn peered_holds_while_a_writer_backs_off_and_linked_waits_for_it() {
         use std::time::Duration;
@@ -432,6 +429,8 @@ mod tests {
             cfg.bind_port = port;
             cfg.bootstrap_peers = vec![boot];
             cfg.reconnect_backoff_secs = 120;
+            cfg.health_check_interval_secs = 1;
+            cfg.handshake_timeout_ms = 100;
             crate::GossipAgent::new(id(port), cfg)
         };
         async fn poll(bound: Duration, cond: impl Fn() -> bool) -> bool {
@@ -443,20 +442,26 @@ mod tests {
             true
         }
         let a = mk(pa, id(pb));
+        let no_way = mycelium_core::writer::test_dial_key(&a.kv_state.dropped_frames, &id(pb).to_string());
+        mycelium_core::writer::TEST_CONNECT_PAUSE_FROM_MS.pin().insert(no_way.clone(), 3_600_000);
         a.start().await.unwrap();
-        // Nothing listens on B's port yet, so A's first dial to it is refused and its writer backs off.
+        // A's dials to B do not get through, before B listens or after, so its writer backs off.
         assert!(poll(Duration::from_secs(10), || a.writer_backing_off(&id(pb))).await,
             "precondition: A's writer to the unbound port backs off: {:?}", a.writer_peers());
         let b = mk(pb, id(pa));
         b.start().await.unwrap();
         assert!(poll(Duration::from_secs(10), || super::peered(&a, &b)).await,
             "B's SWIM ping or connection makes the pair peered: {}", super::link_state(&a, &b));
-        // The old gate has returned; A's writer to B still drops every frame.
+        // The old gate has returned; A's writer to B still has no connection.
         assert!(a.writer_backing_off(b.node_id()), "A's writer is still in its backoff: {}", super::link_state(&a, &b));
         assert!(!super::linked(&a, &b), "peered, but A's writer to B backs off, so the pair is not linked: {}",
             super::link_state(&a, &b));
         assert!(super::until_linked(&a, &b, Duration::from_secs(1)).await.is_err(),
             "the readiness poll must not return while A's writer backs off: {}", super::link_state(&a, &b));
+        // …and once A can dial, it returns well inside the backoff, with the pair linked.
+        mycelium_core::writer::TEST_CONNECT_PAUSE_FROM_MS.pin().remove(&no_way);
+        let linked = super::until_linked(&a, &b, Duration::from_secs(20)).await;
+        assert!(linked.is_ok() && !a.writer_backing_off(b.node_id()), "the pair links once A can dial: {linked:?}");
         a.shutdown().await;
         b.shutdown().await;
     }

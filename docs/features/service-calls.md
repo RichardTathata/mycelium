@@ -132,14 +132,15 @@ reconnect backoff, which drops what it takes) the request goes through a shard a
   after waiting for room), `via_shard` and `via_shard_unconnected` (no connected writer; the second, a writer without
   a socket), `not_sent`.
 - **To a target that restarted, or that this node does not know yet,** a request or a reply goes out all the same: on a new
-  connection when the old one has closed, or once a route appears, within 10 s ([signal mesh](signal-mesh.md)).
+  connection when the old one has closed, or once a route appears: within 10 s for a reply, while the caller waits for a
+  request ([signal mesh](signal-mesh.md)).
 - **Not built:** a request on the **shard fallback** (no connected writer: relays, a first contact, a writer without a
   socket) can still be dropped at the shard's hand-off to a full writer, and is then a `Timeout`; so can
   **`bulk_call`'s ticket**, which is sent by `emit_signal`, and a provider's **reply** on a full queue of the provider's own.
   A request handed on and then lost — in a batch written as its peer's process ended, in a failed dial, by a relay, or by the
   target's intake — is a `Timeout` too; it is not sent again, since it may have run ([gateway's own
-  flood](../design/gateway-own-flood.md), Q2). Each is counted where it was lost, in `individual_frames_dropped` on
-  `GET /stats`. The room
+  flood](../design/gateway-own-flood.md), Q2). What a node drops itself is counted in `individual_frames_dropped` on
+  its `GET /stats`. The room
   wait does not watch a door's cancel: a call cancelled while its request waits for room is sent once room comes, and
   stopped by the cancel's forward.
 - **Evidence:** `a_request_behind_a_full_writer_waits_for_room_and_is_served_once`,
