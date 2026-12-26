@@ -93,6 +93,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that verifies only when both halves do. CI refuses a new place that signs or verifies outside `sig.rs`
   (`scripts/check-signature-sites.py`).
 
+- **`mycelium::item_ledger`** (2026-12-26, #1176, #1181): the part that the tuple space's and the blackboard's stores will
+  share. An item's id is 128 bits, a string in JSON, and stays the same for the item's whole life; its *hop* counts its
+  advances. A store keeps one value for each id, and two stores merge by taking the larger one, in bounded pages. **Neither
+  companion uses it yet**, so no behaviour changes, and its types are not yet stable.
+
+- **`item_ledger::Store` and its log** (2026-12-26, #1176, #1181): one log for both companions. Every record has a
+  checksum of its content, its length and its place, and a mark says how far the disk was synced. So what a crash leaves is
+  cut and reported, and a damaged file is noticed, kept aside and read as far as it can be, with the history reported as
+  incomplete. A change that cannot be written is refused and not held. A log of another fleet, of another store or of 2.x is
+  refused by name. The log is rewritten while changes go on. Not used by a companion yet.
+
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
 
 ### Changed
