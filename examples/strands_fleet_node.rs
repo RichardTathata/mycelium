@@ -265,11 +265,7 @@ async fn node() {
         .collect();
     cfg.gateway_named_tokens = agents
         .iter()
-        .map(|(agent, token, _)| GatewayNamedToken {
-            name: agent.clone(),
-            token: token.clone(),
-            scopes: ["kv:read", "kv:write", "consensus:read", "consensus:write"].map(String::from).to_vec(),
-        })
+        .map(|(agent, token, _)| GatewayNamedToken::new(agent.clone(), token.clone(), ["kv:read", "kv:write", "consensus:read", "consensus:write"].map(String::from).to_vec()))
         .collect();
     let agent = Arc::new(GossipAgent::new(me.clone(), cfg).with_a2a());
 

@@ -392,7 +392,11 @@ impl std::str::FromStr for DomainProfile {
 /// inert and the legacy single-token model (`gateway_auth_token`) applies. The
 /// legacy token is equivalent to a scoped token holding `"*"`, so existing
 /// deployments upgrade with no behaviour change.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `GatewayToken::new(token, scopes)` (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GatewayToken {
     /// The bearer token presented as `Authorization: Bearer <token>`.
     pub token: String,
@@ -401,12 +405,24 @@ pub struct GatewayToken {
     pub scopes: Vec<String>,
 }
 
+impl GatewayToken {
+    /// The bearer `token`, holding `scopes`.
+    /// `scopes` is taken here though a file may leave it out: a token without one is admitted at no scoped route.
+    pub fn new(token: impl Into<String>, scopes: Vec<String>) -> Self {
+        Self { token: token.into(), scopes }
+    }
+}
+
 /// A **named** gateway bearer token (v3 item 7, review finding 2): its principal is
 /// `token:{issuer}/{name}` — stable across list reordering and qualified by the issuing gateway
 /// (`GossipConfig::gateway_identity_issuer`, default this node's id), so two gateways' first tokens
 /// are never the same identity unless the operator gives them the same issuer on purpose.
 /// Resolved before [`GatewayToken`] entries, whose principal stays positional (`token:{issuer}/#{i}`).
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `GatewayNamedToken::new(name, token, scopes)` (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GatewayNamedToken {
     /// Stable identity of this credential within the issuer's namespace (never the secret).
     pub name: String,
@@ -415,6 +431,14 @@ pub struct GatewayNamedToken {
     /// Scopes granted to this token. `["*"]` is full access.
     #[serde(default)]
     pub scopes: Vec<String>,
+}
+
+impl GatewayNamedToken {
+    /// The bearer `token` of the credential `name`, holding `scopes`.
+    /// `scopes` is taken here though a file may leave it out: a token without one is admitted at no scoped route.
+    pub fn new(name: impl Into<String>, token: impl Into<String>, scopes: Vec<String>) -> Self {
+        Self { name: name.into(), token: token.into(), scopes }
+    }
 }
 
 /// A **consent principal's authority at this gateway** (identity-and-lifecycle I7, the maintainer's decision A):

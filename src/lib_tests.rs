@@ -4234,7 +4234,7 @@ fn audit_test_node(tag: &str) -> (NodeId, GossipConfig, std::path::PathBuf, u16)
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
     cfg.http_port = Some(http_port);
-    cfg.gateway_scoped_tokens = vec![crate::GatewayToken { token: "auditor".into(), scopes: vec!["audit:read".into()] }];
+    cfg.gateway_scoped_tokens = vec![crate::GatewayToken::new("auditor", vec!["audit:read".into()])];
     cfg.tls = Some({
         let mut tls = TlsConfig::default();
         tls.auto_cert_dir = base.join("certs");
@@ -9132,7 +9132,7 @@ async fn probe_a_family_wildcard_scope_refuses_to_start_not_just_to_validate() {
     let port = alloc_port();
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
-    cfg.gateway_scoped_tokens = vec![crate::GatewayToken { token: "t".into(), scopes: vec!["llm:*".into()] }];
+    cfg.gateway_scoped_tokens = vec![crate::GatewayToken::new("t", vec!["llm:*".into()])];
     let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
     match agent.start().await {
         Err(crate::error::GossipError::InvalidField { field, reason }) => {
@@ -16609,8 +16609,8 @@ mod federation_gateway_verbs {
         cfg.http_port = Some(http_port);
         cfg.health_check_max_jitter_ms = 50;
         cfg.gateway_named_tokens = vec![
-            crate::GatewayNamedToken { name: "viewer".into(), token: "look".into(), scopes: vec!["federation:read".into()] },
-            crate::GatewayNamedToken { name: "caller".into(), token: "act".into(), scopes: vec!["federation:invoke".into()] },
+            crate::GatewayNamedToken::new("viewer", "look", vec!["federation:read".into()]),
+            crate::GatewayNamedToken::new("caller", "act", vec!["federation:invoke".into()]),
         ];
         let b = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg)
             .with_federation_clients([client]);
@@ -17333,7 +17333,7 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
     });
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens =
-        vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+        vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a());
     let me = agent.node_id().clone();
     let resource = format!("skill:depot/dispatch@{me}");
@@ -17527,7 +17527,7 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
         tls
     });
     cfg.gateway_identity_issuer = Some("gw".into());
-    cfg.gateway_named_tokens = vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+    cfg.gateway_named_tokens = vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a());
     let me = agent.node_id().clone();
     let elsewhere = NodeId::new("127.0.0.1", 9).unwrap();
@@ -17730,7 +17730,7 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
         tls
     });
     cfg.gateway_identity_issuer = Some("gw".into());
-    cfg.gateway_named_tokens = vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+    cfg.gateway_named_tokens = vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
     // A client for `b.example` that never connected: its link is down, so `call_as` refuses before sending.
     let client = Arc::new(FederationClient::new(
         DomainId::new("a.example").unwrap(),
@@ -17853,7 +17853,7 @@ async fn raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
         tls
     });
     cfg.gateway_identity_issuer = Some("gw".into());
-    cfg.gateway_named_tokens = vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+    cfg.gateway_named_tokens = vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
     let me = agent.node_id().to_string();
     let elsewhere = NodeId::new("127.0.0.1", 9).unwrap().to_string();
@@ -18030,7 +18030,7 @@ impl GrantNode {
             tls
         });
         cfg.gateway_identity_issuer = Some("gw".into());
-        cfg.gateway_named_tokens = vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+        cfg.gateway_named_tokens = vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
         let mut evaluator = ReferenceEvaluator::new("rev-grant-node").with_catalogue("cat-grant-node", "1");
         for (op, resource) in rules {
@@ -18581,7 +18581,7 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
     });
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens =
-        vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+        vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a());
     let me = agent.node_id().clone();
     let resource = format!("skill:depot/dispatch@{me}");
@@ -18834,7 +18834,7 @@ async fn c7_node(federation: bool) -> C7Node {
     });
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens =
-        vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+        vec![GatewayNamedToken::new("agent-1", "s3cret", vec!["*".into()])];
     cfg.protected_rpc_kinds = vec!["depot.custom".into()];
     let me = NodeId::new("127.0.0.1", gossip_port).unwrap();
     let mut agent = GossipAgent::new(me.clone(), cfg).with_a2a();
@@ -19581,9 +19581,9 @@ async fn a_token_table_this_build_cannot_enforce_refuses_to_start() {
         cfg.http_port = Some(alloc_port());
         if named {
             cfg.gateway_named_tokens =
-                vec![GatewayNamedToken { name: "ops".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+                vec![GatewayNamedToken::new("ops", "s3cret", vec!["*".into()])];
         } else {
-            cfg.gateway_scoped_tokens = vec![GatewayToken { token: "s3cret".into(), scopes: vec!["*".into()] }];
+            cfg.gateway_scoped_tokens = vec![GatewayToken::new("s3cret", vec!["*".into()])];
         }
         let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
         let started = agent.start().await;
@@ -19656,7 +19656,7 @@ async fn an_exposed_gateway_with_no_credential_refuses_to_start() {
         cfg.http_addr = addr.to_string();
         cfg.gateway_auth_token = token.map(String::from);
         if blank_table {
-            cfg.gateway_scoped_tokens = vec![crate::GatewayToken { token: String::new(), scopes: vec!["*".into()] }];
+            cfg.gateway_scoped_tokens = vec![crate::GatewayToken::new(String::new(), vec!["*".into()])];
         }
         let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
         match agent.start().await {

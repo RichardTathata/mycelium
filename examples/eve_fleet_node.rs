@@ -117,7 +117,7 @@ async fn node() {
         .map(|t| {
             let mut it = t.splitn(3, ':');
             let (name, token, scopes) = (it.next().unwrap(), it.next().expect("token"), it.next().expect("scopes"));
-            GatewayNamedToken { name: name.into(), token: token.into(), scopes: scopes.split('+').map(String::from).collect() }
+            GatewayNamedToken::new(name, token, scopes.split('+').map(String::from).collect())
         })
         .collect();
     let agent = Arc::new(GossipAgent::new(me.clone(), cfg));

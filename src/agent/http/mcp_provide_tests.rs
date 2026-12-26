@@ -141,7 +141,7 @@ async fn gateway(tokens: Vec<crate::GatewayToken>) -> (Arc<GossipAgent>, String)
 
 #[cfg(feature = "compliance")]
 fn token(t: &str, scopes: &[&str]) -> crate::GatewayToken {
-    crate::GatewayToken { token: t.into(), scopes: scopes.iter().map(|s| s.to_string()).collect() }
+    crate::GatewayToken::new(t, scopes.iter().map(|s| s.to_string()).collect())
 }
 
 /// **Listed and called through `/mcp`.** A stream provides `lookup` with its schema and description: `tools/list`

@@ -42,7 +42,7 @@ async fn main() {
     cfg.gateway_a2a = true;
     cfg.gateway_a2a_default_skill = Some("depot/dispatch".into());
     let token = std::env::var("A2A_TOKEN").unwrap_or_else(|_| "a2a-sdk-test".into());
-    cfg.gateway_scoped_tokens = vec![mycelium::GatewayToken { token, scopes: vec!["kv:read".into()] }];
+    cfg.gateway_scoped_tokens = vec![mycelium::GatewayToken::new(token, vec!["kv:read".into()])];
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip).expect("node id"), cfg));
     agent.start().await.expect("start");
 

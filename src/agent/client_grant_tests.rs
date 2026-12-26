@@ -94,13 +94,13 @@ fn config(dir: &Path, http_port: u16, n: &Node) -> (NodeId, GossipConfig) {
     }
     cfg.gateway_identity_issuer = Some(ISSUER.into());
     cfg.gateway_named_tokens = vec![
-        GatewayNamedToken { name: "forecaster".into(), token: "fc-secret".into(), scopes: vec!["mcp:invoke".into()] },
-        GatewayNamedToken { name: "nobody".into(), token: "nobody-secret".into(), scopes: vec!["mcp:invoke".into()] },
-        GatewayNamedToken { name: "treasurer".into(), token: "treasurer-secret".into(), scopes: vec!["grant:read".into(), "grant:issue".into()] },
+        GatewayNamedToken::new("forecaster", "fc-secret", vec!["mcp:invoke".into()]),
+        GatewayNamedToken::new("nobody", "nobody-secret", vec!["mcp:invoke".into()]),
+        GatewayNamedToken::new("treasurer", "treasurer-secret", vec!["grant:read".into(), "grant:issue".into()]),
         // Identity-and-lifecycle I3: a relay carries a decision someone else signed, and decides nothing itself.
-        GatewayNamedToken { name: "relay".into(), token: "relay-secret".into(), scopes: vec!["grant:read".into(), "grant:relay".into()] },
+        GatewayNamedToken::new("relay", "relay-secret", vec!["grant:read".into(), "grant:relay".into()]),
         // #756's review, M2: a decider holding `grant:issue` whom no rule of the unit permits to issue.
-        GatewayNamedToken { name: "auditor".into(), token: "auditor-secret".into(), scopes: vec!["grant:read".into(), "grant:issue".into()] },
+        GatewayNamedToken::new("auditor", "auditor-secret", vec!["grant:read".into(), "grant:issue".into()]),
     ];
     cfg.authority = n.authority.then(|| AuthorityConfig::new(dir.join("units"), "weather", dir.join("evidence.log")));
     (NodeId::new("127.0.0.1", port).unwrap(), cfg)

@@ -1778,11 +1778,7 @@ async fn a_floor_bound_below_the_default_lets_that_credential_send_lower() {
         .unwrap();
     let (a, b, http_port) = start_classified_pair_with(dir.path(), confidential_stays_in_domain(), classes, |cfg| {
         cfg.gateway_identity_issuer = Some("gw".into());
-        cfg.gateway_named_tokens = vec![mycelium::GatewayNamedToken {
-            name: "web-agent".into(),
-            token: "web-secret".into(),
-            scopes: vec!["*".into()],
-        }];
+        cfg.gateway_named_tokens = vec![mycelium::GatewayNamedToken::new("web-agent", "web-secret", vec!["*".into()])];
     })
     .await;
     let _ext = serve_model(&b, ModelProfile::new("fable-mini").external(), echo_template(), Arc::new(EchoBackend))

@@ -23,7 +23,7 @@ fn put_req(stage: &str, payload: &[u8]) -> Vec<u8> {
 }
 
 fn token(name: &str, token: &str, scopes: &[&str]) -> GatewayNamedToken {
-    GatewayNamedToken { name: name.into(), token: token.into(), scopes: scopes.iter().map(|s| s.to_string()).collect() }
+    GatewayNamedToken::new(name, token, scopes.iter().map(|s| s.to_string()).collect())
 }
 
 /// Seen failing first with the gate's table returning `None` for every kind: the `mesh:write`-only raw call answered

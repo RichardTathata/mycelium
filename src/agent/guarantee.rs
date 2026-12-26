@@ -1666,7 +1666,7 @@ mod tests {
         cfg.http_port = Some(crate::test_util::alloc_port());
         let r = agent(cfg.clone()).guarantee_report();
         assert_eq!(state(&r, "gw.token_tables"), "not_configured");
-        cfg.gateway_named_tokens = vec![crate::GatewayNamedToken { name: "ops".into(), token: "t".into(), scopes: vec!["*".into()] }];
+        cfg.gateway_named_tokens = vec![crate::GatewayNamedToken::new("ops", "t", vec!["*".into()])];
         let r = agent(cfg).guarantee_report();
         assert_eq!(state(&r, "gw.token_tables"), "enforced");
         assert_eq!(state(&r, "gw.not_open"), "enforced", "a token table closes the gateway");

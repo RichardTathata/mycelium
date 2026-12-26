@@ -189,8 +189,8 @@ async fn an_out_of_scope_call_never_reaches_the_declared_bridge() {
     let http_port = alloc_port();
     let agent = node(http_port, |c| {
         c.gateway_scoped_tokens = vec![
-            crate::GatewayToken { token: "invoker".into(), scopes: vec!["mcp:invoke".into(), "stats:read".into()] },
-            crate::GatewayToken { token: "reader".into(), scopes: vec!["kv:read".into()] },
+            crate::GatewayToken::new("invoker", vec!["mcp:invoke".into(), "stats:read".into()]),
+            crate::GatewayToken::new("reader", vec!["kv:read".into()]),
         ];
         c.mcp_bridge = vec![McpBridgeConfig::new(Stub::url(stub_port))];
     });

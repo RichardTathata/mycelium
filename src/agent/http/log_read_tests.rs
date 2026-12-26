@@ -404,9 +404,9 @@ fn every_log_stream_in_the_table_is_classified_for_the_log_routes() {
 async fn a_consensus_read_token_reads_application_streams_only_at_every_log_door() {
     let (agent, base, client) = node(|cfg| {
         cfg.gateway_scoped_tokens = vec![
-            crate::GatewayToken { token: "ro".into(), scopes: vec!["kv:read".into()] },
-            crate::GatewayToken { token: "cons".into(), scopes: vec!["consensus:read".into()] },
-            crate::GatewayToken { token: "super".into(), scopes: vec!["*".into()] },
+            crate::GatewayToken::new("ro", vec!["kv:read".into()]),
+            crate::GatewayToken::new("cons", vec!["consensus:read".into()]),
+            crate::GatewayToken::new("super", vec!["*".into()]),
         ];
     }).await;
     seed(&agent);

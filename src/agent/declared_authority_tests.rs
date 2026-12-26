@@ -61,8 +61,8 @@ fn config(dir: &Path, http_port: u16, auth: Option<AuthorityConfig>) -> (NodeId,
     cfg.persistence = Some(persistence(dir));
     cfg.gateway_identity_issuer = Some(ISSUER.into());
     cfg.gateway_named_tokens = vec![
-        GatewayNamedToken { name: "alice".into(), token: "alice-secret".into(), scopes: vec!["mcp:invoke".into()] },
-        GatewayNamedToken { name: "treasurer".into(), token: "treasurer-secret".into(), scopes: vec!["grant:read".into(), "grant:issue".into()] },
+        GatewayNamedToken::new("alice", "alice-secret", vec!["mcp:invoke".into()]),
+        GatewayNamedToken::new("treasurer", "treasurer-secret", vec!["grant:read".into(), "grant:issue".into()]),
     ];
     cfg.authority = auth;
     (id, cfg)

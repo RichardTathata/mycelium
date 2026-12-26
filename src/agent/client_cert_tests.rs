@@ -205,8 +205,8 @@ async fn the_client_cert_door_is_identity_write_and_publishes_what_it_judged() {
     // The door publishes only this gateway's own issuer's certificates (#741's review, item 7).
     cfg.gateway_identity_issuer = Some("fleet".into());
     cfg.gateway_scoped_tokens = vec![
-        crate::GatewayToken { token: "ops".into(), scopes: vec!["identity:write".into()] },
-        crate::GatewayToken { token: "reader".into(), scopes: vec!["kv:read".into()] },
+        crate::GatewayToken::new("ops", vec!["identity:write".into()]),
+        crate::GatewayToken::new("reader", vec!["kv:read".into()]),
     ];
     let a = started(cfg, port).await;
     tokio::time::sleep(Duration::from_millis(80)).await;
@@ -520,7 +520,7 @@ async fn the_client_cert_door_checks_its_issuer_and_audits_the_bearer() {
         let mut cfg = config(dir, port, false);
         cfg.http_port = Some(http_port);
         cfg.gateway_identity_issuer = issuer.map(str::to_string);
-        cfg.gateway_named_tokens = vec![crate::GatewayNamedToken { name: "ops".into(), token: "ops".into(), scopes: vec!["identity:write".into()] }];
+        cfg.gateway_named_tokens = vec![crate::GatewayNamedToken::new("ops", "ops", vec!["identity:write".into()])];
         (cfg, port, http_port)
     };
     let post = |http_port: u16, pem: String| async move {
@@ -732,7 +732,7 @@ mod consent {
         let mut cfg = config(&dir, port, false);
         cfg.http_port = Some(http_port);
         cfg.gateway_identity_issuer = Some("fleet".into());
-        cfg.gateway_named_tokens = vec![crate::GatewayNamedToken { name: "ops".into(), token: "ops".into(), scopes: vec!["identity:write".into()] }];
+        cfg.gateway_named_tokens = vec![crate::GatewayNamedToken::new("ops", "ops", vec!["identity:write".into()])];
         let a = started(cfg, port).await;
         tokio::time::sleep(Duration::from_millis(80)).await;
         let pem_of = |issuer: &str, out: &str| {

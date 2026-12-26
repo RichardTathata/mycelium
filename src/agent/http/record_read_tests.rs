@@ -54,8 +54,8 @@ async fn node(tag: &str, prepare: impl FnOnce(&GossipAgent, &std::path::Path)) -
         tls
     });
     cfg.gateway_scoped_tokens = vec![
-        GatewayToken { token: "auditor".into(), scopes: vec!["audit:read".into()] },
-        GatewayToken { token: "reader".into(), scopes: vec!["kv:read".into(), "fleet:read".into()] },
+        GatewayToken::new("auditor", vec!["audit:read".into()]),
+        GatewayToken::new("reader", vec!["kv:read".into(), "fleet:read".into()]),
     ];
     let agent = Arc::new(GossipAgent::new(id, cfg));
     prepare(&agent, &dir);

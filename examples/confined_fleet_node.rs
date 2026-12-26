@@ -274,7 +274,7 @@ async fn member(role: Role) {
         cfg.http_addr = "0.0.0.0".into();
         cfg.gateway_identity_issuer = Some("gw".into());
         cfg.gateway_named_tokens =
-            vec![GatewayNamedToken { name: "agent-1".into(), token: TOKEN.into(), scopes: vec!["*".into()] }];
+            vec![GatewayNamedToken::new("agent-1", TOKEN, vec!["*".into()])];
     }
     let agent = GossipAgent::new(me.clone(), cfg);
     let agent = Arc::new(if role == Role::Gateway { agent.with_a2a() } else { agent });

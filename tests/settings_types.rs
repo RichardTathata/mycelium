@@ -23,6 +23,7 @@ const SETTINGS: &[(&str, &[&str])] = &[
         &[
             "GossipConfig", "TlsConfig", "GatewayTlsConfig", "OidcConfig", "McpBridgeConfig", "GatewayConsentPrincipal",
             "PersistenceConfig", "AuthorityConfig", "GroupTopologyPolicy", "EgressPolicy", "CredentialBinding",
+            "GatewayToken", "GatewayNamedToken",
         ],
     ),
     ("mycelium-core/src/decision.rs", &["SinkConfig"]),
@@ -199,6 +200,11 @@ fn a_constructors_defaults_are_the_files_defaults() {
     reads_as("declarations = \"units\"\nunit = \"node\"\njournal = \"j\"", AuthorityConfig::new("units", "node", "j"));
     reads_as("name = \"m\"\nhost = \"h\"\nform = \"bearer\"", CredentialBinding::new("m", "h", CredentialForm::Bearer));
     let filter = || FilterDecl::new("a", "b");
+    reads_as("token = \"t\"\nscopes = [\"kv:read\"]", mycelium::GatewayToken::new("t", vec!["kv:read".into()]));
+    reads_as(
+        "name = \"n\"\ntoken = \"t\"\nscopes = [\"kv:read\"]",
+        mycelium::GatewayNamedToken::new("n", "t", vec!["kv:read".into()]),
+    );
     reads_as("ns = \"a\"\nname = \"b\"", filter());
     reads_as("ns = \"a\"\nname = \"b\"", CapDecl::new("a", "b"));
     reads_as("ns = \"a\"\nname = \"b\"", CapabilityProbeEntry::new("a", "b"));

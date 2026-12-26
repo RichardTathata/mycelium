@@ -132,7 +132,7 @@ async fn main() {
     cfg.http_port = Some(http);
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens =
-        vec![GatewayNamedToken { name: "worker-a".into(), token: TOKEN.into(), scopes: vec!["*".into()] }];
+        vec![GatewayNamedToken::new("worker-a", TOKEN, vec!["*".into()])];
     cfg.tls = Some({
         let mut tls = TlsConfig::default();
         tls.auto_cert_dir = cert_dir.clone();
