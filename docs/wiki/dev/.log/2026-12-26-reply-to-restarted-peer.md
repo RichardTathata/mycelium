@@ -1,0 +1,28 @@
+## [2026-12-26] ingest | 3.0: a request or reply to a restarted peer reaches it, and the calls a healthy fleet lost
+
+#746 (O2), #817, #990. Four causes, none of them the one the issue assumed (the health tick):
+
+- **A writer never read its socket.** TCP accepts a write to a process that has ended, so the first frame after a restart was
+  counted as written. The writer now watches for the close.
+- **The backoff outlived the outage.** Any gossip to the peer while it was down failed a dial and started a backoff of up to
+  1.5 × 5 s, in which a reply was dropped. This, not the health tick, is most of the window measured: 1.8 to 7.8 s.
+- **No route.** A seed, or a node just restarted, dropped a reply because it knew nobody yet.
+- **The shuffle ran where it had nobody to swap in.** With every member a target (`k` = known, up to eight peers), each health
+  tick evicted a healthy writer and picked the same member again. In a healthy fleet of three calling back to back, every
+  lost call was one frame on `frames_dropped_on_evict`.
+
+**#563's symptom follows from the second** (a record not seen for 30 s): when one of two nodes dials before the other listens, its
+backoff dropped the first anti-entropy request or reply, and the next is due 30 s on. Reproduced in the Python job's own start
+order: 30 to 41 s in most runs, none past 4.1 s since. The CI failures' own logs were never kept, so that they were this is an
+inference.
+
+Traps met on the way:
+
+- The runtime's readiness lags the kernel: with a frame in hand on a one-thread runtime, a `poll_read` says *pending* on a
+  socket whose peer has closed. `is_closed_now` asks the kernel by `peek` first.
+- Letting an inbound frame's sender name end the backoff was built and taken out: it left a request to a restarted peer that
+  had not yet spoken lost, and rested on an unauthenticated name.
+- `peer_list_rx` has two readers in a shard now. Whichever takes the change must route the held frames.
+
+Pages: `architecture/runtime-invariants.md` (the writer reads its socket; retired, not evicted; a held frame),
+`testing/testing.md`, `docs/operations/what-is-proven.md`, `docs/plans/identity-and-lifecycle.md` §9 O2.

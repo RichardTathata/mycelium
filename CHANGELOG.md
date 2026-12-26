@@ -78,6 +78,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A request or a reply to a peer that restarted reaches it** (2026-12-26, #746, #817, #990; identity-and-lifecycle §9 O2).
+  At default settings such calls were lost for 2 to 8 s after a restart. A writer now sees its peer close the connection and
+  writes the frame on a new one; a frame addressed to a peer that was down dials again after at most 100 ms, whatever is left
+  of the reconnect backoff; and a node with no route to a caller, a seed or one just restarted, holds its reply up to 10 s
+  for one. Nothing already written is sent again, so no request runs twice.
+- **A health tick no longer closes a healthy connection in a small fleet** (#990). With every member already a forwarding
+  target, each tick evicted one writer and opened it again, and lost the call it carried. A peer that does leave the
+  forwarding set now gets what was already accepted for it.
+- **A lost request, reply or vote is counted by name and logged**: `individual_frames_dropped` and
+  `frames_unconfirmed_at_close` on `GET /stats`, with two metrics. Two of the places logged almost nothing before.
+  **Source break** (`deprecations.md` §271): `WriterEntry`, `WriterTiming` and `run_peer_writer`.
 - **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
   never started wrote nothing, and its receipt named the disk. A KV write's receipt there is `Failed` too, where it said
   `NotConfigured`, and a required-sync write is refused for its true reason (§263).

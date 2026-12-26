@@ -39,6 +39,13 @@ curl -s http://node:8080/stats | jq
 - `frames_fate_unknown` — frames of a writer batch whose write failed or was interrupted: some may
   have arrived, so they are neither delivered nor dropped (#867). Rising beside `outbound_stalls` = a
   peer that stops reading.
+- `individual_frames_dropped` — requests, replies and votes this node lost, by door: `no_route`, `relay_no_route`,
+  `shard_full`, `writer_full`, `backoff`, `dial_failed`, `writer_stopped`, `fate_unknown`, `unconfirmed`, `hops_spent`,
+  `oversize`, `rate_limited`. Read it first when a call times out: the sender sees only the timeout, and nothing re-sends the frame.
+  It counts copies, and a frame that flooded may have arrived by another. Each door also logs a warning, at most one every
+  ten seconds.
+- `frames_unconfirmed_at_close` — frames of the last batch written on a connection the peer then closed; they may have
+  arrived. A few when a peer restarts is expected.
 - `outbound_self_connects_refused` — dials to a down peer on this host that connected to themselves (Linux, TCP
   simultaneous open with the ephemeral source port) and were reset before a byte was written, so they do not hold the
   peer's port (#895; a port taken by another connection is #904's to fix). Any value means a local peer was down while this node dialled it; each refusal is also a

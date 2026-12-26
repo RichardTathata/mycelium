@@ -73,8 +73,17 @@ does not depend on membership).
   is handed its copy too, so its writer redials. A pin is still a route when this node has no forwarding targets at all.
   Before §226 such a frame went to the backing-off writer alone and was lost, though relays reached the peer. A
   backing-off writer does not close on idle, so sparse traffic keeps flooding. A dial that fails still loses every
-  frame taken while it dialled (up to `handshake_timeout_ms` of them), counted; a failed write loses its batch and the
-  queue behind it.
+  frame taken while it dialled (up to `handshake_timeout_ms` of them), counted; a failed write loses its batch.
+- **A frame to a peer that restarted goes to its new process.** A node watches each connection it writes on, sees the peer
+  close it, and dials again for the next frame. While the peer is still down, an `Individual` frame (or a `Ping` or
+  anti-entropy frame) makes the writer dial again after at most 100 ms, whatever is left of `reconnect_backoff_secs`; a
+  write waits the backoff out and is repaired by anti-entropy. Nothing already written is sent again, because the old
+  process may have acted on it: its fate is unknown and it is counted so.
+- **An `Individual` frame with no peer to go to is held** for up to 10 s, by the node that emitted it, and goes out when the
+  node learns of one: a reply to a caller the node has not yet heard from, or a first call after a restart. Up to 64 frames
+  or 1 MiB per gossip shard.
+- **A request, reply or vote this node loses is counted by name**: `individual_frames_dropped` on `GET /stats`, by door
+  ([observability](../operations/observability.md)).
 - **An electorate route is a third kind of direct route** (2.44.0, [deprecations §227](../guide/deprecations.md)):
   a node's consensus listener opens a route to a proposer whose `Group`
   proposal of a verified electorate it admitted, in a group of at most `k` members (its fan-out), and holds at most `k` of them. An `Individual`

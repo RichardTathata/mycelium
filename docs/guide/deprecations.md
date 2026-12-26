@@ -214,6 +214,7 @@ the notice.
 | 265 | a node or fetcher that reads an AgentFacts document, board or stored field signed by 2.x; code that names `FactsForm`, `TraceDigestForm`, `signature_jcs_b64` or `signature_jcs`, or matches `TraceAdapterError` without a `_` arm; a tool that stores or joins `observation` record ids or parses their body; a dashboard on `mycelium_agentfacts_legacy_form_verified_total`; a holder of a trace anchor sealed by mycelium-reason 0.12.x; a publisher of a value nested past 122 levels; a signer whose document names, in `certification.publicKey`, a key other than the one it is served under, or that key in another encoding | 3.0.0 (#1104, #933) | upgrade every signer; publish each field again; read `verified_document` and `verified_value` without a form; watch `mycelium_agentfacts_records_refused_total{record}`; check an old anchor with the release that sealed it | **Yes** for the Rust items; **no** for what no longer verifies and for the metric ([§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104)) |
 | 266 | Rust code outside the defining crate that builds one of the settings types §266 lists with a struct expression, or destructures one without `..` | 3.0.0 | `X::default()`, or `X::new(…)` where a field is required, then assign what differs | **Yes** — `E0639`, or `E0638` for a pattern ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) |
 | 267 | an application that passes `GossipAgent::sign_with_identity`, or a software consent key's `sign`, bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why; the consent key answers `consent_key_envelope` ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
+| 271 | code that builds a `mycelium_core::writer::WriterEntry` or `WriterTiming` by struct expression, or calls `run_peer_writer`; an alert on `frames_dropped_on_evict` or `gossip_frames_dropped_on_evict_total` tuned to a small fleet's steady rise | 3.0.0 (#746, #990) | add `retire` and `individual_drops`; pass `retire`; re-baseline the alert | **Yes** for the Rust items; no for the counters ([§271](#271-a-writer-notices-that-its-peer-has-gone-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12358,3 +12359,29 @@ application's own, and check it with `sig::verify_app`.
   the_signing_envelopes_bytes_are_refused`.
 - **Code:** `src/agent/mod.rs` (`sign_with_identity`, `sign_app`), `mycelium-core/src/consent_key.rs`,
   `mycelium-core/src/sig.rs` (`is_enveloped`).
+
+## 271. A writer notices that its peer has gone (3.0.0)
+
+**What changes.** A node sees a peer close its connection and dials again for the next frame, so a request or a reply to a
+peer that restarted is no longer lost ([signal mesh](../features/signal-mesh.md)). A health tick no longer closes a
+connection it would open again at once, so in a fleet of up to nine nodes `frames_dropped_on_evict` stops rising with the
+ticks. While a peer is down, a request, a reply or an anti-entropy frame for it dials up to ten times a second, where one
+dial was made per `reconnect_backoff_secs`.
+
+**New on `GET /stats`.** `individual_frames_dropped`, by door, and `frames_unconfirmed_at_close`; the metrics are
+`gossip_individual_frames_dropped_total` and `gossip_frames_unconfirmed_at_close_total`
+([what each means](../operations/metrics.md)).
+
+**Who is affected.** Rust code that builds a `WriterEntry` (a new field, `retire`) or a `WriterTiming` (a new field,
+`individual_drops`) by struct expression, or calls `run_peer_writer` (a new argument, `retire`, before `lane`). An operator
+whose alert was tuned to the old counts.
+
+**What you do.** Pass `Arc::default()` for `retire` and `None` for `individual_drops`, or build the timing with
+`WriterTiming::from_config`. Alert on `individual_frames_dropped` where you alerted on timeouts you could not place.
+
+**Will the compiler tell me?** **Yes** for the three Rust items. **No** for the counters.
+
+- ***Check:*** restart one node of a running fleet and call it: the call is answered, and `individual_frames_dropped` stays
+  flat but for calls made while the node was down. In this repository, `cargo test --lib -- restarted_peer_tests`.
+- **Code:** `mycelium-core/src/writer.rs` (`run_peer_writer`, `retire_peer_writer`), `src/agent/parked.rs`,
+  `mycelium-core/src/bounds.rs` (`IndividualDoor`).

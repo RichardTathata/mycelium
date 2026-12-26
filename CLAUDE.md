@@ -195,7 +195,7 @@ is the state of play).
 - **Wave 2 (one MINOR), the developer surface:** N1 and N3–N7 (N7 the Orca plugin). N3 (`--format json`) and N5 (the agent
   guide) released in v2.41.0; N4's identity half and N7 wait on I7. The examples and records
   E1–E6.
-- **Open items the plan tracks (§9):** O2, a reply to a restarted peer is lost (#746); O16–O18 (2026-12-17):
+- **Open items the plan tracks (§9):** O16–O18 (2026-12-17):
   electorate founding on each member's own consent (O16; step 1 *buildable* since the decision of 2026-12-22: a node's
   own vote reads its own journal, a signed copy at `sys/grp-consent/{node}/{group}` for others; step 2 in design), a bounded cancel answer (O17, built in
   v2.44.0, not yet closed on evidence), `PEER_WRITE_STALL_DEFAULT_MS` re-measured (O18,

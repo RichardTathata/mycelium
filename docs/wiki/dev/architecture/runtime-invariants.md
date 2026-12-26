@@ -230,6 +230,9 @@ a forwarding target or a pin (`connect_peer`) **unless that peer's data writer i
 or write failed (`WriterEntry::backing_off`) — and then **falls back to flooding**; the seen-set dedups, hop-TTL bounds
 it. A connected writer, one still dialling and no writer at all take the direct route, so a first contact does not
 flood: flooding every dial cost a full mesh's votes their one-send path (`consensus_vote_cost_tests`, #1005's review).
+**An `Individual` frame no peer could be handed to is held, not dropped, if this node emitted it** (`src/agent/parked.rs`):
+no other copy exists, so routing it when the forwarding set changes is its first sending. Never hold a relayed one, whose
+other copies may have been run by a process that has since restarted with an empty seen-set.
 The price is the frames a failing dial takes (up to `handshake_timeout_ms` of them), lost and counted; the frames
 after it flood. A writer backing off does not close on idle (#1005's review, R2-S1), or sparse traffic would respawn a
 clear-flagged writer and lose each frame at its dial. It ends at eviction, removal, `disconnect_peer` or shutdown, so
@@ -338,13 +341,13 @@ and for frames a node relays, wrong for a request the node itself sends and wait
 *unknown*, about a request that never left (a gateway's group-committed mints filled its writer to a provider and lost
 client calls). `rpc::call_framed` now sends through `ops::emit_request`: to the target's live, **connected** data writer
 directly, awaiting room up to the call's own timeout (cancel-safe, `WriterTx::send_counted_until`); with no such writer
-— relays, a first contact, a writer in its backoff, which drops what it takes — through the shard, awaiting shard
+— relays, a first contact, a writer in its backoff — through the shard, awaiting shard
 room. **The shard floods it only since §226:** before, for a pinned or forwarding-target peer, the shard handed the
 request straight back to the same unconnected writer, so it was dropped, and the caller got `Timeout`
 (`a_request_to_a_pinned_peer_without_a_socket_is_relayed_and_served`, `src/request_room_tests.rs`). No queue by the timeout is `RpcError::NotSent` (`not_sent`, `-32028`): the one negative, because the fact is
 the sender's own. Only the requester's task waits; the shard worker keeps its never-block property, and forwarding
 stays unconditional (a request with no direct writer floods by relays exactly as before). Not covered: the shard
-fallback's own hand-off (a request with no connected writer can still be dropped there, silently), `bulk_call`'s ticket
+fallback's own hand-off (a request with no connected writer can still be dropped there, counted `writer_full`), `bulk_call`'s ticket
 (`emit_signal`), replies (`rpc_respond`, PR 2) and every other best-effort signal — `docs/design/gateway-own-flood.md`.
 One deadline bounds the whole wait, so a writer that closes mid-wait leaves the fallback only the time left.
 
@@ -655,7 +658,24 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   established connection `inbound_idle_timeout_secs` between frames (`mycelium-core/src/connection.rs`).
   A closed socket returns its `max_connections` permit. `validate()` keeps `inbound_idle_timeout_secs`
   above `writer_idle_timeout_secs` — **do not lower it below the fleet's writer idle**: the reader
-  closing a link first costs the writer's next frame.
+  closing a link first costs the writer a new dial, and a frame already on its way is lost.
+- **A writer reads its socket, to learn that its peer has gone** (#746, 2026-12-26). A gossip connection carries frames one
+  way, and TCP takes a write to a process that has ended, so a writer that only wrote lost its first frame after every
+  restart and learned of it at the second. `run_peer_writer` waits on the peer's close beside its queue, and asks the kernel
+  (`is_closed_now`) with a frame in hand, since the runtime's own readiness can lag the close. Four rules go with it:
+  - **What was written is never sent again**: the process that has gone may have acted on it, and the new one's seen-set is
+    empty. Only the frame in hand, which has not left, goes on the new connection.
+  - **A close is not a failed connect, unless it repeats**: the second connection in a row that ends inside the backoff backs
+    off, or a peer that accepts and closes would be dialled per frame.
+  - **The backoff holds writes, not frames addressed to the peer** (`framing::addressed_frame`): those dial again after at
+    most 100 ms while nothing answers the peer's port. A failed dial drops the whole queue, so no frame outlives one failure
+    after another and reaches the peer long after a copy that flooded.
+  - **Nothing is inferred from an inbound frame**: a name on one is not authenticated, and an old connection still delivers
+    the old process's frames.
+- **A peer that only leaves the forwarding set is retired, not evicted** (`retire_peer_writer`, #990): the shuffle, the
+  de-pin and a trimmed fan-out let the writer write what it accepted, within `handshake_timeout_ms`. And the shuffle runs
+  only when some member can take the place: with every member already a target it closed a healthy connection each tick,
+  with whatever call it carried (all of the calls a healthy fleet of three lost, measured).
 - **Writer idle is time since the writer's last activity** (#867) — the end of its last write or failed connect,
   or the last frame it took: `run_peer_writer` refreshes its idle deadline after every batch's write and every
   failed connect, not only when a batch's first frame is taken. A batch drains the queue for as long as it
