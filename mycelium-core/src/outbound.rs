@@ -241,6 +241,8 @@ pub struct GossipTxs {
     room_timeout_ms: u64,
     /// The waits for room that were slow, and the ones that ran out. Shared by every clone.
     waits: Arc<WaitLog>,
+    /// Awaited sends begun, so a recording names the one that ran out. Shared by every clone.
+    awaited: Arc<std::sync::atomic::AtomicU64>,
     /// Test-only: refusals by verdict — `Full`, `Closed` while running, `Closed` while stopping — so a test can tell
     /// backpressure from a dead shard from the stop's own closes (#953's CI failure).
     #[cfg(any(test, feature = "test-support"))]
@@ -252,7 +254,7 @@ impl GossipTxs {
     pub fn new(txs: Vec<mpsc::Sender<GossipItem>>, unsent: Unsent) -> Self {
         Self {
             txs: txs.into(), unsent, stopping: Arc::default(),
-            room_timeout_ms: crate::config::DEFAULT_GOSSIP_ROOM_TIMEOUT_MS, waits: Arc::default(),
+            room_timeout_ms: crate::config::DEFAULT_GOSSIP_ROOM_TIMEOUT_MS, waits: Arc::default(), awaited: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             refusals: Arc::default(),
         }
@@ -336,25 +338,34 @@ impl GossipTxs {
     /// The frame is counted **before** the wait, so a shutdown's flush waits for it too; giving up, or dropping this
     /// future, takes it off again.
     pub async fn send_counted(&self, shard: usize, what: &str, item: GossipItem) -> RoomVerdict {
+        const ROOM: &str = "gossip/room";
+        let nth = self.awaited.fetch_add(1, Ordering::Relaxed);
         self.unsent.add(1);
         let mut waiting = self.unsent.held(1);
+        let ran_out = || {
+            self.waits.ran_out(LocalWait::ShardRoom, what, std::time::Duration::from_millis(self.room_timeout_ms));
+            RoomVerdict::GaveUp
+        };
+        // A frame the recording's shard had no room for is not sent by a replay whose shard has.
+        if crate::sim_seam::ran_out_when_recorded(ROOM, nth, self.room_timeout_ms).await {
+            return ran_out();
+        }
         let tx = &self.txs[shard];
         let permit = match tx.try_reserve() {
             Ok(permit) => permit,
             Err(mpsc::error::TrySendError::Closed(())) => return RoomVerdict::Closed,
-            // Full: the clock is read only here, so a send that finds room costs what it did.
+            // Full: the clock is read only here, so a send that finds room costs what it did. Off the recording: how long
+            // this host's shard took is no choice of the run.
             Err(mpsc::error::TrySendError::Full(())) => {
-                let started = crate::sim_seam::mono_now_ns();
-                match crate::sim_seam::timeout_ms("gossip/room", self.room_timeout_ms, tx.reserve()).await {
+                let started = crate::sim_seam::mono_instant();
+                let never = std::sync::atomic::AtomicBool::new(false);
+                match crate::sim_seam::timeout_nth([ROOM, ROOM], nth, self.room_timeout_ms, &never, tx.reserve()).await {
                     Some(Ok(permit)) => {
-                        self.waits.completed(LocalWait::ShardRoom, what, crate::sim_seam::mono_since(started));
+                        self.waits.completed(LocalWait::ShardRoom, what, crate::sim_seam::mono_instant().saturating_duration_since(started));
                         permit
                     }
                     Some(Err(_)) => return RoomVerdict::Closed,
-                    None => {
-                        self.waits.ran_out(LocalWait::ShardRoom, what, std::time::Duration::from_millis(self.room_timeout_ms));
-                        return RoomVerdict::GaveUp;
-                    }
+                    None => return ran_out(),
                 }
             }
         };

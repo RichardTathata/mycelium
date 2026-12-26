@@ -1161,7 +1161,7 @@ pub(crate) async fn release_decision_durable(ctx: &TaskCtx, slot: &str, value: &
         if let Err(e) = wal.append_sync(sync_entry_from(upd)).await {
             // The log did not answer in time (#1152): the rest are its to write too, and are not waited for.
             if mycelium_core::persistence::wait_ran_out(&e).is_some() {
-                updates[i + 1..].iter().for_each(|u| wal.append_sync_unawaited(sync_entry_from(u)));
+                updates[i + 1..].iter().for_each(|u| { wal.append_sync_unawaited(sync_entry_from(u)); });
             }
             tracing::error!(slot = %slot, error = %e, "consensus: a release was not established on this node's stable storage");
             return ReleaseOutcome::Unrecorded;
@@ -1175,8 +1175,9 @@ pub(crate) async fn release_decision_durable(ctx: &TaskCtx, slot: &str, value: &
 enum Synced {
     /// Synced, or there is no log here to ask.
     Yes,
-    /// The log had not answered when the wait for it ran out (#1152).
-    Unknown,
+    /// The log had not answered when the wait for it ran out (#1152); `handed`: every record of the set is in its queue, so
+    /// it may still write them all. `false`: at least one found no room and is in no queue.
+    Unknown { handed: bool },
     /// The log answered that it did not.
     Failed,
 }
@@ -3877,7 +3878,7 @@ impl ConsensusEngine {
                                         slot, ballot: self.read_ballot(&ballot_key),
                                     });
                                 }
-                            return Ok(self.commit_decision(&scope, &slot, ballot, &value, &commit_key, lease_ms).await);
+                            return Ok(self.commit_decision(&scope, &slot, ballot, &value, &commit_key, lease_ms, Synced::Yes).await);
                         }
                     }
                     Some(sig) = nack_rx.recv() => {
@@ -4165,12 +4166,13 @@ impl ConsensusEngine {
             .or_else(|| crate::agent::electorate::parse_retire_slot(slot).map(crate::agent::electorate::retire_cert_key))
             .or_else(|| crate::agent::electorate::parse_carried_slot(slot).map(|(g, p)| crate::agent::electorate::carried_cert_key(g, p)))
             .or_else(|| crate::agent::electorate::parse_drop_slot(slot).map(|(g, p)| crate::agent::electorate::drop_cert_key(g, p)));
+        let mut certified = Synced::Yes;
         if let (Some(votes), Some(key)) = (cert, cert_at) {
             let Ok(encoded) = mycelium_core::serde_fixint::to_vec(&(value.clone(), votes.to_vec())) else { return None; };
             let upd = self.set_async(&key, Bytes::from(encoded)).await;
-            let _ = self.persist_sync(slot, &upd, "electorate certificate").await;
+            certified = self.persist_sync(slot, &upd, "electorate certificate").await;
         }
-        Some(Ok(self.commit_decision(scope, slot, ballot, value, commit_key, lease_ms).await))
+        Some(Ok(self.commit_decision(scope, slot, ballot, value, commit_key, lease_ms, certified).await))
     }
 
     /// **Commit the decision envelope `envelope` at `ballot`** (design §3) — both commit paths
@@ -4190,6 +4192,10 @@ impl ConsensusEngine {
     /// `NotConfigured` when the node has no `[persistence]`, so nothing was promised. A node configured to persist whose
     /// WAL is not open wrote nothing, and is `Failed`: `persist_sync` answers `Synced::Yes` there, since it has no write
     /// to fail.
+    ///
+    /// `written` is what is known of a record written for this commit before it (an electorate certificate): part of the
+    /// answer, and of the one wait.
+    #[allow(clippy::too_many_arguments)]
     async fn commit_decision(
         &self,
         scope:      &SignalScope,
@@ -4198,19 +4204,29 @@ impl ConsensusEngine {
         envelope:   &Bytes,
         commit_key: &str,
         lease_ms:   Option<u64>,
+        written:    Synced,
     ) -> crate::CommitReceipt {
         use crate::LocalDurability;
         // Read before the first write: a WAL that opens during this commit did not take all of it.
         let wal_open = self.task_ctx.wal.get().is_some();
         let env = crate::consensus_life::Envelope::decode(envelope);
         let raw = env.as_ref().and_then(|e| e.value.clone()).unwrap_or_default();
-        let mut persisted = Synced::Yes;
+        let mut persisted = written;
         if let Some(env) = &env {
             let (record, external) = env.stored();
-            if self.get(&crate::consensus_life::sentinel_key(slot)).is_none() {
-                let upd = self.set_async(&crate::consensus_life::sentinel_key(slot),
-                    Bytes::from_static(&crate::consensus_life::SENTINEL)).await;
+            let sentinel = crate::consensus_life::sentinel_key(slot);
+            if self.get(&sentinel).is_none() {
+                let upd = self.set_async(&sentinel, Bytes::from_static(&crate::consensus_life::SENTINEL)).await;
                 persisted = self.persist_next(persisted, slot, &upd, "decision sentinel").await;
+            } else if self.task_ctx.wal.get().is_some_and(|w| w.uncovered_drops() > 0) {
+                // In the store, and perhaps in no file: the log has dropped appends that no snapshot has covered, and the
+                // sentinel may be one. Handed over again as it stands, at its own stamp.
+                let held = self.task_ctx.kv_state.store.pin().get(sentinel.as_str()).map(|e| (e.data.clone(), e.timestamp));
+                if let Some((Some(value), stamp)) = held {
+                    let upd = mycelium_core::framing::make_gossip_update_stamped(
+                        &self.task_ctx.node_id, self.task_ctx.default_ttl, Arc::from(sentinel.as_str()), value, false, stamp);
+                    persisted = self.persist_next(persisted, slot, &upd, "decision sentinel").await;
+                }
             }
             if let Some(v) = external {
                 let upd = self.set_async(&crate::consensus_life::value_key(slot, &env.value_digest), v).await;
@@ -4256,9 +4272,11 @@ impl ConsensusEngine {
             // The commit path forces `append_sync`, which fsyncs in every `SyncMode`, so this is genuinely on disk —
             // unlike the ordinary write path, where `Async`/`Os` leaves the record `Buffered`.
             (true, true, Synced::Yes) => LocalDurability::OnDisk,
-            (true, true, Synced::Unknown) => LocalDurability::Unknown(format!(
-                "the log did not answer for the commit's records within {} ms; it may still write them",
+            (true, true, Synced::Unknown { handed }) => LocalDurability::Unknown(format!(
+                "the log did not answer for the commit's records within {} ms; {}",
                 self.task_ctx.config.wal_ack_timeout_ms,
+                if handed { "it holds them and may still write them" }
+                else { "its queue had no room for at least one, which was not handed to it and which only a snapshot of the store will write" },
             )),
             (true, true, Synced::Failed) => LocalDurability::Failed(
                 "the commit's WAL append did not acknowledge; durability not established".into(),
@@ -4285,7 +4303,7 @@ impl ConsensusEngine {
                     slot = %slot, error = %e,
                     "consensus: {what} was not established on this node's stable storage",
                 );
-                if mycelium_core::persistence::wait_ran_out(&e).is_some() { Synced::Unknown } else { Synced::Failed }
+                mycelium_core::persistence::wait_ran_out(&e).map_or(Synced::Failed, |w| Synced::Unknown { handed: w.handed_over })
             }
         }
     }
@@ -4295,10 +4313,11 @@ impl ConsensusEngine {
     /// costs one bound, not one a record.
     async fn persist_next(&self, so_far: Synced, slot: &str, upd: &crate::framing::GossipUpdate, what: &str) -> Synced {
         if so_far != Synced::Yes {
-            if let Some(wal) = self.task_ctx.wal.get() {
-                wal.append_sync_unawaited(sync_entry_from(upd));
-            }
-            return so_far;
+            let taken = self.task_ctx.wal.get().is_none_or(|wal| wal.append_sync_unawaited(sync_entry_from(upd)));
+            return match so_far {
+                Synced::Unknown { handed } => Synced::Unknown { handed: handed && taken },
+                other => other,
+            };
         }
         self.persist_sync(slot, upd, what).await
     }

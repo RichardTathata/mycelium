@@ -163,6 +163,10 @@ pub enum WalMsg {
     /// watch the state surface (`/health`) and clear. Test builds only.
     #[cfg(any(test, feature = "test-support"))]
     PoisonForTest { reason: String, ack: oneshot::Sender<()> },
+    /// Stop the writer where it stands until `release` resolves: a disk that does not answer, on a real file. Test builds
+    /// only.
+    #[cfg(any(test, feature = "test-support"))]
+    HoldForTest { reached: oneshot::Sender<()>, release: oneshot::Receiver<()> },
     Shutdown,
 }
 
@@ -198,6 +202,12 @@ pub struct WalHandle {
     ack_timeout_ms: u64,
     /// The waits for the writer that were slow, and the ones that ran out.
     waits: crate::local_wait::WaitLog,
+    /// Waits begun, so a recording names the one that ran out ([`timeout_nth`](crate::sim_seam::timeout_nth)).
+    waits_begun: std::sync::atomic::AtomicU64,
+    /// Of the waits that ran out, those a snapshot ran beside.
+    behind_snapshot: std::sync::atomic::AtomicU64,
+    /// What the writer's snapshots tell its callers.
+    snapshots: Arc<SnapshotMarks>,
     /// Inbound records applied to the store and **not yet on the writer's channel** — from before
     /// `apply_inbound` until [`WalHandle::append_inbound`] has queued the record (or counted it
     /// dropped) in `connection.rs` (external review 2026-10-31, F3). A replica-sync answer reads it
@@ -287,13 +297,58 @@ impl InboundApply<'_> {
 impl Drop for InboundApply<'_> {
     fn drop(&mut self) {
         if !self.appended {
-            self.wal.dropped_appends.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.wal.dropped_appends.fetch_add(1, std::sync::atomic::Ordering::Release);
         }
         // Release: the append that preceded this (its enqueue) happens-before a reader that
         // observes the decrement with Acquire, so that reader's later `sync` is queued behind it.
         self.wal.inbound_in_flight.fetch_sub(1, std::sync::atomic::Ordering::Release);
         #[cfg(feature = "metrics")]
         metrics::gauge!("gossip_wal_inbound_in_flight").decrement(1.0);
+    }
+}
+
+/// What the writer's snapshots tell its callers: whether one is running, and which dropped appends the last one covers.
+#[derive(Default)]
+struct SnapshotMarks {
+    begun:   std::sync::atomic::AtomicU64,
+    running: std::sync::atomic::AtomicBool,
+    /// How many of `dropped_appends` a finished snapshot has made good.
+    covered: std::sync::atomic::AtomicU64,
+}
+
+impl SnapshotMarks {
+    /// Run `snapshot`, marked. On success it **covers every append counted dropped before it began**: each such record was
+    /// applied to the store before its drop was counted (apply first, then the WAL), the count is read here with `Acquire`
+    /// against that `Release`, and the snapshot then scans the store, so it holds the record or a newer value at its key,
+    /// synced. One counted while it runs may have been applied after its key was scanned, and is not covered.
+    async fn around(&self, dropped: &std::sync::atomic::AtomicU64, snapshot: impl std::future::Future<Output = io::Result<()>>) -> io::Result<()> {
+        use std::sync::atomic::Ordering::{Acquire, SeqCst};
+        let before = dropped.load(Acquire);
+        self.begun.fetch_add(1, SeqCst);
+        self.running.store(true, SeqCst);
+        let result = snapshot.await;
+        self.running.store(false, SeqCst);
+        if result.is_ok() {
+            self.covered.fetch_max(before, SeqCst);
+        }
+        result
+    }
+}
+
+/// An applied record on its way into the writer's queue. Dropped before the record is in it — the wait ran out, or its
+/// caller has gone — it counts a dropped append. **It must be dropped before the send it guards**: a send that leaves the
+/// queue lets a peer's `sync` behind it through, and an answer read then must already see the count.
+struct OnItsWay<'a> {
+    dropped: Option<&'a std::sync::atomic::AtomicU64>,
+    counted: &'a std::sync::atomic::AtomicBool,
+}
+
+impl Drop for OnItsWay<'_> {
+    fn drop(&mut self) {
+        if let Some(dropped) = self.dropped {
+            dropped.fetch_add(1, std::sync::atomic::Ordering::Release);
+            self.counted.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 }
 
@@ -595,6 +650,16 @@ impl WalHandle {
         rx.await.map_err(|_| writer_gone())
     }
 
+    /// Hold the writer before whatever is queued after this call, until the answer is dropped or sent to: every record
+    /// handed over meanwhile waits in the queue, and is written in order afterwards. Test builds only.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn hold_writer_for_test(&self) -> oneshot::Sender<()> {
+        let ((reached, at), (release, held)) = (oneshot::channel(), oneshot::channel());
+        assert!(self.tx.send(WalMsg::HoldForTest { reached, release: held }).await.is_ok(), "the writer runs");
+        at.await.expect("the writer reached the hold");
+        release
+    }
+
     /// Hand the WAL's [`OwnershipLock`] to the writer task, which holds it until it exits. Call it
     /// once, right after [`spawn_wal_writer`], before the first append: the message is queued ahead
     /// of every append, so the writer owns the file for all of them. If the writer is already gone
@@ -623,15 +688,19 @@ pub struct WaitRanOut {
     pub bound: Duration,
     /// Whether the writer had been handed the record: `false` when its queue had no room for the whole bound.
     pub handed_over: bool,
+    /// Whether a snapshot of the store ran beside the wait. Every append waits behind one, for as long as the store takes to
+    /// write, so this says that the disk may be healthy and the bound short for the store.
+    pub snapshot: bool,
 }
 
 impl std::fmt::Display for WaitRanOut {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.handed_over {
-            write!(f, "the log did not answer within {:?}; it holds the record and may still write it", self.bound)
+            write!(f, "the log did not answer within {:?}; it holds the record and may still write it", self.bound)?;
         } else {
-            write!(f, "the log's queue had no room within {:?}; the record was not handed to it", self.bound)
+            write!(f, "the log's queue had no room within {:?}; the record was not handed to it", self.bound)?;
         }
+        if self.snapshot { f.write_str("; a snapshot of the store was running, which every append waits behind") } else { Ok(()) }
     }
 }
 
@@ -685,17 +754,33 @@ impl WalHandle {
     /// never reached the writer.
     fn note_verdict(&self, verdict: crate::sim_seam::ChanVerdict) {
         if !matches!(verdict, crate::sim_seam::ChanVerdict::Sent) {
-            self.dropped_appends.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.dropped_appends.fetch_add(1, std::sync::atomic::Ordering::Release);
         }
     }
 
     /// How many appends this node skipped because the writer's queue was full, failed at the disk,
     /// or were refused by a writer poisoned by such a failure.
     ///
-    /// **Non-zero means this node cannot establish the replica-sync rung for any record**: it cannot
-    /// tell whether the record you are asking about was the one it dropped. See the field's doc.
+    /// Counted for the life of the handle. What a replica-sync answer asks is
+    /// [`uncovered_drops`](Self::uncovered_drops).
     pub fn dropped_appends(&self) -> u64 {
-        self.dropped_appends.load(std::sync::atomic::Ordering::Relaxed)
+        self.dropped_appends.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Of [`dropped_appends`](Self::dropped_appends), those no finished snapshot has made good: their values are in the
+    /// store and in no file. **Non-zero means this node cannot establish the replica-sync rung for any record**: it cannot
+    /// tell whether the record you are asking about is one of them. The next snapshot that succeeds covers every drop
+    /// counted before it began (`SnapshotMarks::around` says why).
+    pub fn uncovered_drops(&self) -> u64 {
+        // Covered first: a drop and the snapshot that covers it, both between the two reads, then read as uncovered.
+        let covered = self.snapshots.covered.load(std::sync::atomic::Ordering::SeqCst);
+        self.dropped_appends().saturating_sub(covered)
+    }
+
+    /// How many waits for this writer ran out with a snapshot running beside them: every append waits behind one, so on a
+    /// large store a healthy disk does this ([`WaitRanOut::snapshot`]).
+    pub fn timeouts_behind_snapshot(&self) -> u64 {
+        self.behind_snapshot.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Append and await `fdatasync` **regardless of `sync_mode`** — the record is on
@@ -717,13 +802,16 @@ impl WalHandle {
     }
 
     /// Hand an applied record to the writer, asking for its sync, **without waiting** for room or for the answer: what
-    /// is left of a set of records once a wait for one of them has run out. A full queue drops it, counted.
-    pub fn append_sync_unawaited(&self, entry: SyncEntry) {
-        self.note_verdict(crate::sim_seam::chan_try_send(
+    /// is left of a set of records once a wait for one of them has run out. A full queue drops it, counted, and answers
+    /// `false`.
+    pub fn append_sync_unawaited(&self, entry: SyncEntry) -> bool {
+        let verdict = crate::sim_seam::chan_try_send(
             WAL_CHAN,
             &self.tx,
             WalMsg::Append { entry, ack: None, force_sync: true, lead: None },
-        ));
+        );
+        self.note_verdict(verdict);
+        verdict == crate::sim_seam::ChanVerdict::Sent
     }
 
     /// Append and **await the writer's acknowledgement of the write**, without forcing an fsync
@@ -761,7 +849,7 @@ impl WalHandle {
     /// writer's batch and is answered by that batch's one sync (group commit, module doc).
     pub async fn sync(&self) -> io::Result<()> {
         let (tx, rx) = oneshot::channel();
-        self.handed_and_answered(LocalWait::WalSync, "sync", WalMsg::Sync { ack: tx }, rx).await
+        self.handed_and_answered(LocalWait::WalSync, "sync", WalMsg::Sync { ack: tx }, rx, false).await
     }
 
     /// Ask the writer to snapshot immediately. Awaits completion; `Err` if the
@@ -777,29 +865,44 @@ impl WalHandle {
         let (tx, rx) = oneshot::channel();
         let key = Arc::clone(&entry.key);
         let wait = if force_sync { LocalWait::WalSync } else { LocalWait::WalAck };
-        let r = self.handed_and_answered(wait, &key, WalMsg::Append { entry, ack: Some(tx), force_sync, lead: None }, rx).await;
-        if applied && r.as_ref().err().and_then(wait_ran_out).is_some_and(|w| !w.handed_over) {
-            self.dropped_appends.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-        r
+        self.handed_and_answered(wait, &key, WalMsg::Append { entry, ack: Some(tx), force_sync, lead: None }, rx, applied).await
     }
 
     /// Hand `msg` to the writer and wait for its answer on `rx`, both within the handle's one bound. A message still
     /// waiting for room when the bound runs out is dropped, never half sent; one in the queue stays there.
     async fn handed_and_answered(
-        &self, wait: LocalWait, what: &str, msg: WalMsg, rx: oneshot::Receiver<io::Result<()>>,
+        &self, wait: LocalWait, what: &str, msg: WalMsg, rx: oneshot::Receiver<io::Result<()>>, applied: bool,
     ) -> io::Result<()> {
-        let handed_over = std::sync::atomic::AtomicBool::new(false);
+        use std::sync::atomic::{AtomicBool, Ordering::{Relaxed, Release, SeqCst}};
+        let (handed_over, counted) = (AtomicBool::new(false), AtomicBool::new(false));
         let bound_ms = self.bound_ms();
-        let answered = crate::sim_seam::timeout_ms("wal/answer", bound_ms, async {
-            self.tx.send(msg).await.map_err(|_| writer_gone())?;
-            handed_over.store(true, std::sync::atomic::Ordering::Relaxed);
+        let snapshots_before = self.snapshots.begun.load(SeqCst);
+        let nth = self.waits_begun.fetch_add(1, Relaxed);
+        let answered = crate::sim_seam::timeout_nth(["wal/room", "wal/answer"], nth, bound_ms, &handed_over, async {
+            // Declared before `on_its_way`, so dropped after it (its doc).
+            let mut send = std::pin::pin!(self.tx.send(msg));
+            let mut on_its_way = OnItsWay { dropped: applied.then_some(&*self.dropped_appends), counted: &counted };
+            let sent = send.as_mut().await;
+            on_its_way.dropped = None;
+            sent.map_err(|_| writer_gone())?;
+            handed_over.store(true, Relaxed);
             // A dropped ack sender means the writer exited mid-request — not `Ok`.
             rx.await.unwrap_or_else(|_| Err(writer_gone()))
         }).await;
         answered.unwrap_or_else(|| {
-            let ran_out = WaitRanOut { bound: Duration::from_millis(bound_ms), handed_over: handed_over.into_inner() };
-            self.waits.ran_out(if ran_out.handed_over { wait } else { LocalWait::WalQueue }, what, ran_out.bound);
+            let snapshot = self.snapshots.running.load(SeqCst) || self.snapshots.begun.load(SeqCst) != snapshots_before;
+            let ran_out = WaitRanOut { bound: Duration::from_millis(bound_ms), handed_over: handed_over.into_inner(), snapshot };
+            // A replay whose recording found no room never tried to send.
+            if applied && !ran_out.handed_over && !counted.into_inner() {
+                self.dropped_appends.fetch_add(1, Release);
+            }
+            if snapshot {
+                self.behind_snapshot.fetch_add(1, Relaxed);
+                #[cfg(feature = "metrics")]
+                metrics::counter!("gossip_wal_wait_timeouts_behind_snapshot_total").increment(1);
+            }
+            let what = if snapshot { format!("{what}, behind a snapshot of the store") } else { what.to_string() };
+            self.waits.ran_out(if ran_out.handed_over { wait } else { LocalWait::WalQueue }, &what, ran_out.bound);
             Err(io::Error::new(io::ErrorKind::TimedOut, ran_out))
         })
     }
@@ -839,7 +942,7 @@ impl WalHandle {
         let lead = inbound_lead_cap(tx.max_capacity());
         Self {
             tx, sync_mode, dropped_appends: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)), refusing,
-            ack_timeout_ms: crate::config::DEFAULT_WAL_ACK_TIMEOUT_MS, waits: Default::default(),
+            ack_timeout_ms: crate::config::DEFAULT_WAL_ACK_TIMEOUT_MS, waits: Default::default(), waits_begun: Default::default(), behind_snapshot: Default::default(), snapshots: Default::default(),
             inbound_in_flight: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             inbound_lead: Arc::new(tokio::sync::Semaphore::new(lead)),
             inbound_lead_waits: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -1351,9 +1454,10 @@ fn spawn_wal_writer_inner(
     let (tx, rx) = mpsc::channel::<WalMsg>(channel_depth);
     let dropped_appends = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (refusing_tx, refusing) = tokio::sync::watch::channel(None);
+    let snapshots = Arc::<SnapshotMarks>::default();
     let handle = WalHandle {
         tx, sync_mode, dropped_appends: std::sync::Arc::clone(&dropped_appends), refusing,
-        ack_timeout_ms: crate::config::DEFAULT_WAL_ACK_TIMEOUT_MS, waits: Default::default(),
+        ack_timeout_ms: crate::config::DEFAULT_WAL_ACK_TIMEOUT_MS, waits: Default::default(), waits_begun: Default::default(), behind_snapshot: Default::default(), snapshots: Arc::clone(&snapshots),
         inbound_in_flight: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         inbound_lead: Arc::new(tokio::sync::Semaphore::new(inbound_lead_cap(channel_depth))),
         inbound_lead_waits: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -1387,6 +1491,7 @@ fn spawn_wal_writer_inner(
         cipher,
         defer_snapshot,
         dropped_appends,
+        snapshots,
         refusing_tx,
         faults,
         syncs_run,
@@ -1446,7 +1551,7 @@ impl WriterState {
     /// Count one refused append — every path, acked or fire-and-forget.
     fn refuse(&mut self, dropped_appends: &std::sync::atomic::AtomicU64) {
         self.refused += 1;
-        dropped_appends.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        dropped_appends.fetch_add(1, std::sync::atomic::Ordering::Release);
         #[cfg(feature = "metrics")]
         metrics::counter!("gossip_wal_appends_refused_total").increment(1);
     }
@@ -1528,6 +1633,7 @@ async fn wal_writer_task(
     cipher:                 Option<Arc<dyn DataAtRestCipher>>,
     defer_snapshot:         Option<SnapshotDeferHook>,
     dropped_appends:        Arc<std::sync::atomic::AtomicU64>,
+    snapshots:              Arc<SnapshotMarks>,
     refusing_tx:            tokio::sync::watch::Sender<Option<String>>,
     faults:                 Faults,
     syncs_run:              SyncsRun,
@@ -1573,6 +1679,8 @@ async fn wal_writer_task(
                     Some(WalMsg::HoldOwnership(lock)) => { _ownership = Some(lock); continue; }
                     #[cfg(any(test, feature = "test-support"))]
                     Some(WalMsg::PoisonForTest { reason, ack }) => boundary = Some(Boundary::PoisonForTest { reason, ack }),
+                    #[cfg(any(test, feature = "test-support"))]
+                    Some(WalMsg::HoldForTest { reached, release }) => boundary = Some(Boundary::HoldForTest { reached, release }),
                     Some(WalMsg::TriggerSnapshot { ack }) => boundary = Some(Boundary::TriggerSnapshot(ack)),
                     Some(WalMsg::Sync { ack }) => boundary = Some(Boundary::Sync(ack)),
                     Some(WalMsg::Append { entry, ack, force_sync, lead }) => members.push(Member { entry, ack, force_sync, _lead: lead }),
@@ -1605,6 +1713,8 @@ async fn wal_writer_task(
                                 WalMsg::TriggerSnapshot { ack } => boundary = Some(Boundary::TriggerSnapshot(ack)),
                                 #[cfg(any(test, feature = "test-support"))]
                                 WalMsg::PoisonForTest { reason, ack } => boundary = Some(Boundary::PoisonForTest { reason, ack }),
+                                #[cfg(any(test, feature = "test-support"))]
+                                WalMsg::HoldForTest { reached, release } => boundary = Some(Boundary::HoldForTest { reached, release }),
                                 WalMsg::Shutdown => boundary = Some(Boundary::Shutdown),
                             }
                         }
@@ -1634,7 +1744,7 @@ async fn wal_writer_task(
                     {
                         // The threshold snapshot, at the end of the batch — or, after a failure, the
                         // repairing one, tried at once.
-                        let result = do_snapshot(&dir, &kv_state, &node_id, &hlc, default_ttl, &mut wal_file, cipher.as_ref()).await;
+                        let result = snapshots.around(&dropped_appends, do_snapshot(&dir, &kv_state, &node_id, &hlc, default_ttl, &mut wal_file, cipher.as_ref())).await;
                         state.note_snapshot(&result);
                         wal_entry_count = 0;
                     }
@@ -1643,7 +1753,7 @@ async fn wal_writer_task(
                 match boundary {
                     None | Some(Boundary::Sync(_)) => {}
                     Some(Boundary::TriggerSnapshot(ack)) => {
-                        let result = do_snapshot(&dir, &kv_state, &node_id, &hlc, default_ttl, &mut wal_file, cipher.as_ref()).await;
+                        let result = snapshots.around(&dropped_appends, do_snapshot(&dir, &kv_state, &node_id, &hlc, default_ttl, &mut wal_file, cipher.as_ref())).await;
                         state.note_snapshot(&result);
                         wal_entry_count = 0;
                         let _ = ack.send(result);
@@ -1653,8 +1763,13 @@ async fn wal_writer_task(
                         state.poison(reason);
                         let _ = ack.send(());
                     }
+                    #[cfg(any(test, feature = "test-support"))]
+                    Some(Boundary::HoldForTest { reached, release }) => {
+                        let _ = reached.send(());
+                        let _ = release.await;
+                    }
                     Some(Boundary::Shutdown) => {
-                        let result = do_snapshot(&dir, &kv_state, &node_id, &hlc, default_ttl, &mut wal_file, cipher.as_ref()).await;
+                        let result = snapshots.around(&dropped_appends, do_snapshot(&dir, &kv_state, &node_id, &hlc, default_ttl, &mut wal_file, cipher.as_ref())).await;
                         state.note_snapshot(&result);
                         break;
                     }
@@ -1669,7 +1784,7 @@ async fn wal_writer_task(
                     snap_timer.reset_after_ms(30_000); // a recorded deferral, not a skipped period
                     continue;
                 }
-                let result = do_snapshot(&dir, &kv_state, &node_id, &hlc, default_ttl, &mut wal_file, cipher.as_ref()).await;
+                let result = snapshots.around(&dropped_appends, do_snapshot(&dir, &kv_state, &node_id, &hlc, default_ttl, &mut wal_file, cipher.as_ref())).await;
                 state.note_snapshot(&result);
                 wal_entry_count = 0;
             }
@@ -1694,6 +1809,8 @@ enum Boundary {
     TriggerSnapshot(oneshot::Sender<io::Result<()>>),
     #[cfg(any(test, feature = "test-support"))]
     PoisonForTest { reason: String, ack: oneshot::Sender<()> },
+    #[cfg(any(test, feature = "test-support"))]
+    HoldForTest { reached: oneshot::Sender<()>, release: oneshot::Receiver<()> },
     Shutdown,
 }
 
@@ -1704,6 +1821,8 @@ impl Boundary {
             Boundary::TriggerSnapshot(_) => "TriggerSnapshot",
             #[cfg(any(test, feature = "test-support"))]
             Boundary::PoisonForTest { .. } => "PoisonForTest",
+            #[cfg(any(test, feature = "test-support"))]
+            Boundary::HoldForTest { .. } => "HoldForTest",
             Boundary::Shutdown => "Shutdown",
         }
     }
@@ -1780,7 +1899,7 @@ async fn commit_batch(
             // The store already holds each of these records (apply first, then the WAL) — or, on the
             // required-sync path, holds none of them — with no durable WAL record: the same hole a
             // dropped append is, counted the same.
-            dropped_appends.fetch_add(written as u64, std::sync::atomic::Ordering::Relaxed);
+            dropped_appends.fetch_add(written as u64, std::sync::atomic::Ordering::Release);
             state.note_failed_batch(&e, written);
             let copy = |e: &io::Error| io::Error::new(e.kind(), e.to_string());
             if let Some(ack) = sync_ack { let _ = ack.send(Err(copy(&e))); }
@@ -2797,7 +2916,7 @@ mod durability_tests {
         ];
         for r in first {
             let e = r.expect_err("the disk has not answered");
-            assert_eq!(wait_ran_out(&e), Some(&WaitRanOut { bound: Duration::from_millis(40), handed_over: true }), "{e}");
+            assert_eq!(wait_ran_out(&e), Some(&WaitRanOut { bound: Duration::from_millis(40), handed_over: true, snapshot: false }), "{e}");
         }
         let waits = |w| handle.waits().timed_out(w);
         assert_eq!((waits(LocalWait::WalAck), waits(LocalWait::WalSync), waits(LocalWait::WalQueue)), (2, 3, 0));
@@ -2822,15 +2941,14 @@ mod durability_tests {
     #[tokio::test]
     async fn a_sync_that_fails_after_its_caller_left_is_counted_and_poisons() {
         let (dir, _state, handle, faults) = impatient_writer("late-failure", SyncMode::Async, 40);
+        let mut refusing = handle.refusing.clone();
         assert!(wait_ran_out(&handle.append_sync(entry("k", b"v", 1, false)).await.expect_err("held")).is_some());
         assert_eq!((handle.dropped_appends(), handle.refusing_appends()), (0, None), "nothing is known yet");
         faults.fail_sync.store(true, Ordering::SeqCst);
         let_go(&faults);
-        for _ in 0..5_000 {
-            if handle.refusing_appends().is_some() { break; }
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-        assert!(handle.refusing_appends().is_some(), "the failed sync poisons the writer");
+        // The poison is published and the repairing snapshot, tried at once, withdraws it: the channel says that it changed,
+        // which a poll of its value can miss.
+        tokio::time::timeout(Duration::from_secs(10), refusing.changed()).await.expect("the failed sync poisons the writer").unwrap();
         assert_eq!(handle.dropped_appends(), 1);
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -2865,13 +2983,42 @@ mod durability_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// **A wait that ran out behind a snapshot says so** (#1152's review): on a large store that is a healthy disk and a bound
+    /// too short for it. The snapshot is marked while it runs and by having begun, so one that ended inside the wait counts.
+    #[tokio::test]
+    async fn a_wait_that_ran_out_behind_a_snapshot_says_so() {
+        let (dir, _state, handle, faults) = impatient_writer("behind-snapshot", SyncMode::Async, 40);
+        let ran_out = |r: io::Result<()>| *wait_ran_out(&r.expect_err("held")).expect("ran out");
+        assert!(!ran_out(handle.append_sync(entry("k/1", b"v", 1, false)).await).snapshot, "no snapshot is running");
+        handle.snapshots.running.store(true, Ordering::SeqCst);
+        let e = handle.append_sync(entry("k/2", b"v", 2, false)).await.expect_err("held");
+        assert!(wait_ran_out(&e).unwrap().snapshot && e.to_string().contains("a snapshot of the store was running"), "{e}");
+        handle.snapshots.running.store(false, Ordering::SeqCst);
+        let (r, ()) = tokio::join!(handle.append_sync(entry("k/3", b"v", 3, false)), async { handle.snapshots.begun.fetch_add(1, Ordering::SeqCst); });
+        assert!(ran_out(r).snapshot, "one that began and ended inside the wait");
+        assert_eq!(handle.timeouts_behind_snapshot(), 2);
+        let_go(&faults);
+        std::fs::remove_dir_all(&dir).ok();
+        // The writer's own snapshot sets the mark, and covers what was dropped before it began.
+        let marks = SnapshotMarks::default();
+        let dropped = std::sync::atomic::AtomicU64::new(3);
+        marks.around(&dropped, async {
+            assert!(marks.running.load(Ordering::SeqCst));
+            dropped.fetch_add(1, Ordering::Release);
+            Ok(())
+        }).await.unwrap();
+        assert_eq!((marks.running.load(Ordering::SeqCst), marks.covered.load(Ordering::SeqCst)), (false, 3), "not the one counted while it ran");
+        marks.around(&dropped, async { Err(io::Error::other("full disk")) }).await.unwrap_err();
+        assert_eq!(marks.covered.load(Ordering::SeqCst), 3, "a failed snapshot covers nothing");
+    }
+
     /// The log's own answer is a failure whatever its kind: a network disk's `ETIMEDOUT` is not this node's bound.
     #[test]
     fn an_answer_that_says_timed_out_is_a_failure_and_not_an_unknown() {
         use crate::receipt::LocalDurability;
         let answered = io::Error::new(io::ErrorKind::TimedOut, "the disk's own timeout");
         assert!(matches!(LocalDurability::from_append_error(&answered), LocalDurability::Failed(why) if why.contains("own timeout")));
-        let ours = |handed_over| LocalDurability::from_append_error(&io::Error::new(io::ErrorKind::TimedOut, WaitRanOut { bound: Duration::from_secs(5), handed_over }));
+        let ours = |handed_over| LocalDurability::from_append_error(&io::Error::new(io::ErrorKind::TimedOut, WaitRanOut { bound: Duration::from_secs(5), handed_over, snapshot: false }));
         assert!(matches!(ours(true), LocalDurability::Unknown(why) if why.contains("may still write it")));
         assert!(matches!(ours(false), LocalDurability::Unknown(why) if why.contains("not handed")));
     }
@@ -3318,7 +3465,7 @@ mod durability_tests {
         }
         let (refusing_tx, _refusing) = tokio::sync::watch::channel(None);
         let writer = wal_writer_task(rx, dir.clone(), SyncMode::Async, 1_000_000, 3_600, state, node, hlc, 1, None, None,
-            Arc::new(AtomicU64::new(0)), refusing_tx, None, Arc::new(AtomicU64::new(0)));
+            Arc::new(AtomicU64::new(0)), Arc::default(), refusing_tx, None, Arc::new(AtomicU64::new(0)));
         let mut out = Vec::new();
         if appends > 1 {
             // Queued before the writer runs: its first batch drains the rest and the `Shutdown`.
@@ -3413,7 +3560,7 @@ mod durability_tests {
         let (tx, rx) = mpsc::channel::<WalMsg>(64);
         let (refusing_tx, _refusing) = tokio::sync::watch::channel(None);
         let writer = wal_writer_task(rx, dir.clone(), SyncMode::Async, 1_000_000, 3_600, state, node, hlc, 1, None, None,
-            Arc::new(AtomicU64::new(0)), refusing_tx, None, Arc::new(AtomicU64::new(0)));
+            Arc::new(AtomicU64::new(0)), Arc::default(), refusing_tx, None, Arc::new(AtomicU64::new(0)));
         let mut out = Vec::new();
         let driver = async {
             let (ptx, prx) = oneshot::channel();
@@ -4415,5 +4562,83 @@ mod durability_tests {
         let restored = replay_into_fresh_store(&dir).await;
         assert_eq!(live_value(&restored, "k").as_deref(), Some(&b"newer"[..]));
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// A wait that ran out, recorded and replayed on a machine that is prompt (#1152).
+#[cfg(all(test, feature = "sim"))]
+mod bounded_wait_replay_tests {
+    use super::*;
+    use crate::outbound::{GossipTxs, RoomVerdict, Unsent};
+    use crate::sim_seam::installed::{self, SimContext};
+    use mycelium_sim::{trace::Trace, Kernel, Sources};
+
+    fn install(kernel: Kernel) {
+        installed::install(SimContext { kernel, sources: Sources::seeded(9, 1_789_000_000_000), node: "n1".into(), offsets: Default::default() });
+    }
+
+    fn recorded() -> Trace {
+        Trace::parse(&installed::take().expect("a kernel").kernel.trace().to_text()).unwrap()
+    }
+
+    /// Two appends: the first on a disk held past the bound if `hold`, the second after it answers.
+    async fn two_appends(hold: bool) -> (bool, bool) {
+        let dir = std::env::temp_dir().join(format!("wait-replay-{}-{hold}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let faults = Arc::new(WalFaults::default());
+        let h = spawn_wal_writer_with_faults(dir.clone(), SyncMode::Async, 1_000_000, KvState::new(0),
+            NodeId::new("127.0.0.1", 1).unwrap(), Arc::new(crate::hlc::Hlc::new()), Arc::clone(&faults)).with_ack_timeout_ms(60);
+        faults.hold_sync.store(hold, std::sync::atomic::Ordering::SeqCst);
+        let e = |k: &str, t| SyncEntry { key: Arc::from(k), value: bytes::Bytes::from_static(b"v"), timestamp: t, is_tombstone: false };
+        let first = h.append_sync(e("k/1", 1)).await;
+        faults.hold_sync.store(false, std::sync::atomic::Ordering::SeqCst);
+        faults.release.notify_one();
+        let second = h.append_sync(e("k/2", 2)).await;
+        std::mem::forget(h); // no shutdown snapshot in the other run's kernel
+        (first.as_ref().err().and_then(wait_ran_out).is_some(), second.is_ok())
+    }
+
+    /// **An unknown replays as an unknown**, on a disk that answers at once: what a caller was told is the run's, and what it
+    /// did next followed from it.
+    #[tokio::test]
+    async fn a_wait_for_the_log_that_ran_out_replays_as_one() {
+        install(Kernel::recording());
+        let was = two_appends(true).await;
+        let trace = recorded();
+        assert_eq!(was, (true, true), "the recording had an unknown and then an answer");
+        // Many times: which of the disk's answer and the recorded bound comes first is a race the recording has settled.
+        for stalled_again in [false, true].into_iter().cycle().take(40) {
+            install(Kernel::replaying(trace.clone()));
+            let now = tokio::time::timeout(Duration::from_secs(20), two_appends(stalled_again)).await;
+            installed::take();
+            assert_eq!(now.ok(), Some(was), "replayed with the stall {stalled_again}");
+        }
+    }
+
+    /// **A frame a full shard did not take is not taken by a replay whose shard has room**, and one that waited and got room
+    /// is no choice at all.
+    #[tokio::test]
+    async fn a_wait_for_room_that_ran_out_replays_as_one() {
+        async fn three(room: usize) -> [RoomVerdict; 3] {
+            let (tx, mut rx) = mpsc::channel(room);
+            let g = GossipTxs::new(vec![tx], Unsent::default()).with_room_timeout_ms(40);
+            let item = || (bytes::Bytes::from_static(b"x"), 0, crate::framing::ForwardHint::All);
+            let first = g.send_counted(0, "k", item()).await;
+            let second = g.send_counted(0, "k", item()).await;
+            crate::sim_seam::wall_now_ms();
+            rx.recv().await.expect("the first");
+            [first, second, g.send_counted(0, "k", item()).await]
+        }
+        install(Kernel::recording());
+        let was = three(1).await;
+        let trace = recorded();
+        assert_eq!(was, [RoomVerdict::Sent, RoomVerdict::GaveUp, RoomVerdict::Sent]);
+        for room in [1, 8] {
+            install(Kernel::replaying(trace.clone()));
+            let now = tokio::time::timeout(Duration::from_secs(20), three(room)).await;
+            installed::take();
+            assert_eq!(now.ok(), Some(was), "replayed with room for {room}");
+        }
     }
 }

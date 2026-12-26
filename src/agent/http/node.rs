@@ -65,6 +65,7 @@ pub(super) async fn health_handler(State(ctx): State<Arc<HttpCtx>>) -> impl Into
                 "wal_refusing_appends": reason.is_some(),
                 "reason": reason,
                 "dropped_appends": wal.dropped_appends(),
+                "uncovered_drops": wal.uncovered_drops(),
                 "inbound_in_flight": wal.inbound_in_flight(),
             })
         }
@@ -279,6 +280,7 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     // #1152: this node's own writes that waited over a second for the log or a shard, and those that stopped waiting.
     body["local_write_slow_waits"] = json!(ctx.agent_ctx.local_waits(mycelium_core::local_wait::WaitLog::slow));
     body["local_write_wait_timeouts"] = json!(ctx.agent_ctx.local_waits(mycelium_core::local_wait::WaitLog::timed_out));
+    body["local_write_wait_timeouts_behind_snapshot"] = json!(ctx.agent_ctx.wal.get().map_or(0, |w| w.timeouts_behind_snapshot()));
     body["electorate_routes"] = json!(ctx.agent_ctx.electorate_routes.len());
     body["electorate_route_floods"] = json!(ctx.agent_ctx.electorate_routes.floods());
     // Post-360 row R: client serve streams closed because an in-process receiver took their kind.

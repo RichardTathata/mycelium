@@ -69,7 +69,9 @@ what it proves, run in CI.
   `local_durability_detail` over HTTP and never `local_durability_error`; past the shard's, `queued_for_gossip: false`, and
   anti-entropy carries the value. The bound ends the wait, not the write: the log writes a record it holds in its place, so a
   later write to the key still wins after a restart; one that found no room in the log's queue is counted as a dropped append
-  and carried by the next snapshot. A required-sync write is refused having applied nothing, and its record can still come
+  and carried by the next snapshot, and until then this node confirms no record to a peer that asks for replica sync. A snapshot
+  holds every write behind it, so a large store needs a longer bound ([sizing](../operations/tuning.md#wal-ack-timeout-sizing)).
+  A required-sync write is refused having applied nothing, and its record can still come
   back at a restart. Each wait that ran out is counted (`/stats` `local_write_wait_timeouts`,
   `gossip_local_write_wait_timeouts_total{wait}`) and logged, one line a minute for each wait
   (`a_stalled_wal_writer_answers_unknown_and_never_hangs` and its siblings, `src/agent/http/local_wait_tests.rs`;
@@ -78,7 +80,7 @@ what it proves, run in CI.
   its group, cross-group and exclusive siblings, and the gateway's `consistent/set` and `cross_group_propose`):
   `on_disk`; `failed`, committed but not established on this node's disk, a node configured to persist whose WAL is not
   open included; `unknown`, committed and the log has not answered for its records within the bound (one bound, not one a
-  record); and `not_configured`, nothing was promised. `ConsensusResult::Committed` says only what was decided
+  record; the detail says whether it was handed them all); and `not_configured`, nothing was promised. `ConsensusResult::Committed` says only what was decided
   ([upgrade note](../guide/deprecations.md#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)). Tests:
   `a_commit_whose_wal_refuses_the_decision_is_failed_at_every_door`,
   `floor_a_commit_with_no_persistence_reads_not_configured` (`src/lib_tests.rs`).

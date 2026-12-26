@@ -34,7 +34,9 @@ CI's two-domains job starts, sets `[persistence]` with `sync_mode = "Flush"`.
   as `Async`); `snapshot_wal_threshold` and `snapshot_interval_secs`, which bound replay time; `on_unreadable`
   (`refuse`, the default, or `quarantine`, which moves unreadable files aside and starts).
 - [`wal_ack_timeout_ms`](../reference/configuration.md#wal_ack_timeout_ms), beside the table: how long a write waits for the
-  log to answer, five seconds by default. Raise it on a disk known to be slow, and the clients' own timeouts with it.
+  log to answer, five seconds by default. Raise it for a large store, whose snapshots
+  hold every write behind them ([sizing](../operations/tuning.md#wal-ack-timeout-sizing)), and on a disk known to be slow; raise the
+  clients' own timeouts with it.
 - A directory that cannot be created, or one another process owns, refuses the start by name.
 - `a_torn_wal_tail_is_repaired_at_start_before_the_first_acknowledged_append`, in
   [`src/lib_tests.rs`](../../src/lib_tests.rs).

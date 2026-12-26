@@ -12381,9 +12381,34 @@ unknown never carries.
 - **A write that requires the sync** (`set_requiring_sync`, a grant's records) is refused, `DurabilityNotEstablished`, having
   applied nothing. It waited out a slow disk before. Its record may still land, and then come back at a restart.
 - **`set_async` and `delete_async`** return `false` when no shard took the frame in time, and log a log that did not answer.
-- **A consensus commit** answers `Unknown` within one bound of the log. An acceptor that does not know its record to be on
+- **A consensus commit** answers `Unknown` within one bound of the log, and says whether its records were all handed to it.
+  An acceptor that does not know its record to be on
   disk does not vote; a release answers `release_unrecorded`.
-- **A peer asked whether it holds a record** (replica sync) declines the claim, and is reported missing.
+- **A peer asked whether it holds a record** (replica sync) declines the claim, and is reported missing. A node whose log
+  was not given a record (no room in its queue in time) declines for **every** record until its next snapshot succeeds.
+- **A grant decision** answered `503 not_durable` is one whose record may still reach the disk. The node takes the record back
+  before it writes an answer of the other kind, and a refusal outranks a grant where a reader finds both. A restart between the
+  two can bring the first answer back.
+
+**Behind a snapshot.** The log does nothing else while it writes one, so every write waits for as long as the store takes to
+write. On a healthy disk that passes the default bound at about 600 MB of store for a disk that writes 125 MB a second, and
+each such snapshot then answers `unknown` to the writes behind it. The log line, the receipt's detail and `/stats`
+`local_write_wait_timeouts_behind_snapshot` say so. **Set `wal_ack_timeout_ms` above the size of the store divided by the
+rate of the disk** ([sizing](../operations/tuning.md#wal-ack-timeout-sizing)), and the clients' timeouts above that.
+
+**How long a verb can take.** A verb that writes more than one record waits for each; one wait that runs out ends it. With the
+defaults, and everything just inside its bound:
+
+| Verb | Waits | At most |
+|---|---|---|
+| a receipt write | log + shard | 7 s |
+| a call mint | (log + shard) × 2 | 14 s, before the call is sent |
+| a commit, once its quorum is in | log + shard for each awaited frame, 5 for a plain commit and 8 for a leased one with a large value and an electorate certificate | 15 to 21 s |
+| a grant's refusal | evidence + decision journal + log + shard + evidence | 22 s |
+| a grant's issue or revocation | evidence + decision journal + (log + shard) × 2 + evidence | 29 s |
+
+An answer that first takes back an earlier one of the other kind waits for the log once more: 34 s for an issue. The evidence
+journal's waits are there only when one is attached. The ballots before a commit are bounded by their own timeouts.
 
 **Also changed.** The evidence journal, and the other node-local journals, write and sync on a thread of the blocking pool,
 not on a runtime worker. Their bound is still five seconds,
@@ -12395,7 +12420,8 @@ is finished, so reopening it while one is at the disk answers `WouldBlock`.
 **Who is affected.** Rust code that reads a `_` arm as a failure; that passes `dispatch_gossip_send` its arguments (it takes
 the dropped-frames counter) or reads `GossipTxs::send_counted` as a `bool` (it answers a `RoomVerdict`, and takes a name for
 the log line); that names `ops::SLOW_WRITE_WAIT` (now `local_wait::SLOW_WAIT`); that builds a `SystemStats` literal (two new
-fields). A client with its own timeout: **set it above the two bounds together, 7 s with the defaults.** The SDKs wait 30 s. A
+fields). A client with its own timeout: **set it above the two bounds together, 7 s with the defaults**, and above the table's
+sum for a verb that has one. The SDKs wait 30 s, and for `set_with_min_acks` / `setWithMinAcks` ten seconds more than the ack wait. A
 direct `rpc_call` to a provider that keeps an evidence journal: wait longer than five seconds.
 
 **Will the compiler tell me?** **Partly.** The changed signatures, the struct literal and a TypeScript object that lacks
@@ -12403,8 +12429,8 @@ direct `rpc_call` to a provider that keeps an evidence journal: wait longer than
 read that arm. A client's timeout and a comparison of strings, no.
 
 - ***Check:*** `rg 'LocalDurability::|local_durability|localDurability'` in your code, and read each place that treats
-  *anything else* as failed or as durable. `curl -s http://node:8080/stats | jq .local_write_wait_timeouts` is 0 on a healthy
-  disk. In this repository, `cargo test --lib --features tls,a2a -- local_wait_tests` and
+  *anything else* as failed or as durable. `curl -s http://node:8080/stats | jq .local_write_wait_timeouts` counts
+  the writes that stopped waiting; `.local_write_wait_timeouts_behind_snapshot` is the part of it that a larger bound cures. In this repository, `cargo test --lib --features tls,a2a -- local_wait_tests` and
   `cargo test -p mycelium-core --lib -- persistence local_wait`.
 - **Code:** `mycelium-core/src/local_wait.rs`, `mycelium-core/src/persistence.rs` (`handed_and_answered`, `wait_ran_out`),
   `mycelium-core/src/outbound.rs` (`send_counted`), `src/consensus.rs` (`Synced`), `src/agent/journal.rs` (`Writer`).

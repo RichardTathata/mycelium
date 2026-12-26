@@ -259,3 +259,190 @@ async fn an_attached_evidence_journal_waits_the_nodes_bound_and_strict_still_ref
     drop((a, journal));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The answer this node gives a peer that asks whether it holds `key` as it does now.
+async fn asked_for(a: &GossipAgent, key: &str, value: &[u8]) -> crate::agent::replica_sync::Answer {
+    let stamp = a.task_ctx.kv_state.store.pin().get(key).expect("the store holds it").timestamp;
+    let q = crate::agent::replica_sync::Query { stamp, content_hash: mycelium_core::receipt::content_hash(key, value, false), key: Arc::from(key) };
+    crate::agent::replica_sync::answer(&a.task_ctx, &q).await
+}
+
+/// **A peer is never told that a record the log was not given is on this disk.** A write waits for room in the log's queue; a
+/// peer asks about it meanwhile, and its sync waits behind it. The write gives up — at its bound, or because its caller has
+/// gone — so the sync is answered with the write's record in no queue.
+#[tokio::test(start_paused = true)]
+async fn a_replica_sync_answer_never_claims_a_record_that_found_no_room() {
+    use crate::agent::replica_sync::Answer;
+    for caller_leaves in [false, true] {
+        let a = node(SyncMode::Flush, 64);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<WalMsg>(1);
+        let wal = Arc::new(WalHandle::from_parts(tx, SyncMode::Flush).with_ack_timeout_ms(BOUND_MS));
+        assert!(a.task_ctx.wal.set(Arc::clone(&wal)).is_ok());
+        assert!(a.kv().set("s1152/fills", "v"));
+        let (op, kv) = (OperationId::new("op-asked"), a.kv());
+        let patience = if caller_leaves { Duration::from_millis(BOUND_MS - 500) } else { GIVE_UP };
+        let write = tokio::time::timeout(patience, kv.set_with_receipt(&op, "s1152/asked", "v"));
+        let ask = async {
+            tokio::time::sleep(Duration::from_millis(BOUND_MS / 2)).await;
+            asked_for(&a, "s1152/asked", b"v").await
+        };
+        let writer = async {
+            tokio::time::sleep(Duration::from_millis(BOUND_MS + 1_000)).await;
+            let mut handed = Vec::new();
+            while let Ok(Some(m)) = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await {
+                match m {
+                    WalMsg::Append { entry, ack, .. } => { handed.push(entry.key.to_string()); if let Some(ack) = ack { let _ = ack.send(Ok(())); } }
+                    WalMsg::Sync { ack } => { let _ = ack.send(Ok(())); }
+                    _ => {}
+                }
+            }
+            handed
+        };
+        let (wrote, answer, handed) = tokio::join!(write, ask, writer);
+        assert_eq!(wrote.is_err(), caller_leaves, "{wrote:?}");
+        assert_eq!(handed, ["s1152/fills"], "the log was never handed the record asked about");
+        assert_eq!(answer, Answer::Failed, "caller leaves: {caller_leaves}");
+        assert_eq!(wal.dropped_appends(), 1, "caller leaves: {caller_leaves}");
+    }
+}
+
+/// **A dropped append is not for life**: a snapshot reads the store, which held the record before the drop was counted, so
+/// after one this node answers for its disk again. The count stays for the operator.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_snapshot_that_covers_a_dropped_append_restores_the_replica_answer() {
+    use crate::agent::replica_sync::Answer;
+    let dir = std::env::temp_dir().join(format!("s1152-cover-{}-{}", std::process::id(), alloc_port()));
+    let mut c = GossipConfig::default();
+    c.bind_port = alloc_port();
+    c.wal_ack_timeout_ms = 150;
+    let mut p = PersistenceConfig::new(dir.clone());
+    p.sync_mode = SyncMode::Flush;
+    p.snapshot_wal_threshold = 256; // a queue of 1 024
+    c.persistence = Some(p);
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", c.bind_port).unwrap(), c);
+    a.start().await.unwrap();
+    let wal = Arc::clone(a.task_ctx.wal.get().unwrap());
+    let release = wal.hold_writer_for_test().await;
+    let mut i = 0;
+    while wal.dropped_appends() == 0 {
+        assert!(i < 10_000, "the queue never filled");
+        let _ = a.kv().set(format!("s1152/fill/{i}"), "v");
+        i += 1;
+    }
+    let dropped = format!("s1152/fill/{}", i - 1);
+    drop(release);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while wal.sync().await.is_err() {
+        assert!(std::time::Instant::now() < deadline, "the log never answered again");
+    }
+    assert_eq!(asked_for(&a, &dropped, b"v").await, Answer::Failed, "in no log, and no snapshot has run");
+    wal.trigger_snapshot().await.expect("a snapshot");
+    assert_eq!(asked_for(&a, &dropped, b"v").await, Answer::Persisted, "the snapshot holds it");
+    assert!(wal.dropped_appends() > 0, "still counted");
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **A commit says whether its records were handed over**, and a slot's sentinel the log was never given is given to it by the
+/// slot's next commit: the first commit's writer takes the acceptance and stops, so the queue has no room for the rest.
+#[cfg(feature = "consensus")]
+#[tokio::test(start_paused = true)]
+async fn a_commit_on_a_full_queue_says_so_and_the_next_one_hands_the_sentinel_over() {
+    let a = node(SyncMode::Async, 1_024);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<WalMsg>(1);
+    assert!(a.task_ctx.wal.set(Arc::new(WalHandle::from_parts(tx, SyncMode::Async).with_ack_timeout_ms(BOUND_MS))).is_ok());
+    let moving = Arc::new(tokio::sync::watch::channel(true).0);
+    let (seen, mut handed) = tokio::sync::mpsc::unbounded_channel();
+    let writer = tokio::spawn({
+        let moving = Arc::clone(&moving);
+        async move {
+            let (mut go, mut stopped) = (moving.subscribe(), false);
+            loop {
+                let _ = go.wait_for(|g| *g).await;
+                let Some(WalMsg::Append { entry, ack, .. }) = rx.recv().await else { return };
+                // The ballot is the last record before the commit's own.
+                if !stopped && entry.key.starts_with("consensus/ballot/") {
+                    stopped = true;
+                    moving.send_replace(false);
+                }
+                let _ = seen.send(entry.key.to_string());
+                if let Some(ack) = ack { let _ = ack.send(Ok(())); }
+            }
+        }
+    });
+    let solo = || crate::ConsensusConfig { quorum_size: 1, ..crate::ConsensusConfig::default() };
+    let propose = |v: &'static [u8]| {
+        let consensus = a.consensus();
+        async move { tokio::time::timeout(GIVE_UP, consensus.cluster_propose_receipt("s1152/sentinel", bytes::Bytes::from_static(v), solo())).await }
+    };
+    let r = propose(b"one").await.expect("bounded").expect("committed");
+    let crate::LocalDurability::Unknown(why) = &r.local_durability else { panic!("{r:?}") };
+    assert!(why.contains("not handed"), "the receipt says the log holds them: {why}");
+    let sentinel = crate::consensus_life::sentinel_key("s1152/sentinel");
+    assert!(a.kv().get(sentinel.as_str()).is_some(), "the store holds the sentinel");
+    let mut first = Vec::new();
+    while let Ok(k) = handed.try_recv() { first.push(k); }
+    assert!(!first.contains(&sentinel), "nothing is tested: {first:?}");
+    // The log moves again, and the slot is released and decided once more.
+    moving.send_replace(true);
+    let released = crate::consensus::release_decision_durable(&a.task_ctx, "s1152/sentinel", &bytes::Bytes::from_static(b"one")).await;
+    assert_eq!(released, crate::consensus::ReleaseOutcome::Released);
+    let r = propose(b"two").await.expect("bounded").expect("committed");
+    assert_eq!(r.local_durability.tag(), "on_disk", "{r:?}");
+    let mut second = Vec::new();
+    while let Ok(k) = handed.try_recv() { second.push(k); }
+    assert!(second.contains(&sentinel), "the sentinel is in no log: {second:?}");
+    writer.abort();
+}
+
+/// **A write that requires the sync and finds no room in the log's queue is refused, and nothing can replay**: the reason says
+/// that the log was not given it, nothing is applied, and no dropped append is counted, since the store holds nothing the log
+/// lacks.
+#[tokio::test(start_paused = true)]
+async fn a_required_sync_write_on_a_full_queue_says_the_log_was_not_given_it() {
+    let a = node(SyncMode::Async, 64);
+    let (tx, _full) = tokio::sync::mpsc::channel::<WalMsg>(1);
+    let wal = Arc::new(WalHandle::from_parts(tx, SyncMode::Async).with_ack_timeout_ms(BOUND_MS));
+    assert!(a.task_ctx.wal.set(Arc::clone(&wal)).is_ok());
+    assert!(a.kv().set("s1152/fills", "v"));
+    let e = tokio::time::timeout(GIVE_UP, a.kv().set_requiring_sync(&OperationId::new("op-full"), "s1152/full", "v")).await
+        .expect("bounded").expect_err("no room");
+    let mycelium_core::receipt::ReceiptError::DurabilityNotEstablished { persistence_configured: true, reason } = &e else { panic!("{e:?}") };
+    assert!(reason.contains("was not handed to it") && !reason.contains("replay"), "{reason}");
+    assert!(a.kv().get("s1152/full").is_none(), "applied");
+    assert_eq!(wal.dropped_appends(), 0);
+}
+
+/// **What a commit costs with everything full from its acceptance on**: one bound of the log for all its records, and one
+/// wait for room for each frame it awaits. The sums in `deprecations.md` §272 and the configuration reference are these.
+#[cfg(feature = "consensus")]
+#[tokio::test(start_paused = true)]
+async fn a_commit_with_a_full_shard_and_a_stalled_log_ends_within_the_sum_it_documents() {
+    let a = node(SyncMode::Async, 64);
+    // The shard fills once the acceptance is on disk, and stays full.
+    let ctx = Arc::clone(&a.task_ctx);
+    let recorded = std::sync::atomic::AtomicUsize::new(0);
+    let _w = stand_in(&a, SyncMode::Async, move |k| {
+        if !k.starts_with("sys/consensus-accepted/") {
+            return false;
+        }
+        if recorded.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            let id = ctx.node_id.id_hash();
+            for _ in 0..200 {
+                let fill = mycelium_core::framing::make_gossip_update(&ctx.node_id, 1, Arc::from("s1152/fill"), bytes::Bytes::new(), false, &ctx.hlc);
+                mycelium_core::framing::dispatch_gossip_try_send(&ctx.gossip_txs, mycelium_core::framing::make_kv_wire_msg(fill, id, None), id, mycelium_core::framing::ForwardHint::All, &ctx.kv_state.dropped_frames);
+            }
+        }
+        true
+    });
+    let before = tokio::time::Instant::now();
+    let solo = crate::ConsensusConfig { quorum_size: 1, phase1_timeout: Duration::from_secs(100), ..crate::ConsensusConfig::default() };
+    let r = tokio::time::timeout(GIVE_UP, a.consensus().cluster_propose_receipt("s1152/sum", bytes::Bytes::from_static(b"v"), solo)).await
+        .expect("bounded").expect("committed");
+    assert_eq!(r.local_durability.tag(), "unknown", "{r:?}");
+    // Seven frames from the acceptance on, two of them the vote's round and five the commit's: its sentinel, record and value
+    // key, and the two signals.
+    let sum = Duration::from_millis(BOUND_MS + 7 * a.task_ctx.config.gossip_room_timeout_ms);
+    let took = before.elapsed();
+    assert!(took >= Duration::from_millis(BOUND_MS) && took <= sum + Duration::from_secs(1), "{took:?}, documented {sum:?}");
+}

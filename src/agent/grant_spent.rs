@@ -167,6 +167,10 @@ pub(crate) struct SpentDecisions {
     /// entry is written once at its mint and removed only when its write failed or it is pruned past its expiry, so no
     /// lock-order row. In memory only; cleared at each start.
     minted: papaya::HashMap<String, Minted>,
+    /// Answer records (`…/issued`, `…/refused`) whose write was not established and whose tombstone is not known to be on
+    /// disk: each is taken back durably before an answer of the other kind is written (`grants::taken_back`). Read and
+    /// written under the route's claim on the request. In memory only: after a restart the log has said which it holds.
+    pub(crate) unestablished: papaya::HashSet<String>,
     /// Signed issues the start fence let through because this process minted their request (`/stats`
     /// `grant_decision_memory.fence_lifted_minted_here`).
     pub(crate) fence_lifted_minted_here: AtomicU64,

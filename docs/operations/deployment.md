@@ -237,7 +237,8 @@ bounded; the snapshot pass raises the node's opacity for its duration. Since v2.
 `local_durability: "unknown"`, a write that required the sync is refused, and a consensus acceptor does not answer; the log
 keeps the records and writes them when the disk is back. Set every client's and load balancer's timeout above it and
 [`gossip_room_timeout_ms`](../reference/configuration.md#gossip_room_timeout_ms) together, 7 s with the defaults, or the
-answer never arrives. Alert on `gossip_local_write_wait_timeouts_total`.
+answer never arrives. A snapshot of a large store does the same on a healthy
+disk: [size the bound for the store](tuning.md#wal-ack-timeout-sizing). Alert on `gossip_local_write_wait_timeouts_total`.
 
 **A failed append stops the writer** (since 2026-10-09): after a write error (`ENOSPC`, `EIO`) the WAL
 writer refuses every later append — `Err` to a caller awaiting one, `local_durability: "failed"` on a

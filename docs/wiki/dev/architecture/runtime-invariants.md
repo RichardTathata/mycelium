@@ -1077,7 +1077,18 @@ writer's queue and its answer together. Rules a change here must keep:
 - **Nothing is taken back.** A handed-over record keeps its place, so channel order is still log order; a late failure still
   counts and poisons. Do not skip a record whose acknowledgement is closed: on every apply-first path the store holds it.
 - **A record that found no room is a dropped append** if the store holds it (`append_sync_before_apply` says it does not), or a
-  replica-sync answer would claim a record the log never had.
+  replica-sync answer would claim a record the log never had. **Counted before the abandoned send leaves the queue**
+  (`OnItsWay`, declared after the send so dropped before it, on a timeout and on a cancelled caller alike): the peer's `sync`
+  may be queued right behind it. `replica_sync::answer` reads the count before its sync and again after.
+- **A snapshot covers the drops counted before it began** (`SnapshotMarks::around`): the value was applied before its drop was
+  counted, with `Release` against the snapshot's `Acquire`, and the snapshot scans the store afterwards. A new drop count must
+  come after the apply. `dropped_appends` is for the operator and never falls; `uncovered_drops` is what a claim rests on.
+- **A required-sync record that was not established can still land, so its opposite must not be written until it is taken
+  back** (`grants::take_back`, `taken_back`): a tombstone goes into the log behind it at once, and is made durable before a
+  refusal follows an issue or an issue a refusal. The other required-sync records need none: a revocation, a cancellation, a
+  use marker or a certificate landing late is what its writer wanted, and a call mint's two records authorise nothing without
+  the mandate, which was never sent.
+- **A snapshot runs on the writer**, so a wait behind it is the store's length. `WaitRanOut::snapshot` says when one ran.
 - **After the first record not established, the rest of its set are handed over unawaited** (`append_sync_unawaited`;
   `ConsensusEngine::persist_next`, `release_decision_durable`), so a commit costs one bound.
 - **An acceptor treats unknown as failed**: it does not answer. A reader of a receipt must not.

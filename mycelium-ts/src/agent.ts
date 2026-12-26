@@ -461,13 +461,13 @@ export class MyceliumAgent {
    * `subject` names the key or stream a write carries, so a `protected_key` / `protected_stream`
    * refusal can say which one it was.
    */
-  private async _post(path: string, body: unknown, subject: Subject = {}): Promise<unknown> {
+  private async _post(path: string, body: unknown, subject: Subject = {}, timeoutMs = this.timeout): Promise<unknown> {
     const resp = await fetch(`${this.base}${path}`, {
       method: "POST",
       headers: { "content-type": "application/json", ...this.auth },
       // A `bigint` in the body is written as a bare JSON integer, exactly (S1).
       body: stringifyLossless(body),
-      signal: AbortSignal.timeout(this.timeout),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!resp.ok) await this._fail("POST", path, resp, subject);
     return parseLossless(await resp.text());
@@ -944,12 +944,14 @@ export class MyceliumAgent {
     minAcks: number,
     options: { timeoutSecs?: number } = {},
   ): Promise<number> {
+    const timeoutSecs = options.timeoutSecs ?? 5;
+    // The node writes locally before it asks its peers: up to 7 s by default (wal_ack_timeout_ms + gossip_room_timeout_ms).
     const data = await this._post("/gateway/kv/quorum", {
       key,
       value_b64: b64(value),
       min_acks: minAcks,
-      timeout_secs: options.timeoutSecs ?? 5,
-    }, { key }) as { ok: boolean; acks_received: number; error?: string };
+      timeout_secs: timeoutSecs,
+    }, { key }, (timeoutSecs + 10) * 1000) as { ok: boolean; acks_received: number; error?: string };
     if (!data.ok) {
       throw Object.assign(new Error(`set_with_min_acks timeout (${data.acks_received} acks)`), {
         name: "TimeoutError",

@@ -871,6 +871,13 @@ async fn decide_grant_checked(
             return Err(GrantRefusal::door(StatusCode::FORBIDDEN, "no_evaluator", "no action evaluator is attached: nothing can decide who may grant, so no answer is written"));
         }
     };
+    // An earlier answer of the other kind, whose write was not established, is gone from this node's disk before this one
+    // is written: the two would otherwise both come back at a restart.
+    let other = if matches!(decision, GrantDecision::Issue { .. }) { "refused" } else { "issued" };
+    if let Err(e) = taken_back(ctx, &format!("{key}/{other}")).await {
+        ae_record_execution(ctx, &preflight, super::action_evaluator::Execution::None).await;
+        return Err(GrantRefusal::door(StatusCode::SERVICE_UNAVAILABLE, "not_durable", format!("an earlier answer to {key} was not established on this node's disk and could not be taken back there, so this one is not written — the request is still pending; retry once the WAL writer is repaired: {e}")));
+    }
     match decision {
         GrantDecision::Refuse { reason } => {
             let mut record = json!({ "schema": "mycelium.grant-refusal/1", "request": request, "issuer": issuer, "reason": reason.unwrap_or_default(), "at_ms": now_ms });
@@ -897,7 +904,10 @@ async fn decide_grant_checked(
                 }
                 Err(e) => {
                     spent.withdraw(&key, crate::agent::grant_spent::Answer::Refused, now_ms, write_absent(&e)).await;
-                    Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the refusal was not recorded durably, so no answer stands — the request is still pending; retry once the WAL writer is repaired: {e}")))
+                    if !write_absent(&e) {
+                        take_back(ctx, format!("{key}/refused"));
+                    }
+                    Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, unanswered("refusal", &e)))
                 }
             }
         }
@@ -995,6 +1005,8 @@ async fn decide_grant_checked(
             };
             // On disk or `503 not_durable` (#713's review, round 2), by the path the checkpoint above took — the
             // checkpoint guards this write: a writer that refuses appends refuses it first, and no grant is issued.
+            #[cfg(test)]
+            test_hold_issue(&ctx.node_id).await;
             let written = write_record_durable(ctx, format!("{key}/issued"), bytes).await;
             // The execution record says what the write did (#673's review, finding 8).
             ae_record_execution(ctx, &preflight, if written.is_ok() { super::action_evaluator::Execution::Completed } else { super::action_evaluator::Execution::Failed }).await;
@@ -1009,7 +1021,10 @@ async fn decide_grant_checked(
                 }
                 Err(e) => {
                     spent.withdraw(&key, issued, now_ms, write_absent(&e)).await;
-                    Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the grant was not recorded durably, so no grant stands — the request is still pending; retry once the WAL writer is repaired: {e}")))
+                    if !write_absent(&e) {
+                        take_back(ctx, format!("{key}/issued"));
+                    }
+                    Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, unanswered("grant", &e)))
                 }
             }
         }
@@ -1285,10 +1300,11 @@ pub(super) async fn gw_grant_request_status(
     };
     let body = if let Some(r) = read("/revoked") {
         json!({ "ok": true, "state": "revoked", "revocation": r })
+    } else if let Some(r) = read("/refused") {
+        // Before the grant, as the waiting agent reads them: where both stand, the denial does.
+        json!({ "ok": true, "state": "refused", "refusal": r })
     } else if let Some(g) = read("/issued").filter(answers) {
         json!({ "ok": true, "state": "issued", "grant": g })
-    } else if let Some(r) = read("/refused") {
-        json!({ "ok": true, "state": "refused", "refusal": r })
     } else if rec["expires_at_ms"].as_u64().is_none_or(|e| e <= now_ms) {
         json!({ "ok": true, "state": "expired", "request": rec })
     } else {
@@ -1555,6 +1571,72 @@ async fn write_record_durable(tc: &Arc<TaskCtx>, key: String, value: Vec<u8>) ->
     match mycelium_core::ops::kv_set_requiring_sync(tc, op, attempt, Arc::from(key.as_str()), Bytes::from(value), None).await {
         Ok(r) => Ok(json!({ "ok": true, "key": key, "operation_id": r.operation_id.to_string(), "local_durability": r.local_durability.tag() })),
         Err(e) => Err(e),
+    }
+}
+
+/// What the decider is told when an answer's record was not written, or is not known to be.
+fn unanswered(what: &str, e: &ReceiptError) -> String {
+    if write_absent(e) {
+        format!("the {what} was not recorded, so none stands — the request is still pending: {e}")
+    } else {
+        format!("whether the {what} is on this node's disk is not known — the request is still pending here, and nobody has been given an answer; answer it again once the WAL writer is repaired. The record is taken back before an answer of the other kind is written; a restart before then may bring it back: {e}")
+    }
+}
+
+/// **Take back an answer whose write was not established.** The log may still write it, after this node has said that the
+/// request stands unanswered. A tombstone newer than it goes to the store and into the log's queue behind it, not waited
+/// for: the log has just not answered. [`taken_back`] makes sure of it before an answer of the other kind is written.
+fn take_back(ctx: &TaskCtx, key: String) {
+    let gone = tombstone_applied(ctx, &key);
+    if let Some(wal) = ctx.wal.get() {
+        wal.append_sync_unawaited(gone);
+    }
+    ctx.grant_decisions_spent.unestablished.pin().insert(key);
+}
+
+/// Nothing to do unless [`take_back`] has run for `key` in this process; then a tombstone newer than the record is **on
+/// disk** before this answers `Ok`.
+async fn taken_back(ctx: &TaskCtx, key: &str) -> std::io::Result<()> {
+    let unestablished = &ctx.grant_decisions_spent.unestablished;
+    if !unestablished.pin().contains(key) {
+        return Ok(());
+    }
+    let gone = tombstone_applied(ctx, key);
+    if let Some(wal) = ctx.wal.get() {
+        wal.append_sync(gone).await?;
+    }
+    unestablished.pin().remove(key);
+    Ok(())
+}
+
+/// A tombstone at `key`, applied here and gossiped; what the log is to be handed.
+fn tombstone_applied(ctx: &TaskCtx, key: &str) -> mycelium_core::framing::SyncEntry {
+    let upd = mycelium_core::framing::make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::from(key), Bytes::new(), true, &ctx.hlc);
+    let entry = mycelium_core::framing::sync_entry_from(&upd);
+    mycelium_core::store::apply_and_notify(&ctx.kv_state, &upd);
+    mycelium_core::ops::count_local_write(true);
+    let msg = mycelium_core::framing::make_kv_wire_msg(upd, ctx.node_id.id_hash(), ctx.tls.get().map(Arc::as_ref));
+    mycelium_core::framing::dispatch_gossip_try_send(&ctx.gossip_txs, msg, ctx.node_id.id_hash(), mycelium_core::framing::ForwardHint::All, &ctx.kv_state.dropped_frames);
+    entry
+}
+
+/// Test hook: an issue at this node waits between its checkpoint and its grant while the guard lives.
+#[cfg(test)]
+static TEST_HOLD_ISSUE: std::sync::LazyLock<papaya::HashMap<String, tokio::sync::watch::Receiver<()>>> = std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// Hold issues at `node` ([`TEST_HOLD_ISSUE`]) until the sender is dropped.
+#[cfg(test)]
+pub(crate) fn hold_issue_after_checkpoint(node: &crate::node_id::NodeId) -> tokio::sync::watch::Sender<()> {
+    let (tx, rx) = tokio::sync::watch::channel(());
+    TEST_HOLD_ISSUE.pin().insert(node.to_string(), rx);
+    tx
+}
+
+#[cfg(test)]
+async fn test_hold_issue(node: &crate::node_id::NodeId) {
+    let held = TEST_HOLD_ISSUE.pin().get(&node.to_string()).cloned();
+    if let Some(mut held) = held {
+        while held.changed().await.is_ok() {}
     }
 }
 

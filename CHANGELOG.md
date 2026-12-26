@@ -76,7 +76,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   failed, and `Failed` means what it did. The log still writes a record it was handed, in its place. A write that required the
   sync is refused having applied nothing; a commit is `unknown` within one bound; an acceptor does not vote. Counted
   (`local_write_wait_timeouts`, `gossip_local_write_wait_timeouts_total{wait}`), and logged at one line a minute for each wait
-  with the number suppressed. **Source breaks**, named by the compiler: `dispatch_gossip_send`, `GossipTxs::send_counted`,
+  with the number suppressed. A snapshot of a large store holds writes past the default on a healthy disk: size the bound for
+  the store (`tuning.md`); `local_write_wait_timeouts_behind_snapshot` counts those. A node confirms records to its peers again
+  once a snapshot covers a dropped append (`uncovered_drops` on `/health`); one drop used to end that until a restart. A grant
+  answer that was not established is taken back before the other kind is written, and `GET /gateway/grants/request/{request}`
+  reads a refusal before a grant. TypeScript's `setWithMinAcks` waits ten seconds past its ack wait, as Python's does.
+  **Source breaks**, named by the compiler: `dispatch_gossip_send`, `GossipTxs::send_counted`,
   `ops::SLOW_WRITE_WAIT`, `SystemStats` literals; in TypeScript, an object typed `KvReceipt` or `CommitResult`. ***Check:*** a
   `_` arm on `LocalDurability` that means *failed*; every client's timeout, which must be above the two bounds together.
 - **The evidence journal's disk writes hold no runtime worker** (#1160): the write and its `fdatasync` run on the blocking pool,

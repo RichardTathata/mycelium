@@ -93,7 +93,8 @@ taken:
   record between its apply and its append when the question arrives (external review 2026-10-31, F3;
   `WalHandle::inbound_in_flight`, `src/agent/replica_sync.rs`). Both are one number for the node, so
   a busy or degraded peer answers *not established* for any record, never *persisted* for the wrong
-  one.
+  one. The drops are read before the sync and again after it (3.0.0), since a local write waiting for room ahead of the sync can
+  give up meanwhile; and a snapshot that began after a drop was counted covers it (`uncovered_drops`).
 
 The verb moved up a layer to get there. `set_with_min_acks` was an extension trait on `KvHandle`,
 which holds only `CoreCtx` — and core knows nothing about RPC, deliberately. "Consistency as a

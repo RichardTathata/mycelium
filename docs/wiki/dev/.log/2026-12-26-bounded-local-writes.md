@@ -16,5 +16,10 @@
   templates name 20 s.
 - **#1149 stays open.** If its stall was at the log or a shard, the next one answers and names the wait; the evidence of
   2026-12-23 points elsewhere, and nothing here shows a cause.
+- **The independent review found four holes a stalled writer alone does not show**, each with a peer or a restart in it: a
+  replica-sync answer read the drop count before the drop; a refused grant could come back as issued; a recorded timeout did
+  not replay on a prompt machine; a healthy disk runs out of time behind a large snapshot. The rules are in runtime-invariants.
+- **To plant a stall on a real file**, `WalHandle::hold_writer_for_test`: what is handed over meanwhile is written in order
+  afterwards, which a stand-in writer cannot show.
 
 Pages: `dev/architecture/runtime-invariants.md` (§ Persistence), `dev/testing/testing.md`.
