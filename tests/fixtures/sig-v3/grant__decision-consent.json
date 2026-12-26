@@ -1,0 +1,123 @@
+{
+ "domain": "grant/decision-consent",
+ "suite": 2,
+ "scope_kind": 1,
+ "scope_id_hex": "d2a2a1aae77af447dec5429d34918e865b9864f391d1d8a52d81216b48a3d575",
+ "secret_hex": {
+  "p256": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40"
+ },
+ "public_key": "BB8UAUa/sbJR+E9N2+DUzc/Xev2YSpUg41eUAh+DErue7JlaCLH6dwTfPcwLUKlmUmP7dxH5X5+KRJxQluR8iSs=",
+ "key_id_hex": "89e807c0ac297bc142dc54de221499d965b3fe5d2af313f4da3d474d19013acd",
+ "vectors": [
+  {
+   "payload_hex": "61207061796c6f6164206f66206772616e742f6465636973696f6e2d636f6e73656e7400ff0d0a",
+   "signed_bytes_hex": "6d7963656c69756d2f7369672f76330002166772616e742f6465636973696f6e2d636f6e73656e7401d2a2a1aae77af447dec5429d34918e865b9864f391d1d8a52d81216b48a3d57589e807c0ac297bc142dc54de221499d965b3fe5d2af313f4da3d474d19013acd270000000000000061207061796c6f6164206f66206772616e742f6465636973696f6e2d636f6e73656e7400ff0d0a",
+   "signature": "AonoB8CsKXvBMEQCIGYwafmbNzSm7chyBJIYL4K3CukJqfT0R7XX4jKp5KGbAiATgyrdEglkDK+cJrlTemmN+o/gdNSdFgqWRnZj7omYyw=="
+  },
+  {
+   "payload_hex": "",
+   "signed_bytes_hex": "6d7963656c69756d2f7369672f76330002166772616e742f6465636973696f6e2d636f6e73656e7401d2a2a1aae77af447dec5429d34918e865b9864f391d1d8a52d81216b48a3d57589e807c0ac297bc142dc54de221499d965b3fe5d2af313f4da3d474d19013acd0000000000000000",
+   "signature": "AonoB8CsKXvBMEQCICBU/9ZUFeyYyg2HIALY0AYsr1jFT5QtT9UoeWjGTSJRAiAsSHR8+t6cmDIe69+Zdc6KuJii4ZPYVHvEcRaFpoSwjg=="
+  }
+ ],
+ "cases": [
+  {
+   "name": "another domain",
+   "domain": "app/other",
+   "expect": "signature"
+  },
+  {
+   "name": "another payload",
+   "payload_hex": "ff",
+   "expect": "signature"
+  },
+  {
+   "name": "an unknown suite byte",
+   "carried": [
+    {
+     "hex": "00"
+    },
+    {
+     "at": 1,
+     "len": 78
+    }
+   ],
+   "expect": "suite_unknown"
+  },
+  {
+   "name": "another suite's byte",
+   "carried": [
+    {
+     "hex": "03"
+    },
+    {
+     "at": 1,
+     "len": 78
+    }
+   ],
+   "expect": "suite_unexpected"
+  },
+  {
+   "name": "a changed hint",
+   "carried": [
+    {
+     "at": 0,
+     "len": 8
+    },
+    {
+     "hex": "c0"
+    },
+    {
+     "at": 9,
+     "len": 70
+    }
+   ],
+   "expect": "key_hint"
+  },
+  {
+   "name": "cut to its header",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    }
+   ],
+   "expect": "signature_length"
+  },
+  {
+   "name": "another fleet",
+   "scope_id_hex": "51e5785307b8c026ec1d0972b7657c735524dfcd0ef5c55fc135b374774f6db5",
+   "expect": "signature"
+  },
+  {
+   "name": "one bit of s",
+   "carried": [
+    {
+     "at": 0,
+     "len": 78
+    },
+    {
+     "hex": "ca"
+    },
+    {
+     "at": 79,
+     "len": 0
+    }
+   ],
+   "expect": "signature"
+  },
+  {
+   "name": "n - s for s",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    },
+    {
+     "hex": "30450220663069f99b3734a6edc8720492182f82b70ae909a9f4f447b5d7e232a9e4a19b022100ec7cd521edf69bf45063d946ac859671c2571a38d27a887a5d73545f0dd98c86"
+    }
+   ],
+   "expect": "p256_high_s"
+  }
+ ]
+}

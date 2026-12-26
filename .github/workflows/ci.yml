@@ -135,6 +135,9 @@ jobs:
       # And the seams under `sim`: without this the routed path is never built in CI, and
       # `sim_seam` would be a module that compiles only on the author's machine.
       - run: ./scripts/ci-retest.sh -p mycelium-core --features sim
+      # …with `tls`: the signing envelope's randomised signatures (ML-DSA, ECDSA) recorded and replayed. No other line
+      # builds the seams and `sig` together.
+      - run: ./scripts/ci-retest.sh -p mycelium-core --features sim,tls --lib sig::envelope_tests
       # The `compliance` arm of core: `OidcConfig` exists only under it, so its CR12 doc-test pair (a
       # `default()`-plus-assignment build and the `compile_fail` struct literal, `#[non_exhaustive]`) runs here and in
       # no other step; the other three config structs' pairs run in every `-p mycelium-core` line above. Every target,
@@ -273,6 +276,7 @@ jobs:
       # job runs its suite, which is not the same claim. Third instance of this family (compliance
       # 2026-09-04, core tests 2026-07-21): a feature whose code is tested but never linted.
       - run: cargo clippy -p mycelium-core --lib --tests --features sim -- -D warnings
+      - run: cargo clippy -p mycelium-core --lib --tests --features sim,tls -- -D warnings
       # rustdoc with warnings denied, public items only: a broken intra-doc link, or a public doc linking a private item,
       # fails here (`make doc-check`'s lines). A crate joins as its PR makes it clean. Two feature sets: the shipped one,
       # which catches a shipped doc linking a provisional-only or test-only item, and CI's test line, which also covers the
@@ -368,6 +372,32 @@ jobs:
       # exit condition is visible, rather than three tests inside a suite of hundreds. This is not
       # the behavioural claim (§13, research track).
       - run: make gate-knowledge
+
+  signature-sites:
+    # Nothing signs or verifies outside `mycelium-core/src/sig.rs` (docs/reference/signatures.md) but the sites
+    # scripts/signature-sites-baseline.txt lists. One clippy lint and no other, over every target of the workspace with
+    # every feature on (`examples/`, `examples/coop`, tests and benches included) and over each template; Python,
+    # TypeScript and shell by reading. Its own job: `--all-features` builds wasmtime.
+    name: Signature sites
+    runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"  # nothing runs here
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2   # HEAD^1: a pull request's merge commit's base (origin/main), or main's previous tip
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 scripts/check-signature-sites.py --base HEAD^1   # a new or raised baseline line gives its reason
+      - run: python3 scripts/check-signature-sites.py --text
+      - run: python3 scripts/test-check-signature-sites.py
+      - run: python3 scripts/check-signature-sites.py --rust
+      - run: python3 scripts/test-check-signature-sites.py --rust
 
   embedded:
     name: Gateway-free build (no default features)
