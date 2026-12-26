@@ -17419,8 +17419,9 @@ async fn test_boundary_h_p1_issuer_binding_on_live_nodes() {
 /// 1. No grant presented: authority not established, and the skill is **never reached**.
 /// 2. A valid grant, possessed for this call, with a fresh revocation checkpoint: the mandate is
 ///    **established**, the policy permits, and the skill answers.
-/// 3. The authority revokes the appointment: the same call is refused, and the skill is not reached
-///    again.
+/// 3. The authority revokes the appointment: the same call is refused **by the gateway**, before anything is sent, and
+///    the skill is not reached again. Read from the node's evidence journal: the provider enforces too by then and
+///    gives the same words, so the answer alone does not say who refused (#925).
 ///
 /// Closure plan C2 adds two things. The provider receives, in the caller envelope, **exactly the
 /// mandate the client presented**, for it to verify for itself; and the streaming door
@@ -17466,6 +17467,14 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
     let me = agent.node_id().clone();
     let resource = format!("skill:depot/dispatch@{me}");
 
+    // The evidence journal says which enforcement point decided each call. `Lenient`, and read behind a barrier
+    // (`settled_for_test`): whether the disk keeps up is not this test's question.
+    std::fs::create_dir_all(&cert_dir).unwrap();
+    let evidence = cert_dir.join("evidence.log");
+    let journal = crate::agent::evidence_journal::EvidenceJournal::open(&evidence, crate::agent::evidence_journal::EvidenceProfile::Lenient).unwrap();
+    agent.with_evidence_journal(Arc::clone(&journal));
+    let decided = || async { journal.settled_for_test().await; decided_in(&evidence) };
+    let since = |was: (usize, usize, usize), now: (usize, usize, usize)| (now.0 - was.0, now.1 - was.1, now.2 - was.2);
     agent.with_action_evaluator(Arc::new(
         ReferenceEvaluator::new("rev-a1")
             .with_catalogue("cat-a1", "1")
@@ -17601,15 +17610,19 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
     // C3: with provider enforcement on as well, the same call passes **both** doors: the gateway
     // carried enough (the mandate and the resource claim) for the provider to verify it for itself.
     agent.with_provider_enforcement();
+    let mark = decided().await;
     let body = send(Some(serde_json::json!({ "mandate": presented }))).await;
     assert!(body.get("error").is_none(), "established at the gateway and at the provider: {body}");
     assert_eq!(reached.load(Ordering::SeqCst), 3);
+    assert_eq!(since(mark, decided().await), (1, 1, 0), "one decision at the provider, one gateway permit: the journal sees both doors");
 
     // 3. The authority revokes the appointment: refused, and the skill is not reached again.
     agent.offer_revocation_checkpoint(&checkpoint(2, &["t1"])).unwrap();
+    let mark = decided().await;
     let body = send(Some(serde_json::json!({ "mandate": presented }))).await;
     assert!(body.get("error").is_some(), "a revoked appointment is not established: {body}");
     assert_eq!(reached.load(Ordering::SeqCst), 3);
+    assert_eq!(since(mark, decided().await), (0, 0, 1), "GATEWAY: the gateway did not refuse the revoked mandate itself (provider decisions, gateway permits, gateway refusals)");
 
     agent.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
@@ -18865,6 +18878,24 @@ async fn test_c7_the_bypass_matrix_no_door_runs_revoked_work() {
     c7_bypass_matrix_arm(C7Arm::Revoked).await;
 }
 
+/// The evidence records of the journal at `path`: `(decisions at the provider, permits at a gateway door, refusals at a
+/// gateway door)` — which enforcement point decided a call, read from the journal, not from the answer. A record that is
+/// not evidence (a test's barrier) is passed over.
+#[cfg(all(feature = "compliance", feature = "a2a"))]
+fn decided_in(path: &std::path::Path) -> (usize, usize, usize) {
+    use crate::agent::action_evaluator::{DecisionKind, RecordKind};
+    let records: Vec<crate::AeEvidence> = crate::read_evidence_journal(path)
+        .unwrap()
+        .iter()
+        .filter_map(|b| serde_json::from_slice(b).ok())
+        .filter(|e: &crate::AeEvidence| e.kind == RecordKind::Decided)
+        .collect();
+    let at_gateway = |permit: bool| {
+        records.iter().filter(|e| e.enforcement_point.starts_with("gateway:") && (e.decision == DecisionKind::Permit) == permit).count()
+    };
+    (records.iter().filter(|e| e.enforcement_point == "provider").count(), at_gateway(true), at_gateway(false))
+}
+
 /// What checkpoint seq 2 says in a [C7 arm](test_c7_the_bypass_matrix_no_door_runs_revoked_work).
 #[cfg(all(feature = "compliance", feature = "a2a"))]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18892,20 +18923,9 @@ struct C7Node {
 
 #[cfg(all(feature = "compliance", feature = "a2a"))]
 impl C7Node {
-    /// This node's evidence records: `(decisions at the provider, permits at a gateway door, refusals at a gateway
-    /// door)` — which enforcement point decided a call, read from the journal, not from the answer.
+    /// This node's evidence records, as [`decided_in`] reads them.
     fn decided(&self) -> (usize, usize, usize) {
-        use crate::agent::action_evaluator::{DecisionKind, RecordKind};
-        let records: Vec<crate::AeEvidence> = crate::read_evidence_journal(&self.cert_dir.join("evidence.log"))
-            .unwrap()
-            .iter()
-            .map(|b| serde_json::from_slice(b).unwrap())
-            .filter(|e: &crate::AeEvidence| e.kind == RecordKind::Decided)
-            .collect();
-        let at_gateway = |permit: bool| {
-            records.iter().filter(|e| e.enforcement_point.starts_with("gateway:") && (e.decision == DecisionKind::Permit) == permit).count()
-        };
-        (records.iter().filter(|e| e.enforcement_point == "provider").count(), at_gateway(true), at_gateway(false))
+        decided_in(&self.cert_dir.join("evidence.log"))
     }
     fn counts(&self) -> (usize, usize, usize) {
         use std::sync::atomic::Ordering::SeqCst;
