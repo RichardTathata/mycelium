@@ -6,7 +6,7 @@
 //! one holds: that is how a date taken from a wrong clock is put right. A line cut short at the end of the file (a crash while it
 //! was written) is passed over; any other line that cannot be read refuses the file.
 //!
-//! Whoever issues holds the list ([`Held`]) from reading it to adding to it, so two issues at one time are dated one after the
+//! Whoever issues holds the list (`Held`) from reading it to adding to it, so two issues at one time are dated one after the
 //! other.
 
 use serde::{Deserialize, Serialize};
