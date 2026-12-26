@@ -172,7 +172,7 @@ suite is `scripts/test-check-feature-pages.py`.
 | [The blackboard](blackboard.md) | `mycelium-blackboard`: facts posted with attributes and claimed by predicate, exactly one claimer per fact | Coordinate work |
 | [The contract net](contract-net.md) | `mycelium-commitment`: announce, offer, close, award once with a receipt, report and assess — signed records, no dispatcher | Coordinate work |
 | [Federated domains](federation.md) | Two domains calling each other's exports without merging, through a signed per-partner catalogue and a body-bound credential on `/a2a` | Connect trust domains |
-| [AgentFacts](agentfacts.md) | `mycelium-agentfacts`: a node's self-signed public facts at `/.well-known/`, verified by the fetcher against the key they embed | Connect trust domains |
+| [AgentFacts](agentfacts.md) | `mycelium-agentfacts`: a node's self-signed public facts at `/.well-known/`, verified by the fetcher against the key served with them | Connect trust domains |
 | [The knowledge layer](knowledge-layer.md) | Signed, immutable claims, observations, assessments and decisions, resolved by a reader's policy; competing statements kept | Maintain knowledge and disagreement |
 | [The wiki substrate](wiki-substrate.md) | `mycelium-wiki`: a group's curated canon in a store it does not own, written through one elected curator | Maintain knowledge and disagreement |
 | [The adapter contract](adapter-contract.md) | One table of what each runtime adapter carries — persistence, cancellation, tracing, identity, grants, enforcement, receipts — each cell naming its test | Start from the published node |

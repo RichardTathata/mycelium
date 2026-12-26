@@ -35,9 +35,9 @@ checks=(
   "mycelium-core --all-features"
   "mycelium-wasm-host"
   "mycelium-wasm-host --all-features"
-  # The companions re-render a parsed value to verify it (#933): the AgentFacts verifier renders a fetched document
-  # in RFC 8785 and in serde_json's form, and a pre-#933 trace anchor is rehashed over serde_json's rendering of the
-  # replayed records, so each must read the writer's double.
+  # The AgentFacts verifier renders a fetched document in RFC 8785 to verify it (#933), so it must read the signer's
+  # double. mycelium-reason digests its trace records as stored, but its knowledge adapter renders a replayed event, in
+  # RFC 8785 too, into the body a record id covers.
   "mycelium-agentfacts"
   "mycelium-reason"
   "mycelium-reason --all-features"
