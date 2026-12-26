@@ -338,7 +338,6 @@ impl GossipTxs {
     /// The frame is counted **before** the wait, so a shutdown's flush waits for it too; giving up, or dropping this
     /// future, takes it off again.
     pub async fn send_counted(&self, shard: usize, what: &str, item: GossipItem) -> RoomVerdict {
-        const ROOM: &str = "gossip/room";
         let nth = self.awaited.fetch_add(1, Ordering::Relaxed);
         self.unsent.add(1);
         let mut waiting = self.unsent.held(1);
@@ -347,7 +346,7 @@ impl GossipTxs {
             RoomVerdict::GaveUp
         };
         // A frame the recording's shard had no room for is not sent by a replay whose shard has.
-        if crate::sim_seam::ran_out_when_recorded(ROOM, nth, self.room_timeout_ms).await {
+        if crate::sim_seam::ran_out_when_recorded("gossip/room", nth, self.room_timeout_ms).await {
             return ran_out();
         }
         let tx = &self.txs[shard];
@@ -359,7 +358,7 @@ impl GossipTxs {
             Err(mpsc::error::TrySendError::Full(())) => {
                 let started = crate::sim_seam::mono_instant();
                 let never = std::sync::atomic::AtomicBool::new(false);
-                match crate::sim_seam::timeout_nth([ROOM, ROOM], nth, self.room_timeout_ms, &never, tx.reserve()).await {
+                match crate::sim_seam::timeout_nth(["gossip/room"; 2], nth, self.room_timeout_ms, &never, tx.reserve()).await {
                     Some(Ok(permit)) => {
                         self.waits.completed(LocalWait::ShardRoom, what, crate::sim_seam::mono_instant().saturating_duration_since(started));
                         permit
