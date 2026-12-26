@@ -327,7 +327,9 @@ async fn fleet(s: &Soak, tools: Arc<Tools>) -> (Arc<Node>, Arc<Node>, CertDir) {
     let mcp_tools = s.batch / 5;
     let g = soak_node(gport, port(), NodeOpts { cert_dir: &cert_dir.0, bootstrap: vec![], provider: &pid, gateway: &gid, mint: true, ttl_secs: s.ttl_secs, persist: s.persist, mcp_tools, tools: None }).await;
     let p = soak_node(pport, port(), NodeOpts { cert_dir: &cert_dir.0, bootstrap: vec![gid.clone()], provider: &pid, gateway: &gid, mint: false, ttl_secs: s.ttl_secs, persist: None, mcp_tools, tools: Some(tools) }).await;
-    let knows = |x: &GossipAgent, n: &NodeId| x.task_ctx.peer_keys.pin().get(n).is_some_and(|k| !k.is_empty());
+    // Trust, and not the handshake's key: `grant_for` puts a checkpoint into the provider's authority directly, ahead of any
+    // frame that would carry the gateway's certificate record.
+    let knows = |x: &GossipAgent, n: &NodeId| !x.trusted_identity_keys(n).is_empty();
     assert!(until(|| knows(&g.a, &pid) && knows(&p.a, &gid), Duration::from_secs(20)).await, "the nodes learned each other's keys");
     for k in 0..mcp_tools {
         let key = format!("tools/soak-{k}/{pid}");

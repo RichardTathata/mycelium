@@ -9,7 +9,8 @@ series mean and *what to watch for*.
 **What emits them.** All series appear on the node's `GET /metrics` endpoint, which
 exists only when the node is built with the **`metrics`** feature (it installs the
 Prometheus recorder — without it every emit below is a no-op). Some families come from
-companion crates (`mycelium-wasm-host`, `mycelium-guardrails`, `mycelium-reason`) whose
+companion crates (`mycelium-wasm-host`, `mycelium-guardrails`, `mycelium-reason`, `mycelium-tuple-space`,
+`mycelium-blackboard`) whose
 metric calls are always compiled but stay silent until *the node* has that recorder; a
 couple additionally need another feature or an env toggle, called out per family. Every
 series carries a `cluster="<name>"` label when `GOSSIP_CLUSTER_NAME` is set
@@ -30,6 +31,7 @@ The families:
 | [Artifact library](#artifact-library) | `mycelium_artifact_*` | `mycelium-wasm-host` | — |
 | [Guardrails](#guardrails) | `mycelium_guardrails_*` | `mycelium-guardrails` | `compliance` (the Tier-C gate) |
 | [Reason routing](#reason-routing) | `mycelium_reason_route_*` | `mycelium-reason` | — |
+| [Companion syncs](#companion-syncs) | `mycelium_tuple_sync_*`, `mycelium_blackboard_sync_*` | `mycelium-tuple-space`, `mycelium-blackboard` | — |
 
 ---
 
@@ -66,7 +68,7 @@ The hot-path layer-I/II counters and gauges from `mycelium-core`. The
 | `gossip_outbound_self_connects_total` | counter | — | outbound dials (a peer data writer's or a control lane's) refused because the socket connected to itself: a dial to a closed port on this host whose ephemeral source port equalled the destination port (TCP simultaneous open, Linux). The socket is dropped before a byte is written, releasing the port the down peer binds to come back (#895; mirrors `SystemStats::outbound_self_connects_refused`, `/stats` `outbound_self_connects_refused`) | any value = a peer on this host was down while this node dialled it; rare per dial, so a steady rate means many dials to a down local peer |
 | `gossip_removed_member_frames_refused_total` | counter | `frame` ∈ `ping` · `state_request` · `signal` · `data` · `signed_data` | frames the gossip read loop refused because their origin (for `signed_data`, its signer too) is a removed member — closure plan C5, **refused as before, now counted** (mirrors `/stats` `removed_member_frames_refused_by_frame`, `SystemStats::removed_member_frames_refused`; `deprecations.md` §204) | any sustained rate = **a removed member still sending**: on a session it opened before its removal, until the removal closes it (a short window, counted in `gossip_sessions_closed_by_removal_total`); otherwise on a session without TLS; or forwarded by a member that has not applied the removal. Frames, not members; a member can raise it by naming a removed member as an unsigned frame's origin. On a TLS mesh read it beside `gossip_mesh_handshakes_refused_total{reason="removed"}` |
 | `gossip_mesh_handshakes_refused_total` | counter | `reason` ∈ `removed` · `no_identity_key` · `unreadable_names` · `client` · `consent` · `revoked` | mesh TLS handshakes refused by the fleet's own certificate checks after the CA chain verified, either side (mirrors `/stats` `mesh_handshakes_refused_by_reason`, `SystemStats::mesh_handshakes_refused`; `deprecations.md` §204) | `removed` rising = **a removed member redialling** (the TLS door); `client`/`consent` = a service or consent key offered to the gossip port; `revoked` = a revoked key still in use. Handshakes, not peers. A foreign chain is not counted |
-| `mycelium_signatures_refused_total` | counter | `domain` = a name of [the registry](../reference/signatures.md#the-registry-of-domains), `app` for every application's, `unread` for one that is not a signature; `reason` = [the refusal's name](../reference/signatures.md#refusals) | signatures in the signing envelope that were refused. Only an application's own data is signed in it so far | rising = data signed by a key the reader does not allow, for another fleet or name, or altered |
+| `mycelium_signatures_refused_total` | counter | `domain` = a name of [the registry](../reference/signatures.md#the-registry-of-domains), `app` for every application's, `unread` for one that is not a signature; `reason` = [the refusal's name](../reference/signatures.md#refusals) | signatures in the signing envelope that were refused. Signed in it so far: the federation's credentials, catalogues and descriptors, and an application's own data | rising = data signed by a key the reader does not allow, for another fleet or name, or altered. `federation/call` = a credential naming a partner the trust bundle knows, that none of that partner's usable keys signed: a forgery, a key changed on one side only, or no usable key in the bundle. Anyone who can reach `/a2a` can raise it. Not here: a credential of an unknown domain, or a genuine one made for another domain (`GET /stats` `federation_wrong_destination_refused`) |
 | `gossip_sessions_closed_by_removal_total` | counter | — | inbound mesh TLS sessions closed because the peer their certificate names was removed while they were open, on the session's next frame (C5; mirrors `/stats` `sessions_closed_by_removal`, `SystemStats::sessions_closed_by_removal`; `deprecations.md` §204) | one per session (a member usually holds two: its data writer and its control lane); judged by the certificate, never a frame's origin. Afterwards a redialling removed member shows in `gossip_mesh_handshakes_refused_total{reason="removed"}` |
 | `gossip_signal_ttl_clamped_total` | counter | — | received signals whose hop budget (`ttl`) exceeded this node's `default_ttl`, relayed with it clamped to that, as a received KV write's always was (#960; mirrors `/stats` `signal_ttl_clamped`; `deprecations.md` §212) | 0 in a fleet that shares one `default_ttl`; a rising count = a peer configured with a larger `default_ttl` (a mixed fleet, whose larger senders lose reach here) or a hand-built frame |
 | `gossip_signal_later_copies_more_hops_total` | counter | `first` ∈ `spent` · `relayed` | received messages a later copy of which carried more hops left (clamped budgets compared) than the copy this node first passed on, and was dropped as already seen — once per message, not per copy (RG5 step 1; mirrors `/stats` `signal_later_copies_more_hops` and, for `first="spent"`, `signal_later_copies_more_hops_spent_first`). `spent`: the first copy had no hops left, so this node relayed the message to no one; `relayed`: it relayed it, less far than the later copy would have | detection only. `spent` rising = members first reached at the end of the hop budget while a copy with budget left was on its way (#1008's full-mesh case); read beside `signal_relays_hops_spent`. Either rising in steady state = first arrivals by long paths: `default_ttl` short for the chains of first arrivals, or slow direct paths |
@@ -303,6 +305,18 @@ model provider and fails over. Counters, plus one gauge (0.6.0).
 | `mycelium_reason_route_no_provider_total` | counter | routes that found no eligible provider at all | rising = no provider advertises the requested capability — a coverage gap in inference |
 | `mycelium_reason_route_exhausted_total` | counter | routes that tried every provider and still failed | rising = *all* providers for a request are failing — an inference outage, not a single dead node |
 | `mycelium_reason_route_inflight` | gauge | calls this node's router currently has open (its local reservations, summed over providers) | a value that stays high while `attempts_total` stalls = providers holding calls open (parked or slow); per-provider detail is `InferenceRouter::inflight(node)` |
+
+## Companion syncs
+
+A mirror's copy of its primary, from `mycelium-tuple-space` and `mycelium-blackboard`
+([what a sync can carry](companions.md#what-a-mirrors-sync-can-carry)). A series appears with its first event.
+
+| Metric | Type | Labels | Meaning | Watch for / alert |
+|---|---|---|---|---|
+| `mycelium_tuple_sync_failures_total` | counter | `ns` | on a mirror: attempts to sync from the tuple space's primary that failed | **rising = the mirror holds only part of the space**, and a promotion would serve only that; its log names the primary and the reason |
+| `mycelium_blackboard_sync_failures_total` | counter | `ns` | the same for a board's mirror | as above |
+| `mycelium_tuple_sync_oversized_total` | counter | `ns` | on a primary: times an item too large for a frame was left out of a sync | above 0 = an item only this node holds; its log names it |
+| `mycelium_blackboard_sync_oversized_total` | counter | `ns` | the same for a fact | as above |
 
 ---
 

@@ -56,12 +56,40 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   was 0, which kept every field off the domain board and sent `max-age=0`). `PersistenceConfig::new(path)` is
   `SyncMode::Async`, as a file is: assign `SyncMode::Flush` where the last writes must survive a power failure.
 
+- **Breaking: a CA, a CA key or a node key a 2.x release made is refused** (2026-12-26, `deprecations.md` §268), at a node's
+  start, by `mycelium doctor` and by every `mycelium tls` command, by name and with what to type. A 3.0 fleet is founded with
+  `mycelium tls ca` and everything is issued again under it; §268 has the commands in order. No file is overwritten or
+  deleted. A CA made with another tool cannot be a fleet's root. `mycelium dev consent` refuses a 2.x consent key.
+- **Breaking: no key is trusted because an identity record carried it** (§268). A node is trusted by its certificate record
+  alone, whatever its CA's generation. Before, a node with a first CA trusted the first key it saw for a node it had never met.
+- **Breaking: a node that holds a CA's certificate and not its key does not make another CA** (§268), whether `ca_cert_pem` names
+  it or it is `ca-cert.pem` in `auto_cert_dir`: it refuses to start. It founded a fleet of its own, and in the second case wrote
+  over the certificate.
+- **Breaking: a node given a certificate that is not its own refuses to start** (§268): another node's, a CA's, or one `key_pem` is
+  not the key of. It ran, and no peer believed what it signed.
+- **`CallPolicy::require_body_binding`** (§270): every federated call binds its body, and nothing turns that off. Gone with
+  it: `TAG_POLICY` and `DomainPolicy::canonical_bytes`, a signed form nothing used. **Source breaks**, each named by the
+  compiler.
+
 ### Added
 
+- **A fleet has an id** (2026-12-26, `deprecations.md` §268): the hash of its first CA's Ed25519 and ML-DSA-65 keys, carried in
+  the CA's certificate under `1.3.6.1.4.1.67762.2.2` and kept by a successor. `mycelium tls ca` prints it,
+  `GossipAgent::fleet_id` gives a node's, and `tls issue --client` writes it to a public file beside the client's key. Two
+  fleets' nodes refuse each other by name, `other_fleet`.
+- **`mycelium tls show <file or directory>`** (2026-12-26): what each certificate and key file is, its fleet, its key's id and
+  the days it has left, with every file 3.0 refuses marked and exit 1. `--format json` too.
+- **A node sends its certificate record first on each connection it makes** (2026-12-26). A peer it is new to judges the record
+  before it reads on, and passes it to its own peers ahead of the node's writes, so the fleet takes the first write of a node that
+  joins as it arrives. A signed frame refused because its signer is not known yet is not remembered as seen: a copy by another
+  path is taken. Where a write still overtakes the record it comes with the next state pull, 30 s at the defaults.
+- **"Signed by a key its node has revoked" is said only of a revoked key** (2026-12-26): a key whose certificate record a node has
+  not judged is refused as unknown, and no longer raises `kv_revoked_key_refused` or reads as revoked in a knowledge record.
 - **The signing envelope** (2026-12-26): one form for a signature, whose signed bytes name the kind of record, the fleet
   and the key, with a registry of the kinds (`mycelium::sig`, [`docs/reference/signatures.md`](docs/reference/signatures.md)).
-  An application signs its own data in it with `GossipAgent::sign_app` and checks it with `sig::verify_app`. **No record of
-  the substrate is signed in it yet**; each moves in a change of its own. The format has a pair of Ed25519 and ML-DSA-65
+  An application signs its own data in it with `GossipAgent::sign_app`, under its node's fleet, and checks it with
+  `sig::verify_app`. **The
+  federation's records are signed in it** (below); every other record of the substrate moves in a change of its own. The format has a pair of Ed25519 and ML-DSA-65
   that verifies only when both halves do. CI refuses a new place that signs or verifies outside `sig.rs`
   (`scripts/check-signature-sites.py`).
 
@@ -92,17 +120,50 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   setting, `evidence_ack_timeout_ms` (5 000, unchanged); past it `Strict` refuses and `Lenient` proceeds, as before. A caller
   of an enforcing provider must wait longer than that, which the guide now says. The examples and templates that open a
   `Strict` journal wait 20 s.
+- **Breaking: a federation credential names the domain it is made for, and federated partners upgrade together**
+  (`deprecations.md` §270). A credential made for one partner was accepted at any other that trusted the same origin and
+  exported the same name. The destination is now in the signed bytes, and an edge refuses every name but its own
+  (`WrongDestination`, HTTP 401, `federation_wrong_destination_refused` on `GET /stats`), at the call and at the catalogue.
+  Credentials, catalogues and descriptors are signed in the signing envelope. **There is no mixed mode:** a release before
+  3.0 and this one refuse each other's, a 3.0 gateway saying to upgrade the caller, so agree one window with every partner.
+  Keys, names, pins and policies stay; the SDKs need no change. Give a staging deployment its own domain name and keys.
+  **A client relies only on a catalogue its partner signed**, for it, within 30 seconds of its request
+  (`with_clock_tolerance`); any other is refused by name and counted (`federation_catalogues_refused`), and the next gateway is
+  asked, as it is after an HTTP error or a reply that is no catalogue. A failed connect always takes the link down. The TLS
+  pins are the entry's: `with_tls_pins`, which an empty list turned into no pinning, is gone. `FederationEdge::new` takes the domain's signing key and
+  `FederationClient::new` the partner's `PartnerTrust` entry, so a key being rotated is accepted beside the new one for
+  catalogues as for calls; an entry without a usable key is `PartnerRefused`. **Before the window,
+  every domain needs a signing key and every partner its public half**, a domain that only provides included. A partner with
+  no usable key in the trust bundle is refused as `KeyUnusable` rather than for a bad signature. **Source breaks**, each named by the compiler:
+  `FederatedCaller` literals, `verify_federated_call`, `verify_federated_credential`, `verify_descriptor`,
+  `CatalogReply::verify`, `PresentedCall::signature_bytes`, `FederationEdge::claim` (use `authorize_and_claim`), `FederationEdge::new` and
+  `with_signing_key`, `FederationClient::new` and `with_partner_key`.
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
   That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses
   them too, as `consent_key_envelope` (`deprecations.md` §267).
-- **Certificates are issued with rcgen 0.14** (0.13.2 → 0.14.12, 2026-12-26). Nothing changes for a user, so there is no
-  upgrade note: every certificate and CA key file is byte for byte what 0.13 wrote for the same key, serial and dates
-  (pinned in `mycelium-core/tests/fixtures/certs/`), and certificates already issued stay valid.
+- **Certificates are issued with rcgen 0.14** (0.13.2 → 0.14.12, 2026-12-26). The upgrade moved no byte of a certificate; what
+  3.0 changes in one is §268's.
 
 ### Fixed
 
 - **A journal whose handle was dropped while a write was still at the disk could be opened by a second owner**, which scans and
   truncates the file the first was writing. It stays owned until that write is done.
+- **A mirror of a large tuple space or blackboard finishes its first sync** (2026-12-26, #1180, `deprecations.md` §273). One answer could pass the
+  10 MiB frame and was dropped, for ever: from 200 items of about 52 KB each, or a board of 10 MB. A failover then lost what
+  was stored before the mirror joined. The primary now serves the tuple space's log in chunks of at most 5 MiB, whatever
+  `replay_chunk_bytes` asks (its default was 32 MiB), and the board in pages. An item larger than `replay_chunk_bytes` no longer
+  stalls the sync of a logged space.
+  An item written while a mirror joins, before its advertisement reaches the primary, is mirrored too. An item completed
+  into one over `mirror_payload_limit` reaches the mirror; before, the mirror kept the completed item and never had its successor.
+  A promoted mirror applies nothing more of a primary that is still alive.
+  **New refusal:** a payload no frame can carry, on a space or board with a mirror or from another node, is
+  `TupleError::ItemTooLarge` / `BlackboardError::FactTooLarge`, HTTP 413, with the limit; one already stored is left out of the
+  sync, warned of and counted. A stage, key or attribute over 65 535 bytes, or more attributes than that, is
+  `NameTooLong` / `AttributesTooLong`, HTTP 400: it corrupted the log. The routes that take a payload accept a frame of it in base64
+  (they stopped at 2 MB), and both SDKs show the node's reason. A mirror whose sync fails warns once and counts it. The counts are
+  metrics (`mycelium_tuple_sync_*`, `mycelium_blackboard_sync_*`) and in the tuple overview. The board's `snapshot`
+  request and answer changed form: a mirror and its primary must both be 3.0.0. New: `mycelium::MAX_FRAME_BYTES`,
+  `mirror_sync_failures`, `sync_oversized_items`, `sync_oversized_facts`.
 - **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
   never started wrote nothing, and its receipt named the disk. A KV write's receipt there is `Failed` too, where it said
   `NotConfigured`, and a required-sync write is refused for its true reason (§263).

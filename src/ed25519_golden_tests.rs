@@ -3,12 +3,12 @@
 //! `tests/fixtures/ed25519/vectors.json` — written by ed25519-dalek 2.2.0 before the upgrade, read unchanged after.
 //! The primitive is pinned in `mycelium-core` (`ed25519_golden_tests`); the published cross-language vectors
 //! (`tests/fixtures/{cs,decision,possession}/vector.json`) pin the client signature, the grant decision and the
-//! possession proof; this file pins a consensus payload, a member removal, a federation credential, a
-//! knowledge record, a grant-use record, and, under `compliance`, an audit record, an audit checkpoint and a role
+//! possession proof; this file pins a consensus payload, a member removal, a knowledge record, a grant-use record, and, under `compliance`, an audit record, an audit checkpoint and a role
 //! claim. Each record also verifies through its own reader. **Not pinned here, record by record:** the KV update
 //! (`mycelium_core::framing`), `CaCommitment::sign`, the revocation records, the identity proof, the OIDC exchange, the
-//! federation edge's `signed`, the grant records, the knowledge heads and the wasm host's rights head. They sign
-//! through the same `sign_bytes` / `Signer::sign`, which the core's vectors pin.
+//! grant records, the knowledge heads and the wasm host's rights head. They sign through the same `sign_bytes` /
+//! `Signer::sign`, which the core's vectors pin. **Not here at all:** the federation's records, signed in the envelope
+//! (`mycelium_core::sig`), whose vectors are `tests/fixtures/sig-v3/`.
 
 use ed25519_dalek::SigningKey;
 use mycelium_core::NodeId;
@@ -75,20 +75,6 @@ fn every_signing_site_signs_the_pinned_bytes() {
         let sig = crate::tls::sign_bytes(&sk, &removal.canonical_bytes());
         assert!(crate::tls::verify_bytes(&vk, &removal.canonical_bytes(), &sig));
         out.push(("root.member_removal".into(), hex(&sig)));
-    }
-
-    // A federation credential, as the origin domain presents it.
-    {
-        let caller = crate::federation::call::FederatedCaller {
-            origin_domain: crate::federation::DomainId::new("alpha").unwrap(),
-            principal: "token:fleet/forecaster".into(),
-            export: "weather.forecast".into(),
-            issued_at_ms: 1_794_000_000_000,
-            expires_at_ms: 1_794_000_060_000,
-            body_sha256: Some([5u8; 32]),
-        };
-        let presented = crate::federation::edge::PresentedCall::sign(&caller, &sk);
-        out.push(("root.federation_presented_call".into(), presented.signature.clone()));
     }
 
     // A knowledge record.

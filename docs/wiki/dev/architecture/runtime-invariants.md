@@ -301,10 +301,10 @@ check and at its re-check after the `peers` insert. `GET /stats` `removed_member
 `a_removed_members_refused_frames_are_counted_by_frame` (`src/lib_tests.rs`). **On a TLS mesh the first door is the
 handshake:** both certificate verifiers refuse a removed member's key (`tls.rs`, `refuse_if_removed`, inside
 `mesh_checks`), and every refusal of `mesh_checks` — `removed`, `no_identity_key`, `unreadable_names`, `client`,
-`consent`, `revoked` — is counted by reason on `KeyStanding::count_handshake_refusal` (`HandshakeRefusal`; the
+`consent`, `revoked`; and `other_fleet`, a chain refused whose issuer is named as another fleet's CA — is counted by reason on `KeyStanding::count_handshake_refusal` (`HandshakeRefusal`; the
 verifiers already hold the node's `KeyStanding`): `GET /stats` `mesh_handshakes_refused` (+ `_by_reason`),
-`SystemStats::mesh_handshakes_refused`, `gossip_mesh_handshakes_refused_total{reason}`. A chain the fleet CA did not
-issue is rustls's refusal, not counted. Gate: `tls::ca_race_tests::every_mesh_handshake_refusal_is_counted_by_reason`.
+`SystemStats::mesh_handshakes_refused`, `gossip_mesh_handshakes_refused_total{reason}`. Any other chain the fleet CA
+did not issue is rustls's refusal, not counted. Gate: `tls::ca_race_tests::every_mesh_handshake_refusal_is_counted_by_reason`.
 **A removal closes the removed member's live TLS session** (#939's review, round 1): before it, an inbound session the
 member opened before its removal stayed open while it kept sending (each frame refused at its arm, so the idle timeout
 never fired). `handle_connection` keeps the key the handshake authenticated (`session_key`) and the removal generation it

@@ -289,16 +289,16 @@ impl CoreCtx {
 impl CoreCtx {
     /// The keys this node **currently trusts** to have signed for `node` (post-360 plan row Q,
     /// `docs/design/revocation-authority.md`). For a node with a certificate record naming it
-    /// (anchored): exactly its anchored keys that it has not revoked. For a legacy node: the retained
-    /// set in `peer_keys`, as before row Q. Removed members' keys are never trusted. The one answer
+    /// (anchored): exactly its anchored keys that it has not revoked. For any other node: none, on a node with a
+    /// 3.0 CA (below). Removed members' keys are never trusted. The one answer
     /// every verifier of a node's key uses — the KV `SignedData` arm, the unsigned identity exemption,
     /// identity chaining, consensus, caller envelopes, `known_verifying_keys`, knowledge records.
     ///
     /// A revocation seen *after* a write was verified does not un-apply that write (detection, not
     /// prevention); every verification after it is seen refuses.
     ///
-    /// **No legacy class once legacy is closed** (identity-and-lifecycle I2, R1): when every root this node trusts is
-    /// generation 1 or later ([`crate::removal::KeyStanding::legacy_closed`]), a node with no standing or with
+    /// **No legacy class** (identity-and-lifecycle I2, R1; 3.0): when every root this node trusts is a 3.0 CA, which `start()`
+    /// requires ([`crate::removal::KeyStanding::legacy_closed`]), a node with no standing or with
     /// `anchored: None` has no trusted key — `peer_keys` is not read — except this node's own current key for itself
     /// (it trusts its own key before its own record is judged).
     pub fn trusted_keys(&self, node: &NodeId) -> Vec<[u8; 32]> {
@@ -338,6 +338,13 @@ impl CoreCtx {
             keys.retain(|k| !self.removed.is_key_removed(k));
         }
         keys
+    }
+
+    /// Is `key` one `node` has revoked, or a removed member's? **The only thing to report as revoked.** A key that is merely
+    /// not [trusted](Self::trusted_keys) may be one whose certificate record this node has not judged yet, as every key is
+    /// at first contact and after a rotation: it is refused all the same, and it is unknown, not revoked.
+    pub fn is_key_revoked(&self, node: &NodeId, key: &[u8; 32]) -> bool {
+        self.key_standing.is_revoked(node, key) || self.removed.is_key_removed(key)
     }
 
     /// Drop from `keys` (offered for `node`) every key this node does not trust for it: revoked by

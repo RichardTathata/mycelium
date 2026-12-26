@@ -214,7 +214,10 @@ the notice.
 | 265 | a node or fetcher that reads an AgentFacts document, board or stored field signed by 2.x; code that names `FactsForm`, `TraceDigestForm`, `signature_jcs_b64` or `signature_jcs`, or matches `TraceAdapterError` without a `_` arm; a tool that stores or joins `observation` record ids or parses their body; a dashboard on `mycelium_agentfacts_legacy_form_verified_total`; a holder of a trace anchor sealed by mycelium-reason 0.12.x; a publisher of a value nested past 122 levels; a signer whose document names, in `certification.publicKey`, a key other than the one it is served under, or that key in another encoding | 3.0.0 (#1104, #933) | upgrade every signer; publish each field again; read `verified_document` and `verified_value` without a form; watch `mycelium_agentfacts_records_refused_total{record}`; check an old anchor with the release that sealed it | **Yes** for the Rust items; **no** for what no longer verifies and for the metric ([§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104)) |
 | 266 | Rust code outside the defining crate that builds one of the settings types §266 lists with a struct expression, or destructures one without `..` | 3.0.0 | `X::default()`, or `X::new(…)` where a field is required, then assign what differs | **Yes** — `E0639`, or `E0638` for a pattern ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) |
 | 267 | an application that passes `GossipAgent::sign_with_identity`, or a software consent key's `sign`, bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why; the consent key answers `consent_key_envelope` ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
+| 268 | **every fleet with `[tls]`**: its CA, every node's key and certificate, every client's certificate and every consent key; a CA made with another tool; a node that holds a CA's certificate and not its key, without `cert_pem`; a node whose `cert_pem` is not its own; code that calls `mint_ca_at` or `fleet_ca_subject`, or matches `HandshakeRefusal` or `CaCommitError` | 3.0.0 | make a new CA with `mycelium tls ca` and issue everything again under it ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
+| 270 | **every domain in a federation, and each of its partners, at the same time**; code that builds a `FederatedCaller`, calls `verify_federated_call`, `verify_federated_credential`, `verify_descriptor`, `CatalogReply::verify` or `PresentedCall::signature_bytes`, sets `CallPolicy::require_body_binding`, calls `FederationEdge::new`, `with_signing_key` or `claim`, or `FederationClient::new` or `with_partner_key`, or names `TAG_POLICY` or `DomainPolicy::canonical_bytes`; a signer of credentials written outside this library; a staging deployment that shares production's domain name and trust bundle | 3.0.0 | give every domain a signing key and every partner its public half first; upgrade with every partner in one window; name the destination; delete the switch; give each environment its own domain name and keys ([§270](#270-a-federation-credential-names-its-destination-and-federated-partners-upgrade-together-300)) | **Yes** for Rust; **no** for the wire, where the older form is refused: HTTP 400 naming the upgrade at a 3.0 gateway, HTTP 401 at an older one |
 | 272 | Rust code that matches `LocalDurability` and handles its `_` arm as a failure, reads `io::Error`s of `WalHandle`, calls `dispatch_gossip_send` or `GossipTxs::send_counted`, or names `ops::SLOW_WRITE_WAIT`; a `SystemStats` literal; an HTTP or SDK client that compares `local_durability` with a closed set, or gives up on a write in 7 s or less; a TypeScript mock of `KvReceipt` or `CommitResult`; a caller of a provider under an evidence journal that waits 5 s or less | 3.0.0 (#1152, #1160) | handle `Unknown` / `"unknown"` as *no answer yet*, neither durable nor failed; raise the client's timeout | **Partly** ([§272](#272-a-local-write-stops-waiting-and-its-durability-can-be-unknown-300)) |
+| 273 | an application that puts a payload over about 10.4 MB into a mirrored tuple space or blackboard, or from another node; a stage, key or attribute over 65 535 bytes; a configuration with `replay_chunk_bytes` above 5 MiB | 3.0.0 | store the payload elsewhere and put a reference; drop the setting | **No** ([§273](#273-an-item-or-fact-too-large-for-one-frame-is-refused-and-a-replay-chunk-is-at-most-half-a-frame-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -388,6 +391,8 @@ partner that predates the binding keeps working — and that default gives **no 
 against an active attacker**, because an absent binding is indistinguishable from a stripped one.
 Turn it on once every partner has upgraded. `BodyNotBound` means upgrade the partner;
 `BodyMismatch` means someone is on the path.
+
+**Closed in 3.0.0:** the setting is removed and every call must bind its body ([§270](#270-a-federation-credential-names-its-destination-and-federated-partners-upgrade-together-300)).
 
 ## 11. `mesh:read` / `mesh:write` admitted on the serve routes — one release (2.15.0) — **removed in 2.18.2**
 
@@ -12036,6 +12041,7 @@ configuration file: the node refuses to start.
 Wire: this change alters no frame.
 
 <a id="262"></a>
+
 ## 262. `consensus_votes_to_proposer` is removed: a vote always goes where 2.44.0's default sent it, and there is one vote form (3.0.0, #874)
 
 **What changes.**
@@ -12093,6 +12099,7 @@ covered:** a program that deserialises `GossipConfig` itself, through neither `G
   `src/consensus.rs` (`ConsensusEngine::phase2_vote_scope`, `ConsensusMsg::Retired4`, `decode_consensus_msg`).
 
 <a id="263"></a>
+
 ## 263. A commit's durability is on its receipt alone: `persisted` is removed (3.0.0)
 
 **What changes.** `persisted` was `true` both when the committed slot was on this node's disk and when the node has no
@@ -12360,6 +12367,193 @@ application's own, and check it with `sig::verify_app`.
 - **Code:** `src/agent/mod.rs` (`sign_with_identity`, `sign_app`), `mycelium-core/src/consent_key.rs`,
   `mycelium-core/src/sig.rs` (`is_enveloped`).
 
+## 268. A fleet has an id, and 3.0 takes only a CA and keys made for it (3.0.0)
+
+**What changes.** A 3.0 node, and every `mycelium tls` command, refuses a CA certificate, a CA key or a node key that a 2.x
+release made. There is no switch and no conversion: a 3.0 fleet is founded with a new CA, and every certificate is issued
+again under it.
+
+- **A CA carries its fleet's id.** `mycelium tls ca` makes two keys, Ed25519 and ML-DSA-65, and the id is the hash of the two.
+  The certificate carries the id and the second key in a new extension (`1.3.6.1.4.1.67762.2.2`,
+  [oid-arcs.md](../reference/oid-arcs.md)). A certificate whose id is not its own keys', or that was edited, is refused.
+- **A CA key file and a node key file hold two blocks**, the Ed25519 key and the ML-DSA-65 seed. A 2.x file holds 32 raw bytes
+  or one block, and is refused by name.
+- **A development node** (`[tls]` with `auto_cert_dir` alone) makes such a CA and key for itself, as before. Over a 2.x
+  directory it refuses to start.
+- **A node is trusted by its certificate record alone.** A key that arrived only in `sys/identity/` or
+  `sys/identity-signed/` is trusted for nothing, under any CA. `require_identity_proofs` still decides what enters a node's
+  *history* set, which audit verification reads.
+- **Two fleets' nodes refuse each other by name**: `other_fleet`, with the first 16 digits of both ids, in the log and in
+  `GET /stats` `mesh_handshakes_refused_by_reason`. The node that dials says so.
+- **A client's certificate comes with a small public file**, `client-<issuer>-<name>.json`: the principal and the fleet's id.
+- **A consent key has a new file name.** `mycelium dev consent` refuses the 2.x key, `consent_key_2x`, and leaves it there.
+
+**Nothing of yours is overwritten or deleted.** A start that is refused for its CA, certificate or key writes nothing, in the
+certificate directory or the data directory. A node never makes a CA over a `ca-cert.pem` or a `ca-key.pem` that is there. `tls ca`
+refuses a directory that holds either. `tls issue` replaces a key and certificate it issued only with `--force`, and a file it
+cannot read as one of those, a 2.x key among them, never.
+
+**A 2.x data directory is not kept.** 3.0 reads no 2.x data: give every node an empty `[persistence]` `base_path`, and put your
+application's own data back through your application. **Today nothing refuses an old one.** A node started on it opens it, serves
+the old entries and gossips them to the new fleet. What the old fleet's nodes signed is another matter: no 2.x certificate or key revocation
+counts under the new CA, and the node's audit chain does not verify any more, the old records or the new ones after them.
+
+**What you do.** Stop the whole fleet: a 2.x node and a 3.0 node do not peer. On the host that keeps the CA's key, with the
+3.0 binary:
+
+```bash
+# 1. See what you have. Every 2.x CA and node key is listed as REFUSED; exit 1.
+mycelium tls show ./fleet-ca
+
+# 2. Found the fleet, in a NEW directory. It prints the fleet's id: write it down.
+mycelium tls ca --out ./fleet-ca-3
+
+# 3. Issue each node again, into a new directory. Leave out every node that was removed or whose key was revoked.
+mycelium tls issue --ca-dir ./fleet-ca-3 --node 10.0.0.7:7946 --out ./issued-3
+
+# 4. Issue each service's client certificate again, and publish it as before (POST /gateway/identity/client-cert).
+mycelium tls issue --ca-dir ./fleet-ca-3 --client forecaster --issuer fleet --out ./issued-3
+
+# 5. Check: every line names the one fleet, nothing is REFUSED; exit 0.
+mycelium tls show ./fleet-ca-3 && mycelium tls show ./issued-3
+```
+
+On each node, put `10_0_0_7_7946.cert.pem`, `10_0_0_7_7946.key.pem` and `./fleet-ca-3/ca-cert.pem` in a **new** certificate
+directory, point `[tls]` at them, point `[persistence]` at an empty directory, and ask before you start:
+
+```bash
+mycelium doctor node.toml          # prints the refusal start() would give, or "would start"
+```
+
+A developer who approves grants makes a new consent key (`mycelium dev consent key`), has it certified under the new CA
+(`tls issue --client … --consent …`) and enrols it. **Nothing can tell that a public key somebody sends by hand is an old one**:
+ask for one made with 3.0.
+
+A development node: move its old `auto_cert_dir` away and start it.
+
+Every federation partner that pinned a gateway's key needs the new pin (`mycelium tls pin`).
+
+**A CA made with another tool is not taken.** The id is made from two keys that only `mycelium tls ca` makes together, so an RSA or
+ECDSA CA, or a company's intermediate CA, cannot be a fleet's root. Keep the fleet's CA for the mesh, and your company's
+certificate for what people see: `gateway_tls` serves any certificate you give it ([gateway-tls.md](../operations/gateway-tls.md)).
+
+**A node that holds the fleet's CA certificate and not its key does not make a CA any more**, whether `ca_cert_pem` names the
+certificate or it is `ca-cert.pem` in `auto_cert_dir`. It founded a fleet of its own beside the CA it was told to trust, and in the
+second case wrote over that certificate. It now refuses to start and says to issue its certificate (`cert_pem`, `key_pem`).
+
+**A node refuses a certificate that is not its own**: one issued to another node, a CA's own, or one `key_pem` is not the key of,
+each naming the files. Peers judge a node by the name in its certificate, so it ran and nobody believed what it signed.
+
+**A node with no `[tls]`** starts as before: no CA, no fleet id, nothing signed.
+
+| Rust, before | Now |
+|---|---|
+| `mint_ca_at(dir, Option<u64>, generation)`, `fleet_ca_subject(u64, …)` | the fleet is a `FleetId`, given for a successor and never for a first CA |
+| a match on `HandshakeRefusal`, `CaCommitError` | `OtherFleet`; `OtherFleet`, `PredecessorProfile`, `SuccessorProfile` (both enums are `#[non_exhaustive]`) |
+
+**Who is affected.** Every fleet with `[tls]`. The wire version is not changed by this entry.
+
+**Will the compiler tell me?** **Yes** for the Rust items. **No** for the files: the start is refused, and says which file, why and
+what to type.
+
+- ***Check:*** `cargo test -p mycelium-core --features tls --test fleet_profile`;
+  `cargo test -p mycelium-core --features tls --lib -- cert_golden key_file`;
+  `cargo test --lib --features tls -- fleet_profile_tests tls_show`.
+- **Code:** `mycelium-core/src/tls/fleet_profile.rs` (`fleet_profile`, `first_fleet_id`), `mycelium-core/src/tls/key_file.rs`
+  (`PairKey`), `mycelium-core/src/tls.rs` (`root_profile`, `check_identity_files`, `roots_close_legacy`);
+  `src/agent/revocation.rs` (`own_certificate_frame`), `mycelium-core/src/context.rs` (`is_key_revoked`); `src/tls_show.rs`.
+
+## 270. A federation credential names its destination, and federated partners upgrade together (3.0.0)
+
+**What changes.**
+
+- **A credential names the domain it is made for**, inside its signed bytes (`FederatedCaller::destination_domain`,
+  `destination` in the header). An edge accepts only its own `DomainId` and refuses any other as
+  `CallRefusal::WrongDestination`: HTTP 401, counted in `federation_wrong_destination_refused` on `GET /stats`. This holds
+  for a call and for the catalogue request. `FederationClient` signs the partner name it was built with.
+- **Credentials, catalogues and descriptors are signed in the [signing envelope](../reference/signatures.md)**, as
+  `federation/call`, `federation/catalogue` and `federation/descriptor`. A signature in the older form is refused.
+- **Every call binds its body.** `CallPolicy::require_body_binding` is removed, and a call without the digest is refused as
+  `BodyNotBound`. The catalogue request has no body and carries none.
+- **A client relies only on a catalogue its partner signed.** `FederationClient::new` takes the partner's
+  `PartnerTrust` entry, as a trust bundle holds it: its key, a retiring key until its deadline, and its TLS pins. It answers
+  `PartnerRefused` for a key that is none, for this domain's own, and for a revoked entry; `with_partner_key` is gone,
+  and so is `with_tls_pins`: the pins are the entry's `tls_spki_sha256`, so no later call can drop them. An unsigned catalogue is
+  `ClientError::Catalogue(Unsigned)`, one signed by another key `BadSignature`, one filtered for another domain `NotForUs`,
+  one from another domain, reported before as `Transport`, `WrongDomain`. Each is counted in
+  `federation_catalogues_refused` on `GET /stats` and the partner's next gateway is asked; with none good the link is down. There is no opt-out.
+- **Every failed connect takes the link down**, and an HTTP error or a reply that is no catalogue sends the client to the next
+  gateway too. The answer returned is the most telling one of all.
+- **An edge has a signing key.** `FederationEdge::new` takes it; `with_signing_key` and `signs_catalogue` are gone.
+  `fed.catalogue_signed` is met by any edge or client.
+- **A signed catalogue must be an answer to the request.** One dated more than 30 seconds before the client asked, or after
+  the answer came, is `Catalogue(NotCurrent)`; `FederationClient::with_clock_tolerance` sets another bound. Two domains whose
+  clocks differ by more could connect one way before. `fed.clock_agreement` (rev 2) names both tolerances.
+- **An unusable key in a trust bundle is named.** It is logged when the edge is built. A partner left with no usable key is
+  refused as `KeyUnusable`, not as its `BadSignature`.
+- **`FederationEdge::claim` is not public.** It checks nothing itself; `authorize_and_claim` does both.
+- **A `DomainPolicy` has no signed form.** Nothing signed or verified one; `TAG_POLICY` and `DomainPolicy::canonical_bytes`
+  are gone.
+
+**Why.** A partner receives genuine credentials, signed by a key that other domains may trust too. Without a destination, a
+credential made for partner B was accepted at partner C when C trusted the same origin and exported the same name. An
+unsigned catalogue is the word of whoever answered, and a client without the partner's key relied on one.
+
+**There is no mixed mode.** A 3.0 gateway answers an older caller HTTP 400: *the federation credential does not name the
+domain it is made for … upgrade the calling domain to 3.0*. An older gateway answers a 3.0 caller HTTP 401, *signature does
+not verify*, which does not name the cause. Keys, domain names, TLS pins and policies stay as they are, except that a
+domain without a signing key needs one.
+
+**What you do.**
+
+1. **Before the window: every domain has an Ed25519 signing key, and every partner holds its public half.** A domain that only
+   provides may never have made one: it served unsigned catalogues. Make it ([one command](../operations/federation.md#standing-a-partner-up)),
+   and send the public half over a channel other than the link. A domain that calls has one already, and its partners hold it in their trust bundles.
+2. Agree one window with every partner and upgrade every gateway and every process that holds a `FederationClient`
+   ([runbook](../operations/federation.md#partners-upgrade-together)). The Python and TypeScript SDKs need no change: the
+   node signs.
+3. Check that each partner's client names your domain exactly as your edge does. A difference that went unnoticed before is
+   refused now.
+4. Give a staging or test deployment its own domain name and keys. The name is all a destination goes by.
+5. In code:
+
+```rust
+// before
+let credential = FederatedCaller { origin_domain, principal, export, issued_at_ms, expires_at_ms, body_sha256: None };
+calls.require_body_binding = true;
+verify_federated_call(&credential, &signature_bytes, export, body, &bundle, &policy, &calls, now)?;
+reply.verify(&partner, &us, &key_bytes)?;
+let edge = FederationEdge::new(domain, exports, policy, bundle, calls).with_signing_key(our_key);
+let client = FederationClient::new(origin, principal, our_key, partner, endpoints, 4, freshness)
+    .with_partner_key(key_bytes).with_tls_pins(pins);
+
+// after
+let credential = FederatedCaller {
+    origin_domain, destination_domain, principal, export, issued_at_ms, expires_at_ms,
+    body_sha256: Some(FederatedCaller::digest_of(body)),
+};
+let signature = credential.sign(&signing_key);                 // `DomainDescriptor::sign` likewise
+let trust = PartnerKeys::read(bundle);                         // once: it reads every key
+verify_federated_call(&credential, &signature, &this_domain, export, body, &trust, &policy, &calls, now)?;
+reply.verify(&partner, &us, &trust, now)?;
+let edge = FederationEdge::new(domain, our_key, exports, policy, bundle, calls);
+let mut entry = PartnerTrust::new(partner, key_bytes);         // or the partner's entry in your bundle, which has both
+entry.tls_spki_sha256 = pins;
+let client = FederationClient::new(origin, principal, our_key, entry, endpoints, 4, freshness)?;
+```
+
+`PresentedCall::signature_bytes` is `PresentedCall::read_signature`. A signer outside this library builds the bytes in
+[the reference](../reference/signatures.md#what-a-federation-payload-holds).
+
+**Will the compiler tell me?** **Yes** for the Rust items. **No** for a partner that has not upgraded, a misspelled partner
+name or a shared staging name.
+
+- ***Check:*** after the upgrade, `POST /gateway/federation/connect` and one call each way; `federation_wrong_destination_refused`
+  and
+  `federation_catalogues_refused` stay 0. In this repository, `cargo test --lib --features tls,a2a -- a_credential_made_for_one_partner
+  every_door_refuses a_catalogue_the_partner_did_not_sign a_client_without_a_usable_partner_key a_call_that_binds_no_body`.
+- **Code:** `src/federation.rs` (`PartnerKeys`), `src/federation/call.rs`, `src/federation/edge.rs`, `src/federation/client.rs`.
+
 ## 272. A local write stops waiting, and its durability can be unknown (3.0.0)
 
 **What changes.** A write waited for its own node's log, and for room in a gossip shard's queue, for as long as it took. On a
@@ -12439,3 +12633,28 @@ read that arm. A client's timeout and a comparison of strings, no.
   `cargo test -p mycelium-core --lib -- persistence local_wait`.
 - **Code:** `mycelium-core/src/local_wait.rs`, `mycelium-core/src/persistence.rs` (`handed_and_answered`, `wait_ran_out`),
   `mycelium-core/src/outbound.rs` (`send_counted`), `src/consensus.rs` (`Synced`), `src/agent/journal.rs` (`Writer`).
+
+## 273. An item or fact too large for one frame is refused, and a replay chunk is at most half a frame (3.0.0)
+
+**What changes.** A tuple space refuses an item (`ItemTooLarge`), and a blackboard a fact (`FactTooLarge`), whose payload
+cannot fit one frame, about 10.4 MB, when the namespace has a mirror or the writer is on another node. Such a write was
+accepted on the primary's own node and never reached a mirror; from another node it timed out. A stage or key
+(`NameTooLong`), or an attribute's name or value (`AttributesTooLong`), over 65 535 bytes is refused everywhere, as are more
+than 65 535 attributes: it corrupted the log. The gateway answers `413` and `400`, and its put, complete and post routes take a
+body of a frame in base64, where 2 MB was the bound. Both SDKs put the node's reason in the error they raise.
+`replay_chunk_bytes` defaults to 5 MiB, and the primary caps a chunk at that whatever the mirror asks for, unless one item
+alone is larger. The board's snapshot is sent in pages. An item completed into one over `mirror_payload_limit` is now
+replicated; one put over it still is not.
+
+**What you do.** Keep a large payload elsewhere, in the artifact store for example, and put a reference to it. Drop a
+`replay_chunk_bytes` above 5 MiB: it has no effect. Upgrade a namespace's nodes together.
+A board log written earlier that holds an attribute value over 65 535 bytes still opens, but that fact stops every mirror's
+sync: on the primary's own node, claim it by the attribute's name (`present`), ack it, and post it again with the value in the
+payload.
+
+**Will the compiler tell me?** **No**: the refusal is behaviour at run time, and both error types are `#[non_exhaustive]`.
+
+- ***Check:*** before the upgrade, search each primary's log for `Dropping oversized frame to`: it names a mirror that could
+  not sync. Afterwards, once every mirror has logged that its sync drained, `mycelium_tuple_sync_oversized_total` and
+  `mycelium_blackboard_sync_oversized_total` have no series on the primaries (or `sync.oversized` is 0 in
+  `GET /gateway/tuple/overview`). The primary counts only while it answers a sync, so 0 before a mirror has joined says nothing.

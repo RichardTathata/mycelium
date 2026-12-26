@@ -93,9 +93,10 @@ cfg.tls = Some(tls);
 ```
 
 With `tls` set, the node generates an Ed25519 identity + a CA-signed cert into
-`auto_cert_dir` on first start, and all gossip is mTLS. **Every node in one
-cluster must trust the same CA** — share the CA cert (`{auto_cert_dir}/ca-cert.pem`)
-across nodes, or point them at a shared `auto_cert_dir`. The same key is the
+`auto_cert_dir` on first start, and all gossip is mTLS. **Every node of one
+fleet must have the same CA**: point development nodes at one shared `auto_cert_dir`, or copy both `ca-cert.pem` and
+`ca-key.pem` before their first start. Nodes left to make their own are each a fleet of one and refuse each other
+(`other_fleet`). The same key is the
 node's identity for signed KV, consensus, audit, and AgentFacts. Rotation
 without disruption: [cert-rotation.md](cert-rotation.md). Compliance features
 (RBAC, audit, OIDC) build on this: [rbac.md](rbac.md), [audit.md](audit.md),

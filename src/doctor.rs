@@ -621,9 +621,9 @@ mod tests {
         let path = write_cfg("attached", &format!("bind_port = {port}\nprofile = \"secure-multi-domain\"\n"));
         let client = || std::sync::Arc::new(FederationClient::new(
             DomainId::new("a.example").unwrap(), "node:x", ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]),
-            DomainId::new("b.example").unwrap(), vec![GatewayEndpoint { id: "b#0".into(), base_url: "https://127.0.0.1:1".into() }],
+            crate::federation::PartnerTrust::new(DomainId::new("b.example").unwrap(), ed25519_dalek::SigningKey::from_bytes(&[90; 32]).verifying_key().to_bytes()), vec![GatewayEndpoint { id: "b#0".into(), base_url: "https://127.0.0.1:1".into() }],
             1, std::time::Duration::from_secs(60),
-        ));
+        ).unwrap());
         let state = |d: &Doctor, id: &str| d.report.as_ref().and_then(|r| r.entry(id)).map(|e| state_of(&e.resolution).0);
         let plain = run(Some(&path));
         assert!(!plain.attached);

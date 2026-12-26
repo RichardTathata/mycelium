@@ -4,6 +4,7 @@
   "commitment": "${CA}/ca-commit.pem",
   "successor_cert": "${OUT}/ca-cert.pem",
   "successor_key": "${OUT}/ca-key.pem",
+  "fleet_id": "<sha256>",
   "warnings": [],
   "successor_spki_sha256": "<sha256>"
 }

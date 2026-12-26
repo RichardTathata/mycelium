@@ -1,3 +1,4 @@
+import { refusal } from "./refusal";
 import { DEFAULT_TIMEOUT_MS, authHeaders, baseUrl, resolveToken, type ClientOptions } from "./auth";
 import { wholeSeconds, withCausal } from "./wire";
 import type { CausalOptions } from "./types";
@@ -125,7 +126,7 @@ export class TupleSpace {
       const retryAfter = Number(r.headers.get("Retry-After") ?? "1");
       throw new TupleBackpressureError(retryAfter * 1000);
     }
-    if (!r.ok) throw new Error(`tuple put failed: ${r.status}`);
+    if (!r.ok) throw await refusal("tuple put", r);
     const body = (await r.json()) as { id: number };
     return body.id;
   }
@@ -152,7 +153,7 @@ export class TupleSpace {
     if (r.status === 408) {
       throw new Error(`no item on stage "${stage}" within ${timeoutSecs}s`);
     }
-    if (!r.ok) throw new Error(`tuple take failed: ${r.status}`);
+    if (!r.ok) throw await refusal("tuple take", r);
     const body = (await r.json()) as { id: number; payload_b64: string };
     return [body.id, fromB64(body.payload_b64)];
   }
@@ -175,7 +176,7 @@ export class TupleSpace {
       const retryAfter = Number(r.headers.get("Retry-After") ?? "1");
       throw new TupleBackpressureError(retryAfter * 1000);
     }
-    if (!r.ok) throw new Error(`tuple putKeyed failed: ${r.status}`);
+    if (!r.ok) throw await refusal("tuple putKeyed", r);
     const body = (await r.json()) as { id: number };
     return body.id;
   }
@@ -202,7 +203,7 @@ export class TupleSpace {
     if (r.status === 408) {
       throw new Error(`no item keyed "${key}" on stage "${stage}" within ${timeoutSecs}s`);
     }
-    if (!r.ok) throw new Error(`tuple takeByKey failed: ${r.status}`);
+    if (!r.ok) throw await refusal("tuple takeByKey", r);
     const body = (await r.json()) as { id: number; payload_b64: string };
     return [body.id, fromB64(body.payload_b64)];
   }
@@ -229,7 +230,7 @@ export class TupleSpace {
       signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (r.status === 404) throw new TupleNotFoundError(itemId);
-    if (!r.ok) throw new Error(`tuple complete failed: ${r.status}`);
+    if (!r.ok) throw await refusal("tuple complete", r);
     const body = (await r.json()) as { next_id: number };
     return body.next_id;
   }
@@ -243,7 +244,7 @@ export class TupleSpace {
       signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (r.status === 404) throw new TupleNotFoundError(itemId);
-    if (!r.ok) throw new Error(`tuple ack failed: ${r.status}`);
+    if (!r.ok) throw await refusal("tuple ack", r);
   }
 
   /** Returns `{stage: {depth, waiters, inflight}}` for one or all stages. */
@@ -254,7 +255,7 @@ export class TupleSpace {
       `${this.baseUrl}/gateway/tuple/depth?${params.toString()}`,
       { headers: this.auth, signal: AbortSignal.timeout(this.timeoutMs) },
     );
-    if (!r.ok) throw new Error(`tuple depth failed: ${r.status}`);
+    if (!r.ok) throw await refusal("tuple depth", r);
     const body = (await r.json()) as {
       stages: Array<{
         stage: string;
