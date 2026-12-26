@@ -72,9 +72,9 @@
 //! configured transport.
 
 use crate::node_id::NodeId;
-use crate::signal::{SignalScope, signal_kind};
+use crate::signal::signal_kind;
 #[cfg(feature = "gateway")]
-use crate::signal::Signal;
+use crate::signal::{Signal, SignalScope};
 use bytes::{BufMut, Bytes, BytesMut};
 use std::{sync::{Arc, atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering}}, time::Duration};
 use tokio::sync::oneshot;
@@ -82,6 +82,7 @@ use tokio::sync::oneshot;
 use tracing::warn;
 
 use super::TaskCtx;
+#[cfg(feature = "gateway")]
 use super::emit_signal;
 use super::rpc::PendingReply;
 
