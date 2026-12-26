@@ -303,6 +303,11 @@ class MyceliumSessionRepository(SessionRepository):
                 "key=<%s> | applied on the gateway node, which could not make it durable: %s",
                 key, receipt.local_durability_error,
             )
+        elif receipt.local_durability == "unknown":
+            logger.warning(
+                "key=<%s> | applied on the gateway node, whose log has not answered for it: it may be on disk, or not yet",
+                key,
+            )
         if self._require_on_disk and not receipt.on_disk:
             raise SessionException(
                 f"the write of {key!r} was applied but is not on disk on the gateway node "

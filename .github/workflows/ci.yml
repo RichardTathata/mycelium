@@ -464,6 +464,9 @@ jobs:
       # per-process seed on the replay path diverges — decision for decision; a recording from another feature set or shard
       # count is refused by name. The recorder is `#[ignore]` (re-record with `-- --ignored record_the_schedule_run_into_the_corpus`).
       - run: cargo test --features sim --test schedule_replay
+      # The item log's effects on the disk go through the replay seam: a recorded run, a failed rewrite included, replays to
+      # the same ids and the same bytes in another directory.
+      - run: cargo test --features sim --test item_log_replay
       - run: cargo test -p mycelium-wasm-host --features stem,sim --lib the_trace_makes_no_extra_draw_under_the_replay_seams
       # The offline wire-check over the checked-in fixtures (design-time-tooling.md W2): the co-op
       # deployment is green with its library; the unwired one must exit 1 naming its ghost.

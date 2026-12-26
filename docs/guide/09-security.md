@@ -119,14 +119,15 @@ post-quantum signature is a later row ([post-quantum plan](../plans/post-quantum
 
 ## Node identity
 
-At startup, a node with `[tls]` publishes its certificate, which the fleet CA signed and which names the node:
+At startup, a node with `[tls]` publishes its certificate, which the fleet CA signed and which names the node, with the CA's
+endorsement of the node's second key:
 
 ```
-sys/identity-cert/{node_id}/{key as hex}   →   the certificate
+sys/identity-cert/{node_id}/{key as hex}   →   the certificate, and the CA's endorsement
 ```
 
 It hands it to each peer it connects to and gossips it to the rest. A peer trusts the key for this node because of that record and
-nothing else: any member can write any key, but only the CA can make a certificate.
+nothing else: any member can write any key, but only the CA can make a certificate and endorse it.
 
 ```rust
 // The keys this node trusts for another, revoked ones left out

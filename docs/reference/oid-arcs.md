@@ -9,6 +9,8 @@ This page lists the sub-arcs allocated under it. An arc not listed here is not a
 | `67762.2` | `1.3.6.1.4.1.67762.2` | CA certificate extensions (identity-and-lifecycle I2) | — | v2.42.0 |
 | `67762.2.1` | `1.3.6.1.4.1.67762.2.1` | `caGeneration`: a non-critical extension on a CA certificate, a DER `INTEGER`, the CA's generation (absent = 0) | [`CA_GENERATION_OID`](../../mycelium-core/src/tls.rs) | v2.42.0 |
 | `67762.2.2` | `1.3.6.1.4.1.67762.2.2` | the fleet profile, the mark of a CA made for 3.0: a non-critical extension on a CA certificate, the DER `SEQUENCE` below | [`FLEET_PROFILE_OID`](../../mycelium-core/src/tls/fleet_profile.rs) | v3.0.0 |
+| `67762.3` | `1.3.6.1.4.1.67762.3` | extensions of every certificate the fleet's CA issues | — | v3.0.0 |
+| `67762.3.1` | `1.3.6.1.4.1.67762.3.1` | `firstIssuedMs`: a non-critical extension on every node, client and consent certificate, a DER `INTEGER`, when the CA first certified this key for this name, in ms since 1970 | [`FIRST_ISSUED_OID`](../../mycelium-core/src/tls.rs) | v3.0.0 |
 | `67762.7` | `1.3.6.1.4.1.67762.7` | consent certificate extensions (identity-and-lifecycle I7) | — | v2.42.0 |
 | `67762.7.1` | `1.3.6.1.4.1.67762.7.1` | the consent grade: a non-critical extension on a consent certificate, a DER `UTF8String` holding the grade's exact text | [`CONSENT_GRADE_OID`](../../mycelium-core/src/tls.rs) | v2.42.0 |
 
@@ -18,8 +20,11 @@ The switch ships in v2.42.0 (`deprecations.md` §196); every release before it, 
 
 Each OID's arcs and DER encoding are pinned by a golden test:
 `the_registered_ca_generation_oid_and_its_encoding_are_pinned` and `the_grade_extensions_oid_and_each_grades_der_are_pinned`
-(`mycelium-core/src/tls.rs`), and `the_fleet_profile_oid_and_its_encoding_are_pinned`
-(`mycelium-core/src/tls/cert_golden_tests.rs`).
+(`mycelium-core/src/tls.rs`), `the_fleet_profile_oid_and_its_encoding_are_pinned` and
+`the_first_issue_oid_and_its_encoding_are_pinned` (`mycelium-core/src/tls/cert_golden_tests.rs`).
+
+`firstIssuedMs` is never later than the certificate's own issue, which its serial says. A certificate that breaks that, or carries
+the extension twice or in a longer form, is read as one without it, and one without it counts for nothing.
 
 ## The fleet profile
 

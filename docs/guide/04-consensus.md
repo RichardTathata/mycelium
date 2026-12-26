@@ -678,6 +678,7 @@ match agent.consensus().group_propose_receipt("workers", "shift", Bytes::from("e
     Ok(receipt) => match receipt.local_durability {
         LocalDurability::OnDisk => {}            // forced to fdatasync, in every SyncMode
         LocalDurability::NotConfigured => {}     // no [persistence] here: nothing was promised
+        LocalDurability::Unknown(_) => {}        // this node's log has not answered yet: neither durable nor failed
         // Committed cluster-wide and applied here, but this node did not establish it on disk
         // (writer stopped, disk error; logged at error). After a restart its peers repair it.
         other => eprintln!("slot {} committed, not on this node's disk: {other:?}", receipt.slot),
@@ -685,7 +686,7 @@ match agent.consensus().group_propose_receipt("workers", "shift", Bytes::from("e
     Err(refused) => eprintln!("not committed, or unknown: {refused}"),
 }
 // The gateway's `consistent/set` and `cross_group_propose` answer the same receipt as "local_durability":
-// "on_disk" · "not_configured" · "failed" (+ "local_durability_error").
+// "on_disk" · "not_configured" · "failed" (+ "local_durability_error") · "unknown" (+ "local_durability_detail").
 
 // System-wide proposal (all known peers vote).
 let _ = agent.consensus().cluster_propose("global/epoch", Bytes::from("42"), ConsensusConfig::default()).await;

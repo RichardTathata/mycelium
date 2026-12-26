@@ -71,11 +71,30 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking: a node that holds a CA's certificate and not its key does not make another CA** (§268), whether `ca_cert_pem` names
   it or it is `ca-cert.pem` in `auto_cert_dir`: it refuses to start. It founded a fleet of its own, and in the second case wrote
   over the certificate.
+- **Breaking: a node's certificate counts only with the fleet CA's endorsement of its key** (`deprecations.md` §274), which
+  `mycelium tls issue --node` writes as a second block of the certificate's file: copy the whole file. §268's steps produce it, and
+  nothing else is asked of an operator. A node given a certificate without it refuses to start; in the fleet such a certificate is
+  counted (`identity_cert_refused`) and gives no trust.
+- **Breaking: a key ranks by when the CA first certified it** (§274), which every certificate now says
+  (`1.3.6.1.4.1.67762.3.1`). It ranked by its certificate's own issue, so certifying an old key again let it revoke the key that had
+  replaced it.
 - **Breaking: a node given a certificate that is not its own refuses to start** (§268): another node's, a CA's, or one `key_pem` is
   not the key of. It ran, and no peer believed what it signed.
+- **`CallPolicy::require_body_binding`** (§270): every federated call binds its body, and nothing turns that off. Gone with
+  it: `TAG_POLICY` and `DomainPolicy::canonical_bytes`, a signed form nothing used. **Source breaks**, each named by the
+  compiler.
 
 ### Added
 
+- **The CA keeps a list of the keys it has certified** (`deprecations.md` §274), `issued.jsonl` beside its key: back it up with it.
+  `mycelium tls show` reads it, and says of a node's certificate whether the CA beside it endorsed the key. `tls commit` copies it to
+  the successor.
+- **A date from a clock that ran ahead is put right**: a node that signs for itself dates its key again once its clock is right, a
+  certificate dated ahead is refused at the start of the node it was given to, and an entry dated ahead holds up its own name alone.
+- **Two primaries of one tuple-space or blackboard namespace are detected** (2026-12-26, #1176): logged with
+  both node ids and the one to keep, and counted in `TupleSpace::rivals`, `Blackboard::rivals` and the tuple overview. **They still do not
+  become one**; `docs/operations/companions.md` says what an operator does. New in the core: `election::{has_peers, settle,
+  FirstLook, first_by_text, ClockWatch, RivalWatch, RivalStats}`.
 - **A fleet has an id** (2026-12-26, `deprecations.md` §268): the hash of its first CA's Ed25519 and ML-DSA-65 keys, carried in
   the CA's certificate under `1.3.6.1.4.1.67762.2.2` and kept by a successor. `mycelium tls ca` prints it,
   `GossipAgent::fleet_id` gives a node's, and `tls issue --client` writes it to a public file beside the client's key. Two
@@ -91,10 +110,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The signing envelope** (2026-12-26): one form for a signature, whose signed bytes name the kind of record, the fleet
   and the key, with a registry of the kinds (`mycelium::sig`, [`docs/reference/signatures.md`](docs/reference/signatures.md)).
   An application signs its own data in it with `GossipAgent::sign_app`, under its node's fleet, and checks it with
-  `sig::verify_app`. Of the
-  substrate's records, the consensus messages are signed in it; each other moves in a change of its own. The format has a pair of Ed25519 and ML-DSA-65
+  `sig::verify_app`. **The federation's records and the consensus
+  messages are signed in it** (below); every other record of the substrate moves in a change of its own. The format has a pair of Ed25519 and ML-DSA-65
   that verifies only when both halves do. CI refuses a new place that signs or verifies outside `sig.rs`
   (`scripts/check-signature-sites.py`).
+
+- **`mycelium::item_ledger`** (2026-12-26, #1176, #1181): the part that the tuple space's and the blackboard's stores will
+  share. An item's id is 128 bits, a string in JSON, and stays the same for the item's whole life; its *hop* counts its
+  advances. A store keeps one value for each id, and two stores merge by taking the larger one, in bounded pages. **Neither
+  companion uses it yet**, so no behaviour changes, and its types are not yet stable.
+
+- **`item_ledger::Store` and its log** (2026-12-26, #1176, #1181): one log for both companions. Every record has a
+  checksum of its content, its length and its place, and a mark says how far the disk was synced. So what a crash leaves is
+  cut and reported, and a damaged file is noticed, kept aside and read as far as it can be, with the history reported as
+  incomplete. A change that cannot be written is refused and not held. A log of another fleet, of another store or of 2.x is
+  refused by name. The log is rewritten while changes go on. Not used by a companion yet.
 
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
 
@@ -107,6 +137,47 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   script that uses no Mycelium code. When they may change is written at `WIRE_VERSION`. A node shows a short digest of them,
   `wire_digest`, in its start log and on `/stats`; a message of its own version it cannot read is counted (`wire_unreadable`, by
   door; `gossip_wire_unreadable_total`) and logged at most once a minute.
+- **Breaking: a local write stops waiting, and its durability can be `unknown`** (#1152, `deprecations.md` §272). The wait for
+  the write-ahead log ends at `wal_ack_timeout_ms` (5 000), the wait for room in a gossip shard at `gossip_room_timeout_ms`
+  (2 000); neither had a bound, so a disk that did not answer held a write for good. Past the first a receipt says
+  `LocalDurability::Unknown`, `"unknown"` with `local_durability_detail` over HTTP and in both SDKs: neither durable nor
+  failed, and `Failed` means what it did. The log still writes a record it was handed, in its place. A write that required the
+  sync is refused having applied nothing; a commit is `unknown` within one bound of a log that does not answer; an acceptor does not vote. Counted
+  (`local_write_wait_timeouts`, `gossip_local_write_wait_timeouts_total{wait}`), and logged at one line a minute for each wait
+  with the number suppressed. A snapshot of a large store holds writes past the default on a healthy disk: size the bound for
+  the store (`tuning.md`); `local_write_wait_timeouts_behind_snapshot` counts those. A node confirms records to its peers again
+  once a snapshot covers a dropped append (`uncovered_drops` on `/health`); one drop used to end that until a restart. A grant
+  answer that was not established is taken back before the other kind is written, and `GET /gateway/grants/request/{request}`
+  reads a refusal before a grant. TypeScript's `setWithMinAcks` waits ten seconds past its ack wait, as Python's does.
+  **Source breaks**, named by the compiler: `dispatch_gossip_send`, `GossipTxs::send_counted`,
+  `ops::SLOW_WRITE_WAIT`, `SystemStats` literals; in TypeScript, an object typed `KvReceipt` or `CommitResult`. ***Check:*** a
+  `_` arm on `LocalDurability` that means *failed*; every client's timeout, which must be above the two bounds together.
+- **The evidence journal's disk writes hold no runtime worker** (#1160): the write and its `fdatasync` run on the blocking pool,
+  for the evidence journal and the other node-local ones. A permit is still not answered before its record is on disk. An
+  append that waits over a second is counted and logged (`evidence_slow_appends`, `evidence_append_timeouts`,
+  `mycelium_journal_slow_appends_total`, `mycelium_journal_append_timeouts_total`), with what held it: the disk, or a process
+  with no thread or CPU for the journal (`held_by`, `evidence_waits_not_the_disk`). How long a record is waited for is a
+  setting, `evidence_ack_timeout_ms` (5 000, unchanged); past it `Strict` refuses and `Lenient` proceeds, as before. A caller
+  of an enforcing provider must wait longer than that, which the guide now says. The examples and templates that open a
+  `Strict` journal wait 20 s.
+- **Breaking: a federation credential names the domain it is made for, and federated partners upgrade together**
+  (`deprecations.md` §270). A credential made for one partner was accepted at any other that trusted the same origin and
+  exported the same name. The destination is now in the signed bytes, and an edge refuses every name but its own
+  (`WrongDestination`, HTTP 401, `federation_wrong_destination_refused` on `GET /stats`), at the call and at the catalogue.
+  Credentials, catalogues and descriptors are signed in the signing envelope. **There is no mixed mode:** a release before
+  3.0 and this one refuse each other's, a 3.0 gateway saying to upgrade the caller, so agree one window with every partner.
+  Keys, names, pins and policies stay; the SDKs need no change. Give a staging deployment its own domain name and keys.
+  **A client relies only on a catalogue its partner signed**, for it, within 30 seconds of its request
+  (`with_clock_tolerance`); any other is refused by name and counted (`federation_catalogues_refused`), and the next gateway is
+  asked, as it is after an HTTP error or a reply that is no catalogue. A failed connect always takes the link down. The TLS
+  pins are the entry's: `with_tls_pins`, which an empty list turned into no pinning, is gone. `FederationEdge::new` takes the domain's signing key and
+  `FederationClient::new` the partner's `PartnerTrust` entry, so a key being rotated is accepted beside the new one for
+  catalogues as for calls; an entry without a usable key is `PartnerRefused`. **Before the window,
+  every domain needs a signing key and every partner its public half**, a domain that only provides included. A partner with
+  no usable key in the trust bundle is refused as `KeyUnusable` rather than for a bad signature. **Source breaks**, each named by the compiler:
+  `FederatedCaller` literals, `verify_federated_call`, `verify_federated_credential`, `verify_descriptor`,
+  `CatalogReply::verify`, `PresentedCall::signature_bytes`, `FederationEdge::claim` (use `authorize_and_claim`), `FederationEdge::new` and
+  `with_signing_key`, `FederationClient::new` and `with_partner_key`.
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
   That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses
   them too, as `consent_key_envelope` (`deprecations.md` §267).
@@ -115,6 +186,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard
+  any peer it was given** (2026-12-26, #1176), for at most twice the settle, which for a node with peers,
+  given to it or not, is now at least twice the reconnect backoff. A node restarted under its old address used to elect
+  itself beside a living primary.
+- **A clock that runs ahead no longer makes two primaries of a tuple space or blackboard** (2026-12-26, #1176). With a node's
+  clock more than three `cap_refresh` ahead, no advertisement resolves, and a mirror promoted beside its living primary. While
+  one is more than two ahead, no node now elects itself or promotes, and an error names the clock. **A namespace whose primary
+  dies meanwhile has none until the clock is right** (`docs/operations/companions.md`).
+- **A tuple space or blackboard node that was killed as primary and comes back as a mirror misses nothing** (2026-12-26,
+  #1176). Its old advertisement still resolved, for up to three `cap_refresh`, and the primary sent it none of what was put
+  meanwhile. It now takes its old advertisements back as it starts.
+- **A mirror about to promote looks once more after its last read of the old primary** (2026-12-26, #1176), which can take
+  30 s. It promoted beside a primary that had appeared meanwhile.
+- **A promoted mirror, or a primary reopened from a log, no longer issues ids another primary may be issuing** (2026-12-26,
+  #1176). Two went on from one fence and gave one id to two items; an ack of one then removed the other from a mirror of both.
+- **A journal whose handle was dropped while a write was still at the disk could be opened by a second owner**, which scans and
+  truncates the file the first was writing. It stays owned until that write is done.
 - **A mirror of a large tuple space or blackboard finishes its first sync** (2026-12-26, #1180, `deprecations.md` §273). One answer could pass the
   10 MiB frame and was dropped, for ever: from 200 items of about 52 KB each, or a board of 10 MB. A failover then lost what
   was stored before the mirror joined. The primary now serves the tuple space's log in chunks of at most 5 MiB, whatever
@@ -134,6 +222,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
   never started wrote nothing, and its receipt named the disk. A KV write's receipt there is `Failed` too, where it said
   `NotConfigured`, and a required-sync write is refused for its true reason (§263).
+- **`mycelium test --faults`: the `revoke` class no longer passes a write nobody judged** (#1117). It sent a write signed by
+  the revoked key once and passed if the write had not landed, which a lost frame also satisfies. It now sends it again
+  until the peer counts a write refused as signed by a revoked key. If none is within 10 s, the check does
+  not hold and the class fails, and its detail says `was not judged within 10 s`.
 
 ## [2.46.0] — 2026-12-25
 

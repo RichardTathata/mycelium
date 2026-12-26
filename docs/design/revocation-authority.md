@@ -32,14 +32,19 @@ ever. Rev 3 replaces that input.
 ## 1. Standing comes from certificate records, and nothing else
 
 **Certificate record.**
-- Stored at `sys/identity-cert/{N}/{key-hex}`. The value is the DER of a certificate that:
-  - the fleet CA issued, and that is valid now (`NodeTls::verify_member_cert`, judged at the wall clock through the
-    seam);
-  - names N by a `mycelium://{N}` URI;
-  - has the key its path names as its subject public key info.
+- Stored at `sys/identity-cert/{N}/{key-hex}`. The value is a certificate with the fleet CA's **endorsement** of the node's
+  key pair (`mycelium_core::tls::NodeRecord`; since 3.0). It counts only when:
+  - the fleet CA issued it and endorsed it, and it is valid now (`NodeTls::verify_node_record`, judged at the wall clock
+    through the seam). A record that fails is counted (`identity_cert_refused`) and takes no place under any cap;
+  - it names N by a `mycelium://{N}` URI;
+  - it has the key its path names as its subject public key info.
 - One record per key, so two facts never share an LWW slot.
 - It proves itself, so it is exempt from the unsigned-frame refusal, like the sealed identity record. That is how
   first contact reaches a peer that does not hold N's key yet (`connection::certificate_record_proves_itself`).
+
+**First issue.** Since 3.0 every certificate also says when its key was **first** certified for its name (extension
+`1.3.6.1.4.1.67762.3.1`), and wherever this document orders keys by issuance, that is the time meant. A certificate made again
+for an old key has a new serial and the same first issue, so it never lifts the key above one that replaced it.
 
 **Issuance time.**
 - `generate_node_cert` writes the issuance time into the certificate's **serial number**, in milliseconds.

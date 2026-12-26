@@ -202,6 +202,8 @@ impl GossipAgent {
             health_monitor_alive: !running || self.health_monitor_alive.load(Ordering::Relaxed),
             intern_pool_size:     intern_pool_len(),
             dropped_frames:       self.kv_state.dropped_frames.load(Ordering::Relaxed),
+            local_write_slow_waits:    self.task_ctx.local_waits(mycelium_core::local_wait::WaitLog::slow),
+            local_write_wait_timeouts: self.task_ctx.local_waits(mycelium_core::local_wait::WaitLog::timed_out),
             frames_fate_unknown:
                 self.task_ctx.transport_bounds.frames_fate_unknown.load(Ordering::Relaxed),
             frames_dropped_on_evict:

@@ -167,6 +167,11 @@ pub(crate) struct SpentDecisions {
     /// entry is written once at its mint and removed only when its write failed or it is pruned past its expiry, so no
     /// lock-order row. In memory only; cleared at each start.
     minted: papaya::HashMap<String, Minted>,
+    /// Answer records (`…/issued`, `…/refused`) whose write was not established and whose tombstone is not known to be on
+    /// disk: each is taken back durably before an answer of the other kind is written (`grants::taken_back`). Read and
+    /// written under the route's claim on the request. In memory only: after a restart the log has said which it holds.
+    /// Each to the end of the longest time its answer can matter ([`hold_cap_ms`](Self::hold_cap_ms)), pruned with `held`.
+    unestablished: papaya::HashMap<String, u64>,
     /// Signed issues the start fence let through because this process minted their request (`/stats`
     /// `grant_decision_memory.fence_lifted_minted_here`).
     pub(crate) fence_lifted_minted_here: AtomicU64,
@@ -186,6 +191,9 @@ pub(crate) struct SpentDecisions {
     /// Revocations the journal did not take: journaled best-effort, so the revocation's records were written all the
     /// same (#886's confirm round, item 2). `GET /stats` `grant_decision_memory.revocation_journal_failures`.
     pub(crate) revocation_journal_failures: AtomicU64,
+    /// Test only: the tick the next request is minted at (`0`: the clock's). See [`SpentDecisions::mint_tick`].
+    #[cfg(test)]
+    pub(crate) next_mint_for_test: AtomicU64,
 }
 
 impl std::fmt::Debug for SpentDecisions {
@@ -256,6 +264,18 @@ impl SpentDecisions {
     /// never names a request the fence is lifted for. `0` and a zero draw before any start.
     pub(crate) fn start_tag(&self) -> String {
         format!("{:x}{:016x}", self.started_ms.load(Ordering::Acquire), self.start_draw.load(Ordering::Acquire))
+    }
+
+    /// The clock tick the id of a request made **at the gateway's door** (`POST /gateway/grants/request`) begins with; an
+    /// agent's own request ticks the clock itself (`state_machine.rs`). A test names it (`next_mint_for_test`, taken once): two processes mint
+    /// at one tick only if nothing else writes on the node first, which a test cannot arrange from outside the door.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn mint_tick(&self, hlc: &mycelium_core::hlc::Hlc) -> u64 {
+        #[cfg(test)]
+        if let tick @ 1.. = self.next_mint_for_test.swap(0, Ordering::AcqRel) {
+            return tick;
+        }
+        hlc.tick()
     }
 
     /// Remember that this process minted the grant request at `key` at `at_ms`, a decision on it to name `shown`
@@ -450,10 +470,15 @@ impl SpentDecisions {
         let pruned = {
             let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
             merge(&mut held, key.to_string(), answer, until_ms);
-            let due = held.len() as u64 >= self.prune_at.load(Ordering::Relaxed).max(PRUNE_FLOOR);
+            let kept = |held: &HashMap<String, Held>| (held.len() + self.unestablished.len()) as u64;
+            let due = kept(&held) >= self.prune_at.load(Ordering::Relaxed).max(PRUNE_FLOOR);
             if due {
                 held.retain(|_, h| h.until_ms > now_ms);
-                self.prune_at.store((held.len() as u64).saturating_mul(2).max(PRUNE_FLOOR), Ordering::Relaxed);
+                // A key past its bound names a request that has expired too, so none is noted again between the two steps.
+                let late = self.unestablished.pin();
+                let past: Vec<String> = late.iter().filter(|(_, until_ms)| **until_ms <= now_ms).map(|(k, _)| k.clone()).collect();
+                past.iter().for_each(|k| { late.remove(k); });
+                self.prune_at.store(kept(&held).saturating_mul(2).max(PRUNE_FLOOR), Ordering::Relaxed);
             }
             due
         };
@@ -477,6 +502,21 @@ impl SpentDecisions {
         if let Err(e) = self.append(&Entry::Withdrawn { key: key.to_string(), answer, at_ms: now_ms }).await {
             tracing::warn!(key, error = %e, "grant-decision journal: a withdrawal was not journaled; after a restart this answer is remembered though its record was not written");
         }
+    }
+
+    /// The record at `key` was not established and is to be taken back before an answer of the other kind.
+    pub(crate) fn note_unestablished(&self, key: String, now_ms: u64) {
+        self.unestablished.pin().insert(key, now_ms.saturating_add(self.hold_cap_ms()));
+    }
+
+    /// Whether the record at `key` is still to be taken back.
+    pub(crate) fn is_unestablished(&self, key: &str) -> bool {
+        self.unestablished.pin().contains_key(key)
+    }
+
+    /// The record at `key` is gone from this node's disk.
+    pub(crate) fn note_taken_back(&self, key: &str) {
+        self.unestablished.pin().remove(key);
     }
 
     /// Rewrite the journal to the answers still held at `now_ms`: each entry carries its own bound, so the rewrite
@@ -534,6 +574,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("i7s-spent-{tag}-{}", crate::test_util::alloc_port()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    /// **Records still to be taken back count towards the prune and go by it**, as answers do: a disk that fails every write
+    /// leaves only these.
+    #[tokio::test]
+    async fn records_to_take_back_are_pruned_with_the_answers() {
+        let m = SpentDecisions::default();
+        for i in 0..1_100 {
+            m.note_unestablished(format!("grant/a/late{i}/issued"), 1_000);
+        }
+        let past = 1_000 + m.hold_cap_ms();
+        m.note_unestablished("grant/a/still/issued".into(), past);
+        assert!(m.is_unestablished("grant/a/late0/issued"));
+        m.record("grant/a/later", Answer::Refused, past + 1, past).await.unwrap();
+        assert_eq!((m.unestablished.len(), m.is_unestablished("grant/a/still/issued")), (1, true), "BOUNDED: kept past the time their answers can matter");
     }
 
     /// **The memory is bounded and pruned past its window** (I7-S, PR 2). An answer is held until its bound and not

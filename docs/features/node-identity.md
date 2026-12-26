@@ -2,10 +2,10 @@
 
 ## What it is
 
-Under `tls` each node has an identity key, and the fleet CA's certificate for it, published as a record that names the node. A
-peer trusts the key for that reason alone: a key found in any other identity record is trusted for nothing. A **fleet** has an
+Under `tls` each node has an identity key, the fleet CA's certificate for it, and the CA's endorsement of it, published as one
+record that names the node. A peer trusts the key for that reason alone: a key found in any other identity record is trusted for nothing. A **fleet** has an
 id, which its CA carries, and nodes of two fleets do not peer. A node moves to a fresh key and revokes the
-old one; a revocation counts only when a newer certificate the fleet CA issued for that node signs it, and once it
+old one; a revocation counts only when a key the fleet CA first certified later for that node signs it, and once it
 gossips every verifier of the node's keys — KV writes, consensus, the audit chain, caller envelopes, the handshake —
 refuses the revoked key. An operator can remove a member outright, naming every key it held. All of it rests on the
 fleet CA's key being off the node.
@@ -24,7 +24,8 @@ certificate where the CA key is. The two-domain scaffold's
 [`kitchen-gw.toml`](../../templates/two-domains/nodes/kitchen-gw.toml), which CI's two-domains job starts, does both.
 
 - `mycelium tls ca` founds the fleet and prints its id; [`fleet_id`](../../src/agent/mod.rs) returns it in code. `mycelium tls
-  show` lists what is in a certificate directory. Only a CA it made is taken: one from a 2.x release or another tool, and a 2.x key
+  show` lists what is in a certificate directory, and whether the CA there endorsed a node's key. `issued.jsonl`, beside the CA's
+  key, lists every key it has certified ([the issue list](../operations/cert-rotation.md#the-issue-list)). Only a CA it made is taken: one from a 2.x release or another tool, and a 2.x key
   file, refuse the start by name ([`deprecations.md` §268](../guide/deprecations.md#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)).
 - [`require_identity_proofs`](../reference/configuration.md#require_identity_proofs): `true` by default. It decides which keys
   enter a node's *history*, which audit verification reads, and is inert without `[tls]`.
@@ -64,6 +65,10 @@ which needs two processes and lives in the Docker suites.
 
 ## What it guarantees, and what it does not
 
+- **No key without the CA's endorsement:** `unendorsed_certificates_do_not_push_out_a_real_key`,
+  `at_first_contact_only_an_endorsed_record_makes_a_key_count` and
+  `a_renewed_old_key_cannot_revoke_the_key_that_replaced_it`, in
+  [`src/agent/endorsement_tests.rs`](../../src/agent/endorsement_tests.rs).
 - **No key without a certificate:** `a_node_seen_first_in_a_bare_identity_record_has_no_trusted_key` and
   `a_refused_identity_writes_nothing_and_doctor_says_the_same`, in
   [`src/agent/fleet_profile_tests.rs`](../../src/agent/fleet_profile_tests.rs).

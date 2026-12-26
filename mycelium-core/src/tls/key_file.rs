@@ -110,7 +110,7 @@ impl std::fmt::Debug for PairKey {
     }
 }
 
-fn push_block(out: &mut String, label: &str, bytes: &[u8]) {
+pub(super) fn push_block(out: &mut String, label: &str, bytes: &[u8]) {
     let b64 = Zeroizing::new(STANDARD.encode(bytes));
     out.push_str(&format!("-----BEGIN {label}-----\n"));
     for line in b64.as_bytes().chunks(64) {
@@ -120,10 +120,10 @@ fn push_block(out: &mut String, label: &str, bytes: &[u8]) {
     out.push_str(&format!("-----END {label}-----\n"));
 }
 
-type Block<'a> = (&'a str, Zeroizing<Vec<u8>>);
+pub(super) type Block<'a> = (&'a str, Zeroizing<Vec<u8>>);
 
 /// Every PEM block of `text`, with its label. Text between blocks is ignored, as PEM readers do.
-fn blocks(text: &str) -> Result<Vec<Block<'_>>, KeyFileError> {
+pub(super) fn blocks(text: &str) -> Result<Vec<Block<'_>>, KeyFileError> {
     use KeyFileError::Malformed;
     let mut out = Vec::new();
     let mut open: Option<(&str, Zeroizing<String>)> = None;

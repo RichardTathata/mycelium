@@ -42,9 +42,12 @@ fi
 # A test binary that crashed — a signal, or an exit status other than libtest's 101 for "tests failed" —
 # printed no `failures:` list, so a retry of the others could never cover it. Under --no-fail-fast it
 # would otherwise go green beside a retried flake (the review of #541).
-if grep -E "process didn't exit successfully: .*\((signal: |exit status: [0-9]+)" "$log" | grep -vq "exit status: 101)"; then
+# Every such line is read, not the first alone: a `grep -q` at the end of the pipe can leave the first grep to die of
+# SIGPIPE, and under `pipefail` a crash would then read as none.
+crashed=$(grep -E "process didn't exit successfully: .*\((signal: |exit status: [0-9]+)" "$log" | grep -v "exit status: 101)" || true)
+if [ -n "$crashed" ]; then
   echo "── ci-retest: a test binary crashed (signal or unexpected exit) — real failure ──"
-  grep -E "process didn't exit successfully" "$log" | grep -v "exit status: 101)"
+  printf '%s\n' "$crashed"
   exit 1
 fi
 
