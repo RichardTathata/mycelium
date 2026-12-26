@@ -1,6 +1,7 @@
 # Every place that signs or verifies outside `mycelium-core/src/sig.rs`, today: `<count> <path> <what>`.
 # Read by scripts/check-signature-sites.py, which fails on one more and on one fewer. A change that moves a record into
-# the signing envelope lowers its lines here; nothing raises one without a reason in the change that does.
+# the signing envelope lowers its lines here. A line that is new, or whose count goes up, ends `  # why`: CI compares this
+# file with the base's and refuses one that does not.
 2 examples/authority_drain.rs ed25519_dalek::Signer::sign
 1 examples/authority_drain.rs mycelium::GossipAgent::sign_with_identity
 3 examples/composed_commit.rs ed25519_dalek::Signer::sign
@@ -10,9 +11,10 @@
 1 examples/eve_weather/run_client_grant.mjs import crypto
 1 examples/federated_domains.rs mycelium_core::tls::sign_bytes
 2 examples/federation_trust_is_not_transitive.rs ed25519_dalek::Signer::sign
-1 examples/strands_fleet/fleet.py .sign()
+1 examples/strands_fleet/fleet.py .sign
 1 examples/strands_fleet/fleet.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey
 1 examples/strands_fleet/run_demo.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey
+1 examples/strands_fleet/run_demo.py import cryptography.hazmat.primitives.serialization
 2 examples/strands_fleet_node.rs ed25519_dalek::Signer::sign
 1 examples/strict_eligibility.rs mycelium_core::tls::sign_bytes
 2 mycelium-agentfacts/src/crdt.rs ed25519_dalek::Signer::sign
@@ -30,6 +32,7 @@
 1 mycelium-commitment/tests/guide_award.rs ed25519_dalek::Signer::sign
 5 mycelium-core/src/connection.rs mycelium_core::tls::verify_bytes
 4 mycelium-core/src/consent_key.rs mycelium_core::consent_key::SoftwareConsentKey::sign
+1 mycelium-core/src/consent_key.rs mycelium_core::tls::sign_consent_p256_in_test_build  # the test that it refuses the envelope's bytes
 3 mycelium-core/src/consent_key.rs mycelium_core::tls::verify_consent_p256
 1 mycelium-core/src/consent_key.rs ring::signature::EcdsaKeyPair::sign
 1 mycelium-core/src/ed25519_golden_tests.rs ed25519_dalek::Verifier::verify
@@ -45,36 +48,43 @@
 7 mycelium-core/src/tls.rs mycelium_core::tls::verify_consent_p256
 1 mycelium-core/src/tls.rs ring::signature::EcdsaKeyPair::sign
 1 mycelium-core/src/tls.rs ring::signature::UnparsedPublicKey::verify
-1 mycelium-py/src/mycelium/a2a.py .sign()
-4 mycelium-py/src/mycelium/client_sig.py .sign()
+3 mycelium-py/src/mycelium/_pool.py .verify  # an HTTP client's TLS setting, not a signature
+1 mycelium-py/src/mycelium/a2a.py .sign
+1 mycelium-py/src/mycelium/a2a.py .verify  # an HTTP client's TLS setting, not a signature
+8 mycelium-py/src/mycelium/agent.py .verify  # an HTTP client's TLS setting, not a signature
+4 mycelium-py/src/mycelium/client_sig.py .sign
 1 mycelium-py/src/mycelium/client_sig.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey
-3 mycelium-py/tests/test_client_sig.py .sign()
-5 mycelium-py/tests/test_client_sig.py .verify()
+1 mycelium-py/src/mycelium/client_sig.py import cryptography.hazmat.primitives.serialization
+3 mycelium-py/tests/test_client_sig.py .sign
+5 mycelium-py/tests/test_client_sig.py .verify
 2 mycelium-py/tests/test_client_sig.py import cryptography.hazmat.primitives.asymmetric.ec
-1 mycelium-py/tests/test_grants.py .verify()
+1 mycelium-py/tests/test_grants.py .verify
 1 mycelium-py/tests/test_grants.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey
-1 mycelium-py/tests/test_possession.py .sign()
-1 mycelium-py/tests/test_possession.py .verify()
+1 mycelium-py/tests/test_possession.py .sign
+1 mycelium-py/tests/test_possession.py .verify
 1 mycelium-py/tests/test_possession.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey
-1 mycelium-py/tests/test_sig_v3.py .sign()
-1 mycelium-py/tests/test_sig_v3.py import cryptography.hazmat.primitives.asymmetric.ec
-1 mycelium-py/tests/test_sig_v3.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey
-1 mycelium-py/tests/test_sig_v3.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey
-1 mycelium-py/tests/test_sig_v3.py import cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA65PublicKey
-1 mycelium-ts/src/a2a.ts .sign()
-1 mycelium-ts/src/client_sig.ts .sign()
+5 mycelium-py/tests/test_scheme.py .verify  # an HTTP client's TLS setting, not a signature
+1 mycelium-py/tests/test_sig_v3.py .sign  # the envelope's vectors, checked without the SDK
+3 mycelium-py/tests/test_sig_v3.py .verify  # the envelope's vectors, checked without the SDK
+1 mycelium-py/tests/test_sig_v3.py import cryptography.hazmat.primitives.asymmetric.ec  # the envelope's vectors, checked without the SDK
+1 mycelium-py/tests/test_sig_v3.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey  # the envelope's vectors, checked without the SDK
+1 mycelium-py/tests/test_sig_v3.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey  # the envelope's vectors, checked without the SDK
+1 mycelium-py/tests/test_sig_v3.py import cryptography.hazmat.primitives.asymmetric.mldsa.MLDSA65PublicKey  # the envelope's vectors, checked without the SDK
+1 mycelium-py/tests/test_sig_v3.py import cryptography.hazmat.primitives.asymmetric.utils.decode_dss_signature  # the envelope's vectors, checked without the SDK
+1 mycelium-ts/src/a2a.ts .sign
+1 mycelium-ts/src/client_sig.ts .sign
 1 mycelium-ts/src/client_sig.ts import crypto
 4 mycelium-ts/src/client_sig.ts sign()
-3 mycelium-ts/tests/client_sig.test.ts .sign()
+3 mycelium-ts/tests/client_sig.test.ts .sign
 1 mycelium-ts/tests/client_sig.test.ts import crypto
 5 mycelium-ts/tests/client_sig.test.ts verify()
 1 mycelium-ts/tests/grants.test.ts import crypto
 1 mycelium-ts/tests/grants.test.ts verify()
 1 mycelium-ts/tests/possession.test.ts import crypto
 1 mycelium-ts/tests/possession.test.ts verify()
-1 mycelium-ts/tests/sig_v3.test.ts import crypto
-1 mycelium-ts/tests/sig_v3.test.ts sign()
-5 mycelium-ts/tests/sig_v3.test.ts verify()
+1 mycelium-ts/tests/sig_v3.test.ts import crypto  # the envelope's vectors, checked without the SDK
+1 mycelium-ts/tests/sig_v3.test.ts sign()  # the envelope's vectors, checked without the SDK
+3 mycelium-ts/tests/sig_v3.test.ts verify()  # the envelope's vectors, checked without the SDK
 2 mycelium-wasm-host/src/catalog.rs ed25519_dalek::Signer::sign
 2 mycelium-wasm-host/src/catalog.rs ed25519_dalek::Verifier::verify
 1 mycelium-wasm-host/src/provisioner.rs ed25519_dalek::Signer::sign
@@ -82,6 +92,8 @@
 1 mycelium-wiki/tests/git_store_authority.rs ed25519_dalek::Signer::sign
 2 src/agent/audit.rs mycelium_core::tls::sign_bytes
 2 src/agent/audit.rs mycelium_core::tls::verify_bytes
+1 src/agent/bulk.rs rustls::crypto::verify_tls12_signature  # the TLS handshake's signature, in rustls's format
+1 src/agent/bulk.rs rustls::crypto::verify_tls13_signature  # the TLS handshake's signature, in rustls's format
 2 src/agent/call_admission_tests.rs mycelium_core::tls::sign_bytes
 4 src/agent/call_issuer.rs mycelium_core::tls::sign_bytes
 4 src/agent/call_mint_tests.rs mycelium_core::tls::sign_bytes
@@ -149,6 +161,8 @@
 2 src/federation/call.rs mycelium_core::tls::verify_bytes
 2 src/federation/edge.rs mycelium_core::tls::sign_bytes
 1 src/federation/edge.rs mycelium_core::tls::verify_bytes
+1 src/federation/pinning.rs rustls::crypto::verify_tls12_signature  # the TLS handshake's signature, in rustls's format
+1 src/federation/pinning.rs rustls::crypto::verify_tls13_signature  # the TLS handshake's signature, in rustls's format
 1 src/knowledge.rs mycelium_core::tls::sign_bytes
 1 src/knowledge.rs mycelium_core::tls::verify_bytes
 1 src/knowledge/cohort.rs mycelium_core::tls::sign_bytes
@@ -169,6 +183,6 @@
 2 src/mandate/history_source.rs mycelium_core::tls::sign_bytes
 1 src/mandate/protected.rs mycelium_core::tls::sign_bytes
 1 src/membership.rs ed25519_dalek::Signer::sign
-1 tests/fixtures/sig-v3/generate.py .sign()
-1 tests/fixtures/sig-v3/generate.py openssl
+1 tests/fixtures/sig-v3/generate.py .sign  # makes the envelope's vectors, with OpenSSL
+1 tests/fixtures/sig-v3/generate.py openssl  # makes the envelope's vectors, with OpenSSL
 1 tests/gateway_mandate_external.rs ed25519_dalek::Signer::sign

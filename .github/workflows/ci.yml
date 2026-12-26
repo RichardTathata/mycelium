@@ -384,6 +384,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"  # nothing runs here
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2   # HEAD^1: a pull request's merge commit's base (origin/main), or main's previous tip
       - uses: dtolnay/rust-toolchain@1.97.0
         with:
           components: clippy
@@ -391,6 +393,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python3 scripts/check-signature-sites.py --base HEAD^1   # a new or raised baseline line gives its reason
       - run: python3 scripts/check-signature-sites.py --text
       - run: python3 scripts/test-check-signature-sites.py
       - run: python3 scripts/check-signature-sites.py --rust
