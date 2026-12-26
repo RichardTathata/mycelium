@@ -34,7 +34,7 @@ token-gated). Run-dark: nothing is published until the operator mounts it.
 let mut opts = FactsOptions::default();
 opts.endpoints = vec![..];
 opts.locality = Some("eu-west".into());
-opts.ttl_secs = 300;
+opts.ttl_secs = 300;   // the default; publish each board field again within it
 mycelium_agentfacts::mount_agent_facts(&agent, opts);   // agent: Arc<GossipAgent>
 agent.start().await?;   // GET /.well-known/agent-facts.json
 ```

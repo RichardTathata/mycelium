@@ -1223,7 +1223,7 @@ pub struct RuleDecl {
 ///
 /// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
 /// `ExposureDecl::default()` and assign what differs (`docs/guide/deprecations.md` §266).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ExposureDecl {
@@ -1234,10 +1234,16 @@ pub struct ExposureDecl {
     #[serde(default)]
     pub max_oldest_age_ms: Option<u64>,
     /// `"enforcement_point"` (the default: this node's source) or `"fleet_tally"` (every node's published summary,
-    /// approximate). `"fleet_consensus"` is not built and refused. The default is the unit file's: `Default` leaves this
-    /// empty, which [`ExposureLimit::new`](crate::exposure::ExposureLimit::new) refuses, so in Rust assign it.
+    /// approximate). `"fleet_consensus"` is not built and refused.
     #[serde(default = "ExposureDecl::default_scope")]
     pub scope: String,
+}
+
+/// An empty `[rule.exposure]` table: no threshold yet, which the rule's build refuses, at the default scope.
+impl Default for ExposureDecl {
+    fn default() -> Self {
+        Self { max_unresolved: None, max_oldest_age_ms: None, scope: Self::default_scope() }
+    }
 }
 
 impl ExposureDecl {

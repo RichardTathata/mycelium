@@ -51,7 +51,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `#[non_exhaustive]`, 48 more of them across `mycelium`, `mycelium-core` and six companions, so a setting added later breaks
   no caller. Build one with `default()`, or with `new(…)` where a field has no default (`PersistenceConfig::new(path)`),
   then assign. **Source break:** a literal with `..Default::default()` is refused too, which entries 6 and 7 had said it
-  would not be. No default, file key or behaviour changes.
+  would not be. No file key or file default changes. Two Rust defaults are corrected: `ExposureDecl::default()`'s `scope`
+  is `enforcement_point`, as a file's is (it was empty, and refused), and `FactsOptions::default()`'s `ttl_secs` is 300 (it
+  was 0, which kept every field off the domain board and sent `max-age=0`).
 
 ### Added
 

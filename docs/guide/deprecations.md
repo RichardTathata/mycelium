@@ -12259,13 +12259,13 @@ release, or seal the run again.
 
 **What changes.** Outside the crate that defines it, a settings type is no longer built with a struct expression, neither
 exhaustive nor with `..Default::default()`: both are `E0639`. A setting added later then breaks no caller. §109 did this
-for four types in 2.41.0; these follow. No default, key or behaviour changes.
+for four types in 2.41.0; these follow. No file key or file default changes. Two Rust defaults do, below.
 
 | Crate | Start from `default()` | Start from `new(…)`, which takes the fields that have no default |
 |---|---|---|
 | `mycelium-core`, re-exported by `mycelium` | `EgressPolicy`, `GroupTopologyPolicy`, `decision::SinkConfig`, `signal::OpacityHint` | `PersistenceConfig::new(base_path)`, `AuthorityConfig::new(declarations, unit, journal)`, `CredentialBinding::new(name, host, form)`, `GatewayToken::new(token, scopes)`, `GatewayNamedToken::new(name, token, scopes)` |
 | `mycelium` | `ConsensusConfig`, `AgentPolicy`, `federation::call::CallPolicy`, `ReaderPolicy`, `IncumbencyRules`, `ConfidenceBound`, `wire_check::CheckOptions`, `faults::Options` | `declare::WatchConfig::new(gateway, project)`, `federation::PartnerTrust::new(domain, key)` |
-| `mycelium`, a unit file's tables | `NodeCapabilityConfig`, `HostsDecl`, `ConfineDecl`, `EgressDecl`, `ExposureDecl` (assign `scope`: see below) | `CapabilityProbeEntry::new(ns, name)`, `FilterDecl::new(ns, name)`, `CapDecl::new(ns, name)`, `GroupDecl::new(name, filter)`, `MandateDecl::new(holder, scope)`, `PresenceDecl::new(filter, min_providers)`, `ScheduleDecl::new(id, period_secs, holders)`, `ServeDecl::new(name, endpoint, model)`, `ActivationDecl::new(ns, name, command)` |
+| `mycelium`, a unit file's tables | `NodeCapabilityConfig`, `HostsDecl`, `ConfineDecl`, `EgressDecl`, `ExposureDecl` | `CapabilityProbeEntry::new(ns, name)`, `FilterDecl::new(ns, name)`, `CapDecl::new(ns, name)`, `GroupDecl::new(name, filter)`, `MandateDecl::new(holder, scope)`, `PresenceDecl::new(filter, min_providers)`, `ScheduleDecl::new(id, period_secs, holders)`, `ServeDecl::new(name, endpoint, model)`, `ActivationDecl::new(ns, name, command)` |
 | `mycelium-tuple-space`, `mycelium-blackboard` | `TupleConfig`; `BoardConfig` | |
 | `mycelium-wiki` | `GitStoreConfig` (or `for_group`), `GitMirrorConfig`, `CuratorBrain` | `WikiConfig::new(group)` |
 | `mycelium-reason` | `RouterConfig` | `ModelProfile::new(model)` |
@@ -12292,20 +12292,29 @@ board.namespace = "microgrid".into();
 
 **A constructor's defaults are the file's.** `new` gives every other field the value a configuration or unit file that
 names only the required keys gives it. The two gateway tokens also take `scopes`, which a file may leave out: a token
-without one is admitted at no scoped route, so there is no useful default. `ExposureDecl` is the one exception, and it is `Default` that differs, as it did
-before: `ExposureDecl::default()` leaves `scope` empty, which is refused when the rule is built, where a file that omits
-it reads `"enforcement_point"`. Assign it.
+without one is admitted at no scoped route, so there is no useful default.
+
+**Two Rust defaults are corrected.** The compiler says nothing about either.
+
+- `ExposureDecl::default()` has the `scope` a file that omits it gets, `"enforcement_point"`. It was empty, and refused
+  when the rule was built.
+- `FactsOptions::default()` has `ttl_secs` 300 (`mycelium_agentfacts::DEFAULT_TTL_SECS`). It was 0, which left every
+  published field off the domain board as too old and served both routes `max-age=0`, in a document stating `ttl: 0`. A
+  caller that assigns `ttl_secs` sees no change. **To keep a cache from reusing your node's document, assign 0 yourself**;
+  the domain board is then empty, as before.
 
 **What is not marked.** Types whose every field is the content of a record (`DomainPolicy`, `Capability`, `CapFilter`,
 `CapabilityGroupDef`, `PromptTemplate`, the governors' intents), one call's request (`GroupQuorum`, `HistoryRequest`,
 `GatewayEndpoint`), and closed sets (`FreshnessPolicy`, `ClockModel`, `ProbeBudget`, `LaneDecl`, `RankingDecl`).
 
 **Who is affected.** Rust code that builds or destructures one of the types above. Configuration files, unit files, the
-environment, the HTTP gateway and the Python and TypeScript SDKs are not.
+environment and the Python and TypeScript SDKs are not. A node that mounts AgentFacts without assigning `ttl_secs` serves a
+board and a `max-age` it did not before.
 
-**Will the compiler tell me?** **Yes**: `E0639` for a struct expression, `E0638` for a pattern without `..`.
+**Will the compiler tell me?** **Yes**: `E0639` for a struct expression, `E0638` for a pattern without `..`. **No** for
+the two defaults.
 
 - ***Check:*** `cargo check --all-targets` of your crate. In this repository, `cargo test --test settings_types`: each
   type keeps the attribute, is built from outside its crate by the pattern above, and has the same defaults in Rust as in
-  a file.
+  a file; `cargo test -p mycelium-agentfacts --lib -- the_default_options_serve_a_board a_zero_ttl_serves_an_empty_board`.
 - **Code:** each type's own documentation names how it is built; `tests/settings_types.rs` holds the list.

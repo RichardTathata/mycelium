@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use mycelium::capability_config::ExposureDecl;
 use mycelium::{
     ActivationDecl, AuthorityConfig, CapDecl, CapabilityProbeEntry, ConfineDecl, CredentialBinding, CredentialForm,
     EgressDecl, EgressPolicy, FilterDecl, GossipConfig, GroupDecl, GroupTopologyPolicy, HostsDecl,
@@ -137,9 +138,8 @@ fn a_type_with_a_default_is_built_by_assignment() {
     confine.egress = Some(egress_table);
     let mut hosts = HostsDecl::default();
     hosts.kinds = vec!["blob".into()];
-    let mut exposure = mycelium::capability_config::ExposureDecl::default();
+    let mut exposure = ExposureDecl::default();
     exposure.max_unresolved = Some(1);
-    exposure.scope = "enforcement_point".into();
     let mut unit = NodeCapabilityConfig::default();
     unit.hosts = Some(hosts);
     assert!(unit.capabilities.is_empty() && confine.egress.is_some() && exposure.max_unresolved == Some(1));
@@ -224,6 +224,18 @@ fn a_constructors_defaults_are_the_files_defaults() {
     reads_as("", EgressDecl::default());
     reads_as("", HostsDecl::default());
     reads_as("", NodeCapabilityConfig::default());
+    reads_as("", ExposureDecl::default());
+}
+
+/// An exposure rule written in Rust by the pattern, with only a threshold assigned, is one the policy accepts.
+#[test]
+fn an_exposure_rule_from_the_default_is_built() {
+    let mut exposure = ExposureDecl::default();
+    exposure.max_unresolved = Some(1);
+    let mut rule = mycelium::RuleDecl::new("*", "*", "*");
+    rule.exposure = Some(exposure);
+    let built = rule.to_exposure_rule().expect("an exposure rule").expect("a scope the policy counts at");
+    assert_eq!(built.limit, mycelium::exposure::ExposureLimit::new(Some(1), None, "enforcement_point").unwrap());
 }
 
 /// The values themselves, so a default moved in both places at once is still seen.
