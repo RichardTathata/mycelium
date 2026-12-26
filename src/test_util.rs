@@ -300,10 +300,52 @@ pub(crate) fn issuer_named(cn: String, key: rcgen::KeyPair) -> rcgen::Issuer<'st
     rcgen::Issuer::new(params, key)
 }
 
+/// The second half of the key pair a test gives a node whose Ed25519 key it chose: [`node_key_file`]'s, and [`pair_with`]'s.
+#[cfg(all(test, feature = "tls"))]
+const SECOND_HALF: [u8; 32] = [0x5f; 32];
+
+/// The public pair of a node whose Ed25519 key is `ed25519`.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn pair_with(ed25519: [u8; 32]) -> mycelium_core::sig::PublicKey {
+    use mycelium_core::sig::{PublicKey, Suite};
+    let any = mycelium_core::tls::key_file::PairKey::from_seeds(ed25519_dalek::SigningKey::from_bytes(&[1; 32]), SECOND_HALF.into()).expect("a pair");
+    PublicKey::from_bytes(Suite::Pair, &[&ed25519[..], &any.secret().public().as_bytes()[32..]].concat()).expect("a pair's public half")
+}
+
+/// `cert`, a node's certificate, with the endorsement of the CA in `ca_dir`: a certificate record.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn endorsed(ca_dir: &std::path::Path, cert: &[u8]) -> Vec<u8> {
+    use rustls::pki_types::pem::PemObject;
+    let ca = rustls::pki_types::CertificateDer::from_pem_file(ca_dir.join("ca-cert.pem")).expect("the CA's certificate");
+    let key = mycelium_core::tls::cert_identity(cert).expect("a node's certificate").key;
+    let ca_key = std::fs::read(ca_dir.join("ca-key.pem")).expect("the CA's key");
+    mycelium_core::tls::node_record::endorse_for_test(&ca_key, crate::fleet_profile(&ca).expect("a 3.0 CA").fleet, cert, &pair_with(key))
+}
+
+/// The extension that says a certificate's key was first certified at `ms`.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn first_issue(ms: u64) -> rcgen::CustomExtension {
+    rcgen::CustomExtension::from_oid_content(mycelium_core::tls::FIRST_ISSUED_OID, mycelium_core::tls::ca_generation_extension_der(ms))
+}
+
+/// A record the CA in `ca_dir` makes for `id` over `ed25519`, a key certified now for the first time.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn certified(ca_dir: &std::path::Path, id: &crate::NodeId, ed25519: [u8; 32]) -> Vec<u8> {
+    crate::tls::issue_node_cert_for_key(ca_dir, id, &pair_with(ed25519), None, 0).expect("a record")
+}
+
+/// `node`'s current key certified again by the CA in `ca_dir`, its first issue kept.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn certified_again(ca_dir: &std::path::Path, id: &crate::NodeId, node: &crate::tls::NodeTls) -> Vec<u8> {
+    let held = node.node_record();
+    let held = mycelium_core::tls::NodeRecord::parse(&held).expect("the node's own record");
+    crate::tls::issue_node_cert_for_key(ca_dir, id, &held.pair().expect("its pair"), Some(held.first_issued_ms), 0).expect("a record")
+}
+
 /// The text of a node's key file for `key`.
 #[cfg(all(test, feature = "tls"))]
 pub(crate) fn node_key_file(key: &ed25519_dalek::SigningKey) -> String {
-    let pair = mycelium_core::tls::key_file::PairKey::from_seeds(key.clone(), [0x5f; 32].into()).expect("a pair");
+    let pair = mycelium_core::tls::key_file::PairKey::from_seeds(key.clone(), SECOND_HALF.into()).expect("a pair");
     pair.to_pem().expect("its text").to_string()
 }
 

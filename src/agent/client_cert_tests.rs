@@ -271,6 +271,8 @@ fn fleet_cert_with_serial(dir: &Path, name: &str, key_seed: u8, serial: Vec<u8>)
     let kp = rcgen::KeyPair::try_from(sk.to_pkcs8_der().unwrap().as_bytes()).unwrap();
     let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
     p.subject_alt_names = vec![rcgen::SanType::URI(rcgen::string::Ia5String::try_from(crate::client_uri("fleet", name)).unwrap())];
+    let first = serial.iter().fold(0u64, |n, b| n << 8 | u64::from(*b));
+    p.custom_extensions = vec![crate::test_util::first_issue(if serial.len() <= 8 { first } else { 1_700_000_000_000 })];
     p.serial_number = Some(rcgen::SerialNumber::from_slice(&serial));
     p.not_before = rcgen::date_time_ymd(2024, 1, 1);
     p.not_after = rcgen::date_time_ymd(2099, 1, 1);

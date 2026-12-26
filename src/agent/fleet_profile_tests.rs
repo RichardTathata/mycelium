@@ -97,6 +97,27 @@ async fn a_refused_identity_writes_nothing_and_doctor_says_the_same() {
         }, &[".cert.pem", "was issued by", "tls/ca-cert.pem"]),
         ("cert_pem without key_pem", |d, id, t| { issued(d, id, t); t.key_pem = None; }, &["cert_pem", "key_pem"]),
         ("cert_pem naming no file", |d, id, t| { issued(d, id, t); t.cert_pem = Some(d.join("gone.pem")); }, &["gone.pem"]),
+        ("a certificate nobody endorsed", |d, id, t| {
+            issued(d, id, t);
+            let cert = t.cert_pem.clone().unwrap();
+            let text = std::fs::read_to_string(&cert).unwrap();
+            put(&cert, &text[..text.find("-----BEGIN MYCELIUM").unwrap()]);
+        }, &[".cert.pem", "MYCELIUM KEY ENDORSEMENT", "No peer would believe", "§274"]),
+        ("another certificate's endorsement", |d, id, t| {
+            issued(d, id, t);
+            let (cert, again) = (t.cert_pem.clone().unwrap(), crate::issue_node_cert(&d.join("ca"), id, &d.join("again")).unwrap().0);
+            let (text, other) = (std::fs::read_to_string(&cert).unwrap(), std::fs::read_to_string(again).unwrap());
+            let at = |t: &str| t.find("-----BEGIN MYCELIUM").unwrap();
+            put(&cert, [&text[..at(&text)], &other[at(&other)..]].concat());
+        }, &[".cert.pem", "endorsement is not the fleet CA's"]),
+        ("a key file with another second half", |d, id, t| {
+            issued(d, id, t);
+            let key = t.key_pem.clone().unwrap();
+            let ed = mycelium_core::tls::key_file::PairKey::parse(&std::fs::read(&key).unwrap()).unwrap().ed25519().clone();
+            put(&key, crate::test_util::node_key_file(&ed));
+        }, &[".cert.pem", ".key.pem", "another ML-DSA-65 key"]),
+        ("an issue list that cannot be read", |d, _, _| { crate::mint_ca(&d.join("tls")).unwrap(); put(&d.join("tls/issued.jsonl"), "notes\n"); },
+            &["issued.jsonl", "line 1"]),
         ("key_pem naming no file", |d, id, t| { issued(d, id, t); t.key_pem = Some(d.join("gone.pem")); }, &["gone.pem"]),
         ("cert_pem and no CA certificate", |d, id, t| { issued(d, id, t); std::fs::remove_dir_all(d.join("tls")).unwrap(); }, &["ca-cert.pem", "pre-issued"]),
         ("ca_cert_pem and no key", |d, _, t| { crate::mint_ca(&d.join("ca")).unwrap(); t.ca_cert_pem = Some(d.join("ca/ca-cert.pem")); }, &["ca_cert_pem", "tls issue --node"]),
@@ -266,7 +287,7 @@ async fn a_key_not_judged_yet_is_unknown_and_not_revoked() {
     #[cfg(feature = "compliance")]
     let said = a.knowledge_member_keys().get(&ic).cloned().unwrap_or_default();
 
-    let der = mycelium_core::tls::issue_node_cert_for_key(&dir.join("tls"), &ic, vk, 0).unwrap();
+    let der = crate::test_util::certified(&dir.join("tls"), &ic, vk);
     let hex: String = vk.iter().map(|b| format!("{b:02x}")).collect();
     let _ = b.kv().set(format!("sys/identity-cert/{ic}/{hex}"), der);
     let judged = within(20, || a.trusted_identity_keys(&ic).contains(&vk)).await;

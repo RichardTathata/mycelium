@@ -2533,9 +2533,11 @@ fn legacy_certificate_for(cfg: &mut GossipConfig, node: &NodeId) {
     p.subject_alt_names = vec![rcgen::SanType::IpAddress(node.to_socket_addr().ip())];
     p.not_before = rcgen::date_time_ymd(2024, 1, 1);
     p.not_after = rcgen::date_time_ymd(2099, 1, 1);
-    let cert = p.signed_by(&kp, &ca).unwrap();
+    p.serial_number = Some(rcgen::SerialNumber::from(1_700_000_000_000));
+    p.custom_extensions = vec![crate::test_util::first_issue(1_700_000_000_000)];
+    let record = crate::test_util::endorsed(&dir, p.signed_by(&kp, &ca).unwrap().der());
     let (cert_path, key_path) = (dir.join("legacy-node.crt"), dir.join("legacy-node.key.pem"));
-    std::fs::write(&cert_path, cert.pem()).unwrap();
+    std::fs::write(&cert_path, mycelium_core::tls::node_record::to_pem(&record).unwrap()).unwrap();
     std::fs::write(&key_path, crate::test_util::node_key_file(&sk)).unwrap();
     let t = cfg.tls.as_mut().unwrap();
     t.cert_pem = Some(cert_path);
@@ -3155,7 +3157,7 @@ async fn revoking_the_key_a_node_signs_with_is_refused() {
 
 // ── Row Q rev 3 (`docs/design/revocation-authority.md`): who may revoke, judged by certificates ──
 
-/// A certificate the fleet CA in `cert_dir` issues for `key` as `node`, naming it by URI and dated
+/// The record of a certificate the fleet CA in `cert_dir` issues and endorses for `key` as `node`, naming it by URI and dated
 /// `issued_ms` in its serial — what `generate_node_cert` makes, minted here so a test can be a CA
 /// holder (the development posture puts `ca-key.pem` on every node).
 #[cfg(feature = "tls")]
@@ -3170,9 +3172,10 @@ fn mint_member_cert(cert_dir: &std::path::Path, node: &NodeId, key: &ed25519_dal
         rcgen::SanType::URI(rcgen::string::Ia5String::try_from(format!("mycelium://{node}")).unwrap()),
     ];
     p.serial_number = Some(rcgen::SerialNumber::from(issued_ms));
+    p.custom_extensions = vec![crate::test_util::first_issue(issued_ms)];
     p.not_before = rcgen::date_time_ymd(2024, 1, 1);
     p.not_after = rcgen::date_time_ymd(2099, 1, 1);
-    p.signed_by(&kp, &ca).unwrap().der().to_vec()
+    crate::test_util::endorsed(cert_dir, p.signed_by(&kp, &ca).unwrap().der())
 }
 
 #[cfg(feature = "tls")]
@@ -3184,7 +3187,7 @@ fn hex_key(k: &[u8; 32]) -> String {
 /// `docs/design/revocation-authority.md` §2.3 fixes (the v1 bytes, a marker, the trailer), built here
 /// from the layout alone so the test does not lean on the module it tests. Returns `(path, bytes)`.
 #[cfg(feature = "tls")]
-fn revocation_v2_by(node: &NodeId, revoked: [u8; 32], sk: &ed25519_dalek::SigningKey, certs: Vec<Vec<u8>>) -> (String, Vec<u8>) {
+pub(crate) fn revocation_v2_by(node: &NodeId, revoked: [u8; 32], sk: &ed25519_dalek::SigningKey, certs: Vec<Vec<u8>>) -> (String, Vec<u8>) {
     use sha2::{Digest, Sha256};
     #[derive(serde::Serialize)]
     struct Event { node_id: NodeId, hlc: u64, revoked_key: [u8; 32], reason: Option<String> }
@@ -3553,8 +3556,10 @@ async fn a_legacy_ip_only_certificate_anchors_nothing() {
     let kp = rcgen::KeyPair::try_from(kx.to_pkcs8_der().unwrap().as_bytes()).unwrap();
     let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
     p.subject_alt_names = vec![rcgen::SanType::IpAddress(nc.to_socket_addr().ip())];
-    p.serial_number = Some(rcgen::SerialNumber::from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64));
-    let legacy = p.signed_by(&kp, &ca).unwrap().der().to_vec();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    p.serial_number = Some(rcgen::SerialNumber::from(now));
+    p.custom_extensions = vec![crate::test_util::first_issue(now)];
+    let legacy = crate::test_util::endorsed(&dir, p.signed_by(&kp, &ca).unwrap().der());
     let _ = a.kv().set(format!("sys/identity-cert/{nc}/{}", hex_key(&kx.verifying_key().to_bytes())), legacy.clone());
     let (path, bytes) = revocation_v2_by(&nc, k0, &kx, vec![legacy]);
     let _ = a.kv().set(path.clone(), bytes);

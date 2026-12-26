@@ -539,6 +539,7 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         // cap (skipped), and counted revocations the journal could not take (the node saturated).
         let l = &ctx.agent_ctx.identity_ledger;
         body["identity_cert_future"] = json!(load(&l.cert_future));
+        body["identity_cert_refused"] = json!(load(&l.cert_refused));
         body["identity_records_over_cap"] = json!(load(&l.over_cap));
         body["revocation_journal_refused"] = json!(load(&l.journal_refused));
         // Identity-and-lifecycle I2 (PR 2a; #805's review F7): kept anchor certificates dropped because they fail this

@@ -384,26 +384,26 @@ fn self_authenticating_identity(ctx: &CoreCtx, update: &GossipUpdate) -> Identit
 /// it names the node of its path by URI, and its key is the one its path names. Everything else under
 /// the prefix is an ordinary unsigned frame.
 #[cfg(feature = "tls")]
-fn certificate_record_proves_itself(ctx: &CoreCtx, rest: &str, der: &[u8]) -> bool {
+fn certificate_record_proves_itself(ctx: &CoreCtx, rest: &str, bytes: &[u8]) -> bool {
     let Some((node, key_hex)) = rest.split_once('/') else { return false };
     let Ok(node) = node.parse::<NodeId>() else { return false };
     let Some(tls) = ctx.tls.get() else { return false };
-    let Some(id) = crate::tls::cert_identity(der) else { return false };
-    let hex: String = id.key.iter().map(|b| format!("{b:02x}")).collect();
-    hex == key_hex && id.node_uris.contains(&crate::tls::node_uri(&node)) && tls.verify_member_cert(der)
+    let Ok(record) = crate::tls::NodeRecord::parse(bytes) else { return false };
+    let hex: String = record.identity.key.iter().map(|b| format!("{b:02x}")).collect();
+    hex == key_hex && record.identity.node_uris.contains(&crate::tls::node_uri(&node)) && tls.verify_node_record(&record).1.is_ok()
 }
 
 /// Note a certificate record just applied, when it proves itself and its key is not trusted yet: the reader judges it
 /// before it reads on ([`judge_noted_records`]).
 #[cfg(feature = "tls")]
-fn note_certificate_record(ctx: &CoreCtx, key: &str, der: &[u8]) {
+fn note_certificate_record(ctx: &CoreCtx, key: &str, record: &[u8]) {
     let Some(rest) = key.strip_prefix(crate::signal::kv_ns::IDENTITY_CERT) else { return };
     let known = || {
         let (node, _) = rest.split_once('/')?;
-        let (node, id) = (node.parse::<NodeId>().ok()?, crate::tls::cert_identity(der)?);
-        Some(ctx.trusted_keys(&node).contains(&id.key) || ctx.is_key_revoked(&node, &id.key))
+        let (node, key) = (node.parse::<NodeId>().ok()?, crate::tls::NodeRecord::parse(record).ok()?.identity.key);
+        Some(ctx.trusted_keys(&node).contains(&key) || ctx.is_key_revoked(&node, &key))
     };
-    if !known().unwrap_or(true) && certificate_record_proves_itself(ctx, rest, der) {
+    if !known().unwrap_or(true) && certificate_record_proves_itself(ctx, rest, record) {
         ctx.key_standing.note_record();
     }
 }

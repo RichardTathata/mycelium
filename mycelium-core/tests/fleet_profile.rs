@@ -235,3 +235,111 @@ fn a_node_with_a_named_ca_never_founds_a_fleet_of_its_own() {
     assert!(!node.join("ca-cert.pem").exists() && !node.join("ca-key.pem").exists(), "no CA made");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+fn listed(ca: &Path) -> Vec<(String, u64)> {
+    tls::issue_list::read(ca).unwrap().into_iter().map(|i| (i.name, i.first_issued_ms)).collect()
+}
+
+fn first_issue_of(cert_file: &Path) -> u64 {
+    let bytes = tls::node_record::from_pem(&std::fs::read_to_string(cert_file).unwrap()).unwrap();
+    tls::NodeRecord::parse(&bytes).unwrap().first_issued_ms
+}
+
+/// **Every key the CA certifies is on its issue list, with the time its certificate carries**, and the one that replaces
+/// another for a name is dated after it, whatever the clock says.
+#[test]
+fn every_issue_is_listed_and_a_replacement_is_dated_after_what_it_replaces() {
+    let dir = fresh("listed");
+    let ca = dir.join("ca");
+    tls::mint_ca(&ca).unwrap();
+    let mut dates = Vec::new();
+    for i in 0..5 {
+        let (cert, _) = tls::issue_node_cert(&ca, &id(), &dir.join(format!("n{i}"))).unwrap();
+        dates.push(first_issue_of(&cert));
+    }
+    assert!(dates.windows(2).all(|w| w[0] < w[1]), "each ranks above the one before it, even within a millisecond: {dates:?}");
+    let (client, _) = tls::issue_client_cert(&ca, "fleet", "svc", &dir.join("c")).unwrap();
+    let list = listed(&ca);
+    assert_eq!(list[..5], dates.iter().map(|d| ("node:127.0.0.1:9000".to_string(), *d)).collect::<Vec<_>>()[..]);
+    assert_eq!(list[5].0, "token:fleet/svc");
+    let text = std::fs::read_to_string(client).unwrap();
+    assert!(!text.contains("MYCELIUM"), "a client's certificate has no endorsement");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(ca.join("issued.jsonl")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// **An issue is refused when it would be dated wrongly**: this host's clock is behind the list, or the list cannot be read.
+/// Nothing is written.
+#[test]
+fn an_issue_the_list_cannot_date_is_refused_and_writes_nothing() {
+    let dir = fresh("undated");
+    let ca = dir.join("ca");
+    tls::mint_ca(&ca).unwrap();
+    tls::issue_node_cert(&ca, &id(), &dir.join("n")).unwrap();
+    let path = ca.join("issued.jsonl");
+    let line = std::fs::read_to_string(&path).unwrap();
+    let ahead = line.replace(&format!(":{},", listed(&ca)[0].1), &format!(":{},", listed(&ca)[0].1 + 3_600_000));
+    for (text, says) in [(ahead, "clock is behind"), (format!("notes\n{line}"), "line 1")] {
+        std::fs::write(&path, &text).unwrap();
+        for r in [tls::issue_node_cert(&ca, &id(), &dir.join("out")), tls::issue_client_cert(&ca, "fleet", "svc", &dir.join("out"))] {
+            let e = r.unwrap_err().to_string();
+            assert!(e.contains(says) && e.contains("issued.jsonl"), "{e}");
+        }
+        assert!(!dir.join("out").exists());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A node that signs for itself keeps its key's first issue from one start to the next, and a rotated key ranks after it.
+///
+/// Seen failing first, when a start dated the key it already had: a restart lifted a key above one that had replaced it.
+#[test]
+fn a_node_that_signs_for_itself_keeps_its_keys_first_issue() {
+    let dir = fresh("own-first");
+    let read = |t: &NodeTls| {
+        let bytes = t.node_record();
+        let r = tls::NodeRecord::parse(&bytes).unwrap();
+        (r.first_issued_ms, r.identity.issued_ms.unwrap())
+    };
+    let first = read(&start(&over(&dir), &id()).unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let second = read(&start(&over(&dir), &id()).unwrap());
+    assert!(second.0 == first.0 && second.1 > first.1, "{first:?} then {second:?}");
+    let rotated = tls::generate_rotation(&over(&dir), &id(), Arc::new(RemovedSet::default()), Default::default()).unwrap();
+    let rotated = tls::NodeRecord::parse(&rotated.node_record).unwrap().first_issued_ms;
+    assert!(rotated > first.0);
+    assert_eq!(listed(&dir).iter().map(|l| l.1).collect::<Vec<_>>(), [first.0, rotated], "each key once");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A consent key certified again, at another grade, keeps its first issue; one that was replaced is certified no more.
+#[test]
+fn a_consent_key_certified_again_keeps_its_first_issue_and_a_replaced_one_is_refused() {
+    let dir = fresh("consent-again");
+    let ca = dir.join("ca");
+    tls::mint_ca(&ca).unwrap();
+    let key = || rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap().public_key_pem();
+    let issue = |pem: &str, grade: usize, out: &str| {
+        let cert = tls::issue_consent_cert(&ca, "fleet", "dev", pem, tls::ConsentGrade::ALL[grade], &dir.join(out)).map_err(|e| e.to_string())?;
+        use rustls::pki_types::{pem::PemObject, CertificateDer};
+        let id = tls::consent_identity(&CertificateDer::from_pem_file(cert).unwrap()).unwrap();
+        Ok::<_, String>((id.first_issued_ms.unwrap(), id.issued_ms.unwrap()))
+    };
+    let (old, new) = (key(), key());
+    let first = issue(&old, 0, "a").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let again = issue(&old, 1, "b").unwrap();
+    assert!(again.0 == first.0 && again.1 > first.1, "{first:?} then {again:?}");
+    let newer = issue(&new, 0, "c").unwrap();
+    assert!(newer.0 > first.0);
+    let refused = issue(&old, 0, "d").unwrap_err();
+    assert!(refused.contains("consent:fleet/dev") && refused.contains("replaced"), "{refused}");
+    assert!(!dir.join("d").exists());
+    assert_eq!(listed(&ca).len(), 2, "each key once");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -124,6 +124,47 @@ fn the_fleet_profile_oid_and_its_encoding_are_pinned() {
     assert_eq!(&value[45..], &public.as_bytes()[32..], "the ML-DSA-65 key, and nothing after it");
 }
 
+/// **The first-issue extension's OID and its encoding, pinned** (`docs/reference/oid-arcs.md`), and read back only in that
+/// form, once, and no later than the certificate's own issue.
+#[test]
+fn the_first_issue_oid_and_its_encoding_are_pinned() {
+    assert_eq!(super::FIRST_ISSUED_OID, &[1, 3, 6, 1, 4, 1, 67762, 3, 1]);
+    assert_eq!(super::oid_der(super::FIRST_ISSUED_OID), [0x2B, 0x06, 0x01, 0x04, 0x01, 0x84, 0x91, 0x32, 0x03, 0x01]);
+    assert_eq!(hex(&super::der_u64_bytes(ISSUED_MS)), "0206019b57f48000");
+    for n in [0, 0x7f, 0x80, 0xffff, u64::MAX] {
+        assert_eq!(super::der_u64(&super::der_u64_bytes(n)), Some(n));
+    }
+    for (what, bytes) in [
+        ("a longer form", vec![0x02, 2, 0, 1]), ("a negative one", vec![0x02, 1, 0x80]), ("something after it", vec![0x02, 1, 1, 0]),
+        ("nothing in it", vec![0x02, 0]), ("more than 64 bits", vec![0x02, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0]), ("another type", vec![0x04, 1, 1]),
+    ] {
+        assert_eq!(super::der_u64(&bytes), None, "{what}");
+    }
+    let (fleet, key) = ca("fleet");
+    let made = |first, now| super::cert_identity(&node_cert_under(&node_id(), &public(NODE_SEED), &fleet, &key.issuer, super::IssuedAt { first, now }).unwrap()).unwrap();
+    assert_eq!((made(5, 9).first_issued_ms, made(5, 9).issued_ms), (Some(5), Some(9)));
+    assert_eq!(made(10, 9).first_issued_ms, None, "a key certified after its own certificate");
+    assert_eq!(made(0, 9).first_issued_ms, None);
+}
+
+/// **A record made by this build, pinned**: read by a node of the CA that made it, and by none of another CA. The
+/// endorsement cannot be made again byte for byte (ML-DSA-65 signs with fresh randomness), so it is checked and not
+/// reproduced.
+#[test]
+fn the_pinned_node_record_is_read_under_its_own_ca() {
+    let record = unhex(include_str!("../../tests/fixtures/certs/node-record.hex").trim());
+    let read = super::NodeRecord::parse(&record).unwrap();
+    assert_eq!(read.cert, pinned("node/ipv4/under-fleet"));
+    assert_eq!(read.pair().as_ref(), Some(pair(NODE_SEED[0], 0x08).secret().public()));
+    assert_eq!((record.len() - read.cert.len(), read.first_issued_ms), (5334, ISSUED_MS));
+    for (name, ..) in CAS {
+        let dir = fresh_dir(&format!("record-{name}"));
+        let node = node_over_fixture_ca(&dir, name, &NodeId::new("127.0.0.1", 9001).unwrap());
+        assert_eq!(node.verify_node_record(&read).1.is_ok(), name == "fleet", "at a node of {name}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// **Every issued shape is byte for byte the fixture**: node (IPv4, IPv6, under each CA), client, and consent at each
 /// grade, the serial's edge values, and a `notAfter` before 2050 (`UTCTime`, where 2099 is `GeneralizedTime`).
 #[test]
@@ -135,19 +176,20 @@ fn every_issued_certificate_is_byte_for_byte_the_fixture() {
 
     for (under, ..) in CAS {
         let (der, key) = ca(under);
-        pin(&format!("node/ipv4/under-{under}"), node_cert_under(&node_id(), &public(NODE_SEED), &der, &key.issuer, ISSUED_MS).unwrap());
+        pin(&format!("node/ipv4/under-{under}"), node_cert_under(&node_id(), &public(NODE_SEED), &der, &key.issuer, ISSUED_MS.into()).unwrap());
     }
-    pin("node/ipv6", node_cert_under(&NodeId::new("::1", 9000).unwrap(), &public(NODE_SEED), &fleet, fleet_key, ISSUED_MS).unwrap());
+    pin("node/ipv6", node_cert_under(&NodeId::new("::1", 9000).unwrap(), &public(NODE_SEED), &fleet, fleet_key, ISSUED_MS.into()).unwrap());
     // The serial is an INTEGER: zero, a top bit that needs a leading zero octet, and the widest value.
     for serial in [0, 0x80, u64::MAX] {
-        pin(&format!("node/serial-{serial}"), node_cert_under(&node_id(), &public(NODE_SEED), &fleet, fleet_key, serial).unwrap());
+        pin(&format!("node/serial-{serial}"), node_cert_under(&node_id(), &public(NODE_SEED), &fleet, fleet_key, serial.into()).unwrap());
     }
+    pin("node/renewed", node_cert_under(&node_id(), &public(NODE_SEED), &fleet, fleet_key, super::IssuedAt { first: ISSUED_MS, now: ISSUED_MS + 1 }).unwrap());
     pin("node/not-after-2030", super::with_not_after_for_test(1_893_456_000_000, || {
-        node_cert_under(&node_id(), &public(NODE_SEED), &fleet, fleet_key, ISSUED_MS).unwrap()
+        node_cert_under(&node_id(), &public(NODE_SEED), &fleet, fleet_key, ISSUED_MS.into()).unwrap()
     }));
-    pin("client", client_cert_under("fleet", "forecaster", &public(CLIENT_SEED), &fleet, fleet_key, ISSUED_MS).unwrap());
+    pin("client", client_cert_under("fleet", "forecaster", &public(CLIENT_SEED), &fleet, fleet_key, ISSUED_MS.into()).unwrap());
     for grade in ConsentGrade::ALL {
-        pin(&format!("consent/{}", grade.as_str()), consent_cert_under("fleet", "forecaster", &point(), grade, &fleet, fleet_key, ISSUED_MS).unwrap());
+        pin(&format!("consent/{}", grade.as_str()), consent_cert_under("fleet", "forecaster", &point(), grade, &fleet, fleet_key, ISSUED_MS.into()).unwrap());
     }
     crate::ed25519_golden_tests::check_against_fixture(CERTS, &[""], &got);
 }

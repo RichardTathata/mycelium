@@ -233,6 +233,8 @@ mod client_cert_tests;
 #[cfg(all(test, feature = "tls"))]
 mod fleet_profile_tests;
 #[cfg(all(test, feature = "tls"))]
+mod endorsement_tests;
+#[cfg(all(test, feature = "tls"))]
 mod succession_tests;
 #[cfg(all(test, feature = "tls"))]
 mod ca_commit_tests;
@@ -3167,7 +3169,7 @@ impl GossipAgent {
     }
 
     /// **A change of roots** (identity-and-lifecycle I2): this node changes **its own** trust to `roots` and presents
-    /// `node_cert_der`, a certificate for its **current** key — the reload path PR 1 built, now run as one act under the
+    /// the certificate in `node_record`, a record for its **current** key — the reload path PR 1 built, now run as one act under the
     /// identity's one owner (#796's review, must-address 8), with everything that judged a certificate under the old
     /// roots judged again:
     /// - the rustls configs and the chain checks are swapped and the roots generation bumped
@@ -3186,15 +3188,15 @@ impl GossipAgent {
     /// [`NodeTls::reroot_material`](crate::tls::NodeTls::reroot_material) refuses.
     #[cfg(feature = "tls")]
     #[cfg_attr(not(test), allow(dead_code))] // `pub(crate)` until PR 2b's phases call it (#805's review F9)
-    pub(crate) async fn change_roots(&self, node_cert_der: Vec<u8>, roots: Vec<Vec<u8>>) -> Result<(), crate::error::GossipError> {
+    pub(crate) async fn change_roots(&self, node_record: Vec<u8>, roots: Vec<Vec<u8>>) -> Result<(), crate::error::GossipError> {
         let tls = self.task_ctx.tls.get().ok_or(crate::error::GossipError::InvalidField {
             field: "tls", reason: "a change of roots requires the tls identity (set GossipConfig::tls)".into(),
         })?;
         let _owner = self.task_ctx.identity_ledger.identity_owner.lock().await;
-        let presented_before = tls.node_cert_der();
-        tls.activate(tls.reroot_material(node_cert_der, roots)?)?;
+        let presented_before = tls.node_record();
+        tls.activate(tls.reroot_material(node_record, roots)?)?;
         self.task_ctx.peer_anchor_keys.pin().clear();
-        let presented = tls.node_cert_der();
+        let presented = tls.node_record();
         if presented != presented_before {
             // Written and registered as one step against `republish_own` (2026-12-16): the path is the same key's, so a
             // republish between the write and the registration wrote the old certificate back over this one.
@@ -3288,7 +3290,7 @@ impl GossipAgent {
         // standing, issued after every earlier key's, so it may revoke them.
         {
             let path = revocation::cert_record_key(&self.node_id, &new_vk);
-            self.task_ctx.identity_ledger.publish_own(&self.task_ctx, path, material.node_cert_der.clone());
+            self.task_ctx.identity_ledger.publish_own(&self.task_ctx, path, material.node_record.clone());
         }
 
         // 2. Publish new ‖ (every previously-published key) — the full rotation
