@@ -4051,8 +4051,7 @@ impl ConsensusEngine {
     ///
     /// The decision record (and a large value's content-addressed key) is applied and put on stable
     /// storage **first**; then the legacy keys older readers read (`committed` = the caller's value, the
-    /// 8-byte `lease`, `decided`); then the `CommitTerm` signal, which carries the whole envelope, and
-    /// the legacy `Commit` for older learners. A learner therefore never holds the decision without
+    /// 8-byte `lease`, `decided`); then the `CommitTerm` signal, which carries the whole envelope. A learner therefore never holds the decision without
     /// its window: the window is a field of the record, and every way the decision travels carries it.
     /// Returns the commit's receipt with the **envelope** as its value; `propose_receipt` / `cross_propose` translate.
     ///

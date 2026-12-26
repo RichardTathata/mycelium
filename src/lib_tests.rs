@@ -4965,7 +4965,7 @@ async fn a_signed_frame_whose_signer_is_not_its_sender_is_refused() {
 /// Seen failing first on 4251d50a: the barely signed key was applied.
 #[cfg(feature = "tls")]
 #[tokio::test]
-async fn a_kv_signature_over_the_bare_bytes_is_refused() {
+async fn a_bare_2_32_kv_signature_is_refused() {
     use ed25519_dalek::SigningKey;
     let (mut writer, reader) = loopback_pair().await;
     let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());

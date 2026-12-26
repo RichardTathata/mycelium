@@ -52,20 +52,20 @@ def released(into: Path) -> Path:
 
 
 def free_ports(n: int) -> list:
-    """Ports free for TCP and UDP, all held until every one is chosen."""
-    held, ports = [], []
-    while len(ports) < n:
-        t, u = socket.socket(), socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        held += [t, u]
-        t.bind(('127.0.0.1', 0))
-        try:
-            u.bind(t.getsockname())
-        except OSError:
-            continue
-        ports.append(t.getsockname()[1])
-    for s in held:
-        s.close()
-    return ports
+    """Ports free now for TCP and UDP, below the range the system draws from, as `test_util::alloc_port`'s are."""
+    ports, first = [], 16000 + os.getpid() * 37 % 16000
+    for i in range(16000):
+        port = 16000 + (first - 16000 + i) % 16000
+        with socket.socket() as t, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+            try:
+                t.bind(('127.0.0.1', port))
+                u.bind(('127.0.0.1', port))
+            except OSError:
+                continue
+        ports.append(port)
+        if len(ports) == n:
+            return ports
+    sys.exit(f'no {n} free ports')
 
 
 class Node:
