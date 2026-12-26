@@ -504,14 +504,14 @@ impl Blackboard {
             self.rivals_now.store(seen.rivals, Ordering::Relaxed);
             self.rivals_detected.store(seen.detected, Ordering::Relaxed);
             if !new.is_empty() {
-                let names = |v: &[NodeId]| v.iter().map(NodeId::to_string).collect::<Vec<_>>();
-                let mut all = names(&others);
-                all.push(self.agent.node_id().to_string());
+                let new: Vec<String> = new.iter().map(NodeId::to_string).collect();
+                others.push(self.agent.node_id().clone());
+                let keep = mycelium::election::first_by_text(others).map(|n| n.to_string());
                 tracing::error!(
                     ns = %self.cfg.namespace,
                     this = %self.agent.node_id(),
-                    others = ?names(&new),
-                    keep = all.iter().min().map(String::as_str),
+                    others = ?new,
+                    keep,
                     "blackboard: another primary serves this namespace, each with work the other does not hold, and they do \
                      not become one. Keep the node named here, and move the work of the other to it before you restart \
                      that one: docs/operations/companions.md, 'Two primaries of one namespace'"
@@ -828,7 +828,7 @@ impl Blackboard {
         );
         *self.role_reg.lock() = Some(reg);
 
-        let mut look = mycelium::election::FirstLook::new(!self.agent.config().bootstrap_peers.is_empty());
+        let mut look = mycelium::election::FirstLook::default();
         // Any other node's advertisement written from here on: one this node's own log restored was written before, and a
         // connection of its own says nothing about whether anybody sends to it.
         let own = format!("cap/{}/", self.agent.node_id());
@@ -847,7 +847,9 @@ impl Blackboard {
             let candidates = self.resolve_role_pairs("candidate");
             let ids = candidates.iter().map(|(n, _)| n.clone()).collect();
             let settle = mycelium::election::settle(&self.agent, self.cfg.cap_refresh);
-            if !look.ready(begun.elapsed(), settle, *heard.borrow() > 0, ids) {
+            // A node given no peers has nobody to hear, until a peer finds it.
+            let alone = self.agent.config().bootstrap_peers.is_empty() && self.agent.peers().is_empty();
+            if !look.ready(begun.elapsed(), settle, alone || *heard.borrow() > 0, ids) {
                 continue;
             }
             // The ring's own name is what makes rendezvous spread: two rings must order the same
@@ -1071,12 +1073,8 @@ impl Blackboard {
         self.agent.capabilities().resolve(&filter)
     }
     fn resolve_primary(&self) -> Result<NodeId, BlackboardError> {
-        let mut providers = self.resolve_role("primary");
-        if providers.is_empty() {
-            return Err(BlackboardError::NoProvider);
-        }
-        providers.sort_by_key(NodeId::to_string);
-        Ok(providers.remove(0))
+        // With more than one primary, every caller picks the same.
+        mycelium::election::first_by_text(self.resolve_role("primary")).ok_or(BlackboardError::NoProvider)
     }
     fn serving_locally(&self) -> bool {
         self.is_primary.load(Ordering::Acquire)

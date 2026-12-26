@@ -508,14 +508,14 @@ impl TupleSpace {
             self.rivals_now.store(seen.rivals, Ordering::Relaxed);
             self.rivals_detected.store(seen.detected, Ordering::Relaxed);
             if !new.is_empty() {
-                let names = |v: &[NodeId]| v.iter().map(NodeId::to_string).collect::<Vec<_>>();
-                let mut all = names(&others);
-                all.push(self.agent.node_id().to_string());
+                let new: Vec<String> = new.iter().map(NodeId::to_string).collect();
+                others.push(self.agent.node_id().clone());
+                let keep = mycelium::election::first_by_text(others).map(|n| n.to_string());
                 tracing::error!(
                     ns = %self.cfg.namespace,
                     this = %self.agent.node_id(),
-                    others = ?names(&new),
-                    keep = all.iter().min().map(String::as_str),
+                    others = ?new,
+                    keep,
                     "tuple-space: another primary serves this namespace, each with work the other does not hold, and they do \
                      not become one. Keep the node named here, and move the work of the other to it before you restart \
                      that one: docs/operations/companions.md, 'Two primaries of one namespace'"
@@ -929,7 +929,7 @@ impl TupleSpace {
         );
         *self.role_reg.lock() = Some(reg);
 
-        let mut look = mycelium::election::FirstLook::new(!self.agent.config().bootstrap_peers.is_empty());
+        let mut look = mycelium::election::FirstLook::default();
         // Any other node's advertisement written from here on: one this node's own log restored was written before, and a
         // connection of its own says nothing about whether anybody sends to it.
         let own = format!("cap/{}/", self.agent.node_id());
@@ -948,7 +948,9 @@ impl TupleSpace {
             let candidates = self.resolve_role_pairs("candidate");
             let ids = candidates.iter().map(|(n, _)| n.clone()).collect();
             let settle = mycelium::election::settle(&self.agent, self.cfg.cap_refresh);
-            if !look.ready(begun.elapsed(), settle, *heard.borrow() > 0, ids) {
+            // A node given no peers has nobody to hear, until a peer finds it.
+            let alone = self.agent.config().bootstrap_peers.is_empty() && self.agent.peers().is_empty();
+            if !look.ready(begun.elapsed(), settle, alone || *heard.borrow() > 0, ids) {
                 continue;
             }
             // The ring's own name is what makes rendezvous spread: two rings must order the same
@@ -1274,14 +1276,9 @@ impl TupleSpace {
 
     /// Resolve the current primary from the capability ring.
     fn resolve_primary(&self) -> Result<NodeId, TupleError> {
-        let mut providers = self.resolve_role("primary");
-        if providers.is_empty() {
-            return Err(TupleError::NoProvider);
-        }
-        // With more than one primary every caller picks the first by the text of its node id, so callers agree;
-        // nothing makes the primaries one (`watch_rivals` reports them).
-        providers.sort_by_key(NodeId::to_string);
-        let primary = providers.remove(0);
+        // With more than one primary every caller picks the same, so callers agree; nothing makes the primaries one
+        // (`watch_rivals` reports them).
+        let primary = mycelium::election::first_by_text(self.resolve_role("primary")).ok_or(TupleError::NoProvider)?;
         // Pin a direct forwarding route to the primary: client ops (put/take/complete) are
         // Individual-scoped RPCs, and an unpinned non-active peer would degrade them to
         // flood-relay latency → request-response timeouts (#150). Idempotent + cheap.

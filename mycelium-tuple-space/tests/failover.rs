@@ -789,6 +789,33 @@ async fn a_candidate_waits_past_its_settle_for_the_peer_it_was_given() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A seed is given no peers, but one that a peer has found has somebody to hear: it does not elect at its settle, 4 s, on
+/// its own silence. Here the peer names a primary after that, and before the bound, 8 s.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_seed_that_a_peer_has_found_waits_to_hear_it() {
+    let ns = "seed";
+    let ports = [alloc_port(), alloc_port()];
+    let seed = agent_with(ports[0], &[], None).await;
+    let peer = agent_with(ports[1], &[ports[0]], None).await;
+    wait_peered(&[&seed, &peer]).await;
+    let refresh = Duration::from_secs(2);
+    let x = TupleSpace::new(Arc::clone(&seed), { let mut c = ts_cfg(ns, TupleRole::Auto); c.cap_refresh = refresh; c }).await.unwrap();
+    let begun = std::time::Instant::now();
+    let mut ad = None;
+    while begun.elapsed() < Duration::from_secs(20) && !x.is_secondary() {
+        if ad.is_none() && begun.elapsed() >= Duration::from_secs(5) {
+            let primary = mycelium::Capability::new("tuple", format!("{ns}.primary"));
+            ad = Some(peer.capabilities().advertise_capability(primary, refresh));
+        }
+        assert!(!x.is_primary(), "{:?} on, it elected itself beside its peer's primary:\n{}", begun.elapsed(), state(ns, &[(&seed, &x)]));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(x.is_secondary(), "{}", state(ns, &[(&seed, &x)]));
+    x.shutdown().await;
+    peer.shutdown().await;
+    seed.shutdown().await;
+}
+
 /// A candidate that comes into view just before the first election makes the electing node look once more, though it
 /// would win against it: others may be arriving with it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -51,15 +51,16 @@ either node uses that node's. Every other caller uses the primary whose node id 
 
 **What makes it rarer.** A candidate elects only after its settle: 2 × `cap_refresh`, at least 2 s, and with bootstrap peers
 at least 2 × `reconnect_backoff_secs` (the live value, where the timing governor changes it). By then the candidates it sees
-must have held still for a `cap_refresh` and, with bootstrap peers, another node's advertisement must have reached it.
-These two waits end at twice the settle: 20 s and 40 s at the defaults, for each node from its own start. A node whose peers
+must have held still for a `cap_refresh` and, once it has any peer to hear, another node's advertisement must have reached
+it. These two waits end at twice the settle: 20 s and 40 s at the defaults, for each node from its own start. A node whose peers
 answer but advertise nothing waits the whole time, like one whose peers do not answer.
 
 Two primaries still arise where a node cannot see another for longer than that: a partition; a slower start; or **a peer
 whose reconnect backoff is longer than this node's**, since a node waits by its own. And hearing any one node is enough:
 two candidates that both reach a third, but not yet each other, can both elect, which nodes started a second or two apart
-have shown. Keep `reconnect_backoff_secs` the same on every node. Where one node must be the primary, say so: one
-`Primary`, the others `Secondary`.
+have shown. So can a node with no bootstrap peers, a seed, that no peer has found when its settle ends. Keep
+`reconnect_backoff_secs` the same on every node; a longer `cap_refresh` lengthens every settle. Where one node must be the
+primary, say so: one `Primary`, the others `Secondary`.
 
 **How you see it.** Each primary looks for another every `cap_refresh`. One counts when its advertisement is refreshed after
 it was first seen, so the last advertisement of a node that died does not. The primary then logs an error that names both

@@ -205,30 +205,31 @@ pub fn settle(agent: &crate::GossipAgent, refresh: std::time::Duration) -> std::
 /// A candidate's first look at its ring: when may it act on the candidates it sees (issue #1176)?
 ///
 /// Two candidates that elect before they see each other both win. So after its [`settle`] a candidate acts on a view that
-/// held still for a whole interval, and, when it was given peers to find, not before it has heard another node. Both
-/// waits end at twice the settle: it then acts on what it sees, so neither an unreachable peer nor candidates that keep
+/// held still for a whole interval, and, when it has anybody to hear, not before it has heard another node. Both waits
+/// end at twice the settle: it then acts on what it sees, so neither an unreachable peer nor candidates that keep
 /// arriving can leave the ring without a holder.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct FirstLook {
-    needs_peer: bool,
     last: Option<(bool, Vec<NodeId>)>,
 }
 
 impl FirstLook {
-    /// `needs_peer`: the node was configured with peers to find.
-    pub fn new(needs_peer: bool) -> Self {
-        Self { needs_peer, last: None }
-    }
-
     /// One look, an interval after the one before: `waited` since the candidacy began, the [`settle`] now in force,
-    /// whether another node has been heard, and the candidates now seen, in any order. `true`: act on them.
+    /// whether another node has been heard (`true` for a node that has nobody to hear), and the candidates now seen, in
+    /// any order. `true`: act on them.
     pub fn ready(&mut self, waited: std::time::Duration, settle: std::time::Duration, heard: bool, mut candidates: Vec<NodeId>) -> bool {
         candidates.sort_by_key(|n| n.to_string());
-        let view = (heard || !self.needs_peer, candidates);
-        let still = view.0 && self.last.as_ref() == Some(&view);
+        let view = (heard, candidates);
+        let still = heard && self.last.as_ref() == Some(&view);
         self.last = Some(view);
         waited >= settle && (still || waited >= settle * 2)
     }
+}
+
+/// Of several holders of one ring, the one its callers use, and so the one an operator keeps: the first by the **text** of
+/// its node id, which puts `10.0.0.10:7100` before `10.0.0.9:7100`.
+pub fn first_by_text(holders: impl IntoIterator<Item = NodeId>) -> Option<NodeId> {
+    holders.into_iter().min_by_key(|n| n.to_string())
 }
 
 /// What a holder has seen of other holders of its ring (issue #1176).
@@ -388,22 +389,22 @@ mod tests {
     fn a_first_look_waits_for_a_still_view_and_a_peer() {
         let s = std::time::Duration::from_secs;
         let (a, b) = (node(1), node(2));
-        let mut alone = FirstLook::new(false);
-        assert!(!alone.ready(s(1), s(2), false, vec![a.clone()]));
-        assert!(!alone.ready(s(2), s(3), false, vec![a.clone()]), "still, but the settle grew");
-        assert!(alone.ready(s(3), s(3), false, vec![a.clone()]));
-        assert!(!FirstLook::new(false).ready(s(3), s(3), false, vec![a.clone()]), "one look says nothing about moving");
+        let mut alone = FirstLook::default();
+        assert!(!alone.ready(s(1), s(2), true, vec![a.clone()]));
+        assert!(!alone.ready(s(2), s(3), true, vec![a.clone()]), "still, but the settle grew");
+        assert!(alone.ready(s(3), s(3), true, vec![a.clone()]));
+        assert!(!FirstLook::default().ready(s(3), s(3), true, vec![a.clone()]), "one look says nothing about moving");
 
-        let mut moving = FirstLook::new(false);
-        moving.ready(s(2), s(3), false, vec![a.clone()]);
-        assert!(!moving.ready(s(3), s(3), false, vec![a.clone(), b.clone()]), "a candidate arrived since the last look");
-        assert!(moving.ready(s(4), s(3), false, vec![b.clone(), a.clone()]), "the same candidates in another order hold still");
+        let mut moving = FirstLook::default();
+        moving.ready(s(2), s(3), true, vec![a.clone()]);
+        assert!(!moving.ready(s(3), s(3), true, vec![a.clone(), b.clone()]), "a candidate arrived since the last look");
+        assert!(moving.ready(s(4), s(3), true, vec![b.clone(), a.clone()]), "the same candidates in another order hold still");
 
-        let mut deaf = FirstLook::new(true);
+        let mut deaf = FirstLook::default();
         for t in 1..20 {
             assert!(!deaf.ready(s(t), s(10), false, vec![a.clone()]), "still, but it has heard nobody");
         }
-        let mut deaf = FirstLook::new(true);
+        let mut deaf = FirstLook::default();
         assert!(!deaf.ready(s(11), s(10), true, vec![a.clone()]), "what the peer knows may still be arriving");
         assert!(deaf.ready(s(12), s(10), true, vec![a]));
     }
@@ -429,13 +430,20 @@ mod tests {
     #[test]
     fn a_first_look_ends() {
         let s = std::time::Duration::from_secs;
-        let (mut deaf, mut moving) = (FirstLook::new(true), FirstLook::new(false));
+        let (mut deaf, mut moving) = (FirstLook::default(), FirstLook::default());
         for t in 1..30u16 {
             assert!(!deaf.ready(s(t.into()), s(15), false, vec![node(1)]));
-            assert!(!moving.ready(s(t.into()), s(15), false, vec![node(1), node(100 + t)]));
+            assert!(!moving.ready(s(t.into()), s(15), true, vec![node(1), node(100 + t)]));
         }
         assert!(deaf.ready(s(30), s(15), false, vec![node(1)]));
-        assert!(moving.ready(s(30), s(15), false, vec![node(1), node(200)]));
+        assert!(moving.ready(s(30), s(15), true, vec![node(1), node(200)]));
+    }
+
+    #[test]
+    fn the_holder_to_keep_is_the_first_by_text() {
+        let at = |host: &str| NodeId::new(host, 7100).unwrap();
+        assert_eq!(first_by_text([at("10.0.0.9"), at("10.0.0.10")]), Some(at("10.0.0.10")));
+        assert_eq!(first_by_text([]), None);
     }
 
     /// Issue #1176: another holder counts once its advertisement is written again after the first look that saw it, an

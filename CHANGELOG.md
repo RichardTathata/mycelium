@@ -61,7 +61,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Two primaries of one tuple-space or blackboard namespace are detected** (2026-12-26, #1176): logged with
   both node ids and the one to keep, and counted in `TupleSpace::rivals`, `Blackboard::rivals` and the tuple overview. **They still do not
   become one**; `docs/operations/companions.md` says what an operator does. New in the core: `election::{settle,
-  FirstLook, RivalWatch, RivalStats}`.
+  FirstLook, first_by_text, RivalWatch, RivalStats}`.
 - **The signing envelope** (2026-12-26): one form for a signature, whose signed bytes name the kind of record, the fleet
   and the key, with a registry of the kinds (`mycelium::sig`, [`docs/reference/signatures.md`](docs/reference/signatures.md)).
   An application signs its own data in it with `GossipAgent::sign_app` and checks it with `sig::verify_app`. **No record of
