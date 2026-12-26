@@ -124,7 +124,8 @@ class FleetCaller:
                 "metadata": metadata,
             },
         }
-        reply = httpx.post(f"{self.gateway}/a2a", json=body, headers={"Authorization": f"Bearer {self.token}"}, timeout=30)
+        reply = httpx.post(f"{self.gateway}/a2a", json=body, headers={"Authorization": f"Bearer {self.token}"},
+                           timeout=60)  # the gateway's own record and the provider's may each wait 20 s for a slow disk
         data = reply.json()
         if "error" in data:
             err = data["error"]

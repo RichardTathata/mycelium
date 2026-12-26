@@ -40,7 +40,8 @@ curl -s http://node:8080/stats | jq
   room in a gossip shard, and those that stopped waiting at the bound (`wal_ack_timeout_ms`, `gossip_room_timeout_ms`): each of
   the second was answered `local_durability: unknown`, or was not queued for gossip. Neither is a peer's doing: look at the
   disk first. By wait, on `gossip_local_write_wait_timeouts_total{wait}`. `evidence_slow_appends` and
-  `evidence_append_timeouts` are the same two for the evidence journal.
+  `evidence_append_timeouts` are the same two for the evidence journal, and `evidence_waits_not_the_disk` says how many of
+  them the disk does not explain.
 - `frames_fate_unknown` — frames of a writer batch whose write failed or was interrupted: some may
   have arrived, so they are neither delivered nor dropped (#867). Rising beside `outbound_stalls` = a
   peer that stops reading.

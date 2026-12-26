@@ -11,6 +11,9 @@
 - **A diagnostic's clock reading is a choice in a trace.** Timing the journal's append through the clock seam made the
   checked-in recovery recording diverge, and the diverged replay hung in the fleet's shutdown instead of failing. The
   reading is off the kernel now. Run `--features sim,test-util,tls --test faults_recovery_replay` after touching a journal.
+- **The evidence journal's bound is a setting** (`evidence_ack_timeout_ms`, applied at attach), and a slow append says whether
+  the write and sync calls held it or the process did. An example refused in CI on a slow disk is why; the examples and
+  templates name 20 s.
 - **#1149 stays open.** If its stall was at the log or a shard, the next one answers and names the wait; the evidence of
   2026-12-23 points elsewhere, and nothing here shows a cause.
 

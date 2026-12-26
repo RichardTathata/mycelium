@@ -1225,6 +1225,13 @@ disk that stalls for 5 s refuses the decision. **In a test build on a current-th
 the one thread the timeout needed. A test **about** the bound runs on two workers, or sets its own. That is why `tests/causal_closure.rs` (a
 `#[tokio::test]`) and `the_shadow_profile_counts_and_holds_nothing` in `src/agent/exposure_tests.rs` are not exposed.
 
+**An example has no test build's minute.** `cargo run --example composed_commit` was refused in CI 5.02 s after its first call
+(2026-12-26, #1160). The process then took 4.6 s more to exit after its panic: the runtime was joining a thread still in a
+blocking call, and on that path the journal's write and sync are the only one. So the disk is the likely holder; a starved
+timer or writer would have let it exit at once. Every example and template that opens a `Strict` journal now names a longer
+`evidence_ack_timeout_ms`, and `every_strict_journal_an_example_opens_names_a_bound_a_slow_disk_does_not_reach`
+(`src/init.rs`) finds a new one that does not. The slow-append line says `held by the disk` or `held by the process`.
+
 **The failure.** A CI job hit a general I/O stall: `declaration_schema` took 1.50 s (0.02 s when passing),
 `causal_closure` 6.11 s (2.03 s in a passing main run), and `exposure_doors` 23.5 s (about 7.2 s). In that job, both
 shadow tests in `tests/exposure_doors.rs` (multi-thread, two workers) were refused. A planted 6 s writer stall

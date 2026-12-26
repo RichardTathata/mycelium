@@ -241,3 +241,21 @@ async fn a_started_nodes_log_waits_its_configured_bound() {
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// **The node's setting is its evidence journal's bound, and the profile's answer is unchanged** (#1160): attached, a
+/// `Strict` journal waits as long as the node says; a record the disk does not acknowledge in that time still refuses.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[tokio::test]
+async fn an_attached_evidence_journal_waits_the_nodes_bound_and_strict_still_refuses() {
+    let dir = std::env::temp_dir().join(format!("s1160-bound-{}-{}", std::process::id(), alloc_port()));
+    let mut c = GossipConfig::default();
+    c.evidence_ack_timeout_ms = 17_000;
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", alloc_port()).unwrap(), c);
+    let journal = crate::EvidenceJournal::open(dir.join("evidence.log"), crate::EvidenceProfile::Strict).unwrap();
+    journal.set_ack_timeout_ms(1);
+    a.with_evidence_journal(Arc::clone(&journal));
+    assert_eq!(journal.ack_timeout_for_test(), Duration::from_secs(17));
+    assert_eq!(journal.profile(), crate::EvidenceProfile::Strict);
+    drop((a, journal));
+    let _ = std::fs::remove_dir_all(&dir);
+}

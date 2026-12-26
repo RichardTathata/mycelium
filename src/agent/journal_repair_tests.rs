@@ -507,3 +507,41 @@ async fn a_shutdown_waits_for_the_write_and_not_only_for_the_handles() {
     assert!(released(idle).await, "an idle journal holds nothing");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// **A slow append says what held it** (#1160): a sync the disk does not answer is the disk's; a writer that finds no
+/// thread to run on is this process's, though the append waited as long. The one blocking thread is what stands in for a
+/// process with none to spare.
+#[test]
+fn a_slow_append_tells_the_disk_from_a_process_with_no_thread_for_it() {
+    use std::sync::atomic::Ordering::SeqCst;
+    const PAST: std::time::Duration = std::time::Duration::from_millis(1_300);
+    let d = dir("held-by");
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(1).enable_all().build().unwrap();
+    rt.block_on(async {
+        let hold = Arc::new(HeldSync::new(0));
+        let j = Journal::open_with_held_sync(d.join("evidence.log"), "test/held-by", Arc::clone(&hold)).unwrap();
+        j.append(b"prompt".to_vec()).await.expect("acknowledged");
+        let before = (j.waits().slow(LocalWait::JournalAppend), j.waits_not_the_disk());
+
+        // The disk: held inside the sync.
+        hold.store(HELD, SeqCst);
+        let release = { let hold = Arc::clone(&hold); std::thread::spawn(move || { std::thread::sleep(PAST); hold.store(0, SeqCst); }) };
+        j.append(b"slow disk".to_vec()).await.expect("acknowledged");
+        release.join().unwrap();
+        assert_eq!((j.waits().slow(LocalWait::JournalAppend), j.waits_not_the_disk()), (before.0 + 1, before.1), "the disk held it");
+
+        // The process: the one blocking thread is taken, and the disk is prompt.
+        let taken = tokio::task::spawn_blocking(|| std::thread::sleep(PAST));
+        j.append(b"no thread".to_vec()).await.expect("acknowledged");
+        taken.await.unwrap();
+        assert_eq!((j.waits().slow(LocalWait::JournalAppend), j.waits_not_the_disk()), (before.0 + 2, before.1 + 1), "the disk did not hold it");
+
+        // One that runs out is told apart the same way.
+        j.set_ack_timeout_ms(60);
+        hold.store(HELD, SeqCst);
+        assert_eq!(j.append(b"lost".to_vec()).await, Err(JournalError::DeliveryUnknown));
+        assert_eq!((j.waits().timed_out(LocalWait::JournalAppend), j.waits_not_the_disk()), (1, before.1 + 1), "the disk held it");
+        hold.store(0, SeqCst);
+    });
+    let _ = std::fs::remove_dir_all(&d);
+}

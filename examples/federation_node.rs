@@ -345,6 +345,8 @@ async fn run_node(role: &str) {
     let id = NodeId::new(&my_ip, port).expect("self node id");
 
     let mut cfg = GossipConfig::default();
+    // A slow disk is waited out rather than refused: `Strict` still answers nothing before its record is on disk.
+    cfg.evidence_ack_timeout_ms = 20_000;
     cfg.cluster_name = Some(dom.clone());
     cfg.bind_address = my_ip.clone();
     cfg.bind_port = port;

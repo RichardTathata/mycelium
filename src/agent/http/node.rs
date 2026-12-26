@@ -346,6 +346,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         let journal = ctx.agent_ctx.evidence_journal.get();
         body["evidence_slow_appends"] = json!(journal.map_or(0, |j| j.slow_appends()));
         body["evidence_append_timeouts"] = json!(journal.map_or(0, |j| j.append_timeouts()));
+        // Of the two, those the disk does not explain: the process had no thread or CPU for the journal.
+        body["evidence_waits_not_the_disk"] = json!(journal.map_or(0, |j| j.waits_not_the_disk()));
         body["evidence_history_unreadable"] = json!(ctx.agent_ctx.history_index.get().map_or(0u64, |i| u64::from(i.unreadable())));
     }
     // Declared MCP bridges (`[[mcp_bridge]]`): each one's state, tool count, connects and failures — never a credential.

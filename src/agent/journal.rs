@@ -91,7 +91,11 @@ use tokio::sync::{mpsc, oneshot};
 /// Generous relative to an fsync, tight relative to a client's patience: past this the honest
 /// statement is that the record's fate is *unknown*, which is a different claim from failure and
 /// a caller's profile treats it as such.
-pub(crate) const ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+///
+/// The default, and every journal's but the evidence journal's, which its node may set
+/// (`GossipConfig::evidence_ack_timeout_ms`, [`Journal::set_ack_timeout_ms`]).
+pub(crate) const ACK_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_millis(mycelium_core::config::DEFAULT_EVIDENCE_ACK_TIMEOUT_MS);
 
 /// Queue depth. Bounded on purpose: an unbounded queue turns memory pressure into the failure mode
 /// instead of the one the operator chose.
@@ -135,6 +139,72 @@ pub struct Appended {
     pub seq: u64,
     /// The receipt, in item 1's vocabulary. Always `OnDisk` when this value exists.
     pub durability: LocalDurability,
+}
+
+fn default_bound() -> std::sync::atomic::AtomicU64 {
+    std::sync::atomic::AtomicU64::new(ACK_TIMEOUT.as_millis() as u64)
+}
+
+/// How long a journal's writer has been inside the write and sync calls, finished ones and the one it is in. Read before
+/// and after a wait, the difference is the part of that wait the disk accounts for, whichever record it was busy with.
+#[derive(Default)]
+struct DiskTime {
+    finished_ns: std::sync::atomic::AtomicU64,
+    /// When the call it is in began, on [`clock_ns`]; `0`: in none.
+    since_ns: std::sync::atomic::AtomicU64,
+}
+
+/// Nanoseconds since the first reading, at least 1. Not a recorded clock, as the journal's disk is not a recorded effect: a
+/// trace holds what was handed over, and how long this host's disk took is not a choice of the run
+/// (`tests/replay-corpus/` was recorded without it).
+fn clock_ns() -> u64 {
+    static STARTED: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(mycelium_core::sim_seam::mono_instant);
+    mycelium_core::sim_seam::mono_instant().saturating_duration_since(*STARTED).as_nanos() as u64 + 1
+}
+
+impl DiskTime {
+    fn at_the_disk<T>(&self, call: impl FnOnce() -> T) -> T {
+        use std::sync::atomic::Ordering::SeqCst;
+        let began = clock_ns();
+        self.since_ns.store(began, SeqCst);
+        let out = call();
+        // Left before it is added: a reader between the two sees too little disk, never the same call twice.
+        self.since_ns.store(0, SeqCst);
+        self.finished_ns.fetch_add(clock_ns().saturating_sub(began), SeqCst);
+        out
+    }
+
+    fn so_far_ns(&self) -> u64 {
+        use std::sync::atomic::Ordering::SeqCst;
+        let finished = self.finished_ns.load(SeqCst);
+        match self.since_ns.load(SeqCst) {
+            0 => finished,
+            since => finished.saturating_add(clock_ns().saturating_sub(since)),
+        }
+    }
+}
+
+/// What held a slow append up, by where most of its wait went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HeldBy {
+    /// The write and sync calls: the disk, or the kernel's queue in front of it.
+    Disk,
+    /// Everything else: the writer had no thread, or this process no CPU, to run it or to read its answer.
+    Process,
+}
+
+impl HeldBy {
+    fn of(waited: std::time::Duration, disk: std::time::Duration) -> Self {
+        if disk * 2 >= waited { HeldBy::Disk } else { HeldBy::Process }
+    }
+
+    /// The `held_by` label of the metrics and the word in the log line.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            HeldBy::Disk => "disk",
+            HeldBy::Process => "process",
+        }
+    }
 }
 
 /// A share in a journal's ownership ([`Journal::lock`]).
@@ -191,6 +261,12 @@ pub struct Journal {
     lock:   Option<Owned>,
     /// The appends that waited long for their acknowledgement, and those that stopped waiting (#1160).
     waits:  WaitLog,
+    /// How long an append waits for its acknowledgement, in milliseconds ([`ACK_TIMEOUT`] unless set).
+    ack_timeout_ms: std::sync::atomic::AtomicU64,
+    /// The time this journal's writer has spent at the disk.
+    disk:   Arc<DiskTime>,
+    /// Of the slow and the abandoned waits, those the disk does not explain ([`HeldBy::Process`]).
+    not_the_disk: std::sync::atomic::AtomicU64,
     /// Whether `open` truncated the file: records past the cut — a torn tail, or a frame damaged mid-file
     /// that the scan stopped at — are gone, and a reader that folds the journal cannot see which. Read by the
     /// evidence profile's history (gateway + tls), so unread in a build without it.
@@ -270,7 +346,8 @@ impl Journal {
         let seq = recovered.records;
 
         let (tx, mut rx) = mpsc::channel::<Msg>(QUEUE_DEPTH);
-        let mut writer = Writer { file, path: path.clone(), seq, poisoned: None, fault, stall, trace, crash, hold };
+        let disk = Arc::<DiskTime>::default();
+        let mut writer = Writer { file, path: path.clone(), seq, poisoned: None, disk: Arc::clone(&disk), fault, stall, trace, crash, hold };
         tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
                 // Each write and its sync run on the blocking pool, one at a time and in order (#1160): a disk that does
@@ -284,7 +361,7 @@ impl Journal {
         });
 
         let truncated_at_open = recovered.valid_end < recovered.file_len;
-        Ok(Arc::new(Self { tx, stream, path, lock: Some(Arc::new(lock)), waits: WaitLog::default(), truncated_at_open }))
+        Ok(Arc::new(Self { tx, stream, path, lock: Some(Arc::new(lock)), waits: WaitLog::default(), ack_timeout_ms: default_bound(), disk, not_the_disk: Default::default(), truncated_at_open }))
     }
 
     /// Where the journal lives.
@@ -355,35 +432,62 @@ impl Journal {
         self.answer(ack_rx).await
     }
 
-    /// Wait for the writer's answer: its result, or `DeliveryUnknown` when none arrives in [`ACK_TIMEOUT`] or the writer
-    /// dropped the acknowledgement. A wait over a second is counted and logged, answered or not (#1160): it is what a
-    /// caller of a node that answers only once its record is on disk sees as a slow call.
+    /// How long an append of this journal waits, from here on.
+    #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))] // the evidence profile's
+    pub(crate) fn set_ack_timeout_ms(&self, ms: u64) {
+        self.ack_timeout_ms.store(ms.max(1), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The bound an append waits now: the journal's, or a minute for the default in a test build on one thread.
+    pub(crate) fn ack_timeout(&self) -> std::time::Duration {
+        let bound = std::time::Duration::from_millis(self.ack_timeout_ms.load(std::sync::atomic::Ordering::Relaxed));
+        if bound == ACK_TIMEOUT { mycelium_core::local_wait::bound_outside_one_thread_tests(bound) } else { bound }
+    }
+
+    /// Wait for the writer's answer: its result, or `DeliveryUnknown` when none arrives within
+    /// [`ack_timeout`](Self::ack_timeout) or the writer dropped the acknowledgement. A wait over a second is counted and
+    /// logged, answered or not, with **what held it** (#1160): it is what a caller of a node that answers only once its
+    /// record is on disk sees as a slow call.
     async fn answer<T>(&self, ack_rx: oneshot::Receiver<Result<T, String>>) -> Result<T, JournalError> {
-        // Not a recorded reading, as the journal's disk is not a recorded effect: a trace holds what was handed over, and
-        // how long this host's disk took is not a choice of the run (`tests/replay-corpus/` was recorded without it).
-        let started = mycelium_core::sim_seam::mono_instant();
-        let bound = mycelium_core::local_wait::bound_outside_one_thread_tests(ACK_TIMEOUT);
-        match tokio::time::timeout(bound, ack_rx).await {
-            Ok(answered) => {
-                let waited = mycelium_core::sim_seam::mono_instant().saturating_duration_since(started);
-                if self.waits.completed(LocalWait::JournalAppend, self.stream, waited) {
-                    #[cfg(feature = "metrics")]
-                    metrics::counter!("mycelium_journal_slow_appends_total", "journal" => self.stream).increment(1);
-                }
-                match answered {
-                    Ok(Ok(done)) => Ok(done),
-                    Ok(Err(e)) => Err(JournalError::Failed(e)),
-                    // The writer dropped the ack without replying.
-                    Err(_) => Err(JournalError::DeliveryUnknown),
-                }
-            }
-            Err(_) => {
-                self.waits.ran_out(LocalWait::JournalAppend, self.stream, bound);
-                #[cfg(feature = "metrics")]
-                metrics::counter!("mycelium_journal_append_timeouts_total", "journal" => self.stream).increment(1);
-                Err(JournalError::DeliveryUnknown)
-            }
+        let (started, disk_before) = (clock_ns(), self.disk.so_far_ns());
+        let bound = self.ack_timeout();
+        let answered = tokio::time::timeout(bound, ack_rx).await;
+        let waited = std::time::Duration::from_nanos(clock_ns().saturating_sub(started));
+        if waited > mycelium_core::local_wait::SLOW_WAIT || answered.is_err() {
+            self.note_wait(waited, disk_before, answered.is_err().then_some(bound));
         }
+        match answered {
+            Ok(Ok(Ok(done))) => Ok(done),
+            Ok(Ok(Err(e))) => Err(JournalError::Failed(e)),
+            // None in time, or the writer dropped the ack without replying.
+            Ok(Err(_)) | Err(_) => Err(JournalError::DeliveryUnknown),
+        }
+    }
+
+    /// Count and log one slow wait, or one that ran out at `ran_out`.
+    fn note_wait(&self, waited: std::time::Duration, disk_before: u64, ran_out: Option<std::time::Duration>) {
+        let disk = std::time::Duration::from_nanos(self.disk.so_far_ns().saturating_sub(disk_before)).min(waited);
+        let held_by = HeldBy::of(waited, disk);
+        if held_by == HeldBy::Process {
+            self.not_the_disk.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let what = format!("{}, held by the {}: {disk:?} of {waited:?} in the write and sync calls", self.stream, held_by.label());
+        match ran_out {
+            Some(bound) => self.waits.ran_out(LocalWait::JournalAppend, &what, bound),
+            None => { self.waits.completed(LocalWait::JournalAppend, &what, waited); }
+        }
+        #[cfg(feature = "metrics")]
+        if ran_out.is_some() {
+            metrics::counter!("mycelium_journal_append_timeouts_total", "journal" => self.stream, "held_by" => held_by.label()).increment(1);
+        } else {
+            metrics::counter!("mycelium_journal_slow_appends_total", "journal" => self.stream, "held_by" => held_by.label()).increment(1);
+        }
+    }
+
+    /// Of the slow and the abandoned waits, how many the disk does not explain.
+    #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))] // its reader is the evidence profile
+    pub(crate) fn waits_not_the_disk(&self) -> u64 {
+        self.not_the_disk.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The waits for this journal's acknowledgement ([`LocalWait::JournalAppend`]): slow ones, and ones that ran out.
@@ -409,6 +513,7 @@ struct Writer {
     /// acknowledged record behind it. It refuses every later append by name until a reopen scans and repairs the file
     /// (F02's second half).
     poisoned: Option<String>,
+    disk:     Arc<DiskTime>,
     fault:    Option<Arc<std::sync::atomic::AtomicBool>>,
     stall:    Option<Arc<std::sync::atomic::AtomicU32>>,
     trace:    Option<Trace>,
@@ -474,20 +579,24 @@ impl Writer {
             self.file.write_all(&frame[..4])?;
             return Err(std::io::Error::other("injected write failure after a partial frame"));
         }
-        self.file.write_all(frame)?;
-        if let Some(hold) = &self.hold {
-            wait_at(hold);
-        }
         // `OnDisk` is a claim, and this is what makes it true. Without it the receipt would say
         // durable and mean "in the page cache".
-        self.file.sync_data()
+        let Self { file, hold, disk, .. } = self;
+        disk.at_the_disk(|| {
+            file.write_all(frame)?;
+            if let Some(hold) = hold {
+                wait_at(hold);
+            }
+            file.sync_data()
+        })
     }
 
     fn rewrite(&mut self, keep: &mut KeepRecord) -> Result<RewriteOutcome, String> {
         if let Some(why) = &self.poisoned {
             return Err(format!("the journal is poisoned by an earlier failure and refuses until it is reopened and repaired: {why}"));
         }
-        match rewrite_file(&self.path, &mut self.file, keep, self.trace.as_ref(), self.crash.as_deref()) {
+        let Self { path, file, disk, trace, crash, .. } = self;
+        match disk.at_the_disk(|| rewrite_file(path, file, keep, trace.as_ref(), crash.as_deref())) {
             Ok(done) => {
                 self.seq = done.kept;
                 Ok(RewriteOutcome::Done(done))
@@ -605,7 +714,7 @@ impl Journal {
                 drop(ack);
             }
         });
-        Arc::new(Self { tx, stream, path: PathBuf::from("<stalled>"), lock: None, waits: WaitLog::default(), truncated_at_open: false })
+        Arc::new(Self { tx, stream, path: PathBuf::from("<stalled>"), lock: None, waits: WaitLog::default(), ack_timeout_ms: default_bound(), disk: Arc::default(), not_the_disk: Default::default(), truncated_at_open: false })
     }
 
     /// **A journal whose disk is never slow** (#926): its writer keeps each record in memory and
@@ -645,7 +754,7 @@ impl Journal {
                 }
             }
         });
-        Arc::new(Self { tx, stream, path, lock: None, waits: WaitLog::default(), truncated_at_open: false })
+        Arc::new(Self { tx, stream, path, lock: None, waits: WaitLog::default(), ack_timeout_ms: default_bound(), disk: Arc::default(), not_the_disk: Default::default(), truncated_at_open: false })
     }
 
     /// The records an [`in_memory`](Self::in_memory) journal has acknowledged, in sequence order;
@@ -1050,7 +1159,7 @@ mod tests {
         let path = temp("saturation");
         // A writer that never drains, so the queue fills and stays full.
         let (tx, _held) = mpsc::channel::<Msg>(1);
-        let j = Journal { tx, stream: "test/journal", path: path.clone(), lock: None, waits: WaitLog::default(), truncated_at_open: false };
+        let j = Journal { tx, stream: "test/journal", path: path.clone(), lock: None, waits: WaitLog::default(), ack_timeout_ms: default_bound(), disk: Arc::default(), not_the_disk: Default::default(), truncated_at_open: false };
 
         // Fill the one slot, then the next append has nowhere to go.
         let first = j.append(b"a".to_vec());

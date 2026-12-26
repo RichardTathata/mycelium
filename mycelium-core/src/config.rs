@@ -1466,6 +1466,15 @@ pub struct GossipConfig {
     /// [`LOCAL_WAIT_TIMEOUT_CAP_MS`]. Set via `GOSSIP_WAL_ACK_TIMEOUT_MS`.
     #[serde(default = "default_wal_ack_timeout_ms")]
     pub wal_ack_timeout_ms: u64,
+    /// **How long the evidence journal waits for its disk to acknowledge a record** (#1160), in milliseconds. Past it the
+    /// record's fate is unknown: under `EvidenceProfile::Strict` the action is refused `evidence_not_recorded`, under
+    /// `Lenient` it proceeds and says so. The profile decides that; this decides only how slow a disk may be. A caller of
+    /// an enforcing provider must wait longer than this, and a gateway's own dispatch waits 30 s, so keep it below that.
+    /// Applied to the journal when it is attached (`with_evidence_journal`, or `[authority]`); the other node-local
+    /// journals keep 5 s. Default `5_000`; `validate()` refuses `0` and anything above [`LOCAL_WAIT_TIMEOUT_CAP_MS`].
+    /// Set via `GOSSIP_EVIDENCE_ACK_TIMEOUT_MS`.
+    #[serde(default = "default_evidence_ack_timeout_ms")]
+    pub evidence_ack_timeout_ms: u64,
     /// Maximum number of nonce entries in the seen-set before graduated eviction
     /// kicks in. Each entry is ~24 bytes. At the default of 100 000 that is ~2.4 MB.
     ///
@@ -2413,6 +2422,9 @@ pub const DEFAULT_GOSSIP_ROOM_TIMEOUT_MS: u64 = 2_000;
 /// which a bound is no bound to any caller.
 pub const LOCAL_WAIT_TIMEOUT_CAP_MS: u64 = 300_000;
 fn default_wal_ack_timeout_ms() -> u64 { DEFAULT_WAL_ACK_TIMEOUT_MS }
+/// The default [`GossipConfig::evidence_ack_timeout_ms`], and every other node-local journal's bound.
+pub const DEFAULT_EVIDENCE_ACK_TIMEOUT_MS: u64 = 5_000;
+fn default_evidence_ack_timeout_ms() -> u64 { DEFAULT_EVIDENCE_ACK_TIMEOUT_MS }
 fn default_gossip_room_timeout_ms() -> u64 { DEFAULT_GOSSIP_ROOM_TIMEOUT_MS }
 /// The most `cancel_answer_timeout_ms` may be: the default call window, 300 s — a cancel's answer bounded past the call
 /// it cancels bounds nothing.
@@ -2611,6 +2623,7 @@ impl Default for GossipConfig {
             gossip_channel_capacity: 1024,
             gossip_room_timeout_ms: DEFAULT_GOSSIP_ROOM_TIMEOUT_MS,
             wal_ack_timeout_ms: DEFAULT_WAL_ACK_TIMEOUT_MS,
+            evidence_ack_timeout_ms: DEFAULT_EVIDENCE_ACK_TIMEOUT_MS,
             max_seen_entries: 100_000,
             peer_eviction_intervals: 3,
             #[cfg(not(feature = "sim"))]
@@ -3283,7 +3296,7 @@ impl GossipConfig {
                 reason: format!("must be in 1..={GRANT_TTL_CAP_SECS} (GRANT_TTL_CAP_SECS: a provider holds a call: window no longer), got {}", self.call_mandate_ttl_secs),
             });
         }
-        for (field, ms) in [("gossip_room_timeout_ms", self.gossip_room_timeout_ms), ("wal_ack_timeout_ms", self.wal_ack_timeout_ms)] {
+        for (field, ms) in [("gossip_room_timeout_ms", self.gossip_room_timeout_ms), ("wal_ack_timeout_ms", self.wal_ack_timeout_ms), ("evidence_ack_timeout_ms", self.evidence_ack_timeout_ms)] {
             if ms == 0 || ms > LOCAL_WAIT_TIMEOUT_CAP_MS {
                 return Err(GossipError::InvalidField {
                     field,
@@ -3502,6 +3515,7 @@ impl GossipConfig {
     ("GOSSIP_GOSSIP_CHANNEL_CAPACITY", "gossip_channel_capacity"),
     ("GOSSIP_GOSSIP_ROOM_TIMEOUT_MS", "gossip_room_timeout_ms"),
     ("GOSSIP_WAL_ACK_TIMEOUT_MS", "wal_ack_timeout_ms"),
+    ("GOSSIP_EVIDENCE_ACK_TIMEOUT_MS", "evidence_ack_timeout_ms"),
     ("GOSSIP_MAX_SEEN_ENTRIES", "max_seen_entries"),
     ("GOSSIP_PEER_EVICTION_INTERVALS", "peer_eviction_intervals"),
     ("GOSSIP_GOSSIP_SHARDS", "gossip_shards"),
@@ -3654,6 +3668,9 @@ impl GossipConfig {
         }
         if let Ok(v) = env::var("GOSSIP_WAL_ACK_TIMEOUT_MS") {
             self.wal_ack_timeout_ms = v.parse().map_err(GossipError::Parse)?;
+        }
+        if let Ok(v) = env::var("GOSSIP_EVIDENCE_ACK_TIMEOUT_MS") {
+            self.evidence_ack_timeout_ms = v.parse().map_err(GossipError::Parse)?;
         }
         if let Ok(v) = env::var("GOSSIP_MAX_SEEN_ENTRIES") {
             self.max_seen_entries = v.parse().map_err(GossipError::Parse)?;
@@ -4623,6 +4640,9 @@ mod tests {
         assert_eq!(ok.cancel_answer_timeout_ms, 5_000, "the evidence journal's acknowledgement bound");
         assert_eq!(refused(&|c| c.cancel_answer_timeout_ms = 0), "cancel_answer_timeout_ms");
         assert_eq!((ok.wal_ack_timeout_ms, ok.gossip_room_timeout_ms), (5_000, 2_000));
+        assert_eq!(ok.evidence_ack_timeout_ms, 5_000);
+        assert_eq!(refused(&|c| c.evidence_ack_timeout_ms = 0), "evidence_ack_timeout_ms");
+        assert_eq!(refused(&|c| c.evidence_ack_timeout_ms = LOCAL_WAIT_TIMEOUT_CAP_MS + 1), "evidence_ack_timeout_ms");
         assert_eq!(refused(&|c| c.wal_ack_timeout_ms = 0), "wal_ack_timeout_ms");
         assert_eq!(refused(&|c| c.wal_ack_timeout_ms = LOCAL_WAIT_TIMEOUT_CAP_MS + 1), "wal_ack_timeout_ms");
         assert_eq!(refused(&|c| c.gossip_room_timeout_ms = 0), "gossip_room_timeout_ms");

@@ -2507,6 +2507,8 @@ impl GossipAgent {
     /// Without a journal an attached evaluator still enforces, and records nothing —
     /// [`with_action_evaluator`](Self::with_action_evaluator) warns about that, because an operator
     /// should not have to infer it from an empty evidence stream.
+    ///
+    /// The journal waits for its disk as long as this node's `evidence_ack_timeout_ms` says, from here on.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub fn with_evidence_journal(&self, journal: Arc<evidence_journal::EvidenceJournal>) {
         self.note_attachment("with_evidence_journal");
@@ -2517,10 +2519,12 @@ impl GossipAgent {
         // The actor histories an evaluator may decide on (post-360 row K): read from what the journal already
         // holds — so a restart keeps them — in the background, and only once an evaluator asks for history.
         let index = Arc::new(evidence_journal::HistoryIndex::new(&journal));
+        let bounded = Arc::clone(&journal);
         if self.task_ctx.evidence_journal.set(journal).is_err() {
             tracing::warn!("with_evidence_journal: a journal is already attached; ignoring");
             return;
         }
+        bounded.set_ack_timeout_ms(self.config.evidence_ack_timeout_ms);
         let _ = self.task_ctx.history_index.set(index);
         self.load_history_if_wanted();
     }

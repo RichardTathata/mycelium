@@ -138,12 +138,25 @@ impl EvidenceJournal {
         self.inner.truncated_at_open()
     }
 
+    /// How long an append waits for the disk, from here on: past it the record's fate is unknown and the profile decides. A
+    /// node sets its own (`GossipConfig::evidence_ack_timeout_ms`) when the journal is attached to it, over whatever was
+    /// set here; for a journal appended to without a node.
+    pub fn set_ack_timeout_ms(&self, ms: u64) {
+        self.inner.set_ack_timeout_ms(ms);
+    }
+
+    /// Of the slow appends and the timeouts, how many the disk does not explain: most of the wait was outside the write and
+    /// sync calls, so this process had no thread or no CPU for the journal.
+    pub fn waits_not_the_disk(&self) -> u64 {
+        self.inner.waits_not_the_disk()
+    }
+
     /// How many appends waited over a second for the disk and were acknowledged (#1160).
     pub fn slow_appends(&self) -> u64 {
         self.inner.waits().slow(mycelium_core::local_wait::LocalWait::JournalAppend)
     }
 
-    /// How many appends stopped waiting for the disk at the journal's bound, five seconds: their records' fate is unknown,
+    /// How many appends stopped waiting for the disk at the journal's bound: their records' fate is unknown,
     /// and under [`EvidenceProfile::Strict`] each refused its action.
     pub fn append_timeouts(&self) -> u64 {
         self.inner.waits().timed_out(mycelium_core::local_wait::LocalWait::JournalAppend)
@@ -155,6 +168,14 @@ impl EvidenceJournal {
     /// cite something other than what landed.
     pub async fn append(&self, bytes: Vec<u8>) -> Result<Appended, JournalError> {
         self.inner.append(bytes).await
+    }
+}
+
+// Test-only, in its own top-level block (the forbidden-call check's rule, `journal.rs`).
+#[cfg(test)]
+impl EvidenceJournal {
+    pub(crate) fn ack_timeout_for_test(&self) -> std::time::Duration {
+        self.inner.ack_timeout()
     }
 }
 

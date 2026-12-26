@@ -12386,7 +12386,9 @@ unknown never carries.
 - **A peer asked whether it holds a record** (replica sync) declines the claim, and is reported missing.
 
 **Also changed.** The evidence journal, and the other node-local journals, write and sync on a thread of the blocking pool,
-not on a runtime worker. Their bound is still five seconds. On a **one-thread runtime** that bound now takes effect: the sync
+not on a runtime worker. Their bound is still five seconds,
+and the evidence journal's is now a setting, `evidence_ack_timeout_ms` (`GOSSIP_EVIDENCE_ACK_TIMEOUT_MS`), applied when the
+journal is attached; what `Strict` and `Lenient` do past it is unchanged. On a **one-thread runtime** that bound now takes effect: the sync
 used to block the thread the timeout needed, so a stalled disk was waited out. A journal stays owned until its last write
 is finished, so reopening it while one is at the disk answers `WouldBlock`.
 

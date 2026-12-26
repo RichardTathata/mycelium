@@ -82,8 +82,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The evidence journal's disk writes hold no runtime worker** (#1160): the write and its `fdatasync` run on the blocking pool,
   for the evidence journal and the other node-local ones. A permit is still not answered before its record is on disk. An
   append that waits over a second is counted and logged (`evidence_slow_appends`, `evidence_append_timeouts`,
-  `mycelium_journal_slow_appends_total{journal}`, `mycelium_journal_append_timeouts_total{journal}`). A caller of an enforcing
-  provider must wait longer than the journal's five seconds, which the guide now says.
+  `mycelium_journal_slow_appends_total`, `mycelium_journal_append_timeouts_total`), with what held it: the disk, or a process
+  with no thread or CPU for the journal (`held_by`, `evidence_waits_not_the_disk`). How long a record is waited for is a
+  setting, `evidence_ack_timeout_ms` (5 000, unchanged); past it `Strict` refuses and `Lenient` proceeds, as before. A caller
+  of an enforcing provider must wait longer than that, which the guide now says. The examples and templates that open a
+  `Strict` journal wait 20 s.
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
   That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses
   them too, as `consent_key_envelope` (`deprecations.md` §267).
