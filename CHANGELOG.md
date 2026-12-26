@@ -76,9 +76,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   fleets' nodes refuse each other by name, `other_fleet`.
 - **`mycelium tls show <file or directory>`** (2026-12-26): what each certificate and key file is, its fleet, its key's id and
   the days it has left, with every file 3.0 refuses marked and exit 1. `--format json` too.
-- **A node sends its certificate record first on each connection it makes** (2026-12-26), and the peer judges it before it reads
-  the next signed frame, so a peer that is new to a node takes its signed writes from the first one on. A signed frame refused
-  because its signer is not known yet is not remembered as seen: a copy by another path is taken.
+- **A node sends its certificate record first on each connection it makes** (2026-12-26). A peer it is new to judges the record
+  before it reads on, and passes it to its own peers ahead of the node's writes, so the fleet takes the first write of a node that
+  joins as it arrives. A signed frame refused because its signer is not known yet is not remembered as seen: a copy by another
+  path is taken. Where a write still overtakes the record it comes with the next state pull, 30 s at the defaults.
 - **"Signed by a key its node has revoked" is said only of a revoked key** (2026-12-26): a key whose certificate record a node has
   not judged is refused as unknown, and no longer raises `kv_revoked_key_refused` or reads as revoked in a knowledge record.
 - **The signing envelope** (2026-12-26): one form for a signature, whose signed bytes name the kind of record, the fleet

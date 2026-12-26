@@ -52,6 +52,28 @@ the CA's certificate and nowhere in the configuration. A successor CA has new ke
 left. It exits 1 when 3.0 refuses a file (each is marked), when the directory holds no certificate and no key, and when it holds
 two fleets' certificates. A successor's id is that CA's claim, and it says so: the commitment of the CA before it confirms it.
 
+### The endorsement, and what it costs
+
+A node's certificate is signed by the CA's Ed25519 key alone, as TLS needs. Beside it the CA signs an **endorsement**, with both its
+keys, over that certificate and the node's ML-DSA-65 key. `tls issue --node` writes it as a second block of `<node>.cert.pem`, so
+**copy the whole file**; a node given the certificate without it refuses to start. In the fleet a certificate without a valid
+endorsement gives its key no trust at all (`identity_cert_refused` on `GET /stats`).
+
+COSTS
+
+### The issue list
+
+`issued.jsonl`, beside `ca-key.pem`, has a line for each key the CA has certified: the name, the key's id, when it was **first**
+certified, and when that certificate ends. The first date is in each certificate too, and ranks a name's keys: a later one replaces an
+earlier one, and only a later one can revoke an earlier one, however often a certificate is made again.
+
+- **Back it up with the CA's key.** Without it a consent key that was replaced can be certified again as if it were new.
+- It refuses to be guessed at: a line that cannot be read refuses the issue, and so does a clock more than five minutes behind the
+  list. Set the clock right and issue again.
+- `mycelium tls show` marks a certificate whose name has a newer key on the list beside it.
+
+### Whose CA, and which fleet
+
 - **A CA or a key a 2.x release made is refused** at every start and by every command, and never converted
   ([the upgrade steps](../guide/deprecations.md#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)).
 - **Your company's CA cannot be the fleet's.** The mesh takes only a CA `mycelium tls ca` made. What people and services see on
@@ -89,8 +111,8 @@ verify path — KV writes, identity records, role claims, the audit chain, calle
 records **and consensus** — so the old key stops verifying there. **Who may revoke** (post-360 plan
 row Q, [`docs/design/revocation-authority.md`](../design/revocation-authority.md)): a revocation
 counts only when signed by a key of the node that a **certificate record** anchors
-(`sys/identity-cert/{node}/{key}`, a certificate the fleet CA issued naming the node by
-`mycelium://<node>`) and that was **issued after** the revoked key's certificate — authority flows only
+(`sys/identity-cert/{node}/{key}`, a certificate the fleet CA issued and endorsed naming the node by
+`mycelium://<node>`) and that was **first certified after** the revoked key's certificate — authority flows only
 to the past, so a thief holding an old key cannot revoke the new one. A node with such a record trusts
 exactly its anchored, unrevoked keys. Two ways:
 
@@ -235,7 +257,8 @@ the profile whose certificate was minted on-node refuses to start, naming `id.ca
 (announced in v2.20.0, one release ahead, per the plan's G12). The issuer's `mycelium` binary needs
 `--features tls`; without it `tls ca` and `tls issue` exit 2 saying so. On unix every private key is written `0600`,
 every certificate `0644`, and a directory these steps (or a node) create for them `0700`, whatever the umask; a
-directory that already exists is left as you made it — a node at start, and `tls ca` / `tls issue`, warn when the
+directory that already exists is left as you made it. **A key file that is a link stays one**: a rotation, or `tls issue --force`,
+replaces the file the link names, and a link to nothing is refused by name. A node at start, and `tls ca` / `tls issue`, warn when the
 directory or its `ca-cert.pem` is writable by group or others, naming the `chmod` to run (`chmod 700 <dir>`,
 `chmod 644 <dir>/ca-cert.pem`); missing parents are created `0700` too. `tls ca` holds the `ca.lock` a starting node
 takes. A `ca-key.pem` without `ca-cert.pem` means one of two things, and every door names which: beside `ca.lock` or a
@@ -341,9 +364,10 @@ new CA and a restart of every node. What this release changes, and an operator s
 **A node is trusted by its certificate record alone**: `sys/identity-cert/{node}/{key}`, a
 certificate the fleet CA issued that names the node. No key is trusted because an identity record carried it, a first sighting
 included, whatever the setting below says. A node sends its record first on each connection it makes, and the peer checks
-it before it reads what the node signed, so writes are taken from the first one on. The rest of the fleet hears by gossip. A signed
-write that another node passes on before the record is there is refused, logged as `identity not yet received`, and comes with the
-next state pull: within `health_check_interval_secs` × `peer_eviction_intervals`, 30 seconds at the defaults.
+it before it reads what the node signed. A peer to which the record is new passes it on to its own peers, ahead of the node's
+writes, so the first writes of a node that joins are taken as they arrive. A write that overtakes the record all the same, on
+another path, is refused, logged as `identity not yet received`, and comes with the next state pull: within
+`health_check_interval_secs` × `peer_eviction_intervals`, 30 seconds at the defaults.
 
 **What `require_identity_proofs` still decides** (`true` by default) is which keys enter a node's
 **history** set, which only audit verification reads. An older key signed older audit records, so they are kept to verify those.

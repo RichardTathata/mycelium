@@ -1219,11 +1219,7 @@ impl GossipAgent {
                     let (own, judge) = (Arc::downgrade(&self.task_ctx), Arc::downgrade(&self.task_ctx));
                     t.set_record_hooks(
                         Arc::new(move || super::revocation::own_certificate_frame(&*own.upgrade()?)),
-                        Arc::new(move |ticket| {
-                            let Some(ctx) = judge.upgrade() else { return true };
-                            let ticket = *ticket.get_or_insert_with(|| super::revocation::fold_ticket(&ctx));
-                            super::revocation::refresh_answers(&ctx, ticket)
-                        }),
+                        Arc::new(move |node| if let Some(ctx) = judge.upgrade() { super::revocation::judge_node(&ctx, node) }),
                     );
                 }
             }

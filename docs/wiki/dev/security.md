@@ -305,13 +305,21 @@ nobody has met. Audit verification still reads the history set.
 - **`roots_close_legacy` is true for every root that passes**, so `CoreCtx::trusted_keys` never reads `peer_keys` on a node with
   `[tls]`. `peer_keys` feeds the history set and names a signer by its hash, nothing else.
 - **The handshake teaches no key for records.** A node's own certificate record is the first frame on each connection it
-  makes, control lanes included (`revocation::own_certificate_frame`, through `NodeTls::own_record`), and a reader judges a record it has just applied
-  before it reads on (`connection::judge_noted_records`). **Both halves are needed**: a frame refused for an
+  makes, control lanes included (`revocation::own_certificate_frame`, through `NodeTls::own_record`), and a reader judges a record it
+  has just applied before it reads on (`connection::judge_applied_record`). **Both halves are needed**: a frame refused for an
   unknown signer is not sent again and comes only with the next state pull, 30 s at the defaults, and a record judged by the
-  identity watcher alone loses to the frame right behind it. The record goes to that peer alone (`ttl` 1), so a reconnect floods
-  nothing, under a nonce from the OS, so nobody can use it first. A frame refused for an unknown signer is un-marked in the seen
-  set (`ShardedSeen::forget`), so a copy by a second path is taken; one whose signature fails stays marked. A lane needs
-  the record as well: a call can leave on one before any data connection is up, and was refused `unknown_signer`.
+  identity watcher alone loses to the frame right behind it. A lane needs the record as well: a call can leave on one before any
+  data connection is up, and was refused `unknown_signer`.
+- **A record that is new to a node is passed on, and no other** (`connection::pass_record_on`): straight onto each peer's connection
+  queue, so it is ahead of the writes behind it, which go through the shards. With the record kept at the direct peer, a joiner's
+  first write reached the rest of the fleet up to 31 s late in 3 of 25 runs. "New" is that applying it changed the store, so a
+  reconnect, a replay and a restarted peer's empty store flood nothing past the first node that holds it.
+- **What a record costs a reader is bounded, whoever sends it.** It is judged only when the store holds exactly its bytes, its key is
+  not trusted, and those bytes were not judged before under the same roots; and only its own node is judged (`judge_node`), not the
+  fleet. A genuine record under a delete marker, sent over and over, had each copy judge the whole fleet on the reader: 209 ms at
+  400 records.
+- **A frame is marked as seen once its signer is known**, or its signature is found bad: one refused for an unknown signer is taken
+  when it comes by another path. One read from another connection while the signer's record is being judged waits for that.
 - **Not trusted is not revoked.** `CoreCtx::is_key_revoked` is the only thing to report as revoked: a key without standing is one
   whose certificate record is not judged yet, as every key is at first contact and after a rotation. A healthy pair counted
   `kv_revoked_key_refused` while the two were read as one.

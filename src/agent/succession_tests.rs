@@ -369,7 +369,7 @@ async fn after_narrowing_a_node_without_a_judged_successor_record_has_no_trusted
     assert_eq!((ctx.trusted_keys(&n), ctx.trusted_keys(&l)), (vec![kn], vec![]), "widened: unchanged");
 
     let ka = ctx.tls.get().unwrap().verifying_key_bytes();
-    let (_, a2) = member_cert(&base, &ca2, &ia, Some(ka));
+    let a2 = crate::test_util::certified_again(&ca2, &ia, a.task_ctx.tls.get().unwrap());
     a.change_roots(a2, vec![der2.clone()]).await.unwrap();
     assert!(ctx.key_standing.legacy_closed(), "narrowed: closed as before");
     assert!(ctx.trusted_keys(&n).is_empty(), "N's successor record not judged: no key, not even its old-CA one");
@@ -431,10 +431,10 @@ async fn a_change_of_roots_publishes_its_record_in_one_step_against_republish() 
         })
     };
     for i in 0..20 {
-        let (_, cert) = member_cert(&base, if i % 2 == 0 { &ca2 } else { &ca1 }, &ia, Some(ka));
+        let cert = crate::test_util::certified_again(if i % 2 == 0 { &ca2 } else { &ca1 }, &ia, a.task_ctx.tls.get().unwrap());
         a.change_roots(cert, vec![der1.clone(), der2.clone()]).await.unwrap();
     }
-    let (_, a2) = member_cert(&base, &ca2, &ia, Some(ka));
+    let a2 = crate::test_util::certified_again(&ca2, &ia, a.task_ctx.tls.get().unwrap());
     a.change_roots(a2.clone(), vec![der2.clone()]).await.unwrap();
     let own_key_trusted = a.task_ctx.trusted_keys(&ia).contains(&ka);
     stop.store(true, SeqCst);
@@ -468,7 +468,7 @@ async fn removing_every_anchor_of_a_node_fails_closed_with_legacy_open() {
     assert_eq!(ctx.trusted_keys(&n), vec![kn]);
     let ka = ctx.tls.get().unwrap().verifying_key_bytes();
     a.change_roots(ctx.tls.get().unwrap().node_record(), vec![der1, der2.clone()]).await.unwrap();
-    let (_, a2) = member_cert(&base, &ca2, &ia, Some(ka));
+    let a2 = crate::test_util::certified_again(&ca2, &ia, a.task_ctx.tls.get().unwrap());
     a.change_roots(a2, vec![der2]).await.unwrap();
     ctx.key_standing.set_legacy_closed(false);
     assert!(revocation::has_anchor_entry_for_test(&ctx.identity_ledger, &n), "the entry stays when empty");
@@ -511,7 +511,7 @@ async fn a_kept_anchor_survives_its_record_hidden_and_an_old_ca_one_is_dropped_a
     refold(&a.task_ctx);
     assert_eq!(revocation::kept_for_test(&a.task_ctx.identity_ledger, &n, &kn).len(), 2, "widened: one certificate per issuer");
     let ka = a.task_ctx.tls.get().unwrap().verifying_key_bytes();
-    let (_, a2) = member_cert(&base, &ca2, &ia, Some(ka));
+    let a2 = crate::test_util::certified_again(&ca2, &ia, a.task_ctx.tls.get().unwrap());
     let dropped_before = a.task_ctx.identity_ledger.anchors_dropped.load(std::sync::atomic::Ordering::Relaxed);
     a.change_roots(a2.clone(), vec![der2.clone()]).await.unwrap();
     assert_eq!(revocation::kept_for_test(&a.task_ctx.identity_ledger, &n, &kn).len(), 1, "the old-CA certificate dropped");
@@ -558,7 +558,7 @@ async fn a_fold_whose_merge_meets_a_change_of_roots_merges_nothing() {
     let n = NodeId::new("127.0.0.1", alloc_port()).unwrap();
     let (kn, n1) = member_cert(&base, &ca1, &n, None);
     put(&ctx, &revocation::cert_record_key(&n, &kn), &n1);
-    let (_, a2) = member_cert(&base, &ca2, &ia, Some(t.verifying_key_bytes()));
+    let a2 = crate::test_util::certified_again(&ca2, &ia, &t);
     let narrow = Arc::clone(&t);
     revocation::MERGE_PLANT.with(|p| *p.borrow_mut() = Some(Box::new(move || {
         narrow.activate(narrow.reroot_material(a2.clone(), vec![der2.clone()]).unwrap()).unwrap();
@@ -626,7 +626,7 @@ async fn client_marks_are_re_judged_at_a_change_of_roots() {
     publish(&c2);
     let again = a.task_ctx.client_certs.mark("token:fleet/svc").unwrap();
     assert!(again > c_mark && again.issued == c_mark.issued, "the certificate made again raises the mark, and not the key's first issue");
-    let (_, a2) = member_cert(&base, &ca2, &ia, Some(t.verifying_key_bytes()));
+    let a2 = crate::test_util::certified_again(&ca2, &ia, &t);
     a.change_roots(a2.clone(), vec![der2.clone()]).await.unwrap();
     assert_eq!(client_key_standing(&a.task_ctx, "token:fleet/svc", &kc), Current, "re-issued: keeps its standing");
     assert_eq!(client_key_standing(&a.task_ctx, "token:fleet/other", &kd), Unknown, "not re-issued: Unknown, never Current");
@@ -707,7 +707,7 @@ async fn an_established_session_to_an_old_root_peer_is_dropped_at_narrowing() {
     until("A's write reaches F", 30, || f.kv().get("m6/a-first").is_some()).await;
     let ta = Arc::clone(a.task_ctx.tls.get().unwrap());
     a.change_roots(ta.node_record(), vec![der1, der2.clone()]).await.unwrap();
-    let (_, a2) = member_cert(&base, &ca2, &ia, Some(ta.verifying_key_bytes()));
+    let a2 = crate::test_util::certified_again(&ca2, &ia, &ta);
     a.change_roots(a2, vec![der2.clone()]).await.unwrap();
     // F still holds A's CA1 record and trusts CA1: a write from A that reached F would be accepted there.
     write(&a, "m6/a-after");
@@ -1002,7 +1002,7 @@ async fn a_change_of_roots_compacts_the_anchor_journal_before_it_answers() {
     assert!(!ledger.anchor_journaled_for_test(&n, &n2), "the budget is full and nothing has compacted");
     // Narrow.
     let ka = a.task_ctx.tls.get().unwrap().verifying_key_bytes();
-    let (_, a2) = member_cert(&base, &ca2, &ia, Some(ka));
+    let a2 = crate::test_util::certified_again(&ca2, &ia, a.task_ctx.tls.get().unwrap());
     a.change_roots(a2, vec![der2.clone()]).await.unwrap();
     assert!(ledger.anchor_journaled_for_test(&n, &n2), "journaled before the change of roots returned: {}", anchor_journal_counters(&ledger));
     assert!(all_durable(&ledger).await, "every kept certificate is durable again: {}", anchor_journal_counters(&ledger));
@@ -1045,7 +1045,7 @@ async fn a_compaction_then_a_restart_leaves_a_fail_closed_peer_fail_closed() {
         refold(&a.task_ctx);
         let ka = a.task_ctx.tls.get().unwrap().verifying_key_bytes();
         a.change_roots(a.task_ctx.tls.get().unwrap().node_record(), vec![der1.clone(), der2.clone()]).await.unwrap();
-        let (_, a2) = member_cert(&base, &ca2, &ia, Some(ka));
+        let a2 = crate::test_util::certified_again(&ca2, &ia, a.task_ctx.tls.get().unwrap());
         a.change_roots(a2.clone(), vec![der2.clone()]).await.unwrap();
         a.task_ctx.key_standing.set_legacy_closed(false);
         assert!(revocation::has_anchor_entry_for_test(&a.task_ctx.identity_ledger, &n));
@@ -1236,7 +1236,7 @@ async fn a_fold_cut_short_by_a_change_of_roots_answers_no_ticket() {
     let n = NodeId::new("127.0.0.1", alloc_port()).unwrap();
     let (kn, n1) = member_cert(&base, &ca1, &n, None);
     put(&ctx, &revocation::cert_record_key(&n, &kn), &n1);
-    let (_, a2) = member_cert(&base, &ca2, &ia, Some(t.verifying_key_bytes()));
+    let a2 = crate::test_util::certified_again(&ca2, &ia, &t);
     let ticket = revocation::fold_ticket(&ctx);
     let narrow = Arc::clone(&t);
     revocation::MERGE_PLANT.with(|p| {

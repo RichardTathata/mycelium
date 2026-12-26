@@ -215,6 +215,7 @@ the notice.
 | 266 | Rust code outside the defining crate that builds one of the settings types §266 lists with a struct expression, or destructures one without `..` | 3.0.0 | `X::default()`, or `X::new(…)` where a field is required, then assign what differs | **Yes** — `E0639`, or `E0638` for a pattern ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) |
 | 267 | an application that passes `GossipAgent::sign_with_identity`, or a software consent key's `sign`, bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why; the consent key answers `consent_key_envelope` ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
 | 268 | **every fleet with `[tls]`**: its CA, every node's key and certificate, every client's certificate and every consent key; a CA made with another tool; a node that holds a CA's certificate and not its key, without `cert_pem`; a node whose `cert_pem` is not its own; code that calls `mint_ca_at` or `fleet_ca_subject`, or matches `HandshakeRefusal` or `CaCommitError` | 3.0.0 | make a new CA with `mycelium tls ca` and issue everything again under it ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
+| 274 | **every fleet with `[tls]`**, with [§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300) and in the same steps; a script that copies, rewrites or concatenates a node's `cert.pem`; code that calls `issue_node_cert_for_key`, `issue_client_cert_for_key`, `reroot_material` or builds a `CertIdentity` | 3.0.0 | follow §268's steps once; copy the whole certificate file; back up `issued.jsonl` with the CA's key ([§274](#274-the-fleets-ca-endorses-each-nodes-key-and-a-key-ranks-by-its-first-certificate-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12455,3 +12456,48 @@ what to type.
 - **Code:** `mycelium-core/src/tls/fleet_profile.rs` (`fleet_profile`, `first_fleet_id`), `mycelium-core/src/tls/key_file.rs`
   (`PairKey`), `mycelium-core/src/tls.rs` (`root_profile`, `check_identity_files`, `roots_close_legacy`);
   `src/agent/revocation.rs` (`own_certificate_frame`), `mycelium-core/src/context.rs` (`is_key_revoked`); `src/tls_show.rs`.
+
+## 274. The fleet's CA endorses each node's key, and a key ranks by its first certificate (3.0.0)
+
+**What changes.** Nothing to do beyond [§268's steps](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300): a
+fleet that is founded and issued again with 3.0 has all of this. What the steps produce holds more.
+
+- **A node's certificate file holds two blocks**: the certificate, then `MYCELIUM KEY ENDORSEMENT`, the CA's signature, by both its
+  keys, over that certificate and the node's ML-DSA-65 key. TLS tools pass over the second block. **Copy the whole file.** One
+  written again by `openssl x509 -in … -out …` holds the certificate alone.
+- **A certificate the CA signed and did not endorse counts for nothing** but the TLS handshake. A node that is given one refuses to
+  start, and `mycelium doctor` says so first. In the fleet, a record without the endorsement gives its key no trust and takes no
+  place among a node's 16 keys. Each is counted once, in `identity_cert_refused` on `GET /stats`.
+- **Every certificate says when its key was first certified** for its name, in the extension `1.3.6.1.4.1.67762.3.1`
+  ([oid-arcs.md](../reference/oid-arcs.md)): a node's, a client's and a consent key's. That date ranks a name's keys: which may
+  revoke which, and which client or consent key is current. It ranked by the certificate's own issue, so certifying an old key again
+  put it in front of the key that had replaced it.
+- **The CA keeps a list of what it certified**, `issued.jsonl`, beside its key: a line for each key, with its name, its id and its
+  first issue. It holds no secret. `tls issue` refuses a consent key the list shows as replaced, and refuses to issue when this
+  host's clock is more than five minutes behind the list. **Back it up with the CA's key.** A node that signs its own certificate
+  keeps the same list in its certificate directory.
+
+`mycelium tls show` says of a node's certificate whether the CA beside it endorsed the key, and of any certificate when its key was
+first certified and whether the list beside it holds a newer key for the name.
+
+**What it costs.** A node's certificate record grows from about 0.4 KB to 5.7 KB. It goes first on every connection a node makes and
+is held once per key of each node by every node
+([cert-rotation.md](../operations/cert-rotation.md#the-endorsement-and-what-it-costs)).
+
+| Rust, before | Now |
+|---|---|
+| `issue_node_cert_for_key(dir, node, key: [u8; 32], floor)`: the certificate's DER | `(dir, node, &PublicKey, first_issued_ms, floor)`: the certificate record |
+| `issue_client_cert_for_key(…, key, floor)` | `(…, key, first_issued_ms, floor)` |
+| `RotationMaterial::node_cert_der`, `NodeTls::reroot_material(der, …)` | `node_record`, `reroot_material(record, …)` |
+| `CertIdentity`, `ClientIdentity`, `ConsentIdentity` | have `first_issued_ms` |
+
+**Who is affected.** Every fleet with `[tls]`, once, with §268.
+
+**Will the compiler tell me?** **Yes** for the Rust items. **No** for the files: the start is refused, and says which file and why.
+
+- ***Check:*** `cargo test -p mycelium-core --features tls --lib -- node_record issue_list cert_golden`;
+  `cargo test -p mycelium-core --features tls --test fleet_profile`;
+  `cargo test --lib --features tls,compliance -- endorsement_tests fleet_profile_tests tls_show`.
+- **Code:** `mycelium-core/src/tls/node_record.rs` (`NodeRecord`), `mycelium-core/src/tls/issue_list.rs`,
+  `mycelium-core/src/tls.rs` (`FIRST_ISSUED_OID`, `verify_node_record`, `date_issue`); `src/agent/revocation.rs`
+  (`judge_cert_tagged`), `src/agent/client_cert.rs` (`Mark`).

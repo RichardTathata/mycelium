@@ -117,10 +117,14 @@ pub struct KeyStanding {
     /// The roots generation the last **complete** fold judged under, plus one (`0`: none yet) — so a reader can tell a
     /// standing judged under the current roots from one the fold has not yet re-judged (#805's review F10).
     judged_under_plus1: std::sync::atomic::AtomicU64,
-    /// Certificate records that proved themselves and were applied by a connection while their key was not trusted yet, and
-    /// how many of them have been judged since ([`Self::records_due`]).
-    records: std::sync::atomic::AtomicU64,
-    records_judged: std::sync::atomic::AtomicU64,
+    /// Nodes whose certificate record a connection is applying and judging now, by id hash ([`Self::judging`]).
+    judging: papaya::HashMap<u64, u32>,
+    /// Certificate records judged with their key still not trusted — dated ahead of this node's clock, past a cap — by
+    /// digest, and the roots generation they were judged under ([`Self::judge_again`]).
+    judged: papaya::HashMap<[u8; 32], u64>,
+    /// Certificate records whose certificate and endorsement a connection has checked, by digest: the roots generation, and
+    /// when the certificate ends, ms ([`Self::is_proven`]).
+    proven: papaya::HashMap<[u8; 32], (u64, u64)>,
     /// Mesh TLS handshakes refused by the fleet's own certificate checks, one counter per
     /// [`HandshakeRefusal`](crate::bounds::HandshakeRefusal) — closure plan C5's follow-up to #936. Held here because
     /// both certificate verifiers already hold this node's `KeyStanding` (and the agent's is `CoreCtx::key_standing`), so
@@ -132,6 +136,25 @@ pub struct KeyStanding {
 
 // One counter per reason: a reason added to `HandshakeRefusal::ALL` without one fails the build here.
 const _: () = assert!(crate::bounds::HandshakeRefusal::ALL.len() == 7);
+
+/// The most records [`KeyStanding::judge_again`] and [`KeyStanding::proven`] each remember.
+const MAX_JUDGED_RECORDS: usize = 4_096;
+
+/// A node whose certificate record is being applied and judged ([`KeyStanding::judging`]).
+pub(crate) struct Judging<'a> {
+    standing: &'a KeyStanding,
+    node: u64,
+}
+
+impl Drop for Judging<'_> {
+    fn drop(&mut self) {
+        self.standing.judging.pin().compute(self.node, |held| match held {
+            Some((_, n)) if *n > 1 => papaya::Operation::Insert(n - 1),
+            Some(_) => papaya::Operation::Remove,
+            None => papaya::Operation::Abort(()),
+        });
+    }
+}
 
 impl std::fmt::Debug for KeyStanding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -158,19 +181,44 @@ impl KeyStanding {
         crate::bounds::HandshakeRefusal::ALL.iter().map(|r| self.handshakes_refused_at(*r)).sum()
     }
 
-    /// A certificate record for a key not trusted yet is in the store: judge it before the next signed frame is read.
-    pub fn note_record(&self) {
-        self.records.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    /// Say that a connection is applying a certificate record of the node with this id hash, until the guard is dropped: a
+    /// frame that node signed, read from another connection meanwhile, waits for the outcome.
+    pub(crate) fn judging(&self, node: u64) -> Judging<'_> {
+        self.judging.pin().update_or_insert(node, |n| n + 1, 1);
+        Judging { standing: self, node }
     }
 
-    /// Whether such a record waits to be judged: the mark to give [`Self::records_answered`] afterwards.
-    pub fn records_due(&self) -> Option<u64> {
-        let noted = self.records.load(std::sync::atomic::Ordering::Acquire);
-        (self.records_judged.load(std::sync::atomic::Ordering::Acquire) < noted).then_some(noted)
+    pub(crate) fn is_judging(&self, node: u64) -> bool {
+        !self.judging.is_empty() && self.judging.pin().contains_key(&node)
     }
 
-    pub fn records_answered(&self, noted: u64) {
-        self.records_judged.fetch_max(noted, std::sync::atomic::Ordering::AcqRel);
+    /// Whether the record with this digest was found to be the CA's under roots generation `generation`, and has not ended.
+    pub(crate) fn is_proven(&self, digest: &[u8; 32], generation: u64, now_ms: u64) -> bool {
+        self.proven.pin().get(digest).is_some_and(|(g, ends)| *g == generation && now_ms < *ends)
+    }
+
+    /// Remember that it was. Only the CA's own records get here, so nobody else can fill this; it is emptied when full.
+    pub(crate) fn proven(&self, digest: [u8; 32], generation: u64, ends_ms: u64) {
+        let proven = self.proven.pin();
+        if proven.len() >= MAX_JUDGED_RECORDS {
+            proven.clear();
+        }
+        proven.insert(digest, (generation, ends_ms));
+    }
+
+    /// Whether the record with this digest is to be judged under roots generation `generation`: `false` once it has been,
+    /// so one sent over and over is judged once. Only records the fleet's CA issued are remembered, so nobody else can fill
+    /// this; it is emptied when full.
+    pub(crate) fn judge_again(&self, digest: [u8; 32], generation: u64) -> bool {
+        let judged = self.judged.pin();
+        if judged.get(&digest) == Some(&generation) {
+            return false;
+        }
+        if judged.len() >= MAX_JUDGED_RECORDS {
+            judged.clear();
+        }
+        judged.insert(digest, generation);
+        true
     }
 
     /// Replace `node`'s standing.
