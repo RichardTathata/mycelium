@@ -87,7 +87,7 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
   on; an ack or complete made through a different handle than the take carries only the number, so while two spaces hold the
   same number in flight it can end the other's; and the bounds of at-least-once that remain are in the
   [runbook](../operations/companions.md#two-primaries-of-one-namespace). Shown by
-  [`tests/two_primaries.rs`](../../mycelium-tuple-space/tests/two_primaries.rs).
+  [`tests/tuple_two_primaries.rs`](../../mycelium-tuple-space/tests/tuple_two_primaries.rs).
 - **Evidence:** the ledger rows
   [two primaries become one](../operations/what-is-proven.md#two-primaries-become-one) and
   [a failed WAL append is never followed by an acknowledged one](../operations/what-is-proven.md#failed-wal-append-never-followed-acknowledged),

@@ -446,7 +446,7 @@ async fn a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion() {
 /// Issue #1176: two `Auto` boards that elect before they can see each other are both primary, and stayed so until a
 /// node was restarted — a primary never looked for another. A third node then connects them: one of the two, the one
 /// the ring's election rule names, stays primary; the other hands over and mirrors it. The hand-over's own cases are in
-/// `two_primaries.rs`.
+/// `board_two_primaries.rs`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_auto_primaries_that_meet_late_become_one() {
     use mycelium::capability::CapFilter;

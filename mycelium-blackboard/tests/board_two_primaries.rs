@@ -341,7 +341,8 @@ async fn a_dead_losers_mirror_finishes_the_hand_over() {
     let l = Node::start(&ids[1], &[], cfg(ns, BoardRole::Auto, None)).await;
     both_primary(ns, &[&w, &l]).await;
     let mid = NodeId::new("127.0.0.1", mycelium::test_util::alloc_port()).unwrap();
-    let m = Node::start(&mid, &[&ids[1]], cfg(ns, BoardRole::Secondary, None)).await;
+    let mwal = temp_wal("loser-mirror-m");
+    let m = Node::start(&mid, &[&ids[1]], cfg(ns, BoardRole::Secondary, Some(&mwal))).await;
     until("the mirror sees the loser", ns, &[&m, &l], async || m.bb.depth().await.is_ok()).await;
     tokio::time::sleep(REFRESH * 4).await; // its first sync
     for label in ["held", "idle", "acked"] {
@@ -357,11 +358,18 @@ async fn a_dead_losers_mirror_finishes_the_hand_over() {
     l.stop().await;
     let want = sorted(&["held", "idle", "winner's"]);
     until("the mirror brings what the loser held", ns, &[&w, &m], async || w.labels().await == want).await;
+    // Handing over comes first and mirroring after it: a winner that died in between would take its own facts along. The
+    // mirror's log is where its copy of them shows.
+    until("the mirror holds the winner's own fact", ns, &[&w, &m], async || {
+        std::fs::read(&mwal).is_ok_and(|b| b.windows(8).any(|x| x == b"winner's"))
+    })
+    .await;
     w.stop().await;
     until("the mirror promotes", ns, &[&m], async || m.bb.is_primary()).await;
     assert_eq!(m.labels().await, want, "and it mirrors the winner's board, nothing twice");
     m.stop().await;
     c.shutdown().await;
+    let _ = std::fs::remove_file(&mwal);
 }
 
 /// The winner dies half-way and its mirror lives. Whichever of the two then serves, everything is there once.

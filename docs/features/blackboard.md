@@ -104,7 +104,7 @@ and `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion`, in the 
   boards are detected and counted, and both go on; an ack made through a different handle than the claim carries only the
   number, so while two boards hold the same number in flight it can end the other's claim; and the bounds of at-least-once
   that remain are in the [runbook](../operations/companions.md#two-primaries-of-one-namespace). Shown by
-  [`tests/two_primaries.rs`](../../mycelium-blackboard/tests/two_primaries.rs).
+  [`tests/board_two_primaries.rs`](../../mycelium-blackboard/tests/board_two_primaries.rs).
 - **Evidence:** the ledger rows
   [two primaries become one](../operations/what-is-proven.md#two-primaries-become-one) and
   [a failed WAL append is never followed by an acknowledged one](../operations/what-is-proven.md#failed-wal-append-never-followed-acknowledged),

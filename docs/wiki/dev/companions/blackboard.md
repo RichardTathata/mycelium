@@ -54,5 +54,5 @@ attributes** where the tuple space routes by lane position. WS-G G3, PRs #95–#
   v1 still read); completions told by another primary go through `discard`, so they are in the log; a joined mirror's
   facts the primary *may* have completed stay unvouched, as ER6 decided, and only what it certainly never had is sent.
 - **Gates:** `cargo test -p mycelium-blackboard --features gateway` (+ clippy); `microgrid`
-  example + CI smoke; cross-node `tests/board_failover.rs`, `tests/two_primaries.rs`; gateway `POST /gateway/bb/*` +
+  example + CI smoke; cross-node `tests/board_failover.rs`, `tests/board_two_primaries.rs`; gateway `POST /gateway/bb/*` +
   `GET /gateway/bb/depth`; py/ts SDKs.
