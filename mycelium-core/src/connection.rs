@@ -393,8 +393,8 @@ fn certificate_record_proves_itself(ctx: &CoreCtx, rest: &str, der: &[u8]) -> bo
     hex == key_hex && id.node_uris.contains(&crate::tls::node_uri(&node)) && tls.verify_member_cert(der)
 }
 
-/// Note a certificate record just applied, when it proves itself and its key is not trusted yet: the next signed frame, on
-/// any connection, waits until it is judged ([`judge_noted_records`]).
+/// Note a certificate record just applied, when it proves itself and its key is not trusted yet: the reader judges it
+/// before it reads on ([`judge_noted_records`]).
 #[cfg(feature = "tls")]
 fn note_certificate_record(ctx: &CoreCtx, key: &str, der: &[u8]) {
     let Some(rest) = key.strip_prefix(crate::signal::kv_ns::IDENTITY_CERT) else { return };
@@ -408,9 +408,10 @@ fn note_certificate_record(ctx: &CoreCtx, key: &str, der: &[u8]) {
     }
 }
 
-/// Judge the certificate records connections have applied since the last judging, before a signed frame is checked: the
-/// identity watcher judges them too, a moment later, and a frame right behind its signer's record would be refused in that
-/// moment, never to be sent again. Once for each such record; a frame waits at most a second for a judging that another
+/// Judge the certificate records connections have applied since the last judging: right after one is applied, so whatever
+/// its sender sent behind it — a signed write, a call, a vote — finds the key trusted, and again before a signed write is
+/// checked, for a record another connection is applying. The identity watcher judges them too, a moment later, and what is
+/// refused in that moment is not sent again. Once for each such record; a frame waits at most a second for a judging that another
 /// thread runs, and is then checked against what is known.
 #[cfg(feature = "tls")]
 async fn judge_noted_records(ctx: &CoreCtx) {
@@ -1053,6 +1054,8 @@ pub async fn handle_connection(
                     #[cfg(feature = "tls")]
                     note_certificate_record(&task_ctx, &update.key, &update.value);
                 }
+                #[cfg(feature = "tls")]
+                judge_noted_records(&task_ctx).await;
                 #[cfg(feature = "metrics")]
                 metrics::counter!("gossip_anti_entropy_rounds_total").increment(1);
             }
@@ -1275,7 +1278,10 @@ pub async fn handle_connection(
                 #[cfg(feature = "metrics")]
                 metrics::counter!("gossip_messages_received_total").increment(1);
                 #[cfg(feature = "tls")]
-                note_certificate_record(&task_ctx, &update.key, &update.value);
+                {
+                    note_certificate_record(&task_ctx, &update.key, &update.value);
+                    judge_noted_records(&task_ctx).await;
+                }
 
                 // Push-based boundary sync: if the received key is grp/{group}/{this_node},
                 // update the boundary immediately rather than waiting for the GC-tick reconcile.
@@ -1413,7 +1419,9 @@ pub async fn handle_connection(
                                         );
                                     }
                                 } else if signed_by.is_some() {
-                                    seen.forget(update.nonce);
+                                    if pub_key_set.is_empty() {
+                                        seen.forget(update.nonce);
+                                    }
                                     if let Some(suppressed) = unjudged_warn.admit(crate::sim_seam::mono_now_ns(), WARN_EVERY_NS) {
                                         warn!(
                                             "SignedData from {} (signer={:#x}, key {}) is signed by a key whose certificate record this node has not judged, dropping (identity not yet received; {} more suppressed since the last warning)",

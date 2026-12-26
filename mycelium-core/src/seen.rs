@@ -71,7 +71,7 @@ impl ShardedSeen {
 
     /// Forget `nonce`: the frame it marked was refused only because this node has not judged its signer's certificate
     /// record yet, so a later copy of that frame, by another path, is one to look at again and no duplicate. Never for a
-    /// frame whose signature failed.
+    /// frame whose signature failed, nor for a signer this node trusts under another key.
     #[cfg(feature = "tls")]
     pub fn forget(&self, nonce: u64) {
         self.shard(nonce).pin().remove(&nonce);

@@ -304,14 +304,14 @@ nobody has met. Audit verification still reads the history set.
   self-signature: webpki checks none of a root's own fields.
 - **`roots_close_legacy` is true for every root that passes**, so `CoreCtx::trusted_keys` never reads `peer_keys` on a node with
   `[tls]`. `peer_keys` feeds the history set and names a signer by its hash, nothing else.
-- **The handshake teaches no key for records.** A node's own certificate record is the first frame on each data connection it
-  makes (`revocation::own_certificate_frame`, through `NodeTls::own_record`), and a reader judges a record it has just applied
-  before it checks the next signed frame (`connection::judge_noted_records`). **Both halves are needed**: a frame refused for an
+- **The handshake teaches no key for records.** A node's own certificate record is the first frame on each connection it
+  makes, control lanes included (`revocation::own_certificate_frame`, through `NodeTls::own_record`), and a reader judges a record it has just applied
+  before it reads on (`connection::judge_noted_records`). **Both halves are needed**: a frame refused for an
   unknown signer is not sent again and comes only with the next state pull, 30 s at the defaults, and a record judged by the
   identity watcher alone loses to the frame right behind it. The record goes to that peer alone (`ttl` 1), so a reconnect floods
   nothing, under a nonce from the OS, so nobody can use it first. A frame refused for an unknown signer is un-marked in the seen
-  set (`ShardedSeen::forget`), so a copy by a second path is taken; one whose signature fails stays marked. **A control lane
-  does not send the record**: a vote from a node its peer has not judged is dropped, as before, and the ballot retries.
+  set (`ShardedSeen::forget`), so a copy by a second path is taken; one whose signature fails stays marked. A lane needs
+  the record as well: a call can leave on one before any data connection is up, and was refused `unknown_signer`.
 - **Not trusted is not revoked.** `CoreCtx::is_key_revoked` is the only thing to report as revoked: a key without standing is one
   whose certificate record is not judged yet, as every key is at first contact and after a rotation. A healthy pair counted
   `kv_revoked_key_refused` while the two were read as one.

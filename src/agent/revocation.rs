@@ -660,6 +660,9 @@ pub(crate) struct IdentityLedger {
     /// A test's plant, run at the start of every fold (the livelock test slows the fold with it).
     #[cfg(test)]
     pub(crate) fold_plant: arc_swap::ArcSwapOption<Box<dyn Fn() + Send + Sync>>,
+    /// A test's plant: this node's connections do not begin with its certificate record ([`own_certificate_frame`]).
+    #[cfg(test)]
+    pub(crate) withhold_record: std::sync::atomic::AtomicBool,
     /// Certificate records whose issuance was past `wall_now_ms` plus the skew bound when judged.
     pub(crate) cert_future: AtomicU64,
     /// Records skipped because a per-node or per-key cap was full.
@@ -1893,12 +1896,16 @@ pub(crate) fn publish_own_certificate(ctx: &TaskCtx, tls: &mycelium_core::tls::N
 /// trusts this node's key by that record alone, never by the handshake, and a signed frame that came before it would be
 /// refused and not sent again: it would wait for the peer's next state pull, a window of
 /// `health_check_interval_secs × peer_eviction_intervals` (30 s at the defaults). The peer judges the record before it reads
-/// the next signed frame (`connection::judge_noted_records`).
+/// on (`connection::judge_noted_records`).
 ///
 /// The frame is the store's own entry, unsigned as the record always leaves (it proves itself). It goes to that peer and no
 /// further, so a reconnect floods nothing, and under a nonce drawn from the operating system: a peer drops a frame whose
 /// nonce it has seen, so one a member could work out it could also use first.
 pub(crate) fn own_certificate_frame(ctx: &TaskCtx) -> Option<bytes::Bytes> {
+    #[cfg(test)]
+    if ctx.identity_ledger.withhold_record.load(Ordering::SeqCst) {
+        return None;
+    }
     let tls = ctx.tls.get()?;
     let path = cert_record_key(&ctx.node_id, &tls.verifying_key_bytes());
     let (value, timestamp) = ctx.kv_state.store.pin().get(path.as_str()).and_then(|e| e.data.clone().map(|d| (d, e.timestamp)))?;

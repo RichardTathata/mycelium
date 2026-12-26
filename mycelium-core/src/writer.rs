@@ -634,9 +634,10 @@ pub async fn run_peer_writer(
                         session = gs.peer_cert_der().map(|der| (judged_at, der));
                     }
                     // This node's certificate record goes first: the peer trusts this node's key by it alone, and refuses
-                    // every signed frame that comes before it.
+                    // every signed frame, vote and call that comes before it. On a control lane too: a call can leave on one
+                    // before any data connection is up.
                     #[cfg(feature = "tls")]
-                    if lane.is_none() {
+                    {
                         own_record = tls.as_ref().and_then(|t| t.own_record());
                     }
                     // 16 KB buffer coalesces a full burst of small gossip frames into

@@ -801,7 +801,7 @@ async fn retain_trusted_with_an_empty_standing_and_legacy_closed_keeps_nothing()
     #[cfg(feature = "compliance")]
     {
         let members = super::knowledge_keys::member_keys_of(ctx);
-        assert!(members.get(&l).is_some_and(|m| m.revoked.contains(&kl)), "the knowledge layer reads it as not trusted");
+        assert!(members.get(&l).is_none_or(|m| m.retained.is_empty() && m.revoked.is_empty()), "the knowledge layer does not offer it, and does not call it revoked");
     }
 }
 
