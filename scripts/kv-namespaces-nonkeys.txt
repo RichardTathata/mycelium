@@ -99,3 +99,4 @@ group/join            # sig.rs RESERVED_DOMAIN_NAMES: a domain name set aside
 catalogue/withdrawal  # sig.rs RESERVED_DOMAIN_NAMES: a domain name set aside
 operator/setting      # sig.rs RESERVED_DOMAIN_NAMES: a domain name set aside
 app/{}                # sig.rs AppName::domain: the domain name of an application's own records
+mycelium.client/1     # tls.rs CLIENT_FILE_SCHEMA: the schema of the public file beside a client's key

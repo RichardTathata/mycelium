@@ -328,10 +328,9 @@ fn split_sealed(v: &[u8]) -> Option<(&[u8], &[u8])> {
 ///
 /// The frame's `sender` plays no part — it is whatever the writer put there, which is what the first
 /// cut trusted. Everything else in the identity family (a bare `sys/identity/{n}`, a proof alone,
-/// garbage in the sealed slot, any tombstone) is [`IdentityFrame::Other`]. **Still trust on first
-/// use:** the first record a node sees for `n`, with nothing held or stored for it, is accepted on its
-/// own proof — what `require_identity_proofs` cannot close either (first sighting has nothing to chain
-/// to); the CA anchor of a direct connection is what does.
+/// garbage in the sealed slot, any tombstone) is [`IdentityFrame::Other`]. **Never trust on first
+/// use:** a record for a node with no judged certificate record is [`IdentityFrame::Other`] too (3.0; the legacy class is
+/// closed for every CA, [`crate::tls::roots_close_legacy`]). A node is first known by its certificate record.
 #[cfg(feature = "tls")]
 fn self_authenticating_identity(ctx: &CoreCtx, update: &GossipUpdate) -> IdentityFrame {
     use crate::signal::kv_ns;
@@ -353,7 +352,10 @@ fn self_authenticating_identity(ctx: &CoreCtx, update: &GossipUpdate) -> Identit
     // Post-360 plan row Q: a key `n` has revoked proves nothing for `n`, first sighting or not; and
     // for a node a certificate record anchors, a key without standing proves nothing either.
     if ctx.key_standing.is_distrusted(&node, &signer) || ctx.removed.is_key_removed(&signer) {
-        return IdentityFrame::Revoked;
+        // No standing at all is not a revocation: this node has not judged a certificate of `n` yet, and until it has,
+        // the record is an unsigned frame like any other.
+        let unjudged = ctx.key_standing.get(&node).is_none_or(|s| s.anchored.is_none() && !s.revoked.contains(&signer));
+        return if unjudged && !ctx.removed.is_key_removed(&signer) { IdentityFrame::Other } else { IdentityFrame::Revoked };
     }
     let gossiped = ctx.peer_keys.pin().get(&node).cloned().unwrap_or_default();
     let anchored = ctx.peer_anchor_keys.pin().get(&node).cloned().unwrap_or_default();

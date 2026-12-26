@@ -108,8 +108,8 @@ pub struct NodeStanding {
 #[derive(Default)]
 pub struct KeyStanding {
     by_node: papaya::HashMap<NodeId, std::sync::Arc<NodeStanding>>,
-    /// **No legacy class** (identity-and-lifecycle I2, R1; the maintainer's decision of 2026-11-12): set when every root
-    /// this node trusts is generation 1 or later — computed by `NodeTls` whenever the root set is built, at start and at
+    /// **No legacy class** (identity-and-lifecycle I2, R1; 3.0): set when every root this node trusts is a 3.0 CA, so on
+    /// every node that has started with `[tls]` — computed by `NodeTls` whenever the root set is built, at start and at
     /// each change of roots, never from `succession/`. While it is set, a node with no standing, or with
     /// `anchored: None`, has no trusted key ([`Self::is_distrusted`] is true for every key of it). Stored `Release`,
     /// loaded `Acquire`. Lock-free: no lock-order row.
@@ -123,11 +123,11 @@ pub struct KeyStanding {
     /// no verifier is given a new handle. **Detection, not prevention**: the refusal is unchanged. Handshakes, not
     /// peers: a removed member that keeps redialling counts once a dial. Both sides: a peer dialling in and a peer this
     /// node (or its bulk fetch) dials. `GET /stats` `mesh_handshakes_refused` (+ `_by_reason`).
-    handshake_refusals: [std::sync::atomic::AtomicU64; 6],
+    handshake_refusals: [std::sync::atomic::AtomicU64; 7],
 }
 
 // One counter per reason: a reason added to `HandshakeRefusal::ALL` without one fails the build here.
-const _: () = assert!(crate::bounds::HandshakeRefusal::ALL.len() == 6);
+const _: () = assert!(crate::bounds::HandshakeRefusal::ALL.len() == 7);
 
 impl std::fmt::Debug for KeyStanding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -229,7 +229,7 @@ impl KeyStanding {
         self.judged_under_plus1.load(std::sync::atomic::Ordering::Acquire).checked_sub(1)
     }
 
-    /// Whether this node has no legacy class (I2, R1): every root it trusts is generation 1 or later.
+    /// Whether this node has no legacy class (I2, R1; 3.0): every root it trusts is a 3.0 CA.
     pub fn legacy_closed(&self) -> bool {
         self.legacy_closed.load(std::sync::atomic::Ordering::Acquire)
     }

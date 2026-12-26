@@ -5,7 +5,8 @@
 //! **The goldens.** A golden is the document itself. Where a value differs from run to run, the golden says how:
 //! `${CA}`, `${OUT}` and `${GATEWAY}` inside a string are replaced by this run's CA directory, output directory and
 //! gateway URL before the string is compared exactly; `"<sha256>"` is 64 lowercase hex characters (a fingerprint of a
-//! freshly generated key, cross-checked against `tls pin` by the test); `"<contains:TEXT>"` is a string holding `TEXT`.
+//! freshly generated key, cross-checked against `tls pin` by the test); `"<contains:TEXT>"` is a string holding `TEXT`;
+//! `"<days>"` is a whole number of days above 0.
 //! Every other value, and every object's set of keys and every array's length, must be equal: a key added, dropped or
 //! renamed fails here before it surprises a reader.
 #![cfg(feature = "cli")]
@@ -39,6 +40,10 @@ type Vars<'a> = &'a [(&'a str, &'a str)];
 /// Compare `got` with `want` as the module doc describes, naming the first difference by its JSON pointer.
 fn matches(want: &Value, got: &Value, at: &str, vars: Vars<'_>) -> Result<(), String> {
     match (want, got) {
+        (Value::String(w), _) if w == "<days>" => match got.as_i64() {
+            Some(1..) => Ok(()),
+            _ => Err(format!("{at}: {got} is not a number of days to come")),
+        },
         (Value::String(w), _) if w.starts_with('<') && w.ends_with('>') => {
             let g = got.as_str().ok_or_else(|| format!("{at}: want a string for {w}, got {got}"))?;
             let ok = match w.as_str() {
@@ -163,10 +168,11 @@ mod tls {
         }
     }
 
-    /// Each private key file in `dirs`, as hex: its whole PKCS#8 DER, its 32-byte Ed25519 seed and the raw public key
-    /// it derives — the 64-hex values a leaked key would print as (#767's review, L3).
+    /// Each private key file in `dirs`, as hex: every block of it whole, its Ed25519 seed and the raw public key that
+    /// derives — the values a leaked key would print as (#767's review, L3).
     fn key_hexes(dirs: &[&Path]) -> Vec<String> {
         use base64::Engine as _;
+        use ed25519_dalek::pkcs8::DecodePrivateKey as _;
         let mut out = Vec::new();
         for dir in dirs {
             for entry in std::fs::read_dir(dir).unwrap() {
@@ -175,11 +181,15 @@ mod tls {
                 if !text.contains("PRIVATE KEY-----") {
                     continue;
                 }
-                let b64: String = text.lines().filter(|l| !l.starts_with("-----")).collect();
-                let der = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
-                let seed: [u8; 32] = der[der.len() - 32..].try_into().unwrap();
-                let public = ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key().to_bytes();
-                out.extend([hex(&der), hex(&seed), hex(&public)]);
+                for block in text.split("-----BEGIN ").skip(1) {
+                    let b64: String = block.lines().skip(1).take_while(|l| !l.starts_with("-----")).collect();
+                    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+                    if block.starts_with("PRIVATE KEY") {
+                        let key = ed25519_dalek::SigningKey::from_pkcs8_der(&bytes).unwrap();
+                        out.extend([hex(&key.to_bytes()), hex(&key.verifying_key().to_bytes())]);
+                    }
+                    out.push(hex(&bytes));
+                }
             }
         }
         assert!(!out.is_empty(), "the directories hold the keys just written");
@@ -193,7 +203,11 @@ mod tls {
         assert!(!raw.contains("-----BEGIN") && !raw.contains("PRIVATE KEY"), "a PEM block in the output:\n{raw}");
         for dir in dirs {
             for entry in std::fs::read_dir(dir).unwrap() {
-                let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+                let path = entry.unwrap().path();
+                if path.extension().is_some_and(|e| e == "json") {
+                    continue; // the public file beside a client's key
+                }
+                let text = std::fs::read_to_string(path).unwrap();
                 for line in text.lines().filter(|l| !l.starts_with("-----") && l.len() >= 16) {
                     assert!(!raw.contains(line), "a line of a written file is in the output: {line}");
                 }
@@ -235,6 +249,10 @@ mod tls {
         assert_eq!(node["ca_spki_sha256"], minted["spki_sha256"], "the CA the node was issued under");
         // `--format` before the subcommand's own flags, too.
         let client = check(&["tls", "--format", "json", "issue", "--ca-dir", &ca_s, "--client", "svc", "--issuer", "fleet", "--out", &out_s], "tls-issue-client.json", &["svc", "fleet", "token:fleet/svc"]);
+        // The public file a client reads its fleet from: what the command said, and nothing else.
+        let about: Value = serde_json::from_str(&std::fs::read_to_string(client["client_file"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(about, serde_json::json!({ "schema": "mycelium.client/1", "principal": "token:fleet/svc", "fleet_id": minted["fleet_id"] }));
+        assert_eq!(node["fleet_id"], minted["fleet_id"], "one fleet, the CA's");
         let cert = node["cert"].as_str().unwrap().to_string();
         let pinned = check(&["tls", "pin", &cert, "--format", "json"], "tls-pin.json", &[]);
         assert_eq!(pinned["spki_sha256"], node["spki_sha256"], "issue's fingerprint is the pin");
@@ -280,6 +298,33 @@ mod tls {
         assert_eq!(again.status.code(), Some(2), "a CA commits once");
         assert!(again.stdout.is_empty(), "no document for a refusal: {}", stdout(&again));
         let _ = (std::fs::remove_dir_all(&ca), std::fs::remove_dir_all(&out), std::fs::remove_dir_all(format!("{out_s}-2")));
+    }
+
+    /// **`tls show --format json` matches its golden** over a CA and what it issued, and names no secret; a directory
+    /// holding a 2.x file exits 1 with the file listed and why, and a path that is not there is exit 2 with no document.
+    #[test]
+    fn tls_show_as_json_matches_its_golden_and_a_2x_file_exits_1() {
+        let dir = scratch("show");
+        let dir_s = dir.display().to_string();
+        assert!(run(&["tls", "ca", "--out", &dir_s]).status.success());
+        assert!(run(&["tls", "issue", "--ca-dir", &dir_s, "--node", "127.0.0.1:7973", "--out", &dir_s]).status.success());
+        assert!(run(&["tls", "issue", "--ca-dir", &dir_s, "--client", "svc", "--issuer", "fleet", "--out", &dir_s]).status.success());
+        let o = run(&["tls", "show", &dir_s, "--format", "json"]);
+        assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+        let raw = stdout(&o);
+        let doc: Value = serde_json::from_str(&raw).unwrap_or_else(|e| panic!("not one JSON document ({e}):\n{raw}"));
+        assert_golden("tls-show.json", &doc, &[("CA", &dir_s)]);
+        let fleet = doc["files"][2]["fleet_id"].as_str().unwrap();
+        let named = format!("Mycelium fleet {} CA generation 0", &fleet[..16]);
+        assert_no_secrets(&doc, &raw, &[dir.as_path()], &["show", "key", "client_key", "127.0.0.1:7973", "token:fleet/svc", &named]);
+
+        std::fs::write(dir.join("ca-cert.pem"), include_str!("../mycelium-core/tests/fixtures/certs/2x/fleet/ca-cert.pem")).unwrap();
+        let old = run(&["tls", "show", &format!("{dir_s}/ca-cert.pem")]);
+        assert_eq!(old.status.code(), Some(1), "a 2.x CA");
+        assert!(stdout(&old).contains("REFUSED") && stdout(&old).contains("not made for Mycelium 3.0"), "{}", stdout(&old));
+        let absent = run(&["tls", "show", &format!("{dir_s}/nothing.pem"), "--format", "json"]);
+        assert_eq!((absent.status.code(), absent.stdout.is_empty()), (Some(2), true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **`tls issue --consent --format json` matches its golden** (identity-and-lifecycle I7, `kind: "consent"`; #800's

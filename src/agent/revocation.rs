@@ -1889,6 +1889,32 @@ pub(crate) fn publish_own_certificate(ctx: &TaskCtx, tls: &mycelium_core::tls::N
     }
 }
 
+/// **Hand a peer this node has just connected to its own certificate record**, on that connection's queue. A peer trusts
+/// this node's key by that record alone, never by the handshake, and would otherwise wait for its next state sync — up
+/// to a health interval in which it refuses every write this node signs. The frame is the store's own entry, unsigned as
+/// the record always leaves (it proves itself), under one nonce for the record's life: a peer that has seen it drops the
+/// copy, and one that has not passes it on, so a reconnect floods nothing. Best effort: a full queue leaves it to the sync.
+pub(crate) fn hand_own_certificate(ctx: &TaskCtx, writers: &papaya::HashMap<NodeId, mycelium_core::writer::WriterEntry>, peer: &NodeId) {
+    let Some(tls) = ctx.tls.get() else { return };
+    let Some(tx) = writers.pin().get(peer).map(|w| w.tx.clone()) else { return };
+    let path = cert_record_key(&ctx.node_id, &tls.verifying_key_bytes());
+    let Some((value, timestamp)) = ctx.kv_state.store.pin().get(path.as_str()).and_then(|e| e.data.clone().map(|d| (d, e.timestamp))) else { return };
+    let digest = mycelium_core::tls::sha256(&[path.as_bytes(), &timestamp.to_le_bytes()].concat());
+    let mut nonce = [0u8; 8];
+    nonce.copy_from_slice(&digest[..8]);
+    let update = crate::framing::GossipUpdate {
+        nonce: u64::from_le_bytes(nonce),
+        sender: ctx.node_id.id_hash(),
+        ttl: ctx.default_ttl,
+        is_tombstone: false,
+        timestamp,
+        key: Arc::from(path),
+        value,
+    };
+    // signed-dispatch: allow (a certificate record proves itself, and leaves unsigned from every door)
+    let _ = tx.try_send_counted("writer/certificate", mycelium_core::codec::wire_to_bytes(&crate::framing::WireMessage::Data(update)));
+}
+
 /// At start: take up this node's own revocations — its v2 records, and each v1 record (at the old
 /// path) it can show it wrote, re-issued as v2 under its current, anchored key — so they count at
 /// upgraded peers. Never one revoking the key it signs with.

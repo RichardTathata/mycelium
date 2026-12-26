@@ -45,6 +45,8 @@
 7 mycelium-core/src/tls.rs mycelium_core::tls::verify_consent_p256
 1 mycelium-core/src/tls.rs ring::signature::EcdsaKeyPair::sign
 1 mycelium-core/src/tls.rs ring::signature::UnparsedPublicKey::verify
+1 mycelium-core/src/tls/cert_golden_tests.rs mycelium_core::tls::sign_bytes
+1 mycelium-core/src/tls/fleet_profile.rs mycelium_core::tls::verify_bytes
 1 mycelium-py/src/mycelium/a2a.py .sign()
 4 mycelium-py/src/mycelium/client_sig.py .sign()
 1 mycelium-py/src/mycelium/client_sig.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey
@@ -101,6 +103,7 @@
 4 src/agent/exchanged_token_tests.rs jsonwebtoken::encode
 1 src/agent/fault_probes.rs ed25519_dalek::Signer::sign
 1 src/agent/fault_probes.rs mycelium_core::tls::sign_bytes
+1 src/agent/fleet_profile_tests.rs mycelium_core::tls::sign_bytes
 16 src/agent/gateway_authority.rs mycelium_core::tls::sign_bytes
 5 src/agent/gateway_caller.rs mycelium_core::tls::sign_bytes
 4 src/agent/gateway_caller.rs mycelium_core::tls::verify_bytes
