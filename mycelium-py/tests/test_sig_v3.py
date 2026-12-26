@@ -1,7 +1,11 @@
 """The signing envelope's golden vectors (``tests/fixtures/sig-v3/``, ``docs/reference/signatures.md``): the signed
 bytes rebuilt in Python from their fields, OpenSSL's signatures checked, and every changed vector refused by the name it
 states. The Rust and TypeScript tests read the same files. The SDK has no public function for this form yet; the
-builder below is the test's own."""
+builder and the verifier below are the test's own.
+
+A library's ordinary Ed25519 ``verify`` accepts signatures Mycelium refuses, so ``ed25519_holds`` makes the other checks
+of the reference itself. One it does not make: a key with a part of small order (``mixed_order``) needs curve arithmetic,
+and only the Rust test refuses those."""
 
 from __future__ import annotations
 
@@ -16,6 +20,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
 
 VECTORS = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "sig-v3"
@@ -31,6 +36,26 @@ def signed_bytes(suite: int, domain: str, scope_kind: int, scope_id: bytes, key:
     name = domain.encode("ascii")
     head = b"mycelium/sig/v3\0" + bytes([suite, len(name)]) + name + bytes([scope_kind]) + scope_id + key
     return head + struct.pack("<Q", len(payload)) + payload
+
+
+P, L = 2**255 - 19, 2**252 + 27742317777372353535851937790883648493
+P256_N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+KEYS = json.loads((VECTORS / "refused-keys" / "ed25519.json").read_text())
+SMALL_ORDER = {bytes.fromhex(k["key_hex"]) for k in KEYS["refused"] if k["expect"] == "small_order"}
+
+
+def ed25519_key_refusal(key: bytes) -> str | None:
+    y, sign = int.from_bytes(key, "little") & (1 << 255) - 1, key[31] >> 7
+    if y >= P or (sign and y in (1, P - 1)):
+        return "encoding"
+    return "small_order" if key in SMALL_ORDER else None
+
+
+def ed25519_holds(key: bytes, sig: bytes, message: bytes) -> bool:
+    """The library's check, and those it leaves out: a sound key, ``S`` below the order, an ``R`` not of small order."""
+    if ed25519_key_refusal(key) or sig[:32] in SMALL_ORDER or int.from_bytes(sig[32:], "little") >= L:
+        return False
+    return holds(Ed25519PublicKey.from_public_bytes(key).verify, sig, message)
 
 
 def holds(verify, *args) -> bool:
@@ -60,18 +85,24 @@ def refusal(suite: int, message_for, public: bytes, carried: bytes) -> str | Non
         return "key_hint"
     message = message_for(key)
     if suite == P256:
+        try:
+            _, s = decode_dss_signature(sig)
+        except ValueError:
+            return "signature"
+        if s > P256_N // 2:
+            return "p256_high_s"
         point = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), public)
         return None if holds(point.verify, sig, message, ec.ECDSA(hashes.SHA256())) else "signature"
-    ed = Ed25519PublicKey.from_public_bytes(public[:32])
+    ed = public[:32]
     if suite == ED25519:
-        return None if holds(ed.verify, sig, message) else "signature"
-    first = holds(ed.verify, sig[:64], message)
+        return None if ed25519_holds(ed, sig, message) else "signature"
+    first = ed25519_holds(ed, sig[:64], message)
     second = holds(MLDSA65PublicKey.from_public_bytes(public[32:]).verify, sig[64:], message)
     if first and second:
         return None
     if first != second:
         return "pair_ml_dsa_half" if first else "pair_ed25519_half"
-    return "pair_halves_swapped" if holds(ed.verify, sig[3309:], message) else "signature"
+    return "pair_halves_swapped" if ed25519_holds(ed, sig[3309:], message) else "signature"
 
 
 def check(file: dict, payload: bytes, carried: bytes, **changed) -> str | None:
@@ -117,3 +148,11 @@ def test_every_changed_vector_is_refused_by_name(domain):
             bytes.fromhex(p["hex"]) if "hex" in p else carried[p.get("of", 0)][p["at"] : p["at"] + p["len"]] for p in pieces
         )
         assert check(file, payload, changed, **{k: case[k] for k in ("domain", "scope_id_hex") if k in case}) == case["expect"], case["name"]
+
+
+def test_a_key_that_is_not_sound_is_refused_by_name():
+    assert ed25519_key_refusal(bytes.fromhex(KEYS["accepted_hex"])) is None
+    checked = [k for k in KEYS["refused"] if k["expect"] != "mixed_order"]
+    assert len(SMALL_ORDER) == 8 and len(checked) == 13
+    for case in checked:
+        assert ed25519_key_refusal(bytes.fromhex(case["key_hex"])) == case["expect"], case["name"]

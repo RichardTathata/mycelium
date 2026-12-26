@@ -503,9 +503,6 @@ mod tests {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
     }
 
-    /// **A software consent key signs what the one P-256 verifier reads** (I7, P7; exit 6's key half): generated
-    /// here, its signature verifies under its own point and under no other key or message; the SPKI PEM it exports is
-    /// the point the issuer reads.
     /// A key that signs what it is handed signs nothing that begins as the signing envelope does, of any version.
     #[test]
     fn the_signing_envelopes_bytes_are_refused() {
@@ -514,8 +511,13 @@ mod tests {
             assert_eq!(key.sign(msg).expect_err("nothing is signed").code(), "consent_key_envelope");
         }
         assert!(key.sign(b"mycelium/sig").is_ok());
+        // …and the test build's own signer over raw bytes.
+        assert_eq!(crate::tls::sign_consent_p256_in_test_build(&key.pkcs8, b"mycelium/sig/v3\0"), None);
     }
 
+    /// **A software consent key signs what the one P-256 verifier reads** (I7, P7; exit 6's key half): generated
+    /// here, its signature verifies under its own point and under no other key or message; the SPKI PEM it exports is
+    /// the point the issuer reads.
     #[test]
     fn a_software_consent_key_signs_what_the_one_verifier_reads() {
         let key = SoftwareConsentKey::generate().expect("generated in a test build");

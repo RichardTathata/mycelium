@@ -91,6 +91,40 @@
    "expect": "signature"
   },
   {
+   "name": "S + L for S",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    },
+    {
+     "hex": "f665e4e0fe55d1e719a4ddd659c1948c6fd7d17b680c938ff998996299c94d7156ce63c8435e54950245051c98fd29cac754a4a50e53c44e2c1fb8d1fe2b7718"
+    },
+    {
+     "at": 73,
+     "len": 3309
+    }
+   ],
+   "expect": "pair_ed25519_half"
+  },
+  {
+   "name": "an R of small order",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    },
+    {
+     "hex": "01000000000000000000000000000000000000000000000000000000000000009583fdce17905b9b20d5419c0e7cd72c9ff68c4e5335fba4a11fcd9eeed56b06"
+    },
+    {
+     "at": 73,
+     "len": 3309
+    }
+   ],
+   "expect": "pair_ed25519_half"
+  },
+  {
    "name": "the Ed25519 half alone",
    "carried": [
     {

@@ -143,6 +143,160 @@ fn the_bytes_the_keys_and_the_signatures_are_the_vectors() {
     }
 }
 
+/// The public functions, not the table behind them, against OpenSSL's signatures: one domain of each scope kind, an
+/// application's, the ECDSA one and a pair. A door that wrote another scope would still agree with itself.
+#[test]
+fn the_public_doors_make_and_accept_the_vectors() {
+    type Sign<'a> = Box<dyn Fn(&SecretKey, &[u8]) -> Signature + 'a>;
+    type Verify<'a> = Box<dyn Fn(&[PublicKey], &[u8], &Signature) -> bool + 'a>;
+    fn doors<S: Scope>(d: &'static Domain<S>, id: S::Id) -> (Sign<'static>, Verify<'static>)
+    where
+        S::Id: 'static,
+    {
+        (Box::new(move |k, p| sign(d, id, k, p).unwrap()), Box::new(move |k, p, s| verify(d, id, k, p, s).is_ok()))
+    }
+    let app = AppName::new("example.note-1").unwrap();
+    let fleet = FleetId::from_bytes(id32(&vector_file("identity__role")["scope_id_hex"])).unwrap();
+    let cases: Vec<(&str, (Sign, Verify))> = vec![
+        ("identity__role", doors(&domain::IDENTITY_ROLE, fleet)),
+        ("facts__document", doors(&domain::FACTS_DOCUMENT, OriginFleet(fleet))),
+        ("federation__call", doors(&domain::FEDERATION_CALL, ())),
+        ("grant__decision-consent", doors(&domain::GRANT_DECISION_CONSENT, fleet)),
+        ("audit__checkpoint", doors(&domain::AUDIT_CHECKPOINT, fleet)),
+        ("catalogue__entry", doors(&domain::CATALOGUE_ENTRY, ())),
+        ("app__example.note-1", (
+            Box::new(|k, p| sign_app(fleet, &app, k, p).unwrap()),
+            Box::new(|k, p, s| verify_app(fleet, &app, k, p, s).is_ok()),
+        )),
+    ];
+    for (stem, (sign, verify)) in &cases {
+        let file = vector_file(stem);
+        let secret = |half: &str| -> [u8; 32] { id32(&file["secret_hex"][half]) };
+        let key = match file["suite"].as_u64().unwrap() {
+            1 => ed_key(secret("ed25519")),
+            2 => p256_key(),
+            _ => pair_key(secret("ed25519"), secret("ml-dsa-65")),
+        };
+        let keys = [PublicKey::from_bytes(key.public().suite(), &unb64(&file["public_key"])).unwrap()];
+        for vector in file["vectors"].as_array().unwrap() {
+            let payload = unhex(vector["payload_hex"].as_str().unwrap());
+            let theirs = Signature::from_base64(vector["signature"].as_str().unwrap()).unwrap();
+            assert!(verify(&keys, &payload, &theirs), "{stem}: OpenSSL's");
+            let ours = sign(&key, &payload);
+            assert!(verify(&keys, &payload, &ours), "{stem}: ours");
+            match key.public().suite() {
+                Suite::Ed25519 => assert_eq!(ours.to_base64(), theirs.to_base64(), "{stem}: the whole signature"),
+                Suite::Pair => assert_eq!(ours.to_bytes()[..HEADER + ED25519_SIG], theirs.to_bytes()[..HEADER + ED25519_SIG], "{stem}"),
+                Suite::P256 => assert_eq!(ours.to_bytes()[..HEADER], theirs.to_bytes()[..HEADER], "{stem}"),
+            }
+        }
+    }
+}
+
+/// The vectors of an `R` of small order are what a lax verifier accepts; ours is not one.
+#[test]
+fn a_lax_verifier_accepts_the_small_order_r_that_is_refused_here() {
+    let file = vector_file("identity__role");
+    let case = file["cases"].as_array().unwrap().iter().find(|c| c["name"] == "an R of small order").unwrap();
+    let sig = unhex(case["carried"][1]["hex"].as_str().unwrap());
+    let message = unhex(file["vectors"][0]["signed_bytes_hex"].as_str().unwrap());
+    let key = unb64(&file["public_key"]);
+    let honest = VerifyingKey::from_bytes(key.as_slice().try_into().unwrap()).unwrap();
+    #[allow(clippy::disallowed_methods)] // shows what the strict rule refuses
+    let lax = ed25519_dalek::Verifier::verify(&honest, &message, &ed25519_dalek::Signature::from_slice(&sig).unwrap());
+    assert!(lax.is_ok());
+    assert!(!ed25519_verify(&key, &message, &sig));
+}
+
+#[test]
+fn every_refused_key_of_the_vectors_is_refused_by_name_alone_and_in_a_pair() {
+    let file = vector_file("refused-keys/ed25519");
+    let read = |key: &[u8]| {
+        let alone = PublicKey::from_bytes(Suite::Ed25519, key).map(|_| ()).map_err(KeyRefused::code);
+        let pair = PublicKey::from_bytes(Suite::Pair, &[key, &[1; ML_DSA_65_KEY]].concat()).map(|_| ()).map_err(KeyRefused::code);
+        assert_eq!(alone, pair);
+        alone
+    };
+    assert_eq!(read(&unhex(file["accepted_hex"].as_str().unwrap())), Ok(()));
+    for case in file["refused"].as_array().unwrap() {
+        assert_eq!(read(&unhex(case["key_hex"].as_str().unwrap())), Err(case["expect"].as_str().unwrap()), "{}", case["name"]);
+    }
+}
+
+/// ECDSA signs with either `s` or `n - s`. Only the low one is made, and only the low one is read.
+#[test]
+fn our_p256_signatures_have_the_low_s() {
+    let key = p256_key();
+    for n in 0..64u8 {
+        let signed = sign(&domain::GRANT_DECISION_CONSENT, fleet(1), &key, &[n]).unwrap();
+        let s = &signed.bytes[signed.bytes.len() - 32..];
+        let length = signed.bytes[signed.bytes[3] as usize + 5];
+        assert!(length < 32 || (length == 32 && s < &unhex("7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a9")[..]), "{}", hex(&signed.bytes));
+    }
+}
+
+/// The line between the two values of `s`, exactly: half the order is low, and one more is the other of the same pair.
+#[test]
+fn half_the_order_is_the_highest_low_s() {
+    let mut above = P256_HALF_ORDER;
+    above[31] += 1;
+    assert!(!p256_is_high(&P256_HALF_ORDER) && p256_is_high(&above));
+    assert_eq!((p256_negate(&above), p256_negate(&P256_HALF_ORDER)), (P256_HALF_ORDER, above));
+    let mut one = [0; 32];
+    one[31] = 1;
+    assert_eq!(p256_negate(&p256_negate(&one)), one);
+}
+
+/// Our own reading of DER, without the library behind it: one encoding for each pair of integers.
+#[test]
+fn only_the_one_der_encoding_is_read() {
+    let mut one = [0; 32];
+    one[31] = 1;
+    assert_eq!(p256_read(&unhex("3006020101020101")), Some((one, one)));
+    let wrong = [
+        "300702020001020101", // a zero nothing needs
+        "3006020181020101",   // negative
+        "30050200020101",     // empty
+        "3006020101030101",   // not an integer
+        "3106020101020101",   // not a sequence
+        "3007020101020101",   // a length past the end
+        "300602010102010100", // a byte after it
+    ];
+    for der in wrong {
+        assert_eq!(p256_read(&unhex(der)), None, "{der}");
+    }
+    let long = [&unhex("30260221")[..], &[1; 33], &unhex("020101")].concat();
+    assert_eq!(p256_read(&long), None, "an integer of 33 bytes");
+    for value in [[0; 32], one, [0x7f; 32], [0x80; 32], [0xff; 32], P256_ORDER] {
+        assert_eq!(p256_read(&p256_write(&value, &one)), Some((value, one)));
+    }
+}
+
+#[test]
+fn a_p256_signature_that_is_not_strict_der_or_has_another_length_is_refused() {
+    let key = p256_key();
+    let keys = [key.public().clone()];
+    let signed = sign(&domain::GRANT_DECISION_CONSENT, fleet(1), &key, b"p").unwrap();
+    let read = |bytes: &[u8]| {
+        let carried = forge::carry(Suite::P256, key.public().id().hint(), bytes);
+        verify(&domain::GRANT_DECISION_CONSENT, fleet(1), &keys, b"p", &carried).map(|_| ()).map_err(Refusal::code)
+    };
+    let der = &signed.bytes;
+    assert_eq!(read(der), Ok(()));
+    let mut long_length = der.clone();
+    long_length.splice(1..2, [0x81, der[1]]);
+    let mut padded = der.clone();
+    padded.splice(3..4, [der[3] + 1, 0]);
+    padded[1] += 1;
+    for wrong in [long_length, padded, [&der[..], &[0]].concat(), der[..der.len() - 1].to_vec(), unhex("3006020100020100"), unhex("3006020101020181")] {
+        if wrong.len() <= 72 {
+            assert_eq!(read(&wrong), Err("signature"), "{}", hex(&wrong));
+        }
+    }
+    assert_eq!(read(&[0; 7]), Err("signature_length"));
+    assert_eq!(read(&[0; 73]), Err("signature_length"));
+}
+
 #[test]
 fn every_changed_vector_is_refused_by_the_name_it_states() {
     let mut names = HashSet::new();
@@ -168,7 +322,7 @@ fn every_changed_vector_is_refused_by_the_name_it_states() {
             names.insert(expect.to_string());
         }
     }
-    for name in ["key_hint", "pair_half_missing", "pair_half_repeated", "pair_halves_swapped", "pair_ed25519_half", "pair_ml_dsa_half"] {
+    for name in ["key_hint", "pair_half_missing", "pair_half_repeated", "pair_halves_swapped", "pair_ed25519_half", "pair_ml_dsa_half", "p256_high_s"] {
         assert!(names.contains(name), "no vector is refused as {name}");
     }
 }
@@ -385,6 +539,23 @@ fn every_key_that_fits_the_hint_is_tried_up_to_the_cap() {
     assert_eq!(check(&keys).as_ref(), Ok(signer.public()));
 }
 
+/// The cap is the number of keys a node's certificates may stand for, not a tuning value: another number is a decision.
+#[test]
+fn sixteen_keys_are_tried() {
+    assert_eq!(MAX_KEYS_TRIED, 16);
+}
+
+/// A key of another suite whose id begins with the same hint is passed over, not tried.
+#[test]
+fn a_key_of_another_suite_that_fits_the_hint_is_passed_over() {
+    let signer = ed_key(ED_SEED);
+    let other = with_hint(pair_key(ED_SEED, ML_SEED).public(), signer.public().id().hint());
+    let keys = [other, signer.public().clone()];
+    let signed = sign(&domain::IDENTITY_ROLE, fleet(1), &signer, b"p").unwrap();
+    assert_eq!(verify(&domain::IDENTITY_ROLE, fleet(1), &keys, b"p", &signed), Ok(&keys[1]));
+    assert_eq!(verify(&domain::IDENTITY_ROLE, fleet(1), &keys, b"q", &signed), Err(Refusal::Signature));
+}
+
 // ── The pair ─────────────────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -529,7 +700,7 @@ fn a_signature_has_one_text_and_one_binary_form() {
         assert_eq!(Signature::from_base64(&wrong), Err(Refusal::Encoding), "{wrong:?}");
     }
     assert_eq!(Signature::from_bytes(&[]), Err(Refusal::SignatureLength));
-    assert_eq!(Signature::from_bytes(&vec![3; MAX_SIGNATURE + 1]), Err(Refusal::SignatureLength));
+    assert_eq!(Signature::from_bytes(&vec![3; MAX_CARRIED + 1]), Err(Refusal::SignatureLength));
     assert_eq!(Signature::from_base64(&"A".repeat(40_000)), Err(Refusal::SignatureLength));
 }
 
@@ -542,6 +713,43 @@ fn the_registrys_names_are_well_formed_and_apart() {
         assert!(seen.insert(name), "{name} twice, or registered and still reserved");
         assert!(!name.starts_with("app/"), "{name} is an application's");
         assert!((1..=64).contains(&name.len()) && name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-')), "{name}");
+    }
+}
+
+/// How each domain's key is judged. A golden list: changing one changes which records a reader accepts.
+#[test]
+fn each_domains_judging_is_the_one_listed() {
+    use KeyJudging::*;
+    let want: &[(KeyJudging, &[&str])] = &[
+        (Live, &[
+            "identity/role", "consensus/message", "call/envelope", "call/exchanged-token", "call/client", "call/window",
+            "grant/decision-service", "grant/decision-consent", "grant/use", "mandate/grant", "mandate/possession",
+            "mandate/checkpoint", "facts/document", "facts/field",
+        ]),
+        (History, &["audit/record", "audit/checkpoint"]),
+        (Configured, &[
+            "ca/key-endorsement", "ca/succession", "membership/removal", "federation/call", "federation/catalogue",
+            "federation/descriptor", "knowledge/external-record", "knowledge/external-head", "knowledge/cohort", "rights/head",
+            "commitment/offer", "commitment/close", "commitment/award", "commitment/assessment", "catalogue/entry",
+            "catalogue/acceptance",
+        ]),
+        (ConfiguredOrLive, &["capability/policy"]),
+        (LiveOrStored, &["knowledge/member-record", "knowledge/member-head"]),
+        (OwnRule, &["identity/revocation"]),
+    ];
+    let want: BTreeMap<&str, String> = want.iter().flat_map(|(j, names)| names.iter().map(move |n| (*n, format!("{j:?}")))).collect();
+    let have: BTreeMap<&str, String> = registry().iter().map(|r| (r.name, format!("{:?}", r.judging))).collect();
+    assert_eq!(have, want);
+}
+
+/// What `Debug` prints of a secret key is its suite and its public id, in either form.
+#[test]
+fn debug_prints_no_secret() {
+    for suite in [Suite::Ed25519, Suite::P256, Suite::Pair] {
+        let key = key_for(suite);
+        let want = format!("SecretKey({suite:?}, {})", key.public().id());
+        assert_eq!(format!("{key:?}"), want);
+        assert_eq!(format!("{key:#?}"), want);
     }
 }
 
@@ -646,6 +854,25 @@ mod recorded {
         take();
         assert_eq!(replayed, recorded);
         assert!(verify(&domain::AUDIT_CHECKPOINT, fleet(1), &[key_for(Suite::Pair).public().clone()], b"p", &replayed.0).is_ok());
+    }
+
+    /// The same message under another key is another request, for each of the two.
+    #[test]
+    fn a_replay_that_signs_with_another_key_stops() {
+        let other = {
+            let generated = aws_lc_rs::signature::EcdsaKeyPair::generate(&aws_lc_rs::signature::ECDSA_P256_SHA256_ASN1_SIGNING).unwrap();
+            SecretKey::p256_pkcs8(generated.to_pkcs8v1().unwrap().as_ref()).unwrap()
+        };
+        for (seam, recorded, replayed) in [("sig/ml-dsa-65", pair_key(ED_SEED, ML_SEED), pair_key(ED_SEED, [10; 32])), ("sig/ecdsa-p256", p256_key(), other)] {
+            with(Kernel::recording());
+            forge::raw(&recorded, b"m");
+            let trace = take().unwrap().kernel.trace().clone();
+            with(Kernel::replaying(trace));
+            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| forge::raw(&replayed, b"m")));
+            take();
+            let why = *stopped.expect_err("the replay stops").downcast::<String>().unwrap();
+            assert!(why.contains(seam), "{why}");
+        }
     }
 
     #[test]

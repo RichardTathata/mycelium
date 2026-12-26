@@ -12,12 +12,12 @@
   {
    "payload_hex": "61207061796c6f6164206f66206772616e742f6465636973696f6e2d636f6e73656e7400ff0d0a",
    "signed_bytes_hex": "6d7963656c69756d2f7369672f76330002166772616e742f6465636973696f6e2d636f6e73656e7401d2a2a1aae77af447dec5429d34918e865b9864f391d1d8a52d81216b48a3d57589e807c0ac297bc142dc54de221499d965b3fe5d2af313f4da3d474d19013acd270000000000000061207061796c6f6164206f66206772616e742f6465636973696f6e2d636f6e73656e7400ff0d0a",
-   "signature": "AonoB8CsKXvBMEUCIGYwafmbNzSm7chyBJIYL4K3CukJqfT0R7XX4jKp5KGbAiEA7HzVIe32m/RQY9lGrIWWccJXGjjSeoh6XXNUXw3ZjIY="
+   "signature": "AonoB8CsKXvBMEQCIGYwafmbNzSm7chyBJIYL4K3CukJqfT0R7XX4jKp5KGbAiATgyrdEglkDK+cJrlTemmN+o/gdNSdFgqWRnZj7omYyw=="
   },
   {
    "payload_hex": "",
    "signed_bytes_hex": "6d7963656c69756d2f7369672f76330002166772616e742f6465636973696f6e2d636f6e73656e7401d2a2a1aae77af447dec5429d34918e865b9864f391d1d8a52d81216b48a3d57589e807c0ac297bc142dc54de221499d965b3fe5d2af313f4da3d474d19013acd0000000000000000",
-   "signature": "AonoB8CsKXvBMEUCICBU/9ZUFeyYyg2HIALY0AYsr1jFT5QtT9UoeWjGTSJRAiEA07eLggUhY2jN4RQgZooxdQROV8wTP0oJL0i0PVXedMM="
+   "signature": "AonoB8CsKXvBMEQCICBU/9ZUFeyYyg2HIALY0AYsr1jFT5QtT9UoeWjGTSJRAiAsSHR8+t6cmDIe69+Zdc6KuJii4ZPYVHvEcRaFpoSwjg=="
   }
  ],
  "cases": [
@@ -39,7 +39,7 @@
     },
     {
      "at": 1,
-     "len": 79
+     "len": 78
     }
    ],
    "expect": "suite_unknown"
@@ -52,7 +52,7 @@
     },
     {
      "at": 1,
-     "len": 79
+     "len": 78
     }
    ],
    "expect": "suite_unexpected"
@@ -69,7 +69,7 @@
     },
     {
      "at": 9,
-     "len": 71
+     "len": 70
     }
    ],
    "expect": "key_hint"
@@ -94,17 +94,30 @@
    "carried": [
     {
      "at": 0,
-     "len": 79
+     "len": 78
     },
     {
-     "hex": "87"
+     "hex": "ca"
     },
     {
-     "at": 80,
+     "at": 79,
      "len": 0
     }
    ],
    "expect": "signature"
+  },
+  {
+   "name": "n - s for s",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    },
+    {
+     "hex": "30450220663069f99b3734a6edc8720492182f82b70ae909a9f4f447b5d7e232a9e4a19b022100ec7cd521edf69bf45063d946ac859671c2571a38d27a887a5d73545f0dd98c86"
+    }
+   ],
+   "expect": "p256_high_s"
   }
  ]
 }
