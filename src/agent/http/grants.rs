@@ -1207,7 +1207,7 @@ pub(super) async fn gw_grant_request(
     let window_ms = body.window_secs.unwrap_or(60).clamp(1, 600) * 1_000;
     // The id names the writer: two gateways serving one client tick their own clocks, and the key does not name them.
     // It ends with this start's tag (#1068, PR 1): an id no earlier process minted, nor had a decision signed for.
-    let request = format!("{:016x}-{}-{}", tc.hlc.tick(), tc.node_id, tc.grant_decisions_spent.start_tag());
+    let request = format!("{:016x}-{}-{}", tc.grant_decisions_spent.mint_tick(&tc.hlc), tc.node_id, tc.grant_decisions_spent.start_tag());
     let key = format!("{prefix}{request}");
     let record = super::super::state_machine::grant_request_record(tc, &super::super::state_machine::GrantRequestFacts {
         request: &request,

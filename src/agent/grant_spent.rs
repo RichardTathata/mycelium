@@ -186,6 +186,9 @@ pub(crate) struct SpentDecisions {
     /// Revocations the journal did not take: journaled best-effort, so the revocation's records were written all the
     /// same (#886's confirm round, item 2). `GET /stats` `grant_decision_memory.revocation_journal_failures`.
     pub(crate) revocation_journal_failures: AtomicU64,
+    /// Test only: the tick the next request is minted at (`0`: the clock's). See [`SpentDecisions::mint_tick`].
+    #[cfg(test)]
+    pub(crate) next_mint_for_test: AtomicU64,
 }
 
 impl std::fmt::Debug for SpentDecisions {
@@ -256,6 +259,17 @@ impl SpentDecisions {
     /// never names a request the fence is lifted for. `0` and a zero draw before any start.
     pub(crate) fn start_tag(&self) -> String {
         format!("{:x}{:016x}", self.started_ms.load(Ordering::Acquire), self.start_draw.load(Ordering::Acquire))
+    }
+
+    /// The clock tick a request's id begins with. A test names it (`next_mint_for_test`, taken once): two processes mint
+    /// at one tick only if nothing else writes on the node first, which a test cannot arrange from outside the door.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn mint_tick(&self, hlc: &mycelium_core::hlc::Hlc) -> u64 {
+        #[cfg(test)]
+        if let tick @ 1.. = self.next_mint_for_test.swap(0, Ordering::AcqRel) {
+            return tick;
+        }
+        hlc.tick()
     }
 
     /// Remember that this process minted the grant request at `key` at `at_ms`, a decision on it to name `shown`
