@@ -2172,7 +2172,8 @@ async fn do_snapshot(
         "/persistence",
     ));
 
-    // 1. Raise opacity.
+    // 1. Raise opacity. Its stamp reads the clock, as step 5's does: in a replay each keeps behind a recorded timeout.
+    crate::sim_seam::after_a_timeout().await;
     let opaque_val = crate::signal::encode_load_state(&crate::signal::LoadState {
         fill_ratio:    1.0,
         is_opaque:     true,
@@ -2198,6 +2199,7 @@ async fn do_snapshot(
     // recording and replays it, and the first version of this lowering read the clock there — the
     // replay diverged at `wall now_ms()` where the recording had the snapshot write, and the sweep
     // measured nothing (the adversarial review's follow-up on #584).
+    crate::sim_seam::after_a_timeout().await;
     let lower_upd = match &result {
         Ok(()) => crate::framing::make_gossip_update(
             node_id, default_ttl, opacity_key, bytes::Bytes::new(), true, hlc,
@@ -4640,5 +4642,44 @@ mod bounded_wait_replay_tests {
             installed::take();
             assert_eq!(now.ok(), Some(was), "replayed with room for {room}");
         }
+    }
+
+    /// **A wait that ran out behind a snapshot replays**, wherever in the snapshot it did: each of the snapshot's effects, and
+    /// the clock reading of the mark it lowers at its end, keeps behind a recorded timeout that is next.
+    #[tokio::test]
+    async fn a_wait_that_ran_out_behind_a_snapshot_replays_as_one() {
+        async fn run(tag: &str, bound: u64) -> bool {
+            let dir = std::env::temp_dir().join(format!("wait-snapshot-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let node = NodeId::new("127.0.0.1", 1).unwrap();
+            let state = KvState::new(0);
+            for i in 0..3_000 {
+                let value = bytes::Bytes::from(vec![7u8; 1024]);
+                apply_and_notify(&state, &crate::framing::make_gossip_update_stamped(&node, 1, Arc::from(format!("k/{i:06}")), value, false, 3));
+            }
+            let h = Arc::new(spawn_wal_writer(dir.clone(), SyncMode::Async, 1_000_000, 3_600, state, node, Arc::new(crate::hlc::Hlc::new()), 1, None, None)
+                .with_ack_timeout_ms(bound));
+            let snapshot = tokio::spawn({ let h = Arc::clone(&h); async move { h.trigger_snapshot().await } });
+            tokio::task::yield_now().await;
+            let r = h.append_sync(SyncEntry { key: Arc::from("k/x"), value: bytes::Bytes::from_static(b"v"), timestamp: 9, is_tombstone: false }).await;
+            snapshot.await.unwrap().unwrap();
+            h.trigger_snapshot().await.unwrap(); // everything queued is done
+            std::mem::forget(h);
+            std::fs::remove_dir_all(&dir).ok();
+            r.as_ref().err().and_then(wait_ran_out).is_some_and(|w| w.snapshot)
+        }
+        let mut behind = 0;
+        for bound in [1, 2, 5, 10, 20].into_iter().cycle().take(15) {
+            install(Kernel::recording());
+            let was = run("recorded", bound).await;
+            let trace = recorded();
+            behind += usize::from(was);
+            install(Kernel::replaying(trace));
+            let now = tokio::time::timeout(Duration::from_secs(60), run("replayed", bound)).await;
+            installed::take();
+            assert_eq!(now.ok(), Some(was), "a bound of {bound} ms");
+        }
+        assert!(behind > 0, "no wait ran out behind a snapshot, so nothing is tested");
     }
 }

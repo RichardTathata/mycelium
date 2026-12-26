@@ -691,7 +691,7 @@ pub async fn sleep_ms(stream: &str, ms: u64) {
 /// it was. One that ran out runs out again, at its place in the trace, however prompt the replaying machine: with nothing
 /// handed over if the recording handed nothing, and with its answer thrown away if it handed over. Any other is waited for,
 /// however long it takes. What this cannot do is hold a **synchronous** choice of another task (a clock reading, a draw)
-/// back to its place behind a timeout; the file and drain seams, which can wait, do (`after_a_timeout`).
+/// back to its place behind a timeout; the file and drain seams and a snapshot's own clock readings, which can wait, do (`after_a_timeout`).
 #[cfg(not(feature = "sim"))]
 #[inline]
 pub async fn timeout_nth<F: std::future::Future>(
@@ -775,10 +775,15 @@ async fn timeout_turn(own: &str, ms: u64) {
     }
 }
 
+/// Nothing to wait for without a kernel.
+#[cfg(not(feature = "sim"))]
+#[inline]
+pub(crate) async fn after_a_timeout() {}
+
 /// Wait while the replay's next recorded choice is a timeout: in the recording the caller's effect finished after it, on a
 /// machine slower than this one. Only a timeout is waited for; any other choice out of turn is a divergence, as before.
 #[cfg(feature = "sim")]
-async fn after_a_timeout() {
+pub(crate) async fn after_a_timeout() {
     let mut still = 0u32;
     while installed::next_is_a_timeout() && still < TIMEOUT_TURN_MS {
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
@@ -1776,6 +1781,7 @@ pub async fn fs_write(
 ) -> std::io::Result<()> {
     // Decide first, then act — see `installed::planned_fs`. In replay a recorded failure means the
     // effect does not happen at all, which is what makes a fault sweep honest.
+    after_a_timeout().await;
     if let Some(decided) = installed::planned_fs(name, "write", bytes, false) {
         return match decided {
             Ok(()) => {
@@ -1830,6 +1836,7 @@ pub async fn fs_rename(
     let both = format!("{}->{}", name_of(from), name_of(to));
     // Decide first, then act — see `installed::planned_fs`. In replay a recorded failure means the
     // effect does not happen at all, which is what makes a fault sweep honest.
+    after_a_timeout().await;
     if let Some(decided) = installed::planned_fs(name, "rename", both.as_bytes(), false) {
         return match decided {
             Ok(()) => {
@@ -1878,6 +1885,7 @@ pub async fn fs_read(path: &std::path::Path, _name: &str) -> std::io::Result<Vec
 /// recorded bytes instead would have replayed straight past it.
 #[cfg(feature = "sim")]
 pub async fn fs_read(path: &std::path::Path, name: &str) -> std::io::Result<Vec<u8>> {
+    after_a_timeout().await;
     let res = tokio::fs::read(path).await;
     // The result, canonically: what came back, not how long it was. Two snapshots of equal length
     // are different snapshots.
@@ -1968,6 +1976,7 @@ pub async fn fs_sync_dir(dir: &tokio::fs::File, _name: &str) -> std::io::Result<
 pub async fn fs_sync_dir(dir: &tokio::fs::File, name: &str) -> std::io::Result<()> {
     // Decide first, then act — see `installed::planned_fs`. In replay a recorded failure means the
     // effect does not happen at all, which is what makes a fault sweep honest.
+    after_a_timeout().await;
     if let Some(decided) = installed::planned_fs(name, "sync_dir", &[], true) {
         return match decided {
             Ok(()) => {

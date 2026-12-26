@@ -330,7 +330,9 @@ async fn an_answer_whose_durability_was_not_established_stays_on_the_journal_acr
 /// **A grant refused after its issue timed out stays refused at a restart** (#1152's review). The gateway's log stops
 /// answering; the treasurer's issue is answered `503`, its record with the log. The log answers again and writes it; the
 /// treasurer refuses the request, `200`. After a restart the holder is told `refused`, and no grant is at the key. And with
-/// no refusal at all, a restart after such an issue brings no grant back that nobody was given: the request is as it was.
+/// no refusal at all, a restart after such an issue brings no grant back that nobody was given; the request then reads
+/// `pending`, and a decision on it is refused `already_answered`, since the decision journal keeps the issue it was not
+/// certain of: the agent asks again.
 #[tokio::test]
 async fn a_grant_refused_after_its_issue_timed_out_stays_refused_across_a_restart() {
     for then_refused in [true, false] {
@@ -389,6 +391,11 @@ async fn a_grant_refused_after_its_issue_timed_out_stays_refused_across_a_restar
         let a = start().await;
         let (_, now) = http(http_port, "fc-secret", reqwest::Method::GET, &format!("/gateway/grants/request/{request}"), None).await;
         let grant = mycelium_core::ops::kv_get(&a.task_ctx, &format!("{}/issued", key_of(&request)));
+        if !then_refused {
+            let refuse = serde_json::json!({"decision": "refuse", "reason": "no", "signed": signed("refuse", None, Some("no"))});
+            let late = post_decision(http_port, "relay-secret", &request, refuse).await;
+            assert_eq!(code(&late), (409, Some("already_answered".into())), "{}", late.1);
+        }
         a.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(now["state"], if then_refused { "refused" } else { "pending" }, "{now}");

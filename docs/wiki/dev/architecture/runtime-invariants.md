@@ -1090,7 +1090,8 @@ writer's queue and its answer together. Rules a change here must keep:
   the mandate, which was never sent.
 - **A snapshot runs on the writer**, so a wait behind it is the store's length. `WaitRanOut::snapshot` says when one ran.
 - **After the first record not established, the rest of its set are handed over unawaited** (`append_sync_unawaited`;
-  `ConsensusEngine::persist_next`, `release_decision_durable`), so a commit costs one bound.
+  `ConsensusEngine::persist_next`, `release_decision_durable`), so a log that does not answer costs a commit one bound. One that answers each just inside it
+  costs the sum.
 - **An acceptor treats unknown as failed**: it does not answer. A reader of a receipt must not.
 - Left unbounded on purpose: `trigger_snapshot` (as long as the store), `shutdown` (its caller bounds it), the readers' wait
   at the inbound lead and an anti-entropy reply's wait for its peer's writer (backpressure, not a local write).

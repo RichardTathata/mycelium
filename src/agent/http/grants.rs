@@ -1579,33 +1579,36 @@ fn unanswered(what: &str, e: &ReceiptError) -> String {
     if write_absent(e) {
         format!("the {what} was not recorded, so none stands — the request is still pending: {e}")
     } else {
-        format!("whether the {what} is on this node's disk is not known — the request is still pending here, and nobody has been given an answer; answer it again once the WAL writer is repaired. The record is taken back before an answer of the other kind is written; a restart before then may bring it back: {e}")
+        format!("whether the {what} is on this node's disk is not known — the request is still pending here, and nobody has been given an answer; answer it again once the WAL writer is repaired. The record is taken back before an answer of the other kind is written; a restart before then may bring it back, or leave a request that reads pending and is refused as already_answered, which the agent must make again: {e}")
     }
 }
 
 /// **Take back an answer whose write was not established.** The log may still write it, after this node has said that the
 /// request stands unanswered. A tombstone newer than it goes to the store and into the log's queue behind it, not waited
 /// for: the log has just not answered. [`taken_back`] makes sure of it before an answer of the other kind is written.
+///
+/// The decision journal keeps the answer (`SpentDecisions::withdraw`, `absent: false`), so after a restart the request, left
+/// unanswered here, is `already_answered` for every decider though it reads `pending`: the safe side, and the agent asks again.
 pub(super) fn take_back(ctx: &TaskCtx, key: String) {
     let gone = tombstone_applied(ctx, &key);
     if let Some(wal) = ctx.wal.get() {
         wal.append_sync_unawaited(gone);
     }
-    ctx.grant_decisions_spent.unestablished.pin().insert(key);
+    ctx.grant_decisions_spent.note_unestablished(key, ctx.hlc.decision_now_ms());
 }
 
 /// Nothing to do unless [`take_back`] has run for `key` in this process; then a tombstone newer than the record is **on
 /// disk** before this answers `Ok`.
 pub(super) async fn taken_back(ctx: &TaskCtx, key: &str) -> std::io::Result<()> {
-    let unestablished = &ctx.grant_decisions_spent.unestablished;
-    if !unestablished.pin().contains(key) {
+    let spent = &ctx.grant_decisions_spent;
+    if !spent.is_unestablished(key) {
         return Ok(());
     }
     let gone = tombstone_applied(ctx, key);
     if let Some(wal) = ctx.wal.get() {
         wal.append_sync(gone).await?;
     }
-    unestablished.pin().remove(key);
+    spent.note_taken_back(key);
     Ok(())
 }
 

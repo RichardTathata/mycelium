@@ -12389,7 +12389,8 @@ unknown never carries.
   was not given a record (no room in its queue in time) declines for **every** record until its next snapshot succeeds.
 - **A grant decision** answered `503 not_durable` is one whose record may still reach the disk. The node takes the record back
   before it writes an answer of the other kind, and a refusal outranks a grant where a reader finds both. A restart between the
-  two can bring the first answer back.
+  two can bring the first answer back, or leave a request that reads `pending` and answers every decision `409
+  already_answered`, because the node remembers the answer it was not certain of: the agent then asks again.
 
 **Behind a snapshot.** The log does nothing else while it writes one, so every write waits for as long as the store takes to
 write. On a healthy disk that passes the default bound at about 600 MB of store for a disk that writes 125 MB a second, and
@@ -12397,18 +12398,21 @@ each such snapshot then answers `unknown` to the writes behind it. The log line,
 `local_write_wait_timeouts_behind_snapshot` say so. **Set `wal_ack_timeout_ms` above the size of the store divided by the
 rate of the disk** ([sizing](../operations/tuning.md#wal-ack-timeout-sizing)), and the clients' timeouts above that.
 
-**How long a verb can take.** A verb that writes more than one record waits for each; one wait that runs out ends it. With the
-defaults, and everything just inside its bound:
+**How long a verb can take.** A verb that writes more than one record waits for each; one wait that runs out ends it. So a log
+that does not answer at all costs one bound, and the longest is a log that answers each record just inside its bound. That
+longest, with the defaults and every shard full:
 
 | Verb | Waits | At most |
 |---|---|---|
 | a receipt write | log + shard | 7 s |
 | a call mint | (log + shard) × 2 | 14 s, before the call is sent |
-| a commit, once its quorum is in | log + shard for each awaited frame, 5 for a plain commit and 8 for a leased one with a large value and an electorate certificate | 15 to 21 s |
+| a commit, once its quorum is in | log for each record, 5 for a plain commit and 7 for a leased one with a large value and an electorate certificate; shard for each awaited frame, 5 and 8 | 35 to 51 s; 15 to 21 s if the log does not answer at all |
 | a grant's refusal | evidence + decision journal + log + shard + evidence | 22 s |
 | a grant's issue or revocation | evidence + decision journal + (log + shard) × 2 + evidence | 29 s |
 
-An answer that first takes back an earlier one of the other kind waits for the log once more: 34 s for an issue. The evidence
+An answer that first takes back an earlier one of the other kind waits for the log once more: 34 s for an issue.
+**A commit and such an issue can outlast the SDKs' 30 s.** The client then has no answer while the node finishes, and a
+retried issue reads `already_answered`: read the request's state before deciding again. The evidence
 journal's waits are there only when one is attached. The ballots before a commit are bounded by their own timeouts.
 
 **Also changed.** The evidence journal, and the other node-local journals, write and sync on a thread of the blocking pool,

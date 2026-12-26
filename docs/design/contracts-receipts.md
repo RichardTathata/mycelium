@@ -215,7 +215,7 @@ write to the key lands behind it and wins at replay. *(c)* One that found no roo
 counted as a dropped append, and the next snapshot of the store carries it. *(d)* A **required-sync** write is refused
 (`DurabilityNotEstablished`) having applied nothing; its record may still land, and then come back at a restart, exactly as
 after a failed sync (§2.1). *(e)* A **commit** stops waiting at the first record that is not established, failed or unanswered, and hands the
-rest to the log unawaited, so its receipt costs one bound rather than one a record and says what that first record's fate is. *(f)* An **acceptor** answers an unknown as it answers a failure, by not answering: a promise it is not sure
+rest to the log unawaited, so a log that does not answer costs one bound rather than one a record (one that answers each record late costs the sum), and the receipt says what that first record's fate is. *(f)* An **acceptor** answers an unknown as it answers a failure, by not answering: a promise it is not sure
 to remember is one it must not give.
 
 A wait for shard room has no rung: a frame that found none is in no queue, `queued_for_gossip` is `false`, and
