@@ -396,11 +396,6 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     #[cfg(feature = "tls")]
     {
         let a = ctx.agent_ctx.execution_authority.get();
-        // I3's window counters (`deprecations.md` §93), kept for one release reading 0 since §9 O5 refused the pre-I3
-        // digest (§241; §40's precedent: a dashboard does not break on a missing key).
-        body["legacy_digest_matches"] = json!(0);
-        body["provider_legacy_digest_matches"] = json!(0);
-        body["agent_legacy_digest_matches"] = json!(0);
         // Reads of a grant's `…/issued` that each reader treated as absent — reads, not records (the SDKs poll every
         // 0.5 s): another request's grant copied under the key, or at the revoke route one that is not this node's
         // signature or names another holder (the owner-signed rule).

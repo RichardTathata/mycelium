@@ -367,7 +367,7 @@ async fn dev_refuses_a_request_recorded_under_the_legacy_digest() {
     let _ = forecaster_key(&a, &dir);
     let (_store, enrolment) = enrolled(&a, &dir, "alex");
     let args = serde_json::json!({"\u{ff01}": 1, "\u{1F600}": 2});
-    let legacy = crate::agent::action_evaluator::hex32(&crate::legacy_arguments_digest(&args));
+    let legacy = crate::agent::action_evaluator::hex32(&crate::agent::gateway_authority::serde_json_digest(&args));
     assert_ne!(legacy, crate::agent::action_evaluator::hex32(&crate::arguments_digest(&args)), "the two forms differ here");
     let (_, asked) = http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": args}))).await;
     let key = asked["key"].as_str().unwrap().to_string();

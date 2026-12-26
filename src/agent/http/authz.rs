@@ -1274,13 +1274,7 @@ async fn ae_decide_verified(
             if let Some(p) = &presented {
                 super::gateway_authority::feed_grant_checkpoint(ctx, authority, &p.grant.mandate, now_ms);
             }
-            let at = if enforcement_point == crate::agent::provider_enforcement::ENFORCEMENT_POINT_PROVIDER {
-                super::gateway_authority::CountAt::Provider
-            } else {
-                super::gateway_authority::CountAt::Gateway
-            };
-            let (assessment, _form) = authority.assess_arguments_at(
-                at,
+            authority.assess_arguments(
                 &actor,
                 operation,
                 resource,
@@ -1288,8 +1282,7 @@ async fn ae_decide_verified(
                 presented.as_ref(),
                 now_ms,
                 &super::gateway_member_keys(ctx),
-            );
-            assessment
+            )
         }
         None => super::gateway_authority::Assessment { binding: None, valid_until_ms: None },
     };

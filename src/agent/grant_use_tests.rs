@@ -413,7 +413,7 @@ async fn a_second_gateway_reads_anything_but_never_written_as_used() {
     let why = || {
         let presented: crate::agent::gateway_authority::PresentedMandate = serde_json::from_value(presented(&control.2, &control.0, &control.1, &key)["mandate"].clone()).unwrap();
         let authority = cb.execution_authority.get().expect("B has an authority");
-        let (assessed, _) = authority.assess_arguments_at(crate::agent::gateway_authority::CountAt::Gateway, FORECASTER, "tools/call", &control.0, &control.1, Some(&presented), cb.hlc.decision_now_ms(), &crate::agent::gateway_member_keys(&cb));
+        let assessed = authority.assess_arguments(FORECASTER, "tools/call", &control.0, &control.1, Some(&presented), cb.hlc.decision_now_ms(), &crate::agent::gateway_member_keys(&cb));
         format!("{:?}", assessed.binding.map(|b| b.state))
     };
     assert!(admitted(&control_at_b), "CONTROL: the second gateway admits an unused grant of the first: {}; B's assessment: {}", describe(&control_at_b), why());

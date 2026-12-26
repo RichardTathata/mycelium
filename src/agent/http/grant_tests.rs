@@ -1361,6 +1361,51 @@ async fn an_answer_the_disk_will_not_take_is_refused_and_the_request_stays_pendi
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// **The agent's own wait refuses a grant bound to other arguments**, before anything is called. The issued record under
+/// its request is this node's genuine grant with one thing changed: it is bound to another call's arguments, and signed
+/// again by the node that issued it. The wait answers `GrantRefused`, naming the binding, and the agent does not enter
+/// `Invoking`. Seen failing with the binding check skipped at this point only.
+#[tokio::test]
+async fn the_agents_wait_refuses_a_grant_bound_to_other_arguments() {
+    use crate::agent::action_evaluator::hex32;
+    let http_port = alloc_port();
+    let (a, _journal, ran) = node(http_port).await;
+    let agent_principal = crate::agent::gateway_caller::node_principal(a.node_id());
+    let prefix = format!("grant/{agent_principal}/");
+    let args = serde_json::json!({"env": "staging", "replicas": 1});
+    let other = serde_json::json!({"env": "prod", "replicas": 300});
+    // The agent asks, and stops waiting; its request stands.
+    let sm = a.agent_state_machine(policy(30_000));
+    sm.transition(ExecutionState::Planning).await.unwrap();
+    let (sm2, args2) = (Arc::clone(&sm), args.clone());
+    let waiting = tokio::spawn(async move { sm2.transition_invoking("deploy", &args2).await });
+    assert!(until(|| !crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &prefix).is_empty(), Duration::from_secs(5)).await);
+    waiting.abort();
+    let _ = waiting.await;
+    let request_key = crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &prefix).into_iter().map(|(k, _)| k.to_string()).find(|k| k.matches('/').count() == 2).unwrap();
+    let (status, body) = supervisor(http_port, "alice-secret", reqwest::Method::POST, &format!("/gateway/grants/{agent_principal}/{}", request_key.rsplit('/').next().unwrap()), Some(serde_json::json!({"decision": "issue"}))).await;
+    assert_eq!(status, 200, "{body}");
+    // The same grant, bound to the other call.
+    let issued_key = format!("{request_key}/issued");
+    let grant: crate::mandate::grant::SignedMandateGrant = serde_json::from_slice(&a.kv().get(&issued_key).expect("issued")).unwrap();
+    let (ours, theirs) = (hex32(&crate::arguments_digest(&args)), hex32(&crate::arguments_digest(&other)));
+    let mut m = grant.mandate.clone();
+    m.operations = m.operations.iter().map(|o| o.replace(&ours, &theirs)).collect();
+    assert_ne!(m.operations, grant.mandate.operations, "the binding is changed");
+    let signature = mycelium_core::tls::sign_bytes(&a.task_ctx.tls.get().unwrap().signing_key(), &m.canonical_bytes()).to_vec();
+    let rebound = serde_json::to_vec(&crate::mandate::grant::SignedMandateGrant { mandate: m, signature }).unwrap();
+    assert!(a.kv().set(issued_key, bytes::Bytes::from(rebound)));
+    // It asks again for its own arguments: its standing request, and the re-bound grant.
+    drop(sm);
+    let sm = a.agent_state_machine(policy(30_000));
+    sm.transition(ExecutionState::Planning).await.unwrap();
+    let waited = tokio::time::timeout(Duration::from_secs(10), sm.transition_invoking("deploy", &args)).await.expect("answered at once, not waited out");
+    assert!(matches!(&waited, Err(crate::PolicyViolation::GrantRefused(why)) if why.contains("bound to arguments")), "{waited:?}");
+    assert_eq!(sm.state(), ExecutionState::Planning, "the agent does not enter Invoking");
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    a.shutdown().await;
+}
+
 /// **The agent's wait does not take a request asked before identity-and-lifecycle I3 as its own, the pre-I3 request is
 /// not issued, and the provider refuses a grant bound to the older digest** (identity-and-lifecycle §9 O5, closing I3's
 /// window, `deprecations.md` §241). A standing request recorded with the legacy digest — as a pre-I3 node wrote it, for
@@ -1368,10 +1413,9 @@ async fn an_answer_the_disk_will_not_take_is_refused_and_the_request_stays_pendi
 /// written, naming the RFC 8785 digest. An issue on the pre-I3 request is refused `arguments_unverified`. The wait's
 /// grant, as this node issued such a grant in the window (re-bound to the legacy digest, re-signed by this node's key),
 /// presented at the provider with this node's possession proof, is refused there by name and nothing runs; the genuine
-/// grant then runs once. Nothing is counted at any point. Seen failing first on the window's code (the wait reused the
+/// grant then runs once. Seen failing first on the window's code (the wait reused the
 /// pre-I3 request, no second one written), and the issue refusal on the first fix (`200`); then passing.
 #[tokio::test]
-#[allow(deprecated)]
 async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
     let http_port = alloc_port();
     let (a, _journal, ran) = node(http_port).await;
@@ -1379,7 +1423,7 @@ async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
     let prefix = format!("grant/{agent_principal}/");
     let requests = |a: &GossipAgent| crate::store::scan_kv_prefix(&a.task_ctx.kv_state, &prefix).into_iter().filter(|(k, _)| k.matches('/').count() == 2).collect::<Vec<_>>();
     let args = serde_json::json!({"\u{ff01}": "prod", "\u{1F600}": 3});
-    let legacy = crate::agent::action_evaluator::hex32(&crate::legacy_arguments_digest(&args));
+    let legacy = crate::agent::action_evaluator::hex32(&crate::agent::gateway_authority::serde_json_digest(&args));
     assert_ne!(legacy, crate::agent::action_evaluator::hex32(&crate::arguments_digest(&args)), "the two forms differ");
     // A window long enough that the pre-I3 request is still standing, and decidable, when it is answered below.
     let sm = a.agent_state_machine(policy(30_000));
@@ -1436,7 +1480,6 @@ async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
         Ok(Some(mandate)) => call_deploy(&a, None, mandate, &args).await,
         other => Err(format!("{other:?}")),
     };
-    let authority = a.task_ctx.execution_authority.get().cloned();
     a.shutdown().await;
     assert!(second, "REUSE: the wait reused the pre-I3 request rather than asking again");
     assert_eq!((old_status, old_body["error"].as_str()), (409, Some("arguments_unverified")), "ISSUE: the pre-I3 request was issued: {old_body}");
@@ -1445,12 +1488,6 @@ async fn the_agents_wait_does_not_reuse_a_request_asked_before_i3() {
     assert_eq!(ran_after_windowed, 0, "nothing ran under the legacy-bound grant");
     assert!(called.is_ok(), "the new request's grant: {called:?}");
     assert_eq!(ran.load(Ordering::SeqCst), 1);
-    let authority = authority.unwrap();
-    assert_eq!(
-        (authority.legacy_digest_matches(), authority.legacy_digest_matches_at_provider(), authority.legacy_digest_matches_at_agent()),
-        (0, 0, 0),
-        "COUNT: nothing counted at any point"
-    );
 }
 
 /// **A revoke revokes the grant its path names, never a genuine one copied under it** (the owner-signed rule's (b):

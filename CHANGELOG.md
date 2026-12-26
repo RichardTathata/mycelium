@@ -35,6 +35,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   both SDKs. Read `local_durability`: `on_disk`, `failed`, or `not_configured`, which the bool's `true` hid. **Source
   breaks:** the variant's field; the SDK fields; in Python, `if result:` raises `TypeError`. **Upgrade the SDKs with the
   gateways:** an older Python SDK reads a 3.0.0 gateway's healthy commit as false.
+- **The pre-2.40.0 arguments digest's API** (§264): `legacy_arguments_digest`, `DigestForm`, the `legacy_digest*` items and
+  the three `/stats` fields that read 0. **Source break:** `ExecutionAuthority::assess_arguments` returns the
+  `Assessment` alone. What is refused does not change.
 
 ### Added
 
