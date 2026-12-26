@@ -17,10 +17,12 @@
 pub type AnchorSink = std::sync::Arc<dyn Fn(&crate::node_id::NodeId, [u8; 32]) + Send + Sync>;
 
 /// The frame that carries this node's own certificate record, first on each connection it makes ([`NodeTls::own_record`]).
+#[cfg(feature = "tls")]
 pub type OwnRecord = std::sync::Arc<dyn Fn() -> Option<bytes::Bytes> + Send + Sync>;
 
 /// Judge the certificate records in the store ([`NodeTls::set_record_judge`]): called with `None` first and with the same
 /// variable again until it is `true`, once a judging that began after the first call has ended.
+#[cfg(feature = "tls")]
 pub type RecordJudge = std::sync::Arc<dyn Fn(&mut Option<u64>) -> bool + Send + Sync>;
 
 pub struct NodeTls {
@@ -59,7 +61,9 @@ pub struct NodeTls {
     /// captures long-lived map `Arc`s, independent of the swapped cert/config).
     #[cfg(feature = "tls")]
     peer_anchor_sink: std::sync::OnceLock<AnchorSink>,
+    #[cfg(feature = "tls")]
     own_record: std::sync::OnceLock<OwnRecord>,
+    #[cfg(feature = "tls")]
     record_judge: std::sync::OnceLock<RecordJudge>,
     /// This node's current certificate (DER), published as its certificate record
     /// (`sys/identity-cert/{node}/{key}`, post-360 plan row Q). Rotates with the identity.
@@ -168,15 +172,18 @@ impl NodeTls {
     }
 
     /// Install what gives this node's own certificate record and what judges its peers'. Set once at start.
+    #[cfg(feature = "tls")]
     pub fn set_record_hooks(&self, own: OwnRecord, judge: RecordJudge) {
         let _ = (self.own_record.set(own), self.record_judge.set(judge));
     }
 
     /// The frame with this node's certificate record, for a peer it has just connected to.
+    #[cfg(feature = "tls")]
     pub(crate) fn own_record(&self) -> Option<bytes::Bytes> {
         self.own_record.get().and_then(|f| f())
     }
 
+    #[cfg(feature = "tls")]
     pub(crate) fn record_judge(&self) -> Option<RecordJudge> {
         self.record_judge.get().cloned()
     }

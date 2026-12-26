@@ -42,7 +42,7 @@
 4 mycelium-core/src/framing.rs mycelium_core::tls::verify_bytes
 1 mycelium-core/src/tls.rs ed25519_dalek::Signer::sign
 1 mycelium-core/src/tls.rs ed25519_dalek::VerifyingKey::verify_strict
-5 mycelium-core/src/tls.rs mycelium_core::tls::sign_bytes
+6 mycelium-core/src/tls.rs mycelium_core::tls::sign_bytes  # the sixth is a test: a CA commitment in the form that exists, to show a kept ML-DSA half is refused
 1 mycelium-core/src/tls.rs mycelium_core::tls::sign_consent_p256_in_test_build
 1 mycelium-core/src/tls.rs mycelium_core::tls::verify_bytes
 7 mycelium-core/src/tls.rs mycelium_core::tls::verify_consent_p256
@@ -115,7 +115,7 @@
 4 src/agent/exchanged_token_tests.rs jsonwebtoken::encode
 1 src/agent/fault_probes.rs ed25519_dalek::Signer::sign
 1 src/agent/fault_probes.rs mycelium_core::tls::sign_bytes
-1 src/agent/fleet_profile_tests.rs mycelium_core::tls::sign_bytes  # makes the old identity record a stranger would, to show it is trusted for nothing
+4 src/agent/fleet_profile_tests.rs mycelium_core::tls::sign_bytes  # makes the identity records and one write of a node whose certificate is not here, to show what is refused and how it is counted
 16 src/agent/gateway_authority.rs mycelium_core::tls::sign_bytes
 5 src/agent/gateway_caller.rs mycelium_core::tls::sign_bytes
 4 src/agent/gateway_caller.rs mycelium_core::tls::verify_bytes

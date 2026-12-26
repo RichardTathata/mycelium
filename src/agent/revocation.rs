@@ -1909,8 +1909,9 @@ pub(crate) fn own_certificate_frame(ctx: &TaskCtx) -> Option<bytes::Bytes> {
     let tls = ctx.tls.get()?;
     let path = cert_record_key(&ctx.node_id, &tls.verifying_key_bytes());
     let (value, timestamp) = ctx.kv_state.store.pin().get(path.as_str()).and_then(|e| e.data.clone().map(|d| (d, e.timestamp)))?;
+    let nonce = mycelium_core::sim_seam::input("identity/own-record-nonce", "os_random_u64", || mycelium_core::sim_seam::os_random_u64().map(|n| n.to_string()).unwrap_or_default());
     let update = crate::framing::GossipUpdate {
-        nonce: mycelium_core::sim_seam::os_random_u64().ok()?.max(1),
+        nonce: nonce.parse::<u64>().ok()?.max(1),
         sender: ctx.node_id.id_hash(),
         ttl: 1,
         is_tombstone: false,
