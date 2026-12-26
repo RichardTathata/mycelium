@@ -35,6 +35,21 @@ def fail(label: str) -> None:
     print(f"  {RED}FAIL{RESET}  {label}", flush=True)
 
 
+def dump_stats() -> None:
+    """Each node's `/stats` at the moment a scenario failed: `consensus_signal_drops` says whether a consensus message was
+    lost, `peers` whom the node could reach (#877: an election answered 504 and nothing said why). A node that
+    does not answer within 2 s says so."""
+    import httpx
+    from scenarios.helpers import ALL_HOSTS, node_url
+
+    for host in ALL_HOSTS:
+        try:
+            body = httpx.get(f"{node_url(host)}/stats", timeout=2.0).text
+        except Exception as exc:  # noqa: BLE001 — diagnostics only
+            body = f"no answer: {type(exc).__name__}"
+        print(f"    /stats {host} ({time.strftime('%H:%M:%S', time.gmtime())} UTC): {body}", file=sys.stderr, flush=True)
+
+
 def main() -> int:
     from scenarios.helpers import ALL_HOSTS, wait_for_health, wait_for_cluster_ready
 
@@ -64,6 +79,7 @@ def main() -> int:
             fail(label)
             for line in traceback.format_exc().splitlines():
                 print(f"    {line}", file=sys.stderr, flush=True)
+            dump_stats()
 
     # ── Summary ───────────────────────────────────────────────────────────────
     banner("Results")
