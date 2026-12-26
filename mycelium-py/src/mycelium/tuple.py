@@ -40,7 +40,7 @@ import base64
 from typing import Any, Optional
 
 from ._causal import with_causal
-from ._pool import ClientPool, PoolOwner, base_url, whole_seconds
+from ._pool import ClientPool, PoolOwner, base_url, raise_for_refusal, whole_seconds
 
 
 class TupleBackpressureError(Exception):
@@ -112,7 +112,7 @@ class TupleSpace(PoolOwner):
         if r.status_code == 503:
             retry_ms = int(float(r.headers.get("Retry-After", "1")) * 1000)
             raise TupleBackpressureError(retry_ms)
-        r.raise_for_status()
+        raise_for_refusal(r)
         return int(r.json()["id"])
 
     # ── Worker API ───────────────────────────────────────────────────────────
@@ -145,7 +145,7 @@ class TupleSpace(PoolOwner):
             }, correlation, parent))
         if r.status_code == 408:
             raise TimeoutError(f"no item on stage {stage!r} within {timeout_secs}s")
-        r.raise_for_status()
+        raise_for_refusal(r)
         body = r.json()
         return int(body["id"]), base64.b64decode(body["payload_b64"])
 
@@ -165,7 +165,7 @@ class TupleSpace(PoolOwner):
         if r.status_code == 503:
             retry_ms = int(float(r.headers.get("Retry-After", "1")) * 1000)
             raise TupleBackpressureError(retry_ms)
-        r.raise_for_status()
+        raise_for_refusal(r)
         return int(r.json()["id"])
 
     async def take_by_key(
@@ -187,7 +187,7 @@ class TupleSpace(PoolOwner):
             }, correlation, parent))
         if r.status_code == 408:
             raise TimeoutError(f"no item keyed {key!r} on stage {stage!r} within {timeout_secs}s")
-        r.raise_for_status()
+        raise_for_refusal(r)
         body = r.json()
         return int(body["id"]), base64.b64decode(body["payload_b64"])
 
@@ -205,7 +205,7 @@ class TupleSpace(PoolOwner):
             })
         if r.status_code == 404:
             raise TupleNotFoundError(f"unknown item id {item_id}")
-        r.raise_for_status()
+        raise_for_refusal(r)
         return int(r.json()["next_id"])
 
     async def ack(self, item_id: int) -> None:
@@ -217,7 +217,7 @@ class TupleSpace(PoolOwner):
             })
         if r.status_code == 404:
             raise TupleNotFoundError(f"unknown item id {item_id}")
-        r.raise_for_status()
+        raise_for_refusal(r)
 
     # ── Inspection ───────────────────────────────────────────────────────────
 
@@ -228,7 +228,7 @@ class TupleSpace(PoolOwner):
             params["stage"] = stage
         async with self._pool.asy() as c:
             r = await c.get("/gateway/tuple/depth", params=params)
-        r.raise_for_status()
+        raise_for_refusal(r)
         return {
             s["stage"]: {
                 "depth": s["depth"],

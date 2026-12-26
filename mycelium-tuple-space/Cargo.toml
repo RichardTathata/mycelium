@@ -29,6 +29,8 @@ bytes       = "1"
 parking_lot = "0.12"
 papaya      = "0.1"
 tracing     = "0.1"
+# A no-op until the node installs a recorder (its `metrics` feature).
+metrics     = "0.24"
 
 # Gateway feature only
 axum       = { version = "0.8", optional = true }
