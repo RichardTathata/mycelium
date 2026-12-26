@@ -111,6 +111,7 @@
 1 src/agent/consent_decision_tests.rs ed25519_dalek::Signer::sign
 4 src/agent/consent_decision_tests.rs mycelium_core::tls::sign_consent_p256_in_test_build
 2 src/agent/declared_authority_tests.rs mycelium_core::tls::sign_bytes
+1 src/agent/endorsement_tests.rs mycelium_core::tls::sign_bytes  # a test sends one frame signed as a peer that has no endorsed key signs it
 1 src/agent/exchanged_token.rs jsonwebtoken::decode
 4 src/agent/exchanged_token_tests.rs jsonwebtoken::encode
 1 src/agent/fault_probes.rs ed25519_dalek::Signer::sign
