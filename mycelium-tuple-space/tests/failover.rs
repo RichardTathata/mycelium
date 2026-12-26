@@ -609,13 +609,7 @@ async fn agent_with(port: u16, peers: &[u16], dir: Option<&std::path::Path>) -> 
     cfg.health_check_max_jitter_ms = 50;
     cfg.swim_failure_detector = false;
     cfg.bootstrap_peers = peers.iter().map(|p| id(*p)).collect();
-    cfg.persistence = dir.map(|d| mycelium::config::PersistenceConfig {
-        base_path: d.to_path_buf(),
-        sync_mode: mycelium::config::SyncMode::Flush,
-        snapshot_wal_threshold: 1_000,
-        snapshot_interval_secs: 3_600,
-        on_unreadable: mycelium::config::OnUnreadable::Refuse,
-    });
+    cfg.persistence = dir.map(mycelium::config::PersistenceConfig::new);
     let agent = Arc::new(GossipAgent::new(id(port), cfg));
     agent.start().await.expect("agent start");
     agent
@@ -650,7 +644,7 @@ fn state(ns: &str, nodes: &[(&Arc<GossipAgent>, &Arc<TupleSpace>)]) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_primaries_that_meet_are_counted() {
     let ns = "met";
-    let cfg = || TupleConfig { cap_refresh: Duration::from_millis(400), ..ts_cfg(ns, TupleRole::Auto) };
+    let cfg = || { let mut c = ts_cfg(ns, TupleRole::Auto); c.cap_refresh = Duration::from_millis(400); c };
     let ports = [alloc_port(), alloc_port(), alloc_port()];
     let a = agent_with(ports[0], &[], None).await;
     let b = agent_with(ports[1], &[], None).await;
@@ -694,7 +688,7 @@ async fn two_primaries_that_meet_are_counted() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restarted_candidate_waits_until_it_hears_a_peer() {
     let ns = "deaf";
-    let cfg = || TupleConfig { cap_refresh: Duration::from_millis(400), ..ts_cfg(ns, TupleRole::Auto) };
+    let cfg = || { let mut c = ts_cfg(ns, TupleRole::Auto); c.cap_refresh = Duration::from_millis(400); c };
     let dir = std::env::temp_dir().join(format!("mycelium-tuple-deaf-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ports = ranked_ports(ns, 2);
@@ -743,7 +737,7 @@ async fn a_restarted_candidate_waits_until_it_hears_a_peer() {
 async fn an_election_waits_for_a_view_that_holds_still() {
     let ns = "moving";
     let refresh = Duration::from_secs(2);
-    let cfg = || TupleConfig { cap_refresh: refresh, ..ts_cfg(ns, TupleRole::Auto) };
+    let cfg = || { let mut c = ts_cfg(ns, TupleRole::Auto); c.cap_refresh = refresh; c };
     let ports = ranked_ports(ns, 2);
     let a = agent_with(ports[0], &[], None).await;
     let b = agent_with(ports[1], &[ports[0]], None).await;
@@ -779,7 +773,7 @@ async fn an_election_waits_for_a_view_that_holds_still() {
 async fn a_candidate_whose_peer_never_answers_serves_in_the_end() {
     let ns = "alone";
     let a = agent_with(alloc_port(), &[alloc_port()], None).await;
-    let x = TupleSpace::new(Arc::clone(&a), TupleConfig { cap_refresh: Duration::from_millis(400), ..ts_cfg(ns, TupleRole::Auto) }).await.unwrap();
+    let x = TupleSpace::new(Arc::clone(&a), { let mut c = ts_cfg(ns, TupleRole::Auto); c.cap_refresh = Duration::from_millis(400); c }).await.unwrap();
     let begun = std::time::Instant::now();
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert!(!x.is_primary(), "it has heard nobody, and the bound has not passed");
