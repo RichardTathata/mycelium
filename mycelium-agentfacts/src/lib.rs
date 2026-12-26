@@ -243,6 +243,8 @@ pub enum FactsSignError {
     /// the size limit, or the store's entry cap refused it), or it **is** stored here and the gossip queue was full, and
     /// peers get it by anti-entropy. Publishing again is safe in both.
     NotQueued,
+    /// The node's identity key changed while the document was built, at each of three tries: build it again.
+    KeyChanged,
 }
 
 impl std::fmt::Display for FactsSignError {
@@ -252,6 +254,7 @@ impl std::fmt::Display for FactsSignError {
             FactsSignError::UnsafeNumber => "a number of magnitude 2^53 or more cannot be signed exactly: send it as a string",
             FactsSignError::TooDeep => "a value nested too deeply for a reader to parse: send it as a string",
             FactsSignError::NotQueued => "not queued for gossip: refused by the store, or stored on this node only until anti-entropy spreads it",
+            FactsSignError::KeyChanged => "this node's identity key changed while the document was signed: try again",
         })
     }
 }
@@ -451,7 +454,25 @@ impl SignedFacts {
 /// operator calls this and serves the result. Signed over the document's RFC 8785 bytes. A capability schema
 /// holding a number of magnitude 2^53 or more, or nested too deeply to be read back, is carried as its source text; such a
 /// number anywhere else refuses the document ([`FactsSignError::UnsafeNumber`]).
+///
+/// The identity key is read more than once on the way, so a rotation in between would name one key inside and serve
+/// another, which every reader refuses: the result is checked as a reader checks it, and built again if it fails.
 pub fn try_signed_agent_facts(agent: &GossipAgent, opts: &FactsOptions) -> Result<SignedFacts, FactsSignError> {
+    readable(|| sign_facts_once(agent, opts))
+}
+
+/// The first of three builds that a reader would accept, or the build's own error.
+fn readable(mut build: impl FnMut() -> Result<SignedFacts, FactsSignError>) -> Result<SignedFacts, FactsSignError> {
+    for _ in 0..3 {
+        let signed = build()?;
+        if signed.check().is_some() {
+            return Ok(signed);
+        }
+    }
+    Err(FactsSignError::KeyChanged)
+}
+
+fn sign_facts_once(agent: &GossipAgent, opts: &FactsOptions) -> Result<SignedFacts, FactsSignError> {
     let facts = AgentFacts::from_agent(agent, opts).ok_or(FactsSignError::NoIdentity)?;
     let document = to_nanda_jsonld(&facts);
     let Some(jcs) = jcs_canonical(&document) else {
@@ -676,6 +697,23 @@ mod tests {
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(&cert_dir);
         assert_eq!(seen, [(123, false, 0, true), (124, true, 1, true), (125, true, 1, true), (127, true, 1, true), (128, true, 1, true)], "(depth, as text, counted, read back)");
+    }
+
+    /// **A key rotation while a document is built never serves one that readers refuse**: a build naming the old key
+    /// inside and served under the new one is built again, and three such in a row are an error, never a document.
+    #[test]
+    fn a_document_built_across_a_key_rotation_is_built_again() {
+        let naming = |inner: u8, signer: u8| {
+            let key = |s: u8| b64().encode(ed25519_dalek::SigningKey::from_bytes(&[s; 32]).verifying_key().to_bytes());
+            let doc = json!({"id": "did:mycelium:127.0.0.1:9000", "certification": {"publicKey": key(inner)}});
+            let bytes = jcs_canonical(&doc).unwrap();
+            signed_over(signer, doc, &bytes)
+        };
+        let mut builds = 0;
+        let served = readable(|| { builds += 1; Ok(if builds == 1 { naming(1, 2) } else { naming(2, 2) }) }).expect("the second build");
+        assert!(builds == 2 && served.verify(), "{builds} builds");
+        assert_eq!(readable(|| Ok(naming(1, 2))).err(), Some(FactsSignError::KeyChanged));
+        assert_eq!(readable(|| Err(FactsSignError::NoIdentity)).err(), Some(FactsSignError::NoIdentity), "a build's own error is not retried");
     }
 
     /// **A document that names another key inside is refused** (`deprecations.md` §265): `certification.publicKey`, where

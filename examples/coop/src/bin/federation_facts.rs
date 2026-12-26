@@ -90,7 +90,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let signed = signed.expect("coop-b fetched coop-a's AgentFacts (with its capability)");
     // Act on the document the verified bytes say, not the one presented beside the signature (#933).
-    let doc = signed.verified_document().expect("[coop-b] A's self-signed AgentFacts must verify against its embedded key");
+    let doc = signed.verified_document().expect("[coop-b] A's self-signed AgentFacts must verify against the key served beside it");
     println!("[coop-b] fetched coop-a's AgentFacts and verified the self-signature ✓ (no shared CA)");
 
     // ── B reads the capability list and decides to route overflow to A ──────────
