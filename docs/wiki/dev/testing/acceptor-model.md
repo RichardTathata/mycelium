@@ -128,6 +128,14 @@ quorums over different views of a plain group's roster are outside what the mode
 deliver a ballot's votes to its own proposer already and do not read the flag. CI keeps the over-approximation; the
 ledger row says why.
 
+## What a spent proposal is told (#877, #882, 2026-12-26)
+
+Once its ballots are spent a proposer reads the slot, and may wait for a rival's decision, before it answers its caller
+(`ConsensusEngine::settle`). It promises, accepts, proposes and commits nothing there, so no step of the model changes and
+no pin moved. The model has no counterpart: it checks what is decided, not what a caller is told. What a caller is told is
+held by the engine's own tests (`src/consensus_settle_tests.rs`): "committed" only for this proposal's own envelope,
+accepted by its own acceptor, while it is the slot's live top record.
+
 ## How the model stays tied to the code
 
 - **It calls the engine.** `mycelium`'s cargo feature `model-internals` (off by default; only this crate

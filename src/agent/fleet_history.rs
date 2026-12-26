@@ -264,6 +264,8 @@ pub(crate) async fn claim_seat(ctx: &Arc<TaskCtx>, c: &FleetCounter, point: &str
         committed_lease_secs: Some(super::consensus_handle::lease_secs_ceil(lease)),
         phase1_timeout: CLAIM_PHASE_TIMEOUT,
         max_ballots: CLAIM_MAX_BALLOTS,
+        // The lease's margin is derived from the ballots alone, so the slot is read after them and not waited for.
+        decision_wait: std::time::Duration::ZERO,
         ballot_retry_jitter_ms: CLAIM_RETRY_JITTER_MS,
         ..ConsensusConfig::default()
     };
@@ -351,7 +353,11 @@ pub(crate) async fn claim_seat(ctx: &Arc<TaskCtx>, c: &FleetCounter, point: &str
                 let env = Box::new(top.env.clone());
                 return Claim::Seat(SeatClaim::new(c.key.clone(), slot, seat, top.env.token, expires), env);
             }
-            ConsensusResult::Superseded { .. } | ConsensusResult::AlreadyDecided { .. } => {} // another attempt took it
+            ConsensusResult::Superseded { .. } => {} // another attempt took it
+            // This attempt's value holds the seat, and nothing here says that this node's own acceptor accepted it.
+            ConsensusResult::AlreadyDecided { .. } => {
+                return Claim::NotEstablished(format!("seat {seat} is decided for this attempt, but not by a proposal this node made"));
+            }
             ConsensusResult::Timeout { ballots_tried, .. } => {
                 return Claim::NotEstablished(format!(
                     "no quorum decided seat {seat} ({ballots_tried} ballots); without a quorum the fleet count \

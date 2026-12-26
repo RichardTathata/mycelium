@@ -360,11 +360,18 @@ async fn row28_a_nested_slot_name_cannot_inject_a_record() {
 pub(crate) async fn rival_commits_own_envelope<T: Send + 'static>(
     a: &GossipAgent, b: &GossipAgent, slot: &str, acquire: impl std::future::Future<Output = T> + Send + 'static,
 ) -> (T, Envelope, u32) {
+    rival_commits_after(a, b, slot, 2, acquire).await
+}
+
+/// [`rival_commits_own_envelope`] for a proposal of `later + 1` ballots.
+async fn rival_commits_after<T: Send + 'static>(
+    a: &GossipAgent, b: &GossipAgent, slot: &str, later: u32, acquire: impl std::future::Future<Output = T> + Send + 'static,
+) -> (T, Envelope, u32) {
     use std::sync::atomic::{AtomicU32, Ordering};
     let hold = crate::consensus::hold_proposals(b.node_id(), slot);
     let task = tokio::spawn(acquire);
     assert!(until(|| hold.reached() >= 1, 10_000).await, "a's proposal never reached b's listener");
-    let refusals = Arc::new(AtomicU32::new(2));
+    let refusals = Arc::new(AtomicU32::new(later));
     crate::consensus::TEST_REFUSE_OWN_CLAIMS.pin().insert(a.node_id().to_string(), (slot.to_string(), Arc::clone(&refusals)));
     let leased = ConsensusConfig { committed_lease_secs: Some(60), ..ConsensusConfig::default() };
     let rival = b.consensus().exclusive_propose(slot, Bytes::from_static(b"the rival's own value"), leased).await;
@@ -422,6 +429,155 @@ async fn an_acquire_whose_own_envelope_a_rival_committed_is_acquired() {
         let rows = n.task_ctx.split_decisions.evidence();
         assert!(rows.iter().all(|r| !r.slot.starts_with("lock/own-after-timeout")), "an adoption raised a split row: {rows:?}");
     }
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// Refuse `a`'s next `n` claims on `slot`, unmade: each ballot then ends before its vote, as when a rival is ahead.
+fn refuse_claims(a: &GossipAgent, slot: &str, n: u32) -> Arc<std::sync::atomic::AtomicU32> {
+    let left = Arc::new(std::sync::atomic::AtomicU32::new(n));
+    crate::consensus::TEST_REFUSE_OWN_CLAIMS.pin().insert(a.node_id().to_string(), (slot.to_string(), Arc::clone(&left)));
+    left
+}
+
+/// **A consistent write that a rival's phase 1 carried through is a write that succeeded** (#877, #882): `Ok`, and the
+/// key holds the value. Seen failing first on the engine that did not read the slot: `Superseded`, though the slot held
+/// this caller's value and no other had ever been decided.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_consistent_write_a_rival_committed_is_ok() {
+    let (a, b, _la, _lb) = linked_pair().await;
+    let (ca, value) = (a.consensus(), format!("{}:v", a.node_id()));
+    let write = value.clone();
+    let (got, _, left) = rival_commits_own_envelope(&a, &b, "consistent/carried", async move { ca.consistent_set("carried", write).await }).await;
+    assert!(got.is_ok(), "the slot holds this caller's value and it was told {got:?} ({left} refusals unused)");
+    assert_eq!(a.kv().get("carried").as_deref(), Some(value.as_bytes()), "the key the write names");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **A proposal whose ballots are spent hears the rival's decision instead of timing out**, and with no time given for
+/// it answers at once. `a`'s three claims are refused, so nothing of `a`'s can be decided; `b` then commits its own value.
+/// Seen failing first on the unfixed engine: `Timeout`, with the slot decided a moment later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_spent_proposal_waits_for_the_rivals_decision_as_long_as_it_may() {
+    let (a, b, _la, _lb) = linked_pair().await;
+    let propose = |slot: &'static str, wait: Duration| {
+        let ca = a.consensus();
+        async move { ca.cluster_propose(slot, Bytes::from_static(b"a"), ConsensusConfig { decision_wait: wait, ..ConsensusConfig::default() }).await }
+    };
+    let left = refuse_claims(&a, "spent/now", 3);
+    let t = std::time::Instant::now();
+    let now = propose("spent/now", Duration::ZERO).await;
+    assert!(matches!(now, ConsensusResult::Timeout { .. }), "{now:?}");
+    assert!(t.elapsed() < Duration::from_secs(5), "with no time to wait it waited: {:?}", t.elapsed());
+    assert_eq!(left.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let left = refuse_claims(&a, "spent/wait", 3);
+    let waiting = tokio::spawn(propose("spent/wait", Duration::MAX));
+    assert!(until(|| left.load(std::sync::atomic::Ordering::SeqCst) == 0, 10_000).await, "a's claims were not all refused");
+    assert!(matches!(b.consensus().cluster_propose("spent/wait", Bytes::from_static(b"b"), ConsensusConfig::default()).await, ConsensusResult::Committed { .. }));
+    let said = waiting.await.unwrap();
+    crate::consensus::TEST_REFUSE_OWN_CLAIMS.pin().remove(&a.node_id().to_string());
+    assert!(matches!(said, ConsensusResult::Superseded { .. }), "b decided the slot and a was told {said:?}");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **A seat claim whose own attempt a rival committed holds the seat it holds** (#1125). Its ballots spent, the claim read
+/// the seat as undecided and the permit as `Indeterminate`, while the seat's record named this attempt and kept every
+/// other from it for the window. Seen failing first: `NotEstablished("no quorum decided seat 0 (4 ballots) …")`.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_seat_claim_whose_own_attempt_a_rival_committed_holds_the_seat() {
+    use crate::agent::fleet_history::{claim_seat, seat_slot, Claim};
+    let (a, b, _la, _lb) = linked_pair().await;
+    let counter = crate::FleetCounter::new(crate::HistoryScope::FleetConsensus, "c-own", 1, 60_000);
+    let slot = seat_slot(&counter.key, "gateway", "actor", 0);
+    let (ctx, attempt) = (Arc::clone(&a.task_ctx), format!("{}:attempt", a.node_id()));
+    let (claim, decided, left) = rival_commits_after(&a, &b, &slot, 3, async move { claim_seat(&ctx, &counter, "gateway", "actor", &attempt).await }).await;
+    assert_eq!(left, 0, "the claim's later ballots were not all refused");
+    match claim {
+        Claim::Seat(_, env) => assert_eq!(*env, decided, "the seat is held by the decision a rival committed"),
+        other => panic!("the seat names this attempt and the claim says {other:?}"),
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **`LockService::lock` tries again after a contended `Timeout`, within its wait; the single tries do not, and a
+/// `Timeout` nobody contended is returned at once** (#882). Seen failing first: `lock` surfaced the first `Timeout`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lock_tries_again_after_a_contended_timeout_and_try_lock_does_not() {
+    let (a, _l) = solo().await;
+    let locks = a.consensus().locks();
+    let ttl = Duration::from_secs(60);
+    let left = refuse_claims(&a, "lock/contended-try", 3);
+    let once = locks.try_lock("contended-try", ttl).await;
+    assert!(matches!(once, Err(crate::ConsistencyError::Timeout { .. })), "{once:?}");
+    assert_eq!(left.load(std::sync::atomic::Ordering::SeqCst), 0);
+    refuse_claims(&a, "lock/contended", 3);
+    let guard = locks.lock("contended", ttl, Duration::from_secs(20)).await;
+    assert!(guard.is_ok(), "one contended try ended the wait: {:?}", guard.err());
+    crate::consensus::TEST_REFUSE_OWN_CLAIMS.pin().remove(&a.node_id().to_string());
+    drop(guard);
+    // This node's own disk refusing is a `Timeout` that is not contention, as a lost quorum is.
+    let watch = crate::consensus::OwnClaimWatch::new(&a.task_ctx.own_claim_watch, "nobody/answers", &Bytes::from_static(b"v"));
+    let alone = ConsensusConfig { quorum_size: 2, max_ballots: 1, phase1_timeout: Duration::from_millis(200), ..ConsensusConfig::default() };
+    assert!(matches!(a.consensus().cluster_propose("nobody/answers", Bytes::from_static(b"v"), alone).await, ConsensusResult::Timeout { .. }));
+    assert!(!watch.contended(), "a quorum that did not answer read as contention");
+    drop(watch);
+    a.shutdown().await;
+}
+
+/// **A lock's later try renews what a rival committed for its earlier one.** The tries of one `lock` call carry one
+/// value, so an earlier try's envelope, committed after that try gave up, is this acquire's own lock and not a stranger's.
+/// The control is a new acquire, with a value of its own: `Superseded` for the whole lease.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_later_try_of_one_lock_call_takes_what_an_earlier_try_was_decided_for() {
+    let (a, _l) = solo().await;
+    let c = a.consensus();
+    let (value, ttl) = (c.lock_value(), Duration::from_secs(60));
+    let term = Term::Lease { ms: 60_000, expires_at_ms: wall() + 60_000 };
+    let earlier = Envelope::new("lock/late", value.clone(), term, 1, a.node_id().clone(), a.task_ctx.hlc.tick());
+    deliver(&a, &ConsensusMsg::CommitTerm { slot: Arc::from("lock/late"), ballot: 9, envelope: earlier.encode() }, "probe/late").await;
+    let stranger = c.distributed_lock("late", ttl).await;
+    assert!(matches!(stranger, Err(crate::ConsistencyError::Superseded)), "{stranger:?}");
+    let guard = c.acquire("late", &value, ttl, Duration::ZERO).await.map_err(|r| r.error).expect("its own lock");
+    assert!(guard.token > earlier.token, "renewed under a token of its own");
+    drop(guard);
+    a.shutdown().await;
+}
+
+/// **A policy decided after its proposer was told `Timeout` is applied by calling again** (#1127), and one decided while
+/// the call still runs is applied by that call. `b` holds `a`'s proposal and then carries it. Seen failing first:
+/// the second call answered `AlreadyDecided` and nothing was ever written where resolvers read.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_policy_decided_after_a_timeout_is_applied_by_the_next_call() {
+    let (a, b, _la, _lb) = linked_pair().await;
+    let roles = || vec!["operator".to_string()];
+    let applied = |n: &GossipAgent| n.kv().get("sys/capauthz/late/policy").is_some();
+    let hold = crate::consensus::hold_proposals(b.node_id(), "capauthz/late/policy");
+    let brief = ConsensusConfig { max_ballots: 1, phase1_timeout: Duration::from_secs(2), ..ConsensusConfig::default() };
+    let first = a.set_capability_authz_via_consensus("late", "policy", roles(), brief).await;
+    assert!(matches!(first, ConsensusResult::Timeout { .. }), "{first:?}");
+    assert!(hold.reached() >= 1 && !applied(&a), "a proposed it, and nothing is applied");
+    let carried = b.consensus().exclusive_propose("capauthz/late/policy", Bytes::from_static(b"b's own"), ConsensusConfig::default()).await;
+    assert!(matches!(carried, ConsensusResult::Superseded { .. }), "b did not carry a's policy: {carried:?}");
+    drop(hold);
+    assert!(until(|| matches!(top(&a, "capauthz/late/policy"), SlotView::Top(_)), 10_000).await);
+    let again = a.set_capability_authz_via_consensus("late", "policy", roles(), ConsensusConfig::default()).await;
+    assert!(matches!(again, ConsensusResult::AlreadyDecided { .. }), "{again:?}");
+    assert!(applied(&a), "NEVER APPLIED: the decided policy is not where resolvers read it");
+
+    // The control: decided, but proposed by b. a did not make it, so a does not sign it.
+    let theirs = b.set_capability_authz_via_consensus("theirs", "policy", roles(), ConsensusConfig::default()).await;
+    assert!(matches!(theirs, ConsensusResult::Committed { .. }), "{theirs:?}");
+    assert!(until(|| matches!(top(&a, "capauthz/theirs/policy"), SlotView::Top(_)), 10_000).await);
+    a.task_ctx.kv_state.store.pin().remove("sys/capauthz/theirs/policy");
+    let asked = a.set_capability_authz_via_consensus("theirs", "policy", roles(), ConsensusConfig::default()).await;
+    assert!(matches!(asked, ConsensusResult::AlreadyDecided { .. }), "{asked:?}");
+    assert!(!crate::consensus::decided_from_here(&a.task_ctx, "capauthz/theirs/policy", &a.consensus().consensus_get("capauthz/theirs/policy").unwrap()), "b's proposal read as a's");
     a.shutdown().await;
     b.shutdown().await;
 }

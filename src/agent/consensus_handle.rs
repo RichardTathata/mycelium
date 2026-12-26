@@ -84,6 +84,13 @@ pub(crate) fn receipt_from(proposed: crate::consensus::Proposed) -> Result<crate
     }
 }
 
+/// Why [`ConsensusHandle::acquire`] issued no guard.
+pub(crate) struct NotAcquired {
+    pub(crate) error:     ConsistencyError,
+    /// A `Timeout` that ran out of ballots to other proposers, so another try may win; never one that nobody answered.
+    pub(crate) contended: bool,
+}
+
 impl ConsensusHandle {
     // ── Signal window helper ─────────────────────────────────────────────────
 
@@ -590,15 +597,32 @@ impl ConsensusHandle {
         name: &str,
         ttl:  Duration,
     ) -> Result<LockGuard, ConsistencyError> {
+        self.acquire(name, &self.lock_value(), ttl, Duration::ZERO).await.map_err(|refused| refused.error)
+    }
+
+    /// A lock acquire's value, `{holder}:{nonce}` (#164). Expiry is the consensus commit-*lease*, not a JSON
+    /// `expires_ms` field: the old field was never enforced (the lock never expired). The per-acquire nonce makes each
+    /// guard's value unique, so release can tell this acquisition apart from any later one (even the same node
+    /// re-acquiring after its lease lapsed).
+    pub(crate) fn lock_value(&self) -> Bytes {
+        Bytes::from(format!("{}:{:016x}", self.ctx.node_id, lock_nonce()).into_bytes())
+    }
+
+    /// One try for the lock `name` with `value` ([`lock_value`](Self::lock_value)), which waits at most `decision_wait`
+    /// for a rival's decision once its ballots are spent (`ConsensusConfig::decision_wait`). A caller that tries again
+    /// for the same acquire passes the same value: a rival may still commit an earlier try's envelope, and the next try
+    /// then renews its own lock instead of waiting out its own lease as a stranger's.
+    pub(crate) async fn acquire(
+        &self,
+        name:          &str,
+        value:         &Bytes,
+        ttl:           Duration,
+        decision_wait: Duration,
+    ) -> Result<LockGuard, NotAcquired> {
         let slot = format!("lock/{name}");
-        // Value = `{holder}:{nonce}` (#164). Expiry is the consensus commit-*lease* below, not a
-        // JSON `expires_ms` field: the old field was never enforced (the lock never expired). The
-        // per-acquire nonce makes each guard's value unique, so release can tell this acquisition
-        // apart from any later one (even the same node re-acquiring after its lease lapsed).
-        let value = Bytes::from(
-            format!("{}:{:016x}", self.ctx.node_id, lock_nonce()).into_bytes(),
-        );
+        let value = value.clone();
         let cfg = ConsensusConfig {
+            decision_wait,
             // Rounded **up** (review D4): the lease must not end before the holder's monotonic
             // deadline (`started + ttl`), which a 1.9 s TTL leased as 1 s did by ~0.9 s.
             committed_lease_secs: Some(lease_secs_ceil(ttl)),
@@ -608,7 +632,7 @@ impl ConsensusHandle {
         let started = mycelium_core::sim_seam::mono_instant();
         // #1116: hear whether this node's own acceptor accepts this acquire's envelope (the refusal path's evidence).
         let watch = crate::consensus::OwnClaimWatch::new(&self.ctx.own_claim_watch, &slot, &value);
-        match self.exclusive_propose(&slot, value.clone(), cfg).await {
+        let acquired = match self.exclusive_propose(&slot, value.clone(), cfg).await {
             ConsensusResult::Committed { .. } =>
                 lock_guard_after_commit(&self.ctx, name, &slot, value, started, ttl).await,
             // #1116: a proposal that did not commit may still have decided this acquire's own envelope — a
@@ -637,7 +661,8 @@ impl ConsensusHandle {
             ConsensusResult::ElectorateNotGoverned { group, .. } => Err(ConsistencyError::ElectorateNotGoverned { group }),
             ConsensusResult::ElectorateStale { group, epoch, seen_epoch, .. } => Err(ConsistencyError::ElectorateStale { group, epoch, seen_epoch }),
             ConsensusResult::ElectorateMismatch { group, detail, .. } => Err(ConsistencyError::ElectorateMismatch { group, detail }),
-        }
+        };
+        acquired.map_err(|error| NotAcquired { contended: matches!(error, ConsistencyError::Timeout { .. }) && watch.contended(), error })
     }
 
     /// Elect a leader for `group` via consensus.

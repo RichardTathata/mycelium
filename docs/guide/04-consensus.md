@@ -714,7 +714,8 @@ let slices = agent.consensus().group_trust("workers");
 | Signing | With `tls` feature: all consensus payloads are Ed25519-signed; forged ballots are dropped. Without: trusted-domain only; Byzantine fault tolerance is out of scope |
 
 `quorum_size = 0` uses `floor(N/2) + 1` (simple majority). `phase1_timeout` is tunable via
-`ConsensusConfig`; the `max_peers` cap is a `GossipConfig` field.
+`ConsensusConfig`. So is `decision_wait`: how long a proposal whose last ballot lost to another proposer waits to hear
+what that proposer decided, never longer than `phase1_timeout`. Give it what is left of your own deadline; the `max_peers` cap is a `GossipConfig` field.
 
 ---
 
@@ -731,8 +732,9 @@ as first-class APIs without touching the gossip core.
 Runs a prepare and a voting round before writing. When two callers race with **different** values for one key
 and their quorums intersect, at most one sees `Ok(())`; the other gets `Err(Superseded)` — the later proposer
 found the earlier's value already committed, or accepted by a quorum, which it then committed in its own place —
-or `Err(Timeout)`. A timeout does not mean your value lost: a later proposer may have adopted and committed it, so
-read `consistent_get`. Two callers writing the **same** value can both see `Ok(())`. Across an electorate change,
+or `Err(Timeout)`. A timeout does not mean your value lost: before it answers one, a proposal reads the slot, and a
+value of yours that another proposer committed is `Ok(())`; but the decision may still land later, so read
+`consistent_get`. Two callers writing the **same** value can both see `Ok(())`. Across an electorate change,
 or against proposers older than 2.30.0, none of this is guaranteed
 ([§ What a successful election means](#what-a-successful-election-means)).
 

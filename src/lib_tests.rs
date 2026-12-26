@@ -22329,6 +22329,53 @@ async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_reti
     for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
 }
 
+/// **Members that elect a leader at the same moment all learn who leads** (#877; #882's second shape). Three and then five
+/// members call `elect_leader` together, 60 rounds each: nobody is told `Timeout`, and nobody names another leader. Before
+/// the engine read the slot once its ballots were spent, at least one of three was told `Timeout` in 119 of 120 rounds.
+/// Prints how long a call took.
+#[cfg(feature = "consensus")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement: cargo test --lib members_that_elect_at_once -- --ignored --nocapture"]
+async fn members_that_elect_at_once_all_learn_who_leads() {
+    let mut timeouts = 0;
+    for members in [3, 5] { timeouts += elect_at_once(members, 60).await; }
+    assert_eq!(timeouts, 0, "rounds in which a member that contended for the slot was told Timeout");
+}
+
+/// `rounds` elections by every one of `members` nodes at once; the rounds in which any was told `Timeout`.
+#[cfg(feature = "consensus")]
+async fn elect_at_once(members: usize, rounds: usize) -> usize {
+    let (agents, _l, _serial) = electorate_mesh(members, |_| {}).await;
+    let (mut with_timeout, mut with_no_leader, mut took) = (0, 0, Vec::new());
+    for round in 0..rounds {
+        let group = format!("elect-{round}");
+        for n in &agents { n.mesh().join_group(group.as_str()); }
+        roster_converges(&agents, &group, &agents.iter().collect::<Vec<_>>()).await;
+        let calls: Vec<_> = agents.iter().map(|a| {
+            let (consensus, group) = (a.consensus(), group.clone());
+            tokio::spawn(async move { let t = std::time::Instant::now(); (consensus.elect_leader(&group).await, t.elapsed()) })
+        }).collect();
+        let (mut timeouts, mut leaders) = (0, std::collections::BTreeSet::new());
+        for call in calls {
+            let (said, t) = call.await.unwrap();
+            took.push(t.as_millis());
+            match said {
+                Ok(leader) => { leaders.insert(leader.to_string()); }
+                Err(crate::ConsistencyError::Timeout { .. }) => timeouts += 1,
+                Err(other) => panic!("round {round}: {other:?}"),
+            }
+        }
+        assert!(leaders.len() <= 1, "round {round}: two leaders: {leaders:?}");
+        with_timeout += usize::from(timeouts > 0);
+        with_no_leader += usize::from(timeouts == agents.len());
+    }
+    took.sort_unstable();
+    println!("ELECT {members} members: {with_timeout} of {rounds} rounds had a Timeout, {with_no_leader} no leader; a call took {} ms at the median, {} at p95, {} at most",
+        took[took.len() / 2], took[took.len() * 95 / 100], took[took.len() - 1]);
+    for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
+    with_timeout
+}
+
 /// **A verified completion stands as proof of the retirement, and the predecessor's records are on the successor's
 /// disk** (#606's review, finding 4). `new` = {D,E,F} runs `Async` persistence; after the completion each member's
 /// WAL holds `old`'s genesis and retirement records with their certificates and the completion (the replay shows

@@ -90,9 +90,11 @@ impl LockService {
     }
 
     /// Acquire `name`, **waiting up to `wait`** for a current holder to release or its lease to
-    /// lapse. Retries with exponential backoff on contention; returns the guard as soon as this
-    /// node wins, or [`ConsistencyError::Superseded`] if `wait` elapses while still contended.
-    /// `wait == 0` is exactly [`try_lock`](Self::try_lock).
+    /// lapse, or for other acquirers to stop pre-empting this one's ballots. Retries with exponential
+    /// backoff on contention; returns the guard as soon as this node wins. If `wait` elapses first it
+    /// returns what the last try found: [`ConsistencyError::Superseded`] while another holds the lock,
+    /// [`ConsistencyError::Timeout`] when nobody had been decided. A `Timeout` for want of a quorum is
+    /// returned at once. `wait == 0` is exactly [`try_lock`](Self::try_lock).
     ///
     /// `ttl` is the acquired lock's lease (see the leased-lock discipline in `agent/lock_service.rs`); it is
     /// independent of `wait` (how long you are willing to queue for it).
@@ -106,21 +108,25 @@ impl LockService {
         // Each acquire already spends ~1 s converging; a short extra backoff on contention avoids
         // two waiters lock-stepping on the same slot without inflating latency.
         let mut backoff = Duration::from_millis(200);
+        let consensus = self.consensus();
+        // One value for every try: they are one acquire (`ConsensusHandle::acquire`).
+        let value = consensus.lock_value();
         loop {
-            match self.consensus().distributed_lock(name, ttl).await {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match consensus.acquire(name, &value, ttl, left).await {
                 Ok(guard) => return Ok(guard),
-                // Held elsewhere — wait for it to free, up to the deadline.
-                Err(ConsistencyError::Superseded) => {
+                // Held elsewhere, or contended with nobody decided (#882) — try again, up to the deadline.
+                Err(refused) if refused.contended || matches!(refused.error, ConsistencyError::Superseded) => {
                     let now = tokio::time::Instant::now();
                     if now >= deadline {
-                        return Err(ConsistencyError::Superseded);
+                        return Err(refused.error);
                     }
                     let nap = backoff.min(deadline.saturating_duration_since(now));
                     tokio::time::sleep(nap).await;
                     backoff = (backoff * 2).min(Duration::from_secs(2));
                 }
-                // Timeout / topology errors are not "someone holds it" — surface them.
-                Err(other) => return Err(other),
+                // No quorum answered, or the topology refuses it: another try is not what is missing.
+                Err(refused) => return Err(refused.error),
             }
         }
     }

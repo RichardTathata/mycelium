@@ -88,6 +88,14 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
 - **A re-proposal of the decided value is `AlreadyDecided`**, not `Superseded` (which means another value won) and
   not `Committed` (no ballot ran); the locks, `consistent_set` and the receipt path read it as they read
   `Superseded` (engineering review ER29).
+- **A proposal that runs out of ballots reads the slot before it answers `Timeout`.** A live decision of its own
+  proposal, which another proposer adopted and committed, is `Committed`; one of the same value from another proposal
+  is `AlreadyDecided`; one of another value is `Superseded`. If its last ballot was refused before the vote, it waits for
+  that decision up to `ConsensusConfig::decision_wait`, and never longer than `phase1_timeout`. The single tries of a lock
+  (`distributed_lock`, `try_lock`, the gateway's lock route) do not wait. `LockService::lock` does, and tries again after
+  a contended `Timeout`, within its own `wait`. An own decision that is over, or that a later one replaced, is never
+  reported as committed. A lease renewal that was not decided is `AlreadyDecided` while the earlier term stands: the
+  value holds, until the earlier term ends.
 - **A lock acquire that did not commit is read against the slot** (#1116): on `Timeout`, `Superseded` or
   `AlreadyDecided`, `distributed_lock` (so `try_lock` and `LockService::lock`) and `POST /gateway/overlay/lock/acquire`
   grant the lock when this node's own acceptor accepted this acquire's envelope and the slot's live decision is that
