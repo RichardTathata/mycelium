@@ -617,6 +617,37 @@ mod consent {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **The certificate record of an earlier version's certificate is accepted**: a node over a CA directory rcgen
+    /// 0.13.2 wrote publishes a client and a consent certificate it issued (`mycelium-core/tests/fixtures/certs/`), and
+    /// each key reads `Current`; a certificate this build then issues under that CA supersedes the client's.
+    #[tokio::test]
+    async fn an_earlier_versions_client_and_consent_certificates_are_published_and_read_as_current() {
+        let certs: serde_json::Value = serde_json::from_str(include_str!("../../mycelium-core/tests/fixtures/certs/certs.json")).unwrap();
+        let der_of = |name: &str| -> Vec<u8> {
+            let hex = certs[name].as_str().unwrap();
+            (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect()
+        };
+        let dir = fresh("earlier-version");
+        std::fs::create_dir_all(dir.join("certs")).unwrap();
+        std::fs::write(dir.join("certs/ca-cert.pem"), include_str!("../../mycelium-core/tests/fixtures/certs/fleet/ca-cert.pem")).unwrap();
+        std::fs::write(dir.join("certs/ca-key.pem"), include_str!("../../mycelium-core/tests/fixtures/certs/fleet/ca-key.pem")).unwrap();
+        let port = alloc_port();
+        let a = started(config(&dir, port, false), port).await;
+        let (client, consent) = (der_of("client"), der_of("consent/tty"));
+        let old = crate::client_identity(&client).unwrap().key;
+        let point = crate::consent_identity(&consent).unwrap().point;
+        a.publish_client_cert(&client).expect("the client certificate is published");
+        a.publish_client_cert(&consent).expect("the consent certificate is published");
+        assert_eq!(a.client_key_standing(PRINCIPAL, &old), ClientKeyStanding::Current);
+        assert_eq!(a.consent_key_standing(CONSENT, &point), ClientKeyStanding::Current);
+        let (newer, key) = issue(&dir, "forecaster", "newer");
+        a.publish_client_cert(&newer).expect("this build's certificate under the same CA");
+        assert_eq!(a.client_key_standing(PRINCIPAL, &key), ClientKeyStanding::Current);
+        assert_eq!(a.client_key_standing(PRINCIPAL, &old), ClientKeyStanding::Superseded);
+        a.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// **I7 exit 7, separate principals (H1).** One person holds an Ed25519 service certificate (`token:fleet/forecaster`)
     /// and a P-256 consent certificate (`consent:fleet/forecaster`). In each issue order both keys stay `Current` and
     /// neither supersedes the other; the service key is fed to the execution authority's external issuers and proves

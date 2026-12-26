@@ -1766,6 +1766,13 @@ mod imp {
             )));
         }
         let ca_key_pair = KeyPair::generate_for(&PKCS_ED25519).map_err(|e| err(format!("TLS: generate CA key: {e}")))?;
+        Ok((self_signed_ca(subject, generation, &ca_key_pair)?, ca_key_pair))
+    }
+
+    /// The certificate [`generate_ca`] makes over its fresh key: a function of its arguments alone, so its bytes can be
+    /// pinned (`cert_golden_tests`). The gate on `generation` is `generate_ca`'s.
+    pub(super) fn self_signed_ca(subject: Option<String>, generation: u64, ca_key_pair: &KeyPair) -> Result<CertificateDer<'static>, GossipError> {
+        let err = |reason: String| GossipError::InvalidField { field: "tls", reason };
         let mut ca_params = CertificateParams::new(vec![]).map_err(|e| err(format!("TLS: CA params: {e}")))?;
         if let Some(cn) = subject {
             let mut dn = rcgen::DistinguishedName::new();
@@ -1779,8 +1786,8 @@ mod imp {
             ca_params.custom_extensions =
                 vec![rcgen::CustomExtension::from_oid_content(super::CA_GENERATION_OID, super::ca_generation_extension_der(generation))];
         }
-        let ca_cert = ca_params.self_signed(&ca_key_pair).map_err(|e| err(format!("TLS: self-sign CA: {e}")))?;
-        Ok((CertificateDer::from(ca_cert.der().to_vec()), ca_key_pair))
+        let ca_cert = ca_params.self_signed(ca_key_pair).map_err(|e| err(format!("TLS: self-sign CA: {e}")))?;
+        Ok(CertificateDer::from(ca_cert.der().to_vec()))
     }
 
     /// A generated CA's two files, written in full under temporary names and not yet published.
@@ -3545,6 +3552,11 @@ pub use provider::{crypto_provider, install_process_default, is_hybrid, CLASSICA
 pub use provider::{handshake_in_memory, Negotiated};
 #[cfg(feature = "tls")]
 pub use imp::{ed25519_key_from_cert_der, gateway_server_config_from_pem, generate_rotation, generate_rotation_after, issue_client_cert, issue_client_cert_for_key, issue_consent_cert, issue_node_cert, p256_point_from_cert_der, issue_node_cert_for_key, load_or_generate, mint_ca, mint_ca_at, commit_successor, held_ca_commitment, pin_ca_commitment, sign_bytes, verify_bytes, writable_by_others};
+
+/// The exact DER of every certificate shape this crate issues, and that certificates rcgen 0.13 issued stay accepted.
+#[cfg(all(test, feature = "tls"))]
+#[path = "tls/cert_golden_tests.rs"]
+mod cert_golden_tests;
 
 #[cfg(all(test, feature = "tls"))]
 mod key_extract_tests {
