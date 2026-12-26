@@ -210,6 +210,9 @@ import os, sys
 state = os.environ["STUB_STATE"]; lag = int(os.environ["STUB_LISTING_LAG"])
 n = int(open(state).read() or 0) + 1 if os.path.exists(state) else 1
 open(state, "w").write(str(n))
+if n > 50:
+    # The clock is the test's (CLOCK), so a loop that forgot to sleep would never reach its deadline: stop it here.
+    sys.exit("stub gh: asked for the listing more than 50 times")
 first = "in_progress" if n <= lag else "completed"
 print(f"1\\t{first}\\t{'' if first != 'completed' else 'success'}\\tTest")
 for jid, name in ((2, "Embedded"), (3, "TypeScript SDK"), (4, "Scripts")):
@@ -232,10 +235,22 @@ if (jid == "1" and n <= lag) or jid == "5":
 sys.stdout.write(open(os.path.join(os.environ["STUB_LOGS"], jid)).read())
 """
 
+# Runs the script (argv[1:]) under a clock only its own sleeps move, so the wait and the poll are counted in polls and the
+# time a stub takes to start on a loaded machine is no part of them. Two waits of 5 s real time failed `make check` with
+# the machine at load 60 (#1189). `subprocess` is imported first: it keeps the real clock.
+CLOCK = """
+import runpy, subprocess, sys, time
+now = [0.0]
+def sleep(seconds): now[0] += seconds
+time.monotonic, time.sleep = (lambda: now[0]), sleep
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
 
-def run_fetch(listing_lag: int, log_lag: int, wait_s: str, poll_s: str = "0.05", cancelled: bool = False,
+
+def run_fetch(listing_lag: int, log_lag: int, wait_s: str, poll_s: str = "1", cancelled: bool = False,
               ) -> tuple[int, str, int]:
-    """ci-test-coverage.py --fetch against stub gh/curl: (exit, output, number of listings asked for)."""
+    """ci-test-coverage.py --fetch against stub gh/curl, on the stub clock: (exit, output, number of listings asked for)."""
     with tempfile.TemporaryDirectory() as d:
         bin_dir, logs, dest = os.path.join(d, "bin"), os.path.join(d, "bodies"), os.path.join(d, "dest")
         os.mkdir(bin_dir); os.mkdir(logs)
@@ -254,7 +269,7 @@ def run_fetch(listing_lag: int, log_lag: int, wait_s: str, poll_s: str = "0.05",
                "STUB_LISTING_LAG": str(listing_lag), "STUB_LOG_LAG": str(log_lag),
                "CI_TEST_COVERAGE_EXCEPTIONS": exc, "CI_TEST_COVERAGE_WAIT_S": wait_s, "CI_TEST_COVERAGE_POLL_S": poll_s,
                **({"STUB_CANCELLED": "1"} if cancelled else {})}
-        r = subprocess.run([sys.executable, os.path.join(HERE, "ci-test-coverage.py"), "--fetch", dest],
+        r = subprocess.run([sys.executable, "-c", CLOCK, os.path.join(HERE, "ci-test-coverage.py"), "--fetch", dest],
                            capture_output=True, text=True, env=env)
         listings = int(open(state).read()) if os.path.exists(state) else 0
     return r.returncode, r.stdout + r.stderr, listings
@@ -264,7 +279,7 @@ def fetch_cases(which: str) -> list[str]:
     failures = []
     if which == "listing":
         code, out, listings = run_fetch(listing_lag=2, log_lag=0, wait_s="5")
-        if code != 0 or listings < 3:
+        if code != 0 or listings != 3:
             failures.append(f"a job the API still lists as in_progress just after it finished should be waited for "
                             f"(bounded): exit {code}, {listings} listing(s): {out[-400:]}")
     elif which == "log":
@@ -272,10 +287,9 @@ def fetch_cases(which: str) -> list[str]:
         if code != 0:
             failures.append(f"a 404 on a finished job's log should be retried (bounded): exit {code}: {out[-400:]}")
     elif which == "give-up":
-        # 0.5 s of wait polled every 0.1 s is at most 6 listings (the first, then one per poll); a loop that
-        # forgot to sleep lists ~12 times in that window (one stub spawn is ~40 ms), so the bound pins the poll.
-        code, out, listings = run_fetch(listing_lag=10_000, log_lag=0, wait_s="0.5", poll_s="0.1")
-        if code == 0 or "had not finished" not in out or listings > 8:
+        # 5 s of wait polled every second is 6 listings: the first, then one per poll.
+        code, out, listings = run_fetch(listing_lag=10_000, log_lag=0, wait_s="5")
+        if code == 0 or "had not finished" not in out or listings != 6:
             failures.append(f"a job that never completes within the wait must still fail by name, polled, not spun: "
                             f"exit {code}, {listings} listing(s): {out[-400:]}")
     elif which == "cancelled":
