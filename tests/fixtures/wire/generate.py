@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes `13.txt`, the bytes of every message two nodes exchange at wire version 13, one `<name> <hex>` a line.
+"""Writes `13.txt`, the bytes of what two nodes exchange at wire version 13, one `<name> <hex>` a line.
 
 No Mycelium code is used: the layout is written out here, from the rules in `mycelium-core/src/codec.rs`, and the Rust
 tests compare what they write and read with the file.
@@ -7,10 +7,15 @@ tests compare what they write and read with the file.
     python3 tests/fixtures/wire/generate.py            # write
     python3 tests/fixtures/wire/generate.py --check    # compare, write nothing
 
-`frame/…` is a whole TCP frame, `datagram/…` a whole UDP datagram, `consensus/…` the payload of a consensus signal, and
-`consensus-signed` the payload under `[tls]`. When a frame may change is at `WIRE_VERSION` in
-`mycelium-core/src/framing.rs`. `2.46.0.txt` is a capture, not written here.
+`frame/…` is a whole TCP frame, `datagram/…` a whole UDP datagram, `consensus/…` the payload of a consensus signal with the
+decision envelope as it is inside one, `consensus-signed` that payload under `[tls]`, and `bulk-ticket/…` the payload of an
+`invoke.bulk` signal. **Not here:** what the other signals carry (an RPC's payload and the caller envelope before it, which
+`src/agent/gateway_caller.rs` pins), and the values kept in the store.
+
+When these bytes may change is at `WIRE_VERSION` in `mycelium-core/src/framing.rs`. A run prints the file's digest, which
+`WIRE_DIGEST` beside it must equal. `2.46.0.txt` is a capture, not written here.
 """
+import hashlib
 import struct
 import sys
 from pathlib import Path
@@ -89,10 +94,20 @@ DATAGRAMS = {
 
 SLOT, VOTER, PROPOSER = text('lock/x'), node(9001), node(9002)
 D1, D2, D3 = b'\x11' * 32, b'\x22' * 32, b'\x33' * 32
-VALUE, OLD, NEW = blob(b'an envelope'), text('old'), text('new')
+OLD, NEW = text('old'), text('new')
+PERMANENT, LEASED = variant(0), variant(1, u64(30_000), u64(1_800_000_030_000))
+
+
+def decision(term):
+    """A decision envelope: `L1`, then the slot, term, lineage, proposer, fencing token, the value's SHA-256, the value."""
+    held = b'a value'
+    return blob(b'L1' + SLOT + term + u64(3) + PROPOSER + u64(70) + hashlib.sha256(held).digest() + opt(blob(held)))
+
+
+VALUE, KEPT = decision(LEASED), decision(PERMANENT)
 ELECTORATE = u64(4) + D3
 UNKNOWN, NO_GROUP, IN_OLD = variant(0), variant(1), variant(2, OLD)
-MANIFEST_ENTRY = (SLOT + flag(True) + u64(6) + opt(u64(77)) + u64(5) + opt(D1) + opt(VALUE) + flag(True))
+MANIFEST_ENTRY = (SLOT + flag(False) + u64(6) + opt(u64(77)) + u64(5) + opt(D1) + opt(VALUE) + flag(True))
 
 CONSENSUS = {
     'nack': variant(0, SLOT, u64(9)),
@@ -103,6 +118,7 @@ CONSENSUS = {
     'propose': variant(4, SLOT, u64(5), VALUE, PROPOSER),
     'promise': variant(5, SLOT, u64(9), u64(4), opt(VALUE), flag(False)),
     'commit': variant(6, SLOT, u64(5), VALUE),
+    'commit-permanent': variant(6, SLOT, u64(5), KEPT),
     'prepare-in': variant(7, SLOT, u64(5), PROPOSER, ELECTORATE),
     'propose-in': variant(8, SLOT, u64(5), VALUE, PROPOSER, ELECTORATE),
     'stale-electorate': variant(9, SLOT, VOTER, ELECTORATE),
@@ -120,18 +136,29 @@ CONSENSUS = {
 SIGNED = blob(CONSENSUS['nack']) + VOTER + blob(u8(1) + b'\xaa' * 8 + b'\xbb' * 64)
 
 
+# ── The ticket of a bulk call: nonce, port, for `https` a mark and its flags, then the kind to the end ──
+
+TICKET_MARK = u8(0xFF)
+TICKETS = {
+    'http': u64(0x0102030405060708) + struct.pack('<H', 8080) + b'echo',
+    'https': u64(0x0102030405060708) + struct.pack('<H', 8443) + TICKET_MARK + u8(1) + b'echo',
+}
+
+
 def main():
     lines = ['# Written by generate.py beside this file. `<name> <hex>`.']
     lines += [f'frame/{n} {frame(b).hex()}' for n, b in FRAMES.items()]
     lines += [f'datagram/{n} {(u8(DATAGRAM) + b).hex()}' for n, b in DATAGRAMS.items()]
     lines += [f'consensus/{n} {b.hex()}' for n, b in CONSENSUS.items()]
     lines += [f'consensus-signed {SIGNED.hex()}']
+    lines += [f'bulk-ticket/{n} {b.hex()}' for n, b in TICKETS.items()]
     out, path = '\n'.join(lines) + '\n', Path(__file__).resolve().parent / f'{WIRE}.txt'
     if '--check' in sys.argv[1:]:
         if not path.exists() or path.read_text() != out:
             sys.exit(f'{path} is not what generate.py writes')
     else:
         path.write_text(out)
+    print('WIRE_DIGEST', hashlib.sha256(out.encode()).hexdigest()[:12])
 
 
 main()

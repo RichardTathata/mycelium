@@ -521,6 +521,13 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     body["wire_version_refused_by_door"] = mycelium_core::bounds::WireDoor::ALL.iter()
         .map(|d| (d.name().to_string(), json!(ctx.agent_ctx.transport_bounds.wire_version_refused_at(*d))))
         .collect::<serde_json::Map<String, serde_json::Value>>().into();
+    // The version this node speaks, which bytes its build means by it, and messages of that version it could not read.
+    body["wire_version"] = json!(mycelium_core::framing::WIRE_VERSION);
+    body["wire_digest"] = json!(mycelium_core::framing::WIRE_DIGEST);
+    let unreadable = |d| ctx.agent_ctx.transport_bounds.wire_unreadable_at(d);
+    body["wire_unreadable"] = json!(mycelium_core::bounds::WireDoor::ALL.map(unreadable).iter().sum::<u64>());
+    body["wire_unreadable_by_door"] = mycelium_core::bounds::WireDoor::ALL.iter()
+        .map(|d| (d.name().to_string(), json!(unreadable(*d)))).collect::<serde_json::Map<String, serde_json::Value>>().into();
     // Adopter-surface X4: a `correlation` or `parent` carried as a header or in the caller envelope — never read.
     body["causal_fields_misplaced"] = json!(ctx.agent_ctx.misplaced_causal_counts());
     // Post-360 plan rows F and F2 (`deprecations.md` §35, §40), per node: unsigned KV `Data` frames a TLS node refused,

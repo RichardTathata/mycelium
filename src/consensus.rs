@@ -841,9 +841,9 @@ pub struct ConsensusListenerHandle {
 
 /// Well-known signal kind strings for consensus messages.
 pub mod consensus_kind {
-    /// The proposer's messages: phase 1's `Prepare` and phase 2's `Propose` (the candidate value).
+    /// The proposer's messages: phase 1's request for promises and phase 2's proposal (the candidate value).
     pub const PROPOSE: &str = "consensus.propose";
-    /// The acceptor's answers: phase 1's `PrepareAck` (to the proposer) and phase 2's votes.
+    /// The acceptor's answers: phase 1's promise (to the proposer) and phase 2's votes.
     pub const VOTE:    &str = "consensus.vote";
     /// Phase 2: any node broadcasts that quorum has been reached.
     pub const COMMIT:  &str = "consensus.commit";
@@ -1710,7 +1710,7 @@ impl ConsensusEngine {
     }
 
     /// [`decode_verify`](Self::decode_verify) without the count.
-    fn decode_verify_uncounted(&self, payload: &Bytes) -> Option<ConsensusMsg> {
+    pub(crate) fn decode_verify_uncounted(&self, payload: &Bytes) -> Option<ConsensusMsg> {
         #[cfg(feature = "tls")]
         if let Some(tls) = self.task_ctx.tls.get() {
             let signed: SignedConsensusMsg =
@@ -4442,8 +4442,7 @@ enum LastAttempt {
 /// attempt starts with a prepare phase, so a partition ends there too). `others` is the count for a
 /// voting attempt; a prepare attempt carries its own.
 ///
-/// `no_voters` — nobody else answered: a partition, or every acceptor older than 2.30.0 (they ignore
-/// `Prepare`). `promise_short` — some promised, too few. `quorum_short` — some voted, too few.
+/// `no_voters` — nobody else answered: a partition. `promise_short` — some promised, too few. `quorum_short` — some voted, too few.
 /// `contended` — another proposer is ahead. `blocked` — the slot's top acceptance is known only by digest.
 #[cfg(any(feature = "metrics", test))]
 fn timeout_reason(last: LastAttempt, others: usize) -> &'static str {
@@ -4855,7 +4854,7 @@ pub(crate) fn decode_acceptor(bytes: &[u8]) -> Option<AcceptorSlot> {
 /// same ballot.
 ///
 /// Recovered entries are [`Accepted::DigestOnly`]: enough to **refuse** a conflicting vote, which
-/// is the safety property, and not enough to report a value in a `Promise`, which is only a
+/// is the safety property, and not enough to report a value in a promise, which is only a
 /// liveness aid. Malformed records are skipped rather than guessed at.
 #[cfg(feature = "consensus")]
 pub(crate) fn prewarm_accepted(
@@ -5132,7 +5131,7 @@ pub(crate) fn choose_after_prepare(current: &Bytes, reports: &[AcceptReport]) ->
 
 /// What this node accepted at a ballot.
 ///
-/// Two shapes, because two requirements pull apart. `Promise` must report the **value** so a
+/// Two shapes, because two requirements pull apart. A promise must report the **value** so a
 /// proposer at a higher ballot can adopt it, which needs the bytes. Surviving a restart needs a
 /// record small enough to write on the voting path, which wants a digest. So the live entry keeps
 /// the value, and the durable record keeps the digest — and a node that has restarted holds
@@ -5141,7 +5140,7 @@ pub(crate) fn choose_after_prepare(current: &Bytes, reports: &[AcceptReport]) ->
 #[cfg(feature = "consensus")]
 #[derive(Clone, Debug)]
 pub(crate) enum Accepted {
-    /// Accepted in this process: the value is known and can be reported in a `Promise`.
+    /// Accepted in this process: the value is known and can be reported in a promise.
     Full(Bytes),
     /// Recovered from the durable record after a restart: the digest is known, the value is not.
     DigestOnly([u8; 32]),
@@ -5172,7 +5171,7 @@ impl Accepted {
 /// **Claim this node's single vote at `ballot` for `value`, or refuse.**
 ///
 /// The one place both of this node's roles pass through. A node is an acceptor when it answers
-/// someone else's `Propose`, and *also* an acceptor when it proposes — proposing a value **is**
+/// someone else's proposal, and *also* an acceptor when it proposes — proposing a value **is**
 /// accepting it — so both must consult and update the same memory, or the node equivocates with
 /// itself: accept `v_X` at ballot 1 as a voter, self-vote `v_Y` at ballot 1 as a proposer, and two
 /// proposers can each reach quorum with a different value at one ballot.
@@ -6360,13 +6359,19 @@ mod consensus_msg_auth_tests {
         let (slot, old, new) = (|| Arc::<str>::from("lock/x"), || Arc::<str>::from("old"), || Arc::<str>::from("new"));
         let (voter, proposer) = (NodeId::new("127.0.0.1", 9001).unwrap(), NodeId::new("127.0.0.1", 9002).unwrap());
         let (d1, d2, d3) = ([0x11; 32], [0x22; 32], [0x33; 32]);
-        let v = Bytes::from_static(b"an envelope");
+        let decision = |term| {
+            let e = crate::consensus_life::Envelope::new("lock/x", Bytes::from_static(b"a value"), term, 3, proposer.clone(), 70);
+            assert_eq!(crate::consensus_life::Envelope::decode(&e.encode()).as_ref(), Some(&e));
+            e.encode()
+        };
+        let v = decision(crate::consensus_life::Term::Lease { ms: 30_000, expires_at_ms: 1_800_000_030_000 });
+        let permanent = decision(crate::consensus_life::Term::Permanent);
         let tagged = |accepted_ballot, accepted_digest, accepted_is_envelope, made_in| M::PrepareAckTagged {
             slot: slot(), ballot: 5, voter: voter.clone(), accepted_ballot, accepted_digest, accepted: None,
             accepted_is_envelope, committed_digest: None, made_in,
         };
         let entry = ManifestEntry {
-            slot: slot(), tagged: true, promised: 6, promised_to: Some(77), accepted_ballot: 5, accepted_digest: Some(d1),
+            slot: slot(), tagged: false, promised: 6, promised_to: Some(77), accepted_ballot: 5, accepted_digest: Some(d1),
             accepted_value: Some(v.clone()), accepted_is_envelope: true,
         };
         let sent = [
@@ -6380,6 +6385,7 @@ mod consensus_msg_auth_tests {
             M::ProposeTerm { slot: slot(), ballot: 5, envelope: v.clone(), proposer: proposer.clone() },
             M::PromiseTerm { slot: slot(), seen_ballot: 9, accepted_ballot: 4, accepted: Some(v.clone()), accepted_is_envelope: false },
             M::CommitTerm { slot: slot(), ballot: 5, envelope: v.clone() },
+            M::CommitTerm { slot: slot(), ballot: 5, envelope: permanent },
             M::PrepareIn { slot: slot(), ballot: 5, proposer: proposer.clone(), epoch: 4, electorate: d3 },
             M::ProposeIn { slot: slot(), ballot: 5, envelope: v.clone(), proposer: proposer.clone(), epoch: 4, electorate: d3 },
             M::StaleElectorate { slot: slot(), voter: voter.clone(), epoch: 4, electorate: d3 },
@@ -6551,7 +6557,7 @@ mod consensus_msg_auth_tests {
         let full = Accepted::Full(Bytes::from_static(b"v"));
         let recovered = Accepted::DigestOnly(value_digest(&Bytes::from_static(b"v")));
         assert_eq!(full.digest(), recovered.digest(), "both answer the equality question");
-        assert!(full.value().is_some(), "a live acceptance can be reported in a Promise");
+        assert!(full.value().is_some(), "a live acceptance can be reported in a promise");
         assert!(recovered.value().is_none(), "a recovered one cannot, and must not invent it");
     }
 
@@ -7101,12 +7107,11 @@ mod consensus_msg_auth_tests {
     }
 
     /// **A promise shortfall is not counted as a partition** (doc-coverage run 22, code gap 3). A
-    /// proposer whose prepare phase never gathers a quorum — mid-upgrade, acceptors older than 2.30.0
-    /// ignore `Prepare` — retries before any vote is asked for, so it used to time out as `no_voters`,
+    /// proposer whose prepare phase never gathers a quorum retries before any vote is asked for, so it used to time out as `no_voters`,
     /// which the runbook reads as a partition.
     #[test]
     fn a_promise_shortfall_has_its_own_timeout_reason() {
-        // Nobody else answered the prepare: a partition (or acceptors that ignore `Prepare`).
+        // Nobody else answered the prepare: a partition.
         assert_eq!(timeout_reason(LastAttempt::Prepare { others: 0 }, 0), "no_voters");
         // Some promised, too few.
         assert_eq!(timeout_reason(LastAttempt::Prepare { others: 1 }, 0), "promise_short");

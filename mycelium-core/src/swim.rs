@@ -657,7 +657,9 @@ pub async fn run_swim_listener(
                 };
                 if state.refuse_version(&buf[..n], src) { continue; }
                 let Some(dg) = SwimDatagram::decode(&buf[..n]) else {
-                    debug!(%src, "dropping undecodable SWIM datagram ({n} bytes)");
+                    if let Some(bounds) = state.transport_bounds.get() {
+                        bounds.note_unreadable(crate::bounds::WireDoor::Datagram, src, &"undecodable");
+                    }
                     continue;
                 };
                 handle_datagram(&state, dg, src, probe_timeout).await;

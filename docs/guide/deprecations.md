@@ -12521,7 +12521,7 @@ curl -s $NODE/stats | jq '{wire_version_refused, wire_version_refused_by_door}' 
 If it climbs, the log line beside it has the address:
 
 ```
-WARN … refused a peer of another wire version: the peer runs Mycelium 2.x or is not a Mycelium node; no 2.x node joins a 3.0 fleet: stop it, and start it again on this release (…) from=10.0.0.7:7946 door="datagram" received=2 spoken=3
+WARN … refused a peer of another wire version: the peer runs Mycelium 2.x or is not a Mycelium node; no 2.x node joins a 3.0 fleet: stop it, and start it on 3.0 with a certificate of the new CA and an empty data directory (docs/guide/deprecations.md §268, §276) (…) from=10.0.0.7:7946 door="datagram" received=2 spoken=3
 ```
 
 On the 2.x node the log says `Unsupported wire version 13 (expected 12 or 11; peer is running a newer version)`.
@@ -12540,7 +12540,8 @@ The `/stats` fields `kv_untagged_signatures`, `kv_unsigned_frames_accepted` and 
 
 **Not covered.** The signed bytes of a consensus message hold no scope and no time, so inside its fleet a member can still send a
 genuine one again ([what-is-proven](../operations/what-is-proven.md#signed-consensus-frame-replay)). **Until 3.0.0 is
-released**, two builds of `main` can differ in version 13's bytes: run one build across a test fleet.
+released**, two builds of `main` can differ in version 13's bytes: run one build across a test fleet. `GET /stats` `wire_digest`, also
+in the start log, is the same on nodes that agree; `wire_unreadable` counts what a node could not read of its own version.
 
 **Will the compiler tell me?** Yes for the Rust items. No for a node left behind, which is refused as above.
 

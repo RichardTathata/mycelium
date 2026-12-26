@@ -63,7 +63,8 @@ in [`mycelium-core/src/swim.rs`](../../mycelium-core/src/swim.rs).
   timeout is held as this node's own suspicion — its links kept, no `Dead` re-gossiped on its account — and decided
   under the same bound; without such a frame it is applied, and a removed member's is never held.
 - **A datagram of another version is dropped undecoded** and counted (`/stats` `wire_version_refused_by_door`, `datagram`), so
-  a node of another wire version is never a member here, nor made one elsewhere by this node's gossip.
+  a node of another wire version is never a member here, nor made one elsewhere by this node's gossip. One of this version
+  that cannot be read is dropped and counted too (`wire_unreadable_by_door`).
 - **Views can disagree while frames flow.** A member that answers no probe but keeps sending accepted frames — its
   UDP blocked one way, its TCP up — stays `Suspect` at a node that hears it, while members that do not hear it hold it
   `Dead`. That lasts as long as its frames reach the node; the node declares it `Dead` one window after they stop.

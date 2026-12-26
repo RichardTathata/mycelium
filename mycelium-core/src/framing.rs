@@ -31,13 +31,14 @@ pub const MAX_KV_WRITE_BYTES: usize = MAX_FRAME_BYTES - 64 * 1024;
 ///
 /// The layout is `codec`'s fixed-width integers and declaration order; the consensus messages inside a `Signal` and the
 /// datagrams are `serde_fixint`'s, the same rules. **Every frame, datagram and consensus message has its bytes pinned** in
-/// `tests/fixtures/wire/13.txt`, which `tests/fixtures/wire/generate.py` lays out without this code.
+/// `tests/fixtures/wire/13.txt`, which `tests/fixtures/wire/generate.py` lays out without this code. [`WIRE_DIGEST`] is
+/// that file's.
 ///
 /// # Changing a frame
 ///
 /// - **Until 3.0.0 is released**, version 13 is whatever `main` says it is. A change to a frame's bytes keeps the number 13
-///   and changes the fixture in the same commit; two builds of `main` from either side of it do not understand each
-///   other, and nothing promises that they do. The signed entries, the signed messages and the authenticated datagrams
+///   and changes the fixture and [`WIRE_DIGEST`] in the same commit; two builds of `main` from either side of it do not
+///   understand each other, and nothing promises that they do: compare their digests. The signed entries, the signed messages and the authenticated datagrams
 ///   that 3.0 still needs arrive this way.
 /// - **From 3.0.0 on**, no byte of a released version changes. A different layout of an existing frame is a new number,
 ///   and the release that takes it says in its notes whether it also reads the one before.
@@ -47,10 +48,16 @@ pub const MAX_KV_WRITE_BYTES: usize = MAX_FRAME_BYTES - 64 * 1024;
 /// Versions 2 to 12 were 2.x's. 2.46.0 speaks 12 and refuses 13 the same way.
 pub const WIRE_VERSION: u8 = 13;
 
+/// Which bytes this build means by version 13: the first 12 hex digits of the SHA-256 of `tests/fixtures/wire/13.txt`. In the
+/// log at a node's start and on `GET /stats` (`wire_digest`), so two builds that both say 13 can be told apart. It is not on the
+/// wire, and no peer checks it.
+pub const WIRE_DIGEST: &str = "4a3fe2c455f2";
+
 /// What a refusal of a frame or a datagram of another version tells the operator to do.
 pub(crate) fn version_hint(received: u8, spoken: u8) -> &'static str {
     if received < spoken {
-        "the peer runs Mycelium 2.x or is not a Mycelium node; no 2.x node joins a 3.0 fleet: stop it, and start it again on this release"
+        "the peer runs Mycelium 2.x or is not a Mycelium node; no 2.x node joins a 3.0 fleet: stop it, and start it on 3.0 with a \
+         certificate of the new CA and an empty data directory (docs/guide/deprecations.md §268, §276)"
     } else {
         "the peer runs a later release of Mycelium: upgrade this node"
     }
@@ -474,7 +481,7 @@ pub fn canonical_sign_bytes(u: &GossipUpdate) -> Vec<u8> {
 
 /// The domain tag of a KV `SignedData` signature (post-360 plan row F, 2.33.0): the signed message
 /// is `mycelium.kv/update/1 ‖ u32 len ‖ canonical` ([`kv_signing_message`]), beside the identity
-/// proof's `mycelium.identity/proof/1`, the consensus payload's `mycelium.consensus/msg/1` and the
+/// proof's `mycelium.identity/proof/1`, and the
 /// mandate's `mycelium.mandate/possession/1`, so a signature a node makes for one purpose is not a
 /// signature for another. `SignedData` carries the same bytes;
 /// only the message under the signature gains the prefix.
@@ -482,8 +489,7 @@ pub const KV_UPDATE_DOMAIN: &[u8] = b"mycelium.kv/update/1";
 
 /// The message a KV `SignedData` signature is made and verified over: [`KV_UPDATE_DOMAIN`], then the
 /// canonical bytes' length as a little-endian `u32`, then the canonical bytes
-/// ([`canonical_sign_bytes`]). Same shape as `helpers::identity_proof_message` and
-/// `consensus::consensus_signing_message`.
+/// ([`canonical_sign_bytes`]). Same shape as `helpers::identity_proof_message`.
 #[cfg_attr(not(feature = "tls"), allow(dead_code))]
 pub fn kv_signing_message(canonical: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(KV_UPDATE_DOMAIN.len() + 4 + canonical.len());

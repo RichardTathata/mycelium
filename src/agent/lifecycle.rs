@@ -1486,7 +1486,8 @@ impl GossipAgent {
         // `[[mcp_bridge]]`: each declared server bridged, and kept bridged, by a supervisor of its own — once per node.
         #[cfg(feature = "gateway")]
         super::mcp_declared::start(&self.task_ctx);
-        info!("Gossip agent started: {}", self.node_id);
+        info!(wire_version = mycelium_core::framing::WIRE_VERSION, wire_digest = mycelium_core::framing::WIRE_DIGEST,
+            "Gossip agent started: {}", self.node_id);
     }
 
     /// Spawns the background task that keeps this node's `grp/` membership in

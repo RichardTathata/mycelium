@@ -129,11 +129,21 @@ pub struct TransportBounds {
     wire_version_refused: [AtomicU64; 2],
     /// The one warning a minute this node gives for them, whichever door and however many peers.
     wire_version_warned: SharedWarnGate,
+    /// Frames and datagrams of this node's own wire version that could not be read, one counter per door ([`WireDoor`]).
+    /// Each is dropped; a frame's connection stays. Before 3.0.0 the likeliest cause is a peer whose build means other bytes by
+    /// the same version ([`WIRE_DIGEST`](crate::framing::WIRE_DIGEST)).
+    /// `GET /stats` `wire_unreadable` (and `wire_unreadable_by_door`), metric `gossip_wire_unreadable_total{door}`.
+    wire_unreadable: [AtomicU64; 2],
+    /// The one warning a minute this node gives for those.
+    wire_unreadable_warned: SharedWarnGate,
 }
+
+/// How often this node names a peer it refused for its wire version, and one whose message it could not read.
+const WIRE_WARN_EVERY_NS: u64 = 60_000_000_000;
 
 const _: () = assert!(WireDoor::ALL.len() == 2);
 
-/// Where a peer of another wire version was refused.
+/// Where a peer of another wire version was refused, or a message could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireDoor {
     /// A TCP frame, at its header.
@@ -425,17 +435,46 @@ impl TransportBounds {
     /// Counts one frame or datagram from `peer` refused because it names version `received`, and names the peer in the log
     /// at most once a minute for the whole node, with what to do about it.
     pub fn refuse_wire_version(&self, door: WireDoor, peer: std::net::SocketAddr, received: u8, spoken: u8) {
+        self.refuse_wire_version_at(crate::sim_seam::mono_now_ns(), door, peer, received, spoken);
+    }
+
+    /// [`Self::refuse_wire_version`] at `now_ns`; whether it was logged.
+    fn refuse_wire_version_at(&self, now_ns: u64, door: WireDoor, peer: std::net::SocketAddr, received: u8, spoken: u8) -> bool {
         self.wire_version_refused[door as usize].fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "metrics")]
         metrics::counter!("gossip_wire_version_refused_total", "door" => door.name()).increment(1);
-        const EVERY_NS: u64 = 60_000_000_000;
-        if let Some(suppressed) = self.wire_version_warned.admit(crate::sim_seam::mono_now_ns(), EVERY_NS) {
-            tracing::warn!(
-                from = %peer, door = door.name(), received, spoken,
-                "refused a peer of another wire version: {} ({suppressed} more refused since the last warning)",
-                crate::framing::version_hint(received, spoken)
-            );
-        }
+        let Some(suppressed) = self.wire_version_warned.admit(now_ns, WIRE_WARN_EVERY_NS) else { return false };
+        tracing::warn!(
+            from = %peer, door = door.name(), received, spoken,
+            "refused a peer of another wire version: {} ({suppressed} more refused since the last warning)",
+            crate::framing::version_hint(received, spoken)
+        );
+        true
+    }
+
+    /// Counts one frame or datagram of this node's own wire version from `peer` that could not be read, and names the peer in
+    /// the log at most once a minute for the whole node.
+    pub fn note_unreadable(&self, door: WireDoor, peer: std::net::SocketAddr, why: &dyn std::fmt::Display) {
+        self.note_unreadable_at(crate::sim_seam::mono_now_ns(), door, peer, why);
+    }
+
+    /// [`Self::note_unreadable`] at `now_ns`; whether it was logged.
+    fn note_unreadable_at(&self, now_ns: u64, door: WireDoor, peer: std::net::SocketAddr, why: &dyn std::fmt::Display) -> bool {
+        self.wire_unreadable[door as usize].fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("gossip_wire_unreadable_total", "door" => door.name()).increment(1);
+        let Some(suppressed) = self.wire_unreadable_warned.admit(now_ns, WIRE_WARN_EVERY_NS) else { return false };
+        tracing::warn!(
+            from = %peer, door = door.name(), wire_digest = crate::framing::WIRE_DIGEST,
+            "dropped a message that could not be read ({why}): the peer names this node's wire version, so it may run a different \
+             build; compare wire_digest on both nodes' /stats ({suppressed} more since the last warning)"
+        );
+        true
+    }
+
+    /// Unreadable messages at `door` ([`Self::note_unreadable`]).
+    pub fn wire_unreadable_at(&self, door: WireDoor) -> u64 {
+        self.wire_unreadable[door as usize].load(Ordering::Relaxed)
     }
 
     /// Refusals at `door` ([`Self::refuse_wire_version`]).
@@ -631,7 +670,24 @@ impl SharedWarnGate {
 
 #[cfg(test)]
 mod warn_gate_tests {
-    use super::{SharedWarnGate, WarnGate};
+    use super::{SharedWarnGate, TransportBounds, WarnGate, WireDoor};
+
+    /// **Each of the two warnings about a peer's messages comes at most once a minute for the node**, whichever door and
+    /// however many peers, and every one is counted. The two do not use up each other's.
+    #[test]
+    fn a_node_names_a_refused_and_an_unreadable_peer_once_a_minute_each() {
+        const S: u64 = 1_000_000_000;
+        let b = TransportBounds::default();
+        let peer = |n: u64| std::net::SocketAddr::from(([10, 0, 0, 1], 7000 + n as u16));
+        let door = |n: u64| WireDoor::ALL[n as usize % 2];
+        let (mut refused, mut unreadable) = (Vec::new(), Vec::new());
+        for s in 0..=120 {
+            if b.refuse_wire_version_at(s * S, door(s), peer(s), 12, 13) { refused.push(s); }
+            if b.note_unreadable_at(s * S, door(s), peer(s), &"why") { unreadable.push(s); }
+        }
+        assert_eq!((refused, unreadable), (vec![0, 60, 120], vec![0, 60, 120]));
+        assert_eq!(WireDoor::ALL.map(|d| (b.wire_version_refused_at(d), b.wire_unreadable_at(d))), [(61, 61), (60, 60)]);
+    }
 
     /// The shared gate lets the same ones through as the owned one, and one of many at once.
     #[test]

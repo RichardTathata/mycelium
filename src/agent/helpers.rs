@@ -392,11 +392,11 @@ pub(crate) const IDENTITY_PROOF_DOMAIN: &[u8] = b"mycelium.identity/proof/1";
 /// **Why a tag.** The proof used to be a bare signature over the history, and a history is
 /// `32 × N` bytes and nothing more — so *any* signature a node made over bytes that happen to be
 /// 32-aligned read as a proof of whatever 32-byte chunks those bytes held. A consensus answer was
-/// one such signature: a `PrepareAck` carries the proposer's bytes back, so a member could have a
+/// one such signature: a promise carries the proposer's bytes back, so a member could have a
 /// victim sign a value embedding the member's own key, publish the signed answer as the victim's
 /// identity record, and be merged into the victim's key set (`lib_tests::identity_proof_default::
 /// a_signed_consensus_answer_is_not_an_identity_proof`). Under this tag no other signing path
-/// produces a proof: consensus signs under its own tag (`consensus::CONSENSUS_MSG_DOMAIN`), and
+/// produces a proof: consensus signs in the envelope (`sig::domain::CONSENSUS_MESSAGE`), and
 /// [`GossipAgent::sign_with_identity`](crate::GossipAgent::sign_with_identity) tells its callers
 /// to tag theirs. Same shape as `mandate::grant::possession_message`.
 #[cfg(feature = "tls")]
