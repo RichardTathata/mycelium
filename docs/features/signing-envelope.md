@@ -18,11 +18,11 @@ identity key in this form, under a name of its own.
 
 This feature is turned on in code, in a build with `tls`, on a node with an identity.
 
-- [`sign_app`](../../src/agent/mod.rs) — signs bytes as `app/{name}` in the fleet the caller states.
+- [`sign_app`](../../src/agent/mod.rs) — signs bytes as `app/{name}` in the node's own fleet.
 - [`verify_app`](../../mycelium-core/src/sig.rs) — checks them against the keys the reader allows for that node, which
   [`trusted_identity_keys`](../../src/agent/mod.rs) gives.
-- [`FleetId`](../../mycelium-core/src/sig.rs) — the fleet's 32-byte id. A node does not know its own yet, so signer and
-  reader agree on one.
+- [`fleet_id`](../../src/agent/mod.rs) — the fleet's 32-byte id, from the node's CA certificate; a reader verifies under its own
+  ([node identity](node-identity.md)).
 - `an_application_signs_under_its_own_name_and_raw_signing_refuses_the_envelopes_bytes`, in
   [`src/lib_tests.rs`](../../src/lib_tests.rs).
 

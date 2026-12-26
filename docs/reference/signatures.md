@@ -8,8 +8,7 @@ is right.
 > **Not built yet.** No record of the substrate is signed in this form. Each kind moves to it in a change of its own, and
 > until then is signed as before. What an application can use today is [`sign_app`](#an-applications-own-data). The
 > places that still sign by hand are listed in
-> [`scripts/signature-sites-baseline.txt`](../../scripts/signature-sites-baseline.txt). A node does not know its fleet's
-> id yet, so a caller states it.
+> [`scripts/signature-sites-baseline.txt`](../../scripts/signature-sites-baseline.txt).
 
 ## The signed bytes
 
@@ -30,6 +29,9 @@ encoding must have that property too; each record's does or will.
 
 The **key id** is `SHA-256("mycelium/key/v3" 0x00 ‖ suite ‖ public key bytes)`. The verifier computes it from the key it
 chose, so a signature cannot be presented under another key.
+
+**The fleet id** is `SHA-256("mycelium/fleet/v3" 0x00 ‖ Ed25519 key ‖ ML-DSA-65 key)` over the keys of the fleet's first CA. Every CA
+certificate of the fleet carries it ([oid-arcs.md](oid-arcs.md#the-fleet-profile)), and a node reads it there.
 
 ## Suites
 
@@ -164,7 +166,7 @@ Set aside for records that do not exist in this form, and signable by nothing: `
 ## An application's own data
 
 [`GossipAgent::sign_app`](../../src/agent/mod.rs) signs an application's bytes with the node's identity key as
-`app/{name}`, and [`sig::verify_app`](../../mycelium-core/src/sig.rs) checks them. The name is 1 to 64 of `a-z`, `0-9`,
+`app/{name}` in the node's fleet (`GossipAgent::fleet_id`), and [`sig::verify_app`](../../mycelium-core/src/sig.rs) checks them. The name is 1 to 64 of `a-z`, `0-9`,
 `.` and `-`, and the prefix is always added, so an application cannot make a record of the substrate.
 
 `GossipAgent::sign_with_identity` signs the bytes it is given, as they are. It refuses any that begin `mycelium/sig/`, so

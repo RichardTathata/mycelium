@@ -214,6 +214,7 @@ the notice.
 | 265 | a node or fetcher that reads an AgentFacts document, board or stored field signed by 2.x; code that names `FactsForm`, `TraceDigestForm`, `signature_jcs_b64` or `signature_jcs`, or matches `TraceAdapterError` without a `_` arm; a tool that stores or joins `observation` record ids or parses their body; a dashboard on `mycelium_agentfacts_legacy_form_verified_total`; a holder of a trace anchor sealed by mycelium-reason 0.12.x; a publisher of a value nested past 122 levels; a signer whose document names, in `certification.publicKey`, a key other than the one it is served under, or that key in another encoding | 3.0.0 (#1104, #933) | upgrade every signer; publish each field again; read `verified_document` and `verified_value` without a form; watch `mycelium_agentfacts_records_refused_total{record}`; check an old anchor with the release that sealed it | **Yes** for the Rust items; **no** for what no longer verifies and for the metric ([§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104)) |
 | 266 | Rust code outside the defining crate that builds one of the settings types §266 lists with a struct expression, or destructures one without `..` | 3.0.0 | `X::default()`, or `X::new(…)` where a field is required, then assign what differs | **Yes** — `E0639`, or `E0638` for a pattern ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) |
 | 267 | an application that passes `GossipAgent::sign_with_identity`, or a software consent key's `sign`, bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why; the consent key answers `consent_key_envelope` ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
+| 268 | **every fleet with `[tls]`**: its CA, every node's key and certificate, every client's certificate and every consent key; a CA made with another tool; a node that holds a CA's certificate and not its key, without `cert_pem`; a node whose `cert_pem` is not its own; code that calls `mint_ca_at` or `fleet_ca_subject`, or matches `HandshakeRefusal` or `CaCommitError` | 3.0.0 | make a new CA with `mycelium tls ca` and issue everything again under it ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 | 273 | an application that puts a payload over about 10.4 MB into a mirrored tuple space or blackboard, or from another node; a stage, key or attribute over 65 535 bytes; a configuration with `replay_chunk_bytes` above 5 MiB | 3.0.0 | store the payload elsewhere and put a reference; drop the setting | **No** ([§273](#273-an-item-or-fact-too-large-for-one-frame-is-refused-and-a-replay-chunk-is-at-most-half-a-frame-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -12036,6 +12037,7 @@ configuration file: the node refuses to start.
 Wire: this change alters no frame.
 
 <a id="262"></a>
+
 ## 262. `consensus_votes_to_proposer` is removed: a vote always goes where 2.44.0's default sent it, and there is one vote form (3.0.0, #874)
 
 **What changes.**
@@ -12093,6 +12095,7 @@ covered:** a program that deserialises `GossipConfig` itself, through neither `G
   `src/consensus.rs` (`ConsensusEngine::phase2_vote_scope`, `ConsensusMsg::Retired4`, `decode_consensus_msg`).
 
 <a id="263"></a>
+
 ## 263. A commit's durability is on its receipt alone: `persisted` is removed (3.0.0)
 
 **What changes.** `persisted` was `true` both when the committed slot was on this node's disk and when the node has no
@@ -12359,6 +12362,102 @@ application's own, and check it with `sig::verify_app`.
   the_signing_envelopes_bytes_are_refused`.
 - **Code:** `src/agent/mod.rs` (`sign_with_identity`, `sign_app`), `mycelium-core/src/consent_key.rs`,
   `mycelium-core/src/sig.rs` (`is_enveloped`).
+
+## 268. A fleet has an id, and 3.0 takes only a CA and keys made for it (3.0.0)
+
+**What changes.** A 3.0 node, and every `mycelium tls` command, refuses a CA certificate, a CA key or a node key that a 2.x
+release made. There is no switch and no conversion: a 3.0 fleet is founded with a new CA, and every certificate is issued
+again under it.
+
+- **A CA carries its fleet's id.** `mycelium tls ca` makes two keys, Ed25519 and ML-DSA-65, and the id is the hash of the two.
+  The certificate carries the id and the second key in a new extension (`1.3.6.1.4.1.67762.2.2`,
+  [oid-arcs.md](../reference/oid-arcs.md)). A certificate whose id is not its own keys', or that was edited, is refused.
+- **A CA key file and a node key file hold two blocks**, the Ed25519 key and the ML-DSA-65 seed. A 2.x file holds 32 raw bytes
+  or one block, and is refused by name.
+- **A development node** (`[tls]` with `auto_cert_dir` alone) makes such a CA and key for itself, as before. Over a 2.x
+  directory it refuses to start.
+- **A node is trusted by its certificate record alone.** A key that arrived only in `sys/identity/` or
+  `sys/identity-signed/` is trusted for nothing, under any CA. `require_identity_proofs` still decides what enters a node's
+  *history* set, which audit verification reads.
+- **Two fleets' nodes refuse each other by name**: `other_fleet`, with the first 16 digits of both ids, in the log and in
+  `GET /stats` `mesh_handshakes_refused_by_reason`. The node that dials says so.
+- **A client's certificate comes with a small public file**, `client-<issuer>-<name>.json`: the principal and the fleet's id.
+- **A consent key has a new file name.** `mycelium dev consent` refuses the 2.x key, `consent_key_2x`, and leaves it there.
+
+**Nothing of yours is overwritten or deleted.** A start that is refused for its CA, certificate or key writes nothing, in the
+certificate directory or the data directory. A node never makes a CA over a `ca-cert.pem` or a `ca-key.pem` that is there. `tls ca`
+refuses a directory that holds either. `tls issue` replaces a key and certificate it issued only with `--force`, and a file it
+cannot read as one of those, a 2.x key among them, never.
+
+**A 2.x data directory is not kept.** 3.0 reads no 2.x data: give every node an empty `[persistence]` `base_path`, and put your
+application's own data back through your application. **Today nothing refuses an old one.** A node started on it opens it, serves
+the old entries and gossips them to the new fleet. What the old fleet's nodes signed is another matter: no 2.x certificate or key revocation
+counts under the new CA, and the node's audit chain does not verify any more, the old records or the new ones after them.
+
+**What you do.** Stop the whole fleet: a 2.x node and a 3.0 node do not peer. On the host that keeps the CA's key, with the
+3.0 binary:
+
+```bash
+# 1. See what you have. Every 2.x CA and node key is listed as REFUSED; exit 1.
+mycelium tls show ./fleet-ca
+
+# 2. Found the fleet, in a NEW directory. It prints the fleet's id: write it down.
+mycelium tls ca --out ./fleet-ca-3
+
+# 3. Issue each node again, into a new directory. Leave out every node that was removed or whose key was revoked.
+mycelium tls issue --ca-dir ./fleet-ca-3 --node 10.0.0.7:7946 --out ./issued-3
+
+# 4. Issue each service's client certificate again, and publish it as before (POST /gateway/identity/client-cert).
+mycelium tls issue --ca-dir ./fleet-ca-3 --client forecaster --issuer fleet --out ./issued-3
+
+# 5. Check: every line names the one fleet, nothing is REFUSED; exit 0.
+mycelium tls show ./fleet-ca-3 && mycelium tls show ./issued-3
+```
+
+On each node, put `10_0_0_7_7946.cert.pem`, `10_0_0_7_7946.key.pem` and `./fleet-ca-3/ca-cert.pem` in a **new** certificate
+directory, point `[tls]` at them, point `[persistence]` at an empty directory, and ask before you start:
+
+```bash
+mycelium doctor node.toml          # prints the refusal start() would give, or "would start"
+```
+
+A developer who approves grants makes a new consent key (`mycelium dev consent key`), has it certified under the new CA
+(`tls issue --client … --consent …`) and enrols it. **Nothing can tell that a public key somebody sends by hand is an old one**:
+ask for one made with 3.0.
+
+A development node: move its old `auto_cert_dir` away and start it.
+
+Every federation partner that pinned a gateway's key needs the new pin (`mycelium tls pin`).
+
+**A CA made with another tool is not taken.** The id is made from two keys that only `mycelium tls ca` makes together, so an RSA or
+ECDSA CA, or a company's intermediate CA, cannot be a fleet's root. Keep the fleet's CA for the mesh, and your company's
+certificate for what people see: `gateway_tls` serves any certificate you give it ([gateway-tls.md](../operations/gateway-tls.md)).
+
+**A node that holds the fleet's CA certificate and not its key does not make a CA any more**, whether `ca_cert_pem` names the
+certificate or it is `ca-cert.pem` in `auto_cert_dir`. It founded a fleet of its own beside the CA it was told to trust, and in the
+second case wrote over that certificate. It now refuses to start and says to issue its certificate (`cert_pem`, `key_pem`).
+
+**A node refuses a certificate that is not its own**: one issued to another node, a CA's own, or one `key_pem` is not the key of,
+each naming the files. Peers judge a node by the name in its certificate, so it ran and nobody believed what it signed.
+
+**A node with no `[tls]`** starts as before: no CA, no fleet id, nothing signed.
+
+| Rust, before | Now |
+|---|---|
+| `mint_ca_at(dir, Option<u64>, generation)`, `fleet_ca_subject(u64, …)` | the fleet is a `FleetId`, given for a successor and never for a first CA |
+| a match on `HandshakeRefusal`, `CaCommitError` | `OtherFleet`; `OtherFleet`, `PredecessorProfile`, `SuccessorProfile` (both enums are `#[non_exhaustive]`) |
+
+**Who is affected.** Every fleet with `[tls]`. The wire version is not changed by this entry.
+
+**Will the compiler tell me?** **Yes** for the Rust items. **No** for the files: the start is refused, and says which file, why and
+what to type.
+
+- ***Check:*** `cargo test -p mycelium-core --features tls --test fleet_profile`;
+  `cargo test -p mycelium-core --features tls --lib -- cert_golden key_file`;
+  `cargo test --lib --features tls -- fleet_profile_tests tls_show`.
+- **Code:** `mycelium-core/src/tls/fleet_profile.rs` (`fleet_profile`, `first_fleet_id`), `mycelium-core/src/tls/key_file.rs`
+  (`PairKey`), `mycelium-core/src/tls.rs` (`root_profile`, `check_identity_files`, `roots_close_legacy`);
+  `src/agent/revocation.rs` (`own_certificate_frame`), `mycelium-core/src/context.rs` (`is_key_revoked`); `src/tls_show.rs`.
 
 ## 273. An item or fact too large for one frame is refused, and a replay chunk is at most half a frame (3.0.0)
 

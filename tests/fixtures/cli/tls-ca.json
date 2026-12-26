@@ -3,6 +3,7 @@
   "command": "ca",
   "cert": "${CA}/ca-cert.pem",
   "key": "${CA}/ca-key.pem",
+  "fleet_id": "<sha256>",
   "spki_sha256": "<sha256>",
   "warnings": []
 }

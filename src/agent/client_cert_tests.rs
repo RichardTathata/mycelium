@@ -266,13 +266,7 @@ async fn junk_records_sorted_ahead_cannot_hide_a_newer_certificate() {
 /// the shape general PKI tooling produces (`openssl` writes a random 20-byte serial), not `mycelium tls issue`'s.
 fn fleet_cert_with_serial(dir: &Path, name: &str, key_seed: u8, serial: Vec<u8>) -> (Vec<u8>, [u8; 32]) {
     use ed25519_dalek::pkcs8::EncodePrivateKey;
-    let ca_pem = std::fs::read_to_string(dir.join("certs").join("ca-key.pem")).unwrap();
-    let ca_key = rcgen::KeyPair::from_pem(&ca_pem).unwrap();
-    let mut ca_params = rcgen::CertificateParams::new(vec![]).unwrap();
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
-    ca_params.not_after = rcgen::date_time_ymd(2099, 1, 1);
-    let ca = rcgen::Issuer::from_params(&ca_params, &ca_key);
+    let ca = crate::test_util::fleet_issuer(&dir.join("certs"));
     let sk = ed25519_dalek::SigningKey::from_bytes(&[key_seed; 32]);
     let kp = rcgen::KeyPair::try_from(sk.to_pkcs8_der().unwrap().as_bytes()).unwrap();
     let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
@@ -621,13 +615,14 @@ mod consent {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// **The certificate record of an earlier version's certificate is accepted**: a node over a CA directory rcgen
-    /// 0.13.2 wrote publishes a client and a consent certificate it issued (`mycelium-core/tests/fixtures/certs/`), and
-    /// each key reads `Current`; a certificate this build then issues under that CA supersedes the client's.
+    /// **The pinned certificates are published and read as current** (`mycelium-core/tests/fixtures/certs/`), and one
+    /// issued now under their CA supersedes the client's. **2.46's are refused at the door**: no 3.0 fleet's CA issued
+    /// them.
     #[tokio::test]
-    async fn an_earlier_versions_client_and_consent_certificates_are_published_and_read_as_current() {
-        let certs: serde_json::Value = serde_json::from_str(include_str!("../../mycelium-core/tests/fixtures/certs/certs.json")).unwrap();
-        let der_of = |name: &str| -> Vec<u8> {
+    async fn the_pinned_client_and_consent_certificates_are_published_and_read_as_current_and_2x_ones_refused() {
+        let pinned: serde_json::Value = serde_json::from_str(include_str!("../../mycelium-core/tests/fixtures/certs/certs.json")).unwrap();
+        let old: serde_json::Value = serde_json::from_str(include_str!("../../mycelium-core/tests/fixtures/certs/2x/certs.json")).unwrap();
+        let der_of = |certs: &serde_json::Value, name: &str| -> Vec<u8> {
             let hex = certs[name].as_str().unwrap();
             (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect()
         };
@@ -637,7 +632,10 @@ mod consent {
         std::fs::write(dir.join("certs/ca-key.pem"), include_str!("../../mycelium-core/tests/fixtures/certs/fleet/ca-key.pem")).unwrap();
         let port = alloc_port();
         let a = started(config(&dir, port, false), port).await;
-        let (client, consent) = (der_of("client"), der_of("consent/tty"));
+        for leaf in ["client", "consent/tty"] {
+            assert_eq!(a.publish_client_cert(&der_of(&old, leaf)).err(), Some(PublishRefusal::NotIssuedByTheFleetCa), "2.46's {leaf}");
+        }
+        let (client, consent) = (der_of(&pinned, "client"), der_of(&pinned, "consent/tty"));
         let old = crate::client_identity(&client).unwrap().key;
         let point = crate::consent_identity(&consent).unwrap().point;
         a.publish_client_cert(&client).expect("the client certificate is published");
@@ -827,13 +825,7 @@ mod consent {
     /// A consent certificate for `consent:fleet/{name}` whose grade sits under the **retired** arc `32473.7.1`, signed
     /// by the CA whose key is `ca_key_pem` (rcgen's default subject, as a node's own CA has) — what a test build minted
     /// before the registered PEN 67762.
-    fn retired_consent(ca_key_pem: &str, name: &str, serial: u64) -> (Vec<u8>, [u8; 65]) {
-        let ca_key = rcgen::KeyPair::from_pem(ca_key_pem).unwrap();
-        let mut ca_params = rcgen::CertificateParams::new(vec![]).unwrap();
-        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
-        ca_params.not_after = rcgen::date_time_ymd(2099, 1, 1);
-        let ca = rcgen::Issuer::from_params(&ca_params, &ca_key);
+    fn retired_consent(ca: &rcgen::Issuer<'static, rcgen::KeyPair>, name: &str, serial: u64) -> (Vec<u8>, [u8; 65]) {
         let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
         let uri = mycelium_core::tls::consent_uri("fleet", name);
@@ -842,7 +834,7 @@ mod consent {
         p.not_before = rcgen::date_time_ymd(2024, 1, 1);
         p.not_after = rcgen::date_time_ymd(2099, 1, 1);
         p.custom_extensions = vec![rcgen::CustomExtension::from_oid_content(mycelium_core::tls::RETIRED_CONSENT_GRADE_OID, crate::ConsentGrade::Tty.extension_der())];
-        (p.signed_by(&kp, &ca).unwrap().der().to_vec(), kp.public_key_raw().try_into().unwrap())
+        (p.signed_by(&kp, ca).unwrap().der().to_vec(), kp.public_key_raw().try_into().unwrap())
     }
 
     /// **A retired-arc consent certificate is counted only once the fleet CA is shown to have issued it** (#919's
@@ -858,9 +850,8 @@ mod consent {
         let port = alloc_port();
         let a = started(config(&dir, port, false), port).await;
         let count = || a.task_ctx.client_certs.provisional_grade.load(std::sync::atomic::Ordering::Relaxed);
-        let fleet_key = std::fs::read_to_string(dir.join("certs").join("ca-key.pem")).unwrap();
-        let (ours, ours_point) = retired_consent(&fleet_key, "forecaster", 1_700_000_000_000);
-        let stranger = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap().serialize_pem();
+        let (ours, ours_point) = retired_consent(&crate::test_util::fleet_issuer(&dir.join("certs")), "forecaster", 1_700_000_000_000);
+        let stranger = crate::test_util::issuer_named("Mycelium fleet 0000000000000000 CA generation 0".into(), rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap());
         let (forged, forged_point) = retired_consent(&stranger, "forecaster", 1_700_000_000_001);
         assert!(mycelium_core::tls::consent_identity_closed_by_provisional_oid(&forged), "plant: the forged one carries the retired arc");
         assert_eq!(a.publish_client_cert(&forged).err(), Some(PublishRefusal::NotIssuedByTheFleetCa), "a self-signed one is not the fleet's");
