@@ -268,15 +268,15 @@ fn fleet_cert_with_serial(dir: &Path, name: &str, key_seed: u8, serial: Vec<u8>)
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
     ca_params.not_after = rcgen::date_time_ymd(2099, 1, 1);
-    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let ca = rcgen::Issuer::from_params(&ca_params, &ca_key);
     let sk = ed25519_dalek::SigningKey::from_bytes(&[key_seed; 32]);
     let kp = rcgen::KeyPair::try_from(sk.to_pkcs8_der().unwrap().as_bytes()).unwrap();
     let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
-    p.subject_alt_names = vec![rcgen::SanType::URI(rcgen::Ia5String::try_from(crate::client_uri("fleet", name)).unwrap())];
+    p.subject_alt_names = vec![rcgen::SanType::URI(rcgen::string::Ia5String::try_from(crate::client_uri("fleet", name)).unwrap())];
     p.serial_number = Some(rcgen::SerialNumber::from_slice(&serial));
     p.not_before = rcgen::date_time_ymd(2024, 1, 1);
     p.not_after = rcgen::date_time_ymd(2099, 1, 1);
-    (p.signed_by(&kp, &ca, &ca_key).unwrap().der().to_vec(), sk.verifying_key().to_bytes())
+    (p.signed_by(&kp, &ca).unwrap().der().to_vec(), sk.verifying_key().to_bytes())
 }
 
 /// **A client certificate whose serial carries no readable issuance is refused by name, at the door and as a
@@ -829,16 +829,16 @@ mod consent {
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
         ca_params.not_after = rcgen::date_time_ymd(2099, 1, 1);
-        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let ca = rcgen::Issuer::from_params(&ca_params, &ca_key);
         let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
         let uri = mycelium_core::tls::consent_uri("fleet", name);
-        p.subject_alt_names = vec![rcgen::SanType::URI(rcgen::Ia5String::try_from(uri).unwrap())];
+        p.subject_alt_names = vec![rcgen::SanType::URI(rcgen::string::Ia5String::try_from(uri).unwrap())];
         p.serial_number = Some(rcgen::SerialNumber::from(serial));
         p.not_before = rcgen::date_time_ymd(2024, 1, 1);
         p.not_after = rcgen::date_time_ymd(2099, 1, 1);
         p.custom_extensions = vec![rcgen::CustomExtension::from_oid_content(mycelium_core::tls::RETIRED_CONSENT_GRADE_OID, crate::ConsentGrade::Tty.extension_der())];
-        (p.signed_by(&kp, &ca, &ca_key).unwrap().der().to_vec(), kp.public_key_raw().try_into().unwrap())
+        (p.signed_by(&kp, &ca).unwrap().der().to_vec(), kp.public_key_raw().try_into().unwrap())
     }
 
     /// **A retired-arc consent certificate is counted only once the fleet CA is shown to have issued it** (#919's

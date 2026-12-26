@@ -90,7 +90,7 @@ tokio-rustls   = { version = "0.26", optional = true }
 # signature and erasure code that calls it directly; reqwest's `rustls-tls-manual-roots` still compiles rustls's `ring`
 # provider for reqwest's own fallback).
 rustls         = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"], optional = true }
-rcgen          = { version = "0.13", optional = true }
+rcgen          = { version = "0.14", optional = true }
 # ed25519-dalek 3 (curve25519-dalek 5, RUSTSEC-2026-0620; rust-ecosystem-watch W10).
 ed25519-dalek  = { version = "3",    features = ["pkcs8", "alloc"], optional = true }
 # The OS random source for key material and unguessable ids (`sim_seam::os_random_fill`). 0.4 is already in the tree

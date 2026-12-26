@@ -451,7 +451,7 @@ mod tests {
     fn the_pinned_client_negotiates_the_hybrid_group() {
         let partner = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
         let pin = spki_sha256(partner.cert.der()).unwrap();
-        let server = mycelium_core::tls::gateway_server_config_from_pem(&partner.cert.pem(), &partner.key_pair.serialize_pem()).unwrap();
+        let server = mycelium_core::tls::gateway_server_config_from_pem(&partner.cert.pem(), &partner.signing_key.serialize_pem()).unwrap();
         let got = mycelium_core::tls::handshake_in_memory(Arc::new(pinned_client_config(vec![pin])), Arc::new(server));
         let hybrid = Some(rustls::NamedGroup::X25519MLKEM768);
         assert_eq!(got, Ok((hybrid, hybrid)));

@@ -2536,7 +2536,7 @@ fn legacy_certificate_for(cfg: &mut GossipConfig, node: &NodeId) {
     p.subject_alt_names = vec![rcgen::SanType::IpAddress(node.to_socket_addr().ip())];
     p.not_before = rcgen::date_time_ymd(2024, 1, 1);
     p.not_after = rcgen::date_time_ymd(2099, 1, 1);
-    let cert = p.signed_by(&kp, &ca, &ca_key).unwrap();
+    let cert = p.signed_by(&kp, &rcgen::Issuer::from_params(&ca_params, &ca_key)).unwrap();
     let (cert_path, key_path) = (dir.join("legacy-node.crt"), dir.join("legacy-node.key.pem"));
     std::fs::write(&cert_path, cert.pem()).unwrap();
     std::fs::write(&key_path, kp.serialize_pem()).unwrap();
@@ -3197,18 +3197,18 @@ fn mint_member_cert(cert_dir: &std::path::Path, node: &NodeId, key: &ed25519_dal
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
     ca_params.not_after = rcgen::date_time_ymd(2099, 1, 1);
-    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let ca = rcgen::Issuer::from_params(&ca_params, &ca_key);
     let pkcs8 = key.to_pkcs8_der().unwrap();
     let kp = rcgen::KeyPair::try_from(pkcs8.as_bytes()).unwrap();
     let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
     p.subject_alt_names = vec![
         rcgen::SanType::IpAddress(node.to_socket_addr().ip()),
-        rcgen::SanType::URI(rcgen::Ia5String::try_from(format!("mycelium://{node}")).unwrap()),
+        rcgen::SanType::URI(rcgen::string::Ia5String::try_from(format!("mycelium://{node}")).unwrap()),
     ];
     p.serial_number = Some(rcgen::SerialNumber::from(issued_ms));
     p.not_before = rcgen::date_time_ymd(2024, 1, 1);
     p.not_after = rcgen::date_time_ymd(2099, 1, 1);
-    p.signed_by(&kp, &ca, &ca_key).unwrap().der().to_vec()
+    p.signed_by(&kp, &ca).unwrap().der().to_vec()
 }
 
 #[cfg(feature = "tls")]
@@ -3586,12 +3586,12 @@ async fn a_legacy_ip_only_certificate_anchors_nothing() {
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
     ca_params.not_after = rcgen::date_time_ymd(2099, 1, 1);
-    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let ca = rcgen::Issuer::from_params(&ca_params, &ca_key);
     let kp = rcgen::KeyPair::try_from(kx.to_pkcs8_der().unwrap().as_bytes()).unwrap();
     let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
     p.subject_alt_names = vec![rcgen::SanType::IpAddress(nc.to_socket_addr().ip())];
     p.serial_number = Some(rcgen::SerialNumber::from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64));
-    let legacy = p.signed_by(&kp, &ca, &ca_key).unwrap().der().to_vec();
+    let legacy = p.signed_by(&kp, &ca).unwrap().der().to_vec();
     let _ = a.kv().set(format!("sys/identity-cert/{nc}/{}", hex_key(&kx.verifying_key().to_bytes())), legacy.clone());
     let (path, bytes) = revocation_v2_by(&nc, k0, &kx, vec![legacy]);
     let _ = a.kv().set(path.clone(), bytes);
