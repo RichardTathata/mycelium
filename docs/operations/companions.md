@@ -56,8 +56,10 @@ These two waits end at twice the settle: 20 s and 40 s at the defaults, for each
 answer but advertise nothing waits the whole time, like one whose peers do not answer.
 
 Two primaries still arise where a node cannot see another for longer than that: a partition; a slower start; or **a peer
-whose reconnect backoff is longer than this node's**, since a node waits by its own. Keep `reconnect_backoff_secs` the same
-on every node. Where one node must be the primary, say so: one `Primary`, the others `Secondary`.
+whose reconnect backoff is longer than this node's**, since a node waits by its own. And hearing any one node is enough:
+two candidates that both reach a third, but not yet each other, can both elect, which nodes started a second or two apart
+have shown. Keep `reconnect_backoff_secs` the same on every node. Where one node must be the primary, say so: one
+`Primary`, the others `Secondary`.
 
 **How you see it.** Each primary looks for another every `cap_refresh`. One counts when its advertisement is refreshed after
 it was first seen, so the last advertisement of a node that died does not. The primary then logs an error that names both

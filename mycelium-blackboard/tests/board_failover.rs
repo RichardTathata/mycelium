@@ -443,12 +443,18 @@ async fn a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion() {
 
 /// An agent that keeps its KV on disk under `dir` when given.
 async fn agent_with(port: u16, peers: &[u16], dir: Option<&std::path::Path>) -> Arc<GossipAgent> {
+    agent_backing_off(port, peers, dir, 5).await
+}
+
+/// [`agent_with`] at a given reconnect backoff, in seconds.
+async fn agent_backing_off(port: u16, peers: &[u16], dir: Option<&std::path::Path>, backoff: u64) -> Arc<GossipAgent> {
     let id = |p: u16| NodeId::new("127.0.0.1", p).unwrap();
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
     cfg.health_check_max_jitter_ms = 50;
     cfg.swim_failure_detector = false;
     cfg.bootstrap_peers = peers.iter().map(|p| id(*p)).collect();
+    cfg.reconnect_backoff_secs = backoff;
     cfg.persistence = dir.map(mycelium::config::PersistenceConfig::new);
     let agent = Arc::new(GossipAgent::new(id(port), cfg));
     agent.start().await.expect("agent start");
@@ -523,28 +529,29 @@ async fn two_primaries_that_meet_are_counted() {
 /// from the life before for a peer that was heard.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restarted_candidate_waits_until_it_hears_a_peer() {
-    restarted_candidate("deaf", false).await;
+    // The peer is silent for longer than the settle that this node's own backoff gives it, 4 s, and for less than twice.
+    restarted_candidate("deaf", false, 7, 2).await;
 }
 
 /// The same, where one node it reaches at once knows of no primary: hearing that one is not enough, and the settle
 /// outlasts the backoff of the peers that do know.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restarted_candidate_does_not_settle_for_the_first_peer_it_hears() {
-    restarted_candidate("half-deaf", true).await;
+    restarted_candidate("half-deaf", true, 5, 5).await;
 }
 
-async fn restarted_candidate(ns: &str, stranger: bool) {
+async fn restarted_candidate(ns: &str, stranger: bool, hub_backoff: u64, backoff: u64) {
     let cfg = || { let mut c = bb_cfg(ns, BoardRole::Auto); c.cap_refresh = Duration::from_millis(400); c };
     let dir = std::env::temp_dir().join(format!("mycelium-blackboard-{ns}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ports = ranked_ports(ns, 2);
     let hub_port = alloc_port();
-    let hub = agent_with(hub_port, &[], None).await;
-    let a = agent_with(ports[1], &[hub_port], None).await;
-    let b = agent_with(ports[0], &[hub_port], Some(&dir)).await;
+    let hub = agent_backing_off(hub_port, &[], None, hub_backoff).await;
+    let a = agent_backing_off(ports[1], &[hub_port], None, backoff).await;
+    let b = agent_backing_off(ports[0], &[hub_port], Some(&dir), backoff).await;
     wait_peered(&[&hub, &a, &b]).await;
     let xa = Blackboard::new(Arc::clone(&a), cfg()).await.unwrap();
-    // It has heard nobody either (the others advertise nothing), so it elects at the bound, 20 s.
+    // It has heard nobody either (the others advertise nothing), so it elects at the bound, up to 20 s.
     for _ in 0..800 {
         if xa.is_primary() && !resolved(&b, ns, "primary").is_empty() {
             break;
@@ -561,7 +568,7 @@ async fn restarted_candidate(ns: &str, stranger: bool) {
     let d = agent_with(stranger_port, &[], None).await;
     let _ad = d.capabilities().advertise_capability(mycelium::Capability::new("some", "thing"), Duration::from_millis(400));
     let peers = if stranger { vec![hub_port, stranger_port] } else { vec![hub_port] };
-    let b = agent_with(ports[0], &peers, Some(&dir)).await;
+    let b = agent_backing_off(ports[0], &peers, Some(&dir), backoff).await;
     let own = format!("cap/{}/", b.node_id());
     assert!(b.kv().scan_prefix("cap/").iter().any(|(k, _)| !k.starts_with(&own)), "its log restores another node's advertisement");
     let xb = Blackboard::new(Arc::clone(&b), cfg()).await.unwrap();
