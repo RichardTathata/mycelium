@@ -419,7 +419,8 @@ fn stored(ctx: &CoreCtx, key: &str) -> Option<Bytes> {
 ///
 /// Only when it can matter, and once: the store holds exactly these bytes (a delete marker or a later record may have won),
 /// the key is not trusted yet, and these bytes were not judged before under the same roots. **Only the node the record
-/// names is judged.** So a member that sends one record over and over costs this node a hash for each copy.
+/// names is judged.** So a member that sends one record over and over costs this node the certificate's chain check, which
+/// lets the frame in at all, and a hash for each copy.
 #[cfg(feature = "tls")]
 fn judge_applied_record(ctx: &CoreCtx, (node, key): &(NodeId, [u8; 32]), path: &str, record: &[u8]) {
     let Some(tls) = ctx.tls.get() else { return };
@@ -1437,8 +1438,8 @@ pub async fn handle_connection(
                         }
                         found = look();
                     }
-                    // **Marked as seen only once the signer is known**, or the signature is found bad or made with a revoked
-                    // key: a frame refused because its signer is not known yet is no duplicate when it comes by another path.
+                    // **Marked as seen only once the signer has a trusted key**, or the key that signed it is found revoked:
+                    // a frame refused because its signer is not known yet is no duplicate when it comes by another path.
                     if known(&found) && seen.mark_and_check(update.nonce, ts) {
                         continue;
                     }
@@ -1474,14 +1475,14 @@ pub async fn handle_connection(
                                 // Row Q: say so when the signature is good under a key the node has
                                 // revoked — a compromised key still in use, counted for the operator.
                                 // Only on this failure path; a valid frame pays nothing for it. A key held and
-                                // neither trusted nor revoked is one whose certificate is not judged yet.
+                                // neither trusted nor revoked is one whose certificate is not judged yet; and with no
+                                // trusted key for the signer, nothing says the signature is bad: a key held from a bare
+                                // identity record, which any member can write, is no answer.
                                 let signed_by = held.iter()
                                     .filter(|k| !pub_key_set.contains(k))
                                     .find(|k| crate::tls::verify_bytes(k, &tagged, &sig_bytes) || crate::tls::verify_bytes(k, &canonical, &sig_bytes));
-                                if signed_by.is_none_or(|k| task_ctx.is_key_revoked(&signer_node, k)) {
-                                    seen.mark_and_check(update.nonce, ts);
-                                }
                                 if signed_by.is_some_and(|k| task_ctx.is_key_revoked(&signer_node, k)) {
+                                    seen.mark_and_check(update.nonce, ts);
                                     task_ctx.transport_bounds.kv_revoked_key_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                     if let Some(suppressed) = signer_mismatch_warn.admit(crate::sim_seam::mono_now_ns(), WARN_EVERY_NS) {
                                         warn!(
@@ -1489,10 +1490,10 @@ pub async fn handle_connection(
                                             peer_addr, signer, update.key, suppressed
                                         );
                                     }
-                                } else if signed_by.is_some() {
+                                } else if signed_by.is_some() || pub_key_set.is_empty() {
                                     if let Some(suppressed) = unjudged_warn.admit(crate::sim_seam::mono_now_ns(), WARN_EVERY_NS) {
                                         warn!(
-                                            "SignedData from {} (signer={:#x}, key {}) is signed by a key whose certificate record this node has not judged, dropping (identity not yet received; {} more suppressed since the last warning)",
+                                            "SignedData from {} (signer={:#x}, key {}) is signed by a key this node does not trust, dropping (identity not yet received; {} more suppressed since the last warning)",
                                             peer_addr, signer, update.key, suppressed
                                         );
                                     }

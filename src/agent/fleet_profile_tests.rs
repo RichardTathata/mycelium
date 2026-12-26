@@ -452,6 +452,50 @@ async fn a_write_right_behind_the_signers_record_is_taken() {
     assert!(took < Duration::from_secs(5), "LATE: the first writes landed after {took:?}");
 }
 
+/// **A frame refused before its signer's key is trusted is no duplicate when it comes again**, also when this node holds some
+/// other key for that signer from a bare identity record, which any member can write.
+///
+/// Seen failing first: refused as a bad signature and marked, so the second copy was dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_frame_refused_before_its_signer_is_trusted_is_taken_when_it_comes_again() {
+    for held in [None, Some([9u8; 32])] {
+        let dir = fresh("again");
+        let [(ia, a), (ib, b)] = pair(&dir, false);
+        a.start().await.unwrap();
+        b.start().await.unwrap();
+        let met = within(20, || !a.trusted_identity_keys(&ib).is_empty() && b.peer_writers.pin().contains_key(&ia)).await;
+        let ix = NodeId::new("127.0.0.1", alloc_port()).unwrap();
+        if let Some(key) = held {
+            a.task_ctx.peer_keys.pin().insert(ix.clone(), vec![key]);
+        }
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[0x44; 32]);
+        let vk = sk.verifying_key().to_bytes();
+        let u = crate::framing::make_gossip_update_stamped(&ix, 3, "again/x".into(), bytes::Bytes::from_static(b"v"), false, b.task_ctx.hlc.tick());
+        let sig = crate::tls::sign_bytes(&sk, &crate::framing::kv_signing_message(&crate::framing::canonical_sign_bytes(&u)));
+        let nonce = u.nonce;
+        let signature = (sig[..32].try_into().unwrap(), sig[32..].try_into().unwrap());
+        let write = mycelium_core::codec::wire_to_bytes(&crate::framing::WireMessage::SignedData { signer: ix.id_hash(), update: u, signature });
+        let send = |frame: bytes::Bytes| {
+            let _ = b.peer_writers.pin().get(&ia).expect("a writer").tx.try_send_counted("test", frame);
+        };
+        send(write.clone());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let marked = a.task_ctx.seen.contains(nonce);
+        let record = mycelium_core::tls::issue_node_cert_for_key(&dir.join("tls"), &ix, vk, 0).unwrap();
+        let mut r = crate::framing::make_gossip_update_stamped(&ix, 1, super::revocation::cert_record_key(&ix, &vk).into(), record.into(), false, b.task_ctx.hlc.tick());
+        r.sender = ix.id_hash();
+        send(mycelium_core::codec::wire_to_bytes(&crate::framing::WireMessage::Data(r)));
+        let trusted = within(10, || a.trusted_identity_keys(&ix).contains(&vk)).await;
+        send(write);
+        let taken = within(5, || a.kv().get("again/x").is_some()).await;
+        a.shutdown().await;
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(met && trusted, "setup: {met} {trusted}");
+        assert!(!marked && taken, "DROPPED: holding {held:?} for the signer: marked {marked}, the second copy taken {taken}");
+    }
+}
+
 /// How often `x` judges certificate records from now on: one count for each pass, whoever runs it.
 fn count_judgings(x: &GossipAgent) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
     let n = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
