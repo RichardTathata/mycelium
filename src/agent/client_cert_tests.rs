@@ -368,12 +368,18 @@ async fn many_junk_principals_cost_one_scan_and_one_chain_check_per_certificate(
 /// (#741's review, finding 4). A publishes K1 then K2 and K2's record is tombstoned; B joins afterwards, with no
 /// memory of K2. A republishes K2's record, so B reads it and K1 is superseded at B as well. Seen failing first:
 /// nothing republished, B read K1's record and the tombstone, and K1 stayed current at B.
+///
+/// Both records reach B by a state pull, and B pulls on its health tick. At the default tick (10 s) B had one pull inside
+/// this test's 10 s: when the first tick came before B had learned A, or that pull went unanswered, B held no record at
+/// the end and read `Unknown` (#1132). Both nodes tick every second here, so a missed pull is made again 3 s later. That
+/// K1's record reached B at all is its own assertion.
 #[tokio::test]
 async fn a_node_joining_later_reads_a_tombstoned_newer_record_back() {
     let dir = fresh("republish");
     let (pa, pb) = (alloc_port(), alloc_port());
     let mut ca = config(&dir, pa, false);
     ca.reconnect_backoff_secs = 1;
+    ca.health_check_interval_secs = 1;
     let a = started(ca, pa).await;
     let (k1_der, k1) = issue(&dir, "forecaster", "k1");
     a.publish_client_cert(&k1_der).unwrap();
@@ -386,11 +392,14 @@ async fn a_node_joining_later_reads_a_tombstoned_newer_record_back() {
     let mut cb = config(&dir, pb, false);
     cb.bootstrap_peers = vec![NodeId::new("127.0.0.1", pa).unwrap()];
     cb.reconnect_backoff_secs = 1;
+    cb.health_check_interval_secs = 1;
     let b = started(cb, pb).await;
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let mut standing = ClientKeyStanding::Unknown;
+    let mut k1_arrived = false;
     while std::time::Instant::now() < deadline {
         if b.kv().get(&client_cert_key(PRINCIPAL, &k1)).is_some() {
+            k1_arrived = true;
             standing = b.client_key_standing(PRINCIPAL, &k1);
             if standing == ClientKeyStanding::Superseded {
                 break;
@@ -402,6 +411,7 @@ async fn a_node_joining_later_reads_a_tombstoned_newer_record_back() {
     a.shutdown().await;
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+    assert!(k1_arrived, "K1's record never reached B, so nothing was read about it");
     assert_eq!(standing, ClientKeyStanding::Superseded, "ROLLED BACK: a node joining later read K1 as current");
     assert_eq!(k2_at_b, ClientKeyStanding::Current);
 }
