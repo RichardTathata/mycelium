@@ -191,7 +191,7 @@ pub fn has_peers(agent: &crate::GossipAgent) -> bool {
 }
 
 /// How long a candidate looks at its ring before it may elect itself (issue #1176): two refreshes of its advertisement,
-/// at least 2 s, and at least twice the reconnect backoff when it [`has_peers`] — a node restarted under its old address
+/// at least 2 s, and at least twice the reconnect backoff when it [`has_peers`], given to it or not — a node restarted under its old address
 /// is sent nothing by a peer until that peer's backoff, up to half as long again, ends. The backoff is the live one,
 /// which a governor can change, and this node's own: a peer with a longer one is not covered.
 pub fn settle(agent: &crate::GossipAgent, refresh: std::time::Duration) -> std::time::Duration {
@@ -227,6 +227,40 @@ impl FirstLook {
         let still = heard && self.last.as_ref() == Some(&view);
         self.last = Some(view);
         waited >= settle && (still || waited >= settle * 2)
+    }
+}
+
+/// A node's watch on the stamp of its own advertisement (issue #1176). Stamps follow the furthest clock in the cluster, and
+/// one more than three refreshes ahead of a node's wall clock does not resolve there. With no advertisement resolving,
+/// every candidate looks alone and every primary looks gone, so none may elect itself or promote until the clocks agree.
+#[derive(Debug, Default)]
+pub struct ClockWatch {
+    said: Option<u64>,
+}
+
+/// How often a node held back by a clock says so.
+const CLOCK_SAID_EVERY_MS: u64 = 60_000;
+
+impl ClockWatch {
+    /// `Some` while `agent`'s own advertisement under `key` (its KV key) is stamped too far ahead of its wall clock to
+    /// elect: how far, and whether to log it now, which is at once and then each minute.
+    ///
+    /// The bound is two refreshes, not the three at which it stops resolving. A stamp is up to one refresh old, so
+    /// between three and four each advertisement resolves for part of its interval only, and two candidates can each see
+    /// itself and not the other.
+    pub fn look(&mut self, agent: &crate::GossipAgent, key: &str, refresh: std::time::Duration) -> Option<(std::time::Duration, bool)> {
+        let stamp = agent.task_ctx.kv_state.store.pin().get(key).filter(|e| e.data.is_some()).map(|e| e.timestamp)?;
+        let now = mycelium_core::sim_seam::wall_now_ms();
+        let ahead = std::time::Duration::from_millis(crate::hlc::physical_ms(stamp).saturating_sub(now));
+        if ahead <= refresh * 2 {
+            return None;
+        }
+        let since = self.said.map(|at| now.abs_diff(at));
+        let say = since.is_none_or(|ms| ms >= CLOCK_SAID_EVERY_MS);
+        if say {
+            self.said = Some(now);
+        }
+        Some((ahead, say))
     }
 }
 
@@ -431,6 +465,30 @@ mod tests {
         assert_eq!((settle(&a, s(1)), settle(&a, s(10))), (s(8), s(20)));
         a.set_reconnect_backoff_secs(6).unwrap();
         assert_eq!(settle(&a, s(1)), s(12), "raised while it runs");
+    }
+
+    /// A candidate is held back while its own advertisement is stamped more than two refreshes ahead, and says so at once
+    /// and then each minute, not at each look.
+    #[tokio::test]
+    async fn a_candidate_is_held_back_by_a_clock_ahead() {
+        use mycelium_core::sim_seam::step_wall_clock_for_test as step;
+        let s = std::time::Duration::from_secs;
+        let agent = crate::GossipAgent::new(node(9), crate::GossipConfig::default());
+        let key = "cap/127.0.0.1:9/tuple/x.candidate";
+        let mut watch = ClockWatch::default();
+        assert_eq!(watch.look(&agent, key, s(10)), None, "no advertisement");
+        step(25_000);
+        let _ = agent.kv().set(key, bytes::Bytes::from_static(b"ad"));
+        step(0);
+        let (ahead, say) = watch.look(&agent, key, s(10)).expect("held back");
+        assert!(say && ahead > s(24) && ahead <= s(25), "{ahead:?} {say}");
+        assert_eq!(watch.look(&agent, key, s(20)), None, "within two refreshes");
+        assert!((0..100).all(|_| watch.look(&agent, key, s(10)).is_some_and(|(_, say)| !say)), "said once");
+        step(-61_000);
+        assert!(watch.look(&agent, key, s(10)).is_some_and(|(_, say)| say), "and again after a minute");
+        step(6_000);
+        assert_eq!(watch.look(&agent, key, s(10)), None, "the clock has caught up");
+        step(0);
     }
 
     /// Neither wait outlasts twice the settle: a peer that never answers, or a view that never holds still.

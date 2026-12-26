@@ -34,6 +34,10 @@ probe, the digest compare, "ended", its confirmation, and "do you serve?".
   send needs no log. When nobody better serves, it lets go once a mirror has taken in all it holds.
 - **Only a mirror that knew a store can say what it lost.** An empty mirror ends a pass at once, having nothing. A damaged
   store waits for one that had taken it in whole before, or for the operator to name the damaged file.
+- **A mirror that has not taken in its primary fills before it serves.** New work reaches it before its first pass is over, so
+  it can look up to date and still hold an item that was completed while it was away. It waits for that primary to come back
+  and names it. After the fill limit it serves, still naming it, and then such an item can be offered again. The cost is a
+  later takeover. A mirror that restarts while no primary is there does not know what it lacks, and does not wait for this.
 - **After the doors shut, the leases go once more**, before the node calls itself a mirror. They count as told only with the
   item they are on.
 - **A mirror that is behind rests as long as its last pass took**, so passes take at most half of the time.

@@ -510,6 +510,52 @@ fn a_mirror_that_never_saw_a_primary_waits_longer_and_fills_if_it_holds_nothing(
     assert_ne!(net.nodes[0].ids.term(), term, "who takes the role takes a new term");
 }
 
+/// From the review of #1182: a mirror comes back with what it held. An item was completed while it was away, and the primary
+/// stops before the mirror's first pass is over, though new work already reaches it. It does not know what it lacks, so it waits
+/// for that primary, up to the limit, and does not offer the item again.
+#[test]
+fn a_mirror_that_has_not_compared_yet_waits_for_its_primary_before_it_serves() {
+    for comes_back in [true, false] {
+        let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, c| c.start_empty = true);
+        net.run(1);
+        let done = net.put(0, 1);
+        net.run(2);
+        net.nodes[1].gone = true;
+        net.finish(0, done);
+        net.run(1);
+        // back, with its log; its pass does not get through, and what is new does
+        net.reopen(1, Part::Mirror, None, |_| {});
+        net.carries = Box::new(|_, _, r| !matches!(r, Request::Compare { .. }));
+        net.run(1);
+        let new = net.put(0, 1);
+        net.drain();
+        assert!(net.nodes[1].ledger.body(new).is_some() && net.nodes[1].ledger.body(done).is_some());
+        net.nodes[0].gone = true;
+        net.run(GONE_LOOKS as usize + 1);
+        let primary = net.nodes[0].id.clone();
+        assert_eq!((net.stands()[1], net.status(1).waiting_for), (Filling, vec![primary.clone()]));
+        net.carries = Box::new(|_, _, _| true);
+        if comes_back {
+            net.reopen(0, Part::Primary, None, |_| {});
+            net.run(4);
+            assert_eq!(net.stands(), [Serving, Mirrors]);
+            assert!(net.equal() && net.nodes[1].ledger.body(done).is_none(), "it learns that the item is done, and never offered it");
+        } else {
+            net.run(FILL_LOOKS as usize);
+            assert_eq!((net.stands()[1], net.status(1).waiting_for), (Serving, vec![primary.clone()]), "it goes on saying so");
+            assert!(net.nodes[1].warned.contains(&Warning::FillLimit { missing: vec![primary] }));
+        }
+    }
+    // one that had taken its primary in serves at once, as ever
+    let mut net = Net::new(&[Part::Primary, Part::Mirror], |_, c| c.start_empty = true);
+    net.run(1);
+    net.put(0, 1);
+    net.run(2);
+    net.nodes[0].gone = true;
+    net.run(GONE_LOOKS as usize);
+    assert_eq!(net.stands()[1], Serving);
+}
+
 /// #1183: a mirror takes the role while its primary lives. Each refuses what the other replicates; then they become one.
 #[test]
 fn a_mirror_that_promotes_beside_its_living_primary() {

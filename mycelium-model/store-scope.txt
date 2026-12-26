@@ -144,3 +144,5 @@ LIVE pair crash=1 log=ww sick=1 forgood=1
 # a damaged store and mirrors that knew it, or did not
 cpair crash=2 log=dw
 csecond crash=2 log=dw
+cpair2 crash=1 takes=0 two=0 blind=0 late=0 walk=0 calm=1
+cpair2 crash=1 takes=0 two=0 blind=0 late=0 walk=0

@@ -126,6 +126,9 @@ pub enum Action {
     /// A primary whose log refuses steps down for a mirror that is gone since, or whose advertisement was of an earlier
     /// moment.
     LateStep(u8),
+    /// A mirror that has not taken in the primary it followed fills before it serves: it waits for that one. The model has
+    /// not kept which one it was, so it allows this while there is any other node that it has not taken in.
+    Wait(u8),
     Sick(u8),
     Hang(u8),
     Wake(u8),
@@ -173,6 +176,7 @@ pub fn outside(a: &Action) -> bool {
             | Action::LateEnd(_)
             | Action::Rash(_)
             | Action::LateStep(_)
+            | Action::Wait(_)
             | Action::Sick(_)
             | Action::Hang(_)
             | Action::Wake(_)
@@ -713,6 +717,9 @@ impl Model for StoreModel {
                     }
                     let Some(j) = target else {
                         if Self::seen(s, i, Serve).next().is_none() {
+                            if (0..s.n.len()).any(|j| j != i as usize && (n.full | n.knew) & 1 << j == 0) {
+                                out.push(Action::Wait(i));
+                            }
                             // the better mirror first: its log accepts, then it has taken in all that a primary held
                             let place = |n: &Node| (n.sick, n.hurt, n.full | n.knew == 0);
                             let better = s.n.iter().enumerate().any(|(j, m)| j != i as usize && m.role == Follow && !m.hung && place(m) < place(n));
@@ -898,6 +905,10 @@ impl Model for StoreModel {
                 (n.role, n.ended, n.walk) = (Follow, NOBODY, Walk::default());
             }
             Action::Promote(i) | Action::Rash(i) => self.begin(s, i),
+            Action::Wait(i) => {
+                self.begin(s, i);
+                s.n[i as usize].role = Fill;
+            }
             Action::LateEnd(i) => {
                 s.n[i as usize].hurt = false;
             }

@@ -9,3 +9,6 @@
 - **A test that lets things run out proves nothing about them:** all leases had expired before the world came to rest.
 - **A plan that is put off each time it is looked at is never carried out:** a mirror whose list was given up at every look
   never made its pass.
+
+Added the same day, from the review of #1182: a mirror that has not taken in the primary it followed fills before it serves,
+because an item completed while it was away would be offered again. The machine served at once before; the test failed first.

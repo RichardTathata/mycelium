@@ -256,7 +256,8 @@ struct Owed<B> {
 ///   `Auto` node waits for a view that holds still.
 /// - **Fill before serving.** A store that knows nothing, or lost part of its log, serves only when every mirror it sees has
 ///   ended a pass with its present term and has said so once more when asked; or after [`FILL_LOOKS`], and then it names who is
-///   missing. It keeps its term when it starts to serve: another would void those passes.
+///   missing. It keeps its term when it starts to serve: another would void those passes. The same for a mirror that takes
+///   the role before it has taken in the primary it followed: it waits for that one to come back, and names it.
 /// - **Copy, then give way.** A primary that sees one that [stands before](stands_before) it copies to it while it goes on
 ///   serving, asks again, and only then shuts its doors.
 /// - **List first, then the end.** Who is asked for a pass begins to list what changes, and then reads its newest id, in
@@ -291,6 +292,9 @@ pub struct Machine<B> {
     told: (Option<Term>, Told),
     /// Whose stores this one has taken in whole, the last one last.
     knows: Vec<Knows>,
+    /// The primary that this node followed and had not taken in when it was gone. Something may be completed there that this
+    /// store would offer again.
+    lacks: Option<NodeId>,
     watch: RivalWatch,
     blind: bool,
     counters: Counters,
@@ -322,6 +326,7 @@ impl<B: Body> Machine<B> {
             writing: HashMap::new(),
             told: (None, Told::default()),
             knows: Vec::new(),
+            lacks: None,
             watch: RivalWatch::default(),
             blind: false,
             counters: Counters::default(),
@@ -525,7 +530,7 @@ impl<B: Body> Machine<B> {
         self.compared.clear();
         self.lists.clear();
         self.since_ms = here.now_ms;
-        if self.hurt.is_none() && (self.config.start_empty || !here.ledger.is_empty()) {
+        if self.hurt.is_none() && self.lacks.is_none() && (self.config.start_empty || !here.ledger.is_empty()) {
             return self.serve(here);
         }
         self.counters.fills += 1;
@@ -541,9 +546,12 @@ impl<B: Body> Machine<B> {
         self.since_ms = here.now_ms;
     }
 
-    /// The mirrors and the nodes that read their log, as this node sees them, that have not compared with its present life.
+    /// The mirrors and the nodes that read their log, as this node sees them, that have not compared with its present life; and
+    /// the primary it had not taken in when that one was gone.
     fn waiting_for(&self) -> Vec<NodeId> {
-        self.view.iter().filter(|(n, c)| matches!(c.stand, Stand::Mirror | Stand::Opening) && !self.compared.has(n)).map(|(n, _)| n.clone()).collect()
+        let seen = self.view.iter().filter(|(_, c)| matches!(c.stand, Stand::Mirror | Stand::Opening)).map(|(n, _)| n);
+        let gone = self.lacks.iter().filter(|n| !self.view.get(n).is_some_and(|c| matches!(c.stand, Stand::Mirror | Stand::Opening)));
+        seen.chain(gone).filter(|n| !self.compared.has(n)).cloned().collect()
     }
 
     fn look_filling(&mut self, here: &Here<'_, B>, look: &Look, out: &mut Vec<Effect<B>>) {
@@ -564,10 +572,12 @@ impl<B: Body> Machine<B> {
         let node = self.config.node.clone();
         let wait_ms = self.config.wait_ms;
         let mirrors: Vec<NodeId> = self.view.iter().filter(|(_, c)| c.stand == Stand::Mirror).map(|(n, _)| n.clone()).collect();
-        let all_said = self.view.iter().all(|(_, c)| match c.stand {
-            Stand::Mirror => c.has_ended(&node, term),
-            stand => stand != Stand::Opening,
-        });
+        let lacking = self.lacks.as_ref().is_some_and(|n| !self.view.get(n).is_some_and(|c| c.has_ended(&node, term)));
+        let all_said = !lacking
+            && self.view.iter().all(|(_, c)| match c.stand {
+                Stand::Mirror => c.has_ended(&node, term),
+                stand => stand != Stand::Opening,
+            });
         let missing = self.waiting_for();
         let (hurt, mine) = (self.hurt.is_some(), self.claim(here));
         let Role::Filling(fill) = &mut self.role else { return };
@@ -657,6 +667,7 @@ impl<B: Body> Machine<B> {
             let enough = if f.seen_one { GONE_LOOKS } else { NEVER_SEEN_LOOKS } + if better { BETTER_MIRROR_LOOKS } else { 0 };
             if f.missing >= enough {
                 f.drawing = true;
+                self.lacks = f.of.clone().filter(|of| !self.knows.iter().any(|k| k.node == *of && k.term.is_some()));
                 f.phase = Phase::Idle;
                 self.counters.promoted += 1;
                 out.push(Effect::NewTerm);
@@ -687,6 +698,7 @@ impl<B: Body> Machine<B> {
     /// Be a mirror, of `node` if one is known: doors shut, lists gone, and a pass at once.
     fn follow(&mut self, here: &Here<'_, B>, node: Option<NodeId>, out: &mut Vec<Effect<B>>) {
         self.role = Role::Mirror(Follow::new(node));
+        self.lacks = None;
         self.lists.clear();
         self.compared.clear();
         self.since_ms = here.now_ms;
@@ -994,6 +1006,7 @@ impl<B: Body> Machine<B> {
             }
             let nodes: Vec<NodeId> = fill.asked.iter().map(|(n, _)| n.clone()).collect();
             nodes.iter().for_each(|n| self.compared.set(n, looks));
+            self.lacks = None;
             self.made_whole();
             self.serve(here);
         }

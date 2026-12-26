@@ -321,7 +321,7 @@ impl World {
                     let mine = match a {
                         Action::Late(i, k, e) => goal.n[i as usize].x[k as usize] >= e && s.n[i as usize].x[k as usize] < e,
                         Action::See(..) => false,
-                        Action::Forget(_) | Action::LateYes(..) | Action::LateEnd(_) | Action::Rash(_) | Action::LateStep(_) => true,
+                        Action::Forget(_) | Action::LateYes(..) | Action::LateEnd(_) | Action::Rash(_) | Action::LateStep(_) | Action::Wait(_) => true,
                         _ => !crate::store::outside(&a),
                     };
                     if !mine {

@@ -16,18 +16,18 @@ fn explore(configuration: &str) -> (Vec<&'static str>, usize) {
 }
 
 const PINNED: &[(&str, usize)] = &[
-    ("one hops=3", 44_520),
-    ("pair crash=2", 418_313),
-    ("cpair crash=2 log=ww", 40_485),
-    ("cpair crash=2 log=dw", 1_499_668),
-    ("csecond crash=1", 193_531),
-    ("cold crash=2 hang=1 takes=0 two=0", 198_748),
-    ("pair crash=1 sick=1 log=ww", 2_068_264),
-    ("pair crash=1 log=ww sick=1 forgood=1 takes=0 two=0", 565_434),
-    ("cpair crash=1 late=0 calm=1", 56_956),
-    ("cpair crash=1 stale=1 takes=0 two=0", 183_894),
+    ("one hops=3", 61_432),
+    ("pair crash=2", 503_394),
+    ("cpair crash=2 log=ww", 73_496),
+    ("cpair crash=2 log=dw", 1_986_024),
+    ("csecond crash=1", 219_692),
+    ("cold crash=2 hang=1 takes=0 two=0", 206_149),
+    ("pair crash=1 sick=1 log=ww", 2_846_368),
+    ("pair crash=1 log=ww sick=1 forgood=1 takes=0 two=0", 709_918),
+    ("cpair crash=1 late=0 calm=1", 81_416),
+    ("cpair crash=1 stale=1 takes=0 two=0", 473_281),
     ("unheard puts=1 hops=1 takes=0 two=0 log=www blind=0 late=0 walk=0", 124_140),
-    ("cpair2 crash=1 takes=0 two=0 blind=0 late=0 walk=0", 7_917_437),
+    ("cpair2 crash=1 takes=0 two=0 blind=0 late=0 walk=0 calm=1", 6_296_148),
 ];
 
 #[test]
