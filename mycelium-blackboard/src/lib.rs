@@ -484,25 +484,37 @@ impl Blackboard {
     /// gives way, so an operator has to act.
     async fn watch_rivals(self: Arc<Self>) {
         let mut watch = mycelium::election::RivalWatch::default();
+        // How often each other primary's advertisement was written since it was first resolved.
+        let mut writes: Vec<(NodeId, tokio::sync::watch::Receiver<u64>)> = Vec::new();
         let mut tick = tokio::time::interval(self.cfg.cap_refresh);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
             let mut others = self.resolve_role("primary");
             others.retain(|n| n != self.agent.node_id());
-            let begins = watch.look(others);
+            writes.retain(|(n, _)| others.contains(n));
+            for n in &others {
+                if !writes.iter().any(|(w, _)| w == n) {
+                    let ad = format!("cap/{n}/blackboard/{}.primary", self.cfg.namespace);
+                    writes.push((n.clone(), self.agent.kv().subscribe_prefix(ad)));
+                }
+            }
+            let new = watch.look(writes.iter().map(|(n, w)| (n.clone(), *w.borrow())).collect());
             let seen = watch.stats();
             self.rivals_now.store(seen.rivals, Ordering::Relaxed);
             self.rivals_detected.store(seen.detected, Ordering::Relaxed);
-            if begins {
-                let others: Vec<String> = watch.rivals().iter().map(NodeId::to_string).collect();
+            if !new.is_empty() {
+                let names = |v: &[NodeId]| v.iter().map(NodeId::to_string).collect::<Vec<_>>();
+                let mut all = names(&others);
+                all.push(self.agent.node_id().to_string());
                 tracing::error!(
                     ns = %self.cfg.namespace,
                     this = %self.agent.node_id(),
-                    ?others,
+                    others = ?names(&new),
+                    keep = all.iter().min().map(String::as_str),
                     "blackboard: another primary serves this namespace, each with work the other does not hold, and they do \
-                     not become one. Keep one: stop sending work to the other, empty it through its own node, then \
-                     restart it (docs/operations/companions.md, 'Two primaries of one namespace')"
+                     not become one. Keep the node named here, and move the work of the other to it before you restart \
+                     that one: docs/operations/companions.md, 'Two primaries of one namespace'"
                 );
             }
         }
@@ -600,6 +612,12 @@ impl Blackboard {
 
     fn become_primary(self: &Arc<Self>) {
         let store = self.store_expect();
+        // A mirror, or a board reopened from a log another node may hold a copy of, goes on from a fence it can share.
+        if (self.is_secondary() || store.reopened())
+            && let Err(e) = store.leave_the_old_primarys_ids()
+        {
+            tracing::error!(ns = %self.cfg.namespace, error = %e, "blackboard: the new primary's id fence was set but not logged");
+        }
         let ns = &self.cfg.namespace;
         let mut tasks = rpc::spawn_primary_handlers(self);
 
@@ -787,9 +805,6 @@ impl Blackboard {
                                 "blackboard: promoting with a mirror gap the old primary could not fill — facts refused by this mirror's WAL may be missing");
                         }
                     }
-                    if let Err(e) = me.store_expect().leave_the_old_primarys_ids() {
-                        tracing::error!(ns = %me.cfg.namespace, error = %e, "blackboard: the promoted board's id fence was set but not logged");
-                    }
                     me.become_primary();
                     return;
                 }
@@ -813,21 +828,15 @@ impl Blackboard {
         );
         *self.role_reg.lock() = Some(reg);
 
-        let settle = (self.cfg.cap_refresh * 2).max(Duration::from_secs(2));
-        // Past the settle, at most as long again, or twice the backoff after which a peer dials a restarted node again.
-        let config = self.agent.config();
-        let patience = settle + settle.max(Duration::from_secs(config.reconnect_backoff_secs * 2));
-        let mut look = mycelium::election::FirstLook::new(!config.bootstrap_peers.is_empty(), patience);
+        let mut look = mycelium::election::FirstLook::new(!self.agent.config().bootstrap_peers.is_empty());
         // Any other node's advertisement written from here on: one this node's own log restored was written before, and a
         // connection of its own says nothing about whether anybody sends to it.
         let own = format!("cap/{}/", self.agent.node_id());
         let heard = self.agent.kv().subscribe_prefix_with_predicate("cap/", move |key| !key.starts_with(&own));
         let begun = tokio::time::Instant::now();
-        let mut wait = settle - self.cfg.cap_refresh;
 
         loop {
-            tokio::time::sleep(wait).await;
-            wait = self.cfg.cap_refresh;
+            tokio::time::sleep(self.cfg.cap_refresh).await;
             if !self.resolve_role("primary").is_empty() {
                 match self.init_store() {
                     Ok(()) => self.become_secondary(),
@@ -837,7 +846,8 @@ impl Blackboard {
             }
             let candidates = self.resolve_role_pairs("candidate");
             let ids = candidates.iter().map(|(n, _)| n.clone()).collect();
-            if !look.ready(begun.elapsed(), *heard.borrow() > 0, ids) {
+            let settle = mycelium::election::settle(&self.agent, self.cfg.cap_refresh);
+            if !look.ready(begun.elapsed(), settle, *heard.borrow() > 0, ids) {
                 continue;
             }
             // The ring's own name is what makes rendezvous spread: two rings must order the same
@@ -1205,6 +1215,9 @@ impl Blackboard {
         self.rivals_now.store(0, Ordering::Relaxed);
     }
 }
+
+#[cfg(test)]
+mod two_primaries_tests;
 
 #[cfg(test)]
 mod wal_role_tests {

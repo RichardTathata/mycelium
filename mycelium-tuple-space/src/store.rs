@@ -177,6 +177,8 @@ pub(crate) struct TupleStore {
     /// Records refused because the id they name has no next id below [`ID_LIMIT`] (ER3-F1).
     refused_ids: AtomicU64,
     high_watermark: u32,
+    /// Opened from a log that names ids.
+    reopened: bool,
     wal: Option<WalWriter>,
 }
 
@@ -208,6 +210,7 @@ impl TupleStore {
             next_id: AtomicU64::new(fresh_id_base()),
             refused_ids: AtomicU64::new(0),
             high_watermark,
+            reopened: false,
             wal: None,
         }
     }
@@ -231,6 +234,7 @@ impl TupleStore {
             next_id: AtomicU64::new(max_id.map_or_else(fresh_id_base, |m| id_after(m).unwrap_or(ID_LIMIT - 1))),
             refused_ids: AtomicU64::new(0),
             high_watermark,
+            reopened: max_id.is_some(),
             wal: Some(wal),
         };
         for (id, stage, payload, key) in live {
@@ -724,14 +728,20 @@ impl TupleStore {
         Ok(true)
     }
 
-    /// Fence a mirror's ids before it serves as the primary (issue #1176). It promotes when it cannot *see* its primary,
-    /// which may be alive and go on issuing from the very fence the mirror holds: the two then give one id to two items,
-    /// and an ack or an effect keyed on it means either. So it starts above what the old primary can have reached: the
-    /// clock's base for a new store, or [`PROMOTION_GAP`] past the fence where that is higher (a clock behind the old
-    /// primary's), and as far again at random, since two mirrors can promote at once.
+    /// Whether this store was opened from a log that names ids.
+    pub(crate) fn reopened(&self) -> bool {
+        self.reopened
+    }
+
+    /// Fence past every id another primary may be issuing, before this store serves as one (issue #1176). A mirror
+    /// promotes when it cannot *see* its primary, which may be alive; two nodes can elect from logs of one earlier life.
+    /// Both then go on from one fence, give one id to two items, and an ack or an effect keyed on it means either. So a
+    /// new primary starts above what another can have reached: the clock's base for a new store, or [`PROMOTION_GAP`]
+    /// past the fence where that is higher (a clock behind the other's), and a random step on ([`PROMOTION_SPREAD`]), since
+    /// two can start at once.
     pub(crate) fn leave_the_old_primarys_ids(&self) -> Result<bool, TupleError> {
         let past = self.next_id.load(Ordering::Relaxed).saturating_add(PROMOTION_GAP);
-        let start = fresh_id_base().max(past) + mycelium::sim_seam::rng_u64_below("tuple/promotion-gap", PROMOTION_GAP);
+        let start = fresh_id_base().max(past) + mycelium::sim_seam::rng_u64_below("tuple/promotion-gap", PROMOTION_SPREAD);
         // At the edge of the id space there is no room to move, and `fence_past` would refuse and count it.
         if start >= ID_LIMIT - 1 { Ok(false) } else { self.fence_past(start) }
     }
@@ -1132,6 +1142,10 @@ pub(crate) const ID_LIMIT: u64 = 1 << 53;
 /// How far past its fence a promoted mirror starts: more than the old primary issues while nobody can tell it from the
 /// new one.
 const PROMOTION_GAP: u64 = 1 << 20;
+
+/// The random step beyond it. Two that start from one fence at once, and issue *n* ids each, meet with a chance of about
+/// *n* / 2^25; the step is worth at most 65 s of the clock's base, which a later life starts from.
+const PROMOTION_SPREAD: u64 = 1 << 26;
 
 /// The next id after `id`, `None` when it reaches [`ID_LIMIT`] (ER3-F1). Every id a replicated or replayed record
 /// names passes here before it fences the store, and every id this store issues: a record naming `u64::MAX` overflowed

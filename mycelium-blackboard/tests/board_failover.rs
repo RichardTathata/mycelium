@@ -480,7 +480,7 @@ fn state(ns: &str, nodes: &[(&Arc<GossipAgent>, &Arc<Blackboard>)]) -> String {
 }
 
 /// Two `Auto` primaries that elected before they could see each other: once a third node connects them, each counts the
-/// other, once, for as long as both serve; a primary that is alone counts none. They stay two — that is the known gap.
+/// other for as long as both serve; a primary that is alone counts none. They stay two — that is the known gap.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_primaries_that_meet_are_counted() {
     let ns = "met";
@@ -506,13 +506,12 @@ async fn two_primaries_that_meet_are_counted() {
     assert_eq!((xa.rivals(), xb.rivals()), (none, none), "neither has met another:\n{}", state(ns, &both));
 
     let c = agent_with(ports[2], &[ports[0], ports[1]], None).await;
-    let one = mycelium::election::RivalStats { rivals: 1, detected: 1 };
-    wait("each counts the other", &|| xa.rivals() == one && xb.rivals() == one).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!((xa.rivals(), xb.rivals()), (one, one), "one episode, counted once:\n{}", state(ns, &both));
+    // One split can be more than one episode, if a view flickers.
+    let counted = |r: mycelium::election::RivalStats| r.rivals == 1 && r.detected >= 1;
+    wait("each counts the other", &|| counted(xa.rivals()) && counted(xb.rivals())).await;
     xb.shutdown().await;
     wait("one is left, and the episode is over", &|| xa.rivals().rivals == 0).await;
-    assert_eq!(xa.rivals().detected, 1);
+    assert!(xa.rivals().detected >= 1);
     xa.shutdown().await;
     for g in [a, b, c] {
         g.shutdown().await;
@@ -524,9 +523,19 @@ async fn two_primaries_that_meet_are_counted() {
 /// from the life before for a peer that was heard.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restarted_candidate_waits_until_it_hears_a_peer() {
-    let ns = "deaf";
+    restarted_candidate("deaf", false).await;
+}
+
+/// The same, where one node it reaches at once knows of no primary: hearing that one is not enough, and the settle
+/// outlasts the backoff of the peers that do know.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_candidate_does_not_settle_for_the_first_peer_it_hears() {
+    restarted_candidate("half-deaf", true).await;
+}
+
+async fn restarted_candidate(ns: &str, stranger: bool) {
     let cfg = || { let mut c = bb_cfg(ns, BoardRole::Auto); c.cap_refresh = Duration::from_millis(400); c };
-    let dir = std::env::temp_dir().join(format!("mycelium-blackboard-deaf-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mycelium-blackboard-{ns}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ports = ranked_ports(ns, 2);
     let hub_port = alloc_port();
@@ -535,7 +544,7 @@ async fn a_restarted_candidate_waits_until_it_hears_a_peer() {
     let b = agent_with(ports[0], &[hub_port], Some(&dir)).await;
     wait_peered(&[&hub, &a, &b]).await;
     let xa = Blackboard::new(Arc::clone(&a), cfg()).await.unwrap();
-    // It has heard nobody either (the others advertise nothing), so it elects at the bound, 12 s.
+    // It has heard nobody either (the others advertise nothing), so it elects at the bound, 20 s.
     for _ in 0..800 {
         if xa.is_primary() && !resolved(&b, ns, "primary").is_empty() {
             break;
@@ -548,7 +557,11 @@ async fn a_restarted_candidate_waits_until_it_hears_a_peer() {
     // The hub notices, and backs off.
     tokio::time::sleep(Duration::from_secs(1)).await;
 
-    let b = agent_with(ports[0], &[hub_port], Some(&dir)).await;
+    let stranger_port = alloc_port();
+    let d = agent_with(stranger_port, &[], None).await;
+    let _ad = d.capabilities().advertise_capability(mycelium::Capability::new("some", "thing"), Duration::from_millis(400));
+    let peers = if stranger { vec![hub_port, stranger_port] } else { vec![hub_port] };
+    let b = agent_with(ports[0], &peers, Some(&dir)).await;
     let own = format!("cap/{}/", b.node_id());
     assert!(b.kv().scan_prefix("cap/").iter().any(|(k, _)| !k.starts_with(&own)), "its log restores another node's advertisement");
     let xb = Blackboard::new(Arc::clone(&b), cfg()).await.unwrap();
@@ -562,7 +575,7 @@ async fn a_restarted_candidate_waits_until_it_hears_a_peer() {
     assert!(xb.is_secondary(), "{}", state(ns, &[(&a, &xa), (&b, &xb)]));
     xb.shutdown().await;
     xa.shutdown().await;
-    for g in [b, a, hub] {
+    for g in [b, a, d, hub] {
         g.shutdown().await;
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -604,8 +617,8 @@ async fn an_election_waits_for_a_view_that_holds_still() {
     a.shutdown().await;
 }
 
-/// A node whose only peer never answers still serves, within the bound: the settle, and as long again or twice the
-/// reconnect backoff.
+/// A node whose only peer never answers still serves, within twice the settle, which twice the reconnect backoff
+/// sets here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_candidate_whose_peer_never_answers_serves_in_the_end() {
     let ns = "alone";
@@ -614,8 +627,8 @@ async fn a_candidate_whose_peer_never_answers_serves_in_the_end() {
     let begun = std::time::Instant::now();
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert!(!x.is_primary(), "it has heard nobody, and the bound has not passed");
-    // 2 s of settle and 2 × 5 s of backoff.
-    while !x.is_primary() && begun.elapsed() < Duration::from_secs(25) {
+    // Twice the settle of 2 × 5 s.
+    while !x.is_primary() && begun.elapsed() < Duration::from_secs(40) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(x.is_primary(), "{}", state(ns, &[(&a, &x)]));
