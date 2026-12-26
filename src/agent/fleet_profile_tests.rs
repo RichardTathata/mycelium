@@ -734,13 +734,13 @@ async fn a_call_refused_for_an_unknown_signer_is_sent_again_and_never_run_twice(
     p.start().await.unwrap();
     let met = within(20, || super::gateway_caller::gateway_sends_to(&g.task_ctx, &ip) && !p.trusted_identity_keys(&ig).is_empty()
         && g.connected_peers().contains(&ip)).await;
-    let distrust = || p.task_ctx.key_standing.set(&ig, mycelium_core::removal::NodeStanding { anchored: Some(Default::default()), revoked: Default::default(), counted: Default::default() });
+    let not_learned = format!("{ip} {ig}");
+    let hook = &super::gateway_caller::TEST_KEYS_NOT_LEARNED;
 
-    g.task_ctx.identity_ledger.withhold_record.store(true, SeqCst);
-    distrust();
+    hook.pin().insert(not_learned.clone());
     let learns = async {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        super::revocation::refresh_through_for_test(&p.task_ctx);
+        hook.pin().remove(&not_learned);
     };
     let (late, ()) = tokio::join!(call_for_alice(&g, &ip, "late.key", Duration::from_secs(20)), learns);
     let ran_late = ran.load(SeqCst);
@@ -748,11 +748,12 @@ async fn a_call_refused_for_an_unknown_signer_is_sent_again_and_never_run_twice(
     let as_forged = call_for_alice(&g, &ip, "forged.refusal", Duration::from_secs(3)).await;
     let ran_forged = forged.load(SeqCst);
 
-    distrust();
+    hook.pin().insert(not_learned.clone());
     let t = Instant::now();
     let never = call_for_alice(&g, &ip, "late.key", Duration::from_secs(20)).await;
     let took = t.elapsed();
     let ran_never = ran.load(SeqCst) - ran_late;
+    hook.pin().remove(&not_learned);
     g.shutdown().await;
     p.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

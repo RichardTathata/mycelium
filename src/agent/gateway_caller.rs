@@ -975,7 +975,7 @@ pub(crate) async fn call_until_known(
     timeout: std::time::Duration,
 ) -> Result<Bytes, super::rpc::RpcError> {
     let started = mycelium_core::sim_seam::mono_now_ns();
-    let mut answer = super::rpc::rpc_call_framed(ctx, target.clone(), kind.clone(), framed.clone(), timeout).await?;
+    let mut answer = super::rpc::rpc_call_framed(ctx, target.clone(), std::sync::Arc::clone(&kind), framed.clone(), timeout).await?;
     for wait_ms in UNKNOWN_SIGNER_RESEND_MS {
         let left = timeout.saturating_sub(mycelium_core::sim_seam::mono_since(started));
         if !refused_for_unknown_signer(&answer) || left <= std::time::Duration::from_millis(wait_ms) {
@@ -984,7 +984,7 @@ pub(crate) async fn call_until_known(
         tracing::debug!(%target, %kind, wait_ms, "the provider does not know this node's key yet: sending the call again");
         mycelium_core::sim_seam::sleep_ms("caller-context/unknown-signer", wait_ms).await;
         let left = timeout.saturating_sub(mycelium_core::sim_seam::mono_since(started));
-        answer = match super::rpc::rpc_call_framed(ctx, target.clone(), kind.clone(), framed.clone(), left).await {
+        answer = match super::rpc::rpc_call_framed(ctx, target.clone(), std::sync::Arc::clone(&kind), framed.clone(), left).await {
             Ok(next) => next,
             // This copy never left, and the one before it was refused: nothing ran.
             Err(super::rpc::RpcError::NotSent) => break,
@@ -1586,6 +1586,11 @@ fn put_field(buf: &mut Vec<u8>, field: &[u8]) {
     buf.extend_from_slice(field);
 }
 
+/// Test hook: a verifier that has not learned a gateway's key yet, for as long as the entry is here, whatever a fold of the
+/// certificate records finds meanwhile. Keyed `"{verifier} {gateway}"`.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) static TEST_KEYS_NOT_LEARNED: std::sync::LazyLock<papaya::HashSet<String>> = std::sync::LazyLock::new(papaya::HashSet::new);
+
 /// Keys this node trusts to have signed for `node`: the retained identity set (`sys/identity`
 /// and CA anchors) plus this node's own current key when `node` is self, minus the keys `node` has
 /// revoked (in every `tls` build since post-360 plan row Q).
@@ -1656,7 +1661,10 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<Gate
     let attestation = if let Some(tls) = ctx.tls.get() {
         let Some(carried) = env.sig.as_deref() else { return Err(CallerError::Unsigned) };
         let carried = sig::Signature::from_base64(carried).map_err(|r| CallerError::Malformed(r.to_string()))?;
-        let keys = ctx.caller_replay.keys.of(&via, verifying_keys_for(ctx, &via));
+        let trusted = verifying_keys_for(ctx, &via);
+        #[cfg(test)]
+        let trusted = if TEST_KEYS_NOT_LEARNED.pin().contains(&format!("{} {via}", ctx.node_id)) { vec![] } else { trusted };
+        let keys = ctx.caller_replay.keys.of(&via, trusted);
         let signer = sig::verify(&sig::domain::CALL_ENVELOPE, tls.fleet(), &keys, &envelope_payload(&env, &req.payload()), &carried)
             .map_err(|r| match r {
                 sig::Refusal::NoKey | sig::Refusal::KeyKind | sig::Refusal::KeyHint => CallerError::UnknownSigner,
@@ -1869,7 +1877,11 @@ pub(crate) struct ReplayWindows {
 /// use hands in the keys trusted now.
 #[cfg(feature = "tls")]
 #[derive(Default)]
-struct GatewayKeys(papaya::HashMap<NodeId, (Vec<[u8; 32]>, std::sync::Arc<[sig::PublicKey]>)>);
+struct GatewayKeys(papaya::HashMap<NodeId, ReadKeys>);
+
+/// The keys trusted for a node when they were read, and what was read.
+#[cfg(feature = "tls")]
+type ReadKeys = (Vec<[u8; 32]>, std::sync::Arc<[sig::PublicKey]>);
 
 #[cfg(feature = "tls")]
 impl GatewayKeys {
@@ -1900,7 +1912,10 @@ impl GatewayKeys {
 
     /// Forget the gateways `keep` does not name; a later call reads their keys again.
     fn retain(&self, keep: impl Fn(&NodeId) -> bool) {
-        self.0.pin().retain(|node, _| keep(node));
+        let gone: Vec<NodeId> = self.0.pin().keys().filter(|node| !keep(node)).cloned().collect();
+        for node in gone {
+            self.0.pin().remove(&node);
+        }
     }
 }
 
@@ -2787,7 +2802,7 @@ mod tests {
         }
         assert_eq!(w.gateways(), 1, "the departed gateway's window was swept; the live one kept");
         #[cfg(feature = "tls")]
-        assert_eq!(w.keys.0.pin().keys().cloned().collect::<Vec<_>>(), [live.clone()], "and its keys with it");
+        assert!(w.keys.0.len() == 1 && w.keys.0.pin().contains_key(&live), "and its keys with it");
         assert!(matches!(w.admit(&caller(&live, later, 7), later, 0), Err(CallerError::Replayed { .. })), "and still remembers");
     }
 
