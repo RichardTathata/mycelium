@@ -1586,7 +1586,7 @@ fn unanswered(what: &str, e: &ReceiptError) -> String {
 /// **Take back an answer whose write was not established.** The log may still write it, after this node has said that the
 /// request stands unanswered. A tombstone newer than it goes to the store and into the log's queue behind it, not waited
 /// for: the log has just not answered. [`taken_back`] makes sure of it before an answer of the other kind is written.
-fn take_back(ctx: &TaskCtx, key: String) {
+pub(super) fn take_back(ctx: &TaskCtx, key: String) {
     let gone = tombstone_applied(ctx, &key);
     if let Some(wal) = ctx.wal.get() {
         wal.append_sync_unawaited(gone);
@@ -1596,7 +1596,7 @@ fn take_back(ctx: &TaskCtx, key: String) {
 
 /// Nothing to do unless [`take_back`] has run for `key` in this process; then a tombstone newer than the record is **on
 /// disk** before this answers `Ok`.
-async fn taken_back(ctx: &TaskCtx, key: &str) -> std::io::Result<()> {
+pub(super) async fn taken_back(ctx: &TaskCtx, key: &str) -> std::io::Result<()> {
     let unestablished = &ctx.grant_decisions_spent.unestablished;
     if !unestablished.pin().contains(key) {
         return Ok(());

@@ -344,13 +344,14 @@ async fn a_snapshot_that_covers_a_dropped_append_restores_the_replica_answer() {
 }
 
 /// **A commit says whether its records were handed over**, and a slot's sentinel the log was never given is given to it by the
-/// slot's next commit: the first commit's writer takes the acceptance and stops, so the queue has no room for the rest.
+/// slot's next commit: the first commit's writer stops before the commit's own records, with its queue full.
 #[cfg(feature = "consensus")]
 #[tokio::test(start_paused = true)]
 async fn a_commit_on_a_full_queue_says_so_and_the_next_one_hands_the_sentinel_over() {
     let a = node(SyncMode::Async, 1_024);
     let (tx, mut rx) = tokio::sync::mpsc::channel::<WalMsg>(1);
     assert!(a.task_ctx.wal.set(Arc::new(WalHandle::from_parts(tx, SyncMode::Async).with_ack_timeout_ms(BOUND_MS))).is_ok());
+    let wal = Arc::clone(a.task_ctx.wal.get().unwrap());
     let moving = Arc::new(tokio::sync::watch::channel(true).0);
     let (seen, mut handed) = tokio::sync::mpsc::unbounded_channel();
     let writer = tokio::spawn({
@@ -364,6 +365,8 @@ async fn a_commit_on_a_full_queue_says_so_and_the_next_one_hands_the_sentinel_ov
                 if !stopped && entry.key.starts_with("consensus/ballot/") {
                     stopped = true;
                     moving.send_replace(false);
+                    // The queue's one place is taken, so the sentinel, the commit's first record, finds none.
+                    wal.append_try(mycelium_core::framing::SyncEntry { key: Arc::from("s1152/fills"), value: bytes::Bytes::new(), timestamp: 1, is_tombstone: false });
                 }
                 let _ = seen.send(entry.key.to_string());
                 if let Some(ack) = ack { let _ = ack.send(Ok(())); }
@@ -445,4 +448,33 @@ async fn a_commit_with_a_full_shard_and_a_stalled_log_ends_within_the_sum_it_doc
     let sum = Duration::from_millis(BOUND_MS + 7 * a.task_ctx.config.gossip_room_timeout_ms);
     let took = before.elapsed();
     assert!(took >= Duration::from_millis(BOUND_MS) && took <= sum + Duration::from_secs(1), "{took:?}, documented {sum:?}");
+}
+
+/// **An answer that was not established is gone from the log before one of the other kind may be written**, also where the
+/// log's queue had no room for the tombstone the first time: the second answer waits for its sync, and is refused without it.
+#[tokio::test(start_paused = true)]
+async fn an_unestablished_answer_is_taken_back_on_disk_before_its_opposite() {
+    use super::grants::{take_back, taken_back};
+    let a = node(SyncMode::Async, 64);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<WalMsg>(1);
+    assert!(a.task_ctx.wal.set(Arc::new(WalHandle::from_parts(tx, SyncMode::Async).with_ack_timeout_ms(BOUND_MS))).is_ok());
+    let key = "grant/h/r/issued";
+    taken_back(&a.task_ctx, key).await.expect("nothing to take back, and nothing waited for");
+    assert!(a.kv().set("s1152/fills", "v"));
+    take_back(&a.task_ctx, key.to_string());
+    let e = taken_back(&a.task_ctx, key).await.expect_err("the log has no room, so nothing is known to be on disk");
+    assert!(mycelium_core::persistence::wait_ran_out(&e).is_some(), "{e}");
+    let writer = async {
+        loop {
+            if let Some(WalMsg::Append { entry, ack: Some(ack), force_sync, .. }) = rx.recv().await {
+                let _ = ack.send(Ok(()));
+                return (entry.key.to_string(), entry.is_tombstone, force_sync);
+            }
+        }
+    };
+    let (gone, wrote) = tokio::time::timeout(GIVE_UP, async { tokio::join!(taken_back(&a.task_ctx, key), writer) }).await
+        .expect("nothing was handed to the log");
+    gone.expect("on disk");
+    assert_eq!(wrote, (key.to_string(), true, true));
+    taken_back(&a.task_ctx, key).await.expect("once");
 }
