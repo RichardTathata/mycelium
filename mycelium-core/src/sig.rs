@@ -62,9 +62,8 @@
 //!
 //! # What is not here
 //!
-//! No record of the substrate is signed in this form yet; each moves here in a change of its own, and
-//! `scripts/signature-sites-baseline.txt` lists every place that still signs or verifies by hand. A node does not know
-//! its fleet's id yet, so a caller passes it.
+//! Of the substrate's records, only the consensus messages are signed in this form; each other moves here in a change of
+//! its own, and `scripts/signature-sites-baseline.txt` lists every place that still signs or verifies by hand.
 
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, PqdsaKeyPair, UnparsedPublicKey};
 use ed25519_dalek::{SigningKey, VerifyingKey};
@@ -595,6 +594,30 @@ fn check_ed25519_key(bytes: &[u8]) -> Result<(), KeyRefused> {
         return Err(KeyRefused::MixedOrder);
     }
     Ok(())
+}
+
+/// The Ed25519 keys a reader has read, kept: reading one costs about as much as verifying with it. For keys that come from
+/// a trusted set, which is small; past [`KeyCache::MAX`] it starts again.
+#[derive(Default)]
+pub struct KeyCache(papaya::HashMap<[u8; ED25519_KEY], Option<PublicKey>>);
+
+impl KeyCache {
+    /// How many keys it keeps.
+    pub const MAX: usize = 4096;
+
+    /// `raw` as a key, or `None` when it is not one ([`PublicKey::from_bytes`]).
+    pub fn ed25519(&self, raw: &[u8; ED25519_KEY]) -> Option<PublicKey> {
+        let kept = self.0.pin();
+        if let Some(key) = kept.get(raw) {
+            return key.clone();
+        }
+        let key = PublicKey::from_bytes(Suite::Ed25519, raw).ok();
+        if kept.len() >= Self::MAX {
+            kept.clear();
+        }
+        kept.insert(*raw, key.clone());
+        key
+    }
 }
 
 enum Secret {

@@ -81,6 +81,8 @@ pub mod consent_key;
 #[cfg(feature = "tls")]
 pub mod sig;
 pub mod writer;
+#[cfg(any(test, feature = "test-support"))]
+pub mod wire_fixture;
 /// Ed25519 golden vectors (`tests/fixtures/ed25519/vectors.json`): the ed25519-dalek 2 → 3 upgrade changed no byte.
 #[cfg(all(test, feature = "tls"))]
 mod ed25519_golden_tests;

@@ -69,23 +69,10 @@ pub struct TransportBounds {
     pub per_source_refused: AtomicU64,
     /// Inbound connections per source address — kept only when `max_connections_per_source` is set.
     per_source: Arc<papaya::HashMap<std::net::IpAddr, Arc<AtomicU64>>>,
-    /// **Retired — nothing raises it since post-360 row F2** (`deprecations.md` §40): KV `SignedData`
-    /// frames accepted in the bare (pre-2.33) signature form under row F's one-release window (§35).
-    /// Kept, always zero, so a reader of `GET /stats` `kv_untagged_signatures` does not break on the
-    /// 2.x line; a bare signature is now refused and counted on [`Self::kv_untagged_refused`].
-    pub kv_untagged_signatures: AtomicU64,
-    /// **Retired — nothing raises it since post-360 row F2** (`deprecations.md` §40): unsigned KV
-    /// `Data` frames a TLS node applied under row F's window. Kept, always zero, for `GET /stats`
-    /// `kv_unsigned_frames_accepted`; the refusals are [`Self::kv_unsigned_refused`].
-    pub kv_unsigned_accepted: AtomicU64,
     /// Unsigned KV `Data` frames this TLS node refused — every one but a self-authenticating identity
     /// or certificate record.
     /// `GET /stats` `kv_unsigned_frames_refused`.
     pub kv_unsigned_refused: AtomicU64,
-    /// KV `SignedData` frames refused because they carry a bare (pre-2.33) signature that verifies only
-    /// without the `mycelium.kv/update/1` tag — a peer still on 2.32 (post-360 row F2). Frames, not
-    /// peers. `GET /stats` `kv_untagged_signatures_refused`.
-    pub kv_untagged_refused: AtomicU64,
     /// `SignedData` frames dropped because their `signer` is not the update's `sender` (#611's review,
     /// finding 1). `GET /stats` `kv_signer_mismatch`.
     pub kv_signer_mismatch: AtomicU64,
@@ -134,6 +121,38 @@ pub struct TransportBounds {
     /// relay, whether or not the clamped budget leaves a hop; never a frame addressed to this node, which ends here.
     /// `GET /stats` `signal_ttl_clamped`, metric `gossip_signal_ttl_clamped_total`.
     signal_ttl_clamped: AtomicU64,
+    /// Peers of another wire version, refused at the first byte that names it, one counter per door ([`WireDoor`]): a
+    /// connection closed at a frame, a failure-detector datagram dropped. Nothing of either is decoded. A 2.x node keeps
+    /// dialling and keeps probing, so the count climbs while one is configured to reach this node.
+    /// `GET /stats` `wire_version_refused` (and `wire_version_refused_by_door`), metric
+    /// `gossip_wire_version_refused_total{door}`, `SystemStats::wire_version_refused`.
+    wire_version_refused: [AtomicU64; 2],
+    /// The one warning a minute this node gives for them, whichever door and however many peers.
+    wire_version_warned: SharedWarnGate,
+}
+
+const _: () = assert!(WireDoor::ALL.len() == 2);
+
+/// Where a peer of another wire version was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WireDoor {
+    /// A TCP frame, at its header.
+    Frame = 0,
+    /// A UDP datagram of the failure detector, at its first byte.
+    Datagram = 1,
+}
+
+impl WireDoor {
+    /// Every door, in counter order.
+    pub const ALL: [WireDoor; 2] = [WireDoor::Frame, WireDoor::Datagram];
+
+    /// The door's name on `/stats` and in the metric's label.
+    pub const fn name(self) -> &'static str {
+        match self {
+            WireDoor::Frame => "frame",
+            WireDoor::Datagram => "datagram",
+        }
+    }
 }
 
 // One counter per door: a door added to `StampDoor::ALL` without one fails the build here.
@@ -403,6 +422,32 @@ impl TransportBounds {
         self.signal_ttl_clamped.load(Ordering::Relaxed)
     }
 
+    /// Counts one frame or datagram from `peer` refused because it names version `received`, and names the peer in the log
+    /// at most once a minute for the whole node, with what to do about it.
+    pub fn refuse_wire_version(&self, door: WireDoor, peer: std::net::SocketAddr, received: u8, spoken: u8) {
+        self.wire_version_refused[door as usize].fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("gossip_wire_version_refused_total", "door" => door.name()).increment(1);
+        const EVERY_NS: u64 = 60_000_000_000;
+        if let Some(suppressed) = self.wire_version_warned.admit(crate::sim_seam::mono_now_ns(), EVERY_NS) {
+            tracing::warn!(
+                from = %peer, door = door.name(), received, spoken,
+                "refused a peer of another wire version: {} ({suppressed} more refused since the last warning)",
+                crate::framing::version_hint(received, spoken)
+            );
+        }
+    }
+
+    /// Refusals at `door` ([`Self::refuse_wire_version`]).
+    pub fn wire_version_refused_at(&self, door: WireDoor) -> u64 {
+        self.wire_version_refused[door as usize].load(Ordering::Relaxed)
+    }
+
+    /// Refusals at both doors: `GET /stats` `wire_version_refused`.
+    pub fn wire_version_refused(&self) -> u64 {
+        WireDoor::ALL.iter().map(|d| self.wire_version_refused_at(*d)).sum()
+    }
+
     /// Counts one inbound connection closed because a frame in progress stalled.
     pub fn count_frame_stalled(&self) {
         self.inbound_frames_stalled.fetch_add(1, Ordering::Relaxed);
@@ -562,9 +607,45 @@ impl WarnGate {
     }
 }
 
+/// A [`WarnGate`] several tasks share, for what a peer can repeat on a new connection each time. Two that find it open at
+/// once leave one warning.
+#[derive(Default, Debug)]
+pub struct SharedWarnGate {
+    /// When the last warning went out, plus one; 0 before the first.
+    last: AtomicU64,
+    suppressed: AtomicU64,
+}
+
+impl SharedWarnGate {
+    /// `Some(suppressed)` when a warning may be emitted now, `None` when it is suppressed (and counted).
+    pub fn admit(&self, now_ns: u64, every_ns: u64) -> Option<u64> {
+        let last = self.last.load(Ordering::Relaxed);
+        let open = last == 0 || now_ns.saturating_sub(last - 1) >= every_ns;
+        if open && self.last.compare_exchange(last, now_ns.saturating_add(1), Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            return Some(self.suppressed.swap(0, Ordering::Relaxed));
+        }
+        self.suppressed.fetch_add(1, Ordering::Relaxed);
+        None
+    }
+}
+
 #[cfg(test)]
 mod warn_gate_tests {
-    use super::WarnGate;
+    use super::{SharedWarnGate, WarnGate};
+
+    /// The shared gate lets the same ones through as the owned one, and one of many at once.
+    #[test]
+    fn a_shared_gate_lets_one_through_per_interval_however_many_ask() {
+        let g = SharedWarnGate::default();
+        assert_eq!(g.admit(0, 100), Some(0));
+        assert_eq!((g.admit(50, 100), g.admit(99, 100)), (None, None));
+        let through = std::thread::scope(|s| {
+            let all: Vec<_> = (0..8).map(|_| s.spawn(|| g.admit(100, 100))).collect();
+            all.into_iter().filter_map(|t| t.join().unwrap()).count()
+        });
+        assert_eq!(through, 1);
+        assert_eq!(g.admit(150, 100), None);
+    }
 
     /// The first warning passes, the next within the interval are suppressed and counted, and the
     /// first after it reports how many were swallowed.

@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""A released 2.46.0 node and this build refuse each other, and neither keeps nor passes on anything of the other's.
+
+    scripts/test-wire-refusal.py --new target/debug/mycelium                      # downloads and checks the 2.46.0 binary
+    scripts/test-wire-refusal.py --new target/debug/mycelium --old <path>         # uses that one
+
+Five nodes on this machine, without TLS (with it, the two are already refused at the handshake: a 3.0 fleet has another
+CA). A node that is up before the other dials it: `old` is told of `new`, and `new2` of `old`. `old2` is told of `old` alone and
+`new3` of `new` alone. Two keys are written on `old` and two on `new`. They must reach every node of the same release, which
+shows that each release still gossips, and be on no node of the other. `new` must refuse `old` at both doors, count it and say
+in its log, at most once a minute, what to do; `old` must name the version it refused; and `old2` and `new3` must never meet the other release,
+since nobody told them of it.
+"""
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+RELEASE = 'https://github.com/RichardTathata/mycelium/releases/download/v2.46.0'
+SHA256 = {
+    'linux-x86_64': '9acee6410794a2301af276001056c79f01f9d688c5d3e7f6080e7fefce5a3514',
+    'macos-aarch64': 'a24be01ff6347f95a4962f1e7a623c346fcd75d01993e0aedb1683c06975c4d7',
+}
+DEADLINE_S = 60
+
+
+def released(into: Path) -> Path:
+    system = {'Linux': 'linux', 'Darwin': 'macos'}.get(platform.system())
+    machine = {'arm64': 'aarch64'}.get(platform.machine(), platform.machine())
+    target = f'{system}-{machine}'
+    if target not in SHA256:
+        sys.exit(f'no 2.46.0 binary is pinned for {target}; pass --old')
+    name = f'mycelium-2.46.0-{target}'
+    with urllib.request.urlopen(f'{RELEASE}/{name}.tar.gz', timeout=120) as r:
+        data = r.read()
+    if hashlib.sha256(data).hexdigest() != SHA256[target]:
+        sys.exit(f'{name}.tar.gz is not the archive this script pins')
+    (into / 'old.tar.gz').write_bytes(data)
+    with tarfile.open(into / 'old.tar.gz') as tar:
+        tar.extract(f'{name}/mycelium', into, filter='data')
+    return into / name / 'mycelium'
+
+
+def free_ports(n: int) -> list:
+    """Ports free for TCP and UDP, all held until every one is chosen."""
+    held, ports = [], []
+    while len(ports) < n:
+        t, u = socket.socket(), socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        held += [t, u]
+        t.bind(('127.0.0.1', 0))
+        try:
+            u.bind(t.getsockname())
+        except OSError:
+            continue
+        ports.append(t.getsockname()[1])
+    for s in held:
+        s.close()
+    return ports
+
+
+class Node:
+    def __init__(self, name, binary, dir, port, http, peers):
+        self.name, self.id, self.http = name, f'127.0.0.1:{port}', http
+        self.log_path = dir / f'{name}.log'
+        home = dir / name
+        home.mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GOSSIP_')}
+        env |= {'GOSSIP_HTTP_PORT': str(http), 'RUST_LOG': 'info', 'NO_COLOR': '1'}
+        self.process = subprocess.Popen(
+            [str(Path(binary).resolve()), '--port', str(port), *(['--peers', ','.join(peers)] if peers else [])],
+            cwd=home, env=env, stdin=subprocess.DEVNULL, stdout=self.log_path.open('w'), stderr=subprocess.STDOUT)
+
+    def log(self):
+        return re.sub(r'\x1b\[[0-9;]*m', '', self.log_path.read_text(errors='replace'))
+
+    def call(self, path, body=None):
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(f'http://127.0.0.1:{self.http}{path}', data, {'content-type': 'application/json'})
+        with urllib.request.urlopen(request, timeout=5) as r:
+            return json.loads(r.read() or b'null')
+
+    def keys(self):
+        return self.call('/gateway/kv/keys')['keys']
+
+    def has(self, key):
+        return key in self.keys()
+
+
+def until(what, nodes, condition):
+    end = time.monotonic() + DEADLINE_S
+    last = None
+    while time.monotonic() < end:
+        try:
+            if condition():
+                return
+            last = None
+        except (OSError, ValueError) as e:
+            last = e
+        time.sleep(0.2)
+    for n in nodes:
+        print(f'--- {n.name} ---\n' + '\n'.join(n.log().splitlines()[-25:]), file=sys.stderr)
+    sys.exit(f'FAILED: not within {DEADLINE_S} s: {what}' + (f' ({last})' if last else ''))
+
+
+def main():
+    args = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    args.add_argument('--new', required=True, help='this build')
+    args.add_argument('--old', help='a 2.46.0 binary; without it the released one is downloaded')
+    args = args.parse_args()
+    with tempfile.TemporaryDirectory(prefix='wire-refusal-') as tmp:
+        tmp = Path(tmp)
+        old_binary = Path(args.old) if args.old else released(tmp)
+        version = subprocess.run([old_binary, '--version'], capture_output=True, text=True, check=True).stdout.strip()
+        if version != 'mycelium 2.46.0':
+            sys.exit(f'{old_binary} is {version!r}, not 2.46.0')
+        p = free_ports(10)
+        nodes, began = [], time.monotonic()
+        try:
+            def start(name, binary, i, peers):
+                nodes.append(Node(name, binary, tmp, p[i], p[5 + i], peers))
+                until(f'{name} answers /stats', nodes, lambda: nodes[-1].call('/stats'))
+                return nodes[-1]
+            # In this order: a node dials the peers it is given at once, and once its failure detector has given one up it
+            # only probes it.
+            new = start('new', args.new, 0, [])
+            old = start('old', old_binary, 1, [new.id])
+            new2 = start('new2', args.new, 2, [new.id, old.id])
+            old2 = start('old2', old_binary, 3, [old.id])
+            new3 = start('new3', args.new, 4, [new.id])
+            olds, news = (old, old2), (new, new2, new3)
+            old.call('/gateway/kv', {'key': 'app/written-on-old', 'value_b64': 'dg=='})
+            new.call('/gateway/kv', {'key': 'app/written-on-new', 'value_b64': 'dg=='})
+            until('each key reaches every node of its release', nodes,
+                  lambda: old2.has('app/written-on-old') and all(n.has('app/written-on-new') for n in news))
+
+            def refused():
+                by_door = new.call('/stats')['wire_version_refused_by_door']
+                return by_door['frame'] > 0 and by_door['datagram'] > 0
+            until('the new node refuses the old one at both doors', nodes, refused)
+            until('the old node refuses the new one', nodes, lambda: 'Unsupported wire version 13' in old.log())
+            # A second write each way, now that both sides have met, and time for it to spread.
+            old.call('/gateway/kv', {'key': 'app/second-on-old', 'value_b64': 'dg=='})
+            new.call('/gateway/kv', {'key': 'app/second-on-new', 'value_b64': 'dg=='})
+            until('the second keys spread within each release', nodes,
+                  lambda: old2.has('app/second-on-old') and all(n.has('app/second-on-new') for n in news))
+
+            wrong = []
+            for n, theirs, others in [*((n, 'new', news) for n in olds), *((n, 'old', olds) for n in news)]:
+                keys = n.keys()
+                wrong += [f'{n.name} holds {k}' for k in (f'app/written-on-{theirs}', f'app/second-on-{theirs}') if k in keys]
+                # A node writes records about itself under keys that name it: none of another release's.
+                wrong += [f"{n.name} holds {o.name}'s {k}" for o in others for k in keys if o.id in k]
+            if new3.call('/stats')['wire_version_refused']:
+                wrong.append('a 2.46 node reached new3, or was reached by it: an address was passed on')
+            if 'Unsupported wire version' in old2.log():
+                wrong.append('a node of this build reached old2: an address was passed on')
+            warned = [line for line in new.log().splitlines() if 'refused a peer of another wire version' in line]
+            allowed = 1 + int(time.monotonic() - began) // 60
+            if not 1 <= len(warned) <= allowed or 'no 2.x node joins a 3.0 fleet' not in warned[0]:
+                wrong.append(f'the new node should warn at most once a minute, with what to do; it logged {warned}')
+            if wrong:
+                sys.exit('FAILED:\n  ' + '\n  '.join(wrong))
+            print(f"ok: 2.46.0 and this build refuse each other ({new.call('/stats')['wire_version_refused_by_door']}), "
+                  'and neither holds anything of the other')
+        finally:
+            for n in nodes:
+                n.process.terminate()
+            for n in nodes:
+                try:
+                    n.process.wait(10)
+                except subprocess.TimeoutExpired:
+                    n.process.kill()
+
+
+main()

@@ -14,9 +14,7 @@ docs/wiki/dev/concurrency/lock-free-and-atomics.md ResizeMode  # a papaya API
 docs/wiki/dev/concurrency/lock-order.md own_use_until
 docs/wiki/dev/security.md CLONE_NEWUSER  # a Linux clone flag
 docs/wiki/dev/security.md MandateSuperseded
-docs/wiki/dev/security.md SignatureForm  # cited as removed
 docs/wiki/dev/security.md disable_recursion_limit  # a serde_json API
-docs/wiki/dev/security.md sign_payload_as  # cited as removed
 docs/wiki/dev/testing/acceptor-model.md target_state_count  # a stateright API
 docs/wiki/dev/testing/testing.md int_plus_one  # a clippy lint
 docs/wiki/dev/testing/testing.md manual_is_multiple_of  # a clippy lint

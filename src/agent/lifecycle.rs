@@ -1657,6 +1657,7 @@ impl GossipAgent {
         state.set_removed(Arc::clone(&self.task_ctx.removed));
         // B1, M3: a member SWIM confirms dead loses its control lane with its data writer.
         state.set_control_lane(Arc::clone(&self.task_ctx.control_lane));
+        state.set_transport_bounds(Arc::clone(&self.task_ctx.transport_bounds));
         let probe_timeout = Duration::from_millis(self.config.swim_probe_timeout_ms);
 
         self.spawn_task(mycelium_core::swim::run_swim_listener(

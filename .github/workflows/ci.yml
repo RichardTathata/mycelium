@@ -122,7 +122,7 @@ jobs:
       # clippy-COMPILED (`clippy -p mycelium-core --lib --tests`) but never RUN: `--lib` above
       # tests only the root `mycelium` package (core is a compiled dependency there, so its
       # `#[cfg(test)]` code is invisible). Same class of gap as the mini-fuzz below (M2 Run-20).
-      # Includes the wire back-compat gate (`decode_wire_v11_*`) — the rolling-upgrade contract.
+      # Includes the bytes of every frame and datagram (`*_is_the_pinned_bytes`, `tests/fixtures/wire/13.txt`).
       - run: ./scripts/ci-retest.sh -p mycelium-core
       # mycelium-sim (item 6's replay harness). Added with the crate, not after it: a crate
       # with no gate is the "a job nobody runs never goes red" family, which this repository
@@ -813,6 +813,12 @@ jobs:
         with:
           python-version: '3.12'
       - run: cargo build --bin mycelium --features cli,tls,compliance,llm
+      # One wire version is spoken: this build and the released 2.46.0 binary (downloaded, its digest checked) refuse each
+      # other, and neither holds anything of the other's. In-process, on captured bytes: `src/wire_refusal_tests.rs`.
+      - name: A 2.46.0 node and this one refuse each other
+        run: |
+          python3 tests/fixtures/wire/generate.py --check
+          python3 scripts/test-wire-refusal.py --new target/debug/mycelium
       - name: The tag init writes is this binary's version
         run: |
           set -euo pipefail

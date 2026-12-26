@@ -516,21 +516,20 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["federation_credentials_already_answered"] =
             json!(ctx.agent_ctx.federation_edge.get().map_or(0, |e| e.already_answered()));
     }
+    // Peers of another wire version, refused at a frame's header or a datagram's first byte.
+    body["wire_version_refused"] = json!(ctx.agent_ctx.transport_bounds.wire_version_refused());
+    body["wire_version_refused_by_door"] = mycelium_core::bounds::WireDoor::ALL.iter()
+        .map(|d| (d.name().to_string(), json!(ctx.agent_ctx.transport_bounds.wire_version_refused_at(*d))))
+        .collect::<serde_json::Map<String, serde_json::Value>>().into();
     // Adopter-surface X4: a `correlation` or `parent` carried as a header or in the caller envelope — never read.
     body["causal_fields_misplaced"] = json!(ctx.agent_ctx.misplaced_causal_counts());
-    // Post-360 plan rows F and F2 (`deprecations.md` §35, §40), per node: unsigned KV `Data` frames and
-    // bare (pre-2.33) KV signatures a TLS node refused, and signed frames refused because their signer
-    // was not their sender. Frames, not peers. `kv_untagged_signatures` and `kv_unsigned_frames_accepted`
-    // counted row F's window and stay at zero since F2 (kept so a 2.x reader does not break). (2.32.0's
-    // `identity_untagged_proofs` and `consensus_untagged_signatures` went with the §23 window.)
+    // Post-360 plan rows F and F2 (`deprecations.md` §35, §40), per node: unsigned KV `Data` frames a TLS node refused,
+    // and signed frames refused because their signer was not their sender. Frames, not peers.
     #[cfg(feature = "tls")]
     {
         let b = &ctx.agent_ctx.transport_bounds;
         let load = |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed);
-        body["kv_untagged_signatures"] = json!(load(&b.kv_untagged_signatures));
-        body["kv_unsigned_frames_accepted"] = json!(load(&b.kv_unsigned_accepted));
         body["kv_unsigned_frames_refused"] = json!(load(&b.kv_unsigned_refused));
-        body["kv_untagged_signatures_refused"] = json!(load(&b.kv_untagged_refused));
         body["kv_signer_mismatch"] = json!(load(&b.kv_signer_mismatch));
         body["kv_identity_exempt_frames"] = json!(load(&b.kv_identity_exempt));
         body["kv_identity_stale_refused"] = json!(load(&b.kv_identity_stale_refused));
