@@ -212,6 +212,7 @@ the notice.
 | 263 | Rust code that names `persisted` in a `ConsensusResult::Committed` pattern or builds the variant; an HTTP client of `POST /gateway/overlay/consistent/set` or `POST /gateway/consensus/cross_group_propose` that reads `"persisted"`; a Python caller of `CommitResult.persisted` or `if result:`; a TypeScript caller of `CommitResult.persisted` | 3.0.0 | the receipt: `cluster_propose_receipt`, `group_propose_receipt`, `cross_group_propose_receipt`, `exclusive_propose_receipt`; `"local_durability"`; `local_durability` / `on_disk`; `localDurability` | **Yes** in Rust and TypeScript; Python raises where the old name or the truth value is used; **no** for a raw HTTP client or plain JavaScript, where the field is absent ([§263](#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)) |
 | 264 | Rust code that calls `ExecutionAuthority::assess_arguments` or names `DigestForm`, `legacy_arguments_digest` or a `legacy_digest*` item; a dashboard on the three `legacy_digest_matches` fields of `GET /stats` | 3.0.0 | use the returned `Assessment` directly; drop the fields | **Yes** for Rust; no for `/stats` ([§264](#264-the-arguments-digest-used-before-2400-has-no-trace-left-in-the-api-300)) |
 | 265 | a node or fetcher that reads an AgentFacts document, board or stored field signed by 2.x; code that names `FactsForm`, `TraceDigestForm`, `signature_jcs_b64` or `signature_jcs`, or matches `TraceAdapterError` without a `_` arm; a tool that stores or joins `observation` record ids or parses their body; a dashboard on `mycelium_agentfacts_legacy_form_verified_total`; a holder of a trace anchor sealed by mycelium-reason 0.12.x; a publisher of a value nested past 122 levels; a signer whose document names, in `certification.publicKey`, a key other than the one it is served under, or that key in another encoding | 3.0.0 (#1104, #933) | upgrade every signer; publish each field again; read `verified_document` and `verified_value` without a form; watch `mycelium_agentfacts_records_refused_total{record}`; check an old anchor with the release that sealed it | **Yes** for the Rust items; **no** for what no longer verifies and for the metric ([§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104)) |
+| 267 | an application that passes `GossipAgent::sign_with_identity`, or a software consent key's `sign`, bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why; the consent key answers `consent_key_envelope` ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12252,3 +12253,24 @@ release, or seal the run again.
 - **Code:** `mycelium-agentfacts/src/lib.rs` (`jcs_canonical`, `SignedFacts::verified_bytes`, `refused_records`),
   `src/crdt.rs` (`SignedField::verified_at`, `domain_facts`); `mycelium-reason/src/trace.rs` (`trace_digest`,
   `verify_anchor`), `src/knowledge.rs` (`observation`).
+
+## 267. Raw signing refuses bytes that begin `mycelium/sig/` (3.0.0)
+
+**What changes.** `GossipAgent::sign_with_identity` signs the bytes it is given, except those that begin `mycelium/sig/`: it
+answers `None`, as it does on a node without an identity, and logs why. A software consent key
+(`SoftwareConsentKey::sign`) refuses them as `consent_key_envelope`.
+
+**Why.** That is how the bytes of the [signing envelope](../reference/signatures.md) begin. A node promises that a signature
+in that form is about the kind of record it names, and a function that signs whatever it is handed cannot keep that.
+
+**Who is affected.** Only a caller whose own messages begin so. Every other message is signed as before.
+
+**What you do.** Sign an application's data with `GossipAgent::sign_app`, which puts it in the envelope under a name of the
+application's own, and check it with `sig::verify_app`.
+
+**Will the compiler tell me?** **No.** It is a refusal at run time.
+
+- ***Check:*** `cargo test --lib --features tls -- raw_signing_refuses`; `cargo test -p mycelium-core --features tls --lib --
+  the_signing_envelopes_bytes_are_refused`.
+- **Code:** `src/agent/mod.rs` (`sign_with_identity`, `sign_app`), `mycelium-core/src/consent_key.rs`,
+  `mycelium-core/src/sig.rs` (`is_enveloped`).

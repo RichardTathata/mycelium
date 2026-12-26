@@ -63,7 +63,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
   That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses
-  them too, as `consent_key_envelope`.
+  them too, as `consent_key_envelope` (`deprecations.md` §267).
 
 ### Fixed
 
