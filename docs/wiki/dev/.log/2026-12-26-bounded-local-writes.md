@@ -8,6 +8,9 @@
   thread. `bound_outside_one_thread_tests` says it outright instead (testing.md, *A `Strict` evidence journal…*).
 - **A journal's lock is held by its messages too**: with the write on another thread, a handle dropped mid-write freed the file
   under it. Seen failing on the old writer: the second open succeeded.
+- **A diagnostic's clock reading is a choice in a trace.** Timing the journal's append through the clock seam made the
+  checked-in recovery recording diverge, and the diverged replay hung in the fleet's shutdown instead of failing. The
+  reading is off the kernel now. Run `--features sim,test-util,tls --test faults_recovery_replay` after touching a journal.
 - **#1149 stays open.** If its stall was at the log or a shard, the next one answers and names the wait; the evidence of
   2026-12-23 points elsewhere, and nothing here shows a cause.
 

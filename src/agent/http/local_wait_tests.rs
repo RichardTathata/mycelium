@@ -24,6 +24,7 @@ const GIVE_UP: Duration = Duration::from_secs(120);
 struct Stand {
     task: tokio::task::JoinHandle<()>,
     /// Every record taken, in channel order, with whether it asked for a forced sync.
+    #[cfg_attr(not(feature = "consensus"), allow(dead_code))] // read by the commit's and the release's tests
     taken: tokio::sync::mpsc::UnboundedReceiver<(String, bool)>,
 }
 

@@ -667,7 +667,7 @@ fn note_answered(
     wal: &crate::persistence::WalHandle, wait: LocalWait, key: &str, started_ns: u64, answer: &std::io::Result<()>,
 ) {
     if answer.as_ref().err().and_then(crate::persistence::wait_ran_out).is_none() {
-        wal.waits().completed(wait, key, started_ns);
+        wal.waits().completed(wait, key, crate::sim_seam::mono_since(started_ns));
     }
 }
 

@@ -347,7 +347,7 @@ impl GossipTxs {
                 let started = crate::sim_seam::mono_now_ns();
                 match crate::sim_seam::timeout_ms("gossip/room", self.room_timeout_ms, tx.reserve()).await {
                     Some(Ok(permit)) => {
-                        self.waits.completed(LocalWait::ShardRoom, what, started);
+                        self.waits.completed(LocalWait::ShardRoom, what, crate::sim_seam::mono_since(started));
                         permit
                     }
                     Some(Err(_)) => return RoomVerdict::Closed,

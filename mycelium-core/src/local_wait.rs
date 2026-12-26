@@ -73,6 +73,13 @@ impl Slot {
     }
 }
 
+/// The clock the log lines are spaced by. **Not recorded**: it decides which lines are written and nothing a replay
+/// compares, so a slow disk while recording, or while replaying, adds no choice to a trace.
+fn log_clock_ns() -> u64 {
+    static STARTED: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(crate::sim_seam::mono_instant);
+    crate::sim_seam::mono_instant().saturating_duration_since(*STARTED).as_nanos() as u64
+}
+
 /// The slow and the abandoned waits of one queue, counted and logged at a bounded rate. Lock-free.
 #[derive(Debug, Default)]
 pub struct WaitLog {
@@ -81,10 +88,9 @@ pub struct WaitLog {
 }
 
 impl WaitLog {
-    /// A wait that **completed**, begun at `started_ns` (the seam's monotonic clock): counted and logged if it took
-    /// longer than [`SLOW_WAIT`]. `what` names the write (its key, or the journal). Returns whether it was slow.
-    pub fn completed(&self, wait: LocalWait, what: &str, started_ns: u64) -> bool {
-        let waited = crate::sim_seam::mono_since(started_ns);
+    /// A wait that **completed** after `waited`: counted and logged if that is longer than [`SLOW_WAIT`]. `what` names the
+    /// write (its key, or the journal). Returns whether it was slow.
+    pub fn completed(&self, wait: LocalWait, what: &str, waited: Duration) -> bool {
         if waited <= SLOW_WAIT {
             return false;
         }
@@ -92,7 +98,7 @@ impl WaitLog {
         if wait != LocalWait::JournalAppend {
             metrics::counter!("gossip_local_write_slow_waits_total", "wait" => wait.label()).increment(1);
         }
-        if let Some(suppressed) = self.slow[wait as usize].admit(started_ns.saturating_add(waited.as_nanos() as u64)) {
+        if let Some(suppressed) = self.slow[wait as usize].admit(log_clock_ns()) {
             tracing::warn!(
                 wait = wait.label(), what, waited_ms = waited.as_millis() as u64, suppressed,
                 "a local write waited {waited:?} at {} (over {SLOW_WAIT:?}); {suppressed} earlier ones were not logged",
@@ -108,7 +114,7 @@ impl WaitLog {
         if wait != LocalWait::JournalAppend {
             metrics::counter!("gossip_local_write_wait_timeouts_total", "wait" => wait.label()).increment(1);
         }
-        if let Some(suppressed) = self.timed_out[wait as usize].admit(crate::sim_seam::mono_now_ns()) {
+        if let Some(suppressed) = self.timed_out[wait as usize].admit(log_clock_ns()) {
             tracing::warn!(
                 wait = wait.label(), what, bound_ms = bound.as_millis() as u64, suppressed,
                 "a local write stopped waiting at {} after its bound of {bound:?}: the outcome is unknown, not failed; \
@@ -175,7 +181,7 @@ mod tests {
         log.ran_out(LocalWait::WalAck, "k", Duration::from_millis(5));
         log.ran_out(LocalWait::WalAck, "k", Duration::from_millis(5));
         log.ran_out(LocalWait::ShardRoom, "k", Duration::from_millis(5));
-        assert!(!log.completed(LocalWait::WalAck, "k", crate::sim_seam::mono_now_ns()), "a prompt wait is not slow");
+        assert!(!log.completed(LocalWait::WalAck, "k", SLOW_WAIT), "a prompt wait is not slow");
         assert_eq!((log.timed_out(LocalWait::WalAck), log.unlogged(LocalWait::WalAck)), (2, 1));
         assert_eq!((log.timed_out(LocalWait::ShardRoom), log.unlogged(LocalWait::ShardRoom)), (1, 0));
         assert_eq!((log.slow(LocalWait::WalAck), log.timed_out(LocalWait::WalSync)), (0, 0));

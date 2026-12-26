@@ -359,11 +359,14 @@ impl Journal {
     /// dropped the acknowledgement. A wait over a second is counted and logged, answered or not (#1160): it is what a
     /// caller of a node that answers only once its record is on disk sees as a slow call.
     async fn answer<T>(&self, ack_rx: oneshot::Receiver<Result<T, String>>) -> Result<T, JournalError> {
-        let started = mycelium_core::sim_seam::mono_now_ns();
+        // Not a recorded reading, as the journal's disk is not a recorded effect: a trace holds what was handed over, and
+        // how long this host's disk took is not a choice of the run (`tests/replay-corpus/` was recorded without it).
+        let started = mycelium_core::sim_seam::mono_instant();
         let bound = mycelium_core::local_wait::bound_outside_one_thread_tests(ACK_TIMEOUT);
         match tokio::time::timeout(bound, ack_rx).await {
             Ok(answered) => {
-                if self.waits.completed(LocalWait::JournalAppend, self.stream, started) {
+                let waited = mycelium_core::sim_seam::mono_instant().saturating_duration_since(started);
+                if self.waits.completed(LocalWait::JournalAppend, self.stream, waited) {
                     #[cfg(feature = "metrics")]
                     metrics::counter!("mycelium_journal_slow_appends_total", "journal" => self.stream).increment(1);
                 }
