@@ -63,7 +63,7 @@ Four layers, all additive/opt-in (`src/agent/rbac.rs`, gateway middleware in
    `authorized_callers` saw the gateway and never the client. Now the auth layer constructs a
    `GatewayCaller` (principal `oidc:{sub}` / `token:#{i}` / `token:legacy` / `anonymous` · `via`
    = this node · `scopes` = credential ∩ route, never `*`) and the node attests it (under `tls`, one signature, `call/envelope`, over
-   `principal ‖ via ‖ scopes ‖ issued_at ‖ sha256(payload) ‖ id ‖ target`); it rides inside the
+   `principal ‖ via ‖ scopes ‖ issued_at ‖ sha256(payload) ‖ id ‖ target ‖ kind ‖ claimed resource`); it rides inside the
    RPC payload after the nonce (**wire v12 unchanged**), `RpcRequest::payload()` strips it, and
    the provider verifies `via == sender` + the signer against the keys it knows for `via`.
    Providers authorise with **`request_authorized`** (a client by *principal* — listing the

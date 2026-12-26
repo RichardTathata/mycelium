@@ -1,7 +1,7 @@
 ## [2026-12-26] ingest | the caller envelope is one signature, and a first call is sent again
 
 - `call/envelope` replaces the two signatures of `src/agent/gateway_caller.rs`; the payload is the former second one without its
-  prefix. `call/exchanged-token` replaces the token's. `sys/caller-context-id/` is gone: with one form there is nothing for a
+  prefix, and with the kind of call and the claimed resource at its end. `call/exchanged-token` replaces the token's. `sys/caller-context-id/` is gone: with one form there is nothing for a
   marker to say, and a marker any member can delete had decided whether the weaker form was taken.
 - The signer's keys are read once per set of trusted keys (`GatewayKeys`), and compared with the trusted set at each use.
 - #753 after the certificate record became the first frame of each connection: a call that comes straight is served. A call to a
@@ -9,6 +9,6 @@
   provider's judging back showed it first, and hid how common it was.
 - Three drafts of that test were wrong: holding the judging from before `start()` stops the start itself; pausing a dial leaves a
   writer that takes the frame and never sends it, so nothing is relayed; and a hold longer than the reader's 200 ms wait tests the hold.
-- Left open: the kind of call is outside the envelope's signature, and a bare frame proves nothing about its sender. Both need a
-  signature on the mesh message.
+- The kind is not in the envelope: the provider puts in the kind the call came under, so there is no second copy to compare.
+- Left open: a bare frame proves nothing about its sender. That needs a signature on the mesh message.
 - Pages: [security](../security.md), [owner-signed records](../owner-signed-records.md), [testing](../testing/testing.md).

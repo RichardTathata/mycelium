@@ -1439,7 +1439,7 @@ pub(super) mod tests {
         let _bridge = agent.mcp().connect_mcp_server(format!("http://127.0.0.1:{mock_port}/")).await.unwrap();
 
         let body = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "remote", "arguments": {}}});
-        let framed = super::gateway_caller::frame_with_context(&agent.task_ctx, agent.node_id(), "oidc:idp/alice", &["mcp:invoke".into()],
+        let framed = super::gateway_caller::frame_with_context(&agent.task_ctx, agent.node_id(), crate::signal::signal_kind::MCP_INVOKE, "oidc:idp/alice", &["mcp:invoke".into()],
             Bytes::from(body.to_string())).unwrap();
         let call = |payload: Bytes| super::super::rpc::rpc_call_framed(&agent.task_ctx, agent.node_id().clone(),
             Arc::from(signal_kind::MCP_INVOKE), payload, Duration::from_millis(800));

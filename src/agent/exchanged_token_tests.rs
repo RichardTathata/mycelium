@@ -117,7 +117,7 @@ static JTI: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 /// A request from this node to itself, of `kind`, carrying `ot` for `principal`.
 fn request(a: &GossipAgent, kind: &str, principal: &str, ot: Option<&str>) -> super::RpcRequest {
     let app = Bytes::from_static(b"{\"jsonrpc\":\"2.0\"}");
-    let framed = frame_envelope_at(&a.task_ctx, a.node_id(), principal, &["mcp:invoke".into()], app, None, None, None, ot, a.task_ctx.hlc.decision_now_ms())
+    let framed = frame_envelope_at(&a.task_ctx, a.node_id(), kind, principal, &["mcp:invoke".into()], app, None, None, None, ot, a.task_ctx.hlc.decision_now_ms())
         .expect("fits");
     request_from(a.node_id(), kind, framed)
 }
@@ -376,8 +376,8 @@ async fn an_envelope_too_large_with_its_exchanged_token_is_refused_by_the_produc
     let (port, _) = crate::test_util::spawn_counting_listener(JWKS).await;
     let a = provider(port, |_| {}).await;
     let huge = "x".repeat(super::gateway_caller::MAX_ENVELOPE_BYTES);
-    let framed = frame_envelope_at(&a.task_ctx, a.node_id(), ALICE, &[], Bytes::new(), None, None, None, Some(&huge), 0);
-    let fits = frame_envelope_at(&a.task_ctx, a.node_id(), ALICE, &[], Bytes::new(), None, None, None, Some(&"y".repeat(6_000)), 0);
+    let framed = frame_envelope_at(&a.task_ctx, a.node_id(), "mcp.invoke", ALICE, &[], Bytes::new(), None, None, None, Some(&huge), 0);
+    let fits = frame_envelope_at(&a.task_ctx, a.node_id(), "mcp.invoke", ALICE, &[], Bytes::new(), None, None, None, Some(&"y".repeat(6_000)), 0);
     a.shutdown().await;
     assert!(framed.is_none(), "TOO LARGE: refused, not truncated");
     assert!(fits.is_some(), "a 6 000 B token fits, as the spike measured");

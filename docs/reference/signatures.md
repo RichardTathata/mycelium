@@ -169,15 +169,16 @@ Set aside for records that do not exist in this form, and signable by nothing: `
 A gateway's statement of whose call it carries. `text` is a `u32` length and UTF-8 bytes; integers are little-endian.
 
 `call/envelope`: `text` principal ‖ `text` gateway node ‖ `u32` count of scopes ‖ each scope as `text` ‖ `u64` issue time in
-ms ‖ SHA-256 of the application payload (32) ‖ `u64` id ‖ `text` target node.
+ms ‖ SHA-256 of the application payload (32) ‖ `u64` id ‖ `text` target node ‖ `text` kind of call ‖ one byte, `1` where the
+call names the resource it acts on and `0` where it does not ‖ `text` that resource, empty where there is none.
 
 `call/exchanged-token`, beside it when the call carries an OIDC user's exchanged token: `u64` id ‖ `text` target node ‖
 SHA-256 of the token (32).
 
-The verifier takes the keys it trusts for the gateway node, which must be the frame's sender, and its own fleet. It refuses a
+The verifier takes the keys it trusts for the gateway node, which must be the frame's sender, its own fleet, and **the kind the
+call came under**: the envelope does not carry a kind, so a call moved to another one does not verify. It refuses a
 target that is not itself, an issue time outside its window, and an id it has seen from that gateway at that time. What the
-envelope carries and this does not cover proves itself: a mandate, the client's own signature. The kind of call and the
-resource it claims are not covered.
+envelope carries and this does not cover proves itself: a mandate, the client's own signature.
 
 ## An application's own data
 
@@ -193,7 +194,8 @@ it takes the key itself, and whoever holds the key could sign without it.
 
 [`tests/fixtures/sig-v3/`](../../tests/fixtures/sig-v3/generate.py) holds one file for each domain: the keys, the payload,
 the exact signed bytes, the signature, and changed signatures with the name each is refused under. OpenSSL made the
-signatures, from a script that uses no Mycelium code. The Rust, Python and TypeScript tests read the same files.
+signatures, from a script that uses no Mycelium code. The payloads of `call/envelope` are of the record's own layout, with what
+they state beside them; the other files' payloads are any bytes. The Rust, Python and TypeScript tests read the same files.
 
 `scripts/check-signature-sites.py` fails CI on a signature or a verification made outside `sig.rs` that the baseline does
 not list, in Rust, Python, TypeScript and shell, examples and templates included; on a listed one that is gone; and on a

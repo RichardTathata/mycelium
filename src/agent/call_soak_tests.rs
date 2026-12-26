@@ -1110,7 +1110,7 @@ async fn the_call_mandates_costs_are_measured_on_the_shipped_code() {
         let minted = minted.expect("minted");
         assert!(framed.is_some());
         let t = Instant::now();
-        let plain = super::gateway_caller::frame_envelope_at(n.ctx(), &target, ALICE, &[], Bytes::from(payload.clone()), None, None, None, None, n.now());
+        let plain = super::gateway_caller::frame_envelope_at(n.ctx(), &target, MCP, ALICE, &[], Bytes::from(payload.clone()), None, None, None, None, n.now());
         plain_us.push(us(t.elapsed()));
         assert!(plain.is_some());
         if i < 500 {

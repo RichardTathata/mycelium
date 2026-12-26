@@ -84,9 +84,11 @@ impl ServiceHandle {
         timeout:  Duration,
     ) -> Result<Bytes, RpcError> {
         use super::gateway_caller::{frame_with_context_and_mandate, node_principal};
+        let kind = kind.into();
         let framed = frame_with_context_and_mandate(
             &self.ctx,
             &target,
+            &kind,
             &node_principal(&self.ctx.node_id),
             &[],
             payload.into(),
@@ -94,7 +96,7 @@ impl ServiceHandle {
             Some(resource),
         )
         .ok_or(RpcError::ContextTooLarge)?;
-        super::gateway_caller::call_until_known(&self.ctx, target, kind.into(), framed, timeout).await
+        super::gateway_caller::call_until_known(&self.ctx, target, kind, framed, timeout).await
     }
 
     /// [`rpc_call`](Self::rpc_call) **on a gateway client's behalf** — the one dispatch every

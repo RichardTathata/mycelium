@@ -47,10 +47,12 @@ one of three questions. The end-to-end run is a test in
 - **Guarantee:** [`gw.caller_profile`](../reference/guarantee-catalogue.md#gw.caller_profile) — a provider sees the
   gateway's client as the caller, attested by the gateway's identity.
 - **Under `tls`, a statement is good for one call, at one provider, in one fleet.** The [signature](../reference/signatures.md#what-a-caller-envelope-signs)
-  covers the principal, the gateway, the scopes, the issue time, the payload, an id and the provider it is made for. Another
+  covers the principal, the gateway, the scopes, the issue time, the payload, an id, the provider it is made for, the kind of
+  call and the resource the call claims. A member that relays a call cannot put it under another kind or resource
+  (`bad_signature`). Another
   provider refuses it (`misaddressed`), the same one refuses it a second time (`replayed`), another fleet refuses it
   even under a key it trusts (`bad_signature`), and one that names no provider or carries no id is `malformed`. The first two are dropped without an
-  answer and counted (`caller_envelopes_replayed` on `GET /stats`). It does not cover the kind of call.
+  answer and counted (`caller_envelopes_replayed` on `GET /stats`).
 - **The gateway sends only to a provider whose promise it has seen** (#802, [§115](../guide/deprecations.md)). The
   provider promises what it enforces by publishing its marker before it advertises work; the gateway judges only what
   it holds. Gossip can deliver a provider's `tools/` or `cap/` entry before its marker, so until the marker arrives
@@ -98,8 +100,7 @@ one of three questions. The end-to-end run is a test in
   `a_gateways_first_call_to_a_provider_that_has_just_joined_is_served`,
   `a_call_refused_for_an_unknown_signer_is_sent_again_and_never_run_twice`, in
   [`src/agent/fleet_profile_tests.rs`](../../src/agent/fleet_profile_tests.rs).
-- **Not built:** the explain responder does not answer a call it refuses, so `GET /gateway/explain` misses a provider that does
-  not know the gateway yet, and a provider does not tell a key it has not learned from one the gateway revoked.
+- **Not built:** a provider does not tell a key it has not learned from one the gateway revoked.
 - **Evidence:** the ledger row
   [a gateway caller envelope is served once, at its provider](../operations/what-is-proven.md#gateway-caller-envelope-served-once-provider).
 

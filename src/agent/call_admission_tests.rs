@@ -273,7 +273,7 @@ impl Node {
             *minted.borrow_mut() = cm.clone();
             cm
         };
-        let framed = frame_envelope_minting_at(&self.a.task_ctx, self.a.node_id(), &self.gateway(), &[], Bytes::from(call.payload.clone()), grant, call.claim.as_deref(), None, None, self.now(), Some(&mint)).expect("fits");
+        let framed = frame_envelope_minting_at(&self.a.task_ctx, self.a.node_id(), call.kind, &self.gateway(), &[], Bytes::from(call.payload.clone()), grant, call.claim.as_deref(), None, None, self.now(), Some(&mint)).expect("fits");
         (framed, id.get(), minted.into_inner())
     }
     /// Send a framed call to this node's own serve loop and return its reply.

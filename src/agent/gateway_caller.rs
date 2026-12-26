@@ -21,7 +21,7 @@
 //! builders) and **signed by the node as one statement**: under the `tls` identity the envelope
 //! carries one signature of the gateway's identity key, `call/envelope` in the signing envelope
 //! (`mycelium_core::sig`), so it is good in this fleet only. It covers
-//! `principal ‖ via ‖ scopes ‖ issued_at ‖ sha256(payload) ‖ id ‖ target` ([`envelope_payload`]): the
+//! `principal ‖ via ‖ scopes ‖ issued_at ‖ sha256(payload) ‖ id ‖ target ‖ kind ‖ resource` ([`envelope_payload`]): the
 //! **id** is the gateway's HLC at framing, the target the one node it is addressed to, and an envelope
 //! without either does not parse. A provider admits each `(gateway, issue time, id)` once, at the place it
 //! receives the request ([`verify_received`]: `rpc_rx`, the MCP tool loop and bridge, the SDK serve stream,
@@ -234,8 +234,8 @@ pub struct GatewayCaller {
     pub mandate: Option<serde_json::Value>,
     /// The resource the caller says this call acts on (closure plan C3), e.g.
     /// `skill:depot/dispatch@{provider}`: what the gateway resolved, or what a member names with
-    /// [`rpc_call_with_mandate`](crate::ServiceHandle::rpc_call_with_mandate). A **claim**: a
-    /// provider checking mandates uses it only where the payload cannot name the resource itself,
+    /// [`rpc_call_with_mandate`](crate::ServiceHandle::rpc_call_with_mandate). A **claim** of the
+    /// gateway or member that framed the call, under its signature: a provider checking mandates uses it only where the payload cannot name the resource itself,
     /// and only after confirming it names this node and something this node serves.
     pub resource: Option<String>,
     /// The envelope's id, unique per gateway (its HLC at issue), signed with the rest under a `tls`
@@ -902,7 +902,7 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
     let (framed, minted) =
         frame_minting_with_id(ctx, &target, &caller.principal, &caller.scopes, &kind, payload, mandate, resource, client, ot.as_deref(), now);
     #[cfg(not(all(feature = "gateway", feature = "tls")))]
-    let framed = frame_envelope_at_with_id(ctx, &target, &caller.principal, &caller.scopes, payload, mandate, resource, client, ot.as_deref(), now);
+    let framed = frame_envelope_at_with_id(ctx, &target, &kind, &caller.principal, &caller.scopes, payload, mandate, resource, client, ot.as_deref(), now);
     // Past the cap, nothing is written: the records are written only for an envelope that will be sent.
     let Some((framed, envelope_id)) = framed else {
         refused("caller_context_too_large");
@@ -1068,7 +1068,7 @@ pub(crate) fn frame_minting_with_id(
         Some(cm)
     };
     let minting = super::call_issuer::mints_for(ctx, kind);
-    let framed = frame_envelope_with_id(ctx, target, principal, scopes, payload, mandate, resource, client, ot, now, if minting { Some(&mint) } else { None });
+    let framed = frame_envelope_with_id(ctx, target, kind, principal, scopes, payload, mandate, resource, client, ot, now, if minting { Some(&mint) } else { None });
     (framed, minted.into_inner().unwrap_or_else(|e| e.into_inner()))
 }
 
@@ -1131,7 +1131,7 @@ struct Envelope {
     /// The presented mandate, as JSON (closure plan C2). Absent on the wire when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     m: Option<serde_json::Value>,
-    /// The resource the call claims to act on (closure plan C3). Absent when not named.
+    /// The resource the call claims to act on (closure plan C3), inside `sig`, as its absence is. Absent when not named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     r: Option<String>,
     /// The client's own signature (identity-and-lifecycle I1, D1′), carried as the client sent it. Outside the
@@ -1166,15 +1166,17 @@ struct Envelope {
 /// identity; otherwise the envelope is unsigned (see [`CallerAttestation::UnauthenticatedMesh`]).
 /// `None` when the envelope would exceed the bound a receiver accepts (`MAX_ENVELOPE_BYTES`) —
 /// the producer never truncates (review finding 4).
-pub(crate) fn frame_with_context(ctx: &TaskCtx, target: &NodeId, principal: &str, scopes: &[String], app: Bytes) -> Option<Bytes> {
-    frame_with_context_and_mandate(ctx, target, principal, scopes, app, None, None)
+pub(crate) fn frame_with_context(ctx: &TaskCtx, target: &NodeId, kind: &str, principal: &str, scopes: &[String], app: Bytes) -> Option<Bytes> {
+    frame_with_context_and_mandate(ctx, target, kind, principal, scopes, app, None, None)
 }
 
 /// [`frame_with_context`], carrying a presented mandate for the provider to verify (closure plan C2).
 /// `None` when the envelope, mandate included, would exceed `MAX_ENVELOPE_BYTES`.
+#[allow(clippy::too_many_arguments)] // the envelope's fields, each one
 pub(crate) fn frame_with_context_and_mandate(
     ctx: &TaskCtx,
     target: &NodeId,
+    kind: &str,
     principal: &str,
     scopes: &[String],
     app: Bytes,
@@ -1183,7 +1185,7 @@ pub(crate) fn frame_with_context_and_mandate(
 ) -> Option<Bytes> {
     // A caller envelope's issue time is checked against a lifetime by whoever receives it, so it
     // must come from a clock that moves. See `Hlc::decision_now_ms`.
-    frame_with_context_at(ctx, target, principal, scopes, app, mandate, resource, ctx.hlc.decision_now_ms())
+    frame_with_context_at(ctx, target, kind, principal, scopes, app, mandate, resource, ctx.hlc.decision_now_ms())
 }
 
 /// [`frame_with_context_and_mandate`] at a given issue time — the one place an envelope is built.
@@ -1191,6 +1193,7 @@ pub(crate) fn frame_with_context_and_mandate(
 pub(crate) fn frame_with_context_at(
     ctx: &TaskCtx,
     target: &NodeId,
+    kind: &str,
     principal: &str,
     scopes: &[String],
     app: Bytes,
@@ -1198,7 +1201,7 @@ pub(crate) fn frame_with_context_at(
     resource: Option<&str>,
     issued_at_ms: u64,
 ) -> Option<Bytes> {
-    frame_with_client_signature_at(ctx, target, principal, scopes, app, mandate, resource, None, issued_at_ms)
+    frame_with_client_signature_at(ctx, target, kind, principal, scopes, app, mandate, resource, None, issued_at_ms)
 }
 
 /// [`frame_with_context_at`], carrying the client's own signature (`cs`/`cn`, identity-and-lifecycle I1) as the
@@ -1207,6 +1210,7 @@ pub(crate) fn frame_with_context_at(
 pub(crate) fn frame_with_client_signature_at(
     ctx: &TaskCtx,
     target: &NodeId,
+    kind: &str,
     principal: &str,
     scopes: &[String],
     app: Bytes,
@@ -1215,7 +1219,7 @@ pub(crate) fn frame_with_client_signature_at(
     client: Option<&(super::client_sig::ClientSignature, super::client_sig::ClientNonce)>,
     issued_at_ms: u64,
 ) -> Option<Bytes> {
-    frame_envelope_at(ctx, target, principal, scopes, app, mandate, resource, client, None, issued_at_ms)
+    frame_envelope_at(ctx, target, kind, principal, scopes, app, mandate, resource, client, None, issued_at_ms)
 }
 
 /// [`frame_with_client_signature_at`], carrying an OIDC user's exchanged token (`ot`, identity-and-lifecycle I5) under
@@ -1225,6 +1229,7 @@ pub(crate) fn frame_with_client_signature_at(
 pub(crate) fn frame_envelope_at(
     ctx: &TaskCtx,
     target: &NodeId,
+    kind: &str,
     principal: &str,
     scopes: &[String],
     app: Bytes,
@@ -1234,7 +1239,7 @@ pub(crate) fn frame_envelope_at(
     ot: Option<&str>,
     issued_at_ms: u64,
 ) -> Option<Bytes> {
-    frame_envelope_minting_at(ctx, target, principal, scopes, app, mandate, resource, client, ot, issued_at_ms, None)
+    frame_envelope_minting_at(ctx, target, kind, principal, scopes, app, mandate, resource, client, ot, issued_at_ms, None)
 }
 
 /// [`frame_envelope_at`], with the envelope's id.
@@ -1243,6 +1248,7 @@ pub(crate) fn frame_envelope_at(
 pub(crate) fn frame_envelope_at_with_id(
     ctx: &TaskCtx,
     target: &NodeId,
+    kind: &str,
     principal: &str,
     scopes: &[String],
     app: Bytes,
@@ -1252,7 +1258,7 @@ pub(crate) fn frame_envelope_at_with_id(
     ot: Option<&str>,
     issued_at_ms: u64,
 ) -> Option<(Bytes, u64)> {
-    frame_envelope_with_id(ctx, target, principal, scopes, app, mandate, resource, client, ot, issued_at_ms, None)
+    frame_envelope_with_id(ctx, target, kind, principal, scopes, app, mandate, resource, client, ot, issued_at_ms, None)
 }
 
 /// **A self-addressed `mcp.invoke` this node's gateway is waiting on** (#974's fourth to eighth reviews): recorded in
@@ -1359,6 +1365,7 @@ pub(crate) type CallMint<'a> = &'a (dyn Fn(u64) -> Option<serde_json::Value> + '
 pub(crate) fn frame_envelope_minting_at(
     ctx: &TaskCtx,
     target: &NodeId,
+    kind: &str,
     principal: &str,
     scopes: &[String],
     app: Bytes,
@@ -1369,7 +1376,7 @@ pub(crate) fn frame_envelope_minting_at(
     issued_at_ms: u64,
     mint: Option<CallMint<'_>>,
 ) -> Option<Bytes> {
-    frame_envelope_with_id(ctx, target, principal, scopes, app, mandate, resource, client, ot, issued_at_ms, mint).map(|(f, _)| f)
+    frame_envelope_with_id(ctx, target, kind, principal, scopes, app, mandate, resource, client, ot, issued_at_ms, mint).map(|(f, _)| f)
 }
 
 /// [`frame_envelope_minting_at`], with the envelope's id `n`.
@@ -1377,6 +1384,7 @@ pub(crate) fn frame_envelope_minting_at(
 fn frame_envelope_with_id(
     ctx: &TaskCtx,
     target: &NodeId,
+    kind: &str,
     principal: &str,
     scopes: &[String],
     app: Bytes,
@@ -1409,7 +1417,7 @@ fn frame_envelope_with_id(
         cm: mint.and_then(|mint| mint(id)),
         x: Default::default(),
     };
-    env.sig = attest(ctx, &env, &app);
+    env.sig = attest(ctx, &env, kind, &app);
     let env_bytes = serde_json::to_vec(&env).ok()?;
     if env_bytes.len() > MAX_ENVELOPE_BYTES {
         return None;
@@ -1427,15 +1435,15 @@ fn frame_envelope_with_id(
 /// (`principal = node:{self}`, no scopes): what makes a bare RPC-shaped frame from that node
 /// distinguishable from its own action. Falls back to the bare payload only if the envelope
 /// cannot be built (it cannot exceed the bound: a node id is short).
-pub(crate) fn frame_self(ctx: &TaskCtx, target: &NodeId, app: Bytes) -> Bytes {
-    frame_with_context(ctx, target, &node_principal(&ctx.node_id), &[], app.clone()).unwrap_or(app)
+pub(crate) fn frame_self(ctx: &TaskCtx, target: &NodeId, kind: &str, app: Bytes) -> Bytes {
+    frame_with_context(ctx, target, kind, &node_principal(&ctx.node_id), &[], app.clone()).unwrap_or(app)
 }
 
-/// `sig`: this node's one signature over `env` and the payload it frames. `None` without a `tls` identity: an
+/// `sig`: this node's one signature over `env`, the `kind` of call it goes under and the payload it frames. `None` without a `tls` identity: an
 /// unauthenticated mesh has nothing to sign with.
 #[cfg(feature = "tls")]
-fn attest(ctx: &TaskCtx, env: &Envelope, app: &[u8]) -> Option<String> {
-    sign_as(ctx, &sig::domain::CALL_ENVELOPE, &envelope_payload(env, app))
+fn attest(ctx: &TaskCtx, env: &Envelope, kind: &str, app: &[u8]) -> Option<String> {
+    sign_as(ctx, &sig::domain::CALL_ENVELOPE, &envelope_payload(env, kind, app))
 }
 
 /// `so`: the node key's signature over an envelope's exchanged token ([`exchanged_token_payload`]). `None` without an
@@ -1454,7 +1462,7 @@ fn sign_as(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, payload: &[u8]) -> O
 }
 
 #[cfg(not(feature = "tls"))]
-fn attest(_ctx: &TaskCtx, _env: &Envelope, _app: &[u8]) -> Option<String> {
+fn attest(_ctx: &TaskCtx, _env: &Envelope, _kind: &str, _app: &[u8]) -> Option<String> {
     None
 }
 
@@ -1562,11 +1570,15 @@ fn digest(app: &[u8]) -> [u8; 32] {
 }
 
 /// **What the gateway signs**, as `call/envelope`: the principal, the gateway (`via`), the scopes (their count, then
-/// each), the issue time, the payload's SHA-256, the id and the target. Integers are little-endian, `u64` but for the
-/// count; a string is its `u32` length and its bytes.
+/// each), the issue time, the payload's SHA-256, the id, the target, the kind of call and the claimed resource (a byte, 1
+/// where one is named, then the string, empty where none is). Integers are little-endian, `u64` but for the count; a string
+/// is its `u32` length and its bytes.
+///
+/// The envelope does not carry the kind: a provider puts in the one the call came under ([`RpcRequest::kind`]), so a call
+/// moved to another kind does not verify.
 #[cfg(feature = "tls")]
-fn envelope_payload(env: &Envelope, app: &[u8]) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(104 + env.p.len() + env.via.len() + env.o.len());
+fn envelope_payload(env: &Envelope, kind: &str, app: &[u8]) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(160 + env.p.len() + env.via.len() + env.o.len());
     put_field(&mut buf, env.p.as_bytes());
     put_field(&mut buf, env.via.as_bytes());
     buf.extend_from_slice(&(env.s.len() as u32).to_le_bytes());
@@ -1577,6 +1589,9 @@ fn envelope_payload(env: &Envelope, app: &[u8]) -> Vec<u8> {
     buf.extend_from_slice(&digest(app));
     buf.extend_from_slice(&env.n.to_le_bytes());
     put_field(&mut buf, env.o.as_bytes());
+    put_field(&mut buf, kind.as_bytes());
+    buf.push(u8::from(env.r.is_some()));
+    put_field(&mut buf, env.r.as_deref().unwrap_or_default().as_bytes());
     buf
 }
 
@@ -1665,7 +1680,7 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<Gate
         #[cfg(test)]
         let trusted = if TEST_KEYS_NOT_LEARNED.pin().contains(&format!("{} {via}", ctx.node_id)) { vec![] } else { trusted };
         let keys = ctx.caller_replay.keys.of(&via, trusted);
-        let signer = sig::verify(&sig::domain::CALL_ENVELOPE, tls.fleet(), &keys, &envelope_payload(&env, &req.payload()), &carried)
+        let signer = sig::verify(&sig::domain::CALL_ENVELOPE, tls.fleet(), &keys, &envelope_payload(&env, req.kind(), &req.payload()), &carried)
             .map_err(|r| match r {
                 sig::Refusal::NoKey | sig::Refusal::KeyKind | sig::Refusal::KeyHint => CallerError::UnknownSigner,
                 sig::Refusal::Signature | sig::Refusal::TooManyKeys => CallerError::BadSignature,
@@ -2143,12 +2158,12 @@ pub(crate) fn without_envelope_fields(framed: &Bytes, fields: &[&str]) -> Bytes 
 
 /// `framed` with its envelope signed anew by `tls`'s key, in `fleet` (tests).
 #[cfg(all(test, feature = "tls"))]
-pub(crate) fn resigned_in(framed: &Bytes, tls: &crate::tls::NodeTls, fleet: sig::FleetId) -> Bytes {
+pub(crate) fn resigned_in(framed: &Bytes, kind: &str, tls: &crate::tls::NodeTls, fleet: sig::FleetId) -> Bytes {
     let Frame::Framed { app, .. } = split_frame(framed) else { panic!("framed") };
     edit_envelope(framed, |v| {
         let env: Envelope = serde_json::from_value(v.clone()).expect("an envelope");
         let key = sig::SecretKey::ed25519(&tls.signing_key());
-        v["sig"] = sig::sign(&sig::domain::CALL_ENVELOPE, fleet, &key, &envelope_payload(&env, &app)).expect("signs").to_base64().into();
+        v["sig"] = sig::sign(&sig::domain::CALL_ENVELOPE, fleet, &key, &envelope_payload(&env, kind, &app)).expect("signs").to_base64().into();
     })
 }
 
@@ -2186,9 +2201,9 @@ mod tests {
     async fn a_build_without_compliance_refuses_an_exchanged_token() {
         let a = agent(false);
         a.start().await.unwrap();
-        let framed = frame_envelope_at(&a.task_ctx, a.node_id(), "oidc:idp/alice", &[], Bytes::from_static(b"{}"), None, None, None, Some("eyJ.a.b"), a.task_ctx.hlc.decision_now_ms()).unwrap();
+        let framed = frame_envelope_at(&a.task_ctx, a.node_id(), "k", "oidc:idp/alice", &[], Bytes::from_static(b"{}"), None, None, None, Some("eyJ.a.b"), a.task_ctx.hlc.decision_now_ms()).unwrap();
         let got = verify(&a.task_ctx, &request_from(a.node_id(), "mcp.invoke", framed));
-        let plain = frame_envelope_at(&a.task_ctx, a.node_id(), "oidc:idp/alice", &[], Bytes::from_static(b"{}"), None, None, None, None, a.task_ctx.hlc.decision_now_ms()).unwrap();
+        let plain = frame_envelope_at(&a.task_ctx, a.node_id(), "k", "oidc:idp/alice", &[], Bytes::from_static(b"{}"), None, None, None, None, a.task_ctx.hlc.decision_now_ms()).unwrap();
         let without = verify(&a.task_ctx, &request_from(a.node_id(), "mcp.invoke", plain));
         a.shutdown().await;
         let err = got.expect_err("refused");
@@ -2297,14 +2312,14 @@ mod tests {
         let a = agent(false);
         let mandate = serde_json::json!({"grant": {"mandate": {"holder": "token:gw/a"}, "signature": [1, 2, 3]},
                                          "possession": "cHJvb2Y="});
-        let framed = frame_with_context_and_mandate(&a.task_ctx, a.node_id(), "token:gw/a", &[], Bytes::from_static(b"app"), Some(&mandate), Some("skill:depot/dispatch@x")).unwrap();
+        let framed = frame_with_context_and_mandate(&a.task_ctx, a.node_id(), "skill.invoke", "token:gw/a", &[], Bytes::from_static(b"app"), Some(&mandate), Some("skill:depot/dispatch@x")).unwrap();
         let req = request_from(a.node_id(), "skill.invoke", framed);
         let c = verify(&a.task_ctx, &req).unwrap().unwrap();
         assert_eq!(c.mandate, Some(mandate), "carried exactly as presented");
         assert_eq!(c.resource.as_deref(), Some("skill:depot/dispatch@x"), "the named resource travels too (C3)");
         assert_eq!(req.payload(), Bytes::from_static(b"app"), "the application payload is untouched");
 
-        let plain = frame_with_context(&a.task_ctx, a.node_id(), "token:gw/a", &[], Bytes::from_static(b"app")).unwrap();
+        let plain = frame_with_context(&a.task_ctx, a.node_id(), "skill.invoke", "token:gw/a", &[], Bytes::from_static(b"app")).unwrap();
         let Frame::Framed { envelope, .. } = split_frame(&plain) else { panic!("framed") };
         let env: serde_json::Value = serde_json::from_slice(&envelope).unwrap();
         assert!(env.get("m").is_none(), "no mandate, no key: the pre-C2 envelope, unchanged");
@@ -2318,7 +2333,7 @@ mod tests {
     async fn an_oversized_mandate_is_refused_not_truncated() {
         let a = agent(false);
         let huge = serde_json::json!({"grant": "x".repeat(MAX_ENVELOPE_BYTES), "possession": ""});
-        assert!(frame_with_context_and_mandate(&a.task_ctx, a.node_id(), "token:gw/a", &[], Bytes::new(), Some(&huge), None).is_none());
+        assert!(frame_with_context_and_mandate(&a.task_ctx, a.node_id(), "k", "token:gw/a", &[], Bytes::new(), Some(&huge), None).is_none());
     }
 
     /// **A member acting under its own mandate** calls a provider directly: the provider sees the
@@ -2399,16 +2414,16 @@ mod tests {
     async fn producer_refuses_an_oversized_envelope() {
         let a = agent(false);
         let long = format!("oidc:{}", "a".repeat(9_000));
-        assert!(frame_with_context(&a.task_ctx, a.node_id(), &long, &[], Bytes::from_static(b"x")).is_none(),
+        assert!(frame_with_context(&a.task_ctx, a.node_id(), "k", &long, &[], Bytes::from_static(b"x")).is_none(),
             "a 9 KB principal does not fit the 8 KiB envelope bound");
-        assert!(frame_with_context(&a.task_ctx, a.node_id(), "oidc:idp/alice", &["mesh:write".into()], Bytes::from_static(b"x")).is_some());
+        assert!(frame_with_context(&a.task_ctx, a.node_id(), "k", "oidc:idp/alice", &["mesh:write".into()], Bytes::from_static(b"x")).is_some());
     }
 
     #[tokio::test]
     async fn context_round_trips_and_payload_is_stripped() {
         let a = agent(false);
         let app = Bytes::from_static(b"hello");
-        let framed = frame_with_context(&a.task_ctx, a.node_id(), "token:gw/#0", &["mcp:invoke".into()], app.clone()).unwrap();
+        let framed = frame_with_context(&a.task_ctx, a.node_id(), "k", "token:gw/#0", &["mcp:invoke".into()], app.clone()).unwrap();
         let req = request_from(a.node_id(), "k", framed);
         assert_eq!(req.payload(), app, "the provider sees exactly the application bytes");
         assert!(req.has_caller_context());
@@ -2442,7 +2457,7 @@ mod tests {
         assert_eq!(marker_value(&g.task_ctx.config), MARKER_PROMISES_ENVELOPES);
 
         // Its own action: the self envelope ⇒ Node.
-        let own = frame_self(&g.task_ctx, g.node_id(), Bytes::from_static(b"payload"));
+        let own = frame_self(&g.task_ctx, g.node_id(), "k", Bytes::from_static(b"payload"));
         let req = request_from(g.node_id(), "k", own);
         assert_eq!(req.payload(), Bytes::from_static(b"payload"));
         assert_eq!(request_principal(&g.task_ctx, &req).unwrap(), RequestPrincipal::Node(g.node_id().clone()));
@@ -2462,7 +2477,7 @@ mod tests {
     #[tokio::test]
     async fn via_must_be_the_frame_sender() {
         let a = agent(false);
-        let framed = frame_with_context(&a.task_ctx, a.node_id(), PRINCIPAL_ANONYMOUS, &[], Bytes::from_static(b"x")).unwrap();
+        let framed = frame_with_context(&a.task_ctx, a.node_id(), "k", PRINCIPAL_ANONYMOUS, &[], Bytes::from_static(b"x")).unwrap();
         let other = NodeId::new("127.0.0.1", 1).unwrap();
         let req = request_from(&other, "k", framed);
         assert!(matches!(verify(&a.task_ctx, &req), Err(CallerError::ViaMismatch { .. })));
@@ -2507,7 +2522,7 @@ mod tests {
         let a = agent(true);
         a.start().await.unwrap();
         let app = Bytes::from_static(b"payload");
-        let framed = frame_with_context(&a.task_ctx, a.node_id(), "oidc:idp/alice", &["mesh:write".into()], app.clone()).unwrap();
+        let framed = frame_with_context(&a.task_ctx, a.node_id(), "k", "oidc:idp/alice", &["mesh:write".into()], app.clone()).unwrap();
         let req = request_from(a.node_id(), "k", framed.clone());
         let c = verify(&a.task_ctx, &req).unwrap().expect("context");
         let own = a.task_ctx.tls.get().unwrap().verifying_key_bytes();
@@ -2536,7 +2551,7 @@ mod tests {
                 r: None, n: 1, o: a.node_id().to_string(), cs: None, cn: None, ot: None, so: None, x: Default::default(),
             };
             let fleet = a.task_ctx.tls.get().unwrap().fleet();
-            forged.sig = Some(sig::sign(&sig::domain::CALL_ENVELOPE, fleet, &rogue, &envelope_payload(&forged, b"payload")).unwrap().to_base64());
+            forged.sig = Some(sig::sign(&sig::domain::CALL_ENVELOPE, fleet, &rogue, &envelope_payload(&forged, "k", b"payload")).unwrap().to_base64());
             let forged = serde_json::to_vec(&forged).unwrap();
             let req = request_from(a.node_id(), "k", raw_frame(&forged, b"payload"));
             assert_eq!(verify(&a.task_ctx, &req), Err(CallerError::UnknownSigner));
@@ -2559,7 +2574,7 @@ mod tests {
             let drift = a.task_ctx.config.max_clock_drift_ms;
             let app = Bytes::from_static(b"payload");
             let at = |t: u64| {
-                let framed = frame_with_context_at(&a.task_ctx, a.node_id(), "oidc:idp/alice", &["mesh:write".into()], app.clone(), None, None, t).unwrap();
+                let framed = frame_with_context_at(&a.task_ctx, a.node_id(), "k", "oidc:idp/alice", &["mesh:write".into()], app.clone(), None, None, t).unwrap();
                 verify(&a.task_ctx, &request_from(a.node_id(), "k", framed)).map(|c| c.map(|c| c.issued_at_ms)).map_err(|e| e.code())
             };
             assert_eq!(at(now), Ok(Some(now)), "tls={tls}: a fresh envelope verifies");
@@ -2586,7 +2601,7 @@ mod tests {
         let now = a.task_ctx.hlc.decision_now_ms();
         let app = Bytes::from_static(b"payload");
         let at = |t: u64| {
-            let framed = frame_with_context_at(&a.task_ctx, a.node_id(), "oidc:idp/alice", &[], app.clone(), None, None, t).unwrap();
+            let framed = frame_with_context_at(&a.task_ctx, a.node_id(), "k", "oidc:idp/alice", &[], app.clone(), None, None, t).unwrap();
             verify(&a.task_ctx, &request_from(a.node_id(), "k", framed)).map(|c| c.is_some()).map_err(|e| e.code())
         };
         assert_eq!(at(now + 50), Ok(true), "a gateway 50 ms ahead of this provider");
@@ -2640,8 +2655,8 @@ mod tests {
         a.start().await.unwrap();
         let app = Bytes::from_static(b"payload");
         let t = a.task_ctx.hlc.decision_now_ms();
-        let first = frame_with_context_at(&a.task_ctx, a.node_id(), "oidc:idp/alice", &["mesh:write".into()], app.clone(), None, None, t).unwrap();
-        let twin = frame_with_context_at(&a.task_ctx, a.node_id(), "oidc:idp/alice", &["mesh:write".into()], app.clone(), None, None, t).unwrap();
+        let first = frame_with_context_at(&a.task_ctx, a.node_id(), "k", "oidc:idp/alice", &["mesh:write".into()], app.clone(), None, None, t).unwrap();
+        let twin = frame_with_context_at(&a.task_ctx, a.node_id(), "k", "oidc:idp/alice", &["mesh:write".into()], app.clone(), None, None, t).unwrap();
         let receive = |f: &Bytes| verify_received(&a.task_ctx, &request_from(a.node_id(), "k", f.clone())).map(|_| ()).map_err(|e| e.code());
         assert_eq!(receive(&first), Ok(()), "the first receipt is served");
         assert_eq!(receive(&twin), Ok(()), "plant: an identical call at the same instant is another envelope");
@@ -2663,13 +2678,13 @@ mod tests {
         a.start().await.unwrap();
         let app = Bytes::from_static(b"payload");
         let scopes = ["mesh:write".to_string(), "kv:read".to_string()];
-        let framed = frame_with_context(&a.task_ctx, a.node_id(), "oidc:idp/alice", &scopes, app.clone()).unwrap();
+        let framed = frame_with_context(&a.task_ctx, a.node_id(), "k", "oidc:idp/alice", &scopes, app.clone()).unwrap();
         let receive = |f: Bytes| verify_received(&a.task_ctx, &request_from(a.node_id(), "k", f)).map(|_| ()).map_err(|e| e.code());
         let tls = a.task_ctx.tls.get().unwrap();
         let resigned = |domain: &sig::Domain<sig::Fleet>, fleet: sig::FleetId| edit_envelope(&framed, |v| {
             let env: Envelope = serde_json::from_value(v.clone()).unwrap();
             let key = sig::SecretKey::ed25519(&tls.signing_key());
-            v["sig"] = sig::sign(domain, fleet, &key, &envelope_payload(&env, &app)).unwrap().to_base64().into();
+            v["sig"] = sig::sign(domain, fleet, &key, &envelope_payload(&env, "k", &app)).unwrap().to_base64().into();
         });
         let changed = |field: &'static str, to: serde_json::Value| edit_envelope(&framed, |v| v[field] = to);
         let id = |v: &Bytes| { let mut n = 0; edit_envelope(v, |v| n = v["n"].as_u64().unwrap()); n };
@@ -2689,7 +2704,7 @@ mod tests {
             ("no base64", changed("sig", "not a signature".into()), "malformed"),
             ("another kind of record", resigned(&sig::domain::CALL_EXCHANGED_TOKEN, tls.fleet()), "bad_signature"),
             ("another fleet", resigned(&sig::domain::CALL_ENVELOPE, sig::FleetId::from_bytes([7; 32]).unwrap()), "bad_signature"),
-            ("another node", frame_with_context(&a.task_ctx, &NodeId::new("127.0.0.1", 1).unwrap(), "oidc:idp/alice", &scopes, app.clone()).unwrap(), "misaddressed"),
+            ("another node", frame_with_context(&a.task_ctx, &NodeId::new("127.0.0.1", 1).unwrap(), "k", "oidc:idp/alice", &scopes, app.clone()).unwrap(), "misaddressed"),
         ] {
             let got = receive(f);
             if got != Err(says) {
@@ -2703,6 +2718,44 @@ mod tests {
         assert_eq!(plant, Ok(()), "plant: signed anew as it was, it is served");
         assert_eq!(replays, 1, "the one made for another node is counted as a replay");
         assert!(CallerError::Misaddressed { to: String::new() }.unanswered());
+    }
+
+    /// **A call is served under the kind and the resource its gateway named, and under no other.** A member that relays the
+    /// call can change the frame around the signature: here it puts a call to read under the kind that erases, and
+    /// changes, adds and takes out the resource the envelope claims. Each is refused, and the loop that erases never runs.
+    /// The plants: as it was sent, the call is served under its own kind, with a resource and without.
+    ///
+    /// Seen failing first: the call to read was served as one to erase, and every change of the resource verified.
+    #[cfg(feature = "tls")]
+    #[tokio::test]
+    async fn a_call_relayed_under_another_kind_or_resource_is_refused() {
+        let a = agent(true);
+        a.start().await.unwrap();
+        let mut rx = a.service().rpc_rx("depot.erase");
+        let erased = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let (ctx, n) = (Arc::clone(&a.task_ctx), Arc::clone(&erased));
+        tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                super::super::rpc::rpc_respond_ctx(&ctx, &req, Bytes::from_static(b"erased"));
+            }
+        });
+        let named = format!("skill:depot/shelf-1@{}", a.node_id());
+        let read = |resource: Option<&str>| frame_with_context_and_mandate(&a.task_ctx, a.node_id(), "depot.read", "oidc:idp/alice", &[], Bytes::from_static(b"shelf 1"), None, resource).unwrap();
+        let relayed = super::super::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from("depot.erase"), read(None), std::time::Duration::from_secs(5)).await;
+        let erased = erased.load(std::sync::atomic::Ordering::SeqCst);
+        let receive = |f: Bytes| verify_received(&a.task_ctx, &request_from(a.node_id(), "depot.read", f)).map(|c| c.unwrap().resource).map_err(|e| e.code());
+        let other = format!("skill:depot/shelf-2@{}", a.node_id());
+        let changed = receive(edit_envelope(&read(Some(&named)), |v| v["r"] = other.clone().into()));
+        let taken_out = receive(without_envelope_fields(&read(Some(&named)), &["r"]));
+        let added = receive(edit_envelope(&read(None), |v| v["r"] = other.clone().into()));
+        let plants = (receive(read(Some(&named))), receive(read(None)));
+        a.shutdown().await;
+        let relayed: serde_json::Value = relayed.map(|b| serde_json::from_slice(&b).unwrap_or_else(|_| String::from_utf8_lossy(&b).into())).unwrap_or_default();
+        assert_eq!((relayed["reason"].as_str(), erased), (Some("bad_signature"), 0), "RELAYED under another kind: {relayed}");
+        let refused = Err("bad_signature");
+        assert_eq!((changed, taken_out, added), (refused.clone(), refused.clone(), refused), "RELAYED for another resource");
+        assert_eq!(plants, (Ok(Some(named)), Ok(None)));
     }
 
     /// **The refusal a call is sent again for is recognised at every door that gives it, and nothing else is.**
@@ -2719,6 +2772,25 @@ mod tests {
         assert!(!says(mcp(&other)) && !says(llm(&other)));
         assert!(!says(serde_json::json!({"result": mcp(&e)})) && !says(serde_json::json!({"reason": "unknown_signer"})), "a tool's own answer");
         assert!(!refused_for_unknown_signer(b"unknown_signer") && !refused_for_unknown_signer(b""));
+    }
+
+    /// **The signed payload is the one the reference lays out.** The vector's payloads are laid out from
+    /// `docs/reference/signatures.md` by a script that uses no Mycelium code; the second names no scope and no resource.
+    #[cfg(feature = "tls")]
+    #[test]
+    fn the_envelopes_payload_is_the_vectors() {
+        let file: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/sig-v3/call__envelope.json")).unwrap();
+        let vectors = file["vectors"].as_array().unwrap();
+        assert_eq!(vectors.len(), 2);
+        for vector in vectors {
+            let says = |k: &str| vector["states"][k].as_str().unwrap();
+            let env = Envelope { cm: None, v: 1, p: says("principal").into(), via: says("gateway").into(),
+                s: serde_json::from_value(vector["states"]["scopes"].clone()).unwrap(), t: vector["states"]["issued_at_ms"].as_u64().unwrap(),
+                n: vector["states"]["id"].as_u64().unwrap(), o: says("target").into(), sig: None, m: None,
+                r: vector["states"]["resource"].as_str().map(str::to_string), cs: None, cn: None, ot: None, so: None, x: Default::default() };
+            let ours: String = envelope_payload(&env, says("kind"), says("application_payload").as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(ours, vector["payload_hex"].as_str().unwrap());
+        }
     }
 
     /// **A gateway's keys are read once, and never trusted for having been read.** The same trusted set gives the same
@@ -2754,7 +2826,7 @@ mod tests {
         let hash = crate::causal::content_hash(b"a decision");
         let app = Bytes::from(serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": "greet", "arguments": {}, "_meta": {"parent": hash}}}).to_string());
-        let framed = frame_with_context(&a.task_ctx, a.node_id(), "oidc:idp/alice", &[], app.clone()).unwrap();
+        let framed = frame_with_context(&a.task_ctx, a.node_id(), "k", "oidc:idp/alice", &[], app.clone()).unwrap();
         let receive = |f: Bytes| verify_received(&a.task_ctx, &request_from(a.node_id(), "k", f)).map(|_| ()).map_err(|e| e.code());
         // In the envelope, beside `m`: verifies, counted, never read (the envelope's own fields are unchanged).
         let in_envelope = edit_envelope(&framed, |v| { v["parent"] = serde_json::json!(hash); v["correlation"] = serde_json::json!("run-1"); });
@@ -2859,7 +2931,7 @@ mod tests {
                 super::super::rpc::rpc_respond_ctx(&ctx, &req, Bytes::from_static(b"ok"));
             }
         });
-        let framed = frame_with_context(&a.task_ctx, a.node_id(), "oidc:idp/alice", &[], Bytes::from_static(b"go")).unwrap();
+        let framed = frame_with_context(&a.task_ctx, a.node_id(), "echo.replay", "oidc:idp/alice", &[], Bytes::from_static(b"go")).unwrap();
         let call = || super::super::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from("echo.replay"), framed.clone(), std::time::Duration::from_millis(800));
         assert_eq!(call().await.as_deref(), Ok(&b"ok"[..]), "the first is served");
         let replay = call().await;
@@ -2888,7 +2960,7 @@ mod tests {
         });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let body = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "count", "arguments": {}}});
-        let framed = frame_with_context(&a.task_ctx, a.node_id(), "oidc:idp/alice", &["mcp:invoke".into()], Bytes::from(body.to_string())).unwrap();
+        let framed = frame_with_context(&a.task_ctx, a.node_id(), crate::signal::signal_kind::MCP_INVOKE, "oidc:idp/alice", &["mcp:invoke".into()], Bytes::from(body.to_string())).unwrap();
         let call = || super::super::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(),
             Arc::from(crate::signal::signal_kind::MCP_INVOKE), framed.clone(), std::time::Duration::from_millis(800));
         let first = call().await;

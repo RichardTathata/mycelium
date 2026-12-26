@@ -550,7 +550,7 @@ async fn a_spoofed_sender_gets_no_lane_from_the_provider() {
     let (_, term) = g.framed(&pid, "quick").await;
     let revoking = super::call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
     let app = Bytes::from(serde_json::to_vec(&serde_json::json!({ "v": 1, "checkpoint": revoking })).unwrap());
-    let framed = super::gateway_caller::frame_self(g.ctx(), &pid, app);
+    let framed = super::gateway_caller::frame_self(g.ctx(), &pid, CANCEL_RPC_KIND, app);
     let mut payload = fastrand::u64(1..).to_le_bytes().to_vec();
     payload.extend_from_slice(&framed);
     let correlation = u64::from_le_bytes(payload[..8].try_into().unwrap());

@@ -97,7 +97,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking: a caller envelope is one signature, for one provider in one fleet** (`deprecations.md` §275). A gateway's
   statement of who is calling carried two signatures, one without a provider or an id, and a provider accepted that one
   alone where it held no `sys/caller-context-id/` marker for the gateway. There is one now, `call/envelope` in the signing
-  envelope, over the caller, the gateway, the scopes, the time, the payload, the id and the provider, in the fleet. An
+  envelope, over the caller, the gateway, the scopes, the time, the payload, the id, the provider, the kind of call and
+  the claimed resource, in the fleet. A member that relays a call can no longer put it under another kind. An
   envelope without an id or a target is `malformed`, one from another fleet `bad_signature`. The marker, `id_stripped` and
   `caller_envelopes_without_id` are gone. The signature over an exchanged OIDC token is `call/exchanged-token`. A provider reads
   a gateway's key once, not for each call. **Source breaks:** `CallerError::IdStripped`, `GatewayCaller::envelope_id` (a
@@ -105,7 +106,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A gateway's first call to a provider that has just joined is served** (#753). It could overtake the gateway's certificate
   record and was refused `unknown_signer`. The same envelope is now sent again, for at most 1.5 s; a provider admits it once, so
   the call never runs twice. A serve stream (`/gateway/rpc/serve/{kind}`) answers a call whose caller context it refuses,
-  instead of leaving the caller to time out.
+  instead of leaving the caller to time out, and so does the responder behind `GET /gateway/explain`.
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
   That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses
   them too, as `consent_key_envelope` (`deprecations.md` §267).

@@ -472,7 +472,7 @@ async fn a_plain_rules_call_with_no_call_mandate_is_not_registered() {
         Some(serde_json::json!({ "not": "a mandate" }))
     };
     let payload = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "slow", "arguments": {"aisle": 4}}}).to_string();
-    let stripped = super::gateway_caller::frame_envelope_minting_at(g.ctx(), p.a.node_id(), &g.gateway(), &[], Bytes::from(payload), None, None, None, None, g.now(), Some(&bogus)).expect("fits");
+    let stripped = super::gateway_caller::frame_envelope_minting_at(g.ctx(), p.a.node_id(), MCP, &g.gateway(), &[], Bytes::from(payload), None, None, None, None, g.now(), Some(&bogus)).expect("fits");
     let term = format!("c{}", *n_seen.lock().unwrap());
     let (g2, target) = (Arc::new(g), p.a.node_id().clone());
     let g3 = Arc::clone(&g2);
@@ -2159,7 +2159,7 @@ async fn a_panic_in_the_gateways_forward_leaves_nothing_for_a_later_cancel_to_jo
 /// A cancel-forward's frame for `to`, signed once by `from` as its own envelope — what `forward` sends on every attempt.
 fn signed_once(from: &super::TaskCtx, to: &NodeId, checkpoint: &SignedRevocationCheckpoint) -> Bytes {
     let payload = serde_json::to_vec(&serde_json::json!({ "v": 1, "checkpoint": checkpoint })).unwrap();
-    super::rpc::frame_own(from, to, Bytes::from(payload))
+    super::rpc::frame_own(from, to, CANCEL_RPC_KIND, Bytes::from(payload))
 }
 
 /// Send `framed` from `from` to `to` by the shared path, a fresh correlation nonce, and read the answer.

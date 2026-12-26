@@ -609,7 +609,7 @@ pub(crate) async fn rpc_call_ctx(
     timeout: Duration,
 ) -> Result<Bytes, RpcError> {
     if super::gateway_caller::promises_envelopes(&ctx.config) {
-        let framed = super::gateway_caller::frame_self(ctx, &target, payload);
+        let framed = super::gateway_caller::frame_self(ctx, &target, &kind, payload);
         return super::gateway_caller::call_until_known(ctx, target, kind, framed, timeout).await;
     }
     rpc_call_framed(ctx, target, kind, payload, timeout).await
@@ -619,9 +619,9 @@ pub(crate) async fn rpc_call_ctx(
 /// that re-sends the result sends **the same signed bytes** (§9 O14). The bare payload where the node promises no
 /// envelopes.
 #[cfg(all(feature = "gateway", feature = "tls"))] // its one caller, `call_cancel`, is
-pub(crate) fn frame_own(ctx: &TaskCtx, target: &NodeId, payload: Bytes) -> Bytes {
+pub(crate) fn frame_own(ctx: &TaskCtx, target: &NodeId, kind: &str, payload: Bytes) -> Bytes {
     if super::gateway_caller::promises_envelopes(&ctx.config) {
-        super::gateway_caller::frame_self(ctx, target, payload)
+        super::gateway_caller::frame_self(ctx, target, kind, payload)
     } else {
         payload
     }

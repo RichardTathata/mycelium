@@ -5130,7 +5130,7 @@ async fn the_built_in_llm_provider_fails_closed_with_no_evaluator_like_every_oth
     let call = |kind: &'static str, app: &'static [u8]| {
         let a = Arc::clone(&a);
         async move {
-            let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, a.node_id(), "oidc:idp/alice", &[], bytes::Bytes::from_static(app)).unwrap();
+            let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, a.node_id(), kind, "oidc:idp/alice", &[], bytes::Bytes::from_static(app)).unwrap();
             let reply = crate::agent::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from(kind), framed, Duration::from_secs(10)).await.expect("a reply");
             String::from_utf8_lossy(&reply).into_owned()
         }
@@ -5205,7 +5205,7 @@ async fn every_receive_boundary_drops_a_replay_unanswered() {
     let twice = |kind: &'static str, app: &'static [u8]| {
         let a = Arc::clone(&a);
         async move {
-            let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, a.node_id(), "oidc:idp/alice", &[], bytes::Bytes::from_static(app)).unwrap();
+            let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, a.node_id(), kind, "oidc:idp/alice", &[], bytes::Bytes::from_static(app)).unwrap();
             let call = || crate::agent::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from(kind), framed.clone(), Duration::from_millis(800));
             (call().await.is_ok(), call().await.is_ok())
         }
@@ -5213,10 +5213,18 @@ async fn every_receive_boundary_drops_a_replay_unanswered() {
     let llm = twice("llm.invoke", br#"{"prompt":"review/echo","input":"x","context":{}}"#).await;
     let explain = twice(crate::agent::emergent::EXPLAIN_RPC_KIND, &[0u8; 8]).await;
     let served = twice("replay.serve", b"go").await;
-    // Refused for another reason than a replay, a call through the stream is answered with the reason and not handed on.
-    let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, a.node_id(), "oidc:idp/alice", &[], bytes::Bytes::from_static(b"go")).unwrap();
-    let unsigned = crate::agent::gateway_caller::without_envelope_fields(&framed, &["sig"]);
-    let refused = crate::agent::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from("replay.serve"), unsigned, Duration::from_secs(5)).await;
+    // Refused for another reason than a replay, a call is answered with the reason, and through the stream not handed on.
+    let refused = |kind: &'static str| {
+        let a = Arc::clone(&a);
+        async move {
+            let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, a.node_id(), kind, "oidc:idp/alice", &[], bytes::Bytes::from_static(b"go")).unwrap();
+            let unsigned = crate::agent::gateway_caller::without_envelope_fields(&framed, &["sig"]);
+            let answer = crate::agent::rpc::rpc_call_framed(&a.task_ctx, a.node_id().clone(), Arc::from(kind), unsigned, Duration::from_secs(5)).await;
+            let answer: serde_json::Value = answer.map(|b| serde_json::from_slice(&b).unwrap()).unwrap_or_default();
+            answer["reason"].as_str().map(str::to_string)
+        }
+    };
+    let refused = (refused("replay.serve").await, refused(crate::agent::emergent::EXPLAIN_RPC_KIND).await);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     let client = reqwest::Client::new();
@@ -5231,8 +5239,7 @@ async fn every_receive_boundary_drops_a_replay_unanswered() {
     let _ = std::fs::remove_dir_all(&cert_dir);
     assert_eq!(llm, (true, false), "REPLAY: llm.invoke answered the replay (first, replay)");
     assert_eq!(explain, (true, false), "REPLAY: the explain responder answered the replay (first, replay)");
-    let refused: serde_json::Value = serde_json::from_slice(&refused.expect("UNANSWERED: the serve stream refused a call and said nothing")).unwrap();
-    assert_eq!(refused["reason"], "unsigned", "{refused}");
+    assert_eq!(refused, (Some("unsigned".into()), Some("unsigned".into())), "UNANSWERED: the serve stream, the explain responder");
     assert_eq!(served, (false, false), "REPLAY: the serve stream answered the replay (nobody answers the first here)");
     assert_eq!(streamed, 1, "REPLAY: the serve stream handed the same envelope on twice");
     assert_eq!(stats["caller_envelopes_replayed"], 3, "{stats}");
@@ -5249,8 +5256,8 @@ async fn every_receive_boundary_drops_a_replay_unanswered() {
 async fn a_caller_envelope_is_for_one_provider_and_one_fleet() {
     use crate::agent::gateway_caller::{frame_with_context, without_envelope_fields};
     let (a, b, c, nb, nc, dir) = three_signed_nodes("one-provider", false).await;
-    let framed = frame_with_context(&a.task_ctx, &nb, "oidc:idp/alice", &[], bytes::Bytes::from_static(b"go")).unwrap();
-    let framed_again = frame_with_context(&a.task_ctx, &nb, "oidc:idp/alice", &[], bytes::Bytes::from_static(b"go")).unwrap();
+    let framed = frame_with_context(&a.task_ctx, &nb, "k", "oidc:idp/alice", &[], bytes::Bytes::from_static(b"go")).unwrap();
+    let framed_again = frame_with_context(&a.task_ctx, &nb, "k", "oidc:idp/alice", &[], bytes::Bytes::from_static(b"go")).unwrap();
     let at = |x: &GossipAgent, to: &NodeId, f: bytes::Bytes| {
         let mut buf = bytes::BytesMut::new();
         bytes::BufMut::put_u64_le(&mut buf, 42);
@@ -5264,7 +5271,7 @@ async fn a_caller_envelope_is_for_one_provider_and_one_fleet() {
     let at_b = at(&b, &nb, framed.clone());
     let again = at(&b, &nb, framed.clone());
     let elsewhere = at(&c, &nc, framed.clone());
-    let fleet = |b: [u8; 32]| crate::agent::gateway_caller::resigned_in(&framed_again, a.task_ctx.tls.get().unwrap(), mycelium_core::sig::FleetId::from_bytes(b).unwrap());
+    let fleet = |b: [u8; 32]| crate::agent::gateway_caller::resigned_in(&framed_again, "k", a.task_ctx.tls.get().unwrap(), mycelium_core::sig::FleetId::from_bytes(b).unwrap());
     let other_fleet = at(&b, &nb, fleet([7; 32]));
     let same_fleet = at(&b, &nb, fleet(*a.task_ctx.tls.get().unwrap().fleet().as_bytes()));
     let no_target = at(&c, &nc, without_envelope_fields(&framed, &["o"]));
@@ -19085,7 +19092,7 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
     // provider half of the client's mandate, which the gateway's refusal otherwise keeps from being reached.
     let client_envelope = move || async move {
         let framed = crate::agent::gateway_caller::frame_with_context_and_mandate(
-            &c.agent.task_ctx, &c.me, C7_CALLER, &[], Bytes::from(text.as_bytes().to_vec()),
+            &c.agent.task_ctx, &c.me, "skill.invoke", C7_CALLER, &[], Bytes::from(text.as_bytes().to_vec()),
             Some(&client_mandate("skill.invoke", &c.skill(), skill_args)), Some(&c.skill()),
         ).expect("fits");
         as_text(crate::agent::rpc::rpc_call_framed(&c.agent.task_ctx, c.me.clone(), Arc::from("skill.invoke"), framed, Duration::from_secs(5)).await)

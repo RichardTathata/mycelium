@@ -706,7 +706,7 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
                         if signed.is_some() {
                             stats.resigned.fetch_add(1, Ordering::Relaxed);
                         }
-                        let framed = super::rpc::frame_own(ctx, &target, payload.clone());
+                        let framed = super::rpc::frame_own(ctx, &target, CANCEL_RPC_KIND, payload.clone());
                         signed = Some((now_ms, framed.clone()));
                         framed
                     }
