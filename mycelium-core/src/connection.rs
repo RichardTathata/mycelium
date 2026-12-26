@@ -430,8 +430,7 @@ fn stored(ctx: &CoreCtx, key: &str) -> Option<Bytes> {
 ///
 /// Only when it can matter, and once: the store holds exactly these bytes (a delete marker or a later record may have won),
 /// the key is not trusted yet, and these bytes were not judged before under the same roots. **Only the node the record
-/// names is judged.** So a member that sends one record over and over costs this node the certificate's chain check, which
-/// lets the frame in at all, and a hash for each copy.
+/// names is judged.** So a member that sends one record over and over costs this node a hash or two for each copy.
 #[cfg(feature = "tls")]
 fn judge_applied_record(ctx: &CoreCtx, (node, key): &(NodeId, [u8; 32]), path: &str, record: &[u8]) {
     let Some(tls) = ctx.tls.get() else { return };

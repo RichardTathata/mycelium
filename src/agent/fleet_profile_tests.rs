@@ -502,7 +502,7 @@ async fn a_frame_refused_before_its_signer_is_trusted_is_taken_when_it_comes_aga
         send(write.clone());
         tokio::time::sleep(Duration::from_millis(300)).await;
         let marked = a.task_ctx.seen.contains(nonce);
-        let record = mycelium_core::tls::issue_node_cert_for_key(&dir.join("tls"), &ix, vk, 0).unwrap();
+        let record = crate::test_util::certified(&dir.join("tls"), &ix, vk);
         let mut r = crate::framing::make_gossip_update_stamped(&ix, 1, super::revocation::cert_record_key(&ix, &vk).into(), record.into(), false, b.task_ctx.hlc.tick());
         r.sender = ix.id_hash();
         send(mycelium_core::codec::wire_to_bytes(&crate::framing::WireMessage::Data(r)));
