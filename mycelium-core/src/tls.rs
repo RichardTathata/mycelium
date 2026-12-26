@@ -2626,6 +2626,24 @@ mod imp {
         Ok(super::CommitmentPins { pins, offered })
     }
 
+    /// Whether an issue may write to `path`: nothing is there, or what `read` takes for an earlier issue's file. Replacing
+    /// that is the caller's to ask for; a file this cannot read as one is somebody's, and is kept.
+    fn replaceable(path: &Path, read: impl Fn(&[u8]) -> Result<(), String>) -> Result<(), GossipError> {
+        let why = match fs::read(path).map(zeroize::Zeroizing::new) {
+            Ok(bytes) => match read(&bytes) {
+                Ok(()) => return Ok(()),
+                Err(why) => why,
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => format!("it cannot be read: {e}"),
+        };
+        Err(GossipError::InvalidField { field: "tls", reason: format!("TLS: {path:?} is not written over: {why}. Issue into a new directory") })
+    }
+
+    fn a_certificate(bytes: &[u8]) -> Result<(), String> {
+        pem_cert_to_der(&String::from_utf8_lossy(bytes)).map(drop).map_err(|e| e.to_string())
+    }
+
     /// **Issue a node certificate off-node** (`id.ca_key_off_node`, plan §8). Runs where the CA key
     /// is — an operator's workstation, a signing host — never on the node: loads the existing CA
     /// from `ca_dir` (never mints one), generates a fresh Ed25519 identity for `node_id`, signs its
@@ -2643,19 +2661,9 @@ mod imp {
         let sanitized = node_id.as_str().replace([':', '.'], "_");
         let cert_path = out_dir.join(format!("{sanitized}.cert.pem"));
         let key_path = out_dir.join(format!("{sanitized}.key.pem"));
-        // Replacing a 3.0 key and its certificate is the caller's to ask for; a file this cannot read as one is kept.
-        let kept = |path: &Path, why: String| err(format!("TLS: {path:?} is not written over: {why}. Issue into a new directory"));
-        match fs::read(&key_path).map(zeroize::Zeroizing::new) {
-            Ok(bytes) => drop(PairKey::parse(&bytes).map_err(|why| kept(&key_path, why.to_string()))?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(kept(&key_path, format!("it cannot be read: {e}"))),
-        }
-        match fs::read_to_string(&cert_path) {
-            Ok(pem) => drop(pem_cert_to_der(&pem).map_err(|why| kept(&cert_path, why.to_string()))?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(kept(&cert_path, format!("it cannot be read: {e}"))),
-        }
-        write_public(&cert_path, cert_der_to_pem(node_cert_der.as_ref()).as_bytes()).map_err(|e| err(format!("TLS: write {cert_path:?}: {e}")))?;
+        replaceable(&key_path, |b| PairKey::parse(b).map(drop).map_err(|why| why.to_string()))?;
+        replaceable(&cert_path, a_certificate)?;
+        write_whole(&cert_path, cert_der_to_pem(node_cert_der.as_ref()).as_bytes(), write_public).map_err(|e| err(format!("TLS: write {cert_path:?}: {e}")))?;
         save_node_key(&key, &key_path)?;
         Ok((cert_path, key_path))
     }
@@ -2869,20 +2877,22 @@ mod imp {
         PairKey::generate().map_err(|e| GossipError::InvalidField { field: "tls", reason: format!("TLS: generate a key: {e}") })
     }
 
-    /// Whole under a temporary name, then renamed: a rotation replaces the node's only identity key, and a crash part-way
-    /// through the write would otherwise leave neither the old key nor the new one.
     fn save_node_key(key: &PairKey, path: &Path) -> Result<(), GossipError> {
         let err = |e: String| GossipError::InvalidField { field: "tls", reason: format!("TLS: write key {path:?}: {e}") };
+        write_whole(path, key.to_pem().map_err(err)?.as_bytes(), write_private).map_err(|e| err(e.to_string()))
+    }
+
+    /// Write `path` whole, by `write` under a temporary name and then a rename: a rotation replaces the node's only
+    /// identity key, and a crash part-way through the write would otherwise leave neither the old file nor the new one.
+    fn write_whole(path: &Path, contents: &[u8], write: fn(&Path, &[u8]) -> std::io::Result<()>) -> std::io::Result<()> {
         let mut tmp = path.as_os_str().to_owned();
         tmp.push(format!(".tmp-{}", std::process::id()));
         let tmp = std::path::PathBuf::from(tmp);
-        let pem = key.to_pem().map_err(err)?;
-        write_private(&tmp, pem.as_bytes())
+        write(&tmp, contents)
             .and_then(|()| fs::File::open(&tmp)?.sync_all())
             .and_then(|()| fs::rename(&tmp, path))
-            .map_err(|e| {
+            .inspect_err(|_| {
                 let _ = fs::remove_file(&tmp);
-                err(e.to_string())
             })
     }
 
@@ -3267,9 +3277,14 @@ mod imp {
             key_pem.push('\n');
         }
         key_pem.push_str("-----END PRIVATE KEY-----\n");
-        write_public(&cert_path, cert_der_to_pem(cert_der.as_ref()).as_bytes()).map_err(|e| err(format!("TLS: write {cert_path:?}: {e}")))?;
-        write_private(&key_path, key_pem.as_bytes()).map_err(|e| err(format!("TLS: write {key_path:?}: {e}")))?;
-        write_public(&about_path, format!("{about:#}\n").as_bytes()).map_err(|e| err(format!("TLS: write {about_path:?}: {e}")))?;
+        replaceable(&cert_path, a_certificate)?;
+        // A client's key is one Ed25519 block in every version (`key_file`), so any private key here is an issue's.
+        replaceable(&key_path, |b| if b.starts_with(b"-----BEGIN PRIVATE KEY-----") { Ok(()) } else { Err("it is not a private key".into()) })?;
+        replaceable(&about_path, |b| serde_json::from_slice::<serde_json::Value>(b).ok().filter(|v| v["schema"] == super::CLIENT_FILE_SCHEMA)
+            .map(drop).ok_or_else(|| "it is not a client's file".into()))?;
+        write_whole(&cert_path, cert_der_to_pem(cert_der.as_ref()).as_bytes(), write_public).map_err(|e| err(format!("TLS: write {cert_path:?}: {e}")))?;
+        write_whole(&key_path, key_pem.as_bytes(), write_private).map_err(|e| err(format!("TLS: write {key_path:?}: {e}")))?;
+        write_whole(&about_path, format!("{about:#}\n").as_bytes(), write_public).map_err(|e| err(format!("TLS: write {about_path:?}: {e}")))?;
         Ok((cert_path, key_path))
     }
 
@@ -3373,7 +3388,8 @@ mod imp {
         let cert_der = consent_cert_under(issuer, name, &point, grade, &ca_cert_der, &ca_key.issuer, super::issuance_after(0))?;
         create_private_dir(out_dir).map_err(|e| err(format!("TLS: create {out_dir:?}: {e}")))?;
         let cert_path = out_dir.join(format!("consent-{issuer}-{name}.cert.pem"));
-        write_public(&cert_path, cert_der_to_pem(cert_der.as_ref()).as_bytes()).map_err(|e| err(format!("TLS: write {cert_path:?}: {e}")))?;
+        replaceable(&cert_path, a_certificate)?;
+        write_whole(&cert_path, cert_der_to_pem(cert_der.as_ref()).as_bytes(), write_public).map_err(|e| err(format!("TLS: write {cert_path:?}: {e}")))?;
         Ok(cert_path)
     }
 

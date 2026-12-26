@@ -169,6 +169,19 @@ fn issuing_again_keeps_a_file_it_cannot_read() {
         std::fs::write(file, was).unwrap();
     }
     assert!(tls::issue_node_cert(&ca, &id(), &out).is_ok(), "plant: over its own files it issues");
+
+    let client = || tls::issue_client_cert(&ca, "fleet", "svc", &out).map_err(|e| e.to_string());
+    let (cert, key) = client().unwrap();
+    for file in [&key, &cert, &out.join("client-fleet-svc.json")] {
+        let was = std::fs::read(file).unwrap();
+        std::fs::write(file, b"an operator's notes").unwrap();
+        let before = files(&out);
+        let issued = client();
+        assert_eq!(files(&out), before, "{file:?} REPLACED");
+        assert!(issued.is_err_and(|e| e.contains("not written over")));
+        std::fs::write(file, was).unwrap();
+    }
+    assert!(client().is_ok(), "plant: over its own files it issues");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
