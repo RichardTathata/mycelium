@@ -65,6 +65,33 @@ which forgets; and *absent there, so completed*, which is false after a loss.
   decoder does, from outside the crate: `#[non_exhaustive]` without a constructor shuts a companion out and no test inside
   the crate can see it.
 
+## The log
+
+`log.rs` has the format and the rules in its module doc; `store.rs` joins it to the ledger; `disk.rs` is the few operations
+it asks of a disk.
+
+- **A mark tells a crash from damage.** After a sync the log writes how far it reached. Damage behind the last mark is what
+  a power loss leaves, and is cut: nobody was told that it was synced. Damage before it is a fault: every whole record is
+  taken, the file is kept as `damaged-…`, and the store is told that its history is incomplete until `made_whole`. Without
+  the mark the two look alike, and a store would either drop good records silently or refuse to start after a power cut.
+- **A record's checksum covers its place:** fleet, store, file number and offset. A length that was hit is seen as damage and
+  not as the end of the file, and a record of another file or place never counts. A checksum sees faults, not forgery.
+- **Written, then held; never the lock while writing.** An advance or a completion marks its item, is written with the lock
+  released, and is applied after. In between the ledger can only have gone up, so applying is right whatever happened. The
+  mark keeps two callers from both being told that they finished one item.
+- **After a failed sync no append is taken until a rewrite.** The kernel may have dropped the pages, and would call the next
+  sync a success. The same for a write that could not be taken back, and for a rename that failed: it may have been done.
+- **The log is rewritten from itself, not from memory.** A change may be written and not yet held. The copy runs while
+  appends go on and catches up; appends wait only for the last at most 8 MiB, two syncs and a rename. If they come faster
+  than it copies, it gives up and nothing has changed.
+- **The head names the fleet.** `LogConfig::fleet` is 32 bytes. A file of another fleet, or one with a fleet where none is
+  configured, and the reverse, is refused as `LogError::OtherFleet` with both ids, and nothing is changed. With a damaged
+  head the records say it: none of another fleet's holds.
+- **The format allows several files, and this version writes one.** Reading starts at the newest file that says it is a base
+  and goes on through the numbers; a missing number is damage.
+- **No fallback where the file is damaged while it is open:** a rewrite that meets damage fails and says so, and the log
+  grows until the store is opened again, which takes what is whole.
+
 ## What it costs
 
 Measured at 1,000,000 items in a release build, with an entry of the fields a tuple-space item has: 197 bytes without the payload; about 50 bytes for a
@@ -73,11 +100,17 @@ fingerprints for a pass over two equal stores, which is why the digest is compar
 
 ## Tests
 
+`log_tests.rs` runs a store on a simulated disk. A sync that did not happen leaves any subset of 512-byte sectors and of
+name changes behind. The power goes at every effect of a run, and again at every effect of the opening after it; each effect
+fails once, for a while and for good; a file is cut at every byte and has every bit turned. `tests/item_log_replay.rs`
+replays a recorded run with a failed rewrite in it.
+
+
 `src/item_ledger/tests.rs`. The plain rule (a map and the larger value) is written out beside the ledger and compared on
 20,000 random pairs of stores. `the_order_is_the_models_and_every_pair_merges_as_it_does` holds the ledger to the numbers
 the protocol's model uses. Each planted fault (one for each rule, 87) fails at least one test.
 `a_pass_keeps_its_promise_while_items_advance_and_finish_at_both_stores` works at both stores between any two steps of a
 pass; a test of two stores at rest cannot see what that one is for.
 
-**Not built here:** the log, leases, messages on the wire, roles. **Not protected against:** a member that sends false
+**Not built here:** leases, messages on the wire, roles. **Not protected against:** a member that sends false
 completions.

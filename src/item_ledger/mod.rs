@@ -4,8 +4,8 @@
 //!
 //! `mycelium-tuple-space` and `mycelium-blackboard` each hold items on one primary and its mirrors. This module is the
 //! part they will share: the name of an item ([`ItemId`], [`ItemRef`]), what a store knows of it ([`Ledger`]), the pages by
-//! which two stores compare ([`Pass`]), and the order of a lane ([`Lane`]). It opens no file, sends nothing and holds no
-//! lock: a companion does that around it.
+//! which two stores compare ([`Pass`]), the order of a lane ([`Lane`]), the log ([`Log`]) and the two of them changed
+//! together ([`Store`]). It sends nothing: a companion does that around it.
 //!
 //! # One value for each item
 //!
@@ -46,15 +46,23 @@
 //! completion is refused only where it cannot be true or would be remembered for nothing ([`Judge`]). [`Ledger::digest`]
 //! tells two honest stores apart and is not a commitment.
 
+mod crc;
+mod disk;
 mod id;
 mod lane;
 mod ledger;
+mod log;
 mod page;
+mod store;
 
+#[cfg(test)]
+mod log_tests;
 #[cfg(test)]
 mod tests;
 
 pub use id::{FAR_AHEAD_MS, IdParseError, IdSource, ItemId, ItemRef, LAST_COUNTER, Term};
 pub use lane::{Lane, Offer, Ticket};
 pub use ledger::{Admitted, Applied, Body, Change, Conflict, DONE_RUNS_WARN, Fingerprint, Judge, Ledger, Run, Standing, TERMS_KNOWN, Value};
+pub use log::{Cut, History, Log, LogConfig, LogError, Opened, Rewritten, Stored, TooLong, put_part, take_part};
 pub use page::{Ack, Answer, Ask, ENTRY_BYTES, LARGEST_BODY, Limits, PAGE_ENTRIES, PageError, Pass, Received, Step, Unconfirmed};
+pub use store::{Maintained, Opening, Store, StoreError, Taken};

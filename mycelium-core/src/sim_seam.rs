@@ -1800,6 +1800,32 @@ fn settle(res: std::io::Result<()>, verdict: Result<(), String>) -> std::io::Res
     }
 }
 
+/// One storage effect of code that blocks (a companion's log, called off the runtime): `effect` performs it, `name` is the
+/// file's stream and `request` what is asked of it, as the async functions here record them.
+#[cfg(not(feature = "sim"))]
+#[inline]
+pub fn fs_blocking(_name: &str, _op: &str, _request: &[u8], _sync: bool, effect: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    effect()
+}
+
+/// One blocking storage effect, through the kernel: a recorded failure is an effect that does not happen in a replay.
+#[cfg(feature = "sim")]
+pub fn fs_blocking(name: &str, op: &str, request: &[u8], sync: bool, effect: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    if let Some(decided) = installed::planned_fs(name, op, request, sync) {
+        return match decided {
+            Ok(()) => {
+                let res = effect();
+                assert!(res.is_ok(), "replay diverged at {name}/{op}: the recording succeeded, the replay got {res:?}");
+                Ok(())
+            }
+            Err(e) => Err(std::io::Error::other(e)),
+        };
+    }
+    let res = effect();
+    let verdict = installed::kernel_fs(name, op, request, sync, res.is_ok(), &res.as_ref().err().map(|e| e.to_string()).unwrap_or_default());
+    settle(res, verdict)
+}
+
 /// `sync_data` on a file.
 #[cfg(not(feature = "sim"))]
 #[inline]

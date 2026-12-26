@@ -212,6 +212,8 @@ pub struct Ledger<B> {
     done: BTreeMap<ItemId, (u32, u32)>,
     /// Term → its runs in `done`.
     terms: BTreeMap<Term, u32>,
+    /// The content of the live items, in bytes.
+    bytes: u64,
     digest: u128,
     runs_alarm: Alarm,
     terms_alarm: Alarm,
@@ -219,7 +221,7 @@ pub struct Ledger<B> {
 
 impl<B> Default for Ledger<B> {
     fn default() -> Self {
-        Ledger { live: BTreeMap::new(), done: BTreeMap::new(), terms: BTreeMap::new(), digest: 0, runs_alarm: Alarm::at(DONE_RUNS_WARN), terms_alarm: Alarm::at(TERMS_KNOWN) }
+        Ledger { live: BTreeMap::new(), done: BTreeMap::new(), terms: BTreeMap::new(), bytes: 0, digest: 0, runs_alarm: Alarm::at(DONE_RUNS_WARN), terms_alarm: Alarm::at(TERMS_KNOWN) }
     }
 }
 
@@ -248,6 +250,11 @@ impl<B: Body> Ledger<B> {
 
     pub fn live_len(&self) -> usize {
         self.live.len()
+    }
+
+    /// The content of the live items, in bytes ([`Body::size`]).
+    pub fn live_bytes(&self) -> u64 {
+        self.bytes
     }
 
     /// Completed runs, in id order.
@@ -309,6 +316,7 @@ impl<B: Body> Ledger<B> {
         }
         self.remove_live(at.id);
         self.digest ^= mix(at.id, at.hop, 0, Some(print));
+        self.bytes += body.size() as u64;
         self.live.insert(at.id, Held { hop: at.hop, print, body });
         out.changed = true;
         out.ticket = Some(Ticket { at, print });
@@ -415,6 +423,7 @@ impl<B: Body> Ledger<B> {
     fn remove_live(&mut self, id: ItemId) {
         if let Some(h) = self.live.remove(&id) {
             self.digest ^= mix(id, h.hop, 0, Some(h.print));
+            self.bytes -= h.body.size() as u64;
         }
     }
 
