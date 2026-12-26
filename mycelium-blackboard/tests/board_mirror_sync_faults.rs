@@ -285,12 +285,13 @@ async fn a_fact_no_frame_can_carry_is_refused_or_named() {
         async move { ts.post(attrs, Bytes::from(vec![7; size])).await }
     };
     let Err(BlackboardError::FactTooLarge { size, limit }) = post(&a, huge).await else { panic!("not refused by size") };
-    assert!(size == huge && limit < mycelium::MAX_FRAME_BYTES);
+    let largest = limit - (size - huge); // what the attributes and the encoding leave
+    assert!(size > huge && size < huge + 100 && limit < mycelium::MAX_FRAME_BYTES);
     for n in [&a, &b] {
-        let refused = post(n, limit + 1).await;
-        assert!(matches!(refused, Err(BlackboardError::FactTooLarge { limit: l, .. }) if l == limit), "{refused:?}");
+        let refused = post(n, largest + 1).await;
+        assert!(matches!(refused, Err(BlackboardError::FactTooLarge { size, limit }) if size == limit + 1), "{refused:?}");
     }
-    post(&a, limit).await.expect("the largest is taken");
+    post(&a, largest).await.expect("the largest is taken");
     let c = Node::start(mycelium::test_util::alloc_port(), a.port, cfg("huge", BoardRole::Secondary, None)).await;
     assert!(eventually(Duration::from_secs(20), || lines_with("initial mirror sync drained", "ns=huge").len() == 2).await);
     // Well past the four probes that start a re-sync: the fact no mirror can hold is not a difference to repair.
@@ -298,6 +299,32 @@ async fn a_fact_no_frame_can_carry_is_refused_or_named() {
     assert_eq!((b.ts.mirror_digest_resyncs(), c.ts.mirror_digest_resyncs()), (0, 0));
     drop(b);
     assert_eq!(after_failover(a, &c).await, 4, "all but the one no frame can carry");
+}
+
+/// Attributes alone can be larger than a frame, each within its own limit: refused with an empty payload too, by the primary
+/// and from another node, and the error gives the whole fact's size. The mirror still holds all that was accepted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attributes_larger_than_a_frame_are_refused_whatever_the_payload() {
+    let (done, a, b) = first_sync("attributes", &[10], false, Duration::from_secs(20)).await;
+    assert!(done);
+    let attributes: BTreeMap<String, String> = (0..180).map(|i| (format!("k{i}"), "v".repeat(60_000))).collect();
+    let mut accepted = 1;
+    for n in [&a, &b] {
+        for payload in [&b""[..], b"x"] {
+            match n.ts.post(attributes.clone(), Bytes::from_static(payload)).await {
+                Ok(_) => accepted += 1,
+                Err(BlackboardError::FactTooLarge { size, limit }) => {
+                    assert!(size > 180 * 60_000 && limit < mycelium::MAX_FRAME_BYTES, "{size}, {limit}")
+                }
+                Err(e) => panic!("on {}: {e}", n.id()),
+            }
+        }
+    }
+    a.ts.post(BTreeMap::new(), Bytes::from_static(b"after")).await.unwrap();
+    accepted += 1;
+    tokio::time::sleep(Duration::from_secs(1)).await; // the replicate: a mirror's holdings have no reading to poll
+    let held = after_failover(a, &b).await;
+    assert_eq!((held, accepted), (2, 2), "held after the failover, and accepted");
 }
 
 /// Posts, claims and acks while the pages go over: the promoted mirror holds what the primary held, no less and no more.

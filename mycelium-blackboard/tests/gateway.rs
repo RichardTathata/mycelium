@@ -149,8 +149,9 @@ async fn a_fact_is_refused_at_the_frames_limit_and_not_before() {
     assert_eq!(status, 413, "{told}");
     let limit: usize = error.rsplit(' ').next().unwrap().parse().expect("the error ends with the limit");
     assert!(limit > 10_000_000 && limit < mycelium::MAX_FRAME_BYTES, "{error}");
+    let size: usize = error.split(' ').find_map(|w| w.parse().ok()).expect("the error gives the size");
     // The largest passes the size checks, and only then is there no primary to take it.
-    let (status, told) = post(kind(), limit).await;
+    let (status, told) = post(kind(), limit - (size - mycelium::MAX_FRAME_BYTES)).await;
     assert_eq!(status, 503, "{told}");
     let (status, told) = post(serde_json::json!({ "kind": "n".repeat(65_536) }), 0).await;
     assert_eq!(status, 400, "{told}");

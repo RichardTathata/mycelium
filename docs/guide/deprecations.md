@@ -12374,6 +12374,9 @@ replicated; one put over it still is not.
 
 **What you do.** Keep a large payload elsewhere, in the artifact store for example, and put a reference to it. Drop a
 `replay_chunk_bytes` above 5 MiB: it has no effect. Upgrade a namespace's nodes together.
+A board log written earlier that holds an attribute value over 65 535 bytes still opens, but that fact stops every mirror's
+sync: on the primary's own node, claim it by the attribute's name (`present`), ack it, and post it again with the value in the
+payload.
 
 **Will the compiler tell me?** **No**: the refusal is behaviour at run time, and both error types are `#[non_exhaustive]`.
 

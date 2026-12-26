@@ -49,8 +49,9 @@ a log is scanned whole for every 200 items sent, so the time that takes grows wi
   mirror joined. It gets such an item only from the primary's log at a promotion, if that node still answers. Raise the
   limit on the primary where larger items must survive it. An item completed into a larger one is replicated, whatever
   its size, and the blackboard replicates every fact.
-- **One item has a limit.** A payload takes at most a frame less 64 KiB (10 420 224 bytes), less its own encoding: a few
-  tens of bytes, with the stage and key, or the attributes. The error states the exact figure.
+- **One item has a limit:** a frame less 64 KiB (10 420 224 bytes), for the payload with its encoding: a few tens of
+  bytes, and the stage and key, or the attributes, which can pass it by themselves. The tuple space's error gives the
+  largest payload; the blackboard's gives the whole fact's size and the limit.
 - **Over it, the write is refused** when the space or board has a mirror, or when the writer is on another node:
   `TupleError::ItemTooLarge`, `BlackboardError::FactTooLarge`. The gateway answers 413 with that error; a request body over
   15 029 588 bytes, a frame in base64 and 1 MiB, gets the web server's 413, which names no limit. With no mirror, a writer on
@@ -64,7 +65,11 @@ a log is scanned whole for every 200 items sent, so the time that takes grows wi
 - **A failed sync is retried, counted and said once.** The mirror logs a WARN, `this mirror's sync from the primary
   failed`, naming the space or board, the primary and the reason, then stays quiet until a sync succeeds. **Until the first
   sync succeeds the mirror holds only what was replicated since it joined, and a promotion would serve only that.** Success is
-  the INFO line `join-time wal backfill drained` (tuple space) or `initial mirror sync drained` (blackboard).
+  the INFO line `join-time wal backfill drained` (tuple space) or `initial mirror sync drained` (blackboard). A sync that is
+  `still running` after three minutes is said once too.
+- **A promotion does not wait for all of an old primary that still answers.** It reads for at most 30 s, then promotes with what
+  is mirrored and logs a WARN that says so. The tuple space always reads the old primary's log; the blackboard reads its board
+  only when this mirror's own log had refused a fact.
 
 **Watch both counts, on each node since it started.** `mycelium_tuple_sync_failures_total` and
 `mycelium_blackboard_sync_failures_total` on the mirror, `mycelium_tuple_sync_oversized_total` and

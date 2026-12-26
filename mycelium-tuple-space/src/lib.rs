@@ -376,6 +376,8 @@ pub struct TupleSpace {
     /// Failed sync attempts, whether the current run of them has been warned of, and items passed over (#1180).
     sync_failures: AtomicU64,
     sync_failing: AtomicBool,
+    /// Whether a sync that runs long has been warned of since one last succeeded.
+    sync_slow: AtomicBool,
     oversized_items: AtomicU64,
     /// Set by `shutdown` before it takes the tasks, so an `init_store` racing it aborts the
     /// maintenance task it starts instead of leaving it to hold the store (and the WAL's lock).
@@ -407,6 +409,7 @@ impl TupleSpace {
             joining: parking_lot::Mutex::new(HashMap::new()),
             sync_failures: AtomicU64::new(0),
             sync_failing: AtomicBool::new(false),
+            sync_slow: AtomicBool::new(false),
             oversized_items: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
             mirror_gap: AtomicBool::new(false),
@@ -520,6 +523,25 @@ impl TupleSpace {
     /// its id and stage. Such an item is held by this node only.
     pub fn sync_oversized_items(&self) -> u64 {
         self.oversized_items.load(Ordering::Relaxed)
+    }
+
+    /// Run one sync, and say so if it is still running `after` that long: once, until a sync succeeds.
+    async fn watch_sync<T, E>(&self, primary: &NodeId, after: Duration, sync: impl Future<Output = Result<T, E>>) -> Result<T, E> {
+        let mut sync = std::pin::pin!(sync);
+        let outcome = match tokio::time::timeout(after, &mut sync).await {
+            Ok(outcome) => outcome,
+            Err(_) => {
+                if !self.sync_slow.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(ns = %self.cfg.namespace, %primary, "tuple-space: this mirror's sync from the primary is still running \
+                        after {} s; it may hold only part of the space until that ends (said once until one succeeds)", after.as_secs());
+                }
+                sync.await
+            }
+        };
+        if outcome.is_ok() {
+            self.sync_slow.store(false, Ordering::Relaxed);
+        }
+        outcome
     }
 
     fn note_sync(&self, primary: &NodeId, outcome: &Result<(), String>) {
@@ -852,7 +874,7 @@ impl TupleSpace {
                     else {
                         continue;
                     };
-                    let outcome = me.drive_wal_replay(primary.clone(), 0, 0).await;
+                    let outcome = me.watch_sync(&primary, SLOW_SYNC, me.drive_wal_replay(primary.clone(), 0, 0)).await;
                     if me.gate.is_closed() {
                         return; // promoted meanwhile: the replay path owned the catch-up
                     }
@@ -952,7 +974,7 @@ impl TupleSpace {
                             "tuple-space: no primary ever seen within the orphan grace — promoting"
                         );
                     }
-                    me.replay_from_old_primary().await;
+                    me.replay_from_old_primary(PROMOTION_REPLAY_LIMIT).await;
                     me.become_primary();
                     return;
                 }
@@ -1029,8 +1051,9 @@ impl TupleSpace {
 
     /// Best-effort catch-up from the (possibly dead) old primary's WAL,
     /// starting at the last heartbeat cursor. Unreachable primary → promote
-    /// with what live replication already delivered (at-least-once boundary).
-    async fn replay_from_old_primary(self: &Arc<Self>) {
+    /// with what live replication already delivered (at-least-once boundary); so does
+    /// one that lives and is not read to the end within `limit`.
+    async fn replay_from_old_primary(self: &Arc<Self>, limit: Duration) {
         let old_primary = {
             // The ad evaporated, so resolve won't return it — but the replay
             // RPC may still connect if the process is alive (graceful
@@ -1042,12 +1065,14 @@ impl TupleSpace {
         };
         let Some(target) = old_primary else { return };
         let (epoch, offset) = self.promotion_replay_cursor();
-        if self.drive_wal_replay(target, epoch, offset).await.is_ok() {
-            tracing::info!("tuple-space: wal replay drained before promotion");
-        } else {
-            tracing::warn!(
-                "tuple-space: old primary unreachable during replay; promoting with mirrored state"
-            );
+        let ns = &self.cfg.namespace;
+        match tokio::time::timeout(limit, self.drive_wal_replay(target.clone(), epoch, offset)).await {
+            Ok(Ok(())) => tracing::info!(%ns, "tuple-space: wal replay drained before promotion"),
+            Ok(Err(reason)) => tracing::warn!(%ns, old_primary = %target, %reason,
+                "tuple-space: old primary unreachable during replay; promoting with mirrored state"),
+            Err(_) => tracing::warn!(%ns, old_primary = %target,
+                "tuple-space: the old primary still answers, but its log was not read to the end within {} s; promoting with \
+                mirrored state", limit.as_secs()),
         }
     }
 
@@ -1740,6 +1765,13 @@ impl TupleSpace {
     }
 }
 
+/// How long a promotion reads the old primary's log: one that is written to faster than it is read has no end, and the
+/// space has no primary meanwhile.
+const PROMOTION_REPLAY_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long a sync runs before the mirror says so.
+const SLOW_SYNC: Duration = Duration::from_secs(180);
+
 /// How often one sync starts over because the primary compacted its log, before it counts as failed and waits a
 /// `cap_refresh`: a log compacted faster than it is read must not keep a mirror asking without a pause.
 const MAX_REPLAY_RESTARTS: u32 = 16;
@@ -1853,7 +1885,7 @@ mod wal_role_tests {
                 role: TupleRole::Secondary,
                 persist: true,
                 wal_path: path.clone(),
-                cap_refresh: Duration::from_millis(300),
+                cap_refresh: Duration::from_secs(10), // alone: at ten of these it promotes, and takes no more records
                 ..Default::default()
             },
         )
@@ -2092,6 +2124,105 @@ mod wal_role_tests {
         assert!(primary.mirrors().is_empty(), "a node that advertises primary is no mirror");
         mirror.shutdown().await;
         primary.shutdown().await;
+    }
+
+    /// The gate's other half: closing it waits for a record already being applied, which would otherwise land after this
+    /// node has accepted something under the same id.
+    #[test]
+    fn closing_the_gate_waits_for_what_is_being_applied() {
+        let (gate, closed) = (MirrorGate::default(), AtomicBool::new(false));
+        std::thread::scope(|threads| {
+            let inside = gate.enter().expect("open");
+            threads.spawn(|| {
+                gate.close();
+                closed.store(true, Ordering::SeqCst);
+            });
+            while !gate.is_closed() {
+                std::thread::yield_now();
+            }
+            assert!(gate.enter().is_none(), "nothing more gets in");
+            std::thread::sleep(Duration::from_millis(100));
+            let waited = !closed.load(Ordering::SeqCst);
+            drop(inside);
+            assert!(waited, "closed with a record still being applied");
+        });
+        assert!(closed.load(Ordering::SeqCst));
+    }
+
+    /// Counts the events of this thread that say a sync is still running.
+    struct StillRunning(Arc<AtomicU64>);
+    impl tracing::field::Visit for StillRunning {
+        fn record_debug(&mut self, _: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+            self.0.fetch_add(u64::from(format!("{v:?}").contains("still running")), Ordering::Relaxed);
+        }
+    }
+    impl tracing::Subscriber for StillRunning {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, e: &tracing::Event<'_>) {
+            e.record(&mut StillRunning(Arc::clone(&self.0)));
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// A sync that runs long is said once, however many attempts it takes, until one succeeds.
+    #[tokio::test]
+    async fn a_long_sync_is_said_once_an_episode() {
+        let ts = TupleSpace::new(agent().await, mirror_cfg("long", false, temp_wal("unused-long"))).await.unwrap();
+        let said = Arc::new(AtomicU64::new(0));
+        let _here = tracing::subscriber::set_default(StillRunning(Arc::clone(&said)));
+        let (primary, soon) = (NodeId::new("127.0.0.1", 9).unwrap(), Duration::from_millis(20));
+        let sync = |millis, outcome: Result<(), ()>| async move {
+            tokio::time::sleep(Duration::from_millis(millis)).await;
+            outcome
+        };
+        for (millis, outcome, expected) in [(0, Ok(()), 0), (60, Err(()), 1), (60, Err(()), 1), (60, Ok(()), 1), (60, Ok(()), 2)] {
+            assert_eq!(ts.watch_sync(&primary, soon, sync(millis, outcome)).await, outcome);
+            assert_eq!(said.load(Ordering::Relaxed), expected);
+        }
+        ts.shutdown().await;
+    }
+
+    /// An old primary that lives and is written to faster than it is read is never read to the end: the promotion gives up
+    /// at its limit and keeps what it has, or the space would have no primary.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_promotion_does_not_wait_for_a_log_that_keeps_growing() {
+        let a = agent().await;
+        let mut requests = a.service().rpc_rx(rpc::rpc_kind("growing", "wal_replay"));
+        let old = Arc::clone(&a);
+        let serving = tokio::spawn(async move {
+            let mut id = 1u64;
+            while let Some(req) = requests.recv().await {
+                let mut chunk = [&[0][..], &0u64.to_le_bytes(), &[0], &(id + 1).to_le_bytes()].concat();
+                Record::Put { id, stage: Arc::from("s"), payload: Bytes::new(), key: None }.encode(&mut chunk);
+                old.service().rpc_respond(&req, Bytes::from(chunk));
+                id += 1;
+            }
+        });
+        let mut cfg = mirror_cfg("growing", false, temp_wal("unused-growing"));
+        cfg.cap_refresh = Duration::from_secs(60);
+        let ts = TupleSpace::new(peer_of(&a).await, cfg).await.unwrap();
+        *ts.last_heartbeat_sender.lock() = Some(a.node_id().clone());
+        // A first request can be lost while the two connect, and is a failed replay, not an endless one.
+        let mut read = 0;
+        for _ in 0..5 {
+            let replay = ts.replay_from_old_primary(Duration::from_secs(2));
+            tokio::time::timeout(Duration::from_secs(12), replay).await.expect("the promotion goes on without the rest");
+            read = queued(&ts, "s");
+            if read > 0 {
+                break;
+            }
+        }
+        assert!(read > 0, "and keeps what was read");
+        serving.abort();
+        ts.shutdown().await;
     }
 
     /// A node that asked to sync counts as a mirror for two `cap_refresh`, and then only by its advertisement.
