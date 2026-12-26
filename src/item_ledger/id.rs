@@ -163,7 +163,7 @@ pub struct IdSource {
 }
 
 impl IdSource {
-    /// A source for a store that `node` opens, or begins to serve or fill: a new term, dated after `newest`, the newest one
+    /// A source for a store that `node` opens, or for a mirror that takes the role: a new term, dated after `newest`, the newest one
     /// the store knows ([`Ledger::newest_term`](super::Ledger::newest_term)), unless that one is more than half of
     /// [`FAR_AHEAD_MS`] ahead of the clock.
     pub fn open(node: &str, newest: Option<Term>) -> IdSource {
