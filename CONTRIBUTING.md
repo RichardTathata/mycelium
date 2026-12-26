@@ -178,7 +178,8 @@ A node speaks one version of the mesh's frames. When a frame's bytes may change,
 written at `WIRE_VERSION` in `mycelium-core/src/framing.rs`: read it first.
 
 1. Change `tests/fixtures/wire/generate.py`, which lays out every frame, datagram and consensus message without using
-   Mycelium's code, and run it. The encoding is not self-describing: a field's order and type are the format.
+   Mycelium's code, and run it. It prints the digest for `WIRE_DIGEST`, beside `WIRE_VERSION`. The encoding is not
+   self-describing: a field's order and type are the format.
 2. Change the code until the tests that read `tests/fixtures/wire/13.txt` pass:
    `cargo test -p mycelium-core --lib -- pinned_bytes` and `cargo test --lib -- pinned_bytes`.
 3. For a released version, add a refusal test for the one before, as `src/wire_refusal_tests.rs` is for 2.46.0.

@@ -121,7 +121,7 @@ git diff --stat <previous tag> -- tests/fixtures/wire/
 
 ```bash
 cargo build --bin mycelium
-scripts/test-wire-refusal.py --new target/debug/mycelium     # downloads 2.46.0, checks its digest, runs both
+scripts/test-wire-refusal.py --new target/debug/mycelium     # downloads 2.46.0 once, checks its digest, runs both
 ```
 
 It passes when each refuses the other, both releases still gossip among themselves, and no node holds a key or a record of

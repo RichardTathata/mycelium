@@ -117,3 +117,55 @@ async fn a_vote_from_another_fleet_is_refused_whatever_its_key_and_address() {
     p.shutdown().await;
     for dir in [dir_a, dir_b] { let _ = std::fs::remove_dir_all(dir); }
 }
+
+/// **A kept key is only a key that was read, never an answer about whom it speaks for.** One vote, signed once, is judged as
+/// its signer's keys change: refused before the key is trusted, taken after, refused once another key replaces it, taken when
+/// it is back, and refused for good once revoked. A vote of the new key is judged beside it. The keys
+/// `trusted_public_keys` gives are the same answer, for every record that is verified with them.
+#[tokio::test]
+async fn a_kept_key_follows_what_is_trusted_now() {
+    use crate::sig::{self, PublicKey, Suite};
+    let dir = fleet_dir("kept");
+    let p = node(alloc_port(), &dir, vec![]).await;
+    let ctx = &p.task_ctx;
+    let engine = crate::agent::electorate::engine(ctx);
+    let voter = NodeId::new("127.0.0.1", 1).unwrap();
+    let key = |seed: u8| ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+    let raw = |seed: u8| key(seed).verifying_key().to_bytes();
+    let vote = |seed: u8| {
+        let msg_bytes = encode_consensus_msg(&ConsensusMsg::VoteForValue {
+            slot: Arc::from("s"), ballot: 1, voter: voter.clone(), value_digest: [1; 32], locality: None,
+        });
+        let secret = sig::SecretKey::ed25519(&key(seed));
+        let signature = sig::sign(&sig::domain::CONSENSUS_MESSAGE, p.fleet_id().unwrap(), &secret, &msg_bytes).unwrap();
+        Bytes::from(mycelium_core::serde_fixint::to_vec(&SignedConsensusMsg { msg_bytes, signer: voter.clone(), signature }).unwrap())
+    };
+    let (first, second) = (vote(1), vote(2));
+    /// What changed, the keys with a certificate, the revoked ones, and those that count.
+    type Step = (&'static str, &'static [u8], &'static [u8], &'static [u8]);
+    let steps: [Step; 7] = [
+        ("before trust", &[], &[], &[]),
+        ("after trust", &[1], &[], &[1]),
+        ("a second key beside it", &[1, 2], &[], &[1, 2]),
+        ("replaced", &[2], &[], &[2]),
+        ("back", &[1, 2], &[], &[1, 2]),
+        ("revoked", &[1, 2], &[1], &[2]),
+        ("the last one revoked", &[1, 2], &[1, 2], &[]),
+    ];
+    for (step, anchored, revoked, counts) in steps {
+        let set = |seeds: &[u8]| seeds.iter().map(|s| raw(*s)).collect::<std::collections::HashSet<_>>();
+        ctx.key_standing.set(&voter, mycelium_core::removal::NodeStanding {
+            anchored: Some(set(anchored)), revoked: set(revoked), counted: Default::default(),
+        });
+        for again in 0..2 {
+            let taken = [(1, &first), (2, &second)].into_iter().filter(|(_, v)| engine.decode_verify_uncounted(v).is_some());
+            assert_eq!(taken.map(|(seed, _)| seed).collect::<Vec<u8>>(), counts, "{step}, read {again}: the votes taken");
+            let kept: std::collections::HashSet<PublicKey> = ctx.trusted_public_keys(&voter).into_iter().collect();
+            let want = counts.iter().map(|s| PublicKey::from_bytes(Suite::Ed25519, &raw(*s)).unwrap()).collect();
+            assert_eq!(kept, want, "{step}, read {again}: the keys");
+        }
+    }
+    assert!(ctx.trusted_public_keys(&NodeId::new("127.0.0.1", 2).unwrap()).is_empty(), "another node's");
+    p.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}

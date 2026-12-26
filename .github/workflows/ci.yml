@@ -795,6 +795,28 @@ jobs:
       # reconstructed by a neutral observer node (honest framing — provable-stopping, not global).
       - run: ./mycelium-guardrails/ci_smoke.sh
 
+  wire-refusal:
+    # One wire version is spoken: this build and the released 2.46.0 binary refuse each other, and neither holds anything of
+    # the other's. In-process, on captured bytes: `src/wire_refusal_tests.rs`. A job of its own because it downloads that
+    # release (its digest is pinned in the script): when GitHub cannot serve it, this job alone fails, and says so.
+    name: Wire refusal (a released 2.46.0 beside this build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 tests/fixtures/wire/generate.py --check
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/mycelium-releases
+          key: mycelium-2.46.0-linux-x86_64-9acee6410794a2301af276001056c79f01f9d688c5d3e7f6080e7fefce5a3514
+      - run: cargo build --bin mycelium --features cli,tls,compliance,llm
+      - run: python3 scripts/test-wire-refusal.py --new target/debug/mycelium
+
   scaffold:
     # X2 (docs/plans/adopter-surface.md): `mycelium init` writes a template the binary embeds from `templates/`;
     # this job is the proof that each template builds and runs as a project of its own. The Rust scaffold is
@@ -813,12 +835,6 @@ jobs:
         with:
           python-version: '3.12'
       - run: cargo build --bin mycelium --features cli,tls,compliance,llm
-      # One wire version is spoken: this build and the released 2.46.0 binary (downloaded, its digest checked) refuse each
-      # other, and neither holds anything of the other's. In-process, on captured bytes: `src/wire_refusal_tests.rs`.
-      - name: A 2.46.0 node and this one refuse each other
-        run: |
-          python3 tests/fixtures/wire/generate.py --check
-          python3 scripts/test-wire-refusal.py --new target/debug/mycelium
       - name: The tag init writes is this binary's version
         run: |
           set -euo pipefail

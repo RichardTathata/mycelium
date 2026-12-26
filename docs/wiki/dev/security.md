@@ -167,7 +167,8 @@ answer as `sys/identity-signed/V`, and be merged into V's key set through V's ow
 Now: an identity proof signs `mycelium.identity/proof/1 ‖ u32 len ‖ history`
 (`helpers::identity_proof_message`). A consensus message is signed in the envelope (`sig::domain::CONSENSUS_MESSAGE`,
 `ConsensusEngine::sign_payload`), so it is bound to the fleet and the key as well; its verifier takes the signer's trusted keys as
-`CoreCtx::trusted_public_keys`, each read once and kept (`sig::KeyCache`). `GossipAgent::sign_with_identity` signs what it is given, so its doc states the contract:
+`CoreCtx::trusted_public_keys`, each read once and kept (`sig::KeyCache`). What is kept is a key read, never an answer per
+node: who a key speaks for is asked again for every message (`a_kept_key_follows_what_is_trusted_now`). `GossipAgent::sign_with_identity` signs what it is given, so its doc states the contract:
 the caller owns the message's domain. Tests:
 `a_signed_consensus_answer_is_not_an_identity_proof`, `an_acceptor_answers_only_a_request_signed_as_a_consensus_message_of_its_fleet`,
 `a_bare_identity_proof_is_refused_now_the_window_is_closed`. Row F also tags **KV `SignedData`**

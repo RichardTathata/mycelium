@@ -731,7 +731,7 @@ pub async fn handle_connection(
         let msg: WireMessage = match crate::codec::decode_wire(&recv_buf) {
             Ok(m) => m,
             Err(e) => {
-                warn!("Malformed message from {}: {}", peer_addr, e);
+                task_ctx.transport_bounds.note_unreadable(crate::bounds::WireDoor::Frame, peer_addr, &e);
                 continue;
             }
         };

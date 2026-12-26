@@ -326,11 +326,17 @@ the door in `wire_version_refused_by_door`, and warns at most once a minute:
 
 ```
 WARN refused a peer of another wire version: the peer runs Mycelium 2.x or is not a Mycelium node; no 2.x node joins a 3.0
-fleet: stop it, and start it again on this release (0 more refused since the last warning) from=10.0.0.7:7946 door="frame" received=12 spoken=13
+fleet: stop it, and start it on 3.0 with a certificate of the new CA and an empty data directory (docs/guide/deprecations.md
+§268, §276) (0 more refused since the last warning) from=10.0.0.7:7946 door="frame" received=12 spoken=13
 ```
 
 `from` is the address to look at. For a frame its port is the connection's, not the peer's own; for a datagram it is the
 peer's gossip port. The count climbs for as long as that node runs and is configured to reach this one.
+
+**If the versions agree and messages still cannot be read**, `GET /stats` `wire_unreadable` rises, by door in
+`wire_unreadable_by_door`, and the log names a peer at most once a minute. Compare `wire_digest` on the two nodes, on `/stats`
+or in the line `Gossip agent started`: two builds with different digests mean different bytes by one version, and need to be
+the same build. Equal digests leave a damaged or hand-made message.
 
 **Client-facing changes that are not wire changes** still need a plan. Since 2.14.0 a
 `POST /gateway/kv` without `value_b64` answers **400 and writes nothing** (it used to store an empty

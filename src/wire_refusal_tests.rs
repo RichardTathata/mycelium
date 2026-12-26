@@ -73,3 +73,40 @@ async fn a_2_46_nodes_frame_and_datagram_are_refused_counted_and_kept_nowhere() 
     a.shutdown().await;
     b.shutdown().await;
 }
+
+/// **The digest a node shows is its fixture's**, so a change of the wire's bytes shows as one.
+#[test]
+fn the_digest_is_the_pinned_bytes() {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(mycelium_core::wire_fixture::THIS_RELEASE.as_bytes());
+    let short: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+    assert_eq!(mycelium_core::framing::WIRE_DIGEST, short, "WIRE_DIGEST in mycelium-core/src/framing.rs");
+}
+
+/// **A frame and a datagram of this version that cannot be read are dropped and counted**, and the frame's connection goes on;
+/// `/stats` says which version and which bytes this build speaks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unreadable_frame_and_datagram_are_dropped_and_counted_by_door() {
+    let (a, http) = node(vec![]).await;
+    let addr = a.node_id().to_socket_addr();
+    let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    // A variant no message has, then a write on the same connection.
+    mycelium_core::framing::write_frame(&mut tcp, &[0xff; 20]).await.unwrap();
+    let mut write = mycelium_core::wire_fixture::read(mycelium_core::wire_fixture::THIS_RELEASE, "frame/data-tombstone").swap_remove(0).1;
+    let tombstone = 5 + 4 + 8 + 8 + 1; // the frame's header, the variant, nonce, sender and ttl
+    write[tombstone] = 0;
+    tcp.write_all(&write).await.unwrap();
+    let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    udp.send_to(&[mycelium_core::swim::SWIM_DATAGRAM_VERSION, 0xff, 0xff], addr).await.unwrap();
+    assert!(until(Duration::from_secs(10), || a.kv().get("cap/n/k").is_some()).await, "the connection was closed");
+    let mut seen = serde_json::Value::Null;
+    for _ in 0..200 {
+        seen = stats(http).await;
+        if seen["wire_unreadable"] == 2 { break; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(seen["wire_unreadable_by_door"], serde_json::json!({ "frame": 1, "datagram": 1 }), "{seen}");
+    assert_eq!((&seen["wire_unreadable"], &seen["wire_version_refused"]), (&2.into(), &0.into()), "{seen}");
+    assert_eq!((&seen["wire_version"], &seen["wire_digest"]), (&13.into(), &mycelium_core::framing::WIRE_DIGEST.into()), "{seen}");
+    a.shutdown().await;
+}

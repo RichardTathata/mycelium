@@ -104,7 +104,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   signed in the signing envelope as `consensus/message`, so one made in another fleet is refused, even by a node with the same
   key and the same address. A member can still send a genuine message of its own fleet again.
 - **Every frame, datagram and consensus message has its bytes pinned** (2026-12-26), in `tests/fixtures/wire/13.txt`, written by a
-  script that uses no Mycelium code. When they may change is written at `WIRE_VERSION`.
+  script that uses no Mycelium code. When they may change is written at `WIRE_VERSION`. A node shows a short digest of them,
+  `wire_digest`, in its start log and on `/stats`; a message of its own version it cannot read is counted (`wire_unreadable`, by
+  door; `gossip_wire_unreadable_total`) and logged at most once a minute.
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
   That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses
   them too, as `consent_key_envelope` (`deprecations.md` §267).

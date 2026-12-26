@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A released 2.46.0 node and this build refuse each other, and neither keeps nor passes on anything of the other's.
 
-    scripts/test-wire-refusal.py --new target/debug/mycelium                      # downloads and checks the 2.46.0 binary
+    scripts/test-wire-refusal.py --new target/debug/mycelium                      # downloads the 2.46.0 binary once
     scripts/test-wire-refusal.py --new target/debug/mycelium --old <path>         # uses that one
 
 Five nodes on this machine, without TLS (with it, the two are already refused at the handshake: a 3.0 fleet has another
@@ -13,6 +13,8 @@ since nobody told them of it.
 """
 import argparse
 import hashlib
+import http.client
+import io
 import json
 import os
 import platform
@@ -32,21 +34,58 @@ SHA256 = {
     'macos-aarch64': 'a24be01ff6347f95a4962f1e7a623c346fcd75d01993e0aedb1683c06975c4d7',
 }
 DEADLINE_S = 60
+DOWNLOAD_S, WAITS_S = 60, (5, 15, 30)
 
 
-def released(into: Path) -> Path:
+def untested(why):
+    """Ends the run, naming a failure that says nothing about the wire."""
+    sys.exit(f'could not download 2.46.0; the wire was not tested: {why}')
+
+
+def fetched(url: str) -> bytes:
+    """What `url` holds, tried once more after each wait in WAITS_S. Each try is over within DOWNLOAD_S."""
+    for wait in (*WAITS_S, None):
+        try:
+            end, parts = time.monotonic() + DOWNLOAD_S, []
+            with urllib.request.urlopen(url, timeout=20) as r:
+                while part := r.read(1 << 16):
+                    parts.append(part)
+                    if time.monotonic() > end:
+                        raise TimeoutError(f'not finished within {DOWNLOAD_S} s')
+                length = r.headers.get('content-length')
+            data = b''.join(parts)
+            if length and len(data) != int(length):
+                raise OSError(f'{len(data)} bytes of {length}')
+            return data
+        except (OSError, http.client.HTTPException) as e:
+            if wait is None:
+                untested(f'{url}: {e!r}')
+            print(f'download failed ({e!r}); again in {wait} s', file=sys.stderr)
+            time.sleep(wait)
+
+
+def released(into: Path, cache: Path) -> Path:
     system = {'Linux': 'linux', 'Darwin': 'macos'}.get(platform.system())
     machine = {'arm64': 'aarch64'}.get(platform.machine(), platform.machine())
     target = f'{system}-{machine}'
     if target not in SHA256:
         sys.exit(f'no 2.46.0 binary is pinned for {target}; pass --old')
-    name = f'mycelium-2.46.0-{target}'
-    with urllib.request.urlopen(f'{RELEASE}/{name}.tar.gz', timeout=120) as r:
-        data = r.read()
-    if hashlib.sha256(data).hexdigest() != SHA256[target]:
-        sys.exit(f'{name}.tar.gz is not the archive this script pins')
-    (into / 'old.tar.gz').write_bytes(data)
-    with tarfile.open(into / 'old.tar.gz') as tar:
+    name, want = f'mycelium-2.46.0-{target}', SHA256[target]
+    kept = cache / f'{want}.tar.gz'
+
+    def is_it(data):
+        return hashlib.sha256(data).hexdigest() == want
+    # The cache is only ever a shortcut: what it holds is checked as a download is.
+    data = kept.read_bytes() if kept.is_file() else b''
+    if not is_it(data):
+        data = fetched(f'{RELEASE}/{name}.tar.gz')
+        if not is_it(data):
+            untested(f'{name}.tar.gz is not the archive this script pins')
+        cache.mkdir(parents=True, exist_ok=True)
+        part = cache / f'{want}.{os.getpid()}'
+        part.write_bytes(data)
+        part.replace(kept)
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         tar.extract(f'{name}/mycelium', into, filter='data')
     return into / name / 'mycelium'
 
@@ -116,10 +155,11 @@ def main():
     args = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     args.add_argument('--new', required=True, help='this build')
     args.add_argument('--old', help='a 2.46.0 binary; without it the released one is downloaded')
+    args.add_argument('--cache', type=Path, default=Path.home() / '.cache/mycelium-releases', help='where the download is kept')
     args = args.parse_args()
     with tempfile.TemporaryDirectory(prefix='wire-refusal-') as tmp:
         tmp = Path(tmp)
-        old_binary = Path(args.old) if args.old else released(tmp)
+        old_binary = Path(args.old) if args.old else released(tmp, args.cache)
         version = subprocess.run([old_binary, '--version'], capture_output=True, text=True, check=True).stdout.strip()
         if version != 'mycelium 2.46.0':
             sys.exit(f'{old_binary} is {version!r}, not 2.46.0')

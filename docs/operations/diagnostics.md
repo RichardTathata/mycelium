@@ -293,9 +293,8 @@ alertable scalar, the snapshot field is the relational detail, and the diagnosis
   value; neither fabricates a commit. This is the common production failure (distinct from a
   *commit conflict*, which is the opposite — two commits, not zero).
 - **Read:** counter `mycelium_consensus_timeouts_total` by `reason`, which since 2.31.0 counts what **other**
-  acceptors answered on the last attempt — `no_voters` ⇒ **none did**: a **partition**, or, during a rolling
-  upgrade to 2.30.0, every acceptor still older (they ignore `Prepare`); `promise_short` ⇒ some promised,
-  too few (a partial partition, or part of the group not yet upgraded); `contended` ⇒ another proposer holds
+  acceptors answered on the last attempt — `no_voters` ⇒ **none did**: a **partition**; `promise_short` ⇒ some promised,
+  too few (a partial partition); `contended` ⇒ another proposer holds
   a higher ballot — contention, not failure; `blocked` ⇒ the slot's top acceptance is known only by digest (a
   record from before 2.30.0 — deprecations §21); `quorum_short` ⇒ members heard but **quorum not met**
   (overloaded members, or the quorum set is larger than live membership); `all_opaque` ⇒ every
