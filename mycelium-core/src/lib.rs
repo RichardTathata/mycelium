@@ -77,6 +77,9 @@ pub mod tls;
 // A plain comment, not `///`: an outer doc beside the module's `//!` docs makes rustdoc resolve their links here.
 #[cfg(feature = "tls")]
 pub mod consent_key;
+// The signing envelope: the one place that builds, signs and verifies `mycelium/sig/v3` bytes, and the registry of domains.
+#[cfg(feature = "tls")]
+pub mod sig;
 pub mod writer;
 /// Ed25519 golden vectors (`tests/fixtures/ed25519/vectors.json`): the ed25519-dalek 2 → 3 upgrade changed no byte.
 #[cfg(all(test, feature = "tls"))]

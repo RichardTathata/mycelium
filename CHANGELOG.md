@@ -58,10 +58,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The signing envelope** (2026-12-26): one form for a signature, whose signed bytes name the kind of record, the fleet
+  and the key, with a registry of the kinds (`mycelium::sig`, [`docs/reference/signatures.md`](docs/reference/signatures.md)).
+  An application signs its own data in it with `GossipAgent::sign_app` and checks it with `sig::verify_app`. **No record of
+  the substrate is signed in it yet**; each moves in a change of its own. The format has a pair of Ed25519 and ML-DSA-65
+  that verifies only when both halves do. CI refuses a new place that signs or verifies outside `sig.rs`
+  (`scripts/check-signature-sites.py`).
+
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
 
 ### Changed
 
+- **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
+  That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses
+  them too, as `consent_key_envelope` (`deprecations.md` §267).
 - **Certificates are issued with rcgen 0.14** (0.13.2 → 0.14.12, 2026-12-26). Nothing changes for a user, so there is no
   upgrade note: every certificate and CA key file is byte for byte what 0.13 wrote for the same key, serial and dates
   (pinned in `mycelium-core/tests/fixtures/certs/`), and certificates already issued stay valid.

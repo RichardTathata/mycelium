@@ -1,0 +1,179 @@
+{
+ "domain": "facts/field",
+ "suite": 1,
+ "scope_kind": 2,
+ "scope_id_hex": "d2a2a1aae77af447dec5429d34918e865b9864f391d1d8a52d81216b48a3d575",
+ "secret_hex": {
+  "ed25519": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+ },
+ "public_key": "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=",
+ "key_id_hex": "bb41f014be0254215990eb815379b861f2f17a7098f45e86ff06002e48152a6b",
+ "vectors": [
+  {
+   "payload_hex": "61207061796c6f6164206f662066616374732f6669656c6400ff0d0a",
+   "signed_bytes_hex": "6d7963656c69756d2f7369672f763300010b66616374732f6669656c6402d2a2a1aae77af447dec5429d34918e865b9864f391d1d8a52d81216b48a3d575bb41f014be0254215990eb815379b861f2f17a7098f45e86ff06002e48152a6b1c0000000000000061207061796c6f6164206f662066616374732f6669656c6400ff0d0a",
+   "signature": "AbtB8BS+AlQhzFIjluMC7Xy67c/WnWSPzCxk0Ld6lwH/IxPRK4+qvSsS6nxiCogCHsBYlL8xBQWSUKUTlUfIoUh8c5NgFiagDg=="
+  },
+  {
+   "payload_hex": "",
+   "signed_bytes_hex": "6d7963656c69756d2f7369672f763300010b66616374732f6669656c6402d2a2a1aae77af447dec5429d34918e865b9864f391d1d8a52d81216b48a3d575bb41f014be0254215990eb815379b861f2f17a7098f45e86ff06002e48152a6b0000000000000000",
+   "signature": "AbtB8BS+AlQhpN00yoYKhTaZshAuElyPQ+bpDwjycmIvRWei4NBBVfU8MVDLyjlULiJ08u55ZXFP3w0dMPfQ9WVVRUhINHNIDw=="
+  }
+ ],
+ "cases": [
+  {
+   "name": "another domain",
+   "domain": "facts/document",
+   "expect": "signature"
+  },
+  {
+   "name": "another payload",
+   "payload_hex": "ff",
+   "expect": "signature"
+  },
+  {
+   "name": "an unknown suite byte",
+   "carried": [
+    {
+     "hex": "00"
+    },
+    {
+     "at": 1,
+     "len": 72
+    }
+   ],
+   "expect": "suite_unknown"
+  },
+  {
+   "name": "another suite's byte",
+   "carried": [
+    {
+     "hex": "02"
+    },
+    {
+     "at": 1,
+     "len": 72
+    }
+   ],
+   "expect": "suite_unexpected"
+  },
+  {
+   "name": "a changed hint",
+   "carried": [
+    {
+     "at": 0,
+     "len": 8
+    },
+    {
+     "hex": "20"
+    },
+    {
+     "at": 9,
+     "len": 64
+    }
+   ],
+   "expect": "key_hint"
+  },
+  {
+   "name": "cut to its header",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    }
+   ],
+   "expect": "signature_length"
+  },
+  {
+   "name": "another fleet",
+   "scope_id_hex": "51e5785307b8c026ec1d0972b7657c735524dfcd0ef5c55fc135b374774f6db5",
+   "expect": "signature"
+  },
+  {
+   "name": "one bit of R",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    },
+    {
+     "hex": "cd"
+    },
+    {
+     "at": 10,
+     "len": 63
+    }
+   ],
+   "expect": "signature"
+  },
+  {
+   "name": "one bit of S",
+   "carried": [
+    {
+     "at": 0,
+     "len": 41
+    },
+    {
+     "hex": "13"
+    },
+    {
+     "at": 42,
+     "len": 31
+    }
+   ],
+   "expect": "signature"
+  },
+  {
+   "name": "a byte appended",
+   "carried": [
+    {
+     "at": 0,
+     "len": 73
+    },
+    {
+     "hex": "00"
+    }
+   ],
+   "expect": "signature_length"
+  },
+  {
+   "name": "S + L for S",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    },
+    {
+     "hex": "cc522396e302ed7cbaedcfd69d648fcc2c64d0b77a9701ff2313d12b8faabd2bffbd72bf24eb147696f58b6210ffe3a650a5139547c8a1487c7393601626a01e"
+    }
+   ],
+   "expect": "signature"
+  },
+  {
+   "name": "an R of small order",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    },
+    {
+     "hex": "0100000000000000000000000000000000000000000000000000000000000000008e3cd0135e2aad9287676073692a3acf5592f5b6dd3ed6250daa01d7d10106"
+    }
+   ],
+   "expect": "signature"
+  },
+  {
+   "name": "an R with a part of small order",
+   "carried": [
+    {
+     "at": 0,
+     "len": 9
+    },
+    {
+     "hex": "0db0b106a6c4d208e6affb2b3d3dc4cce5ed2705b09037378010234617f82ae4a2184831c68a8e4eca8eda56722dbfb8c98a8334ec3db90fbe7e3af91bf93e0a"
+    }
+   ],
+   "expect": "signature"
+  }
+ ]
+}

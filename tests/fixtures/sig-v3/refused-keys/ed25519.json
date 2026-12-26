@@ -1,0 +1,105 @@
+{
+ "accepted_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+ "refused": [
+  {
+   "name": "small order, 0",
+   "key_hex": "0100000000000000000000000000000000000000000000000000000000000000",
+   "expect": "small_order"
+  },
+  {
+   "name": "small order, 1",
+   "key_hex": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+   "expect": "small_order"
+  },
+  {
+   "name": "small order, 2",
+   "key_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+   "expect": "small_order"
+  },
+  {
+   "name": "small order, 3",
+   "key_hex": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+   "expect": "small_order"
+  },
+  {
+   "name": "small order, 4",
+   "key_hex": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+   "expect": "small_order"
+  },
+  {
+   "name": "small order, 5",
+   "key_hex": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+   "expect": "small_order"
+  },
+  {
+   "name": "small order, 6",
+   "key_hex": "0000000000000000000000000000000000000000000000000000000000000080",
+   "expect": "small_order"
+  },
+  {
+   "name": "small order, 7",
+   "key_hex": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+   "expect": "small_order"
+  },
+  {
+   "name": "y = p, which is 0",
+   "key_hex": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+   "expect": "encoding"
+  },
+  {
+   "name": "y = p + 1, which is 1",
+   "key_hex": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+   "expect": "encoding"
+  },
+  {
+   "name": "y = p + 3",
+   "key_hex": "f0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+   "expect": "encoding"
+  },
+  {
+   "name": "the identity with the sign bit",
+   "key_hex": "0100000000000000000000000000000000000000000000000000000000000080",
+   "expect": "encoding"
+  },
+  {
+   "name": "order 2 with the sign bit",
+   "key_hex": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "expect": "encoding"
+  },
+  {
+   "name": "the test key plus small order 1",
+   "key_hex": "c6e2cb790d0e8833a455b24cc304bf11cc0e2d0b6625c64663aa9ee64506188d",
+   "expect": "mixed_order"
+  },
+  {
+   "name": "the test key plus small order 2",
+   "key_hex": "b9387054811fe111cf7ca5de386a5fb12e6ebccbf18d6a5a7678bd8e044b9a38",
+   "expect": "mixed_order"
+  },
+  {
+   "name": "the test key plus small order 3",
+   "key_hex": "287f6bda7a57f4f2873f3bff5e5ea9c260a6a6343bdf37c7abcd346ed5904c11",
+   "expect": "mixed_order"
+  },
+  {
+   "name": "the test key plus small order 4",
+   "key_hex": "744aa9d17019ab06bf874eed175674586fe07ac5196a41281f1c6ef452fb699b",
+   "expect": "mixed_order"
+  },
+  {
+   "name": "the test key plus small order 5",
+   "key_hex": "271d3486f2f177cc5baa4db33cfb40ee33f1d2f499da39b99c556119baf9e772",
+   "expect": "mixed_order"
+  },
+  {
+   "name": "the test key plus small order 6",
+   "key_hex": "34c78fab7ee01eee30835a21c795a04ed19143340e7295a589874271fbb465c7",
+   "expect": "mixed_order"
+  },
+  {
+   "name": "the test key plus small order 7",
+   "key_hex": "c580942585a80b0d78c0c400a1a1563d9f5959cbc420c8385432cb912a6fb3ee",
+   "expect": "mixed_order"
+  }
+ ]
+}
