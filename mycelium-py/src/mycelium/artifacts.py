@@ -35,7 +35,7 @@ installs a reserved line either way (§235).
 A ``200``'s receipt carries the line (``key``, ``artifact``, ``signer``, ``kind``, ``provides``)
 and the write's local rungs: ``operation_id``, ``application`` (``applied`` or
 ``already_current``), ``local_durability`` (``on_disk``, ``buffered``, ``not_configured``,
-``failed``, with ``local_durability_error``) and ``queued_for_gossip``.
+``failed``, with ``local_durability_error``, ``unknown``, with ``local_durability_detail``) and ``queued_for_gossip``.
 
 Example::
 

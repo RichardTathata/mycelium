@@ -357,6 +357,9 @@ struct AppendTally {
     /// one numbered `fail_plus1 - 1`. `0` holds and fails nothing.
     #[cfg(test)]
     hold_plus1: AtomicU64,
+    /// Hold the append numbered `hold_settled_plus1 - 1` once the journal has acknowledged it, before it is settled.
+    #[cfg(test)]
+    hold_settled_plus1: AtomicU64,
     #[cfg(test)]
     gate: tokio::sync::Notify,
     #[cfg(test)]
@@ -657,9 +660,14 @@ pub(crate) struct IdentityLedger {
     cert_cache: papaya::HashMap<[u8; 32], (u64, u64, Option<CertFacts>)>,
     /// The fold runs one at a time, and answers tickets ([`fold_ticket`], [`refresh_answers`]).
     fold: super::single_flight::SingleFlight,
+    /// Held while one node's records are judged and its standing published ([`judge_under`]).
+    judging: std::sync::Mutex<()>,
     /// A test's plant, run at the start of every fold (the livelock test slows the fold with it).
     #[cfg(test)]
     pub(crate) fold_plant: arc_swap::ArcSwapOption<Box<dyn Fn() + Send + Sync>>,
+    /// A test's plant: this node's connections do not begin with its certificate record ([`own_certificate_frame`]).
+    #[cfg(test)]
+    pub(crate) withhold_record: std::sync::atomic::AtomicBool,
     /// Certificate records whose issuance was past `wall_now_ms` plus the skew bound when judged.
     pub(crate) cert_future: AtomicU64,
     /// Records skipped because a per-node or per-key cap was full.
@@ -941,6 +949,10 @@ impl IdentityLedger {
             let ok = j.append(bytes).await.map_err(|e| tracing::warn!(error = %e, "identity journal: an anchor append failed; the next fold tries again")).is_ok();
             #[cfg(test)]
             let ok = ok && settle.tally.fail_plus1.load(Ordering::Acquire) != seq + 1;
+            #[cfg(test)]
+            if settle.tally.hold_settled_plus1.load(Ordering::Acquire) == seq + 1 {
+                settle.tally.gate.notified().await;
+            }
             settle.finish(ok);
         });
     }
@@ -1577,6 +1589,65 @@ fn nodes_with_records(ctx: &TaskCtx) -> Vec<NodeId> {
     v
 }
 
+/// **Judge one node's records now**, on the calling thread: what a connection's reader asks for when it has applied a record
+/// of a node it did not trust, before it reads on. A change of roots meanwhile judges it again; the fold that change asks
+/// for judges it in any case.
+pub(crate) fn judge_node(ctx: &TaskCtx, node: &NodeId) {
+    #[cfg(test)]
+    if let Some(plant) = ctx.identity_ledger.fold_plant.load_full() {
+        plant();
+    }
+    let Some(tls) = ctx.tls.get() else { return };
+    for _ in 0..3 {
+        if judge_under(ctx, tls, node, tls.roots_generation()) {
+            return;
+        }
+    }
+}
+
+/// One node's fold under the roots generation `g0`, and its standing published; `false` when the roots changed. **One judging
+/// of a node at a time** ([`IdentityLedger::judging`]): a fleet-wide fold that read the store before a connection applied a
+/// record would otherwise publish over what that connection judged after it.
+fn judge_under(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, g0: u64) -> bool {
+    let ledger = &ctx.identity_ledger;
+    let _one = ledger.judging.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(folded) = fold_node(ctx, tls, node, g0) else { return false };
+    let mut now = HashSet::new();
+    for c in &folded.counted {
+        now.insert(c.parsed.signed.event.revoked_key);
+        if ledger.record_counted(node, &c.path, &c.bytes) {
+            tracing::warn!(%node, key = %hex32(&c.parsed.signed.event.revoked_key), "identity key revoked: it no longer verifies for this node");
+        }
+    }
+    // Journaled revocations were counted by this node before: they stay counted.
+    for (path, bytes) in ledger.journaled.pin().get(node).cloned().unwrap_or_default() {
+        if let Some(c) = candidate(node, &path, &bytes) {
+            now.insert(c.parsed.signed.event.revoked_key);
+        }
+    }
+    let counted = remember_counted(ledger, node, &now);
+    let mut revoked = counted.clone();
+    revoked.extend(folded.provisional.iter().map(|c| c.parsed.signed.event.revoked_key));
+    // A node whose kept anchors were all dropped keeps its (empty) entry, and has no trusted key: removing anchors
+    // never takes a node back to legacy (#796's review, must-address 7). Only a node never anchored here is legacy.
+    let anchored = if folded.anchors.is_empty() {
+        ledger.anchors_seen.pin().contains_key(node).then(HashSet::new)
+    } else if ledger.saturated.pin().contains(node) {
+        // Fail closed: the newest anchored key alone.
+        folded.anchors.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map(|(k, _)| [*k].into_iter().collect())
+    } else {
+        Some(folded.anchors.keys().copied().collect::<HashSet<_>>())
+    };
+    let standing = NodeStanding { anchored, revoked, counted };
+    if tls.roots_generation() != g0 {
+        return false;
+    }
+    if ctx.key_standing.get(node).as_deref() != Some(&standing) {
+        ctx.key_standing.set(node, standing);
+    }
+    true
+}
+
 /// Recompute every node's standing from the store, the carried certificates and the journal, and
 /// publish it to `CoreCtx::key_standing`; journal newly counted revocations. Single-flight: a call
 /// while one runs makes that one run again. Run by the identity watcher on any `sys/identity*`
@@ -1685,43 +1756,9 @@ fn refresh_once(ctx: &TaskCtx) -> bool {
     // node being folded merges nothing, no standing judged under the old roots is published, and the fold runs again.
     let g0 = tls.roots_generation();
     for node in nodes_with_records(ctx) {
-        let Some(folded) = fold_node(ctx, tls, &node, g0) else {
+        if !judge_under(ctx, tls, &node, g0) {
             ledger.fold.ask_again();
             return false;
-        };
-        let mut now = HashSet::new();
-        for c in &folded.counted {
-            now.insert(c.parsed.signed.event.revoked_key);
-            if ledger.record_counted(&node, &c.path, &c.bytes) {
-                tracing::warn!(%node, key = %hex32(&c.parsed.signed.event.revoked_key), "identity key revoked: it no longer verifies for this node");
-            }
-        }
-        // Journaled revocations were counted by this node before: they stay counted.
-        for (path, bytes) in ledger.journaled.pin().get(&node).cloned().unwrap_or_default() {
-            if let Some(c) = candidate(&node, &path, &bytes) {
-                now.insert(c.parsed.signed.event.revoked_key);
-            }
-        }
-        let counted = remember_counted(ledger, &node, &now);
-        let mut revoked = counted.clone();
-        revoked.extend(folded.provisional.iter().map(|c| c.parsed.signed.event.revoked_key));
-        // A node whose kept anchors were all dropped keeps its (empty) entry, and has no trusted key: removing anchors
-        // never takes a node back to legacy (#796's review, must-address 7). Only a node never anchored here is legacy.
-        let anchored = if folded.anchors.is_empty() {
-            ledger.anchors_seen.pin().contains_key(&node).then(HashSet::new)
-        } else if ledger.saturated.pin().contains(&node) {
-            // Fail closed: the newest anchored key alone.
-            folded.anchors.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map(|(k, _)| [*k].into_iter().collect())
-        } else {
-            Some(folded.anchors.keys().copied().collect::<HashSet<_>>())
-        };
-        let standing = NodeStanding { anchored, revoked, counted };
-        if tls.roots_generation() != g0 {
-            ledger.fold.ask_again();
-            return false;
-        }
-        if ctx.key_standing.get(&node).as_deref() != Some(&standing) {
-            ctx.key_standing.set(&node, standing);
         }
     }
     // The roots changed after the last node: nothing is marked judged, and the fold did not answer a ticket. It asks
@@ -1887,6 +1924,37 @@ pub(crate) fn publish_own_certificate(ctx: &TaskCtx, tls: &mycelium_core::tls::N
             ledger.own(ctx, p.to_string(), stored.to_vec());
         }
     }
+}
+
+/// **This node's own certificate record, as the first frame on each connection it makes** (`NodeTls::own_record`). A peer
+/// trusts this node's key by that record alone, never by the handshake, and a signed frame that came before it would be
+/// refused and not sent again: it would wait for the peer's next state pull, a window of
+/// `health_check_interval_secs × peer_eviction_intervals` (30 s at the defaults). The peer judges the record before it reads
+/// on (`connection::judge_noted_records`).
+///
+/// The frame is the store's own entry, unsigned as the record always leaves (it proves itself). It goes to that peer and no
+/// further, so a reconnect floods nothing, and under a nonce drawn from the operating system: a peer drops a frame whose
+/// nonce it has seen, so one a member could work out it could also use first.
+pub(crate) fn own_certificate_frame(ctx: &TaskCtx) -> Option<bytes::Bytes> {
+    #[cfg(test)]
+    if ctx.identity_ledger.withhold_record.load(Ordering::SeqCst) {
+        return None;
+    }
+    let tls = ctx.tls.get()?;
+    let path = cert_record_key(&ctx.node_id, &tls.verifying_key_bytes());
+    let (value, timestamp) = ctx.kv_state.store.pin().get(path.as_str()).and_then(|e| e.data.clone().map(|d| (d, e.timestamp)))?;
+    let nonce = mycelium_core::sim_seam::input("identity/own-record-nonce", "os_random_u64", || mycelium_core::sim_seam::os_random_u64().map(|n| n.to_string()).unwrap_or_default());
+    let update = crate::framing::GossipUpdate {
+        nonce: nonce.parse::<u64>().ok()?.max(1),
+        sender: ctx.node_id.id_hash(),
+        ttl: 1,
+        is_tombstone: false,
+        timestamp,
+        key: Arc::from(path),
+        value,
+    };
+    // signed-dispatch: allow (a certificate record proves itself, and leaves unsigned from every door)
+    Some(mycelium_core::codec::wire_to_bytes(&crate::framing::WireMessage::Data(update)))
 }
 
 /// At start: take up this node's own revocations — its v2 records, and each v1 record (at the old
@@ -2627,10 +2695,9 @@ mod tests {
 
     /// **#812's review F2: an append that settles after a compaction is not believed durable unless it is on disk.**
     /// K is kept and journaled, D is journaled and dropped (so the compaction has a record to remove). X is kept and
-    /// its append handed to the writer; before that append settles, X stops being kept and a compaction is queued
-    /// behind it. The writer appends X, then rewrites: X is in flight, so its frame is kept, and the settle that
-    /// follows — putting X on the journaled set — is true. Kept again, X is durable and on disk. (Current-thread
-    /// runtime: the order is the scheduler's.) The durable claim is asserted before the count of removed records, so
+    /// its append acknowledged; before that append settles (held there), X stops being kept and the journal is compacted.
+    /// X is in flight, so its frame is kept, and the settle that follows — putting X on the journaled set — is true. Kept
+    /// again, X is durable and on disk. The durable claim is asserted before the count of removed records, so
     /// it is the claim that fails. Seen failing first with the compaction not consulting the in-flight set: X was on
     /// the journaled set and the journal did not hold it.
     #[tokio::test]
@@ -2643,14 +2710,25 @@ mod tests {
         ledger.keep_raw_for_test(&n, key_of(1), &cert_of(1), false);
         let x = cert_of(2);
         ledger.keep_raw_for_test(&n, key_of(2), &x, true);
+        let held = ledger.appends_started_for_test();
+        ledger.anchor_tally.hold_settled_plus1.store(held + 1, Ordering::Release);
         ledger.journal_anchor(&n, &x);
-        let (l2, n2) = (Arc::clone(&ledger), n.clone());
-        let compaction = tokio::spawn(async move {
-            l2.keep_raw_for_test(&n2, key_of(2), &cert_of(2), false);
-            l2.compact_anchor_journal().await
-        });
-        let removed = tokio::time::timeout(std::time::Duration::from_secs(10), compaction).await.expect("bounded").unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(10), ledger.anchors_durable_for(&[(n.clone(), digest(&x))])).await.expect("bounded");
+        // On disk and not settled: what the rewrite finds.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !on_disk(&path, &x) {
+            assert!(std::time::Instant::now() < deadline, "X never reached the journal");
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        assert!(!ledger.anchor_journaled_for_test(&n, &x), "X settled before the compaction: nothing is tested");
+        ledger.keep_raw_for_test(&n, key_of(2), &x, false);
+        let removed = tokio::time::timeout(std::time::Duration::from_secs(10), ledger.compact_anchor_journal()).await.expect("bounded");
+        // Let X settle: the append task may reach its gate after a release, so release until it is through.
+        ledger.anchor_tally.hold_settled_plus1.store(0, Ordering::Release);
+        while in_set(&ledger.anchor_tally.inflight, &n, &digest(&x)) {
+            assert!(std::time::Instant::now() < deadline, "X never settled");
+            ledger.release_held_for_test();
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
         // The claim itself, first (#812's confirm round): believed durable only when the journal holds it.
         assert!(!ledger.anchor_journaled_for_test(&n, &x) || on_disk(&path, &x), "X is on the journaled set and the journal does not hold it");
         ledger.keep_raw_for_test(&n, key_of(2), &x, true);

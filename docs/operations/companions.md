@@ -107,7 +107,8 @@ cluster, and one stamped too far ahead of a node's own clock does not count ther
 does not elect itself, and a mirror does not promote, even if its primary has died. A primary that is already serving goes
 on, but other nodes may not find it. The log says at ERROR, once a minute, `the cluster's clock runs ahead of this node's`,
 with `ahead_secs`. **Correct the clock**, which may be this node's (behind) or any peer's (ahead). The namespace has a
-primary again once real time has caught up with the wrong stamps: after a clock was 5 minutes ahead, about 5 minutes.
+primary again once real time has caught up with the wrong stamps: after a clock was 5 minutes ahead, about 5 minutes. **The exception:** a node whose own clock is more than 5 minutes ahead (`max_clock_drift_ms`) sees no other node's
+advertisement and its own looks right to it: it may lead beside a living primary, and neither counts the other.
 
 **How you see it.** Each primary looks for another every `cap_refresh`. One counts when its advertisement is refreshed after
 it was first seen, so the last advertisement of a node that died does not. The primary then logs an error that names both
@@ -578,8 +579,6 @@ operator's, not the integrator's:
   (the paths you passed to `open`), never gossiped; they go in the backup set beside `auto_cert_dir`
   ([deployment.md § Backup & restore](deployment.md#backup--restore)).
 
-**What it rests on:** the member signing path's strength is `require_identity_proofs`
-([cert-rotation.md § Authenticated identity](cert-rotation.md)), **default on** since post-360 row S;
-with it explicitly off another member can inject a key into a node's set, and first sighting is
-trust-on-first-use either way. Dev chapter: [guide 23](../guide/23-knowledge.md).
+**What it rests on:** the member signing path's keys are the ones the fleet CA certified for that member
+([cert-rotation.md § Authenticated identity](cert-rotation.md#authenticated-identity--whose-key-a-node-trusts)). Dev chapter: [guide 23](../guide/23-knowledge.md).
 

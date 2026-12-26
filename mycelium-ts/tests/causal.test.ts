@@ -80,3 +80,9 @@ test("the take, claim and emit verbs carry the fields in _meta, and send no _met
     expect([name, "_meta" in lastBody]).toEqual([name, false]);
   }
 });
+
+test("a write whose log did not answer in time is unknown, with a detail and no error", async () => {
+  stub({ ok: true, operation_id: "op-3", local_durability: "unknown", local_durability_detail: "no answer yet" });
+  const r = await new MyceliumAgent("127.0.0.1", 1, 1000).set("k", Buffer.from("v"));
+  expect([r.localDurability, r.localDurabilityError, r.localDurabilityDetail]).toEqual(["unknown", null, "no answer yet"]);
+});

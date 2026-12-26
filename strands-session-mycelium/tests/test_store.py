@@ -169,6 +169,18 @@ def test_every_write_hands_back_the_sdks_receipt():
     assert [k for k, _ in seen] == gw.writes and len(seen) > 3
 
 
+@pytest.mark.parametrize("durability,says", [("failed", "could not make it durable"), ("unknown", "has not answered")])
+def test_a_write_not_known_to_be_on_disk_is_logged_as_what_it_is(durability, says, caplog):
+    with caplog.at_level("WARNING"):
+        manager(FakeGateway(durability=durability))
+    assert [says in r.getMessage() for r in caplog.records] == [True]
+
+
+def test_require_on_disk_refuses_an_unknown():
+    with pytest.raises(SessionException, match="local_durability='unknown'"):
+        manager(FakeGateway(durability="unknown"), require_on_disk=True)
+
+
 def test_require_on_disk_refuses_a_write_that_is_not():
     gw = FakeGateway(durability="not_configured")
     with pytest.raises(SessionException, match="not on disk"):

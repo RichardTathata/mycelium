@@ -12,9 +12,9 @@
 //! ordinary `tasks/send` on the partner's `/a2a`, with one addition: the request carries the
 //! [`FederatedCaller`] credential and its signature in the [`HEADER_FEDERATED_CALL`] header, as
 //! JSON ([`PresentedCall`]). The gateway's auth layer authenticates that header
-//! ([`FederationEdge::authenticate`] — signature, lifetime, expiry, skew) before the handler runs,
-//! and the handler authorises the export the body names ([`FederationEdge::authorize`] — the
-//! export binding and the policy grant) before it dispatches. Two steps because the header is read
+//! ([`FederationEdge::authenticate`] — signature, destination, lifetime, expiry, skew) before the
+//! handler runs, and the handler authorises the export the body names ([`FederationEdge::authorize`]
+//! — the export and body bindings and the policy grant) before it dispatches. Two steps because the header is read
 //! before the body; one credential because binding *what* to *who* is the whole point of PR 4.
 //!
 //! Discovery is the same shape with a reserved export: `GET /federation/catalog` carries a
@@ -27,18 +27,15 @@
 //! It carries no bytes into the gossip medium. Nothing here writes a KV key, joins a peer table,
 //! or answers anti-entropy — the two-mesh test in `lib_tests.rs` re-runs the PR 1 harness's
 //! `assert_never_merged` *after* a call has crossed, which is when those assertions stop being
-//! trivially true. The catalogue reply is not itself signed in this arm (the partner attributes it
-//! to the gateway it asked, per PR 3's *attributable observation*); the choreography of the release
-//! gate — lose a gateway, sever every link, change permissions mid-partition, reconnect — is the
-//! next arm, on top of this one.
+//! trivially true.
 
 use super::call::{
     verify_federated_call, verify_federated_credential, AcceptedCall, CallPolicy, CallRefusal,
     FederatedCaller,
 };
 use super::catalog::filtered_catalog;
-use super::{DomainId, DomainPolicy, TrustBundle};
-use base64::Engine as _;
+use super::{sign_as, DomainId, DomainPolicy, PartnerKeys, TrustBundle};
+use mycelium_core::sig::{self, SecretKey, Signature};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,8 +51,7 @@ pub const CATALOG_EXPORT: &str = "federation.catalog";
 /// The route the provider serves its filtered catalogue on.
 pub const CATALOG_PATH: &str = "/federation/catalog";
 
-/// Domain-separation tag for a signed [`CatalogReply`]. Distinct from the descriptor, policy and
-/// call tags, so a catalogue signature can never authenticate another object type.
+/// The first field of a [`CatalogReply`]'s canonical bytes: which layout they are.
 pub const TAG_CATALOG: &str = "mycelium.federation/catalog/1";
 
 /// The wall clock in milliseconds, through the replay seam. Federation deadlines are wall-clock by
@@ -86,12 +82,14 @@ fn bytes_of_hex(s: &str) -> Option<[u8; 32]> {
 
 /// A [`FederatedCaller`] and its signature, in the form that crosses the wire.
 ///
-/// The signature is the 64-byte Ed25519 signature over the credential's canonical bytes, standard
-/// base64. The credential fields are carried verbatim — the verifier rebuilds the canonical form
+/// The signature is [`mycelium_core::sig`]'s, made as `federation/call` over the credential's canonical
+/// bytes, in its base64 form. The credential fields are carried verbatim — the verifier rebuilds the canonical form
 /// from them, so a field changed in transit is a `BadSignature`, not a different call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresentedCall {
     pub origin: DomainId,
+    /// The domain the credential is made for ([`FederatedCaller::destination_domain`]).
+    pub destination: DomainId,
     pub principal: String,
     pub export: String,
     pub issued_at_ms: u64,
@@ -102,10 +100,8 @@ pub struct PresentedCall {
     /// **Hex, not base64**, so the header stays ASCII under this module's own content check, and
     /// so a malformed value is obvious rather than merely undecodable.
     ///
-    /// Omitted entirely when absent, so a credential from a partner that predates the binding is
-    /// byte-identical to what that partner already sends — the field is additive on the wire, and
-    /// an old verifier ignores it. See [`FederatedCaller::body_sha256`] for what its absence does
-    /// and does not guarantee.
+    /// Omitted when the request has no body, as the catalogue's has none. See
+    /// [`FederatedCaller::body_sha256`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_sha256: Option<String>,
 }
@@ -113,14 +109,19 @@ pub struct PresentedCall {
 impl PresentedCall {
     /// Sign `credential` with the origin domain's key.
     pub fn sign(credential: &FederatedCaller, key: &ed25519_dalek::SigningKey) -> Self {
-        let sig = mycelium_core::tls::sign_bytes(key, &credential.canonical_bytes());
+        Self::sign_with(credential, &SecretKey::ed25519(key))
+    }
+
+    /// [`Self::sign`], for a signer that keeps its key in the envelope's form.
+    pub(crate) fn sign_with(credential: &FederatedCaller, key: &SecretKey) -> Self {
         Self {
             origin: credential.origin_domain.clone(),
+            destination: credential.destination_domain.clone(),
             principal: credential.principal.clone(),
             export: credential.export.clone(),
             issued_at_ms: credential.issued_at_ms,
             expires_at_ms: credential.expires_at_ms,
-            signature: base64::engine::general_purpose::STANDARD.encode(sig),
+            signature: credential.sign_with(key).to_base64(),
             body_sha256: credential.body_sha256.as_ref().map(hex_of),
         }
     }
@@ -129,6 +130,7 @@ impl PresentedCall {
     pub fn credential(&self) -> FederatedCaller {
         FederatedCaller {
             origin_domain: self.origin.clone(),
+            destination_domain: self.destination.clone(),
             principal: self.principal.clone(),
             export: self.export.clone(),
             issued_at_ms: self.issued_at_ms,
@@ -142,11 +144,9 @@ impl PresentedCall {
         }
     }
 
-    /// The signature bytes. Undecodable base64 is a signature that cannot verify.
-    pub fn signature_bytes(&self) -> Result<Vec<u8>, CallRefusal> {
-        base64::engine::general_purpose::STANDARD
-            .decode(&self.signature)
-            .map_err(|_| CallRefusal::BadSignature)
+    /// The signature. One that cannot be read is one that cannot verify.
+    pub fn read_signature(&self) -> Result<Signature, CallRefusal> {
+        Signature::from_base64(&self.signature).map_err(|_| CallRefusal::BadSignature)
     }
 
     /// The header value: compact JSON. A domain id and a principal are ASCII by construction of
@@ -163,8 +163,18 @@ impl PresentedCall {
         if !raw.is_ascii() {
             return Err("federation credential header is not ASCII".to_string());
         }
-        let call = serde_json::from_str::<Self>(raw)
-            .map_err(|e| format!("federation credential header is malformed: {e}"))?;
+        let call = serde_json::from_str::<Self>(raw).map_err(|e| {
+            // The one malformed header with something to do about it: what 2.x sent, and still would.
+            let no_destination = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(raw)
+                .is_ok_and(|fields| fields.contains_key("origin") && !fields.contains_key("destination"));
+            if no_destination {
+                "the federation credential does not name the domain it is made for (`destination`), as a Mycelium \
+                 release before 3.0 did not: upgrade the calling domain to 3.0. Federated partners upgrade together"
+                    .to_string()
+            } else {
+                format!("federation credential header is malformed: {e}")
+            }
+        })?;
 
         // **The ASCII rule is about the credential's content, not its encoding.**
         //
@@ -179,7 +189,7 @@ impl PresentedCall {
         // re-emits the character **unescaped**, so a credential this node accepted it could not
         // itself re-parse, and a peer forwarding it would refuse what we had just allowed.
         //
-        // `origin` needs no check: `DomainId` is already restricted to `[a-z0-9.-]` at
+        // `origin` and `destination` need no check: `DomainId` is already restricted to `[a-z0-9.-]` at
         // construction, and its `Deserialize` routes through that constructor.
         //
         // Found by §12.6's `presented_call` fuzz target — the round-trip assertion, not the parse.
@@ -200,7 +210,7 @@ impl PresentedCall {
 
 /// What the catalogue route answers: this domain's identity, **whom the list was filtered for**,
 /// the policy revision that filtered it, when it was issued, and the exports that partner has
-/// been granted — signed under the domain's key when the edge has one (item 2 PR 10a).
+/// been granted — signed under the domain's key.
 ///
 /// The signature covers `for_partner`, so a reply issued to one partner cannot be replayed to
 /// another as its catalogue; and it covers `domain`, so a gateway cannot answer for a domain it
@@ -213,20 +223,21 @@ pub struct CatalogReply {
     pub policy_revision: u64,
     pub issued_at_ms: u64,
     pub exports: Vec<String>,
-    /// Standard base64 of the Ed25519 signature over [`canonical_bytes`](Self::canonical_bytes),
-    /// or `None` from an edge with no signing key.
+    /// The base64 form of a [`mycelium_core::sig`] signature, made as `federation/catalogue` over
+    /// [`canonical_bytes`](Self::canonical_bytes). `None` is a reply without one, which [`verify`](Self::verify) refuses
+    /// by name; every [`FederationEdge`] signs.
     #[serde(default)]
     pub signature: Option<String>,
 }
 
-/// Why a catalogue reply was not accepted by a client that requires a signed one.
+/// Why a client did not rely on a catalogue reply.
 ///
 /// `#[non_exhaustive]`: a later rung may find another way a reply is unacceptable, and a consumer
 /// that matched exhaustively would then fail to compile on an upgrade that only *added* a refusal.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatalogRefusal {
-    /// The reply carries no signature and the client requires one.
+    /// The reply carries no signature.
     Unsigned,
     /// The signature does not verify under the partner's key (or is not decodable).
     BadSignature,
@@ -234,6 +245,18 @@ pub enum CatalogRefusal {
     WrongDomain { expected: DomainId, got: DomainId },
     /// The reply was filtered for someone else.
     NotForUs { expected: DomainId, got: DomainId },
+    /// The reply is signed and genuine, and its issue time is not that of an answer to this request: before the client
+    /// asked or after the answer came, by more than the client's clock tolerance
+    /// ([`DEFAULT_SKEW_TOLERANCE`](super::call::DEFAULT_SKEW_TOLERANCE) unless set). A catalogue kept from another time,
+    /// or two clocks too far apart.
+    NotCurrent {
+        /// What the reply is dated.
+        issued_at_ms: u64,
+        /// This client's clock: when it asked, for a date before that, and when the answer came, for one after.
+        clock_ms: u64,
+        /// How far apart the client allows the two to be.
+        tolerance_ms: u64,
+    },
     /// The reply carries an **older** policy revision than one this client has already seen.
     ///
     /// `DomainPolicy::revision` is documented as monotonic — *a consumer that has seen a higher
@@ -263,10 +286,17 @@ impl std::fmt::Display for CatalogRefusal {
                 "catalogue offers policy revision {offered} but revision {seen} has already been \
                  accepted; a revision never goes backwards"
             ),
-            Self::Unsigned => write!(f, "catalogue is unsigned and a signed one is required"),
+            Self::Unsigned => write!(f, "catalogue is not signed, so nothing shows it is the partner's own"),
             Self::BadSignature => write!(f, "catalogue signature does not verify under the partner's key"),
             Self::WrongDomain { expected, got } => write!(f, "catalogue is for domain {got}, expected {expected}"),
             Self::NotForUs { expected, got } => write!(f, "catalogue was filtered for {got}, not for {expected}"),
+            Self::NotCurrent { issued_at_ms, clock_ms, tolerance_ms } => write!(
+                f,
+                "catalogue is dated {issued_at_ms}, {} ms {} this client's clock, which allows {tolerance_ms} ms: it answers \
+                 another request, or the two domains' clocks are too far apart",
+                issued_at_ms.abs_diff(*clock_ms),
+                if issued_at_ms < clock_ms { "behind" } else { "ahead of" }
+            ),
         }
     }
 }
@@ -274,8 +304,8 @@ impl std::fmt::Display for CatalogRefusal {
 impl std::error::Error for CatalogRefusal {}
 
 impl CatalogReply {
-    /// Length-prefixed, tagged, in field order — the same shape as the descriptor and policy
-    /// forms in the parent module, and for the same reason: we own both ends.
+    /// The payload the signature covers: length-prefixed, in field order, beginning with
+    /// [`TAG_CATALOG`] — the shape of the descriptor's in the parent module.
     pub fn canonical_bytes(&self) -> Vec<u8> {
         fn put_lp(out: &mut Vec<u8>, bytes: &[u8]) {
             out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
@@ -295,33 +325,58 @@ impl CatalogReply {
     }
 
     /// Sign under the domain's key.
-    pub fn signed(mut self, key: &ed25519_dalek::SigningKey) -> Self {
-        let sig = mycelium_core::tls::sign_bytes(key, &self.canonical_bytes());
-        self.signature = Some(base64::engine::general_purpose::STANDARD.encode(sig));
+    pub fn signed(self, key: &ed25519_dalek::SigningKey) -> Self {
+        self.signed_with(&SecretKey::ed25519(key))
+    }
+
+    /// [`Self::signed`], for a signer that keeps its key in the envelope's form.
+    pub(crate) fn signed_with(mut self, key: &SecretKey) -> Self {
+        self.signature = Some(sign_as(&sig::domain::FEDERATION_CATALOGUE, key, &self.canonical_bytes()).to_base64());
         self
     }
 
-    /// Is this the catalogue `partner` issued to `us`, signed under `partner_key`? Checks the
-    /// bindings before the signature so a refusal names the cheaper reason first.
-    pub fn verify(&self, partner: &DomainId, us: &DomainId, partner_key: &[u8; 32]) -> Result<(), CatalogRefusal> {
+    /// Was this issued between the asking and the answer, give or take `tolerance`? Only a verified reply's date means
+    /// anything.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn is_answer_to(&self, asked_at_ms: u64, answered_at_ms: u64, tolerance: std::time::Duration) -> Result<(), CatalogRefusal> {
+        let tolerance_ms = tolerance.as_millis() as u64;
+        let refused = |clock_ms| Err(CatalogRefusal::NotCurrent { issued_at_ms: self.issued_at_ms, clock_ms, tolerance_ms });
+        if self.issued_at_ms.saturating_add(tolerance_ms) < asked_at_ms {
+            return refused(asked_at_ms);
+        }
+        if self.issued_at_ms > answered_at_ms.saturating_add(tolerance_ms) {
+            return refused(answered_at_ms);
+        }
+        Ok(())
+    }
+
+    /// Is this the catalogue `partner` issued to `us`, signed under a key `trust` accepts for it at `now_ms`: the current
+    /// one, or a retiring one inside its window, as for a call? Checks the bindings before the signature so a refusal
+    /// names the cheaper reason first.
+    pub fn verify(&self, partner: &DomainId, us: &DomainId, trust: &PartnerKeys, now_ms: u64) -> Result<(), CatalogRefusal> {
         if &self.domain != partner {
             return Err(CatalogRefusal::WrongDomain { expected: partner.clone(), got: self.domain.clone() });
         }
         if &self.for_partner != us {
             return Err(CatalogRefusal::NotForUs { expected: us.clone(), got: self.for_partner.clone() });
         }
-        let Some(sig) = &self.signature else { return Err(CatalogRefusal::Unsigned) };
-        let sig = base64::engine::general_purpose::STANDARD.decode(sig).map_err(|_| CatalogRefusal::BadSignature)?;
-        if !mycelium_core::tls::verify_bytes(partner_key, &self.canonical_bytes(), &sig) {
-            return Err(CatalogRefusal::BadSignature);
-        }
-        Ok(())
+        let Some(signature) = &self.signature else { return Err(CatalogRefusal::Unsigned) };
+        let signature = Signature::from_base64(signature).map_err(|_| CatalogRefusal::BadSignature)?;
+        trust
+            .verify(&sig::domain::FEDERATION_CATALOGUE, partner, now_ms, &self.canonical_bytes(), &signature)
+            .map_err(|_| CatalogRefusal::BadSignature)
+    }
+}
+
+fn warn_if_of_another_domain(edge: &DomainId, policy: &DomainPolicy) {
+    if policy.domain != *edge {
+        tracing::warn!(%edge, policy = %policy.domain, "federation: the edge's policy is of another domain; partners must make credentials for the edge's name");
     }
 }
 
 struct EdgeTrust {
     policy: DomainPolicy,
-    bundle: TrustBundle,
+    partners: PartnerKeys,
 }
 
 /// The provider side of the federation edge: this domain's identity, what it exports, whom it
@@ -336,9 +391,8 @@ pub struct FederationEdge {
     exports: Vec<String>,
     call_policy: CallPolicy,
     /// The domain's signing key — the one whose public half partners hold in their trust bundles
-    /// (the descriptor's `public_key`). Present: catalogue replies are signed. Absent: unsigned,
-    /// which a partner that requires signatures refuses.
-    signing_key: Option<ed25519_dalek::SigningKey>,
+    /// (the descriptor's `public_key`). It signs every catalogue reply.
+    signing_key: SecretKey,
     /// Lock-order row 38: leaf, µs read on every federated request, never held across an await.
     trust: RwLock<EdgeTrust>,
     /// In-flight calls per partner (item 2, the Phase-C audit's last finding). Empty and untouched
@@ -367,6 +421,8 @@ pub struct FederationEdge {
     /// Credentials refused as [`CallRefusal::AlreadyAnswered`] — a refused call presented again with
     /// the same credential, not counted as a replay. `GET /stats` `federation_credentials_already_answered`.
     already_answered: AtomicU64,
+    /// Credentials refused as [`CallRefusal::WrongDestination`]. `GET /stats` `federation_wrong_destination_refused`.
+    wrong_destination: AtomicU64,
 }
 
 /// How many credentials one partner's replay window keeps by default: an entry stays for its
@@ -420,7 +476,7 @@ impl ReplayWindow {
     }
 }
 
-/// A credential claimed at this gateway ([`FederationEdge::claim`]).
+/// A credential claimed at this gateway ([`FederationEdge::authorize_and_claim`]).
 ///
 /// **Any answer spends it.** [`Self::spend`] it once the call is dispatched, and a second
 /// presentation is [`CallRefusal::Replayed`]; dropped unspent — a refusal before the dispatch, or an
@@ -501,25 +557,33 @@ impl Drop for PartnerSlot {
 }
 
 impl FederationEdge {
+    /// `domain` is the name partners must make their credentials for: one made for any other is refused. A `policy` that
+    /// names another domain is logged: one of the two is a mistake, and `domain` is the one that decides.
+    ///
+    /// `signing_key` is the domain's, whose public half its partners were given: it signs the catalogues this edge
+    /// answers with. There is no edge without one, because no partner relies on an unsigned catalogue.
     pub fn new(
         domain: DomainId,
+        signing_key: ed25519_dalek::SigningKey,
         exports: impl IntoIterator<Item = impl Into<String>>,
         policy: DomainPolicy,
         bundle: TrustBundle,
         call_policy: CallPolicy,
     ) -> Self {
+        warn_if_of_another_domain(&domain, &policy);
         Self {
             domain,
             exports: exports.into_iter().map(Into::into).collect(),
             call_policy,
-            signing_key: None,
-            trust: RwLock::new(EdgeTrust { policy, bundle }),
+            signing_key: SecretKey::ed25519(&signing_key),
+            trust: RwLock::new(EdgeTrust { policy, partners: PartnerKeys::read(bundle) }),
             in_flight: Mutex::new(HashMap::new()),
             replay: Mutex::new(HashMap::new()),
             replay_limit: REPLAY_WINDOW_PER_PARTNER,
             replays_refused: AtomicU64::new(0),
             replays_undecidable: AtomicU64::new(0),
             already_answered: AtomicU64::new(0),
+            wrong_destination: AtomicU64::new(0),
         }
     }
 
@@ -531,18 +595,6 @@ impl FederationEdge {
     pub fn with_replay_window_per_partner(mut self, limit: usize) -> Self {
         self.replay_limit = limit.max(1);
         self
-    }
-
-    /// Sign catalogue replies under the domain's key (item 2 PR 10a). Partners verify against the
-    /// public key their trust bundle holds for this domain.
-    pub fn with_signing_key(mut self, key: ed25519_dalek::SigningKey) -> Self {
-        self.signing_key = Some(key);
-        self
-    }
-
-    /// Does this edge sign its catalogue replies?
-    pub fn signs_catalogue(&self) -> bool {
-        self.signing_key.is_some()
     }
 
     pub fn domain(&self) -> &DomainId {
@@ -565,35 +617,46 @@ impl FederationEdge {
     /// Replace the policy. Takes effect on the next request; a call already authorised under the
     /// old revision carries that revision in its `AcceptedCall`.
     pub fn set_policy(&self, policy: DomainPolicy) {
+        warn_if_of_another_domain(&self.domain, &policy);
         self.trust.write().unwrap_or_else(|e| e.into_inner()).policy = policy;
     }
 
     /// Revoke a partner's identity. Every subsequent credential from it is `UnknownDomain`.
     pub fn revoke(&self, partner: &DomainId) {
-        self.trust.write().unwrap_or_else(|e| e.into_inner()).bundle.revoke(partner);
+        self.trust.write().unwrap_or_else(|e| e.into_inner()).partners.revoke(partner);
     }
 
-    /// Step one, at the auth layer: is this a partner we trust, speaking within a lifetime we
-    /// honour? Binds no export and consults no policy.
+    /// Step one, at the auth layer: is this a partner we trust, speaking to this domain, within a
+    /// lifetime we honour? Binds no export and consults no policy.
     pub fn authenticate(&self, presented: &PresentedCall, now_ms: u64) -> Result<FederatedCaller, CallRefusal> {
         let credential = presented.credential();
-        let signature = presented.signature_bytes()?;
-        let trust = self.trust.read().unwrap_or_else(|e| e.into_inner());
-        verify_federated_credential(&credential, &signature, &trust.bundle, &self.call_policy, now_ms)?;
+        let signature = presented.read_signature()?;
+        let verified = {
+            let trust = self.trust.read().unwrap_or_else(|e| e.into_inner());
+            verify_federated_credential(&credential, &signature, &self.domain, &trust.partners, &self.call_policy, now_ms)
+        };
+        self.count_misaddressed(verified)?;
         Ok(credential)
+    }
+
+    /// Count a credential made for another domain, and hand the outcome back.
+    fn count_misaddressed<T>(&self, outcome: Result<T, CallRefusal>) -> Result<T, CallRefusal> {
+        if matches!(outcome, Err(CallRefusal::WrongDestination { .. })) {
+            self.wrong_destination.fetch_add(1, Ordering::Relaxed);
+        }
+        outcome
     }
 
     /// Step two, at the handler: does the credential name `requested_export`, and does policy
     /// grant it? Re-runs the identity checks — they are cheap, and a handler must not have to
     /// trust that a layer ran before it.
-    /// `body` is the request payload **exactly as received**, before parsing. A credential that
-    /// binds a body is checked against these bytes; see [`FederatedCaller::body_sha256`] for why a
-    /// re-serialisation will not do.
+    /// `body` is the request payload **exactly as received**, before parsing. The credential must
+    /// bind these bytes; see [`FederatedCaller::digest_of`] for why a re-serialisation will not do.
     ///
     /// **Replay-blind.** This answers whether the credential may make the call, not whether it
     /// already has: the same credential authorises the same way every time it is presented. A door
-    /// that dispatches calls [`Self::authorize_and_claim`] instead, as `/a2a` does, or claims with
-    /// [`Self::claim`] itself; a door that only calls this serves a replay.
+    /// that dispatches calls [`Self::authorize_and_claim`] instead, as `/a2a` does; a door that only
+    /// calls this serves a replay.
     pub fn authorize(
         &self,
         presented: &PresentedCall,
@@ -608,18 +671,22 @@ impl FederationEdge {
             });
         }
         let credential = presented.credential();
-        let signature = presented.signature_bytes()?;
-        let trust = self.trust.read().unwrap_or_else(|e| e.into_inner());
-        verify_federated_call(
-            &credential,
-            &signature,
-            requested_export,
-            body,
-            &trust.bundle,
-            &trust.policy,
-            &self.call_policy,
-            now_ms,
-        )
+        let signature = presented.read_signature()?;
+        let outcome = {
+            let trust = self.trust.read().unwrap_or_else(|e| e.into_inner());
+            verify_federated_call(
+                &credential,
+                &signature,
+                &self.domain,
+                requested_export,
+                body,
+                &trust.partners,
+                &trust.policy,
+                &self.call_policy,
+                now_ms,
+            )
+        };
+        self.count_misaddressed(outcome)
     }
 
     /// Authorise `presented` for `requested_export` **and** claim it as served — the path a door
@@ -629,6 +696,10 @@ impl FederationEdge {
     /// it; dropped unspent — a refusal before anything reached a provider — the credential is spent
     /// all the same, and presented again it is refused as [`CallRefusal::AlreadyAnswered`] rather
     /// than counted as a replay. Any answer spends a credential.
+    ///
+    /// The memory behind it is this gateway's own: N gateways serve one credential up to N times, a restart forgets, and
+    /// past [`REPLAY_WINDOW_PER_PARTNER`] it refuses what it can no longer rule out
+    /// ([`CallRefusal::ReplayUndecidable`]).
     pub fn authorize_and_claim(
         self: &Arc<Self>,
         presented: &PresentedCall,
@@ -646,8 +717,7 @@ impl FederationEdge {
     /// does both).
     ///
     /// The key is the digest of the credential's signed bytes ([`FederatedCaller::canonical_bytes`]),
-    /// so it covers the principal, the export, both times and the body binding: the same credential
-    /// with the same body is refused, and so is the same *unbound* credential with any body. Not
+    /// so it covers the destination, the principal, the export, both times and the body binding. Not
     /// the signature, which a signer could vary over the same bytes. An honest
     /// [`FederationClient`](super::client::FederationClient) never presents one twice: each call's
     /// body carries a fresh random JSON-RPC `id` (the seam's `nonce` stream), so two calls — from
@@ -680,8 +750,9 @@ impl FederationEdge {
     ///   raises the floor for every principal of that partner: another's credential that expires
     ///   sooner is refused as undecidable until the floor passes.
     ///
-    /// Only credentials that verified reach this, so a forger cannot fill a window.
-    pub fn claim(self: &Arc<Self>, presented: &PresentedCall, now_ms: u64) -> Result<ReplayClaim, CallRefusal> {
+    /// **It verifies nothing.** [`Self::authorize_and_claim`], its one caller, has authorised the credential first, so a
+    /// forger cannot fill a window; that is why it is not public.
+    pub(crate) fn claim(self: &Arc<Self>, presented: &PresentedCall, now_ms: u64) -> Result<ReplayClaim, CallRefusal> {
         use sha2::{Digest, Sha256};
         let credential = presented.credential();
         let partner = credential.origin_domain.clone();
@@ -731,6 +802,12 @@ impl FederationEdge {
     /// credential, which is not counted as a replay.
     pub fn already_answered(&self) -> u64 {
         self.already_answered.load(Ordering::Relaxed)
+    }
+
+    /// Credentials refused since start because they were made for another domain
+    /// ([`CallRefusal::WrongDestination`]).
+    pub fn wrong_destination_refused(&self) -> u64 {
+        self.wrong_destination.load(Ordering::Relaxed)
     }
 
     /// How many served credentials `partner`'s window holds right now (tests, diagnostics).
@@ -793,10 +870,7 @@ impl FederationEdge {
             exports: filtered_catalog(&self.exports, &trust.policy, &credential.origin_domain),
             signature: None,
         };
-        Ok(match &self.signing_key {
-            Some(key) => reply.signed(key),
-            None => reply,
-        })
+        Ok(reply.signed_with(&self.signing_key))
     }
 }
 
@@ -817,7 +891,7 @@ mod tests {
         use super::PresentedCall;
 
         // `\u0809` is written here as an ASCII escape, exactly as a partner would send it.
-        let escaped = r#"{"origin":"partner.example","principal":"oidc:idp/al\u0809ice","export":"depot.read","issued_at_ms":0,"expires_at_ms":1,"signature":"AAAA"}"#;
+        let escaped = r#"{"origin":"partner.example","destination":"depot.example","principal":"oidc:idp/al\u0809ice","export":"depot.read","issued_at_ms":0,"expires_at_ms":1,"signature":"AAAA"}"#;
         assert!(escaped.is_ascii(), "the header itself is ASCII — that was the whole trap");
 
         let refused = PresentedCall::from_header_value(Some(escaped));
@@ -827,7 +901,7 @@ mod tests {
         );
 
         // And the honest case still works, encoding and content both ASCII.
-        let plain = r#"{"origin":"partner.example","principal":"oidc:idp/alice","export":"depot.read","issued_at_ms":0,"expires_at_ms":1,"signature":"AAAA"}"#;
+        let plain = r#"{"origin":"partner.example","destination":"depot.example","principal":"oidc:idp/alice","export":"depot.read","issued_at_ms":0,"expires_at_ms":1,"signature":"AAAA"}"#;
         let call = PresentedCall::from_header_value(Some(plain))
             .expect("a well-formed credential parses")
             .expect("present");
@@ -837,6 +911,19 @@ mod tests {
             again,
             "what this node emits, it must be able to read back",
         );
+    }
+
+    /// **What a 2.x partner sends is refused, and told what to do.** Its header has every other field and no
+    /// destination; a header malformed in another way is not called that.
+    #[test]
+    fn a_credential_without_a_destination_says_to_upgrade_the_caller() {
+        let old = r#"{"origin":"partner.example","principal":"p","export":"depot.read","issued_at_ms":0,"expires_at_ms":1,"signature":"AAAA"}"#;
+        let why = PresentedCall::from_header_value(Some(old)).unwrap_err();
+        assert!(why.contains("`destination`") && why.contains("upgrade the calling domain to 3.0"), "{why}");
+        for other in ["{", "[]", "{}", r#"{"origin":"partner.example","destination":"NOT A DOMAIN"}"#] {
+            let why = PresentedCall::from_header_value(Some(other)).unwrap_err();
+            assert!(why.contains("malformed") && !why.contains("upgrade"), "{other}: {why}");
+        }
     }
 
     use super::*;
@@ -852,6 +939,7 @@ mod tests {
         let beta = DomainId::new("beta.example").unwrap();
         FederationEdge::new(
             alpha.clone(),
+            keypair(8).0,
             ["invoice.submit", "invoice.status", "ledger.audit"],
             DomainPolicy { domain: alpha, revision: 3, grants: vec![(beta.clone(), "invoice.submit".into())] },
             TrustBundle::trusting([(beta, beta_key)]),
@@ -867,6 +955,7 @@ mod tests {
             &FederatedCaller {
                 body_sha256: Some(FederatedCaller::digest_of(TEST_BODY)),
                 origin_domain: DomainId::new("beta.example").unwrap(),
+                destination_domain: DomainId::new("alpha.example").unwrap(),
                 principal: "svc/billing".into(),
                 export: export.into(),
                 issued_at_ms: now,
@@ -890,6 +979,10 @@ mod tests {
         let mut tampered = back.clone();
         tampered.principal = "svc/other".into();
         assert_eq!(edge(vk).authenticate(&tampered, now + 1), Err(CallRefusal::BadSignature));
+        // A bare Ed25519 signature, which is what 2.x carried in this field, is no signature here.
+        let raw = Signature::from_base64(&back.signature).unwrap().to_bytes().split_off(9);
+        let bare = PresentedCall { signature: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, raw), ..back.clone() };
+        assert_eq!(edge(vk).authenticate(&bare, now + 1), Err(CallRefusal::BadSignature));
 
         assert_eq!(PresentedCall::from_header_value(None).unwrap(), None);
         assert!(PresentedCall::from_header_value(Some("{not json")).is_err(), "malformed is an error, never anonymous");
@@ -920,6 +1013,103 @@ mod tests {
         let cat = presented(&sk, CATALOG_EXPORT, now);
         assert!(matches!(e.authorize(&cat, CATALOG_EXPORT, TEST_BODY, now), Err(CallRefusal::WrongExport { .. })));
         assert!(matches!(e.authorize(&cat, "invoice.submit", TEST_BODY, now), Err(CallRefusal::WrongExport { .. })));
+    }
+
+    /// An edge and its policy name one domain. Where they differ, at the start or in a policy set later, the log says so.
+    #[test]
+    fn a_policy_of_another_domain_is_warned_about() {
+        let log = crate::test_util::Warnings::capture();
+        let (_, vk) = keypair(7);
+        let e = edge(vk);
+        assert_eq!(log.take(), Vec::<String>::new());
+        e.set_policy(DomainPolicy { domain: DomainId::new("alpha.example.").unwrap(), revision: 4, grants: vec![] });
+        let said = log.take();
+        assert!(said.iter().any(|w| w.contains("alpha.example.") && w.contains("another domain")), "{said:?}");
+        let policy = DomainPolicy { domain: DomainId::new("alhpa.example").unwrap(), revision: 1, grants: vec![] };
+        FederationEdge::new(DomainId::new("alpha.example").unwrap(), keypair(8).0, ["x"], policy, TrustBundle::default(), CallPolicy::default());
+        let said = log.take();
+        assert!(said.iter().any(|w| w.contains("alhpa.example") && w.contains("another domain")), "{said:?}");
+    }
+
+    /// **The test vector**: the layout's name, the answering domain, the partner, the policy revision, the issue time and
+    /// the exports in the issuer's order.
+    #[test]
+    fn the_catalogues_canonical_bytes_are_pinned() {
+        let reply = CatalogReply {
+            domain: DomainId::new("alpha.example").unwrap(),
+            for_partner: DomainId::new("beta.example").unwrap(),
+            policy_revision: 3,
+            issued_at_ms: 1_789_000_000_000,
+            exports: vec!["invoice.submit".into(), "invoice.status".into()],
+            signature: Some("not covered".into()),
+        };
+        let hex: String = reply.canonical_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            "1d000000\
+6d7963656c69756d2e66656465726174696f6e2f636174616c6f672f31\
+0d000000616c7068612e6578616d706c65\
+0c000000626574612e6578616d706c65\
+0300000000000000\
+00a2b588a0010000\
+02000000\
+0e000000696e766f6963652e7375626d6974\
+0e000000696e766f6963652e737461747573",
+            "a partner's client builds these bytes: a change is a break between domains, and gives `TAG_CATALOG` a new number"
+        );
+    }
+
+    /// **The bound, to the millisecond.** A catalogue may be dated as far before the asking, or after the answer, as the
+    /// client allows, and no further; between the two, however long the answer took. The refusal states the difference.
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn a_catalogue_is_dated_within_the_tolerance_of_its_request() {
+        let (asked, answered) = (1_789_000_000_000, 1_789_000_050_000); // an answer that took 50 s
+        let dated = |issued_at_ms, tolerance| CatalogReply {
+            domain: DomainId::new("alpha.example").unwrap(),
+            for_partner: DomainId::new("beta.example").unwrap(),
+            policy_revision: 1, issued_at_ms, exports: vec![], signature: None,
+        }.is_answer_to(asked, answered, std::time::Duration::from_secs(tolerance));
+        for good in [asked - 30_000, asked - 29_000, asked, asked + 25_000, answered, answered + 29_000, answered + 30_000] {
+            assert_eq!(dated(good, 30), Ok(()), "{good}");
+        }
+        for (bad, clock_ms, says) in [
+            (asked - 30_001, asked, "30001 ms behind"), (asked - 31_000, asked, "31000 ms behind"),
+            (answered + 30_001, answered, "30001 ms ahead of"), (answered + 31_000, answered, "31000 ms ahead of"),
+        ] {
+            let refusal = dated(bad, 30).unwrap_err();
+            assert_eq!(refusal, CatalogRefusal::NotCurrent { issued_at_ms: bad, clock_ms, tolerance_ms: 30_000 });
+            assert!(refusal.to_string().contains(says) && refusal.to_string().contains("allows 30000 ms"), "{refusal}");
+            assert_eq!(dated(bad, 59), Ok(()), "a client that allows more");
+        }
+    }
+
+    /// **Every door of the edge asks whom the credential is for**: the auth layer's, the handler's, the combined one and
+    /// the catalogue's. Each refusal is counted, and nothing enters the replay window.
+    #[test]
+    fn every_door_refuses_a_credential_made_for_another_domain() {
+        let (sk, vk) = keypair(7);
+        let e = Arc::new(edge(vk));
+        let now = 1_789_000_000_000;
+        let made_for = |to: &str, export: &str| {
+            let c = FederatedCaller { destination_domain: DomainId::new(to).unwrap(), ..presented(&sk, export, now).credential() };
+            PresentedCall::sign(&c, &sk)
+        };
+        let refusal = CallRefusal::WrongDestination {
+            made_for: DomainId::new("gamma.example").unwrap(),
+            this_domain: DomainId::new("alpha.example").unwrap(),
+        };
+        let call = made_for("gamma.example", "invoice.submit");
+        assert_eq!(e.authenticate(&call, now), Err(refusal.clone()));
+        assert_eq!(e.authorize(&call, "invoice.submit", TEST_BODY, now), Err(refusal.clone()));
+        assert_eq!(e.authorize_and_claim(&call, "invoice.submit", TEST_BODY, now).map(|_| ()), Err(refusal.clone()));
+        assert_eq!(e.catalog_for(&made_for("gamma.example", CATALOG_EXPORT), now), Err(refusal));
+        assert_eq!((e.wrong_destination_refused(), e.replay_entries_for(&DomainId::new("beta.example").unwrap())), (4, 0));
+
+        // The control: the same credential made for this domain passes the same doors.
+        assert!(e.authorize_and_claim(&made_for("alpha.example", "invoice.submit"), "invoice.submit", TEST_BODY, now).is_ok());
+        assert!(e.catalog_for(&made_for("alpha.example", CATALOG_EXPORT), now).is_ok());
+        assert_eq!(e.wrong_destination_refused(), 4);
     }
 
     /// The catalogue is filtered to the grant, needs the reserved export, and follows a policy
@@ -958,45 +1148,39 @@ mod tests {
 
     /// A signed catalogue verifies under the domain's key and is bound to the domain and the
     /// partner it was filtered for; a changed export, another partner, another domain and the
-    /// wrong key are each refused for their own reason; an unkeyed edge answers unsigned, which a
-    /// requiring client refuses as `Unsigned` (item 2 PR 10a).
+    /// wrong key are each refused for their own reason, and so is one with its signature taken off.
     #[test]
     fn a_signed_catalogue_is_bound_to_the_domain_and_the_asker() {
         let (beta_sk, beta_vk) = keypair(7);
-        let (alpha_sk, alpha_vk) = keypair(8);
+        let (_, alpha_vk) = keypair(8);
         let (_, other_vk) = keypair(9);
+        let key = |raw: &[u8; 32]| PartnerKeys::read(TrustBundle::trusting([(DomainId::new("alpha.example").unwrap(), *raw)]));
+        let (alpha_vk, other_vk) = (key(&alpha_vk), key(&other_vk));
         let now = 1_789_000_000_000;
         let alpha = DomainId::new("alpha.example").unwrap();
         let beta = DomainId::new("beta.example").unwrap();
         let gamma = DomainId::new("gamma.example").unwrap();
 
-        let unkeyed = edge(beta_vk);
-        let reply = unkeyed.catalog_for(&presented(&beta_sk, CATALOG_EXPORT, now), now).unwrap();
-        assert_eq!(reply.signature, None);
-        assert_eq!(reply.for_partner, beta);
-        assert_eq!(reply.issued_at_ms, now);
-        assert_eq!(reply.verify(&alpha, &beta, &alpha_vk), Err(CatalogRefusal::Unsigned));
-
-        let keyed = edge(beta_vk).with_signing_key(alpha_sk);
-        assert!(keyed.signs_catalogue());
-        let reply = keyed.catalog_for(&presented(&beta_sk, CATALOG_EXPORT, now), now).unwrap();
-        assert!(reply.signature.is_some());
-        assert_eq!(reply.verify(&alpha, &beta, &alpha_vk), Ok(()));
-        assert_eq!(reply.verify(&alpha, &beta, &other_vk), Err(CatalogRefusal::BadSignature));
-        assert!(matches!(reply.verify(&gamma, &beta, &alpha_vk), Err(CatalogRefusal::WrongDomain { .. })));
-        assert!(matches!(reply.verify(&alpha, &gamma, &alpha_vk), Err(CatalogRefusal::NotForUs { .. })));
+        let reply = edge(beta_vk).catalog_for(&presented(&beta_sk, CATALOG_EXPORT, now), now).unwrap();
+        assert_eq!((&reply.for_partner, reply.issued_at_ms), (&beta, now));
+        assert_eq!(reply.verify(&alpha, &beta, &alpha_vk, now), Ok(()));
+        assert_eq!(reply.verify(&alpha, &beta, &other_vk, now), Err(CatalogRefusal::BadSignature));
+        assert_eq!(CatalogReply { signature: None, ..reply.clone() }.verify(&alpha, &beta, &alpha_vk, now), Err(CatalogRefusal::Unsigned));
+        assert!(matches!(reply.verify(&gamma, &beta, &alpha_vk, now), Err(CatalogRefusal::WrongDomain { .. })));
+        assert!(matches!(reply.verify(&alpha, &gamma, &alpha_vk, now), Err(CatalogRefusal::NotForUs { .. })));
 
         let mut tampered = reply.clone();
         tampered.exports.push("ledger.audit".into());
-        assert_eq!(tampered.verify(&alpha, &beta, &alpha_vk), Err(CatalogRefusal::BadSignature));
+        assert_eq!(tampered.verify(&alpha, &beta, &alpha_vk, now), Err(CatalogRefusal::BadSignature));
         let mut readdressed = reply.clone();
         readdressed.for_partner = gamma.clone();
-        assert!(matches!(readdressed.verify(&alpha, &gamma, &alpha_vk), Err(CatalogRefusal::BadSignature)), "re-addressing a reply breaks its signature");
+        assert!(matches!(readdressed.verify(&alpha, &gamma, &alpha_vk, now), Err(CatalogRefusal::BadSignature)), "re-addressing a reply breaks its signature");
 
-        // The tag keeps a catalogue signature from authenticating anything else.
-        assert_ne!(TAG_CATALOG, super::super::TAG_DESCRIPTOR);
-        assert_ne!(TAG_CATALOG, super::super::TAG_POLICY);
-        assert_ne!(TAG_CATALOG, super::super::call::TAG_CALL);
+        // The same bytes signed by the same key as another record are no catalogue signature.
+        let (alpha_sk, _) = keypair(8);
+        let elsewhere = sign_as(&sig::domain::FEDERATION_CALL, &SecretKey::ed25519(&alpha_sk), &reply.canonical_bytes());
+        let relabelled = CatalogReply { signature: Some(elsewhere.to_base64()), ..reply.clone() };
+        assert_eq!(relabelled.verify(&alpha, &beta, &alpha_vk, now), Err(CatalogRefusal::BadSignature));
     }
 
 
@@ -1008,6 +1192,7 @@ mod tests {
         let gamma = DomainId::new("gamma.example").unwrap();
         FederationEdge::new(
             alpha.clone(),
+            keypair(8).0,
             ["invoice.submit", "invoice.status", "ledger.audit"],
             DomainPolicy {
                 domain: alpha,
@@ -1032,6 +1217,7 @@ mod tests {
             &FederatedCaller {
                 body_sha256: Some(FederatedCaller::digest_of(TEST_BODY)),
                 origin_domain: DomainId::new(origin).unwrap(),
+                destination_domain: DomainId::new("alpha.example").unwrap(),
                 principal: "svc/billing".into(),
                 export: export.into(),
                 issued_at_ms: now,
@@ -1172,6 +1358,7 @@ mod tests {
             &FederatedCaller {
                 body_sha256: None,
                 origin_domain: DomainId::new("gamma.example").unwrap(),
+                destination_domain: DomainId::new("alpha.example").unwrap(),
                 principal: "x".into(),
                 export: "invoice.submit".into(),
                 issued_at_ms: now,
@@ -1184,7 +1371,7 @@ mod tests {
 
     /// **A credential is one call** (#695's review, finding 1). The same signed bytes presented a
     /// second time are refused as a replay, by name and counted; a freshly minted credential for the
-    /// same call is served; and an unbound credential is one call too, whatever body comes with it.
+    /// same call is served.
     #[test]
     fn the_same_credential_is_served_once_and_a_fresh_one_is_served() {
         let (sk, vk) = keypair(7);
@@ -1209,22 +1396,6 @@ mod tests {
         let fresh = presented(&sk, "invoice.submit", now + 1);
         assert_eq!(e.claim(&fresh, now + 5).map(ReplayClaim::spend), Ok(()));
         assert_eq!(e.replay_entries_for(&beta), 2);
-
-        // Unbound: the key is the signed bytes, so the same credential with another body is a replay.
-        let unbound = PresentedCall::sign(
-            &FederatedCaller {
-                body_sha256: None,
-                origin_domain: beta.clone(),
-                principal: "svc/billing".into(),
-                export: "invoice.submit".into(),
-                issued_at_ms: now + 2,
-                expires_at_ms: now + 60_000,
-            },
-            &sk,
-        );
-        assert_eq!(e.claim(&unbound, now + 5).map(ReplayClaim::spend), Ok(()));
-        assert_eq!(e.claim(&unbound, now + 6).map(ReplayClaim::spend), Err(CallRefusal::Replayed { partner: beta }));
-        assert_eq!(e.replays_refused(), (3, 0));
     }
 
     /// The window forgets a credential only once it could not be served anyway: past its expiry

@@ -91,6 +91,8 @@ async fn node() {
     cfg.bind_port = port;
     cfg.reconnect_backoff_secs = 1;
     cfg.health_check_interval_secs = 1;
+    // A slow disk is waited out rather than refused: `Strict` still answers nothing before its record is on disk.
+    cfg.evidence_ack_timeout_ms = 20_000;
     // A writer idle bound for the measurement of a peer restart's window (identity-and-lifecycle §9 O2); the default
     // otherwise.
     if let Ok(secs) = std::env::var("WRITER_IDLE_TIMEOUT_SECS") {

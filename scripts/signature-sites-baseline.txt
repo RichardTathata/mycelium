@@ -9,8 +9,6 @@
 1 examples/coop/src/card_feed.rs ed25519_dalek::Signer::sign
 1 examples/coop/src/card_feed.rs ed25519_dalek::Verifier::verify
 1 examples/eve_weather/run_client_grant.mjs import crypto
-1 examples/federated_domains.rs mycelium_core::tls::sign_bytes
-2 examples/federation_trust_is_not_transitive.rs ed25519_dalek::Signer::sign
 1 examples/strands_fleet/fleet.py .sign
 1 examples/strands_fleet/fleet.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey
 1 examples/strands_fleet/run_demo.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey
@@ -42,12 +40,14 @@
 4 mycelium-core/src/framing.rs mycelium_core::tls::verify_bytes
 1 mycelium-core/src/tls.rs ed25519_dalek::Signer::sign
 1 mycelium-core/src/tls.rs ed25519_dalek::VerifyingKey::verify_strict
-5 mycelium-core/src/tls.rs mycelium_core::tls::sign_bytes
+6 mycelium-core/src/tls.rs mycelium_core::tls::sign_bytes  # the sixth is a test: a CA commitment in the form that exists, to show a kept ML-DSA half is refused
 1 mycelium-core/src/tls.rs mycelium_core::tls::sign_consent_p256_in_test_build
 1 mycelium-core/src/tls.rs mycelium_core::tls::verify_bytes
 7 mycelium-core/src/tls.rs mycelium_core::tls::verify_consent_p256
 1 mycelium-core/src/tls.rs ring::signature::EcdsaKeyPair::sign
 1 mycelium-core/src/tls.rs ring::signature::UnparsedPublicKey::verify
+1 mycelium-core/src/tls/cert_golden_tests.rs mycelium_core::tls::sign_bytes  # signs an edited CA certificate again, to show its marker is refused
+1 mycelium-core/src/tls/fleet_profile.rs mycelium_core::tls::verify_bytes  # a CA certificate's signature by its own key: X.509's form, not the envelope's
 3 mycelium-py/src/mycelium/_pool.py .verify  # an HTTP client's TLS setting, not a signature
 1 mycelium-py/src/mycelium/a2a.py .sign
 1 mycelium-py/src/mycelium/a2a.py .verify  # an HTTP client's TLS setting, not a signature
@@ -113,6 +113,7 @@
 4 src/agent/exchanged_token_tests.rs jsonwebtoken::encode
 1 src/agent/fault_probes.rs ed25519_dalek::Signer::sign
 1 src/agent/fault_probes.rs mycelium_core::tls::sign_bytes
+5 src/agent/fleet_profile_tests.rs mycelium_core::tls::sign_bytes  # makes the identity records and two writes of a node whose certificate is not here, to show what is refused and how it is counted
 16 src/agent/gateway_authority.rs mycelium_core::tls::sign_bytes
 5 src/agent/gateway_caller.rs mycelium_core::tls::sign_bytes
 4 src/agent/gateway_caller.rs mycelium_core::tls::verify_bytes
@@ -155,12 +156,6 @@
 3 src/ed25519_golden_tests.rs mycelium_core::tls::sign_bytes
 1 src/ed25519_golden_tests.rs mycelium_core::tls::verify_bytes
 1 src/faults.rs ed25519_dalek::Signer::sign
-3 src/federation.rs mycelium_core::tls::sign_bytes
-1 src/federation.rs mycelium_core::tls::verify_bytes
-2 src/federation/call.rs mycelium_core::tls::sign_bytes
-2 src/federation/call.rs mycelium_core::tls::verify_bytes
-2 src/federation/edge.rs mycelium_core::tls::sign_bytes
-1 src/federation/edge.rs mycelium_core::tls::verify_bytes
 1 src/federation/pinning.rs rustls::crypto::verify_tls12_signature  # the TLS handshake's signature, in rustls's format
 1 src/federation/pinning.rs rustls::crypto::verify_tls13_signature  # the TLS handshake's signature, in rustls's format
 1 src/knowledge.rs mycelium_core::tls::sign_bytes

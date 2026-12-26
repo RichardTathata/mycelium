@@ -281,6 +281,84 @@ pub(crate) async fn before_shutdown() {
     tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
 }
 
+/// The warnings this thread logs while the guard lives, each as its fields' text (`message` first where it is).
+#[cfg(all(test, feature = "tls"))]
+pub(crate) struct Warnings {
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    _default: tracing::subscriber::DefaultGuard,
+}
+
+#[cfg(all(test, feature = "tls"))]
+impl Warnings {
+    pub(crate) fn capture() -> Self {
+        let seen = std::sync::Arc::default();
+        Self { seen: std::sync::Arc::clone(&seen), _default: tracing::subscriber::set_default(WarningLog(seen)) }
+    }
+
+    /// Those logged since the last call.
+    pub(crate) fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.seen.lock().unwrap())
+    }
+}
+
+#[cfg(all(test, feature = "tls"))]
+struct WarningLog(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+#[cfg(all(test, feature = "tls"))]
+impl tracing::Subscriber for WarningLog {
+    // Asked at each event: another test's thread shares the call site and has no log.
+    fn register_callsite(&self, _: &'static tracing::Metadata<'static>) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+    fn enabled(&self, m: &tracing::Metadata<'_>) -> bool {
+        m.is_event() && *m.level() == tracing::Level::WARN
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Text(String);
+        impl tracing::field::Visit for Text {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.push_str(&format!("{field}={value:?} "));
+            }
+        }
+        let mut text = Text(String::new());
+        event.record(&mut text);
+        self.0.lock().unwrap().push(text.0);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// The fleet CA in `ca_dir`, to sign a certificate `mycelium tls issue` would not make.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn fleet_issuer(ca_dir: &std::path::Path) -> rcgen::Issuer<'static, rcgen::KeyPair> {
+    use rustls::pki_types::pem::PemObject;
+    let der = rustls::pki_types::CertificateDer::from_pem_file(ca_dir.join("ca-cert.pem")).expect("the CA's certificate");
+    let profile = crate::fleet_profile(&der).expect("a 3.0 CA");
+    let key = rcgen::KeyPair::from_pem(&std::fs::read_to_string(ca_dir.join("ca-key.pem")).expect("the CA's key")).expect("its Ed25519 block");
+    issuer_named(mycelium_core::tls::fleet_ca_subject(&profile.fleet, profile.generation), key)
+}
+
+/// A CA's name and key as rcgen signs with them.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn issuer_named(cn: String, key: rcgen::KeyPair) -> rcgen::Issuer<'static, rcgen::KeyPair> {
+    let mut params = rcgen::CertificateParams::new(vec![]).expect("params");
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params.distinguished_name.push(rcgen::DnType::CommonName, rcgen::DnValue::Utf8String(cn));
+    rcgen::Issuer::new(params, key)
+}
+
+/// The text of a node's key file for `key`.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn node_key_file(key: &ed25519_dalek::SigningKey) -> String {
+    let pair = mycelium_core::tls::key_file::PairKey::from_seeds(key.clone(), [0x5f; 32].into()).expect("a pair");
+    pair.to_pem().expect("its text").to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::alloc_port;

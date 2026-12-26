@@ -152,7 +152,9 @@ export interface DemandStatus {
  * names the Rust `LocalDurability` uses ({@link LocalDurability}). `"not_configured"` (no
  * persistence on that node: nothing was promised) and `"failed"` (committed and applied, durability
  * there not established; `localDurabilityError` says why, and a run of them is a disk fault on the
- * node you are talking to) are different answers; only `"on_disk"` establishes durability. Both
+ * node you are talking to) are different answers, and `"unknown"` a third: that node's log had not
+ * answered when the commit stopped waiting for it, so it is neither (`localDurabilityDetail` says
+ * which wait ran out); only `"on_disk"` establishes durability. All
  * fields are `null` when the gateway did not say (older than v2.8.0).
  *
  * There is no `persisted` field (removed for gateway 3.0.0): it was `true` both for *on disk* and
@@ -161,6 +163,8 @@ export interface DemandStatus {
 export interface CommitResult {
   localDurability: LocalDurability | null;
   localDurabilityError: string | null;
+  /** Why durability is `"unknown"`; `null` for every other state. */
+  localDurabilityDetail: string | null;
 }
 
 /**
@@ -172,6 +176,8 @@ export interface KvReceipt {
   operationId: string | null;
   localDurability: LocalDurability | null;
   localDurabilityError: string | null;
+  /** Why durability is `"unknown"`; `null` for every other state. */
+  localDurabilityDetail: string | null;
   /** The causal fields the write carried, echoed by the gateway (adopter-surface X4); `null` when none was sent. */
   correlation: string | null;
   parent: string | null;
@@ -188,10 +194,11 @@ export interface CausalOptions {
  * returned — the one state that establishes durability) · `"buffered"` (accepted by the WAL, not
  * yet synced; never produced by a consensus commit, which forces the sync) · `"not_configured"`
  * (no persistence on that node: nothing promised, nothing claimed) · `"failed"` (not
- * established; see `localDurabilityError`). A newer gateway may add a name; it arrives as a
+ * established; see `localDurabilityError`) · `"unknown"` (the log had not answered when the write
+ * stopped waiting for it: neither durable nor failed; see `localDurabilityDetail`). A newer gateway may add a name; it arrives as a
  * string rather than being dropped.
  */
-export type LocalDurability = "on_disk" | "buffered" | "not_configured" | "failed" | (string & {});
+export type LocalDurability = "on_disk" | "buffered" | "not_configured" | "failed" | "unknown" | (string & {});
 
 export class LockGuard {
   /** Opaque guard ID used to release via HTTP. */

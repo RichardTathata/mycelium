@@ -92,6 +92,11 @@ cfg.tls = Some(tls);
 // `cert_path`, which do not exist and did not compile; doc-coverage run 17.)
 ```
 
+**Which fleet a node is of** is its CA's to say. `mycelium tls ca` makes a CA with the fleet's id in its certificate, the
+hash of the CA's own two keys, and `agent.fleet_id()` returns it. A development node makes such a CA for itself. A CA made by a
+2.x release, or with another tool, is refused at start; two fleets' nodes refuse each other by name
+([cert rotation § The fleet, its CA and its id](../operations/cert-rotation.md#the-fleet-its-ca-and-its-id)).
+
 **Which posture the first snippet sets up.** `TlsConfig::default()` is the **development posture**: the fleet CA's
 private key (`ca-key.pem`) sits in every node's `auto_cert_dir`, so one compromised host can mint a certificate for
 every node in the fleet, and key revocation cannot recover a stolen identity. A node in that posture logs a warning at
@@ -114,19 +119,21 @@ post-quantum signature is a later row ([post-quantum plan](../plans/post-quantum
 
 ## Node identity
 
-At startup, a TLS-enabled node writes its Ed25519 verifying key to:
+At startup, a node with `[tls]` publishes its certificate, which the fleet CA signed and which names the node:
 
 ```
-sys/identity/{node_id}   →   32-byte verifying key
+sys/identity-cert/{node_id}/{key as hex}   →   the certificate
 ```
 
-This key gossips to every peer within seconds. Any node can look up any
-other node's verifying key without a PKI or certificate authority.
+It hands it to each peer it connects to and gossips it to the rest. A peer trusts the key for this node because of that record and
+nothing else: any member can write any key, but only the CA can make a certificate.
 
 ```rust
-// Resolve another node's public key
-let key_bytes = agent.kv().get(&format!("sys/identity/{}", target_node_id));
+// The keys this node trusts for another, revoked ones left out
+let keys = agent.trusted_identity_keys(&target_node_id);
 ```
+
+Never read `sys/identity/{node}` for it. That record holds a node's key history, and any member can write it.
 
 The same keypair signs consensus proposals (`SignedConsensusMsg` in
 `src/consensus.rs`), ensuring that a consensus vote cannot be forged by a
@@ -465,6 +472,10 @@ Three details the example makes checkable rather than asserting:
 
 ### Identity proofs: on by default, and what turning them off means
 
+**These proofs guard a node's key history, not whom a node trusts now**: only a certificate record gives a key
+trust. The history is what
+audit verification reads, to check records an older key signed.
+
 `require_identity_proofs` rejects an identity entry this node cannot authenticate. It is **on by
 default** (post-360 plan row S; [deprecations §41](deprecations.md)), and it is inert without
 `[tls]` — no identity is published or read there, and nothing warns.
@@ -479,14 +490,8 @@ parts, so the window is closed **by construction rather than by timing**. With p
 
 **What the default closes.** With proofs off, an admitted member could garble another node's sealed
 record and write a bare `sys/identity/{node}` key list naming its own key — a valid frame under its
-own signature — and every receiver merged the key into that node's set. It then verified forged
-audit history for the node and, for a node on a pre-2.33 certificate, signed live writes as it.
-
-**A mixed fleet.** Since 2.33.0 only a tagged proof is accepted, with or without this flag, so a
-2.3.0–2.31.x node (untagged proof) is already not learned from gossip, and a 2.32.0 or later node is
-learned as before. The default adds only a node from **before 2.3.0**, which writes no proof at all.
-To keep such a node for a window — or on a TLS-less development fleet, where it changes nothing
-anyway — opt out explicitly:
+own signature — and every receiver merged the key into that node's history. It then verified forged
+audit records for the node. To opt out anyway:
 
 ```toml
 require_identity_proofs = false     # or GOSSIP_REQUIRE_IDENTITY_PROOFS=0 (a strict boolean)
@@ -501,13 +506,11 @@ curl -s localhost:PORT/gateway/kv/keys | grep -c 'sys/identity-signed/'
 **See it.** `cargo run --example identity_one_record --features tls,compliance` starts two nodes
 that both *require* proofs, prints the byte counts that are the argument — **129 = 1 + 32 + 96** as
 one entry against 32 + 96 as two — and shows one node verifying the other's signed claim, which it
-could only do with the other's key in hand.
+could only do with the other's certificate record in hand.
 
-**And the limit it does not close.** *Proofs required* is **not** *identity authenticated*. First
-sighting of a node you have never seen is still **trust on first use** — there is nothing
-established to chain a self-signed entry to. What closes that is an **anchor**: a direct,
-CA-validated connection. Proofs close the unsigned-mimic residual; anchors close the first-sighting
-one. They are complementary, not alternatives.
+**And the limit it does not close.** The *history* of a node you have never seen is taken on first sight, since there is
+nothing yet to check it against. Nothing is trusted now because of it, but audit records under such a key verify, whenever they
+were written: verify a node's audit chain at a node that has met it.
 
 **Rolling upgrade window.** Each wire version is backward-compatible with the previous one:
 `read_frame` accepts both `WIRE_VERSION` and `PREV_WIRE_VERSION` (currently **12** and **11**

@@ -20,7 +20,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use coop::common::{alloc_ports, spawn_depot, Depot, DepotOpts};
+use coop::common::{alloc_ports, know_each_other, spawn_depot, Depot, DepotOpts};
 use mycelium::{ConsensusConfig, ConsensusResult, GroupQuorum};
 
 async fn wait_until(secs: u64, mut cond: impl FnMut() -> bool) -> bool {
@@ -75,15 +75,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Form the cluster + let group membership AND identity keys gossip so every voter can (a) see both
     // rosters and (b) VERIFY every other voter's signed vote. With TLS on, consensus messages are
     // signed and a voter drops a peer's vote ("bad/unknown signature — identity not yet received")
-    // until that peer's `sys/identity/{node}` has propagated. Waiting only for peers+rosters (not
+    // until that peer's certificate record has arrived. Waiting only for peers+rosters (not
     // identity) let a propose race ahead of identity gossip → dropped votes → `Timeout` on a slow
-    // runner. Gate on every depot seeing all four `sys/identity/` entries too.
+    // runner. Gate on every depot trusting a key for every other too.
     let dref: &[Depot] = &depots;
     wait_until(20, || {
         dref.iter().all(|d| d.agent.peers().len() >= 3)
             && dref[0].agent.mesh().group_members("north").len() >= 2
             && dref[0].agent.mesh().group_members("south").len() >= 2
-            && dref.iter().all(|d| d.agent.kv().scan_prefix("sys/identity/").len() >= 4)
+            && know_each_other(&dref.iter().map(|d| &d.agent).collect::<Vec<_>>())
     }).await;
     println!("cluster peered; north & south rosters each have 2 voters; identity keys propagated");
 

@@ -89,6 +89,8 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
   primary detects the other once it sees it alive, logs it and counts it (`TupleSpace::rivals`). The first election waits for a
   view that holds still, and for a peer to be heard, up to a bound, which makes this rarer. While a clock in the cluster is
   more than two `cap_refresh` ahead, no node elects itself or promotes.
+  A node whose own clock is more than 5 minutes ahead is the exception: it sees nobody, may lead beside a living primary,
+  and neither counts the other.
   [What to do](../operations/companions.md#two-primaries-of-one-namespace).
 - **A new primary does not go on from ids another may be issuing.** A promoted mirror, and a primary reopened from a log,
   start at least 2^20 past the last id they know, or at the clock's base if that is higher. **The limits:** another primary

@@ -294,11 +294,11 @@ mod tests {
     }
 
     /// **A pin a counterparty already holds keeps matching**: the digest of a node certificate rcgen 0.13.2 issued
-    /// (`mycelium-core/tests/fixtures/certs/`) is the value pinned here, and a certificate this build issues over the
+    /// (`mycelium-core/tests/fixtures/certs/2x/`) is the value pinned here, and a certificate this build issues over the
     /// same key has the same one.
     #[test]
     fn the_pin_of_an_earlier_versions_certificate_is_unchanged() {
-        let certs: serde_json::Value = serde_json::from_str(include_str!("../../mycelium-core/tests/fixtures/certs/certs.json")).unwrap();
+        let certs: serde_json::Value = serde_json::from_str(include_str!("../../mycelium-core/tests/fixtures/certs/2x/certs.json")).unwrap();
         let hex = certs["node/ipv4/under-fleet"].as_str().unwrap();
         let der: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
         let pin = spki_sha256(&der).expect("the fixture parses");

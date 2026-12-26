@@ -6,9 +6,9 @@
 //!
 //! # What this demonstrates, and what it does not
 //!
-//! **Demonstrates, by running:** two nodes that both *require* signed identity proofs still
-//! authenticate each other's signed claims; and the record that makes that safe is **one KV entry**
-//! carrying the key history *and* the proof, not two entries that happen to arrive together.
+//! **Demonstrates, by running:** two nodes that both *require* signed identity proofs authenticate
+//! each other's signed claims, by the certificate record the fleet CA signed; and a node's key
+//! *history* travels in **one KV entry** with its proof, not in two that happen to arrive together.
 //!
 //! **Does not demonstrate:** the race it prevents. That needs two processes and a gossip delay, so
 //! it lives in the Docker suites. An in-process example cannot lose a race it has no way to run —
@@ -33,11 +33,10 @@
 //!
 //! # The limit this does *not* close, which matters more than it sounds
 //!
-//! *Proofs required* is **not** *identity authenticated*. First sighting of a node you have never
-//! seen is still **trust on first use**: a self-signed entry is accepted, because there is nothing
-//! established to chain it to. What closes that is an **anchor** — a direct, CA-validated
-//! connection that records the peer's real key. Proofs close the *unsigned mimic* residual; anchors
-//! close the *first sighting* one. They are complementary, not alternatives.
+//! *Proofs required* is **not** *identity authenticated*. The history of a node you have never seen
+//! is taken on first sight: a self-signed entry is accepted, because there is nothing established to
+//! chain it to. No key is trusted for being in it. What makes a key trusted is the certificate record
+//! alone; the history is what audit verification reads, to check records an older key signed.
 //!
 //! That boundary is pinned by a test written to **fail if the window is ever closed**
 //! (`lib_tests::identity_proof_default::requiring_proofs_does_not_close_trust_on_first_use`), so
@@ -117,9 +116,9 @@ async fn main() {
 
     // ── 2. and it is sufficient on its own ──────────────────────────────────────────────────
     println!("\n\x1b[1m2. B authenticates A — with proofs required on both sides\x1b[0m");
-    note("`roles_of` returns Some only once A's signed claim has gossiped to B *and* A's");
-    note("verifying key has reached B's peer_keys — so a key that never arrived shows up here");
-    note("as a missing role, not as a silent success.");
+    note("`roles_of` returns Some only once A's signed claim has gossiped to B *and* B holds the");
+    note("certificate record that names A for the key — so a key that never arrived shows up");
+    note("here as a missing role, not as a silent success.");
 
     a.advertise_roles(["dispatcher".into()], 3).expect("advertise with a tls identity");
 
@@ -128,21 +127,18 @@ async fn main() {
         if let Some(c) = b.roles_of(&node_a) { claim = Some(c); break; }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let claim = claim.expect("B never verified A's claim — A's key did not reach peer_keys");
+    let claim = claim.expect("B never verified A's claim — A's certificate record did not reach B");
     assert!(claim.has_role("dispatcher"));
-    note("✓ B verified A's signed role claim, so A's key authenticated under the sealed record");
+    note("✓ B verified A's signed role claim, so A's key is authenticated by its certificate");
 
     // ── 3. what is still open ───────────────────────────────────────────────────────────────
     println!("\n\x1b[1m3. What requiring proofs does NOT give you\x1b[0m");
-    note("*Proofs required* is not *identity authenticated*. First sighting of a node you have");
-    note("never seen is still trust-on-first-use: a self-signed entry is accepted, because there");
-    note("is nothing established to chain it to. An admitted-but-hostile member can therefore");
-    note("still introduce a key for a node nobody has met.");
+    note("Trust. No key is trusted for being in an identity record, proven or not: what B trusts");
+    note("for A is the key in a certificate the fleet CA issued, naming A.");
     note("");
-    note("What closes that is an ANCHOR — a direct, CA-validated connection recording the peer's");
-    note("real key — after which an unchained key is rejected and counted in");
-    note("`identity_anchor_conflicts`. Proofs close the unsigned-mimic residual; anchors close");
-    note("the first-sighting one. Complementary, not alternatives.");
+    note("The proofs guard the key HISTORY, which audit verification reads. The history of a node");
+    note("nobody here has met is still taken on first sight, since there is nothing to check it");
+    note("against yet.");
 
     println!("\n\x1b[1mOne entry, because two entries are two messages.\x1b[0m");
 

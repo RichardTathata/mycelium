@@ -51,5 +51,3 @@ rust src/lib.rs::mycelium_tuple_space::store::tests::a_mirror_past_the_head_of_a
 rust doc:mycelium_agentfacts::mycelium-agentfacts/src/http.rs - http (line *) — illustrative fragment, not a program
 rust doc:mycelium_tuple_space::mycelium-tuple-space/src/http.rs - http (line *) — illustrative fragment, not a program
 rust doc:mycelium::src/agent/rpc.rs - agent::rpc::RpcRequest::authority_lapsed (line *) — illustrative fragment (`ignore`): a serve loop's select! against an agent the snippet does not build
-rust doc:mycelium::src/federation.rs - federation::TrustBundle::tls_pins_for (line *) — illustrative fragment (`ignore`): one line of wiring
-rust doc:mycelium::src/federation/client.rs - federation::client::FederationClient::with_tls_pins (line *) — illustrative fragment (`ignore`): one line of wiring
