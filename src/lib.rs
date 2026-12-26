@@ -920,6 +920,10 @@ mod request_room_tests;
 #[cfg(test)]
 mod restarted_peer_tests;
 
+/// A node that restarts empty gets the fleet's state at its first tick or the next, not at the periodic pull.
+#[cfg(test)]
+mod late_joiner_tests;
+
 #[cfg(test)]
 mod swim_oracle_tests;
 

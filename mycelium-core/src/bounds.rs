@@ -60,6 +60,9 @@ pub struct TransportBounds {
     /// dropped at once, releasing the port a down peer must bind to come back; the dial fails as a connect failure.
     /// `GET /stats` `outbound_self_connects_refused`, `SystemStats::outbound_self_connects_refused`.
     pub outbound_self_connects_refused: Arc<AtomicU64>,
+    /// Anti-entropy replies received (`StateResponse` frames, a control lane's empty ones included). The health monitor
+    /// reads it to tell a pull that was answered from one that was not.
+    pub state_responses: AtomicU64,
     /// `StateRequest`s this node did not answer because a reply to the same peer was still in
     /// flight. See `SystemStats::anti_entropy_replies_skipped`.
     pub anti_entropy_replies_skipped: AtomicU64,

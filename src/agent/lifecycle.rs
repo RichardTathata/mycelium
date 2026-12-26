@@ -1686,6 +1686,7 @@ impl GossipAgent {
             dropped_frames:  Arc::clone(&self.kv_state.dropped_frames),
             unsent:          self.task_ctx.gossip_txs.unsent().clone(),
             signal_handlers: Arc::clone(&self.task_ctx.signal_handlers),
+            transport_bounds: Arc::clone(&self.task_ctx.transport_bounds),
             interval_secs:           self.config.health_check_interval_secs,
             backoff:                 Duration::from_secs(self.task_ctx.hot.reconnect_backoff_secs(self.config.reconnect_backoff_secs)),
             idle_timeout:            mycelium_core::writer::WriterTiming::from_config(&self.config)

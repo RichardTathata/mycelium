@@ -612,7 +612,14 @@ whether a peer refused it; only the receiver can keep itself current, so each no
 `src/agent/tasks.rs`):
 
 - **Under SWIM**, from every member of its forwarding set once per window. The de-pin keeps a seed in only a few
-  forwarding sets (#917), so a responder answers about `k` pulls per window.
+  forwarding sets (#917), so a responder answers about `k` pulls per window. Two things make a pull due sooner:
+  - **A round nobody answered is made again at the next tick** (`last_round`, `TransportBounds::state_responses`). A node
+    that restarts learns its peers from their SWIM acks before they have learned that it is back, and a node ignores a
+    `StateRequest` from a peer it does not know: the whole first round is lost, and counted as made it left an empty node
+    without the fleet's state for 30 to 40 s. A control lane's empty `StateResponse` counts as an answer; the window is
+    then the bound, as before.
+  - **The member the shuffle draws is pulled from again**, one a tick in a set at its fan-out, whether or not it is
+    replaced. **Do not drop this when the link is kept**: a small fleet's repair of a dropped write rests on it.
 - **Without SWIM** (#927; #937's review), from **one** live forwarding member per window, taken in turn (address order,
   `next_in_turn`), plus a newly added member at once (the v1 on-add trigger). Not every member: nothing de-pins the
   bootstrap peers without SWIM, so every node keeps its seed in its set, and a pull from every member made a shared seed

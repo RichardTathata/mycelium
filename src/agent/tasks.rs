@@ -1007,6 +1007,8 @@ pub(super) struct HealthMonitorContext {
     /// The node's outbound count, which the pings and state requests this monitor sends raise.
     pub(super) unsent:          mycelium_core::outbound::Unsent,
     pub(super) signal_handlers: Arc<SignalHandlers>,
+    /// Its count of anti-entropy replies says whether a round of pulls was answered.
+    pub(super) transport_bounds: Arc<mycelium_core::bounds::TransportBounds>,
     // policy knobs
     pub(super) interval_secs:            u64,
     pub(super) backoff:                  Duration,
@@ -1032,7 +1034,7 @@ pub(super) struct HealthMonitorContext {
 pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
     let HealthMonitorContext {
         node_id, bootstrap_peers, peers, peer_writers, control_lane, peer_list_tx, hlc, kv_state, hash_acc,
-        dropped_frames, unsent, signal_handlers, interval_secs, backoff, idle_timeout,
+        dropped_frames, unsent, signal_handlers, transport_bounds, interval_secs, backoff, idle_timeout,
         peer_eviction_intervals, ping_peer_sample_size, max_active_connections, gossip_fanout,
         swim_enabled, health_check_max_jitter, signal_window_secs, shutdown_tx, hot,
         health_monitor_alive, depin_rounds, electorate_routes, tls,
@@ -1129,6 +1131,9 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
     // divergence). The resync cooldown reuses the liveness window: re-sync a forwarding member
     // about once per it.
     let mut last_anti_entropy: AHashMap<NodeId, Instant> = AHashMap::new();
+    // The members the last round pulled from, and how many replies this node had received before it. A pull is queued, not
+    // answered: a node that has just restarted asks peers that have not yet learned it is back, and they ignore it.
+    let mut last_round: Option<(u64, Vec<NodeId>)> = None;
     let resync_cooldown =
         Duration::from_secs(interval_secs.saturating_mul(peer_eviction_intervals).max(1));
     // Without SWIM (#927; #937's review): one periodic pull per window, from the forwarding members in turn. The
@@ -1323,9 +1328,11 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                 // Reconcile draws from every member, so it may have picked the shuffled one again — always, in a fleet no
                 // larger than the fan-out — and then its link stays: closing it cost a healthy connection, with any request
                 // or reply its writer held, and opened it again (#990).
+                // It is pulled from again either way: in such a fleet that is one member a tick, which repairs a dropped
+                // write sooner than the window does.
+                if let Some(v) = &shuffled_out { last_anti_entropy.remove(v); }
                 if let Some(v) = shuffled_out.filter(|v| !cached_ping_targets.contains(v)) {
                     ping_sender_cache.remove(&v);
-                    last_anti_entropy.remove(&v);
                     retire_links(&peer_writers, &control_lane, &v, idle_timeout.connect);
                 }
                 // Publish the bounded active set to the gossip shards: it is BOTH the ping
@@ -1368,6 +1375,13 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                 // so the bound is about one window per answered pull from a member that holds the value.
                 let now = mycelium_core::sim_seam::mono_instant();
                 if swim_enabled {
+                    // A round nobody answered is due again now, not a window later.
+                    let answers = transport_bounds.state_responses.load(Ordering::Relaxed);
+                    if let Some((before, asked)) = last_round.take()
+                        && answers == before
+                    {
+                        for p in &asked { last_anti_entropy.remove(p); }
+                    }
                     let due_peers: Vec<&NodeId> = cached_ping_targets.iter()
                         .filter(|peer| last_anti_entropy
                             .get(*peer)
@@ -1376,6 +1390,7 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                     // One digest per tick (not per peer) — a full store scan amortised
                     // across every due peer; the Merkle delta keeps each response small.
                     if !due_peers.is_empty() {
+                        last_round = Some((answers, due_peers.iter().map(|p| (*p).clone()).collect()));
                         let digest = crate::store::store_bucket_hashes(&kv_state);
                         for peer in due_peers {
                             request_state(peer, &peer_writers, hot.writer_depth(), backoff,

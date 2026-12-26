@@ -86,6 +86,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A health tick no longer closes a healthy connection in a small fleet** (#990). With every member already a forwarding
   target, each tick evicted one writer and opened it again, and lost the call it carried. A peer that does leave the
   forwarding set now gets what was already accepted for it.
+- **A node that restarts empty does not wait for the periodic pull when its first one goes unanswered**: a round of state
+  requests that no peer answered is made again at the next health tick, not 30 to 40 s on.
 - **A lost request, reply or vote is counted by name and logged**: `individual_frames_dropped` and
   `frames_unconfirmed_at_close` on `GET /stats`, with two metrics. Two of the places logged almost nothing before.
   **Source break** (`deprecations.md` §271): `WriterEntry`, `WriterTiming` and `run_peer_writer`.

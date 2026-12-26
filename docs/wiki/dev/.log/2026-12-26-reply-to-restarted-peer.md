@@ -22,6 +22,10 @@ Traps met on the way:
   socket whose peer has closed. `is_closed_now` asks the kernel by `peek` first.
 - Letting an inbound frame's sender name end the backoff was built and taken out: it left a request to a restarted peer that
   had not yet spoken lost, and rested on an unauthenticated name.
+- Keeping the shuffled member's link also kept its pull record, and with it went a pull nobody had written down: every tick
+  had re-asked one member for its state. The cluster suite's scenario 05 failed on it (a node restarted empty, 40 s without
+  the fleet's keys). `src/late_joiner_tests.rs` is its in-process twin. An eviction resets more than a connection: list
+  what else it resets before removing one.
 - `peer_list_rx` has two readers in a shard now. Whichever takes the change must route the held frames.
 
 Pages: `architecture/runtime-invariants.md` (the writer reads its socket; retired, not evicted; a held frame),

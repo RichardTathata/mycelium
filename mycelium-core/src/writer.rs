@@ -1904,6 +1904,7 @@ mod tests {
             idle: Duration::ZERO, connect: Duration::from_secs(5),
             stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 },
             stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: Some(Arc::clone(&self_connects)),
+            individual_drops: None,
         };
         let connected = Arc::new(AtomicBool::new(false));
         let dropped = Arc::new(AtomicU64::new(0));
