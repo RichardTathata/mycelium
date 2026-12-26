@@ -327,6 +327,90 @@ async fn an_answer_whose_durability_was_not_established_stays_on_the_journal_acr
     assert_eq!(code(&replay), (409, Some("already_answered".into())), "RESTORED: an answer the WAL may restore was forgotten by the journal: {}", replay.1);
 }
 
+/// **A grant refused after its issue timed out stays refused at a restart** (#1152's review). The gateway's log stops
+/// answering; the treasurer's issue is answered `503`, its record with the log. The log answers again and writes it; the
+/// treasurer refuses the request, `200`. After a restart the holder is told `refused`, and no grant is at the key. And with
+/// no refusal at all, a restart after such an issue brings no grant back that nobody was given; the request then reads
+/// `pending`, and a decision on it is refused `already_answered`, since the decision journal keeps the issue it was not
+/// certain of: the agent asks again.
+#[tokio::test]
+async fn a_grant_refused_after_its_issue_timed_out_stays_refused_across_a_restart() {
+    for then_refused in [true, false] {
+        let dir = scratch("spent-late-issue");
+        let (http_port, port) = (alloc_port(), alloc_port());
+        let node_cfg = Node { certs: dir.join("tls"), bootstrap: vec![], authority: true, port: Some(port) };
+        let start = || async {
+            let (id, mut cfg) = config(&dir, http_port, &node_cfg);
+            cfg.wal_ack_timeout_ms = 400;
+            let a = Arc::new(GossipAgent::new(id, cfg));
+            a.start().await.expect("starts");
+            std::mem::forget(a.mcp().register_mcp_tool(TOOL, serde_json::json!({"type": "object"}), move |_| async move { Ok(serde_json::json!("sunny")) }));
+            a
+        };
+        let a = start().await;
+        let _ = forecaster_key(&a, &dir);
+        let treasurer = client_key_in(&a, &dir.join("tls"), &dir.join("client-treasurer"), "treasurer");
+        let (status, asked) = http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": {"city": "Metz"}, "window_secs": 600}))).await;
+        assert_eq!(status, 200, "{asked}");
+        let request = asked["request"].as_str().unwrap().to_string();
+        let node = a.node_id().to_string();
+        let signed = |what: &str, ttl: Option<u64>, why: Option<&str>| signed_at(&treasurer, &node, &request, what, ttl, why, mycelium_core::sim_seam::wall_now_ms());
+        let wal = Arc::clone(a.task_ctx.wal.get().expect("the node persists"));
+        // The issue's checkpoint is written, and the log stops before the grant itself.
+        let held = tokio::spawn({
+            let (wal, a, cp) = (Arc::clone(&wal), Arc::clone(&a), format!("{}/checkpoint", key_of(&request)));
+            async move {
+                assert!(until(|| mycelium_core::ops::kv_get(&a.task_ctx, &cp).is_some(), Duration::from_secs(10)).await, "the checkpoint");
+                wal.hold_writer_for_test().await
+            }
+        });
+        let hold = crate::agent::http::hold_issue_after_checkpoint(a.node_id());
+        let issue = serde_json::json!({"decision": "issue", "ttl_secs": 600, "signed": signed("issue", Some(600), None)});
+        let answer = tokio::spawn({ let request = request.clone(); async move { post_decision(http_port, "relay-secret", &request, issue).await } });
+        let release = held.await.unwrap();
+        drop(hold);
+        let issued = answer.await.unwrap();
+        drop(release);
+        assert_eq!(code(&issued), (503, Some("not_durable".into())), "{}", issued.1);
+        assert!(!issued.1["detail"].as_str().unwrap().contains("no grant stands"), "nobody knows that yet: {}", issued.1);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while wal.sync().await.is_err() { assert!(std::time::Instant::now() < deadline, "the log never answered again"); }
+        if then_refused {
+            let refuse = serde_json::json!({"decision": "refuse", "reason": "no", "signed": signed("refuse", None, Some("no"))});
+            let refused = post_decision(http_port, "relay-secret", &request, refuse).await;
+            assert_eq!(refused.0, 200, "{}", refused.1);
+        }
+        // A crash: what the log holds now is what the next start reads, with no snapshot of this process's store over it.
+        let kv = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).find_map(|p| wal_file_under(&p)).expect("wal.bin");
+        let bytes = std::fs::read(&kv).unwrap();
+        stopped(a).await;
+        drop(wal);
+        let _ = std::fs::remove_file(kv.with_file_name("snapshot.bin"));
+        std::fs::write(&kv, bytes).unwrap();
+
+        let a = start().await;
+        let (_, now) = http(http_port, "fc-secret", reqwest::Method::GET, &format!("/gateway/grants/request/{request}"), None).await;
+        let grant = mycelium_core::ops::kv_get(&a.task_ctx, &format!("{}/issued", key_of(&request)));
+        if !then_refused {
+            let refuse = serde_json::json!({"decision": "refuse", "reason": "no", "signed": signed("refuse", None, Some("no"))});
+            let late = post_decision(http_port, "relay-secret", &request, refuse).await;
+            assert_eq!(code(&late), (409, Some("already_answered".into())), "{}", late.1);
+        }
+        a.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(now["state"], if then_refused { "refused" } else { "pending" }, "{now}");
+        assert!(grant.is_none(), "a grant nobody was given is back at the key");
+    }
+}
+
+/// `wal.bin` under `dir`, wherever the node put it.
+fn wal_file_under(dir: &Path) -> Option<std::path::PathBuf> {
+    if dir.file_name().is_some_and(|n| n == "wal.bin") {
+        return Some(dir.to_path_buf());
+    }
+    std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).find_map(|e| wal_file_under(&e.path()))
+}
+
 /// **A revocation the journal will not take is written all the same** (#886's confirm round, item 2). A revocation's
 /// promise is to reach the agent's node and the provider through `…/checkpoint` and `…/revoked`; the memory adds almost
 /// nothing to it, so it is journaled best-effort. The gateway's decision journal is stalled (every append ends

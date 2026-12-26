@@ -231,6 +231,8 @@ mod client_grant_tests;
 #[cfg(all(test, feature = "tls"))]
 mod client_cert_tests;
 #[cfg(all(test, feature = "tls"))]
+mod fleet_profile_tests;
+#[cfg(all(test, feature = "tls"))]
 mod succession_tests;
 #[cfg(all(test, feature = "tls"))]
 mod ca_commit_tests;
@@ -641,6 +643,13 @@ pub struct SystemStats {
     /// stopped — the last also in [`frames_dropped_on_evict`](Self::frames_dropped_on_evict). A batch whose write
     /// failed is not here: [`frames_fate_unknown`](Self::frames_fate_unknown).
     pub dropped_frames: u64,
+    /// This node's own writes that waited longer than a second for their log or for room in a gossip shard, and were
+    /// answered (#1152): a slow disk, or a process without CPU. By wait: `gossip_local_write_slow_waits_total{wait}`.
+    pub local_write_slow_waits: u64,
+    /// This node's own writes that **stopped waiting** for their log (`wal_ack_timeout_ms`) or for room in a gossip shard
+    /// (`gossip_room_timeout_ms`): each answered `unknown`, or not queued, and never held its caller longer (#1152). Any
+    /// value above 0 names a disk or a shard to look at. By wait: `gossip_local_write_wait_timeouts_total{wait}`.
+    pub local_write_wait_timeouts: u64,
     /// Cumulative frames of a peer data writer's batch whose write failed (an I/O error, the write stall) or was
     /// interrupted by an eviction or shutdown (#867). Some of a batch may have reached the peer, so these are
     /// **neither delivered nor dropped** — not in [`dropped_frames`](Self::dropped_frames). Rising beside
@@ -1975,7 +1984,8 @@ impl GossipAgent {
         ];
         let kv_state      = KvState::with_scoped_prefixes(config.max_store_entries, scoped);
         let default_ttl   = config.default_ttl;
-        let gossip_txs = mycelium_core::outbound::GossipTxs::new(gossip_txs_vec, mycelium_core::outbound::Unsent::default());
+        let gossip_txs = mycelium_core::outbound::GossipTxs::new(gossip_txs_vec, mycelium_core::outbound::Unsent::default())
+            .with_room_timeout_ms(config.gossip_room_timeout_ms);
         // Last time each peer was heard from, in monotonic nanoseconds from the clock seam.
         let peers_arc: Arc<papaya::HashMap<NodeId, std::time::Instant>> = Arc::new(papaya::HashMap::new());
         // The data writers, shared with the control lanes (B1), which read them for their rules.
@@ -2499,6 +2509,8 @@ impl GossipAgent {
     /// Without a journal an attached evaluator still enforces, and records nothing —
     /// [`with_action_evaluator`](Self::with_action_evaluator) warns about that, because an operator
     /// should not have to infer it from an empty evidence stream.
+    ///
+    /// The journal waits for its disk as long as this node's `evidence_ack_timeout_ms` says, from here on.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub fn with_evidence_journal(&self, journal: Arc<evidence_journal::EvidenceJournal>) {
         self.note_attachment("with_evidence_journal");
@@ -2509,10 +2521,12 @@ impl GossipAgent {
         // The actor histories an evaluator may decide on (post-360 row K): read from what the journal already
         // holds — so a restart keeps them — in the background, and only once an evaluator asks for history.
         let index = Arc::new(evidence_journal::HistoryIndex::new(&journal));
+        let bounded = Arc::clone(&journal);
         if self.task_ctx.evidence_journal.set(journal).is_err() {
             tracing::warn!("with_evidence_journal: a journal is already attached; ignoring");
             return;
         }
+        bounded.set_ack_timeout_ms(self.config.evidence_ack_timeout_ms);
         let _ = self.task_ctx.history_index.set(index);
         self.load_history_if_wanted();
     }
@@ -3117,16 +3131,22 @@ impl GossipAgent {
         Some(crate::tls::sign_bytes(&tls.signing_key(), msg))
     }
 
-    /// Sign an application's own data with this node's identity key, as `app/{name}` in `fleet`
-    /// (`docs/reference/signatures.md`). A reader checks it with [`sig::verify_app`](crate::sig::verify_app) against the
-    /// keys it trusts for this node ([`trusted_identity_keys`](Self::trusted_identity_keys)). `name` is 1 to 64 of `a-z`,
-    /// `0-9`, `.` and `-`; the prefix is always added, so no name makes a record of the substrate.
-    ///
-    /// **The caller states the fleet**: a node does not know its fleet's id yet. Signer and reader must hold the same one.
-    pub fn sign_app(&self, fleet: crate::sig::FleetId, name: &str, payload: &[u8]) -> Result<crate::sig::Signature, SignAppError> {
+    /// Sign an application's own data with this node's identity key, as `app/{name}` in this node's fleet
+    /// ([`fleet_id`](Self::fleet_id); `docs/reference/signatures.md`). A reader checks it with
+    /// [`sig::verify_app`](crate::sig::verify_app), under its own fleet's id and against the keys it trusts for this node
+    /// ([`trusted_identity_keys`](Self::trusted_identity_keys)). `name` is 1 to 64 of `a-z`, `0-9`, `.` and `-`; the
+    /// prefix is always added, so no name makes a record of the substrate.
+    pub fn sign_app(&self, name: &str, payload: &[u8]) -> Result<crate::sig::Signature, SignAppError> {
         let name = crate::sig::AppName::new(name).ok_or(SignAppError::Name)?;
         let tls = self.task_ctx.tls.get().ok_or(SignAppError::NoIdentity)?;
-        crate::sig::sign_app(fleet, &name, &crate::sig::SecretKey::ed25519(&tls.signing_key()), payload).map_err(SignAppError::Sign)
+        crate::sig::sign_app(tls.fleet(), &name, &crate::sig::SecretKey::ed25519(&tls.signing_key()), payload).map_err(SignAppError::Sign)
+    }
+
+    /// The id of the fleet this node is of, from its CA certificate; `None` without a `tls` identity (before `start()`, and
+    /// on a node with no `[tls]`).
+    #[cfg(feature = "tls")]
+    pub fn fleet_id(&self) -> Option<crate::sig::FleetId> {
+        self.task_ctx.tls.get().map(|tls| tls.fleet())
     }
 
     /// This node's Ed25519 identity **public** (verifying) key, or `None` without the `tls`
@@ -3139,8 +3159,9 @@ impl GossipAgent {
 
     /// The verifying keys this node **trusts for `node` now** (post-360 plan row Q,
     /// `docs/design/revocation-authority.md`): for a node with a certificate record, exactly its
-    /// anchored keys it has not revoked; for a legacy node, its retained identity keys minus any
-    /// revocation; plus this node's own current key when `node` is self. What a companion verifying a
+    /// anchored keys it has not revoked; for any other node none, whatever an identity record says, so a node this one has
+    /// just met has none until its certificate record is here and judged; plus this node's own current key when `node` is
+    /// self. What a companion verifying a
     /// member's signature should read — never the raw `sys/identity/{node}` value, which any member can
     /// write.
     #[cfg(feature = "tls")]
@@ -3162,7 +3183,7 @@ impl GossipAgent {
     /// identity's one owner (#796's review, must-address 8), with everything that judged a certificate under the old
     /// roots judged again:
     /// - the rustls configs and the chain checks are swapped and the roots generation bumped
-    ///   ([`NodeTls::activate`](crate::tls::NodeTls::activate)); legacy closes when every root is generation 1 or later (R1);
+    ///   ([`NodeTls::activate`](crate::tls::NodeTls::activate)); legacy stays closed (R1; every root is a 3.0 CA of this node's fleet);
     /// - the handshake anchors (`peer_anchor_keys`) are cleared — each was a verdict of the old roots (must-address 6);
     ///   one recorded by a handshake judged under the old roots after this is discarded at the sink;
     /// - each live mesh session re-judges its peer's certificate before its next frame, and closes if the new roots

@@ -50,6 +50,7 @@ pub mod rule;
 pub mod decision;
 pub mod kv_handle;
 pub mod kv_persist;
+pub mod local_wait;
 pub mod locality;
 pub mod log_cursor;
 pub mod mesh_handle;

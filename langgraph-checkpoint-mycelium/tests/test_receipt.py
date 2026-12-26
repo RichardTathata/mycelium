@@ -20,10 +20,11 @@ from langgraph_checkpoint_mycelium import MyceliumCheckpointSaver, WriteNotOnDis
 class ReceiptGateway:
     """An in-memory gateway whose ``POST /gateway/kv`` answers the receipt a real one answers."""
 
-    def __init__(self, durability: str = "on_disk", error: str | None = None) -> None:
+    def __init__(self, durability: str = "on_disk", error: str | None = None, detail: str | None = None) -> None:
         self.kv: dict[str, bytes] = {}
         self.durability = durability
         self.error = error
+        self.detail = detail
         self.writes = 0
 
     def handle(self, req: httpx.Request) -> httpx.Response:
@@ -35,6 +36,8 @@ class ReceiptGateway:
             answer = {"ok": True, "operation_id": f"op-{self.writes}", "local_durability": self.durability}
             if self.error:
                 answer["local_durability_error"] = self.error
+            if self.detail:
+                answer["local_durability_detail"] = self.detail
             return httpx.Response(200, json=answer)
         if path == "/gateway/kv" and req.method == "GET":
             v = self.kv.get(q["key"])
@@ -70,6 +73,15 @@ def test_put_hands_back_the_gateways_receipt() -> None:
     assert saver.last_receipt.operation_id == f"op-{gw.writes}", "the latest write's receipt is the one kept"
     assert [r.operation_id for r in seen] == [f"op-{i}" for i in range(1, gw.writes + 1)], "every write's receipt was handed on, in order"
     assert all(r.key for r in seen), "each receipt names its key"
+
+
+def test_an_unknown_is_refused_under_require_on_disk_and_says_it_is_no_failure() -> None:
+    """The node's log had not answered when the write stopped waiting for it."""
+    gw = ReceiptGateway("unknown", detail="the log did not answer within 5s")
+    saver = saver_over(gw, require_on_disk=True)
+    with pytest.raises(WriteNotOnDisk, match="the log did not answer within 5s") as e:
+        put_one(saver)
+    assert (e.value.receipt.on_disk, e.value.receipt.local_durability_error) == (False, None)
 
 
 def test_require_on_disk_refuses_a_write_the_node_did_not_establish() -> None:

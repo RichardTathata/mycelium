@@ -199,7 +199,8 @@ pub(crate) async fn answer(ctx: &TaskCtx, q: &Query) -> Answer {
             //
             // This node cannot tell whether *this* record was the one it dropped — per-entry
             // durability tracking is what the record declined (§1a) — so once it has dropped any
-            // append it stops claiming the rung rather than claiming it wrongly. The origin reads
+            // append it stops claiming the rung rather than claiming it wrongly, until a snapshot that
+            // began after the drop has put the store on disk. The origin reads
             // that as `Failed`: durability not established here, which is exactly true.
             // Found by the Phase-C adversarial audit (items 1+2+7).
             //
@@ -217,10 +218,14 @@ pub(crate) async fn answer(ctx: &TaskCtx, q: &Query) -> Answer {
             }
             #[cfg(test)]
             wal.answer_pause_point().await;
-            if wal.dropped_appends() > 0 {
+            if wal.uncovered_drops() > 0 {
                 return Answer::Failed;
             }
             match wal.sync().await {
+                // Asked again: the record found in the store may be a local write's, still waiting for room in the log's queue
+                // ahead of this sync when the count was read. One that gave up since left the queue only after it was
+                // counted (`OnItsWay`), so a sync that got past it is answered with the count already raised.
+                Ok(()) if wal.uncovered_drops() > 0 => Answer::Failed,
                 Ok(()) => Answer::Persisted,
                 Err(_) => Answer::Failed,
             }

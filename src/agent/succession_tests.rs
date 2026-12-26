@@ -40,14 +40,12 @@ fn handshake(client: Arc<rustls::ClientConfig>, server: Arc<rustls::ServerConfig
     Err("did not finish".into())
 }
 
-/// Two minted CAs: their directories and certificates' DER.
-fn two_cas(base: &Path) -> ((PathBuf, Vec<u8>), (PathBuf, Vec<u8>)) {
-    let mint = |n: &str| {
-        let dir = base.join(n);
-        let cert = crate::tls::mint_ca(&dir).unwrap();
-        (dir, der(&cert))
-    };
-    (mint("ca1"), mint("ca2"))
+/// A fleet's first CA and its successor: directories and certificates' DER.
+fn ca_and_successor(base: &Path) -> ((PathBuf, Vec<u8>), (PathBuf, Vec<u8>)) {
+    let (d1, d2) = (base.join("ca1"), base.join("ca2"));
+    let first = der(&crate::tls::mint_ca(&d1).unwrap());
+    let next = der(&crate::tls::mint_ca_at(&d2, Some(crate::fleet_profile(&first).unwrap().fleet), 1).unwrap());
+    ((d1, first), (d2, next))
 }
 
 /// A node's configuration on the secure posture: a certificate issued off-node under `ca_dir`, trusting `trust`.
@@ -94,7 +92,7 @@ async fn until(what: &str, secs: u64, f: impl Fn() -> bool) -> Duration {
 #[tokio::test]
 async fn an_old_roots_verdict_cached_across_a_change_of_roots_is_re_judged() {
     let base = fresh_dir("cache");
-    let ((ca1, der1), (ca2, der2)) = two_cas(&base);
+    let ((ca1, der1), (ca2, der2)) = ca_and_successor(&base);
     let (ia, a) = node_tls(&base, "a", &ca1, &ca1.join("ca-cert.pem"));
     a.activate(a.reroot_material(a.node_cert_der(), vec![der1.clone(), der2.clone()]).unwrap()).unwrap();
     let a2 = crate::tls::issue_node_cert_for_key(&ca2, &ia, a.verifying_key_bytes(), 0).unwrap();
@@ -126,7 +124,7 @@ async fn an_old_roots_verdict_cached_across_a_change_of_roots_is_re_judged() {
 #[test]
 fn judging_concurrently_with_activate_leaves_no_old_roots_verdict() {
     let base = fresh_dir("loop");
-    let ((ca1, der1), (ca2, der2)) = two_cas(&base);
+    let ((ca1, der1), (ca2, der2)) = ca_and_successor(&base);
     let (ia, a) = node_tls(&base, "a", &ca1, &ca1.join("ca-cert.pem"));
     let a2 = crate::tls::issue_node_cert_for_key(&ca2, &ia, a.verifying_key_bytes(), 0).unwrap();
     let (_, x) = node_tls(&base, "x", &ca1, &ca1.join("ca-cert.pem"));
@@ -168,7 +166,7 @@ fn judging_concurrently_with_activate_leaves_no_old_roots_verdict() {
 #[test]
 fn the_bulk_fetch_client_built_at_start_follows_a_change_of_roots() {
     let base = fresh_dir("bulk");
-    let ((ca1, der1), (ca2, der2)) = two_cas(&base);
+    let ((ca1, der1), (ca2, der2)) = ca_and_successor(&base);
     let (_, a) = node_tls(&base, "a", &ca1, &ca1.join("ca-cert.pem"));
     let (ib, b) = node_tls(&base, "b", &ca1, &ca1.join("ca-cert.pem"));
     let client = Arc::new(bulk::bulk_tls_client_config(Some(a.fleet_server_verifier()), None).unwrap());
@@ -191,7 +189,7 @@ fn the_bulk_fetch_client_built_at_start_follows_a_change_of_roots() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_cert_pem_nodes_widen_cut_over_and_narrow_without_a_restart() {
     let base = fresh_dir("live");
-    let ((ca1, der1), (ca2, der2)) = two_cas(&base);
+    let ((ca1, der1), (ca2, der2)) = ca_and_successor(&base);
     let (r1, r2) = (ca1.join("ca-cert.pem"), ca2.join("ca-cert.pem"));
     let (ia, ca) = node_cfg(&base, "a", &ca1, &r1, vec![]);
     let (ib, cb) = node_cfg(&base, "b", &ca1, &r1, vec![ia.clone()]);
@@ -266,8 +264,7 @@ async fn live_cert_pem_nodes_widen_cut_over_and_narrow_without_a_restart() {
 }
 
 // ── I2, PR 2a: standing under changed roots ─────────────────────────────────────────────────────────────────────────
-// The successor here is minted at generation 1 (`mint_ca_at`), so narrowing to it closes legacy (R1). What drives each
-// change of roots is the test, through `GossipAgent::change_roots`; the record that drives it in a fleet is PR 2b.
+// What drives each change of roots is the test, through `GossipAgent::change_roots`; the record that drives it in a fleet is PR 2b.
 
 fn pem(der: &[u8]) -> String {
     use base64::Engine;
@@ -279,15 +276,6 @@ fn pem(der: &[u8]) -> String {
     }
     out.push_str("-----END CERTIFICATE-----\n");
     out
-}
-
-/// A gen-0 fleet CA and its generation-1 successor: directories and certificates' DER.
-fn ca_and_successor(base: &Path) -> ((PathBuf, Vec<u8>), (PathBuf, Vec<u8>)) {
-    let d1 = base.join("ca1");
-    let c1 = crate::tls::mint_ca(&d1).unwrap();
-    let d2 = base.join("ca2");
-    let c2 = crate::tls::mint_ca_at(&d2, None, 1).unwrap();
-    ((d1, der(&c1)), (d2, der(&c2)))
 }
 
 /// A node `id`'s certificate under `ca_dir`, for an existing or a fresh key: (its key, the DER).
@@ -353,14 +341,14 @@ async fn started(id: &NodeId, cfg: &GossipConfig) -> Arc<GossipAgent> {
     a
 }
 
-/// **Exit 15 (R1): no legacy after narrowing.** A narrowed node that has not judged N's successor record trusts no key
-/// of N — not its old-CA key, not a key in `peer_keys` with no certificate — and a legacy node L (never anchored, keys in
-/// `peer_keys` only) has none either, through all three places the rule lives: `trusted_keys`, `is_distrusted`, and
-/// `retain_trusted`'s fast path. Its own current key it keeps trusting. While widened in the first succession (roots of
-/// generation 0 and 1) nothing changes. Once N's successor record is judged, N is trusted again (the transient refusal,
+/// **Exit 15 (R1): no legacy, before a succession or after.** A node L that no certificate record names (keys in
+/// `peer_keys` only) has no trusted key under a first CA, widened, or narrowed; a narrowed node that has not judged N's
+/// successor record trusts no key of N either — not its old-CA key, not a key in `peer_keys` with no certificate —
+/// through all three places the rule lives: `trusted_keys`, `is_distrusted`, and `retain_trusted`'s fast path. Its own
+/// current key it keeps trusting. Once N's successor record is judged, N is trusted again (the transient refusal,
 /// stated). The same holds on a node **started** on the successor's files with no `succession/` — the operator's recovery,
 /// or a node installed after the succession (#768's H2) — and without `[persistence]`. Seen failing first with
-/// `legacy_closed` reading false everywhere: the narrowed node did not close.
+/// `legacy_closed` reading false everywhere, and, before 3.0, with a generation-0 CA: L's key was trusted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn after_narrowing_a_node_without_a_judged_successor_record_has_no_trusted_key() {
     let base = fresh_dir("r1");
@@ -377,16 +365,15 @@ async fn after_narrowing_a_node_without_a_judged_successor_record_has_no_trusted
     ctx.peer_keys.pin().insert(l.clone(), vec![kl]);
     refold(ctx);
     assert_eq!(ctx.trusted_keys(&n), vec![kn], "N anchored by its CA1 record");
-    assert_eq!(ctx.trusted_keys(&l), vec![kl], "L legacy: from peer_keys, as today");
+    assert!(ctx.trusted_keys(&l).is_empty(), "TRUSTED: a key no certificate record names, under a first CA");
 
     a.change_roots(a.task_ctx.tls.get().unwrap().node_cert_der(), vec![der1.clone(), der2.clone()]).await.unwrap();
-    assert!(!ctx.key_standing.legacy_closed(), "the first succession's widened node trusts generations 0 and 1");
-    assert_eq!((ctx.trusted_keys(&n), ctx.trusted_keys(&l)), (vec![kn], vec![kl]), "widened: unchanged");
+    assert_eq!((ctx.trusted_keys(&n), ctx.trusted_keys(&l)), (vec![kn], vec![]), "widened: unchanged");
 
     let ka = ctx.tls.get().unwrap().verifying_key_bytes();
     let (_, a2) = member_cert(&base, &ca2, &ia, Some(ka));
     a.change_roots(a2, vec![der2.clone()]).await.unwrap();
-    assert!(ctx.key_standing.legacy_closed(), "narrowed to generation 1");
+    assert!(ctx.key_standing.legacy_closed(), "narrowed: closed as before");
     assert!(ctx.trusted_keys(&n).is_empty(), "N's successor record not judged: no key, not even its old-CA one");
     assert!(ctx.trusted_keys(&l).is_empty(), "L: no legacy class");
     assert!(ctx.key_standing.is_distrusted(&l, &kl) && ctx.key_standing.is_distrusted(&n, &stray));
@@ -405,7 +392,7 @@ async fn after_narrowing_a_node_without_a_judged_successor_record_has_no_trusted
     cfg_b.persistence = None;
     let b = started(&ib, &cfg_b).await;
     assert!(!cfg_b.tls.as_ref().unwrap().auto_cert_dir.join("succession").exists());
-    assert!(b.task_ctx.key_standing.legacy_closed(), "closed from the root's generation alone");
+    assert!(b.task_ctx.key_standing.legacy_closed(), "closed from the root alone");
     b.task_ctx.peer_keys.pin().insert(l.clone(), vec![kl]);
     put(&b.task_ctx, &revocation::cert_record_key(&n, &kn), &n1);
     refold(&b.task_ctx);
@@ -461,15 +448,15 @@ async fn a_change_of_roots_publishes_its_record_in_one_step_against_republish() 
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// **#796's review, must-address 7: removing every anchor of a node fails closed, with legacy open.** A change of roots
-/// between two generation-0 CAs leaves legacy open; a node N whose only anchor was a certificate of the dropped root
+/// **#796's review, must-address 7: removing every anchor of a node fails closed, with legacy open** (opened by hand here:
+/// no 3.0 CA leaves it open, and this rule does not lean on that). A node N whose only anchor was a certificate of the dropped root
 /// keeps its (empty) entry and trusts nothing — it is not handed back to `peer_keys` — while a node never anchored stays
 /// legacy, as today. Seen failing first with `anchored: None` for a node whose anchors are all gone: N answered from
 /// `peer_keys`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn removing_every_anchor_of_a_node_fails_closed_with_legacy_open() {
     let base = fresh_dir("m7");
-    let ((ca1, der1), (ca2, der2)) = two_cas(&base);
+    let ((ca1, der1), (ca2, der2)) = ca_and_successor(&base);
     let (ia, cfg) = node_cfg(&base, "a", &ca1, &ca1.join("ca-cert.pem"), vec![]);
     let a = started(&ia, &cfg).await;
     let ctx = &a.task_ctx;
@@ -485,7 +472,7 @@ async fn removing_every_anchor_of_a_node_fails_closed_with_legacy_open() {
     a.change_roots(ctx.tls.get().unwrap().node_cert_der(), vec![der1, der2.clone()]).await.unwrap();
     let (_, a2) = member_cert(&base, &ca2, &ia, Some(ka));
     a.change_roots(a2, vec![der2]).await.unwrap();
-    assert!(!ctx.key_standing.legacy_closed(), "two generation-0 roots: legacy stays open");
+    ctx.key_standing.set_legacy_closed(false);
     assert!(revocation::has_anchor_entry_for_test(&ctx.identity_ledger, &n), "the entry stays when empty");
     assert!(ctx.trusted_keys(&n).is_empty(), "N had standing and lost it: nothing, never peer_keys");
     assert_eq!(ctx.trusted_keys(&l), vec![[0x61u8; 32]], "a node never anchored is legacy, as today");
@@ -500,8 +487,8 @@ async fn removing_every_anchor_of_a_node_fails_closed_with_legacy_open() {
 /// successor's files with the record still hidden keeps N anchored from the journal, the old-CA certificate restored and
 /// dropped again by the first fold. Seen failing first with rev 0.9's prune from the store (a kept certificate dropped
 /// when no store record offers it): the old-CA certificate was gone as soon as the successor record overwrote its record.
-/// On one thread (#926): its subject is not concurrency, and there the journal's writer acks an append before `await_ack`'s
-/// 5 s timeout is polled, so a stalled disk cannot fail it.
+/// On one thread (#926): its subject is not concurrency, and there a test build waits a minute for the journal
+/// (`local_wait::bound_outside_one_thread_tests`), so a stalled disk cannot fail it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_kept_anchor_survives_its_record_hidden_and_an_old_ca_one_is_dropped_at_narrowing() {
     let base = fresh_dir("r4");
@@ -588,9 +575,8 @@ async fn a_fold_whose_merge_meets_a_change_of_roots_merges_nothing() {
 /// **Exit 19 (I1's client marks) and #768's M4.** A client principal C re-issued under the successor over its key keeps
 /// `Current` after narrowing, and one never re-issued, D, reads `Unknown` and is withdrawn from the external-issuer feed
 /// (its possession proof verifies nothing). Under `[persistence]`, a restart on the successor's files with both store
-/// records hidden re-judges each mark's journaled certificate (`RaisedWithCert`): C `Current`, D `Unknown`. A pre-upgrade
-/// `Raised` entry (no certificate) still decodes and holds its mark as before on a restart outside any succession, and
-/// reads `Unknown` after a change of roots until a verifying record re-establishes it. Seen failing first with the mark
+/// records hidden re-judges each mark's journaled certificate (`RaisedWithCert`): C `Current`, D `Unknown`. A 2.x
+/// `Raised` entry (no certificate) decodes and stands for nothing. Seen failing first with the mark
 /// left un-judged (`mark_stands` always true): D stayed `Current` after narrowing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn client_marks_are_re_judged_at_a_change_of_roots() {
@@ -605,7 +591,7 @@ async fn client_marks_are_re_judged_at_a_change_of_roots() {
         persistence.snapshot_interval_secs = 3_600;
         persistence
     });
-    // A pre-upgrade journal entry for E: a mark with no certificate.
+    // A 2.x journal entry for E: a mark with no certificate.
     let (e_cert, _) = crate::tls::issue_client_cert(&ca1, "fleet", "elder", &base.join("e")).unwrap();
     let e1 = der(&e_cert);
     let ke = crate::tls::ed25519_key_from_cert_der(&e1).unwrap();
@@ -617,7 +603,7 @@ async fn client_marks_are_re_judged_at_a_change_of_roots() {
         j.append(client_cert::raised_entry_for_test("token:fleet/elder", e_issued, ke)).await.unwrap();
     }
     let a = started(&ia, &cfg).await;
-    assert_eq!(client_key_standing(&a.task_ctx, "token:fleet/elder", &ke), Current, "a Raised entry holds, outside any succession");
+    assert_eq!(client_key_standing(&a.task_ctx, "token:fleet/elder", &ke), Unknown, "a mark with no certificate stands for nothing under a 3.0 CA");
     let c_path_of = |p: &str, k: &[u8; 32]| client_cert::client_cert_key(p, k);
     // Records arrive as any member's write would (A is not their publisher, so it does not republish them), and the fold
     // raises the marks.
@@ -636,7 +622,7 @@ async fn client_marks_are_re_judged_at_a_change_of_roots() {
     assert_eq!((client_key_standing(&a.task_ctx, "token:fleet/svc", &kc), client_key_standing(&a.task_ctx, "token:fleet/other", &kd)), (Current, Current));
     let t = Arc::clone(a.task_ctx.tls.get().unwrap());
     a.change_roots(t.node_cert_der(), vec![der1, der2.clone()]).await.unwrap();
-    assert_eq!(client_key_standing(&a.task_ctx, "token:fleet/elder", &ke), Unknown, "after a change of roots a mark without a certificate reads Unknown until re-established");
+    assert_eq!(client_key_standing(&a.task_ctx, "token:fleet/elder", &ke), Unknown, "nor after a change of roots");
     let c_mark = a.task_ctx.client_certs.mark("token:fleet/svc").unwrap();
     let c2 = crate::tls::issue_client_cert_for_key(&ca2, "fleet", "svc", kc, c_mark.issued).unwrap();
     publish(&c2);
@@ -660,7 +646,7 @@ async fn client_marks_are_re_judged_at_a_change_of_roots() {
     let a = started(&ia, &cfg2).await;
     assert_eq!(client_key_standing(&a.task_ctx, "token:fleet/svc", &kc), Current, "RaisedWithCert re-judged under the successor: passes");
     assert_eq!(client_key_standing(&a.task_ctx, "token:fleet/other", &kd), Unknown, "RaisedWithCert re-judged: fails");
-    assert_eq!(client_key_standing(&a.task_ctx, "token:fleet/elder", &ke), Unknown, "a Raised mark on a node trusting only successor roots");
+    assert_eq!(client_key_standing(&a.task_ctx, "token:fleet/elder", &ke), Unknown, "nor on a node started on the successor's roots");
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -744,7 +730,7 @@ async fn an_established_session_to_an_old_root_peer_is_dropped_at_narrowing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_expired_kept_anchor_is_dropped_while_the_node_runs() {
     let base = fresh_dir("f3-anchor");
-    let ((ca1, _), _) = two_cas(&base);
+    let ((ca1, _), _) = ca_and_successor(&base);
     let (ia, cfg) = node_cfg(&base, "a", &ca1, &ca1.join("ca-cert.pem"), vec![]);
     let a = started(&ia, &cfg).await;
     let ctx = &a.task_ctx;
@@ -773,7 +759,7 @@ async fn an_expired_kept_anchor_is_dropped_while_the_node_runs() {
 async fn an_expired_client_certificate_loses_standing_while_the_node_runs() {
     use client_cert::{client_key_standing, ClientKeyStanding::*};
     let base = fresh_dir("f3-client");
-    let ((ca1, _), _) = two_cas(&base);
+    let ((ca1, _), _) = ca_and_successor(&base);
     let (ia, cfg) = node_cfg(&base, "a", &ca1, &ca1.join("ca-cert.pem"), vec![]);
     let a = started(&ia, &cfg).await;
     let kc = [0x72u8; 32];
@@ -815,7 +801,7 @@ async fn retain_trusted_with_an_empty_standing_and_legacy_closed_keeps_nothing()
     #[cfg(feature = "compliance")]
     {
         let members = super::knowledge_keys::member_keys_of(ctx);
-        assert!(members.get(&l).is_some_and(|m| m.revoked.contains(&kl)), "the knowledge layer reads it as not trusted");
+        assert!(members.get(&l).is_none_or(|m| m.retained.is_empty() && m.revoked.is_empty()), "the knowledge layer does not offer it, and does not call it revoked");
     }
 }
 
@@ -823,8 +809,8 @@ async fn retain_trusted_with_an_empty_standing_and_legacy_closed_keeps_nothing()
 /// N's kept certificate fails; the next fold, once the backoff has passed, offers it again, and it is journaled — the
 /// merge offers every kept certificate, not only new ones. Seen failing first with the merge offering only certificates
 /// it did not hold before: the certificate was never journaled.
-/// On one thread (#926): its subject is not concurrency, and there the journal's writer acks an append before `await_ack`'s
-/// 5 s timeout is polled, so a stalled disk cannot fail it.
+/// On one thread (#926): its subject is not concurrency, and there a test build waits a minute for the journal
+/// (`local_wait::bound_outside_one_thread_tests`), so a stalled disk cannot fail it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_anchor_append_is_retried_by_a_later_fold() {
     let base = fresh_dir("n2");
@@ -857,12 +843,12 @@ async fn a_failed_anchor_append_is_retried_by_a_later_fold() {
 /// **#805's last item: the retry bookkeeping holds only kept certificates.** Under `[persistence]`, the append of N's
 /// short-lived certificate fails, which leaves a backoff entry for it; once the certificate has expired and a fold drops
 /// it, the entry is gone with it. Seen failing first with the pruning removed: the entry outlived the certificate.
-/// On one thread (#926): its subject is not concurrency, and there the journal's writer acks an append before `await_ack`'s
-/// 5 s timeout is polled, so a stalled disk cannot fail it.
+/// On one thread (#926): its subject is not concurrency, and there a test build waits a minute for the journal
+/// (`local_wait::bound_outside_one_thread_tests`), so a stalled disk cannot fail it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_dropped_anchor_takes_its_retry_bookkeeping_with_it() {
     let base = fresh_dir("prune");
-    let ((ca1, _), _) = two_cas(&base);
+    let ((ca1, _), _) = ca_and_successor(&base);
     let (ia, mut cfg) = node_cfg(&base, "a", &ca1, &ca1.join("ca-cert.pem"), vec![]);
     cfg.persistence = Some({
         let mut persistence = crate::config::PersistenceConfig::new(base.join("persist"));
@@ -982,9 +968,9 @@ async fn an_often_rotated_peer_does_not_exhaust_the_kept_anchor_budget() {
 /// certificate was not journaled when it returned.
 ///
 /// **On one thread, so its verdict does not depend on the disk** (#926; CI run 49096523411). Under a multi-thread
-/// runtime the journal's writer blocks one worker in the compaction's rewrite while `await_ack`'s 5 s timeout fires on
-/// another, and a stalled disk read as `compaction.failed` and a kept anchor not journaled. Here the writer's blocking
-/// rewrite runs on the only thread and acks before the timeout is polled. The fold needs no second worker:
+/// runtime the journal's 5 s timeout fires while the compaction's rewrite waits for the disk, and a stalled disk read as
+/// `compaction.failed` and a kept anchor not journaled. On one thread a test build waits a minute
+/// (`local_wait::bound_outside_one_thread_tests`). The fold needs no second worker:
 /// `refresh_answers` runs it on the caller. Still seen failing with the compaction skipped in `change_roots`; passing
 /// under a planted 6 s stall in the writer's rewrite, which failed it on two workers.
 #[tokio::test(flavor = "current_thread")]
@@ -1028,18 +1014,18 @@ async fn a_change_of_roots_compacts_the_anchor_journal_before_it_answers() {
 
 /// **#812's review F1: a compaction does not hand a fail-closed peer back to legacy at the next restart** (the
 /// decision of 2026-11-16, `deprecations.md` §117: a peer whose kept certificates no longer verify is trusted for
-/// nothing, "never falling back to legacy"). Two generation-0 CAs, so legacy is open. N is anchored under CA1; the
+/// nothing, "never falling back to legacy"). Legacy is opened by hand: no 3.0 CA leaves it open. N is anchored under CA1; the
 /// node widens, narrows to CA2, and N's record is hidden: N has an entry and no anchor, and no trusted key. The
 /// journal is then compacted — or not, the control — and the node restarted on CA2's files with N's key in
 /// `peer_keys`. Either way N still has its entry and no trusted key. The reviewer's test, adopted. Seen failing first
 /// with every dead record removable: after the compaction and the restart N had no entry and its old key was trusted.
-/// On one thread (#926): its subject is not concurrency, and there the journal's writer acks an append before `await_ack`'s
-/// 5 s timeout is polled, so a stalled disk cannot fail it.
+/// On one thread (#926): its subject is not concurrency, and there a test build waits a minute for the journal
+/// (`local_wait::bound_outside_one_thread_tests`), so a stalled disk cannot fail it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_compaction_then_a_restart_leaves_a_fail_closed_peer_fail_closed() {
     for compact in [false, true] {
         let base = fresh_dir(if compact { "f1-compacted" } else { "f1-control" });
-        let ((ca1, der1), (ca2, der2)) = two_cas(&base);
+        let ((ca1, der1), (ca2, der2)) = ca_and_successor(&base);
         let (ia, mut cfg) = node_cfg(&base, "a", &ca1, &ca1.join("ca-cert.pem"), vec![]);
         cfg.persistence = Some(persisted(&base));
         let a = started(&ia, &cfg).await;
@@ -1062,7 +1048,7 @@ async fn a_compaction_then_a_restart_leaves_a_fail_closed_peer_fail_closed() {
         a.change_roots(a.task_ctx.tls.get().unwrap().node_cert_der(), vec![der1.clone(), der2.clone()]).await.unwrap();
         let (_, a2) = member_cert(&base, &ca2, &ia, Some(ka));
         a.change_roots(a2.clone(), vec![der2.clone()]).await.unwrap();
-        assert!(!a.task_ctx.key_standing.legacy_closed(), "two generation-0 roots: legacy open");
+        a.task_ctx.key_standing.set_legacy_closed(false);
         assert!(revocation::has_anchor_entry_for_test(&a.task_ctx.identity_ledger, &n));
         assert!(a.task_ctx.trusted_keys(&n).is_empty(), "in-process: fails closed");
         put(&a.task_ctx, &path, b"hidden");
@@ -1080,6 +1066,7 @@ async fn a_compaction_then_a_restart_leaves_a_fail_closed_peer_fail_closed() {
         tls2.cert_pem = Some(cert_file);
         tls2.ca_cert_pem = Some(ca2.join("ca-cert.pem"));
         let a = started(&ia, &cfg2).await;
+        a.task_ctx.key_standing.set_legacy_closed(false);
         a.task_ctx.peer_keys.pin().insert(n.clone(), vec![kn]);
         refold(&a.task_ctx);
         assert!(revocation::has_anchor_entry_for_test(&a.task_ctx.identity_ledger, &n), "compact={compact}: N's entry is rebuilt at the restart");
@@ -1106,7 +1093,7 @@ async fn a_compaction_then_a_restart_leaves_a_fail_closed_peer_fail_closed() {
 async fn tickets_are_answered_under_a_busy_fold_and_changing_roots() {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
     let base = fresh_dir("tickets");
-    let ((ca1, der1), _) = two_cas(&base);
+    let ((ca1, der1), _) = ca_and_successor(&base);
     let (ia, cfg) = node_cfg(&base, "a", &ca1, &ca1.join("ca-cert.pem"), vec![]);
     let a = started(&ia, &cfg).await;
     let ctx = Arc::clone(&a.task_ctx);

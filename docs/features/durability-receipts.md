@@ -7,8 +7,9 @@ it: local application, local sync, replica sync, and destination commit, which o
 receipt is keyed by a caller-minted [`operation_id`](../guide/00-concepts.md#operation-id), stable across retries,
 with an attempt id per try; a retry through a retry verb with different content under the same id is a conflict. A timeout answers
 [`DeliveryUnknown`](../guide/00-concepts.md#delivery-unknown) — the rungs reached so far, then unknown, never a
-negative. Local sync has four states, and [`Buffered`](../guide/00-concepts.md#buffered) — survives a process crash,
-lost to a power failure — is a different claim from on-disk, not a weaker one.
+negative. Local sync has five states, and [`Buffered`](../guide/00-concepts.md#buffered) — survives a process crash,
+lost to a power failure — is a different claim from on-disk, not a weaker one. `Unknown` is no claim at all: the node's log
+had not answered when the write stopped waiting for it, so the record is neither durable nor failed as far as anyone knows.
 
 ## When to use it, and when not
 
@@ -35,6 +36,9 @@ depends on [persistence](persistence.md) and its sync mode.
 - [`set_with_replica_sync`](../../src/agent/kv_quorum_ext.rs): rung 3 — which peers have persisted the record,
   with the ones that did not answer kept apart as missing.
 - [`persistence`](../reference/configuration.md#persistence): without it rung 2 is `NotConfigured`.
+- [`wal_ack_timeout_ms`](../reference/configuration.md#wal_ack_timeout_ms) (5 s) and
+  [`gossip_room_timeout_ms`](../reference/configuration.md#gossip_room_timeout_ms) (2 s): how long a write waits for its own
+  log and for room in a gossip shard. **A client's timeout must be longer than the two together.**
 - `a_receipt_names_its_rung_and_nothing_above_it`, in [`mycelium-core/src/receipt.rs`](../../mycelium-core/src/receipt.rs).
 
 ## See it work
@@ -61,10 +65,22 @@ what it proves, run in CI.
   `govern/topology-override` and the prompt `PUT` names rung 1 as `application`.
 - No guarantee or rule id of its own: rung 2's meaning under each sync mode is
   [`persist.sync_mode`](../reference/guarantee-catalogue.md#persist.sync_mode), on the [persistence](persistence.md) page, and the regression floor pins today's `bool`s.
-- **A commit's receipt keeps three answers apart** ([`cluster_propose_receipt`](../../src/agent/consensus_handle.rs),
+- **A receipt write never waits without a bound.** Past the log's bound it answers `unknown`, with
+  `local_durability_detail` over HTTP and never `local_durability_error`; past the shard's, `queued_for_gossip: false`, and
+  anti-entropy carries the value. The bound ends the wait, not the write: the log writes a record it holds in its place, so a
+  later write to the key still wins after a restart; one that found no room in the log's queue is counted as a dropped append
+  and carried by the next snapshot, and until then this node confirms no record to a peer that asks for replica sync. A snapshot
+  holds every write behind it, so a large store needs a longer bound ([sizing](../operations/tuning.md#wal-ack-timeout-sizing)).
+  A required-sync write is refused having applied nothing, and its record can still come
+  back at a restart. Each wait that ran out is counted (`/stats` `local_write_wait_timeouts`,
+  `gossip_local_write_wait_timeouts_total{wait}`) and logged, one line a minute for each wait
+  (`a_stalled_wal_writer_answers_unknown_and_never_hangs` and its siblings, `src/agent/http/local_wait_tests.rs`;
+  `a_record_whose_caller_stopped_waiting_is_written_in_its_place`, `mycelium-core/src/persistence.rs`).
+- **A commit's receipt keeps four answers apart** ([`cluster_propose_receipt`](../../src/agent/consensus_handle.rs),
   its group, cross-group and exclusive siblings, and the gateway's `consistent/set` and `cross_group_propose`):
   `on_disk`; `failed`, committed but not established on this node's disk, a node configured to persist whose WAL is not
-  open included; and `not_configured`, nothing was promised. `ConsensusResult::Committed` says only what was decided
+  open included; `unknown`, committed and the log has not answered for its records within the bound (one bound, not one a
+  record; the detail says whether it was handed them all); and `not_configured`, nothing was promised. `ConsensusResult::Committed` says only what was decided
   ([upgrade note](../guide/deprecations.md#263-a-commits-durability-is-on-its-receipt-alone-persisted-is-removed-300)). Tests:
   `a_commit_whose_wal_refuses_the_decision_is_failed_at_every_door`,
   `floor_a_commit_with_no_persistence_reads_not_configured` (`src/lib_tests.rs`).

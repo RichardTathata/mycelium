@@ -47,14 +47,13 @@ this page is the index + the gate.
   must be attributable/tamper-evident on the wire.
 - ☐ **Sealed-identity coverage checked** — `require_identity_proofs` is on by default (post-360 row S),
   so every node must publish `sys/identity-signed/{node}` (key history and proof in **one** entry)
-  with a tagged proof (2.32.0 or later — since 2.33.0 an untagged one is refused either way);
-  `require_identity_proofs = false` re-admits only a node from before 2.3.0, which proves nothing. The Ops Console's
+  with a tagged proof. It guards the key history audit verification reads; whom a node trusts now rests on the CA. The Ops Console's
   **Integrity** tab answers this, or:
   `curl -s localhost:PORT/gateway/kv/keys | grep -c 'sys/identity-signed/'`
   → [cert-rotation.md](cert-rotation.md), `cargo run --example identity_one_record --features tls,compliance`
-- ☐ **Understood what proofs do *not* give you** — *proofs required* is **not** *identity
-  authenticated*: first sighting of an unseen node is still trust-on-first-use, and **anchors** are
-  what close that. → [cert-rotation.md](cert-rotation.md)
+- ☐ **One fleet, made for 3.0** — `mycelium tls show` over the certificate directory names one fleet and refuses nothing, and
+  every environment (production, staging) has a CA of its own. → [cert-rotation.md § The fleet, its CA and its
+  id](cert-rotation.md#the-fleet-its-ca-and-its-id)
 
 ## 2 · Authorization & the gateway edge
 

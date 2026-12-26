@@ -43,10 +43,12 @@ export interface PublishReceipt {
   operation_id?: string;
   /** What became of the write in this node's store: `applied`, or `already_current`. */
   application?: "applied" | "already_current";
-  /** The local-sync rung: `on_disk`, `buffered`, `not_configured` or `failed`. */
-  local_durability?: "on_disk" | "buffered" | "not_configured" | "failed";
+  /** The local-sync rung: `on_disk`, `buffered`, `not_configured`, `failed` or `unknown`. */
+  local_durability?: "on_disk" | "buffered" | "not_configured" | "failed" | "unknown";
   /** Why durability was not established — present only when `local_durability` is `failed`. */
   local_durability_error?: string;
+  /** Which wait ran out — present only when `local_durability` is `unknown`: neither durable nor failed. */
+  local_durability_detail?: string;
   /** Whether the write was handed to gossip; `false` is applied here, carried later by anti-entropy. */
   queued_for_gossip?: boolean;
 }

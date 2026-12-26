@@ -12,6 +12,7 @@ use crate::framing::{
     dispatch_gossip_send, dispatch_gossip_try_send, make_gossip_update, make_gossip_update_stamped, make_kv_wire_msg,
     sync_entry_from, ForwardHint, WireMessage,
 };
+use crate::local_wait::LocalWait;
 use crate::signal::{Boundary, Signal, SignalHandlers, SignalScope};
 use crate::store::apply_and_notify;
 use bytes::Bytes;
@@ -470,7 +471,7 @@ pub async fn emit_signal_async(
     let queued = dispatch_gossip_send(
         &ctx.gossip_txs,
         WireMessage::Signal { ttl: ctx.default_ttl, nonce, sender: ctx.node_id.clone(), scope, kind: Arc::clone(&kind), payload, hlc_seq: None },
-        ctx.node_id.id_hash(), hint,
+        ctx.node_id.id_hash(), hint, &ctx.kv_state.dropped_frames,
     ).await;
     if !queued {
         ctx.signal_handlers.count_drop(&kind, crate::signal::SignalDropDoor::OutboundUnqueued);
@@ -648,7 +649,7 @@ pub async fn kv_set_async(ctx: &CoreCtx, key: Arc<str>, value: Bytes) -> bool {
         // The public `set_async`/`delete_async` return the gossip-queue bool, not durability;
         // surfacing per-write durability is the contracts plan's PR 2/3. Until then the
         // failure must at least be legible (Run 61 finding: it was silently discarded).
-        tracing::warn!(key = %update.key, error = %e, "kv write applied and gossiped but its WAL append failed");
+        tracing::warn!(key = %update.key, error = %e, "kv write applied but its WAL append was not acknowledged as written");
     }
     #[cfg(feature = "metrics")]
     metrics::counter!("gossip_kv_writes_total").increment(1);
@@ -656,39 +657,18 @@ pub async fn kv_set_async(ctx: &CoreCtx, key: Arc<str>, value: Bytes) -> bool {
     let msg = make_kv_wire_msg(update, ctx.node_id.id_hash(), tls);
     dispatch_gossip_send(
         &ctx.gossip_txs, msg,
-        ctx.node_id.id_hash(), ForwardHint::All,
+        ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
     ).await
 }
 
-/// How long one of a receipt write's waits may take before it is logged at `warn` (#1149): the WAL's acknowledgement
-/// of the append (`WalHandle::append_acked`, which under `Flush` includes the `fdatasync`; `append_sync` on the
-/// required-sync path) and room in the gossip shard's queue (`dispatch_gossip_send`). None of them has a time bound
-/// (#1152 is the work that gives them one); this line is the evidence that one of them, and which, held a write up.
-/// Diagnostics only: the write and its receipt are unchanged.
-pub const SLOW_WRITE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// **Test-only:** the waits [`note_write_wait`] logged, as `"{wait}|{key}"`, so a test can tell that the warn fired.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub static SLOW_WRITE_WAITS_SEEN: std::sync::LazyLock<papaya::HashSet<String>> =
-    std::sync::LazyLock::new(papaya::HashSet::new);
-
-/// Log one of a receipt write's waits at `warn` if it took longer than [`SLOW_WRITE_WAIT`]: `wait` names it
-/// (`wal_ack`, `wal_sync` or `shard_room`), `started_ns` is the seam's monotonic reading taken before it. Returns
-/// whether it logged. Timed through the clock seam (`sim_seam::mono_now_ns`), so a recorded run replays the decision.
-fn note_write_wait(wait: &'static str, key: &str, started_ns: u64) -> bool {
-    let waited = crate::sim_seam::mono_since(started_ns);
-    if waited <= SLOW_WRITE_WAIT {
-        return false;
+/// Count and log a receipt write's wait for the log if it was slow (#1149). One that ran out was counted and logged by the
+/// log's own handle; timed through the clock seam, so a recorded run replays the decision.
+fn note_answered(
+    wal: &crate::persistence::WalHandle, wait: LocalWait, key: &str, started_ns: u64, answer: &std::io::Result<()>,
+) {
+    if answer.as_ref().err().and_then(crate::persistence::wait_ran_out).is_none() {
+        wal.waits().completed(wait, key, crate::sim_seam::mono_since(started_ns));
     }
-    tracing::warn!(
-        wait, key, waited_ms = waited.as_millis() as u64,
-        "a receipt write waited {waited:?} at {wait} (over {SLOW_WRITE_WAIT:?}: `wal_ack`/`wal_sync` is the WAL \
-         writer's acknowledgement, `shard_room` room in the gossip shard's queue; #1149)"
-    );
-    #[cfg(any(test, feature = "test-support"))]
-    SLOW_WRITE_WAITS_SEEN.pin().insert(format!("{wait}|{key}"));
-    true
 }
 
 /// Write `value` under `key` **and return what it established** — the contracts axis' write path
@@ -696,8 +676,12 @@ fn note_write_wait(wait: &'static str, key: &str, started_ns: u64) -> bool {
 ///
 /// Unlike [`kv_set_async`], whose `bool` is the gossip-queue result, this reports the receipt:
 /// the local-application rung (`Applied`/`Superseded` under LWW) and the local-sync rung
-/// (`OnDisk` / `Buffered` / `Failed` / `NotConfigured`). It does **not** claim any rung above:
+/// (`OnDisk` / `Buffered` / `Failed` / `Unknown` / `NotConfigured`). It does **not** claim any rung above:
 /// nothing here establishes that a peer holds the operation.
+///
+/// **It answers within two bounds** (#1152): the log's (`wal_ack_timeout_ms`), after which the durability is `Unknown` and
+/// the record may still be written; and room in a gossip shard's (`gossip_room_timeout_ms`), after which
+/// `queued_for_gossip` is `false` and anti-entropy carries the value.
 ///
 /// A write the store's live-entry cap refuses is [`ReceiptError::StoreFull`](crate::receipt::ReceiptError::StoreFull): nothing applied, appended or
 /// gossiped (engineering review ER43 — it was `Ok` with `application: Refused`, appended and gossiped).
@@ -751,13 +735,13 @@ pub async fn kv_set_with_receipt(
         Some(wal) => {
             let started = crate::sim_seam::mono_now_ns();
             let acked = wal.append_acked(sync_entry_from(&update)).await;
-            note_write_wait("wal_ack", &key, started);
+            note_answered(wal, LocalWait::WalAck, &key, started, &acked);
             match acked {
                 Ok(()) => match ctx.config.persistence.as_ref().map(|p| p.sync_mode) {
                     Some(crate::config::SyncMode::Flush) => LocalDurability::OnDisk,
                     _ => LocalDurability::Buffered,
                 },
-                Err(e) => LocalDurability::Failed(e.to_string()),
+                Err(e) => LocalDurability::from_append_error(&e),
             }
         }
     };
@@ -768,15 +752,13 @@ pub async fn kv_set_with_receipt(
     // is invisible in aggregate: a receipt reports per response, and an operator running `Async`
     // has no way to see how much of their traffic is settling at `buffered` rather than `on_disk`.
     // `tag()` is the vocabulary the gateway JSON and both SDKs already share, so there is one set
-    // of names, and it is a closed set of four.
+    // of names, and it is a closed set of five.
     #[cfg(feature = "metrics")]
     metrics::counter!("mycelium_kv_receipts_total", "local_durability" => local_durability.tag())
         .increment(1);
     let tls = ctx.tls.get().map(Arc::as_ref);
     let msg = make_kv_wire_msg(update, ctx.node_id.id_hash(), tls);
-    let started = crate::sim_seam::mono_now_ns();
-    let queued = dispatch_gossip_send(&ctx.gossip_txs, msg, ctx.node_id.id_hash(), ForwardHint::All).await;
-    note_write_wait("shard_room", &key, started);
+    let queued = dispatch_gossip_send(&ctx.gossip_txs, msg, ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames).await;
 
     Ok(WriteReceipt::new(op, attempt, key, hash, ts, application)
         .with_local_durability(local_durability)
@@ -792,6 +774,9 @@ pub async fn kv_set_with_receipt(
 /// [`ReceiptError::DurabilityNotEstablished`](crate::receipt::ReceiptError::DurabilityNotEstablished) therefore knows something the ordinary path can never
 /// tell it: **nothing became visible at this node** — no reader saw it, no subscriber fired, nothing
 /// gossiped.
+///
+/// **The wait is bounded** (`wal_ack_timeout_ms`, #1152), and a sync that has not answered by then is refused the same way:
+/// not established. Its record is with the log and may still be written, so the paragraph below is about it too.
 ///
 /// **That holds until this node restarts, not after.** The refusal says the attempt applied nothing; it
 /// does not say the record is absent from disk. Its frame may be whole in `wal.bin`: when the write
@@ -860,13 +845,15 @@ pub async fn kv_set_requiring_sync(
 
     // 1. Durable first. Nothing is visible yet: no store entry, no notification, no frame.
     let started = crate::sim_seam::mono_now_ns();
-    let synced = wal.append_sync(sync_entry_from(&update)).await;
-    note_write_wait("wal_sync", &key, started);
+    let synced = wal.append_sync_before_apply(sync_entry_from(&update)).await;
+    note_answered(wal, LocalWait::WalSync, &key, started, &synced);
     if let Err(e) = synced {
-        return Err(ReceiptError::DurabilityNotEstablished {
-            persistence_configured: true,
-            reason: format!("{}; a written-but-unsynced record may still replay after a restart", e),
-        });
+        // A record the log was never handed is in neither the store nor the log: nothing can replay.
+        let reason = match crate::persistence::wait_ran_out(&e) {
+            Some(w) if !w.handed_over => w.to_string(),
+            _ => format!("{e}; a written-but-unsynced record may still replay after a restart"),
+        };
+        return Err(ReceiptError::DurabilityNotEstablished { persistence_configured: true, reason });
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -894,9 +881,7 @@ pub async fn kv_set_requiring_sync(
         .increment(1);
     let tls = ctx.tls.get().map(Arc::as_ref);
     let msg = make_kv_wire_msg(update, ctx.node_id.id_hash(), tls);
-    let started = crate::sim_seam::mono_now_ns();
-    let queued = dispatch_gossip_send(&ctx.gossip_txs, msg, ctx.node_id.id_hash(), ForwardHint::All).await;
-    note_write_wait("shard_room", &key, started);
+    let queued = dispatch_gossip_send(&ctx.gossip_txs, msg, ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames).await;
 
     Ok(WriteReceipt::new(op, attempt, key, hash, ts, application)
         .with_local_durability(LocalDurability::OnDisk)
@@ -983,7 +968,7 @@ pub async fn kv_delete_async(ctx: &CoreCtx, key: Arc<str>) -> bool {
         // The public `set_async`/`delete_async` return the gossip-queue bool, not durability;
         // surfacing per-write durability is the contracts plan's PR 2/3. Until then the
         // failure must at least be legible (Run 61 finding: it was silently discarded).
-        tracing::warn!(key = %update.key, error = %e, "kv write applied and gossiped but its WAL append failed");
+        tracing::warn!(key = %update.key, error = %e, "kv write applied but its WAL append was not acknowledged as written");
     }
     #[cfg(feature = "metrics")]
     metrics::counter!("gossip_kv_deletes_total").increment(1);
@@ -991,7 +976,7 @@ pub async fn kv_delete_async(ctx: &CoreCtx, key: Arc<str>) -> bool {
     let msg = make_kv_wire_msg(update, ctx.node_id.id_hash(), tls);
     dispatch_gossip_send(
         &ctx.gossip_txs, msg,
-        ctx.node_id.id_hash(), ForwardHint::All,
+        ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
     ).await
 }
 

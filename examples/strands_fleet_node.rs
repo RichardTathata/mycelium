@@ -237,6 +237,8 @@ async fn node() {
     let me = NodeId::new("127.0.0.1", port).unwrap();
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
+    // A slow disk is waited out rather than refused: `Strict` still answers nothing before its record is on disk.
+    cfg.evidence_ack_timeout_ms = 20_000;
     cfg.reconnect_backoff_secs = 1;
     cfg.health_check_interval_secs = 1;
     cfg.tls = Some({

@@ -16,6 +16,12 @@
 //! over the same connection. Binding only the *caller* would leave the deputy confused about
 //! *what*, having fixed *who*.
 //!
+//! And it **names the domain it is made for**. The partner that receives a credential holds a genuine
+//! one, signed by a key other domains may trust too. Were the destination not in the signed bytes, that
+//! partner could present it to another domain that trusts the same origin and exports the same name, and
+//! act there as the caller. The receiving domain refuses a credential made for any name but its own
+//! ([`CallRefusal::WrongDestination`]).
+//!
 //! # Why expiry here is wall-clock, when everything else in this crate is monotonic
 //!
 //! The replay seams deliberately push intervals onto a monotonic clock, because a monotonic clock
@@ -37,21 +43,22 @@ use super::DomainId;
 // they would be dead imports. The `--no-default-features` clippy in `make check` is the gate that
 // catches this class (CLAUDE.md's feature-gated dead-code trap), and it caught exactly this.
 #[cfg(feature = "tls")]
-use super::{DomainPolicy, TrustBundle};
+use super::{DomainPolicy, NotFromPartner, PartnerKeys};
 use std::time::Duration;
 
-/// Domain-separation tag for [`FederatedCaller`] signatures.
-///
-/// Distinct from the descriptor and policy tags, so a signature over one object type can never
-/// authenticate another — see the module docs in the parent.
-pub const TAG_CALL: &str = "mycelium.federation/call/1";
+/// The first field of a [`FederatedCaller`]'s canonical bytes: which layout they are. `2` names the destination.
+pub const TAG_CALL: &str = "mycelium.federation/call/2";
 
 /// A credential binding *this call* to the domain and principal making it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FederatedCaller {
     /// The domain vouching for the caller.
     pub origin_domain: DomainId,
-    /// Who, within that domain. Opaque to us — their namespace, not ours.
+    /// **The domain this credential is made for, and the only one that accepts it.**
+    ///
+    /// The partner's own [`DomainId`], as its `FederationEdge` is given it.
+    pub destination_domain: DomainId,
+    /// Who, within the origin domain. Opaque to the receiver — the origin's namespace, not its own.
     pub principal: String,
     /// **The export this credential authorises, and only this one.**
     pub export: String,
@@ -68,9 +75,8 @@ pub struct FederatedCaller {
     /// text. The same reasoning as `ActionEnvelope::arguments_digest` one layer up, which binds
     /// arguments to a decision; this binds the body to the caller.
     ///
-    /// `None` is a credential from a partner that predates the binding. It is **not** the same as
-    /// a match, and a verifier that treats it as one gets no protection at all — an attacker would
-    /// simply strip the field. See [`CallPolicy::require_body_binding`].
+    /// `None` is for a request that has no body: the catalogue `GET`. A **call** without it is refused
+    /// ([`CallRefusal::BodyNotBound`]), always.
     pub body_sha256: Option<[u8; 32]>,
 }
 
@@ -87,19 +93,6 @@ pub struct CallPolicy {
     /// skewed. Cross-domain deadlines are wall-clock (see the module docs), so some tolerance is
     /// required; unbounded tolerance would make `issued_at` decorative.
     pub skew_tolerance: Duration,
-    /// Refuse a credential that does not bind the request body.
-    ///
-    /// **Default `false`, and that default is a rolling-upgrade window, not a recommendation.**
-    /// A partner that predates the binding sends no digest; refusing it outright would break every
-    /// existing federation on upgrade, so the receiving domain chooses when to require it.
-    ///
-    /// What `false` costs, stated plainly: an attacker on the path between two domains can rewrite
-    /// a call's payload and **strip** the binding, and this verifier will accept it. Absence is
-    /// indistinguishable from a partner that has not upgraded, which is exactly what makes a
-    /// downgrade free. So `false` provides **no integrity guarantee against an active attacker** —
-    /// it is worth having only against a partner that has upgraded and is not being tampered with,
-    /// and it is worth turning on as soon as every partner has.
-    pub require_body_binding: bool,
     /// **The most calls from one partner this gateway will carry at once.** `0` (the default) is
     /// unlimited, which is what every deployment had before this field existed.
     ///
@@ -122,12 +115,15 @@ pub struct CallPolicy {
     pub max_in_flight_per_partner: usize,
 }
 
+/// How far apart two domains' clocks may be: [`CallPolicy::skew_tolerance`]'s default, and what a client allows a signed
+/// catalogue's issue time.
+pub const DEFAULT_SKEW_TOLERANCE: Duration = Duration::from_secs(30);
+
 impl Default for CallPolicy {
     fn default() -> Self {
         Self {
             max_lifetime: Duration::from_secs(300),
-            skew_tolerance: Duration::from_secs(30),
-            require_body_binding: false,
+            skew_tolerance: DEFAULT_SKEW_TOLERANCE,
             max_in_flight_per_partner: 0,
         }
     }
@@ -150,13 +146,20 @@ impl Default for CallPolicy {
 pub enum CallRefusal {
     /// The origin domain is not in this operator's trust bundle.
     UnknownDomain,
-    /// The credential carries no body binding and this domain requires one
-    /// ([`CallPolicy::require_body_binding`]).
+    /// A trusted key made this credential **for another domain**.
     ///
-    /// Distinct from [`CallRefusal::BodyMismatch`] on purpose: *not bound* is a partner that has
-    /// not upgraded (or an attacker who stripped the field), while *mismatch* is a body that was
-    /// changed under a binding. The operator response differs — upgrade the partner, versus
-    /// someone is on the path.
+    /// Either a partner that received it is presenting it here as its own to use, or the caller has this domain
+    /// configured under another name. The two names say which: `made_for` is what the caller signed.
+    WrongDestination { made_for: DomainId, this_domain: DomainId },
+    /// This domain's **own trust bundle** holds no usable key for the partner, so nothing of its can verify (`why`: a
+    /// [`KeyRefused`](mycelium_core::sig::KeyRefused) code). Whether the credential is genuine is unknown: correct the
+    /// bundle. The text sent to the caller names neither the key nor the reason; the log does, when the bundle is read.
+    KeyUnusable { partner: DomainId, why: &'static str },
+    /// The credential presented for a call binds no request body.
+    ///
+    /// Distinct from [`CallRefusal::BodyMismatch`] on purpose: *not bound* is a caller that minted its
+    /// credential without the digest, while *mismatch* is a body that was changed under a binding. The
+    /// operator response differs — correct the caller, versus someone is on the path.
     BodyNotBound,
     /// The credential binds a body digest and the body received is not that body.
     ///
@@ -214,15 +217,30 @@ impl std::fmt::Display for CallRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnknownDomain => write!(f, "origin domain is not in the trust bundle"),
-            Self::BodyNotBound => {
-                write!(f, "the credential does not bind the request body and this domain requires it")
-            }
+            Self::WrongDestination { made_for, this_domain } => write!(
+                f,
+                "the credential is made for \"{made_for}\" and this domain is \"{this_domain}\": a credential is good \
+                 at one domain only. A caller that meant this one must name it as its partner"
+            ),
+            Self::KeyUnusable { partner, .. } => write!(
+                f,
+                "this domain cannot check credentials from {partner} at present: the fault is in its own settings, \
+                 for its operator to correct"
+            ),
+            Self::BodyNotBound => write!(
+                f,
+                "the credential does not bind the request body, which every call must: set `body_sha256` to the \
+                 digest of the bytes sent, as `FederationClient` does"
+            ),
             Self::BodyMismatch => write!(
                 f,
                 "the credential binds a different request body than the one received — the payload \
                  was changed after it was signed"
             ),
-            Self::BadSignature => write!(f, "signature does not verify under the trusted key"),
+            Self::BadSignature => write!(
+                f,
+                "signature does not verify under the trusted key: another key signed it, or a field was changed after"
+            ),
             Self::WrongExport { authorised, requested } =>
                 write!(f, "credential authorises {authorised:?}, not {requested:?}"),
             Self::Expired { expires_at_ms, now_ms } =>
@@ -270,7 +288,7 @@ pub struct AcceptedCall {
 }
 
 impl FederatedCaller {
-    /// The exact bytes a credential signature is taken over.
+    /// The payload a credential's signature covers, beginning with [`TAG_CALL`].
     pub fn canonical_bytes(&self) -> Vec<u8> {
         fn put_lp(out: &mut Vec<u8>, bytes: &[u8]) {
             out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
@@ -279,6 +297,7 @@ impl FederatedCaller {
         let mut out = Vec::new();
         put_lp(&mut out, TAG_CALL.as_bytes());
         put_lp(&mut out, self.origin_domain.as_str().as_bytes());
+        put_lp(&mut out, self.destination_domain.as_str().as_bytes());
         put_lp(&mut out, self.principal.as_bytes());
         put_lp(&mut out, self.export.as_bytes());
         out.extend_from_slice(&self.issued_at_ms.to_le_bytes());
@@ -315,6 +334,18 @@ impl FederatedCaller {
         Sha256::digest(body).into()
     }
 
+    /// Sign this credential with the origin domain's key.
+    #[cfg(feature = "tls")]
+    pub fn sign(&self, key: &ed25519_dalek::SigningKey) -> mycelium_core::sig::Signature {
+        self.sign_with(&mycelium_core::sig::SecretKey::ed25519(key))
+    }
+
+    /// [`Self::sign`], for a signer that keeps its key in the envelope's form.
+    #[cfg(feature = "tls")]
+    pub(crate) fn sign_with(&self, key: &mycelium_core::sig::SecretKey) -> mycelium_core::sig::Signature {
+        super::sign_as(&mycelium_core::sig::domain::FEDERATION_CALL, key, &self.canonical_bytes())
+    }
+
     /// The window this credential claims. Used by the verifier, which needs `tls`.
     #[cfg(feature = "tls")]
     fn claimed_lifetime(&self) -> Duration {
@@ -322,32 +353,13 @@ impl FederatedCaller {
     }
 }
 
-/// Verify a federated call and, if it passes, hand back the origin for the provider.
-///
-/// **The order is the design.** Each step answers one question, and each is refused separately:
-///
-/// 1. **who** — is this domain one we chose to trust? (the bundle, not the credential)
-/// 2. **authentic** — does it verify under *that* key?
-/// 3. **what** — does the credential authorise the export actually being invoked?
-/// 4. **when** — is it inside a window we will honour, by our clock and our ceiling?
-/// 5. **may they** — does our policy grant it?
-///
-/// Authentication only: the credential is signed by the partner's trusted key and is inside its
-/// lifetime (item 2 PR 8). **This proves who asked and nothing else** — it binds no export and
-/// consults no policy. It exists because the transport learns *who* before it learns *what*: the
-/// gateway's auth layer reads the credential from a header while the export is still in the
-/// request body, so it authenticates here and defers to [`verify_federated_call`] once it has the
-/// requested export in hand. An identity that passes this and is then used for an export it does
-/// not name is refused there, not admitted here.
-///
-/// The checks and their order are the same ones [`verify_federated_call`] runs, minus the export
-/// binding and the policy grant; the refusals mean the same thing.
+/// Steps 1 to 3 of [`verify_federated_call`], which every door runs first: who, authentic, and made for this domain.
 #[cfg(feature = "tls")]
-pub fn verify_federated_credential(
+fn authentic(
     credential: &FederatedCaller,
-    signature: &[u8],
-    bundle: &TrustBundle,
-    call_policy: &CallPolicy,
+    signature: &mycelium_core::sig::Signature,
+    this_domain: &DomainId,
+    trust: &PartnerKeys,
     now_ms: u64,
 ) -> Result<(), CallRefusal> {
     // Every key acceptable *now*, not just the current one. A rotation is deliberately overlapping —
@@ -357,14 +369,31 @@ pub fn verify_federated_credential(
     // must mean *someone is forging*. Accusing a partner of forgery for doing exactly what the
     // rotation design tells it to do sends the operator to the wrong file.
     // Found by the Phase-C adversarial audit (items 1+2+7).
-    let keys = bundle.acceptable_keys(&credential.origin_domain, now_ms);
-    if keys.is_empty() {
-        return Err(CallRefusal::UnknownDomain);
+    trust
+        .verify(&mycelium_core::sig::domain::FEDERATION_CALL, &credential.origin_domain, now_ms, &credential.canonical_bytes(), signature)
+        .map_err(|why| match why {
+            NotFromPartner::Unknown => CallRefusal::UnknownDomain,
+            NotFromPartner::KeyUnusable(why) => {
+                tracing::debug!(partner = %credential.origin_domain, %why, "federation: a credential refused, the trust bundle holds no usable key for its domain");
+                CallRefusal::KeyUnusable { partner: credential.origin_domain.clone(), why: why.code() }
+            }
+            NotFromPartner::Signature => CallRefusal::BadSignature,
+        })?;
+    // After the signature, so the refusal reports what a trusted partner signed and never what a stranger wrote.
+    if credential.destination_domain != *this_domain {
+        return Err(CallRefusal::WrongDestination {
+            made_for: credential.destination_domain.clone(),
+            this_domain: this_domain.clone(),
+        });
     }
-    let bytes = credential.canonical_bytes();
-    if !keys.iter().any(|k| mycelium_core::tls::verify_bytes(k, &bytes, signature)) {
-        return Err(CallRefusal::BadSignature);
-    }
+    Ok(())
+}
+
+/// Is the credential inside a window we will honour, by our clock and our ceiling?
+#[cfg(feature = "tls")]
+fn current(credential: &FederatedCaller, call_policy: &CallPolicy, now_ms: u64) -> Result<(), CallRefusal> {
+    // Our ceiling first, because a credential claiming a century should be refused for that reason
+    // and not merely happen to be unexpired.
     let claimed = credential.claimed_lifetime();
     if claimed > call_policy.max_lifetime {
         return Err(CallRefusal::LifetimeTooLong { claimed, max: call_policy.max_lifetime });
@@ -379,35 +408,62 @@ pub fn verify_federated_credential(
     Ok(())
 }
 
+/// Authentication only: the credential is signed by the partner's trusted key, is made for
+/// `this_domain`, and is inside its lifetime (item 2 PR 8). **This proves who asked and nothing else** —
+/// it binds no export and consults no policy. It exists because the transport learns *who* before it
+/// learns *what*: the gateway's auth layer reads the credential from a header while the export is still
+/// in the request body, so it authenticates here and defers to [`verify_federated_call`] once it has the
+/// requested export in hand. An identity that passes this and is then used for an export it does
+/// not name is refused there, not admitted here.
+///
+/// The checks and their order are the same ones [`verify_federated_call`] runs, minus the export and
+/// body bindings and the policy grant; the refusals mean the same thing.
+#[cfg(feature = "tls")]
+pub fn verify_federated_credential(
+    credential: &FederatedCaller,
+    signature: &mycelium_core::sig::Signature,
+    this_domain: &DomainId,
+    trust: &PartnerKeys,
+    call_policy: &CallPolicy,
+    now_ms: u64,
+) -> Result<(), CallRefusal> {
+    authentic(credential, signature, this_domain, trust, now_ms)?;
+    current(credential, call_policy, now_ms)
+}
+
+/// Verify a federated call and, if it passes, hand back the origin for the provider.
+///
+/// `this_domain` is the receiver's **own** name, never one read from the request.
+///
+/// **The order is the design.** Each step answers one question, and each is refused separately:
+///
+/// 1. **who** — is this domain one we chose to trust? (the bundle, not the credential)
+/// 2. **authentic** — does it verify under *that* key?
+/// 3. **for whom** — was it made for this domain, and not for another partner of the same origin?
+/// 4. **what** — does the credential authorise the export actually being invoked, with this body?
+/// 5. **when** — is it inside a window we will honour, by our clock and our ceiling?
+/// 6. **may they** — does our policy grant it?
+///
 /// Authentication strictly before authorisation, and both strictly before the call. A partner that
-/// authenticates has proved who it is and nothing else; step 5 is where this domain decides.
+/// authenticates has proved who it is and nothing else; step 6 is where this domain decides.
 #[cfg(feature = "tls")]
 #[allow(clippy::too_many_arguments)]
 pub fn verify_federated_call(
     credential: &FederatedCaller,
-    signature: &[u8],
+    signature: &mycelium_core::sig::Signature,
+    this_domain: &DomainId,
     requested_export: &str,
     body: &[u8],
-    bundle: &TrustBundle,
+    trust: &PartnerKeys,
     policy: &DomainPolicy,
     call_policy: &CallPolicy,
     now_ms: u64,
 ) -> Result<AcceptedCall, CallRefusal> {
-    // 1. who — the bundle decides which key, never the credential.
-    // See `verify_federated_credential`: the rotation overlap is honoured here too, so the two
-    // entry points cannot disagree about which keys are acceptable.
-    let keys = bundle.acceptable_keys(&credential.origin_domain, now_ms);
-    if keys.is_empty() {
-        return Err(CallRefusal::UnknownDomain);
-    }
+    // 1 to 3 — the bundle decides which key, never the credential. Shared with
+    // `verify_federated_credential`, so the two entry points cannot disagree about it.
+    authentic(credential, signature, this_domain, trust, now_ms)?;
 
-    // 2. authentic
-    let bytes = credential.canonical_bytes();
-    if !keys.iter().any(|k| mycelium_core::tls::verify_bytes(k, &bytes, signature)) {
-        return Err(CallRefusal::BadSignature);
-    }
-
-    // 3. what — checked before time, so a mis-bound credential is reported as mis-bound rather
+    // 4. what — checked before time, so a mis-bound credential is reported as mis-bound rather
     //    than as whatever its clock happens to say.
     if credential.export != requested_export {
         return Err(CallRefusal::WrongExport {
@@ -416,46 +472,26 @@ pub fn verify_federated_call(
         });
     }
 
-    // 3b. what, continued — **which body**. The export says which door; this says what was carried
+    // 4b. what, continued — **which body**. The export says which door; this says what was carried
     //     through it. Checked here, after the signature and beside the export, because it is the
     //     same question: a credential authorises *one* call, and a call is an export and a payload.
     //
     //     Order matters: the signature is verified first, so a digest from an unauthenticated
     //     credential is never compared against anything. Comparing first would let an attacker
     //     learn whether a guessed body matched, under a credential we had not yet trusted.
-    match &credential.body_sha256 {
-        Some(bound) => {
-            let actual = FederatedCaller::digest_of(body);
-            // Constant-time is not required: both sides are public once the call is made, and the
-            // comparison reveals nothing an attacker who holds the body does not already have.
-            if *bound != actual {
-                return Err(CallRefusal::BodyMismatch);
-            }
-        }
-        None if call_policy.require_body_binding => return Err(CallRefusal::BodyNotBound),
-        // Absent, and this domain has not yet required it — the rolling-upgrade window. See
-        // `CallPolicy::require_body_binding` for exactly what is and is not guaranteed here.
-        None => {}
+    //
+    //     Constant-time is not required: both sides are public once the call is made, and the
+    //     comparison reveals nothing an attacker who holds the body does not already have.
+    match credential.body_sha256 {
+        None => return Err(CallRefusal::BodyNotBound),
+        Some(bound) if bound != FederatedCaller::digest_of(body) => return Err(CallRefusal::BodyMismatch),
+        Some(_) => {}
     }
 
-    // 4. when — our ceiling first, because a credential claiming a century should be refused for
-    //    that reason and not merely happen to be unexpired.
-    let claimed = credential.claimed_lifetime();
-    if claimed > call_policy.max_lifetime {
-        return Err(CallRefusal::LifetimeTooLong { claimed, max: call_policy.max_lifetime });
-    }
-    if now_ms > credential.expires_at_ms {
-        return Err(CallRefusal::Expired {
-            expires_at_ms: credential.expires_at_ms,
-            now_ms,
-        });
-    }
-    let skew = call_policy.skew_tolerance.as_millis() as u64;
-    if credential.issued_at_ms > now_ms.saturating_add(skew) {
-        return Err(CallRefusal::NotYetValid { issued_at_ms: credential.issued_at_ms, now_ms });
-    }
+    // 5. when
+    current(credential, call_policy, now_ms)?;
 
-    // 5. may they — authentication proved who, this decides whether.
+    // 6. may they — authentication proved who, this decides whether.
     if !policy.permits(&credential.origin_domain, requested_export) {
         return Err(CallRefusal::NotPermitted);
     }
@@ -478,23 +514,43 @@ mod tests {
 
     const NOW: u64 = 1_789_000_000_000;
 
+    /// The body `cred()` authorises.
+    const BODY: &[u8] = br#"{"jsonrpc":"2.0","method":"tasks/send","params":{"skillId":"invoice.submit"}}"#;
+
     fn cred() -> FederatedCaller {
         FederatedCaller {
             origin_domain: did("beta.example"),
+            destination_domain: did("alpha.example"),
             principal: "svc/billing".into(),
             export: "invoice.submit".into(),
             issued_at_ms: NOW,
             expires_at_ms: NOW + 60_000,
-            body_sha256: None,
+            body_sha256: Some(FederatedCaller::digest_of(BODY)),
         }
     }
 
-
+    /// **The test vector**, for a partner that writes its own signer: the layout's name, origin, destination, principal,
+    /// export, both times, and the body's digest behind its presence byte.
     #[test]
-    fn the_call_tag_is_distinct_from_the_other_object_tags() {
-        assert_ne!(TAG_CALL, super::super::TAG_DESCRIPTOR);
-        assert_ne!(TAG_CALL, super::super::TAG_POLICY);
-        assert!(cred().canonical_bytes().starts_with(&(TAG_CALL.len() as u32).to_le_bytes()));
+    fn the_canonical_bytes_are_pinned() {
+        let c = FederatedCaller { body_sha256: Some([0xab; 32]), ..cred() };
+        let hex: String = c.canonical_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            "1a000000\
+6d7963656c69756d2e66656465726174696f6e2f63616c6c2f32\
+0c000000626574612e6578616d706c65\
+0d000000616c7068612e6578616d706c65\
+0b0000007376632f62696c6c696e67\
+0e000000696e766f6963652e7375626d6974\
+00a2b588a0010000\
+608cb688a0010000\
+01\
+abababababababababababababababababababababababababababababababab",
+            "a partner's signer builds these bytes: a change is a break between domains, and gives `TAG_CALL` a new number"
+        );
+        let unbound = FederatedCaller { body_sha256: None, ..cred() }.canonical_bytes();
+        assert_eq!(unbound.last(), Some(&0), "no body: the presence byte, and nothing after it");
     }
 
     #[test]
@@ -506,6 +562,8 @@ mod tests {
             |c: &mut FederatedCaller| c.issued_at_ms += 1,
             |c: &mut FederatedCaller| c.expires_at_ms += 1,
             |c: &mut FederatedCaller| c.origin_domain = did("gamma.example"),
+            |c: &mut FederatedCaller| c.destination_domain = did("gamma.example"),
+            |c: &mut FederatedCaller| c.body_sha256 = None,
         ] {
             let mut c = cred();
             mutate(&mut c);
@@ -516,13 +574,9 @@ mod tests {
     #[cfg(feature = "tls")]
     mod verify {
         use super::*;
-        use crate::federation::DomainPolicy;
+        use crate::federation::{DomainPolicy, TrustBundle};
         use ed25519_dalek::SigningKey;
-
-        /// The body the bound fixtures below authorise. Declared here rather than beside `cred()`
-        /// because only this `tls`-gated module uses it, and a constant that is dead in a
-        /// feature-minimal build fails `make check`'s `--no-default-features` clippy.
-        const BODY: &[u8] = br#"{"jsonrpc":"2.0","method":"tasks/send","params":{"skillId":"invoice.submit"}}"#;
+        use mycelium_core::sig::Signature;
 
         fn policy() -> DomainPolicy {
             DomainPolicy {
@@ -532,10 +586,9 @@ mod tests {
             }
         }
 
-        fn signed(c: &FederatedCaller) -> ([u8; 32], Vec<u8>) {
+        fn signed(c: &FederatedCaller) -> ([u8; 32], Signature) {
             let sk = SigningKey::from_bytes(&[11u8; 32]);
-            let pk = sk.verifying_key().to_bytes();
-            (pk, mycelium_core::tls::sign_bytes(&sk, &c.canonical_bytes()).to_vec())
+            (sk.verifying_key().to_bytes(), c.sign(&sk))
         }
 
         fn bundle_for(domain: &DomainId, key: [u8; 32]) -> TrustBundle {
@@ -544,34 +597,117 @@ mod tests {
 
         fn check(
             c: &FederatedCaller,
-            sig: &[u8],
+            sig: &Signature,
             requested: &str,
             bundle: &TrustBundle,
             now_ms: u64,
         ) -> Result<AcceptedCall, CallRefusal> {
-            check_body(c, sig, requested, BODY, bundle, &CallPolicy::default(), now_ms)
+            check_body(c, sig, requested, BODY, bundle, now_ms)
         }
 
         fn check_body(
             c: &FederatedCaller,
-            sig: &[u8],
+            sig: &Signature,
             requested: &str,
             body: &[u8],
             bundle: &TrustBundle,
-            call_policy: &CallPolicy,
             now_ms: u64,
         ) -> Result<AcceptedCall, CallRefusal> {
-            verify_federated_call(c, sig, requested, body, bundle, &policy(), call_policy, now_ms)
+            let trust = PartnerKeys::read(bundle.clone());
+            verify_federated_call(c, sig, &did("alpha.example"), requested, body, &trust, &policy(), &CallPolicy::default(), now_ms)
         }
 
-        /// A credential for [`BODY`], signed.
-        fn bound() -> (FederatedCaller, [u8; 32], Vec<u8>) {
-            let c = FederatedCaller {
-                body_sha256: Some(FederatedCaller::digest_of(BODY)),
-                ..cred()
-            };
+        /// `cred()`, signed.
+        fn bound() -> (FederatedCaller, [u8; 32], Signature) {
+            let c = cred();
             let (pk, sig) = signed(&c);
             (c, pk, sig)
+        }
+
+        // ── the destination ───────────────────────────────────────────────────────────────────
+
+        /// **A credential is good at one domain.** Made for gamma and presented here, it is refused by both entry
+        /// points, naming both domains — with everything else right: the origin trusted, the export granted, the body
+        /// the one it binds. Rewriting the destination to ours is a forgery.
+        #[test]
+        fn a_credential_made_for_another_domain_is_refused() {
+            let c = FederatedCaller { destination_domain: did("gamma.example"), ..cred() };
+            let (pk, sig) = signed(&c);
+            let bundle = bundle_for(&c.origin_domain, pk);
+            let refusal = CallRefusal::WrongDestination { made_for: did("gamma.example"), this_domain: did("alpha.example") };
+            assert_eq!(check(&c, &sig, "invoice.submit", &bundle, NOW), Err(refusal.clone()));
+            let trust = PartnerKeys::read(bundle.clone());
+            let auth = |c: &FederatedCaller| verify_federated_credential(c, &sig, &did("alpha.example"), &trust, &CallPolicy::default(), NOW);
+            assert_eq!(auth(&c), Err(refusal.clone()));
+            let said = refusal.to_string();
+            assert!(said.contains("gamma.example") && said.contains("alpha.example"), "{said}");
+
+            let readdressed = cred();
+            assert_eq!(check(&readdressed, &sig, "invoice.submit", &bundle, NOW), Err(CallRefusal::BadSignature));
+            assert_eq!(auth(&readdressed), Err(CallRefusal::BadSignature));
+        }
+
+        /// **A name is compared whole.** Each of these is a domain id, one edit from ours, and none is ours. The refusal
+        /// quotes both names, so a trailing dot can be seen. A name with a capital, a space or a port is no domain id.
+        #[test]
+        fn a_name_that_is_nearly_ours_is_another_domain() {
+            for near in ["alpha.example.", "alpha-example", "alpha.example.b", "www.alpha.example", "alpha.exampl", "alphaexample", ".alpha.example"] {
+                let c = FederatedCaller { destination_domain: did(near), ..cred() };
+                let (pk, sig) = signed(&c);
+                let answer = check(&c, &sig, "invoice.submit", &bundle_for(&c.origin_domain, pk), NOW);
+                assert_eq!(answer, Err(CallRefusal::WrongDestination { made_for: did(near), this_domain: did("alpha.example") }));
+                let said = answer.unwrap_err().to_string();
+                assert!(said.contains(&format!("\"{near}\"")) && said.contains("\"alpha.example\""), "{said}");
+            }
+            for no_id in ["Alpha.example", " alpha.example", "alpha.example:443", ""] {
+                assert!(DomainId::new(no_id).is_err(), "{no_id:?}");
+            }
+        }
+
+        /// A body taken away is a body changed.
+        #[test]
+        fn an_emptied_body_is_refused() {
+            let (c, pk, sig) = bound();
+            let answer = check_body(&c, &sig, "invoice.submit", b"", &bundle_for(&c.origin_domain, pk), NOW);
+            assert_eq!(answer, Err(CallRefusal::BodyMismatch));
+        }
+
+        /// What this domain has misconfigured goes to its own log. The caller learns that the fault is here.
+        #[test]
+        fn an_unusable_key_is_not_described_to_the_caller() {
+            let c = cred();
+            let (_, sig) = signed(&c);
+            let mut weak = [0u8; 32];
+            weak[0] = 1;
+            let refusal = check(&c, &sig, "invoice.submit", &bundle_for(&c.origin_domain, weak), NOW).unwrap_err();
+            assert_eq!(refusal, CallRefusal::KeyUnusable { partner: did("beta.example"), why: "small_order" });
+            let said = refusal.to_string();
+            assert!(!said.contains("small_order") && !said.contains("bundle") && !said.contains("key"), "{said}");
+        }
+
+        /// What a stranger signed is a bad signature, whatever domain it names: only a trusted partner's words are
+        /// reported back as a destination.
+        #[test]
+        fn a_forged_credential_is_a_forgery_before_it_is_misaddressed() {
+            let c = FederatedCaller { destination_domain: did("gamma.example"), ..cred() };
+            let (pk, _) = signed(&c);
+            let forged = c.sign(&SigningKey::from_bytes(&[99u8; 32]));
+            assert_eq!(check(&c, &forged, "invoice.submit", &bundle_for(&c.origin_domain, pk), NOW), Err(CallRefusal::BadSignature));
+        }
+
+        /// The envelope, not the payload, says what a signature is: this credential's exact bytes, signed by the same key
+        /// as another of the federation's records, are refused.
+        #[test]
+        fn a_signature_made_outside_the_call_domain_is_refused() {
+            use mycelium_core::sig::{domain, sign, SecretKey};
+            let c = cred();
+            let sk = SigningKey::from_bytes(&[11u8; 32]);
+            let bundle = bundle_for(&c.origin_domain, sk.verifying_key().to_bytes());
+            assert!(check(&c, &c.sign(&sk), "invoice.submit", &bundle, NOW).is_ok());
+            for other in [&domain::FEDERATION_CATALOGUE, &domain::FEDERATION_DESCRIPTOR] {
+                let sig = sign(other, (), &SecretKey::ed25519(&sk), &c.canonical_bytes()).unwrap();
+                assert_eq!(check(&c, &sig, "invoice.submit", &bundle, NOW), Err(CallRefusal::BadSignature), "{}", other.info().name);
+            }
         }
 
         // ── item 2 row 11: the credential binds the body ──────────────────────────────────────
@@ -590,14 +726,13 @@ mod tests {
             let bundle = bundle_for(&c.origin_domain, pk);
 
             assert!(
-                check_body(&c, &sig, "invoice.submit", BODY, &bundle, &CallPolicy::default(), NOW + 1_000)
-                    .is_ok(),
+                check_body(&c, &sig, "invoice.submit", BODY, &bundle, NOW + 1_000).is_ok(),
                 "the body it was signed for must be accepted",
             );
 
             let tampered = br#"{"jsonrpc":"2.0","method":"tasks/send","params":{"skillId":"invoice.submit","amount":999999}}"#;
             assert_eq!(
-                check_body(&c, &sig, "invoice.submit", tampered, &bundle, &CallPolicy::default(), NOW + 1_000),
+                check_body(&c, &sig, "invoice.submit", tampered, &bundle, NOW + 1_000),
                 Err(CallRefusal::BodyMismatch),
                 "a payload changed after signing has no benign reading",
             );
@@ -617,7 +752,7 @@ mod tests {
 
             let stripped = FederatedCaller { body_sha256: None, ..c.clone() };
             assert_eq!(
-                check_body(&stripped, &sig, "invoice.submit", BODY, &bundle, &CallPolicy::default(), NOW + 1_000),
+                check_body(&stripped, &sig, "invoice.submit", BODY, &bundle, NOW + 1_000),
                 Err(CallRefusal::BadSignature),
                 "removing the binding must not verify, or the protection is opt-out by anyone on \
                  the path",
@@ -636,35 +771,22 @@ mod tests {
             );
         }
 
-        /// **An unbound credential is accepted only while this domain allows it.**
-        ///
-        /// A partner that predates the binding sends no digest, and refusing it outright would
-        /// break every existing federation on upgrade — so the default is a rolling-upgrade window
-        /// and the receiving domain closes it when it is ready.
+        /// **A call always binds its body.** A credential that is right in everything else and binds none is refused,
+        /// under the default policy and any other: there is nothing to set.
         #[test]
-        fn an_unbound_credential_is_a_choice_the_receiving_domain_makes() {
-            let c = cred();
+        fn a_call_that_binds_no_body_is_refused() {
+            let c = FederatedCaller { body_sha256: None, ..cred() };
             let (pk, sig) = signed(&c);
             let bundle = bundle_for(&c.origin_domain, pk);
-
-            let permissive = CallPolicy::default();
-            assert!(!permissive.require_body_binding, "the default is the upgrade window");
-            assert!(
-                check_body(&c, &sig, "invoice.submit", BODY, &bundle, &permissive, NOW + 1_000).is_ok(),
-                "a partner that has not upgraded still works",
-            );
-
-            let strict = CallPolicy { require_body_binding: true, ..CallPolicy::default() };
-            assert_eq!(
-                check_body(&c, &sig, "invoice.submit", BODY, &bundle, &strict, NOW + 1_000),
-                Err(CallRefusal::BodyNotBound),
-                "and a domain that has finished upgrading can say so",
-            );
+            assert_eq!(check(&c, &sig, "invoice.submit", &bundle, NOW + 1_000), Err(CallRefusal::BodyNotBound));
+            // It is authentic all the same: the catalogue request has no body, and carries such a credential.
+            let trust = PartnerKeys::read(bundle);
+            assert_eq!(verify_federated_credential(&c, &sig, &did("alpha.example"), &trust, &CallPolicy::default(), NOW), Ok(()));
         }
 
         /// The two refusals are **not** the same event.
         ///
-        /// *Not bound* sends an operator to upgrade a partner. *Mismatch* sends them to look for
+        /// *Not bound* sends an operator to the caller's signer. *Mismatch* sends them to look for
         /// someone on the path. Collapsing them sends them to the wrong place on the worse day.
         #[test]
         fn not_bound_and_mismatch_are_different_answers() {
@@ -716,7 +838,7 @@ mod tests {
 
             // And the new key works throughout — the rotation's whole point.
             let new_sk = SigningKey::from_bytes(&[12u8; 32]);
-            let sig_with_new = mycelium_core::tls::sign_bytes(&new_sk, &c.canonical_bytes()).to_vec();
+            let sig_with_new = c.sign(&new_sk);
             check(&c, &sig_with_new, "invoice.submit", &bundle, NOW + 6_000)
                 .expect("the new key verifies after the overlap closes");
         }

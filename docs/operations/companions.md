@@ -512,8 +512,6 @@ operator's, not the integrator's:
   (the paths you passed to `open`), never gossiped; they go in the backup set beside `auto_cert_dir`
   ([deployment.md § Backup & restore](deployment.md#backup--restore)).
 
-**What it rests on:** the member signing path's strength is `require_identity_proofs`
-([cert-rotation.md § Authenticated identity](cert-rotation.md)), **default on** since post-360 row S;
-with it explicitly off another member can inject a key into a node's set, and first sighting is
-trust-on-first-use either way. Dev chapter: [guide 23](../guide/23-knowledge.md).
+**What it rests on:** the member signing path's keys are the ones the fleet CA certified for that member
+([cert-rotation.md § Authenticated identity](cert-rotation.md#authenticated-identity--whose-key-a-node-trusts)). Dev chapter: [guide 23](../guide/23-knowledge.md).
 

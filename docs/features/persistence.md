@@ -33,6 +33,10 @@ CI's two-domains job starts, sets `[persistence]` with `sync_mode = "Flush"`.
   `{node_id}/kv/{wal.bin,snapshot.bin}`; `sync_mode` (`Flush`, `Async` the default, or `Os`, which the writer treats
   as `Async`); `snapshot_wal_threshold` and `snapshot_interval_secs`, which bound replay time; `on_unreadable`
   (`refuse`, the default, or `quarantine`, which moves unreadable files aside and starts).
+- [`wal_ack_timeout_ms`](../reference/configuration.md#wal_ack_timeout_ms), beside the table: how long a write waits for the
+  log to answer, five seconds by default. Raise it for a large store, whose snapshots
+  hold every write behind them ([sizing](../operations/tuning.md#wal-ack-timeout-sizing)), and on a disk known to be slow; raise the
+  clients' own timeouts with it.
 - A directory that cannot be created, or one another process owns, refuses the start by name.
 - `a_torn_wal_tail_is_repaired_at_start_before_the_first_acknowledged_append`, in
   [`src/lib_tests.rs`](../../src/lib_tests.rs).
@@ -67,6 +71,10 @@ what the store applied, `quorum_evidence_the_store_refuses_at_its_cap_is_not_app
   `sys/load/{self}/…` marks are soft state with no WAL record, and a snapshot can catch one raised; at start, after
   replay and before the startup snapshot, the node clears every `sys/load/{self}/…` it holds and lets the owners derive
   them again (F1). A mark written before `start()` is cleared with them.
+- **A disk that does not answer holds no write for longer than the bound**: a receipt says `unknown`, a write that required
+  the sync is refused, an acceptor does not vote. The records keep their place in the log and are written when the disk
+  answers ([durability receipts](durability-receipts.md)). Not bounded: the snapshot `start()` waits for, whose length is the
+  store's, and the connection readers' wait at the lead below, which is backpressure on peers.
 - **Not built:** directory fsync is assumed honoured (ext4, XFS, btrfs); on macOS `fsync` does not force the drive's
   write cache, so a laptop is development only; a plain `set` under `Flush` logs a writer failure rather than
   returning it, and a receipt is the way to ask ([deployment § Persistence modes](../operations/deployment.md#persistence-modes));

@@ -178,6 +178,7 @@ async fn main() {
 
     {
         let journal = EvidenceJournal::open(&path, EvidenceProfile::Strict).expect("open");
+        journal.set_ack_timeout_ms(20_000); // a slow disk is waited out; an append still answers only once it is on disk
         for r in [&gap_decided, &gap_ran, &first, &corrected] {
             journal
                 .append(serde_json::to_vec(r).expect("encode"))

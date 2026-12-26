@@ -125,6 +125,8 @@ pub enum Refusal {
     Key(ConsentKeyRefusal),
     /// No consent key is stored for the principal.
     NoKey(PathBuf),
+    /// The only key stored for the principal is one a 2.x release made. It is neither used nor touched.
+    OldKey(PathBuf),
     /// No certificate is stored for the principal: the key was never enrolled here.
     NotEnrolled { cert: PathBuf, public_key: PathBuf, issuer: String, name: String },
     /// The file is not one PEM consent certificate this build reads.
@@ -155,6 +157,7 @@ impl Refusal {
             Self::DirMoved { .. } => "consent_dir_moved",
             Self::Key(k) => k.code(),
             Self::NoKey(_) => "no_consent_key",
+            Self::OldKey(_) => "consent_key_2x",
             Self::NotEnrolled { .. } => "not_enrolled",
             Self::NotAConsentCertificate(_) => "not_a_consent_certificate",
             Self::AnotherPrincipal { .. } => "certificate_for_another_principal",
@@ -182,6 +185,11 @@ impl std::fmt::Display for Refusal {
             Self::DirMoved { dir, real } => write!(f, "the consent directory {} now resolves to {}: a component of its path became a link since it was resolved, and nothing is kept or read through it", dir.display(), real.display()),
             Self::Key(k) => k.fmt(f),
             Self::NoKey(p) => write!(f, "no consent key at {}: create one with `mycelium dev consent key`", p.display()),
+            Self::OldKey(p) => write!(
+                f,
+                "{} is a consent key made by a 2.x release, and Mycelium 3.0 takes a new key: create one with `mycelium dev consent key`, have it certified and enrol it. The old file is left as it is",
+                p.display()
+            ),
             Self::NotEnrolled { cert, public_key, issuer, name } => write!(
                 f,
                 "no consent certificate at {}: have the key certified on the host that holds the fleet CA's key — `mycelium tls issue --ca-dir <ca-dir> --client {name} --consent --public-key {} --grade tty --issuer {issuer} --out <out-dir>` — then `mycelium dev consent enrol --issuer {issuer} --name {name} --cert <out-dir>/consent-{issuer}-{name}.cert.pem`",
@@ -326,17 +334,22 @@ impl Store {
 
     /// The private key's file.
     pub fn key_path(&self) -> PathBuf {
-        self.dir.join(format!("{}.key.p8", self.stem()))
+        self.dir.join(format!("{}.v3.key.p8", self.stem()))
+    }
+
+    /// Where a 2.x release kept this principal's key, if it is still there.
+    pub fn old_key(&self) -> Option<PathBuf> {
+        Some(self.dir.join(format!("{}.key.p8", self.stem()))).filter(|p| p.exists())
     }
 
     /// The public key's file (SPKI PEM), which goes to the issuer.
     pub fn public_key_path(&self) -> PathBuf {
-        self.dir.join(format!("{}.pub.pem", self.stem()))
+        self.dir.join(format!("{}.v3.pub.pem", self.stem()))
     }
 
     /// The certificate's file.
     pub fn cert_path(&self) -> PathBuf {
-        self.dir.join(format!("{}.cert.pem", self.stem()))
+        self.dir.join(format!("{}.v3.cert.pem", self.stem()))
     }
 
     /// Create the key and write its public half beside it. Refused when a key is there unless `replace`. The
@@ -356,7 +369,7 @@ impl Store {
         }
         self.guarded()?;
         match SoftwareConsentKey::load(&self.key_path()) {
-            Err(ConsentKeyRefusal::Io(p, e)) if e.kind() == std::io::ErrorKind::NotFound => Err(Refusal::NoKey(p)),
+            Err(ConsentKeyRefusal::Io(p, e)) if e.kind() == std::io::ErrorKind::NotFound => Err(self.old_key().map_or(Refusal::NoKey(p), Refusal::OldKey)),
             other => other.map_err(Refusal::from),
         }
     }

@@ -133,8 +133,9 @@ Human-operator auth, not agent identity.
 ## The signing envelope: one place signs, one place verifies (2026-12-26)
 
 `mycelium-core/src/sig.rs` builds the signed bytes, signs and verifies; format, registry and refusal names:
-`docs/reference/signatures.md`. **No record is signed in it yet**: every other section of this page describes today's
-signatures, each converted by a later change. The rules a conversion keeps:
+`docs/reference/signatures.md`. **Converted so far: the federation's three records** (credential, catalogue, descriptor;
+`src/federation.rs` → `sign_as`, `PartnerKeys`). Every other section of this page describes today's signatures, each
+converted by a later change. The rules a conversion keeps:
 
 - **A caller names a domain, never a suite.** `Domain<S>` holds both, and `S` (`Fleet`, `Origin`, `Unscoped`) decides
   what the caller must state, so a missing fleet id does not compile. The wrong *constant* does: each converted
@@ -145,6 +146,9 @@ signatures, each converted by a later change. The rules a conversion keeps:
   value verifies, so `p256_high_s` refuses the other), `S` below the order for Ed25519, canonical base64. A signer outside
   the library must normalise `s`.
 - **Reading a public key is not free**: the prime-order check costs about a verification. Keep the `PublicKey`.
+  `federation::PartnerKeys` is the pattern where configuration holds raw keys: it reads each once and asks the
+  configuration's own rule which are acceptable now, so there is one rule. A key that cannot be read gets a refusal of its
+  own, never the author's *bad signature* — but only when the author has no usable key left, or every forger is told of it.
 - **Another library's Ed25519 `verify` is laxer than ours** (a small-order `R`): the reference lists the exact checks.
 - **A raw signing function refuses `mycelium/sig/`** (`sig::is_enveloped`): `GossipAgent::sign_with_identity` and
   `SoftwareConsentKey::sign`, and the test builds' `sign_consent_p256_in_test_build`. Add the test to any new function that
@@ -263,9 +267,8 @@ it named is closed by the sealed record (2.14.0). What the default closes is the
 left: a member garbling another node's sealed record and proof and writing a bare key list naming its
 own key — a valid frame under its own signature — was merged at every receiver, reaching the
 verify-only history set (`CoreCtx::history_keys`: forged audit history) and, for a node on a legacy
-certificate, its live trusted set (full impersonation). Pinned by
-`by_default_a_poisoned_identity_key_does_not_reach_the_history_set` and
-`by_default_a_poisoned_identity_key_does_not_sign_for_a_legacy_certificate_node` (seen failing on
+certificate, its live trusted set (full impersonation; no such set since 3.0.0). Pinned by
+`by_default_a_poisoned_identity_key_does_not_reach_the_history_set` (seen failing on
 4251d50a). Two things the flip exposed beyond the value: the field's **field-level `#[serde(default)]`**
 resolved a TOML file that never named it to `bool`'s `false`, not the struct's default — flipping
 `Default` alone would have left every file-configured node off
@@ -290,14 +293,51 @@ sufficient.
 
 ### The limit none of this closes
 
-*Proofs required* is **not** *identity authenticated*. First sighting of a node never seen is still
-**trust on first use**: a self-signed entry is accepted because there is nothing established to
-chain it to, so an admitted-but-hostile member can still introduce a key for a node nobody has met.
-Anchors — a direct, CA-validated connection (Phase 1b) — are what close that, after which an
-unchained key is rejected *and counted* in `identity_anchor_conflicts`. Proofs close the
-unsigned-mimic residual; anchors close the first-sighting one; complementary, not alternatives.
-`requiring_proofs_does_not_close_trust_on_first_use` is written to **fail if the TOFU window is ever
-closed**, so the claim cannot rot.
+*Proofs required* is **not** *identity authenticated*. The *history* of a node never seen is taken on
+first sight: a self-signed entry is accepted because there is nothing established to chain it to.
+`requiring_proofs_does_not_close_trust_on_first_use` is written to **fail if that window is ever
+closed**, so the claim cannot rot. **Since 3.0.0 that history is all it reaches**: `trusted_keys` reads
+certificate records only, for every CA (next section), so a member cannot introduce a live key for a node
+nobody has met. Audit verification still reads the history set.
+
+## The fleet, its marker and its keys (3.0.0, 2026-12-26)
+
+- **`fleet_profile` (`mycelium-core/src/tls/fleet_profile.rs`) is the one reader of a CA certificate**, reached through
+  `root_profile` by every start, rotation, change of roots and issuing command. A new place that reads a CA calls it. It checks
+  the marker against the certificate's own keys (a first CA's id is their hash), the generation, the CA flag and the
+  self-signature: webpki checks none of a root's own fields.
+- **`roots_close_legacy` is true for every root that passes**, so `CoreCtx::trusted_keys` never reads `peer_keys` on a node with
+  `[tls]`. `peer_keys` feeds the history set and names a signer by its hash, nothing else.
+- **The handshake teaches no key for records.** A node's own certificate record is the first frame on each connection it
+  makes, control lanes included (`revocation::own_certificate_frame`, through `NodeTls::own_record`), and a reader judges a record it
+  has just applied before it reads on (`connection::judge_applied_record`). **Both halves are needed**: a frame refused for an
+  unknown signer is not sent again and comes only with the next state pull, 30 s at the defaults, and a record judged by the
+  identity watcher alone loses to the frame right behind it. A lane needs the record as well: a call can leave on one before any
+  data connection is up, and was refused `unknown_signer`.
+- **A record that is new to a node is passed on, and no other** (`connection::pass_record_on`): straight onto each peer's connection
+  queue, so it is ahead of the writes behind it, which go through the shards. With the record kept at the direct peer, a joiner's
+  first write reached the rest of the fleet up to 31 s late in 3 of 25 runs. "New" is that applying it changed the store, so a
+  reconnect, a replay and a restarted peer's empty store flood nothing past the first node that holds it.
+- **What a record costs a reader is bounded, whoever sends it.** It is judged only when the store holds exactly its bytes, its key is
+  not trusted, and those bytes were not judged before under the same roots; and only its own node is judged (`judge_node`), not the
+  fleet. A genuine record under a delete marker, sent over and over, had each copy judge the whole fleet on the reader: 209 ms at
+  400 records.
+- **A frame is marked as seen only when its signer has a trusted key**, or a revoked key made it: one refused before that is taken when
+  it comes by another path. Holding *some* key for the signer is no answer, since any member can write a bare identity record.
+- **Judged once does not mean judged already.** A node opens a data connection and a control lane at once, and both begin with its
+  record. The reader of the second copy waits for the first one's judging (`connection::judged_elsewhere`); without that a call on
+  the second connection was refused `unknown_signer`. It lets go of its own `judging` guard first, or two readers would wait for each
+  other.
+- **Not trusted is not revoked.** `CoreCtx::is_key_revoked` is the only thing to report as revoked: a key without standing is one
+  whose certificate record is not judged yet, as every key is at first contact and after a rotation. A healthy pair counted
+  `kv_revoked_key_refused` while the two were read as one.
+- **A test that waits for two nodes to know each other waits on `trusted_keys`**, not on `peer_keys`, which a handshake fills.
+- **Files are read before anything is written** (`check_identity_files`, in `preflight` so `doctor` says the same): a refused start
+  leaves the directory as it was. It refuses everything `load_or_generate` would, so a new refusal goes there, and a row in
+  `a_refused_identity_writes_nothing_and_doctor_says_the_same` compares the directories. A rotation reads the CA and the key file it replaces first.
+- **A client's key file has one form in every version**, so nothing but its name says what it is; the same for a consent public key
+  sent by hand.
+- Fixtures: `mycelium-core/tests/fixtures/certs/`, and 2.46's files under `2x/`, which are for refusals.
 
 **Who this matters to beyond the mesh:** `mycelium-commitment`'s offer/award signatures verify
 against keys a caller resolves, and `sys/identity/{node}` is the obvious source for a node
@@ -774,8 +814,8 @@ follows. `activate` is one writer at a time (`activate_lock`) and refuses same-C
 roots the node no longer trusts; `rotate_identity` builds over the current roots (`rotation_after`), so the handshake and
 `verify_member_cert` never trust different sets. `ca_cert_pem` must hold exactly one certificate (it used to keep the first silently). An issuer writes the CA
 certificate's own subject as the issuer name: webpki finds the issuer **by name**, so the old fixed-parameter rebuild
-(rcgen's default subject) only worked while every CA had that name; `tls ca` now mints
-`CN=Mycelium fleet <hex> CA generation 0`. Not yet: `anchors_seen` and the client marks are not re-judged, and
+(rcgen's default subject) only worked while every CA had that name; every CA made here is
+`CN=Mycelium fleet <first 16 hex of the fleet id> CA generation <n>`. Not yet: `anchors_seen` and the client marks are not re-judged, and
 nothing drives a change of roots — I2's PRs 2 and 3 (`docs/plans/identity-and-lifecycle.md` §8).
 **A client's own signature** (I1, D1′): a call through `/mcp` or `/a2a` may carry `params._meta.cs`/`cn`, signed by the
 principal's client key over the principal, operation, resource, arguments' digest and `cn`; the gateway carries it
@@ -862,22 +902,37 @@ The decisions that carry the boundary, each a checked thing rather than a senten
   (`federation/call.rs`) sign and verify the existing call shape. **On the wire (PR 8, 2026-09-18):** the
   credential rides on an ordinary `tasks/send` to `/a2a` in the `x-mycelium-federation-call` header
   (`federation/edge.rs`, `PresentedCall`). The gateway **authenticates at the auth layer and authorises in the
-  handler** — `FederationEdge::authenticate` (signature, lifetime, expiry, skew; binds nothing) before the body
-  is read, `FederationEdge::authorize` (the export binding and the policy grant) once the body has named the
+  handler** — `FederationEdge::authenticate` (signature, destination, lifetime, expiry, skew) before the body
+  is read, `FederationEdge::authorize` (the export and body bindings and the policy grant) once the body has named the
   skill. The provider is told `federation:{origin}/{principal}`, never the gateway. Two rules the HTTP layer adds
   (`src/agent/federation_http.rs`): a presented credential that fails is **refused, never anonymised** (a revoked
   partner must not become an anonymous caller), and a bearer plus a credential on one request is a 400.
   Discovery is `GET /federation/catalog` under a credential for the reserved export `federation.catalog`, and
   the reply is the *filtered* list — the grant, not the export list.
 - **D6 — reuse the cryptography, never the trust.** OIDC's primitives are borrowed; its issuers are not trusted.
-  A `TrustBundle` (`federation.rs`) **decides which key** may sign a partner's descriptor or policy, so a
+  A `TrustBundle` (`federation.rs`) **decides which key** may sign a partner's descriptor, so a
   self-signed descriptor is not authorised by being internally consistent. Rotation and revocation are first-class.
+- **A credential is good at one domain (3.0.0, `deprecations.md` §270).** `FederatedCaller::destination_domain` is in the
+  signed bytes; `call.rs` → `authentic` compares it with the edge's own `DomainId` after the signature and before
+  everything else, for the call and the catalogue alike. Before it, partner B could present at partner C what an origin
+  both trusted had signed for B: the origin, the export and even the body all matched. The lesson is the envelope's
+  *unscoped* rule: **a record with no fleet in it must say in its payload whom it is for**, and the reader compares that
+  with its own name, never with one from the request. What a name cannot tell apart is two deployments that share it.
+  No mixed mode with 2.x; a header without `destination` is answered with what to do. Every call binds its body; the
+  switch that made it optional is gone.
+- **No code path relies on an unverified catalogue (3.0.0).** The keys are constructor arguments, not settings:
+  `FederationEdge::new` takes the signing key, `FederationClient::new` the partner's `PartnerTrust` entry, so *unsigned* is a refusal and not a
+  posture. Before it, one unsigned reply with the highest policy revision there is made a client refuse every later
+  catalogue: **remember nothing from what was not verified**, and compare a signed answer with the time of the request.
+  The entry is the bundle's own type, so `TrustBundle::acceptable_keys` is the one rule for credentials and catalogues: with
+  a single key in the client, a provider could not change its key without an outage at every consumer.
 - **D7 — no `federation/` KV prefix.** Foreign state never enters the gossip medium. `scripts/check-kv-namespaces.sh`
   (`make check`, CI) fails on a forbidden prefix literal in production code — the plan had claimed this sweep
   existed; it was built at PR 1 when it turned out not to.
 - **D25 — the NANDA boundary.** AgentFacts publication is the *edge*, not the trust root ([companions](companions/companions.md)).
-- **Canonical encodings** are length-prefixed, fixed-width LE, with **domain-separation tags** — chosen over
-  canonical JSON because we own both ends. A policy signature can never authenticate a descriptor.
+- **Canonical encodings** are length-prefixed, fixed-width LE — chosen over canonical JSON because we own both ends. They
+  are payloads of the signing envelope, whose domain keeps one kind of record from verifying as another; the tag they
+  begin with names the layout's version. A `DomainPolicy` is configuration: never sent, never signed.
 - **A gateway that goes silent is handled** (`GatewayPool`, `on_gateway_silent`); a `PartnerLink` has a
   `Refreshing` state because *reconnected is not ready*; revocation mid-partition is a first-class transition.
 
@@ -898,8 +953,8 @@ it; non-merger asserted from the membership tables, the `consensus/` namespace (
 B's CA cannot join A (`lib_tests.rs` → `the_release_gates_choreography_over_the_transport`). **The catalogue
 reply is signed (PR 10a, 2026-09-18):** `CatalogReply` is signed under the domain's key over a tagged canonical
 form that covers the domain **and the partner it was filtered for**, so a reply cannot be replayed to another
-partner or answered by a gateway without the key; `FederationEdge::with_signing_key` signs,
-`FederationClient::with_partner_key` requires — an unsigned, forged, wrong-domain or misaddressed catalogue is
+partner or answered by a gateway without the key; the edge always signs and the client
+always verifies — an unsigned, forged, wrong-domain or misaddressed catalogue is
 `ClientError::Catalogue` and the link stays `Down`. Freshness stays the resolver's job. **The gate is met
 without a caveat (PR 10b, 2026-09-18):** the two-mesh **Docker** suite runs the same choreography with one
 container per node and the federation link cut by `docker network disconnect` — the two things the in-process
@@ -1278,7 +1333,8 @@ deliberate where it is used:
 
 - **Strict**, `mycelium_core::tls::verify_bytes` → `VerifyingKey::verify_strict`: refuses a weak (small-order) key and
   a mixed-order or non-canonical `R`. Every record the core and `mycelium` read uses it: consensus payloads, owner-signed
-  KV records, identity, audit, role claims, grants, decisions, federation credentials and knowledge records.
+  KV records, identity, audit, role claims, grants, decisions and knowledge records. The signing envelope, and the
+  federation's records in it, verify strictly too, by its own rule.
 - **Lax**, `Verifier::verify` (cofactorless, not strict) in `src/agent/revocation.rs` and in the companions' readers:
   `mycelium-commitment`, `mycelium-agentfacts`, `mycelium-wasm-host`'s catalog provenance and rights heads. It accepts
   a small-order key with the identity signature for any message (`core.accept.small_order_key_identity_sig` in the
@@ -1288,8 +1344,8 @@ deliberate where it is used:
 
 **Pinned, so an upgrade cannot move them silently:** `tests/fixtures/ed25519/vectors.json` (written by 2.2.0 before
 the upgrade) holds the RFC 8032 vectors, signatures over fixed seeds and messages, verifying keys, the PKCS#8 bytes a
-node key is written in, the records of twelve signing sites, and the strict/lax acceptance of eight edge shapes. The
-other sites (the KV update (`framing.rs`), `CaCommitment::sign`, the revocation records, the identity proof, the OIDC exchange, the federation edge's `signed`, the grant records, the knowledge heads and the wasm host's rights head) are covered only through the pinned primitive, `sign_bytes` / `Signer::sign`; a change
+node key is written in, the records of eleven signing sites, and the strict/lax acceptance of eight edge shapes. The
+other sites (the KV update (`framing.rs`), `CaCommitment::sign`, the revocation records, the identity proof, the OIDC exchange, the grant records, the knowledge heads and the wasm host's rights head) are covered only through the pinned primitive, `sign_bytes` / `Signer::sign`; a change
 to the bytes such a site builds is not caught here. Every fixture entry has an owning test, which fails on an entry it
 does not compute. The 914
 C2SP/CCTV vectors gave identical answers on 2.2.0 and 3.0.0 (run out of tree; the result is recorded in the PR and in

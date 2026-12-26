@@ -291,6 +291,7 @@ ids = ["cargo:mycelium/tls", "cargo:mycelium-core/tls", "guarantee:mesh.tls", "g
 name = "Node identity, proofs and revocation"
 page = "node-identity.md"
 example = "identity_one_record"
+example_watch = ["fleet_id", "tls_show"]
 ids = ["guarantee:id.proofs_required", "guarantee:id.ca_key_off_node", "guarantee:id.revocation_authority"]
 
 [[feature]]

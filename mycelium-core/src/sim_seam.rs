@@ -242,7 +242,7 @@ pub fn mono_between(earlier_ns: u64, later_ns: u64) -> std::time::Duration {
 }
 
 #[cfg(feature = "sim")]
-mod installed {
+pub(crate) mod installed {
     use mycelium_sim::{Kernel, Seams, Sources};
     use std::cell::RefCell;
 
@@ -454,6 +454,17 @@ mod installed {
             let guard = c.borrow();
             let ctx = guard.as_ref()?;
             ctx.kernel.next_own(Some(&ctx.node), mycelium_sim::trace::ChoiceKind::Timer, stream)?.map(|rec| rec.request.clone())
+        })
+    }
+
+    /// Whether a replay's next recorded choice is a wait that ran out ([`timeout_nth`](super::timeout_nth)).
+    pub fn next_is_a_timeout() -> bool {
+        CTX.with(|c| {
+            let guard = c.borrow();
+            let Some(ctx) = guard.as_ref() else { return false };
+            ctx.kernel.mode() == mycelium_sim::Mode::Replay
+                && ctx.kernel.trace().entries().get(ctx.kernel.position())
+                    .is_some_and(|next| next.kind == mycelium_sim::trace::ChoiceKind::Timer && next.request.starts_with("timeout("))
         })
     }
 
@@ -669,6 +680,114 @@ pub async fn sleep_ms(stream: &str, ms: u64) {
             installed::timer_record("sleep", stream, ms);
         }
         Some(mycelium_sim::Mode::Replay) => replay_timer("sleep", stream, ms).await,
+    }
+}
+
+/// Wait for `fut`, at most `ms`: `None` when the bound ran out first. The wait is the `nth` of its queue, and has two
+/// stages: `streams[0]` until `handed` is set, `streams[1]` after.
+///
+/// What a recording holds is the **outcome**, not the timer: a wait that was answered writes nothing, and one that ran out
+/// writes `timeout(ms)` on its stage's stream and its number (`wal/answer#7`). So a replay knows at the start of a wait which
+/// it was. One that ran out runs out again, at its place in the trace, however prompt the replaying machine: with nothing
+/// handed over if the recording handed nothing, and with its answer thrown away if it handed over. Any other is waited for,
+/// however long it takes. What this cannot do is hold a **synchronous** choice of another task (a clock reading, a draw)
+/// back to its place behind a timeout; the file and drain seams and a snapshot's own clock readings, which can wait, do (`after_a_timeout`).
+#[cfg(not(feature = "sim"))]
+#[inline]
+pub async fn timeout_nth<F: std::future::Future>(
+    _streams: [&str; 2], _nth: u64, ms: u64, _handed: &std::sync::atomic::AtomicBool, fut: F,
+) -> Option<F::Output> {
+    tokio::time::timeout(std::time::Duration::from_millis(ms), fut).await.ok()
+}
+
+/// [`timeout_nth`], through the kernel.
+#[cfg(feature = "sim")]
+pub async fn timeout_nth<F: std::future::Future>(
+    streams: [&str; 2], nth: u64, ms: u64, handed: &std::sync::atomic::AtomicBool, fut: F,
+) -> Option<F::Output> {
+    if ran_out_when_recorded(streams[0], nth, ms).await {
+        return None;
+    }
+    let after_hand_over = format!("{}#{nth}", streams[1]);
+    if installed::next_own_timer(&after_hand_over).is_some() {
+        // The recording's writer got the record: give it to this one, and wait for the place, not the answer.
+        let given = async { let _ = fut.await; std::future::pending::<()>().await };
+        tokio::select! { biased; () = given => {}, () = timeout_turn(&after_hand_over, ms) => {} }
+        return None;
+    }
+    if matches!(installed::mode(), Some(mycelium_sim::Mode::Replay)) {
+        return Some(fut.await);
+    }
+    let out = tokio::time::timeout(std::time::Duration::from_millis(ms), fut).await.ok();
+    if out.is_none() {
+        let stage = usize::from(handed.load(std::sync::atomic::Ordering::Relaxed));
+        record_timeout(streams[stage], nth, ms);
+    }
+    out
+}
+
+/// Whether the recording being replayed had the `nth` wait on `stream` run out; if so, resolves at its place in the trace,
+/// which it takes. `false` at once outside a replay. For a wait that begins by looking whether it must wait at all.
+#[cfg(not(feature = "sim"))]
+#[inline]
+pub async fn ran_out_when_recorded(_stream: &str, _nth: u64, _ms: u64) -> bool {
+    false
+}
+
+/// [`ran_out_when_recorded`], through the kernel.
+#[cfg(feature = "sim")]
+pub async fn ran_out_when_recorded(stream: &str, nth: u64, ms: u64) -> bool {
+    let own = format!("{stream}#{nth}");
+    // `None` while recording and with no kernel.
+    if installed::next_own_timer(&own).is_none() {
+        return false;
+    }
+    timeout_turn(&own, ms).await;
+    true
+}
+
+/// Write down that the `nth` wait on `stream` ran out.
+#[cfg(feature = "sim")]
+fn record_timeout(stream: &str, nth: u64, ms: u64) {
+    if matches!(installed::mode(), Some(mycelium_sim::Mode::Record)) {
+        installed::timer_record("timeout", &format!("{stream}#{nth}"), ms);
+    }
+}
+
+/// How many milliseconds a replay waits for a recorded timeout's place, or behind one, with nothing else moving, before it
+/// asks out of turn and diverges by name. Generous: what is in between is this machine's disk.
+#[cfg(feature = "sim")]
+const TIMEOUT_TURN_MS: u32 = 20_000;
+
+/// Take a recorded timeout when it is the next choice.
+#[cfg(feature = "sim")]
+async fn timeout_turn(own: &str, ms: u64) {
+    let (mut at, mut still) = (installed::position(), 0u32);
+    while installed::timer_replay_if_next("timeout", own, ms).is_none() {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        let now = installed::position();
+        still = if now == at { still + 1 } else { 0 };
+        at = now;
+        if still > TIMEOUT_TURN_MS {
+            let _ = installed::timer_replay("timeout", own, ms); // diverges, naming both sides
+            return;
+        }
+    }
+}
+
+/// Nothing to wait for without a kernel.
+#[cfg(not(feature = "sim"))]
+#[inline]
+pub(crate) async fn after_a_timeout() {}
+
+/// Wait while the replay's next recorded choice is a timeout: in the recording the caller's effect finished after it, on a
+/// machine slower than this one. Only a timeout is waited for; any other choice out of turn is a divergence, as before.
+#[cfg(feature = "sim")]
+pub(crate) async fn after_a_timeout() {
+    let mut still = 0u32;
+    while installed::next_is_a_timeout() && still < TIMEOUT_TURN_MS {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        still += 1;
     }
 }
 
@@ -1516,6 +1635,7 @@ pub async fn chan_drain<T>(
             taken
         }
         Some(mycelium_sim::Mode::Replay) => {
+            after_a_timeout().await;
             let n = installed::drain_replay(stream);
             let mut taken = Vec::with_capacity(n);
             for i in 0..n {
@@ -1606,6 +1726,7 @@ pub async fn fs_write_all(
     // so a recorded failure replays as a failure.
     // Decide first, then act — see `installed::planned_fs`. In replay a recorded failure means the
     // effect does not happen at all, which is what makes a fault sweep honest.
+    after_a_timeout().await;
     if let Some(decided) = installed::planned_fs(name, "write_all", bytes, false) {
         return match decided {
             Ok(()) => {
@@ -1660,6 +1781,7 @@ pub async fn fs_write(
 ) -> std::io::Result<()> {
     // Decide first, then act — see `installed::planned_fs`. In replay a recorded failure means the
     // effect does not happen at all, which is what makes a fault sweep honest.
+    after_a_timeout().await;
     if let Some(decided) = installed::planned_fs(name, "write", bytes, false) {
         return match decided {
             Ok(()) => {
@@ -1714,6 +1836,7 @@ pub async fn fs_rename(
     let both = format!("{}->{}", name_of(from), name_of(to));
     // Decide first, then act — see `installed::planned_fs`. In replay a recorded failure means the
     // effect does not happen at all, which is what makes a fault sweep honest.
+    after_a_timeout().await;
     if let Some(decided) = installed::planned_fs(name, "rename", both.as_bytes(), false) {
         return match decided {
             Ok(()) => {
@@ -1762,6 +1885,7 @@ pub async fn fs_read(path: &std::path::Path, _name: &str) -> std::io::Result<Vec
 /// recorded bytes instead would have replayed straight past it.
 #[cfg(feature = "sim")]
 pub async fn fs_read(path: &std::path::Path, name: &str) -> std::io::Result<Vec<u8>> {
+    after_a_timeout().await;
     let res = tokio::fs::read(path).await;
     // The result, canonically: what came back, not how long it was. Two snapshots of equal length
     // are different snapshots.
@@ -1813,6 +1937,7 @@ pub async fn fs_sync_data(file: &tokio::fs::File, _name: &str) -> std::io::Resul
 pub async fn fs_sync_data(file: &tokio::fs::File, name: &str) -> std::io::Result<()> {
     // Decide first, then act — see `installed::planned_fs`. In replay a recorded failure means the
     // effect does not happen at all, which is what makes a fault sweep honest.
+    after_a_timeout().await;
     if let Some(decided) = installed::planned_fs(name, "sync_data", &[], true) {
         return match decided {
             Ok(()) => {
@@ -1851,6 +1976,7 @@ pub async fn fs_sync_dir(dir: &tokio::fs::File, _name: &str) -> std::io::Result<
 pub async fn fs_sync_dir(dir: &tokio::fs::File, name: &str) -> std::io::Result<()> {
     // Decide first, then act — see `installed::planned_fs`. In replay a recorded failure means the
     // effect does not happen at all, which is what makes a fault sweep honest.
+    after_a_timeout().await;
     if let Some(decided) = installed::planned_fs(name, "sync_dir", &[], true) {
         return match decided {
             Ok(()) => {
@@ -2406,6 +2532,35 @@ mod tests {
             took < std::time::Duration::from_millis(100),
             "but no wall time was spent waiting: {took:?}"
         );
+    }
+
+    /// **A bounded wait records its outcome**: nothing when it was answered, and `timeout(ms)` on its stage and number when it
+    /// ran out — which a replay takes again at its place, on a machine that would have answered, while a wait the recording
+    /// had answered is waited for past its bound.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_bounded_wait_replays_the_outcome_it_had() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let (not, yes) = (AtomicBool::new(false), AtomicBool::new(true));
+        let on = ["t/room", "t/answer"];
+        install_recording();
+        assert_eq!(timeout_nth(on, 0, 5_000, &not, async { 7 }).await, Some(7));
+        assert_eq!(timeout_nth(on, 1, 20, &not, std::future::pending::<u8>()).await, None);
+        assert_eq!(timeout_nth(on, 2, 20, &yes, std::future::pending::<u8>()).await, None);
+        let after = wall_now_ms();
+        let trace = installed::take().expect("installed").kernel.trace().to_text();
+        assert_eq!(trace.matches("timeout(20ms)").count(), 2, "only those that ran out: {trace}");
+        assert!(trace.contains("t/room#1") && trace.contains("t/answer#2"), "{trace}");
+
+        install_replaying(&trace);
+        let late = async { tokio::time::sleep(std::time::Duration::from_millis(30)).await; 7 };
+        assert_eq!(timeout_nth(on, 0, 1, &not, late).await, Some(7), "answered in the recording");
+        let sent = AtomicBool::new(false);
+        assert_eq!(timeout_nth(on, 1, 20, &not, async { sent.store(true, Relaxed); 7 }).await, None, "no room in the recording");
+        assert!(!sent.load(Relaxed), "nothing was handed over then, so nothing is now");
+        assert_eq!(timeout_nth(on, 2, 20, &yes, async { sent.store(true, Relaxed); 7 }).await, None, "handed over and not answered");
+        assert!(sent.load(Relaxed), "handed over then, so handed over now");
+        assert_eq!(wall_now_ms(), after, "and the clocks elapsed both");
+        installed::take();
     }
 
     /// **An authored timer result is honoured by the timer — and recorded clock reads still
