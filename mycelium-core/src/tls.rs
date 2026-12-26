@@ -4594,7 +4594,7 @@ mod ca_race_tests {
         let left = std::fs::read_dir(&dir).unwrap().count();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(stopped.is_err() && after == was, "{stopped:?}");
-        assert!(rotated.is_ok() && replaced != was && left == 4, "plant: {rotated:?}, {left} files: the CA's two, its issue list, the key");
+        assert!(rotated.is_ok() && replaced != was && left == 5, "plant: {rotated:?}, {left} files: the CA's two, its issue list and that one's lock, the key");
     }
 
     /// A lock no process holds any more, and no CA: refused after the wait, naming the lock, by the check `doctor` runs as
