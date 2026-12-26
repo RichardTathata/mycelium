@@ -40,6 +40,8 @@ Traps met on the way:
   something only beside `backing_off`.
 - A dial to a listener that is closing ends in a reset, not a refusal: one loaded run in 45 lost its first call to that. The
   drop counters in the test's message, and then the error itself, named the cause; the first guess was wrong.
+- A refused dial emptied the queue, and with it a call made while the dial was under way, to a node that listened by then: 1
+  of 12 loaded runs. It now costs only what waited when it began.
 - A test that counts log lines through a thread's subscriber is flaky in a parallel run: `tracing` caches each call site's
   interest for the process. Test what decides to log.
 - `peer_list_rx` has two readers in a shard now. Whichever takes the change must route the held frames.

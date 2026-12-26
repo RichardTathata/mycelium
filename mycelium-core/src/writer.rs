@@ -552,13 +552,14 @@ pub async fn run_peer_writer(
     // How many of the frames queued now were queued before the last connection ended. One that another node sent may have
     // reached the process that has gone by another relay: it is dropped, not carried to the next process.
     let mut from_before = 0usize;
-    // A dial failed with `$frame` in hand: that frame and everything queued behind it are dropped, so no frame waits out
+    // A dial failed with `$frame` in hand: that frame and the `$behind` queued with it are dropped, so no frame waits out
     // one failure after another and reaches the peer long after a copy that flooded.
     macro_rules! drop_after_failed_dial {
-        ($frame:expr, $held:expr, $why:expr) => {{
+        ($frame:expr, $held:expr, $behind:expr, $why:expr) => {{
             note_individual(crate::bounds::IndividualDoor::DialFailed, usize::from(individual_frame(&$frame)));
             let mut behind = 0;
-            while let Some(f) = rx.try_recv_into(&mut $held) {
+            for _ in 0..$behind {
+                let Some(f) = rx.try_recv_into(&mut $held) else { break };
                 count_never_left(1);
                 behind += usize::from(individual_frame(&f));
             }
@@ -833,6 +834,7 @@ pub async fn run_peer_writer(
             let tcp_up = std::sync::atomic::AtomicBool::new(false);
             // Whether nothing listened on the peer's port.
             let nobody = std::sync::atomic::AtomicBool::new(false);
+            let queued_at_dial = rx.len();
             let attempt = async {
                 // `test-support` as for the map (see `TEST_CONNECT_PAUSE_MS`): inert unless a test fills it.
                 #[cfg(any(test, feature = "test-frame-filter", feature = "test-support"))]
@@ -956,7 +958,10 @@ pub async fn run_peer_writer(
                     idle_deadline = idle_from_now();
                     // Row 3 of #867's enumeration: the frame in hand never left.
                     count_never_left(1);
-                    drop_after_failed_dial!(data, held, e);
+                    // A frame queued while a dial was refused has had none itself, and the peer may listen by now: it gets the
+                    // next one. After any other failure relays may have it, and the queue goes with the dial.
+                    let behind = if nobody.load(Ordering::Relaxed) { queued_at_dial } else { usize::MAX };
+                    drop_after_failed_dial!(data, held, behind, e);
                     continue;
                 }
                 Err(_) => {
@@ -978,7 +983,7 @@ pub async fn run_peer_writer(
                     backing_off.store(true, Ordering::Release);
                     idle_deadline = idle_from_now(); // as above (#867's review)
                     count_never_left(1); // as above (row 3)
-                    drop_after_failed_dial!(data, held, format_args!("Connect to {peer} timed out after {:?} (handshake_timeout_ms)", timing.connect));
+                    drop_after_failed_dial!(data, held, usize::MAX, format_args!("Connect to {peer} timed out after {:?} (handshake_timeout_ms)", timing.connect));
                     continue;
                 }
             }
@@ -2983,6 +2988,33 @@ mod tests {
         let (mut s, _) = within("the peer is back", l.accept()).await.unwrap();
         assert_eq!(within("the node's own frame", next_frame(&mut s)).await, Some(individual_signal(21)), "TWICE: a relayed frame waited");
         assert_eq!(b.individual_drops.at(crate::bounds::IndividualDoor::RelayLate), 1);
+        let _ = w.sd.send(true);
+    }
+
+    /// **A refused dial costs what was waiting when it began, no more** (#746): a frame queued while the dial was under way
+    /// has had none, and the peer may be listening by now. It gets the next dial. One more frame waits when the dial begins,
+    /// and goes with it: no frame waits out one failure after another.
+    #[tokio::test]
+    async fn a_frame_queued_during_a_refused_dial_gets_one_of_its_own() {
+        let (l, peer) = listening().await;
+        let addr = l.local_addr().unwrap();
+        drop(l);
+        let (b, t) = counted(Duration::ZERO);
+        let hold = WriteHold::new();
+        TEST_CONNECT_HOLD.pin().insert(peer.to_string(), Arc::clone(&hold));
+        let w = writer(&peer, Duration::from_secs(600), &t);
+        // Both are queued before the writer's task first runs.
+        for n in [1, 2] { let _ = w.tx.try_send_counted("t", individual_signal(n)); }
+        reaches("the dial begins", || hold.reached.load(Ordering::SeqCst) == 1).await;
+        let _ = w.tx.try_send_counted("t", individual_signal(3));
+        hold.release();
+        reaches("the dial is refused", || w.dropped.load(Ordering::SeqCst) >= 2).await;
+        let l = listen_again(addr);
+        TEST_CONNECT_HOLD.pin().remove(&peer.to_string());
+        let (mut s, _) = within("LOST: the frame queued during the dial went with it", l.accept()).await.unwrap();
+        assert_eq!(within("the third frame", next_frame(&mut s)).await, Some(individual_signal(3)));
+        use crate::bounds::IndividualDoor::{Backoff, DialFailed};
+        assert_eq!((b.individual_drops.at(DialFailed), b.individual_drops.at(Backoff)), (1, 1));
         let _ = w.sd.send(true);
     }
 

@@ -75,8 +75,9 @@ does not depend on membership).
   took it. A peer passes for gone as long as this node may take to declare it dead (29 s at the defaults, 50 s without SWIM);
   one that is still a member after that refuses only this node, and its frames flood too. A pin is still a route when
   this node has no forwarding targets at all. A
-  backing-off writer does not close on idle, so sparse traffic keeps redialling. A dial that fails still loses every
-  frame taken while it dialled (up to `handshake_timeout_ms` of them), counted; a failed write loses its batch.
+  backing-off writer does not close on idle, so sparse traffic keeps redialling. A dial that is refused loses the
+  frames that waited when it began; one that times out or is refused in the handshake loses every frame taken while it dialled
+  (up to `handshake_timeout_ms` of them); each is counted; a failed write loses its batch.
 - **A frame to a peer that restarted goes to its new process.** A node watches each connection it writes on, sees the peer
   close it, and dials again for the next frame. While the peer is still down, an `Individual` frame (or a `Ping` or
   anti-entropy frame) makes the writer dial again, whatever is left of `reconnect_backoff_secs`: after about 100 ms, then at
