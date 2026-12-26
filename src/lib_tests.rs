@@ -14668,6 +14668,11 @@ mod federation_transport {
         let answer = client.connect().await;
         assert!(matches!(answer, Err(ClientError::Catalogue(crate::federation::edge::CatalogRefusal::NotForUs { .. }))), "{answer:?}");
         assert_eq!(client.link_state(), LinkState::Down);
+
+        // Given a partner key that is no usable key, a client relies on no catalogue and says whose mistake it is.
+        let mistyped = client.with_partner_key([0; 32]);
+        let answer = mistyped.connect().await;
+        assert!(matches!(answer, Err(ClientError::Catalogue(crate::federation::edge::CatalogRefusal::KeyUnusable { .. }))), "{answer:?}");
         server.abort();
     }
 

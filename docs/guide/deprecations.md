@@ -12392,7 +12392,7 @@ not verify*, which does not name the cause. Keys, domain names, TLS pins and pol
 **What you do.**
 
 1. Agree one window with every partner and upgrade every gateway and every process that holds a `FederationClient`
-   ([runbook](../operations/federation.md#upgrading-a-federation-to-30)). The Python and TypeScript SDKs need no change: the
+   ([runbook](../operations/federation.md#partners-upgrade-together)). The Python and TypeScript SDKs need no change: the
    node signs.
 2. Check that each partner's client names your domain exactly as your edge does. A difference that went unnoticed before is
    refused now.

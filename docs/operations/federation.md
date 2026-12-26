@@ -62,8 +62,8 @@ agent.start().await?;
 ```
 
 **Exchange the domain name with the key, and spell it the same on both sides.** A partner's client is built with your
-`DomainId`, signs it into every credential, and your edge refuses any other name (`WrongDestination`). A renamed domain
-is a new partner: change both sides together.
+`DomainId`, signs it into every credential, and your edge refuses any other name (`WrongDestination`). To change
+a domain's name, change both sides together.
 
 **Give every environment its own domain name and its own keys.** A staging copy that keeps production's domain name and
 trust bundle accepts credentials made for production.
@@ -250,21 +250,19 @@ the refusal names the digest that arrived, which is the new one. That is the sym
 a `PinMismatch` whose `presented` value matches the partner's *new* published pin means step 2 was
 skipped, not that anyone is being attacked.
 
-## Upgrading a federation to 3.0
+## Partners upgrade together
 
-**Every partner upgrades in the same window.** 3.0 signs credentials, catalogues and descriptors in another form and
-refuses the older one; a release before 3.0 refuses 3.0's. There is no mixed mode and no switch, and keys, domain names,
-pins and policies do not change.
+**Both sides of a link run the same major release.** The two sign and read one form, and there is no mixed mode and no
+switch for one.
 
 1. Agree a time with every partner. Each link is down from the first side's upgrade to the last's; nothing else is.
-2. Upgrade your gateways and every process that holds a `FederationClient`. In code, delete `require_body_binding` and
-   give a hand-built `FederatedCaller` its `destination_domain` ([deprecations §270](../guide/deprecations.md)).
+2. Upgrade your gateways and every process that holds a `FederationClient`. Keys, domain names, pins and policies stay.
+   What changes in code is in the release's [upgrade notes](../guide/deprecations.md).
 3. Check that each partner's client names your domain exactly as your edge does.
 4. Reconnect each link (`POST /gateway/federation/connect`) and make one call each way.
 
-While one side is behind you see: at a 3.0 gateway, HTTP 400 for the older caller, saying *upgrade the calling domain to
-3.0*; at a 3.0 caller, `Refused` with status 401 and *signature does not verify*, from the older gateway. The second does
-not name the cause, because the older release cannot know it.
+While one side is behind, the newer gateway answers the older caller HTTP 400, *upgrade the calling domain to 3.0*; an
+older gateway answers the newer caller HTTP 401, *signature does not verify*, which does not name the cause.
 
 ## Rotation (signing keys)
 
@@ -343,8 +341,8 @@ Refusals are typed so they route you to the right file. Two pairs matter most:
   mistake is `Catalogue(KeyUnusable)`.
 - **`BodyNotBound`** is a caller that minted a credential without the body's digest. `FederationClient` always sets it, so
   this is a hand-written signer: set `body_sha256`.
-- **HTTP 400, *the federation credential does not name the domain it is made for*** — the calling domain runs a release
-  before 3.0. It must upgrade: there is no setting that accepts it.
+- **HTTP 400, *the federation credential does not name the domain it is made for*** — the calling domain runs an
+  older major release. It must upgrade ([partners upgrade together](#partners-upgrade-together)): no setting accepts it.
 - **`Replayed` is not `ReplayUndecidable`.** The first is this exact credential served before — someone
   holds a captured call; the second is a partner window full, which a fresh credential resolves.
 - **`WrongExport` on a catalogue path** means a credential crossed the catalogue/call boundary,
