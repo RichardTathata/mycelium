@@ -110,7 +110,7 @@ Library availability for ML-DSA in Python and TypeScript is an input to PQ3's sc
 ## 8. Not decided here
 
 - **The post-quantum algorithm itself** — ML-DSA-65 alone, the composite, or SLH-DSA for a long-lived root CA: PQ3,
-  blocked on ML-DSA certificate issuance in rcgen and the IETF LAMPS composite-signature drafts. Verification is
+  blocked on composite certificate issuance in rcgen (0.14.12 issues ML-DSA alone) and the IETF LAMPS composite-signature drafts. Verification is
   already there (rustls-webpki 0.103.16 and the aws-lc-rs provider verify ML-DSA); PQ1 keeps it out of the accepted
   set, and PQ3 enables it deliberately.
 - **Keys outside Mycelium's control:** consent keys (ECDSA P-256, held in a Secure Enclave or another platform

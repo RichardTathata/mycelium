@@ -293,6 +293,22 @@ mod tests {
         assert_eq!(Some(ed25519_spki_sha256(&public)), spki_sha256(&cert));
     }
 
+    /// **A pin a counterparty already holds keeps matching**: the digest of a node certificate rcgen 0.13.2 issued
+    /// (`mycelium-core/tests/fixtures/certs/`) is the value pinned here, and a certificate this build issues over the
+    /// same key has the same one.
+    #[test]
+    fn the_pin_of_an_earlier_versions_certificate_is_unchanged() {
+        let certs: serde_json::Value = serde_json::from_str(include_str!("../../mycelium-core/tests/fixtures/certs/certs.json")).unwrap();
+        let hex = certs["node/ipv4/under-fleet"].as_str().unwrap();
+        let der: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+        let pin = spki_sha256(&der).expect("the fixture parses");
+        assert_eq!(hex32(&pin), "324be2dea8bc44461b0233e51fa48902ed6b1cc671e7739af2551e0bfe68f54e");
+        // The fixture's key: seed 07…07.
+        let pkcs8 = ed25519_dalek::pkcs8::EncodePrivateKey::to_pkcs8_der(&ed25519_dalek::SigningKey::from_bytes(&[7; 32])).unwrap();
+        let key = KeyPair::try_from(pkcs8.as_bytes()).unwrap();
+        assert_eq!(spki_sha256(&cert_with(&key, "partner.example")), Some(pin));
+    }
+
     /// Not a certificate is `None`, never a digest of whatever arrived.
     #[test]
     fn input_that_is_not_a_certificate_has_no_pin() {
@@ -435,7 +451,7 @@ mod tests {
     fn the_pinned_client_negotiates_the_hybrid_group() {
         let partner = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
         let pin = spki_sha256(partner.cert.der()).unwrap();
-        let server = mycelium_core::tls::gateway_server_config_from_pem(&partner.cert.pem(), &partner.key_pair.serialize_pem()).unwrap();
+        let server = mycelium_core::tls::gateway_server_config_from_pem(&partner.cert.pem(), &partner.signing_key.serialize_pem()).unwrap();
         let got = mycelium_core::tls::handshake_in_memory(Arc::new(pinned_client_config(vec![pin])), Arc::new(server));
         let hybrid = Some(rustls::NamedGroup::X25519MLKEM768);
         assert_eq!(got, Ok((hybrid, hybrid)));

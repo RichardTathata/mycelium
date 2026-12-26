@@ -318,6 +318,26 @@ security PATCH, not a watch.
 - **What changed:** `examples/conway-gpu` moves from wgpu 22 to wgpu 31; its lockfile holds no `paste`, and the ignore is
   gone from ci.yml. The excluded demo crate is in no shipped build; CI's `conway-gpu` job builds it.
 
+### W12. `rcgen` 0.14, the library that writes every certificate
+
+- **State:** `adopted` (2026-12-26, on `main` for 3.0.0): 0.13.2 → 0.14.12.
+- **Upstream:** [rcgen releases](https://github.com/rustls/rcgen/releases). 0.14 separates the issuer (`Issuer`) from the
+  certificate, and declares `rust-version` 1.88, under this tree's 1.89.
+- **Where Mycelium is:** `mycelium-core/src/tls.rs` issues every certificate through it: a node's own CA, a fleet CA and
+  its successor, node, client and consent certificates. Its default features are unchanged (`crypto`, `pem`, `ring`).
+- **What decided it:** the certificates must not move. `mycelium-core/tests/fixtures/certs/` pins the exact DER of each
+  shape over fixed keys, serials and times, written by 0.13.2 first; 0.14.12 reproduces every byte
+  (`mycelium-core/src/tls/cert_golden_tests.rs`). The same fixtures stand for an earlier version's certificates: the chain
+  check, the handshake, the SPKI pin and the certificate records accept them.
+- **Watch for:** a default that moves under us, in a patch release too. Since 0.14.11 `KeyPair::generate()` makes a P-384
+  key, where it made P-256; nothing Mycelium ships calls it (each key names its algorithm). Tests that called it name
+  P-256; two that call `generate_simple_self_signed` moved to P-384 with it. The declared floor is 0.14.12, the version the
+  fixtures ran on (before 0.14.5 this tree does not compile). `pem` 4 reads a key file with a stray leading dash, which
+  `pem` 3 refused. ML-DSA
+  signing is behind `aws_lc_rs`: enabling that feature belongs to [PQ3](post-quantum.md#pq3), not to an upgrade.
+- **Lockfile:** `x509-parser` and its dependencies are listed because rcgen's `ring` feature names it weakly
+  (`x509-parser?/verify`); no build compiles it (`cargo tree -i x509-parser --target all` prints nothing).
+
 ## Review log
 
 | Date | Reviewer | What changed |
@@ -340,3 +360,4 @@ security PATCH, not a watch.
 | 2026-12-09 | Claude | **W5 `adopted`:** PQ1 (#940) released in v2.42.0; W4's wasmtime 51 (#928) and Rust 1.97 (#923) and W10/W11 (#915) released in the same tag. |
 | 2026-12-13 | Claude | **W9:** `humantime`'s exit opened (`object_store` 0.14.3, published 2026-12-13, carries apache/arrow-rs-object-store#938; the `advisory-exits` job failed on `main` naming RUSTSEC-2026-0542) and was taken the same day: the wasm host's floor is `object_store` 0.14.3, `humantime` is out of `Cargo.lock`, and RUSTSEC-2026-0542's ignore and watch row are removed (#909 closed). State stays `watch` for `chrono` (RUSTSEC-2026-0543, #908), which needs upstream's next breaking release. |
 | 2026-12-18 | Claude | **W4:** wasmtime 51.0.1 → 51.0.2 for RUSTSEC-2026-0691, -0692 and -0693 (published 2026-12-17; CI's audit was failing every PR on them). Same `rust-version` (1.97.0) and `default` features; no source change; the requirement is now `51.0.2`. None reachable as configured: the host never enters a guest on an async fiber (0691), Winch is not compiled in (0692), and the GC proposal is on but no host import receives a `Caller` or `Store` to move to another thread (0693). No state change. |
+| 2026-12-26 | Claude | **W12 added and `adopted`:** rcgen 0.13.2 → 0.14.12, on `main` for 3.0.0. Every certificate shape Mycelium issues is byte-identical (DER goldens written on 0.13.2). PQ3's blocker is restated: rcgen now issues ML-DSA certificates behind its `aws_lc_rs` feature, not composites. |
