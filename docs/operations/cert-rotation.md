@@ -60,9 +60,10 @@ keys, over that certificate and the node's ML-DSA-65 key. `tls issue --node` wri
 endorsement gives its key no trust at all (`identity_cert_refused` on `GET /stats`).
 
 A certificate with its endorsement is 5.7 KB, where the certificate alone is about 0.35 KB. It is the first frame on every
-connection a node opens, and each node holds one for every key of every node: about 0.6 MB in a fleet of 100 nodes with one key
-each. Checking one takes about 0.1 ms, 0.03 ms of it for the certificate, and a node checks each once: a copy it has already checked
-costs a hash. (Release build on an Apple M-series laptop that was also doing other work; measure with
+connection a node opens, and each node holds one for every key of every node twice, in the shared store and among the keys it trusts:
+about 1.1 MB in a fleet of 100 nodes with one key each. Under `[persistence]` the identity journal holds them too, 65,536 at the
+most, which is about 370 MB. Checking one takes about 0.1 ms, 0.03 ms of it for the certificate. A node checks each twice, once at
+the connection and once where it judges the node's keys; a copy it has already checked costs a hash. (Release build on an Apple M-series laptop that was also doing other work; measure with
 `cargo test --release -p mycelium-core --lib --features tls what_a_record_costs -- --ignored --nocapture`.)
 
 ### The issue list
@@ -72,8 +73,17 @@ certified, and when that certificate ends. The first date is in each certificate
 earlier one, and only a later one can revoke an earlier one, however often a certificate is made again.
 
 - **Back it up with the CA's key.** Without it a consent key that was replaced can be certified again as if it were new.
-- It refuses to be guessed at: a line that cannot be read refuses the issue, and so does a clock more than five minutes behind the
-  list. Set the clock right and issue again.
+- It refuses to be guessed at: a line that cannot be read refuses every issue. Put a whole copy back.
+- **An entry dated more than five minutes ahead of this host's clock** refuses the next issue for that name, and for no other. Look at
+  the clock first:
+  - **This host's clock is behind.** Set it right, and issue again.
+  - **It is right, and the entry was made while it ran ahead.** No peer believes that certificate before its date. But on that date
+    it would rank above whatever you issue now, so have its key destroyed. Then take the entry's line out of `issued.jsonl` (the
+    refusal names the key id; keep a copy of the file), and issue again.
+- **A node refuses a certificate dated ahead** at its start, and names the date. The same two cases apply. A node that signs for itself
+  goes by its clock and dates its key again: restart it once the clock is right.
+- `tls commit` copies the list to the successor CA. If you issue under the old CA after that, copy it again before the successor's
+  first issue.
 - `mycelium tls show` marks a certificate whose name has a newer key on the list beside it.
 
 ### Whose CA, and which fleet

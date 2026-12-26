@@ -272,8 +272,8 @@ fn every_issue_is_listed_and_a_replacement_is_dated_after_what_it_replaces() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// **An issue is refused when it would be dated wrongly**: this host's clock is behind the list, or the list cannot be read.
-/// Nothing is written.
+/// **An issue is refused when it would be dated wrongly**: the list dates a key of the same name ahead of this host's clock, or
+/// cannot be read. Nothing is written.
 #[test]
 fn an_issue_the_list_cannot_date_is_refused_and_writes_nothing() {
     let dir = fresh("undated");
@@ -283,9 +283,13 @@ fn an_issue_the_list_cannot_date_is_refused_and_writes_nothing() {
     let path = ca.join("issued.jsonl");
     let line = std::fs::read_to_string(&path).unwrap();
     let ahead = line.replace(&format!(":{},", listed(&ca)[0].1), &format!(":{},", listed(&ca)[0].1 + 3_600_000));
-    for (text, says) in [(ahead, "clock is behind"), (format!("notes\n{line}"), "line 1")] {
+    for (text, says, others) in [(ahead, "clock is behind", false), (format!("notes\n{line}"), "line 1", true)] {
         std::fs::write(&path, &text).unwrap();
-        for r in [tls::issue_node_cert(&ca, &id(), &dir.join("out")), tls::issue_client_cert(&ca, "fleet", "svc", &dir.join("out"))] {
+        let mut refused = vec![tls::issue_node_cert(&ca, &id(), &dir.join("out"))];
+        if others {
+            refused.push(tls::issue_client_cert(&ca, "fleet", "svc", &dir.join("out")));
+        }
+        for r in refused {
             let e = r.unwrap_err().to_string();
             assert!(e.contains(says) && e.contains("issued.jsonl"), "{e}");
         }

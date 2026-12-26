@@ -99,6 +99,7 @@ impl Shown {
         }));
         line("generation", self.generation.map(|g| g.to_string()));
         line("key id", self.key_id.clone());
+        line("certified", self.first_issued_ms.map(|ms| format!("first {}", tls::utc(ms))));
         line("endorsed", self.endorsement.map(|e| if e == "valid" { "by the CA here".into() } else { "yes; not checked, its CA is not here".into() }));
         line("replaced", self.replaced.then(|| "the issue list here holds a newer key for this name".into()));
         line("keys", self.issued_keys.map(|n| n.to_string()));

@@ -2,15 +2,21 @@
 //! when it was first certified. It is how the CA's host knows that a key it is asked to certify again is an old one: a
 //! certificate made again keeps the key's **first** issue, which is what ranks a name's keys.
 //!
-//! One JSON object to a line, appended, never rewritten. No private byte is in it. A line cut short at the end of the file
-//! (a crash while it was written) is passed over; any other line that cannot be read refuses the file.
+//! One JSON object to a line, appended, never rewritten. No private byte is in it. Of two lines for one key and name the later
+//! one holds: that is how a date taken from a wrong clock is put right. A line cut short at the end of the file (a crash while it
+//! was written) is passed over; any other line that cannot be read refuses the file.
+//!
+//! Whoever issues holds the list ([`Held`]) from reading it to adding to it, so two issues at one time are dated one after the
+//! other.
 
 use serde::{Deserialize, Serialize};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The list's file, in the CA's directory.
 pub const ISSUE_LIST_FILE: &str = "issued.jsonl";
+/// The file beside it that is locked while the list is held. Empty, and left in place.
+pub const ISSUE_LOCK_FILE: &str = "issued.lock";
 
 /// A certified key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,7 +38,64 @@ impl Issued {
     }
 }
 
-/// Every line of the list in `ca_dir`; none when there is no list.
+/// The list, and nobody else's to read or add to until this is dropped.
+pub(crate) struct Held {
+    dir: PathBuf,
+    pub(crate) list: Vec<Issued>,
+    _lock: Option<std::fs::File>,
+}
+
+impl Held {
+    /// Wait for the list in `ca_dir`, and read it. `may_go_without`: for a node, which runs all the same when its directory
+    /// cannot be written to.
+    pub(crate) fn wait(ca_dir: &Path, may_go_without: bool) -> Result<Self, String> {
+        let path = ca_dir.join(ISSUE_LOCK_FILE);
+        let locked = private(std::fs::OpenOptions::new().write(true).create(true).truncate(false)).open(&path).and_then(|f| f.lock().map(|()| f));
+        let lock = match locked {
+            Ok(f) => Some(f),
+            Err(_) if may_go_without => None,
+            Err(e) => return Err(format!("{path:?} cannot be locked: {e}")),
+        };
+        Ok(Self { dir: ca_dir.to_path_buf(), list: read(ca_dir)?, _lock: lock })
+    }
+
+    pub(crate) fn path(&self) -> PathBuf {
+        self.dir.join(ISSUE_LIST_FILE)
+    }
+
+    /// Add a line, on disk before this returns. What a crash left of a line is dropped first, so the lines after it can be
+    /// read; a last line that is whole and lacks only its end is kept.
+    pub(crate) fn append(&mut self, issued: Issued) -> std::io::Result<()> {
+        let mut file = private(std::fs::OpenOptions::new().append(true).read(true).create(true)).open(self.path())?;
+        let mut held = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut held)?;
+        let end = held.iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1);
+        let mut line = String::new();
+        if end < held.len() {
+            if serde_json::from_slice::<Issued>(&held[end..]).is_ok() {
+                line.push('\n');
+            } else {
+                tracing::warn!("{:?}: its last line was cut short, by a crash while it was written, and is dropped", self.path());
+                file.set_len(end as u64)?;
+            }
+        }
+        line.push_str(&serde_json::to_string(&issued).map_err(std::io::Error::other)?);
+        line.push('\n');
+        file.write_all(line.as_bytes())?;
+        file.sync_all()?;
+        self.list.retain(|i| (&i.name, &i.key_id) != (&issued.name, &issued.key_id));
+        self.list.push(issued);
+        Ok(())
+    }
+}
+
+fn private(options: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
+    options
+}
+
+/// Every key of the list in `ca_dir`; none when there is no list.
 pub fn read(ca_dir: &Path) -> Result<Vec<Issued>, String> {
     let text = match std::fs::read_to_string(ca_dir.join(ISSUE_LIST_FILE)) {
         Ok(t) => t,
@@ -44,35 +107,24 @@ pub fn read(ca_dir: &Path) -> Result<Vec<Issued>, String> {
 
 /// [`read`], over the file's text.
 pub fn parse(text: &str) -> Result<Vec<Issued>, String> {
-    let whole = text.rfind('\n').map_or("", |end| &text[..end]);
-    whole.lines().enumerate().filter(|(_, l)| !l.trim().is_empty())
-        .map(|(i, l)| serde_json::from_str(l).map_err(|e| format!("line {} is not an issued key: {e}", i + 1)))
-        .collect()
+    let mut out: Vec<Issued> = Vec::new();
+    let cut_short = |n: usize| !text.ends_with('\n') && n + 1 == text.lines().count();
+    for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+        match serde_json::from_str::<Issued>(line) {
+            Ok(issued) => {
+                out.retain(|i| (&i.name, &i.key_id) != (&issued.name, &issued.key_id));
+                out.push(issued);
+            }
+            Err(_) if cut_short(n) => {}
+            Err(e) => return Err(format!("line {} is not an issued key: {e}", n + 1)),
+        }
+    }
+    Ok(out)
 }
 
 /// The key that replaced `name`'s key first issued at `first_issued_ms`: a later first issue for the same name.
 pub fn replaced_by<'a>(list: &'a [Issued], name: &str, first_issued_ms: u64) -> Option<&'a Issued> {
     list.iter().filter(|i| i.name == name && i.first_issued_ms > first_issued_ms).max_by_key(|i| i.first_issued_ms)
-}
-
-/// Add a line, on disk before this returns. What a crash left of a line is dropped first, so the lines after it can be read.
-pub(crate) fn append(ca_dir: &Path, issued: &Issued) -> std::io::Result<()> {
-    let path = ca_dir.join(ISSUE_LIST_FILE);
-    let mut options = std::fs::OpenOptions::new();
-    options.append(true).read(true).create(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&path)?;
-    let mut held = Vec::new();
-    std::io::Read::read_to_end(&mut file, &mut held)?;
-    let whole = held.iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1);
-    if whole < held.len() {
-        file.set_len(whole as u64)?;
-    }
-    let mut line = serde_json::to_string(issued).map_err(std::io::Error::other)?;
-    line.push('\n');
-    file.write_all(line.as_bytes())?;
-    file.sync_all()
 }
 
 #[cfg(test)]
@@ -90,14 +142,25 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(read(&dir), Ok(vec![]), "no list");
         let (a, b) = (issued("node:10.0.0.7:7946", "aa", 1), issued("token:fleet/svc", "bb", 2));
-        append(&dir, &a).unwrap();
+        let append = |i: &Issued| Held::wait(&dir, false).unwrap().append(i.clone()).unwrap();
+        append(&a);
         let path = dir.join(ISSUE_LIST_FILE);
         let whole = std::fs::read_to_string(&path).unwrap();
         assert_eq!(whole, "{\"name\":\"node:10.0.0.7:7946\",\"key_id\":\"aa\",\"first_issued_ms\":1,\"not_after_ms\":9}\n", "the format");
         std::fs::write(&path, format!("{whole}{}", &whole[..20])).unwrap();
         assert_eq!(read(&dir), Ok(vec![a.clone()]), "a crash cut the second line short");
-        append(&dir, &b).unwrap();
-        assert_eq!(read(&dir), Ok(vec![a, b]));
+        append(&b);
+        assert_eq!(read(&dir), Ok(vec![a.clone(), b.clone()]));
+        // Whole, and only its end missing: a line like any other, read and kept.
+        let both = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, both.trim_end()).unwrap();
+        assert_eq!(read(&dir), Ok(vec![a.clone(), b.clone()]), "LOST: the last line, for want of its end");
+        let c = issued("token:fleet/other", "cc", 3);
+        append(&c);
+        assert_eq!(read(&dir), Ok(vec![a.clone(), b.clone(), c.clone()]));
+        // The later line for a key holds.
+        append(&issued(&a.name, &a.key_id, 7));
+        assert_eq!(read(&dir), Ok(vec![b, c, issued(&a.name, &a.key_id, 7)]));
         std::fs::write(&path, format!("{}\n{whole}", &whole[..20])).unwrap();
         assert!(read(&dir).unwrap_err().contains("line 1"));
         let _ = std::fs::remove_dir_all(&dir);

@@ -1173,7 +1173,7 @@ impl IdentityLedger {
     pub(crate) fn publish_own(&self, ctx: &CoreCtx, path: String, bytes: Vec<u8>) {
         let _order = self.own_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if mycelium_core::ops::kv_get(ctx, &path).as_deref() != Some(bytes.as_slice()) {
-            let _ = mycelium_core::ops::kv_set(ctx, Arc::from(path.as_str()), bytes::Bytes::from(bytes.clone()));
+            let _ = mycelium_core::ops::kv_set_over(ctx, Arc::from(path.as_str()), bytes::Bytes::from(bytes.clone()));
         }
         self.own_records.pin().insert(path, bytes);
     }
@@ -1186,6 +1186,11 @@ fn skew_ms(ctx: &CoreCtx) -> u64 {
         0 => DEFAULT_SKEW_MS,
         d => d,
     }
+}
+
+/// Is this certificate record dated past what a peer allows, by this node's clock and its own bound?
+fn dated_ahead(ctx: &CoreCtx, record: &[u8]) -> bool {
+    NodeRecord::parse(record).is_ok_and(|r| r.first_issued_ms.max(r.identity.issued_ms.unwrap_or(0)) > mycelium_core::sim_seam::wall_now_ms().saturating_add(skew_ms(ctx)))
 }
 
 /// What the CA check and the parse say about one certificate, cached by the DER's hash: `None` when
@@ -1911,14 +1916,15 @@ pub(crate) fn own_history_at_start(ctx: &TaskCtx, tls: &mycelium_core::tls::Node
 /// The newest issuance among this node's own certificates — its records in the store and the one
 /// it runs with. A rotation issues strictly after it (`generate_rotation_after`). **Only records the CA made for this node
 /// count**: any member can write under this node's prefix, and a date of its choosing would put the next key's first issue
-/// so far ahead that no peer takes it.
+/// so far ahead that no peer takes it. Nor does one dated ahead of this node's clock, which no peer has taken: a clock that ran
+/// ahead once would otherwise date every later key.
 pub(crate) fn own_newest_issuance(ctx: &CoreCtx) -> u64 {
     let issued = |record: &[u8]| NodeRecord::parse(record).ok().and_then(|r| r.identity.issued_ms);
-    let mut newest = ctx.tls.get().and_then(|t| issued(&t.node_record())).unwrap_or(0);
+    let mut newest = ctx.tls.get().map(|t| t.node_record()).filter(|r| !dated_ahead(ctx, r)).and_then(|r| issued(&r)).unwrap_or(0);
     for (_, der) in crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{CERT_PREFIX}{}/", ctx.node_id)) {
         let ours = |tls: &Arc<mycelium_core::tls::NodeTls>| NodeRecord::parse(&der)
             .is_ok_and(|r| r.identity.node_uris.contains(&mycelium_core::tls::node_uri(&ctx.node_id)) && tls.verify_node_record(&r).1.is_ok());
-        if ctx.tls.get().is_some_and(ours) && let Some(at) = issued(&der) {
+        if !dated_ahead(ctx, &der) && ctx.tls.get().is_some_and(ours) && let Some(at) = issued(&der) {
             newest = newest.max(at);
         }
     }
@@ -1958,7 +1964,8 @@ pub(crate) fn publish_own_certificate(ctx: &TaskCtx, tls: &mycelium_core::tls::N
         NodeRecord::parse(der).is_ok_and(|r| r.identity.key == key && r.identity.node_uris.contains(&uri) && tls.verify_node_record(&r).1.is_ok())
     };
     let der = match mycelium_core::ops::kv_get(ctx, &path) {
-        Some(stored) if valid(&stored, current) => stored.to_vec(),
+        // Not one dated by a clock that ran ahead: no peer believes it before its date.
+        Some(stored) if valid(&stored, current) && !dated_ahead(ctx, &stored) => stored.to_vec(),
         _ => {
             let der = tls.node_record();
             if !valid(&der, current) {
@@ -1974,6 +1981,7 @@ pub(crate) fn publish_own_certificate(ctx: &TaskCtx, tls: &mycelium_core::tls::N
     for (p, stored) in crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{CERT_PREFIX}{}/", ctx.node_id)) {
         if let Some(k) = p.rsplit('/').next().and_then(parse_hex32)
             && valid(&stored, k)
+            && !dated_ahead(ctx, &stored)
         {
             ledger.own(ctx, p.to_string(), stored.to_vec());
         }
@@ -2061,7 +2069,7 @@ pub(crate) fn republish_own(ctx: &CoreCtx, ledger: &IdentityLedger) -> usize {
         let _order = ledger.own_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for (path, bytes) in ledger.own_records.pin().iter() {
             if mycelium_core::ops::kv_get(ctx, path).as_deref() != Some(bytes.as_slice()) {
-                let _ = mycelium_core::ops::kv_set(ctx, Arc::from(path.as_str()), bytes::Bytes::from(bytes.clone()));
+                let _ = mycelium_core::ops::kv_set_over(ctx, Arc::from(path.as_str()), bytes::Bytes::from(bytes.clone()));
                 n += 1;
             }
         }

@@ -78,7 +78,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **The CA keeps a list of the keys it has certified** (`deprecations.md` §274), `issued.jsonl` beside its key: back it up with it.
-  `mycelium tls show` reads it, and says of a node's certificate whether the CA beside it endorsed the key.
+  `mycelium tls show` reads it, and says of a node's certificate whether the CA beside it endorsed the key. `tls commit` copies it to
+  the successor.
+- **A date from a clock that ran ahead is put right**: a node that signs for itself dates its key again once its clock is right, a
+  certificate dated ahead is refused at the start of the node it was given to, and an entry dated ahead holds up its own name alone.
 - **A fleet has an id** (2026-12-26, `deprecations.md` §268): the hash of its first CA's Ed25519 and ML-DSA-65 keys, carried in
   the CA's certificate under `1.3.6.1.4.1.67762.2.2` and kept by a successor. `mycelium tls ca` prints it,
   `GossipAgent::fleet_id` gives a node's, and `tls issue --client` writes it to a public file beside the client's key. Two

@@ -325,6 +325,10 @@ nobody has met. Audit verification still reads the history set.
 - **Rank is the first issue** (`first_issued_ms`, OID 67762.3.1), not the serial, for a node's keys and for a client's and a consent
   key's (`client_cert::Mark`; there the serial breaks the tie between two certificates of one key, which a grade depends on). The CA's
   issue list (`tls/issue_list.rs`) is what keeps a key's first issue when it is certified again.
+- **A date ahead of the clock is nobody's rank.** Peers ignore such a certificate, so its key is dated again (`date_issue`), the later
+  line for a key holds in the list, and neither the list nor a stored record dated ahead sets a floor for the next key
+  (`revocation::dated_ahead`). A record this node owns is written over whatever stamp the store holds (`ops::kv_set_over`): one
+  written while the node's own clock ran ahead otherwise stands until that time.
 - **`own_newest_issuance` counts only records the CA made for this node.** It read any record under the node's prefix, so a member
   could date the node's next key a year ahead and have every peer ignore it.
 - **A frame is marked as seen only when its signer has a trusted key**, or a revoked key made it: one refused before that is taken when

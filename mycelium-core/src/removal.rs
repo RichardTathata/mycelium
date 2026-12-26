@@ -384,4 +384,17 @@ mod tests {
         empty.set_legacy_closed(true);
         assert!(empty.is_distrusted(&unjudged, &[5u8; 32]), "closed with nothing judged at all");
     }
+
+    /// A record found to be the CA's is not looked at again **under the same roots, until its certificate ends**: after a change of
+    /// roots, or past that time, it is.
+    #[cfg(feature = "tls")]
+    #[test]
+    fn a_proven_record_is_proven_for_its_roots_and_until_it_ends() {
+        let k = KeyStanding::default();
+        k.proven([1; 32], 4, 1_000);
+        assert!(k.is_proven(&[1; 32], 4, 999));
+        assert!(!k.is_proven(&[1; 32], 5, 999), "under other roots");
+        assert!(!k.is_proven(&[1; 32], 4, 1_000), "once its certificate has ended");
+        assert!(!k.is_proven(&[2; 32], 4, 999), "another record");
+    }
 }

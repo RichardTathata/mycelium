@@ -479,6 +479,30 @@ fn der_u64(value: &[u8]) -> Option<u64> {
     (der_u64_bytes(n) == value).then_some(n)
 }
 
+/// `ms` since 1970 as UTC, to the second.
+#[doc(hidden)]
+pub fn utc(ms: u64) -> String {
+    let (mut days, rest) = (ms / 86_400_000, ms / 1_000 % 86_400);
+    // A date can hold any number: past the year 9999 say the number.
+    if days > 2_932_896 {
+        return format!("{ms} ms since 1970");
+    }
+    let leap = |y: u64| y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
+    let year = |y: u64| if leap(y) { 366 } else { 365 };
+    let mut y = 1970;
+    while days >= year(y) {
+        days -= year(y);
+        y += 1;
+    }
+    let length = [31, if leap(y) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let mut m = 0;
+    while days >= length[m] {
+        days -= length[m];
+        m += 1;
+    }
+    format!("{y:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", m + 1, days + 1, rest / 3_600, rest / 60 % 60, rest % 60)
+}
+
 /// The issuance time a new certificate carries: the wall clock, but strictly after `floor_ms` (the
 /// newest issuance among the node's own certificates), so a clock stepped back never mints a key that
 /// ranks below one it succeeds (post-360 plan row Q).
@@ -2161,8 +2185,8 @@ mod imp {
                     }
                 };
                 // ── 3. The node cert, and the CA's endorsement of the key ──
-                let node_record = certify_own_key(cfg, node_id, key.secret().public(), &ca_cert_der, &ca_key, 0)?;
-                list_own_key(cfg, node_id, &node_record);
+                let (node_record, held) = certify_own_key(cfg, node_id, key.secret().public(), &ca_cert_der, &ca_key, 0)?;
+                list_own_key(held, node_id, &node_record);
                 (ca_cert_der, node_record, key.ed25519().clone())
             }
         };
@@ -2251,10 +2275,10 @@ mod imp {
         let key = generate_node_key()?;
         let signing_key = key.ed25519().clone();
         let verifying_key = signing_key.verifying_key().to_bytes();
-        let node_record = certify_own_key(cfg, node_id, key.secret().public(), &ca_cert_der, &ca_key, issued_floor_ms)?;
+        let (node_record, held) = certify_own_key(cfg, node_id, key.secret().public(), &ca_cert_der, &ca_key, issued_floor_ms)?;
         // Persist the new key where load_or_generate reads it.
         save_node_key(&key, &auto_key_path)?;
-        list_own_key(cfg, node_id, &node_record);
+        list_own_key(held, node_id, &node_record);
         let node_cert_der = certificate_of(&node_record)?;
         let (built_over, roots) = match over {
             Some((generation, roots)) => (Some(generation), roots.into_iter().map(CertificateDer::from).collect::<Vec<_>>()),
@@ -2528,7 +2552,15 @@ mod imp {
         let synced = |path: &Path, observe: &mut dyn FnMut(&'static str, &Path)| fs::File::open(path).and_then(|f| f.sync_all()).map(|()| observe("file.sync", path));
         let published = (|| {
             let io = |what: &str, e: std::io::Error| err(format!("TLS: {what}: {e}; {}", undo()));
-            for f in [successor_dir.join("ca-key.pem"), successor_cert.clone()] {
+            // What the fleet's keys were, and which were replaced: without it the successor would certify a replaced key as new.
+            let listed = ca_dir.join(issue_list::ISSUE_LIST_FILE);
+            let mut files = vec![successor_dir.join("ca-key.pem"), successor_cert.clone()];
+            if listed.exists() {
+                let copy = successor_dir.join(issue_list::ISSUE_LIST_FILE);
+                fs::read(&listed).and_then(|text| write_private(&copy, &text)).map_err(|e| io("copy the issue list", e))?;
+                files.push(copy);
+            }
+            for f in files {
                 synced(&f, observe).map_err(|e| io("sync the successor CA", e))?;
             }
             crate::persistence::sync_parent_dir_observed(&successor_cert, &mut |d| observe("dir.sync", d)).map_err(|e| io("sync the successor's directory", e))?;
@@ -2747,27 +2779,47 @@ mod imp {
         Err(GossipError::InvalidField { field: "tls", reason: format!("TLS: {path:?} is not written over: {why}. Issue into a new directory") })
     }
 
-    /// Clocks a few minutes apart are no fault: past this, the CA host's own list says its clock was ahead, or is now behind.
+    /// How far a date on the issue list, or in a certificate, may lie ahead of this host's clock: the bound a peer allows too
+    /// (`max_clock_drift_ms`, 300 s by default). Nobody has believed a certificate dated past it.
     const ISSUE_CLOCK_SLACK_MS: u64 = 300_000;
 
     /// When a certificate for `name`'s key is issued, and when that key first was, by the CA's issue list: a key it lists
-    /// keeps its first issue, and a new one ranks after every key the name has had. At a command (`by_hand`) a key that
-    /// was replaced is refused, and so is a clock behind the list, which would date the key wrongly.
-    fn date_issue(ca_dir: &Path, name: &str, key: &PublicKey, floor_ms: u64, by_hand: bool) -> Result<(IssuedAt, bool), GossipError> {
+    /// keeps its first issue, and a new one ranks after every key the name has had.
+    ///
+    /// **A date ahead of the clock** came from a clock that ran ahead, or this one is behind. At a command (`by_hand`) the
+    /// operator says which: refused, for this name's entries alone. A node that signs for itself goes by its clock, since
+    /// nobody can have believed the date: its key is dated again, and the caller lists it.
+    fn date_issue(held: &issue_list::Held, name: &str, key: &PublicKey, floor_ms: u64, by_hand: bool) -> Result<(IssuedAt, bool), GossipError> {
         let err = |reason: String| GossipError::InvalidField { field: "tls", reason };
-        let list = read_issue_list(ca_dir)?;
-        let now = crate::sim_seam::wall_now_ms();
-        let newest = |of: &dyn Fn(&issue_list::Issued) -> bool| list.iter().filter(|i| of(i)).map(|i| i.first_issued_ms).max().unwrap_or(0);
-        if by_hand && newest(&|_| true) > now.saturating_add(ISSUE_CLOCK_SLACK_MS) {
-            return Err(err(format!(
-                "TLS: this host's clock is behind the newest entry of {:?}, so a certificate made now would be dated before \
-                 one made earlier. Set the clock right, and issue again",
-                ca_dir.join(issue_list::ISSUE_LIST_FILE)
-            )));
+        let latest = crate::sim_seam::wall_now_ms().saturating_add(ISSUE_CLOCK_SLACK_MS);
+        let (ahead, dated): (Vec<_>, Vec<_>) = held.list.iter().partition(|i| i.first_issued_ms > latest);
+        let (ours, others): (Vec<_>, Vec<_>) = ahead.into_iter().partition(|i| i.name == name);
+        for i in others {
+            tracing::warn!(
+                "TLS: {:?} dates a key of {} {}, ahead of this host's clock: that name's next certificate needs a look at both",
+                held.path(), i.name, super::utc(i.first_issued_ms)
+            );
         }
+        if let Some(i) = ours.iter().max_by_key(|i| i.first_issued_ms) {
+            if by_hand {
+                return Err(err(format!(
+                    "TLS: {:?} says a key of {name} was first certified {}, and this host's clock says {}. Either this clock is \
+                     behind: set it right, and issue again. Or that entry was made while the clock ran ahead, and nobody \
+                     believes its certificate yet: take the line with key id {} out of the file (keep a copy), have that key \
+                     destroyed, and issue again (docs/operations/cert-rotation.md, The issue list)",
+                    held.path(), super::utc(i.first_issued_ms), super::utc(latest - ISSUE_CLOCK_SLACK_MS), i.key_id
+                )));
+            }
+            tracing::warn!(
+                "TLS: {:?} dates a key of {name} {}, ahead of this host's clock, where no peer believes it: the key in use is \
+                 dated by the clock again",
+                held.path(), super::utc(i.first_issued_ms)
+            );
+        }
+        let floor_ms = if floor_ms > latest { 0 } else { floor_ms };
         let key_id = key.id().to_string();
-        if let Some(first) = list.iter().filter(|i| i.name == name && i.key_id == key_id).map(|i| i.first_issued_ms).min() {
-            if by_hand && issue_list::replaced_by(&list, name, first).is_some() {
+        if let Some(first) = dated.iter().find(|i| i.name == name && i.key_id == key_id).map(|i| i.first_issued_ms) {
+            if by_hand && dated.iter().any(|i| i.name == name && i.first_issued_ms > first) {
                 return Err(err(format!(
                     "TLS: this key of {name} was replaced by a newer one, so a certificate for it would be believed by nobody. \
                      Make a new key"
@@ -2775,38 +2827,48 @@ mod imp {
             }
             return Ok((IssuedAt { first, now: super::issuance_after(floor_ms).max(first) }, true));
         }
-        Ok((super::issuance_after(floor_ms.max(newest(&|i| i.name == name))).into(), false))
+        let newest = dated.iter().filter(|i| i.name == name).map(|i| i.first_issued_ms).max().unwrap_or(0);
+        Ok((super::issuance_after(floor_ms.max(newest)).into(), false))
     }
 
-    fn read_issue_list(ca_dir: &Path) -> Result<Vec<issue_list::Issued>, GossipError> {
-        issue_list::read(ca_dir).map_err(|why| GossipError::InvalidField { field: "tls", reason: format!(
+    /// The CA's issue list, held until the caller has listed what it issues.
+    fn hold_issue_list(ca_dir: &Path, by_hand: bool) -> Result<issue_list::Held, GossipError> {
+        issue_list::Held::wait(ca_dir, !by_hand).map_err(|why| issue_list_refused(ca_dir, &why))
+    }
+
+    fn issue_list_refused(ca_dir: &Path, why: &str) -> GossipError {
+        GossipError::InvalidField { field: "tls", reason: format!(
             "TLS: the CA's issue list {:?} is refused: {why}. Put a whole copy back: it says which keys were replaced",
             ca_dir.join(issue_list::ISSUE_LIST_FILE)
-        ) })
+        ) }
     }
 
     /// Put a key just certified on the CA's issue list.
-    fn list_issue(ca_dir: &Path, name: &str, key: &PublicKey, first: u64, cert: &[u8]) -> Result<(), GossipError> {
+    fn list_issue(held: &mut issue_list::Held, name: &str, key: &PublicKey, first: u64, cert: &[u8]) -> Result<(), GossipError> {
         let ends = super::cert_not_after_ms(cert).unwrap_or(u64::MAX);
-        issue_list::append(ca_dir, &issue_list::Issued::new(name.into(), key.id().to_string(), first, ends)).map_err(|e| GossipError::InvalidField {
-            field: "tls", reason: format!("TLS: write the CA's issue list {:?}: {e}", ca_dir.join(issue_list::ISSUE_LIST_FILE)),
+        held.append(issue_list::Issued::new(name.into(), key.id().to_string(), first, ends)).map_err(|e| GossipError::InvalidField {
+            field: "tls", reason: format!("TLS: write the CA's issue list {:?}: {e}", held.path()),
         })
     }
 
-    /// The certificate record a node signs for its own key, with the CA's key beside it: at a start, and at a rotation.
-    fn certify_own_key(cfg: &TlsConfig, node_id: &NodeId, key: &PublicKey, ca_cert_der: &CertificateDer<'_>, ca_key: &CaKey, floor_ms: u64) -> Result<Vec<u8>, GossipError> {
-        let (at, _) = date_issue(&cfg.auto_cert_dir, &node_name(node_id), key, floor_ms, false)?;
-        node_record_under(node_id, key, ca_cert_der, ca_key, at)
+    /// The certificate record a node signs for its own key, with the CA's key beside it: at a start, and at a rotation. The
+    /// list stays held for [`list_own_key`].
+    fn certify_own_key(cfg: &TlsConfig, node_id: &NodeId, key: &PublicKey, ca_cert_der: &CertificateDer<'_>, ca_key: &CaKey, floor_ms: u64) -> Result<(Vec<u8>, issue_list::Held), GossipError> {
+        let held = hold_issue_list(&cfg.auto_cert_dir, false)?;
+        let (at, _) = date_issue(&held, &node_name(node_id), key, floor_ms, false)?;
+        Ok((node_record_under(node_id, key, ca_cert_der, ca_key, at)?, held))
     }
 
-    /// Put a node's own key on the issue list beside the CA it holds, once the key is on disk. The node runs all the same
-    /// when it cannot (a directory it may not write to): its next start then dates the key again.
-    fn list_own_key(cfg: &TlsConfig, node_id: &NodeId, record: &[u8]) {
-        let (dir, name) = (&cfg.auto_cert_dir, node_name(node_id));
+    /// Put a node's own key on the issue list beside the CA it holds, once the key is on disk; again when its date was put
+    /// right. The node runs all the same when it cannot (a directory it may not write to): its next start then dates the key
+    /// again.
+    fn list_own_key(mut held: issue_list::Held, node_id: &NodeId, record: &[u8]) {
+        let name = node_name(node_id);
         let Ok(r) = NodeRecord::parse(record) else { return };
         let Some(key) = r.pair() else { return };
-        let listed = read_issue_list(dir).is_ok_and(|l| l.iter().any(|i| i.name == name && i.key_id == key.id().to_string()));
-        if !listed && let Err(e) = list_issue(dir, &name, &key, r.first_issued_ms, r.cert) {
+        let id = key.id().to_string();
+        let listed = held.list.iter().any(|i| i.name == name && i.key_id == id && i.first_issued_ms == r.first_issued_ms);
+        if !listed && let Err(e) = list_issue(&mut held, &name, &key, r.first_issued_ms, r.cert) {
             tracing::warn!("{e}");
         }
     }
@@ -2849,7 +2911,8 @@ mod imp {
         let (ca_cert_der, ca_key) = load_existing_ca(&ca_cfg)?;
         let key = generate_node_key()?;
         let (name, public) = (node_name(node_id), key.secret().public());
-        let (at, _) = date_issue(ca_dir, &name, public, 0, true)?;
+        let mut held = hold_issue_list(ca_dir, true)?;
+        let (at, _) = date_issue(&held, &name, public, 0, true)?;
         let record = node_record_under(node_id, public, &ca_cert_der, &ca_key, at)?;
         let text = node_record::to_pem(&record).map_err(|e| err(format!("TLS: write the certificate: {e}")))?;
         create_private_dir(out_dir).map_err(|e| err(format!("TLS: create {out_dir:?}: {e}")))?;
@@ -2858,7 +2921,7 @@ mod imp {
         let key_path = out_dir.join(format!("{sanitized}.key.pem"));
         replaceable(&key_path, |b| PairKey::parse(b).map(drop).map_err(|why| why.to_string()))?;
         replaceable(&cert_path, a_certificate)?;
-        list_issue(ca_dir, &name, public, at.first, certificate_of(&record)?.as_ref())?;
+        list_issue(&mut held, &name, public, at.first, certificate_of(&record)?.as_ref())?;
         write_whole(&cert_path, text.as_bytes(), write_public).map_err(|e| err(format!("TLS: write {cert_path:?}: {e}")))?;
         save_node_key(&key, &key_path)?;
         Ok((cert_path, key_path))
@@ -3023,6 +3086,15 @@ mod imp {
         ));
         let bytes = node_record::from_pem(&pem).map_err(refused)?;
         let record = NodeRecord::parse(&bytes).map_err(|why| refused(why.to_string()))?;
+        let (dated, now) = (record.first_issued_ms.max(record.identity.issued_ms.unwrap_or(0)), crate::sim_seam::wall_now_ms());
+        if dated > now.saturating_add(ISSUE_CLOCK_SLACK_MS) {
+            return Err(err(format!(
+                "TLS: the node certificate {path:?} is dated {}, and this host's clock says {}: no peer believes a certificate \
+                 before its date. Set the clock that is wrong right, this host's or the CA host's, and in the second case issue \
+                 again (docs/operations/cert-rotation.md, The issue list)",
+                super::utc(dated), super::utc(now)
+            )));
+        }
         record.check_endorsement(&of_ca).map_err(|why| refused(why.to_string()))?;
         if record.pair().as_ref() != Some(key.secret().public()) {
             return Err(refused(format!("its endorsement is of another ML-DSA-65 key than the one in {key_path:?}")));
@@ -3064,7 +3136,7 @@ mod imp {
             (None, key) => {
                 if ca_at_rest(cfg)? {
                     load_existing_ca(cfg)?;
-                    read_issue_list(&cfg.auto_cert_dir)?;
+                    issue_list::read(&cfg.auto_cert_dir).map_err(|why| issue_list_refused(&cfg.auto_cert_dir, &why))?;
                 }
                 match key {
                     Some(key) => drop(load_node_key(key)?),
@@ -3491,7 +3563,8 @@ mod imp {
         let fleet = root_profile(ca_cert_der.as_ref(), &format!("{:?}", ca_dir.join("ca-cert.pem")))?.fleet;
         let signing_key = generate_key()?;
         let (listed_as, public) = (format!("token:{issuer}/{name}"), crate::sig::SecretKey::ed25519(&signing_key).public().clone());
-        let (at, _) = date_issue(ca_dir, &listed_as, &public, 0, true)?;
+        let mut held = hold_issue_list(ca_dir, true)?;
+        let (at, _) = date_issue(&held, &listed_as, &public, 0, true)?;
         let cert_der = client_cert_under(issuer, name, &public_key_of(&signing_key), &ca_cert_der, &ca_key.issuer, at)?;
         create_private_dir(out_dir).map_err(|e| err(format!("TLS: create {out_dir:?}: {e}")))?;
         let cert_path = out_dir.join(format!("client-{issuer}-{name}.cert.pem"));
@@ -3511,7 +3584,7 @@ mod imp {
         replaceable(&key_path, |b| if b.starts_with(b"-----BEGIN PRIVATE KEY-----") { Ok(()) } else { Err("it is not a private key".into()) })?;
         replaceable(&about_path, |b| serde_json::from_slice::<serde_json::Value>(b).ok().filter(|v| v["schema"] == super::CLIENT_FILE_SCHEMA)
             .map(drop).ok_or_else(|| "it is not a client's file".into()))?;
-        list_issue(ca_dir, &listed_as, &public, at.first, &cert_der)?;
+        list_issue(&mut held, &listed_as, &public, at.first, &cert_der)?;
         write_whole(&cert_path, cert_der_to_pem(cert_der.as_ref()).as_bytes(), write_public).map_err(|e| err(format!("TLS: write {cert_path:?}: {e}")))?;
         write_whole(&key_path, key_pem.as_bytes(), write_private).map_err(|e| err(format!("TLS: write {key_path:?}: {e}")))?;
         write_whole(&about_path, format!("{about:#}\n").as_bytes(), write_public).map_err(|e| err(format!("TLS: write {about_path:?}: {e}")))?;
@@ -3617,13 +3690,14 @@ mod imp {
         let (ca_cert_der, ca_key) = load_existing_ca(&ca_cfg)?;
         let listed_as = format!("consent:{issuer}/{name}");
         let public = PublicKey::from_bytes(crate::sig::Suite::P256, &point).map_err(|e| err(format!("TLS: --public-key: {e}")))?;
-        let (at, listed) = date_issue(ca_dir, &listed_as, &public, 0, true)?;
+        let mut held = hold_issue_list(ca_dir, true)?;
+        let (at, listed) = date_issue(&held, &listed_as, &public, 0, true)?;
         let cert_der = consent_cert_under(issuer, name, &point, grade, &ca_cert_der, &ca_key.issuer, at)?;
         create_private_dir(out_dir).map_err(|e| err(format!("TLS: create {out_dir:?}: {e}")))?;
         let cert_path = out_dir.join(format!("consent-{issuer}-{name}.cert.pem"));
         replaceable(&cert_path, a_certificate)?;
         if !listed {
-            list_issue(ca_dir, &listed_as, &public, at.first, &cert_der)?;
+            list_issue(&mut held, &listed_as, &public, at.first, &cert_der)?;
         }
         write_whole(&cert_path, cert_der_to_pem(cert_der.as_ref()).as_bytes(), write_public).map_err(|e| err(format!("TLS: write {cert_path:?}: {e}")))?;
         Ok(cert_path)
@@ -4198,6 +4272,8 @@ pub use imp::{ed25519_key_from_cert_der, gateway_server_config_from_pem, generat
 #[cfg(all(test, feature = "tls"))]
 #[path = "tls/cert_golden_tests.rs"]
 mod cert_golden_tests;
+#[cfg(all(test, feature = "tls", not(feature = "sim")))]
+mod issue_tests;
 
 #[cfg(all(test, feature = "tls"))]
 mod key_extract_tests {

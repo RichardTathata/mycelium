@@ -12465,23 +12465,30 @@ fleet that is founded and issued again with 3.0 has all of this. What the steps 
 - **A node's certificate file holds two blocks**: the certificate, then `MYCELIUM KEY ENDORSEMENT`, the CA's signature, by both its
   keys, over that certificate and the node's ML-DSA-65 key. TLS tools pass over the second block. **Copy the whole file.** One
   written again by `openssl x509 -in … -out …` holds the certificate alone.
-- **A certificate the CA signed and did not endorse counts for nothing** but the TLS handshake. A node that is given one refuses to
+- **A certificate the CA signed and did not endorse** passes the TLS handshake, and its key then enters the keys a peer reads the
+  node's old audit records with. It is trusted for nothing else. A node that is given one refuses to
   start, and `mycelium doctor` says so first. In the fleet, a record without the endorsement gives its key no trust and takes no
-  place among a node's 16 keys. Each is counted once, in `identity_cert_refused` on `GET /stats`.
+  place among a node's 16 keys. `GET /stats` counts each that reaches the store once, in `identity_cert_refused`; one that a
+  connection begins with is refused as an unsigned frame, in `kv_unsigned_frames_refused`.
+- **A certificate dated ahead is refused** at the start of the node it was given to, with its date: no peer believes it before then.
+  A node that signs for itself, and once ran with its clock ahead, dates its key again once the clock is right.
 - **Every certificate says when its key was first certified** for its name, in the extension `1.3.6.1.4.1.67762.3.1`
   ([oid-arcs.md](../reference/oid-arcs.md)): a node's, a client's and a consent key's. That date ranks a name's keys: which may
   revoke which, and which client or consent key is current. It ranked by the certificate's own issue, so certifying an old key again
   put it in front of the key that had replaced it.
 - **The CA keeps a list of what it certified**, `issued.jsonl`, beside its key: a line for each key, with its name, its id and its
-  first issue. It holds no secret. `tls issue` refuses a consent key the list shows as replaced, and refuses to issue when this
-  host's clock is more than five minutes behind the list. **Back it up with the CA's key.** A node that signs its own certificate
-  keeps the same list in its certificate directory.
+  first issue. It holds no secret. `tls issue` refuses a consent key the list shows as replaced, and refuses a name with an entry
+  dated more than five minutes ahead of this host's clock. **Back it up with the CA's key.** `tls commit` copies it to the
+  successor. A node that signs its own certificate keeps the same list in its certificate directory. An empty `issued.lock`
+  beside it keeps two issues at one time apart.
+- **Certificates made by a build of `main` between §268 and this change** have neither the endorsement nor the first issue: issue
+  them again.
 
 `mycelium tls show` says of a node's certificate whether the CA beside it endorsed the key, and of any certificate when its key was
 first certified and whether the list beside it holds a newer key for the name.
 
-**What it costs.** A node's certificate record grows from about 0.4 KB to 5.7 KB. It goes first on every connection a node makes and
-is held once per key of each node by every node
+**What it costs.** A node's certificate record grows from about 0.4 KB to 5.7 KB. It goes first on every connection a node makes, and
+every node holds it twice for each key of each node
 ([cert-rotation.md](../operations/cert-rotation.md#the-endorsement-and-what-it-costs)).
 
 | Rust, before | Now |
@@ -12495,7 +12502,7 @@ is held once per key of each node by every node
 
 **Will the compiler tell me?** **Yes** for the Rust items. **No** for the files: the start is refused, and says which file and why.
 
-- ***Check:*** `cargo test -p mycelium-core --features tls --lib -- node_record issue_list cert_golden`;
+- ***Check:*** `cargo test -p mycelium-core --features tls --lib -- node_record issue_list issue_tests cert_golden`;
   `cargo test -p mycelium-core --features tls --test fleet_profile`;
   `cargo test --lib --features tls,compliance -- endorsement_tests fleet_profile_tests tls_show`.
 - **Code:** `mycelium-core/src/tls/node_record.rs` (`NodeRecord`), `mycelium-core/src/tls/issue_list.rs`,

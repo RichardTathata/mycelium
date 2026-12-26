@@ -238,3 +238,52 @@ async fn a_planted_record_does_not_date_the_next_rotation() {
     }
     assert!(first < now + 60_000, "DATED AHEAD: by a record this node's CA never made");
 }
+
+/// **A node that once ran with its clock ahead is believed as soon as the clock is right**, though its own store still holds the
+/// record it published then, stamped a day ahead. Started again, it puts the record right over that stamp, and a rotation is
+/// dated by the clock too.
+///
+/// Seen failing first, twice: with the key's date kept, and with the record in the store left standing for its later stamp.
+#[cfg(not(feature = "sim"))]
+#[tokio::test]
+async fn a_node_whose_clock_once_ran_ahead_is_believed_again() {
+    use mycelium_core::sim_seam::{step_wall_clock_for_test as step, wall_now_ms};
+    let dir = fresh("ahead");
+    let certs = dir.join("tls");
+    let (ib, b) = started(&certs, vec![]).await;
+    let port = alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.reconnect_backoff_secs = 1;
+    let mut tls = crate::TlsConfig::default();
+    tls.auto_cert_dir = certs.clone();
+    cfg.tls = Some(tls);
+    let mut persistence = crate::config::PersistenceConfig::new(dir.join("data"));
+    persistence.sync_mode = crate::config::SyncMode::Flush;
+    cfg.persistence = Some(persistence);
+    let ia = NodeId::new("127.0.0.1", port).unwrap();
+    // Alone, its clock a day ahead.
+    step(86_400_000);
+    let a = GossipAgent::new(ia.clone(), cfg.clone());
+    a.start().await.unwrap();
+    let k0 = a.identity_public_key().unwrap();
+    a.shutdown().await;
+    drop(a);
+    step(0);
+    let path = super::revocation::cert_record_key(&ia, &k0);
+    cfg.bootstrap_peers = vec![ib];
+    let a = GossipAgent::new(ia.clone(), cfg);
+    a.start().await.unwrap();
+    let stamp = a.task_ctx.kv_state.store.pin().get(path.as_str()).map(|e| mycelium_core::hlc::physical_ms(e.timestamp));
+    let believed = within(20, || b.trusted_identity_keys(&ia).contains(&k0)).await;
+    let _ = a.kv().set("ahead/write".to_string(), b"v".to_vec());
+    let k1 = a.rotate_identity(std::time::Duration::from_millis(200)).await.unwrap();
+    let rotated = within(20, || b.trusted_identity_keys(&ia).contains(&k1)).await;
+    let ahead = b.task_ctx.identity_ledger.cert_future.load(std::sync::atomic::Ordering::Relaxed);
+    a.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(stamp.is_some_and(|ms| ms > wall_now_ms() + 80_000_000), "setup: the store's stamp was a day ahead: {stamp:?}");
+    assert!(believed, "NEVER BELIEVED: until the date its clock once said ({ahead} records dated ahead at the peer)");
+    assert!(rotated, "NEVER BELIEVED: the key it rotated to");
+}

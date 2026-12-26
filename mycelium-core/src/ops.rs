@@ -601,7 +601,25 @@ pub fn kv_set_reporting(ctx: &CoreCtx, key: Arc<str>, value: Bytes) -> (bool, Op
     if reject_oversized_write(&key, value.len()) {
         return (false, None);
     }
-    let update = make_gossip_update(&ctx.node_id, ctx.default_ttl, key, value, false, &ctx.hlc);
+    let stamp = ctx.hlc.tick();
+    kv_set_at(ctx, key, value, stamp)
+}
+
+/// [`kv_set`] **over whatever the key holds**, an entry stamped ahead of this node's clock included, by a stamp just past it.
+/// For a record only this node may write, which it must be able to put right: one stamped while its own clock ran ahead, or
+/// planted by a member with a stamp to come, would otherwise stand until that time.
+#[cfg(feature = "tls")]
+pub fn kv_set_over(ctx: &CoreCtx, key: Arc<str>, value: Bytes) -> bool {
+    if reject_oversized_write(&key, value.len()) {
+        return false;
+    }
+    let held = ctx.kv_state.store.pin().get(&key).map_or(0, |e| e.timestamp);
+    let stamp = ctx.hlc.tick().max(held.saturating_add(1));
+    kv_set_at(ctx, key, value, stamp).0
+}
+
+fn kv_set_at(ctx: &CoreCtx, key: Arc<str>, value: Bytes, stamp: u64) -> (bool, Option<crate::receipt::LocalApplication>) {
+    let update = make_gossip_update_stamped(&ctx.node_id, ctx.default_ttl, key, value, false, stamp);
     // Apply first, then persist: the store is never behind the WAL, so a writer-side
     // snapshot scan always contains every record the writer has been handed
     // (persistence.rs durability invariant 1).
