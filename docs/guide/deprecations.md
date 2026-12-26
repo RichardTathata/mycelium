@@ -12484,7 +12484,7 @@ key it does not trust for the gateway (`unknown_signer`). A mesh without `[tls]`
 
 **Two answers change with it.** A call a provider refuses `unknown_signer` is sent again, the same envelope, for at most 1.5 s
 and within the call's timeout: a provider that has just joined may not know the gateway's key yet (#753). One that never
-trusts it, as for a revoked key, is refused that much later than before. And `POST /gateway/rpc/serve/{kind}` answers a call whose
+trusts it, as for a revoked key, is refused that much later than before. And `GET /gateway/rpc/serve/{kind}` answers a call whose
 caller context it refuses, as `rpc_rx` does (`{"error":"caller context refused: …","reason":…}`); the caller waited out its
 timeout before. Replays stay unanswered.
 

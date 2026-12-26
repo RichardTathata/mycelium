@@ -2777,11 +2777,17 @@ mod tests {
         };
         let t0 = 10_000_000;
         assert!(w.admit(&caller(&gone, t0, 1), t0, 0).is_ok());
+        #[cfg(feature = "tls")]
+        for via in [&gone, &live] {
+            w.keys.of(via, vec![ed25519_dalek::SigningKey::from_bytes(&[1; 32]).verifying_key().to_bytes()]);
+        }
         let later = t0 + CALLER_CONTEXT_MAX_AGE_MS + 1;
         for id in 0..REPLAY_SWEEP_EVERY {
             assert!(w.admit(&caller(&live, later, id), later, 0).is_ok());
         }
         assert_eq!(w.gateways(), 1, "the departed gateway's window was swept; the live one kept");
+        #[cfg(feature = "tls")]
+        assert_eq!(w.keys.0.pin().keys().cloned().collect::<Vec<_>>(), [live.clone()], "and its keys with it");
         assert!(matches!(w.admit(&caller(&live, later, 7), later, 0), Err(CallerError::Replayed { .. })), "and still remembers");
     }
 

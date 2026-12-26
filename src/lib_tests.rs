@@ -5212,7 +5212,7 @@ async fn every_receive_boundary_drops_a_replay_unanswered() {
     };
     let llm = twice("llm.invoke", br#"{"prompt":"review/echo","input":"x","context":{}}"#).await;
     let explain = twice(crate::agent::emergent::EXPLAIN_RPC_KIND, &[0u8; 8]).await;
-    let _ = twice("replay.serve", b"go").await;
+    let served = twice("replay.serve", b"go").await;
     // Refused for another reason than a replay, a call through the stream is answered with the reason and not handed on.
     let framed = crate::agent::gateway_caller::frame_with_context(&a.task_ctx, a.node_id(), "oidc:idp/alice", &[], bytes::Bytes::from_static(b"go")).unwrap();
     let unsigned = crate::agent::gateway_caller::without_envelope_fields(&framed, &["sig"]);
@@ -5233,6 +5233,7 @@ async fn every_receive_boundary_drops_a_replay_unanswered() {
     assert_eq!(explain, (true, false), "REPLAY: the explain responder answered the replay (first, replay)");
     let refused: serde_json::Value = serde_json::from_slice(&refused.expect("UNANSWERED: the serve stream refused a call and said nothing")).unwrap();
     assert_eq!(refused["reason"], "unsigned", "{refused}");
+    assert_eq!(served, (false, false), "REPLAY: the serve stream answered the replay (nobody answers the first here)");
     assert_eq!(streamed, 1, "REPLAY: the serve stream handed the same envelope on twice");
     assert_eq!(stats["caller_envelopes_replayed"], 3, "{stats}");
     assert!(stats.get("caller_envelopes_without_id").is_none(), "{stats}");
