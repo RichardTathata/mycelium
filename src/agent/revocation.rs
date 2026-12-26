@@ -357,6 +357,9 @@ struct AppendTally {
     /// one numbered `fail_plus1 - 1`. `0` holds and fails nothing.
     #[cfg(test)]
     hold_plus1: AtomicU64,
+    /// Hold the append numbered `hold_settled_plus1 - 1` once the journal has acknowledged it, before it is settled.
+    #[cfg(test)]
+    hold_settled_plus1: AtomicU64,
     #[cfg(test)]
     gate: tokio::sync::Notify,
     #[cfg(test)]
@@ -941,6 +944,10 @@ impl IdentityLedger {
             let ok = j.append(bytes).await.map_err(|e| tracing::warn!(error = %e, "identity journal: an anchor append failed; the next fold tries again")).is_ok();
             #[cfg(test)]
             let ok = ok && settle.tally.fail_plus1.load(Ordering::Acquire) != seq + 1;
+            #[cfg(test)]
+            if settle.tally.hold_settled_plus1.load(Ordering::Acquire) == seq + 1 {
+                settle.tally.gate.notified().await;
+            }
             settle.finish(ok);
         });
     }
@@ -2627,10 +2634,9 @@ mod tests {
 
     /// **#812's review F2: an append that settles after a compaction is not believed durable unless it is on disk.**
     /// K is kept and journaled, D is journaled and dropped (so the compaction has a record to remove). X is kept and
-    /// its append handed to the writer; before that append settles, X stops being kept and a compaction is queued
-    /// behind it. The writer appends X, then rewrites: X is in flight, so its frame is kept, and the settle that
-    /// follows — putting X on the journaled set — is true. Kept again, X is durable and on disk. (Current-thread
-    /// runtime: the order is the scheduler's.) The durable claim is asserted before the count of removed records, so
+    /// its append acknowledged; before that append settles (held there), X stops being kept and the journal is compacted.
+    /// X is in flight, so its frame is kept, and the settle that follows — putting X on the journaled set — is true. Kept
+    /// again, X is durable and on disk. The durable claim is asserted before the count of removed records, so
     /// it is the claim that fails. Seen failing first with the compaction not consulting the in-flight set: X was on
     /// the journaled set and the journal did not hold it.
     #[tokio::test]
@@ -2643,14 +2649,25 @@ mod tests {
         ledger.keep_raw_for_test(&n, key_of(1), &cert_of(1), false);
         let x = cert_of(2);
         ledger.keep_raw_for_test(&n, key_of(2), &x, true);
+        let held = ledger.appends_started_for_test();
+        ledger.anchor_tally.hold_settled_plus1.store(held + 1, Ordering::Release);
         ledger.journal_anchor(&n, &x);
-        let (l2, n2) = (Arc::clone(&ledger), n.clone());
-        let compaction = tokio::spawn(async move {
-            l2.keep_raw_for_test(&n2, key_of(2), &cert_of(2), false);
-            l2.compact_anchor_journal().await
-        });
-        let removed = tokio::time::timeout(std::time::Duration::from_secs(10), compaction).await.expect("bounded").unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(10), ledger.anchors_durable_for(&[(n.clone(), digest(&x))])).await.expect("bounded");
+        // On disk and not settled: what the rewrite finds.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !on_disk(&path, &x) {
+            assert!(std::time::Instant::now() < deadline, "X never reached the journal");
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        assert!(!ledger.anchor_journaled_for_test(&n, &x), "X settled before the compaction: nothing is tested");
+        ledger.keep_raw_for_test(&n, key_of(2), &x, false);
+        let removed = tokio::time::timeout(std::time::Duration::from_secs(10), ledger.compact_anchor_journal()).await.expect("bounded");
+        // Let X settle: the append task may reach its gate after a release, so release until it is through.
+        ledger.anchor_tally.hold_settled_plus1.store(0, Ordering::Release);
+        while in_set(&ledger.anchor_tally.inflight, &n, &digest(&x)) {
+            assert!(std::time::Instant::now() < deadline, "X never settled");
+            ledger.release_held_for_test();
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
         // The claim itself, first (#812's confirm round): believed durable only when the journal holds it.
         assert!(!ledger.anchor_journaled_for_test(&n, &x) || on_disk(&path, &x), "X is on the journaled set and the journal does not hold it");
         ledger.keep_raw_for_test(&n, key_of(2), &x, true);

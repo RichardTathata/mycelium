@@ -276,6 +276,9 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     // #874 PR 3a (§227): the electorate routes held, and the frames to a routed peer that flooded — for a peer that is
     // only routed, whenever the route's writer is not connected (#1013's rule, `route_connected!`); for a routed peer
     // that is also a forwarding target or pinned, only while its writer is backing off (§226, `direct_route_usable!`).
+    // #1152: this node's own writes that waited over a second for the log or a shard, and those that stopped waiting.
+    body["local_write_slow_waits"] = json!(ctx.agent_ctx.local_waits(mycelium_core::local_wait::WaitLog::slow));
+    body["local_write_wait_timeouts"] = json!(ctx.agent_ctx.local_waits(mycelium_core::local_wait::WaitLog::timed_out));
     body["electorate_routes"] = json!(ctx.agent_ctx.electorate_routes.len());
     body["electorate_route_floods"] = json!(ctx.agent_ctx.electorate_routes.floods());
     // Post-360 row R: client serve streams closed because an in-process receiver took their kind.
@@ -339,6 +342,10 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     // journal, while rules with no limit decide as usual. 0 while it is being read, once read, and with no journal.
     #[cfg(feature = "tls")]
     {
+        // #1160: evidence appends that waited over a second for the disk, and those that stopped waiting at the bound.
+        let journal = ctx.agent_ctx.evidence_journal.get();
+        body["evidence_slow_appends"] = json!(journal.map_or(0, |j| j.slow_appends()));
+        body["evidence_append_timeouts"] = json!(journal.map_or(0, |j| j.append_timeouts()));
         body["evidence_history_unreadable"] = json!(ctx.agent_ctx.history_index.get().map_or(0u64, |i| u64::from(i.unreadable())));
     }
     // Declared MCP bridges (`[[mcp_bridge]]`): each one's state, tool count, connects and failures — never a credential.

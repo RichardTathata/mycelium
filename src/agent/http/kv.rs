@@ -99,8 +99,8 @@ pub(super) async fn gw_kv_set(
             });
             if let Some(c) = &r.correlation { body["correlation"] = json!(c); }
             if let Some(p) = &r.parent { body["parent"] = json!(p); }
-            if let Some(reason) = r.local_durability.failure_reason() {
-                body["local_durability_error"] = json!(reason);
+            if let Some((field, why)) = r.local_durability.json_explanation() {
+                body[field] = json!(why);
             }
             Json(body).into_response()
         }

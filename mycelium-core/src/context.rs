@@ -260,6 +260,13 @@ pub struct CoreCtx {
 }
 
 impl CoreCtx {
+    /// The node's local write waits (#1152), one count of them all: `of` is `WaitLog::slow` or `WaitLog::timed_out`.
+    pub fn local_waits(&self, of: fn(&crate::local_wait::WaitLog, crate::local_wait::LocalWait) -> u64) -> u64 {
+        use crate::local_wait::LocalWait::{ShardRoom, WalAck, WalQueue, WalSync};
+        let log = self.wal.get().map_or(0, |w| [WalQueue, WalAck, WalSync].map(|wait| of(w.waits(), wait)).iter().sum());
+        log + of(self.gossip_txs.waits(), ShardRoom)
+    }
+
     /// Spawns a background task onto the shared [`JoinSet`](Self::task_handles).
     ///
     /// The guard is released before the future is polled; this is the single

@@ -169,12 +169,13 @@ pub(super) async fn gw_cross_group_propose(
 
 /// The commit's JSON — HTTP parity with [`CommitReceipt`](crate::CommitReceipt) (`docs/design/contracts-receipts.md`
 /// §5). `"local_durability"` is [`LocalDurability::tag`](crate::LocalDurability::tag), the names the SDKs read, and the
-/// only answer about this node's disk; `"local_durability_error"` is present **only** when it is `failed`.
+/// only answer about this node's disk; `"local_durability_error"` is present **only** when it is `failed`, and
+/// `"local_durability_detail"` **only** when it is `unknown`.
 #[cfg(feature = "consensus")]
 pub(super) fn commit_json(durability: &crate::LocalDurability) -> serde_json::Value {
     let mut body = json!({ "ok": true, "local_durability": durability.tag() });
-    if let Some(reason) = durability.failure_reason() {
-        body["local_durability_error"] = json!(reason);
+    if let Some((field, why)) = durability.json_explanation() {
+        body[field] = json!(why);
     }
     body
 }

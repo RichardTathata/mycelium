@@ -1565,8 +1565,8 @@ async fn write_record(tc: &Arc<TaskCtx>, key: String, value: Vec<u8>) -> Result<
     match mycelium_core::ops::kv_set_with_receipt(tc, op, attempt, Arc::from(key.as_str()), Bytes::from(value), None).await {
         Ok(r) => {
             let mut body = json!({ "ok": true, "key": key, "operation_id": r.operation_id.to_string(), "local_durability": r.local_durability.tag() });
-            if let Some(reason) = r.local_durability.failure_reason() {
-                body["local_durability_error"] = json!(reason);
+            if let Some((field, why)) = r.local_durability.json_explanation() {
+                body[field] = json!(why);
             }
             Ok(body)
         }

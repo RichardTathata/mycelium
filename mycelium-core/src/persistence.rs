@@ -27,6 +27,17 @@
 //!    `trigger_snapshot` return `Err` when the writer task is gone (channel closed) —
 //!    never `Ok` by default. `append_sync` forces `fdatasync` in every `SyncMode`.
 //!
+//! # The wait for an acknowledgement is bounded (#1152)
+//!
+//! `append` (Flush), `append_acked`, `append_sync` and `sync` wait at most the handle's bound
+//! (`GossipConfig::wal_ack_timeout_ms`), room in the writer's queue and its answer together. A wait that runs out is an
+//! `Err` that [`wait_ran_out`] tells from the log's own answer: the record's fate is **unknown**. The bound ends the
+//! *wait* and nothing else. A record that was handed over keeps its place in the queue and is written, synced and
+//! counted as any other, in order, so a later write to the same key still lands behind it; only its caller has gone.
+//! One that found no room was never handed over: the store holds a value the log does not, which `dropped_appends`
+//! counts, and the next snapshot carries it. `trigger_snapshot` and `shutdown` are not bounded here: a snapshot takes
+//! as long as the store is large, and a stop has its caller's own bound.
+//!
 //! # Group commit (identity-and-lifecycle §9 O11, 2026-11-21)
 //!
 //! The writer commits **what is already queued** under one write and one sync: an append starts a
@@ -51,6 +62,7 @@
 
 use crate::config::SyncMode;
 use crate::framing::SyncEntry;
+use crate::local_wait::LocalWait;
 use crate::node_id::NodeId;
 use crate::serde_fixint as codec;
 use crate::store::{apply_and_notify, lww_wins, KvState, StoreEntry};
@@ -181,6 +193,11 @@ pub struct WalHandle {
     /// `Some(reason)` while the writer refuses appends after a failed write (see `WriterState`),
     /// published by the writer so `/health` can say so. A `watch` channel, not a lock field.
     refusing: tokio::sync::watch::Receiver<Option<String>>,
+    /// How long a caller waits for the writer, its queue and its answer together
+    /// ([`with_ack_timeout_ms`](WalHandle::with_ack_timeout_ms)).
+    ack_timeout_ms: u64,
+    /// The waits for the writer that were slow, and the ones that ran out.
+    waits: crate::local_wait::WaitLog,
     /// Inbound records applied to the store and **not yet on the writer's channel** — from before
     /// `apply_inbound` until [`WalHandle::append_inbound`] has queued the record (or counted it
     /// dropped) in `connection.rs` (external review 2026-10-31, F3). A replica-sync answer reads it
@@ -598,6 +615,33 @@ fn inbound_lead_cap(channel_depth: usize) -> usize {
     (channel_depth / 2).max(1)
 }
 
+/// A wait for the WAL's writer that ran out at its bound (#1152): carried inside the `io::Error` an append or a sync
+/// returns, so no error of the disk's own — `ETIMEDOUT` included — is mistaken for it. Read it with [`wait_ran_out`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitRanOut {
+    /// The bound the wait ran into.
+    pub bound: Duration,
+    /// Whether the writer had been handed the record: `false` when its queue had no room for the whole bound.
+    pub handed_over: bool,
+}
+
+impl std::fmt::Display for WaitRanOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.handed_over {
+            write!(f, "the log did not answer within {:?}; it holds the record and may still write it", self.bound)
+        } else {
+            write!(f, "the log's queue had no room within {:?}; the record was not handed to it", self.bound)
+        }
+    }
+}
+
+impl std::error::Error for WaitRanOut {}
+
+/// `Some` when `e` is a wait for the log that ran out, so the record's fate is unknown; `None` when it is an answer.
+pub fn wait_ran_out(e: &io::Error) -> Option<&WaitRanOut> {
+    e.get_ref()?.downcast_ref()
+}
+
 fn writer_gone() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "WAL writer task has stopped")
 }
@@ -605,13 +649,13 @@ fn writer_gone() -> io::Error {
 impl WalHandle {
     /// Append and — in `Flush` mode — await the `fdatasync` ack.
     ///
-    /// `Flush`: `Err` if the writer is gone or the append/fsync failed.
+    /// `Flush`: `Err` if the writer is gone or the append/fsync failed, or the wait ran out ([`wait_ran_out`]).
     /// `Async`/`Os`: fire-and-forget (`try_send`); always `Ok`.
     pub async fn append(&self, entry: SyncEntry) -> io::Result<()> {
         #[cfg(any(test, feature = "test-support"))]
         self.append_hold_point(&entry.key).await;
         match self.sync_mode {
-            SyncMode::Flush => self.send_and_await(entry, false).await,
+            SyncMode::Flush => self.send_and_await(entry, false, true).await,
             SyncMode::Async | SyncMode::Os => {
 // The WAL channel: a full queue here *skips an append*, which is why the inventory calls
                 // it out by name. Recorded, so a replay drops the same record.
@@ -656,10 +700,30 @@ impl WalHandle {
 
     /// Append and await `fdatasync` **regardless of `sync_mode`** — the record is on
     /// stable storage when this returns `Ok`. Used for consensus committed-slot and
-    /// lease writes. `Err` if the writer is gone or the append/fsync failed; the
-    /// caller must not report durability on `Err`.
+    /// lease writes. `Err` if the writer is gone or the append/fsync failed, or the wait ran out
+    /// ([`wait_ran_out`]); the caller must not report durability on `Err`.
+    ///
+    /// For a record **already applied** to the store. One that is applied only once this returns `Ok` goes through
+    /// [`append_sync_before_apply`](Self::append_sync_before_apply).
     pub async fn append_sync(&self, entry: SyncEntry) -> io::Result<()> {
-        self.send_and_await(entry, true).await
+        self.send_and_await(entry, true, true).await
+    }
+
+    /// [`append_sync`](Self::append_sync) for the required-sync write, which applies its record only after this returns
+    /// `Ok`. The one difference: a record that found no room in the queue is in neither the store nor the log, so it is
+    /// no dropped append.
+    pub async fn append_sync_before_apply(&self, entry: SyncEntry) -> io::Result<()> {
+        self.send_and_await(entry, true, false).await
+    }
+
+    /// Hand an applied record to the writer, asking for its sync, **without waiting** for room or for the answer: what
+    /// is left of a set of records once a wait for one of them has run out. A full queue drops it, counted.
+    pub fn append_sync_unawaited(&self, entry: SyncEntry) {
+        self.note_verdict(crate::sim_seam::chan_try_send(
+            WAL_CHAN,
+            &self.tx,
+            WalMsg::Append { entry, ack: None, force_sync: true, lead: None },
+        ));
     }
 
     /// Append and **await the writer's acknowledgement of the write**, without forcing an fsync
@@ -675,9 +739,10 @@ impl WalHandle {
     /// record whose batch also holds a required-sync record is answered after that batch's sync: later,
     /// never weaker — `Buffered` under-claims it. `Err` means the record's
     /// durability is **not established**: the writer is gone, the queue closed, or the write failed.
-    /// It never means the record is absent.
+    /// It never means the record is absent. An `Err` that is [`wait_ran_out`] is no answer at all:
+    /// [`LocalDurability::Unknown`](crate::receipt::LocalDurability::Unknown), not `Failed`.
     pub async fn append_acked(&self, entry: SyncEntry) -> io::Result<()> {
-        self.send_and_await(entry, false).await
+        self.send_and_await(entry, false, true).await
     }
 
     /// `fdatasync` the WAL as it stands — **appending nothing** — and await the result.
@@ -696,8 +761,7 @@ impl WalHandle {
     /// writer's batch and is answered by that batch's one sync (group commit, module doc).
     pub async fn sync(&self) -> io::Result<()> {
         let (tx, rx) = oneshot::channel();
-        self.tx.send(WalMsg::Sync { ack: tx }).await.map_err(|_| writer_gone())?;
-        rx.await.unwrap_or_else(|_| Err(writer_gone()))
+        self.handed_and_answered(LocalWait::WalSync, "sync", WalMsg::Sync { ack: tx }, rx).await
     }
 
     /// Ask the writer to snapshot immediately. Awaits completion; `Err` if the
@@ -708,14 +772,61 @@ impl WalHandle {
         rx.await.unwrap_or_else(|_| Err(writer_gone()))
     }
 
-    async fn send_and_await(&self, entry: SyncEntry, force_sync: bool) -> io::Result<()> {
+    /// `applied`: the store holds the record already, so one that is never handed over is a dropped append.
+    async fn send_and_await(&self, entry: SyncEntry, force_sync: bool, applied: bool) -> io::Result<()> {
         let (tx, rx) = oneshot::channel();
-        self.tx
-            .send(WalMsg::Append { entry, ack: Some(tx), force_sync, lead: None })
-            .await
-            .map_err(|_| writer_gone())?;
-        // A dropped ack sender means the writer exited mid-request — not `Ok`.
-        rx.await.unwrap_or_else(|_| Err(writer_gone()))
+        let key = Arc::clone(&entry.key);
+        let wait = if force_sync { LocalWait::WalSync } else { LocalWait::WalAck };
+        let r = self.handed_and_answered(wait, &key, WalMsg::Append { entry, ack: Some(tx), force_sync, lead: None }, rx).await;
+        if applied && r.as_ref().err().and_then(wait_ran_out).is_some_and(|w| !w.handed_over) {
+            self.dropped_appends.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        r
+    }
+
+    /// Hand `msg` to the writer and wait for its answer on `rx`, both within the handle's one bound. A message still
+    /// waiting for room when the bound runs out is dropped, never half sent; one in the queue stays there.
+    async fn handed_and_answered(
+        &self, wait: LocalWait, what: &str, msg: WalMsg, rx: oneshot::Receiver<io::Result<()>>,
+    ) -> io::Result<()> {
+        let handed_over = std::sync::atomic::AtomicBool::new(false);
+        let bound_ms = self.bound_ms();
+        let answered = crate::sim_seam::timeout_ms("wal/answer", bound_ms, async {
+            self.tx.send(msg).await.map_err(|_| writer_gone())?;
+            handed_over.store(true, std::sync::atomic::Ordering::Relaxed);
+            // A dropped ack sender means the writer exited mid-request — not `Ok`.
+            rx.await.unwrap_or_else(|_| Err(writer_gone()))
+        }).await;
+        answered.unwrap_or_else(|| {
+            let ran_out = WaitRanOut { bound: Duration::from_millis(bound_ms), handed_over: handed_over.into_inner() };
+            self.waits.ran_out(if ran_out.handed_over { wait } else { LocalWait::WalQueue }, what, ran_out.bound);
+            Err(io::Error::new(io::ErrorKind::TimedOut, ran_out))
+        })
+    }
+
+    /// The bound a caller waits now: the handle's, or a minute for the default in a test build on one thread.
+    fn bound_ms(&self) -> u64 {
+        if self.ack_timeout_ms != crate::config::DEFAULT_WAL_ACK_TIMEOUT_MS {
+            return self.ack_timeout_ms;
+        }
+        crate::local_wait::bound_outside_one_thread_tests(Duration::from_millis(self.ack_timeout_ms)).as_millis() as u64
+    }
+
+    /// This handle, with the bound a caller waits for the writer (`GossipConfig::wal_ack_timeout_ms`; the default is
+    /// [`DEFAULT_WAL_ACK_TIMEOUT_MS`](crate::config::DEFAULT_WAL_ACK_TIMEOUT_MS)).
+    pub fn with_ack_timeout_ms(mut self, ms: u64) -> Self {
+        self.ack_timeout_ms = ms;
+        self
+    }
+
+    /// The configured bound ([`with_ack_timeout_ms`](Self::with_ack_timeout_ms)).
+    pub fn ack_timeout_ms(&self) -> u64 {
+        self.ack_timeout_ms
+    }
+
+    /// The waits for this writer: how many were slow, and how many ran out.
+    pub fn waits(&self) -> &crate::local_wait::WaitLog {
+        &self.waits
     }
 
     /// Test-only constructor over a raw channel (writer-death probes; and, for a dependent crate's
@@ -728,6 +839,7 @@ impl WalHandle {
         let lead = inbound_lead_cap(tx.max_capacity());
         Self {
             tx, sync_mode, dropped_appends: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)), refusing,
+            ack_timeout_ms: crate::config::DEFAULT_WAL_ACK_TIMEOUT_MS, waits: Default::default(),
             inbound_in_flight: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             inbound_lead: Arc::new(tokio::sync::Semaphore::new(lead)),
             inbound_lead_waits: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -1241,6 +1353,7 @@ fn spawn_wal_writer_inner(
     let (refusing_tx, refusing) = tokio::sync::watch::channel(None);
     let handle = WalHandle {
         tx, sync_mode, dropped_appends: std::sync::Arc::clone(&dropped_appends), refusing,
+        ack_timeout_ms: crate::config::DEFAULT_WAL_ACK_TIMEOUT_MS, waits: Default::default(),
         inbound_in_flight: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         inbound_lead: Arc::new(tokio::sync::Semaphore::new(inbound_lead_cap(channel_depth))),
         inbound_lead_waits: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -2647,6 +2760,120 @@ mod durability_tests {
         let mut keys = Vec::new();
         let end = decode_wal_records(&bytes, None, |e| keys.push(e.key.to_string()));
         (keys, end)
+    }
+
+    /// A writer whose sync is held, behind a handle whose callers wait `ms`.
+    fn impatient_writer(tag: &str, mode: SyncMode, ms: u64) -> (std::path::PathBuf, Arc<KvState>, Arc<WalHandle>, Arc<WalFaults>) {
+        let dir    = unique_dir(tag);
+        let node   = NodeId::new("127.0.0.1", 1).unwrap();
+        let state  = KvState::new(0);
+        let faults = Arc::new(WalFaults::default());
+        let handle = spawn_wal_writer_with_faults(
+            dir.clone(), mode, 1_000_000, Arc::clone(&state), node, Arc::new(crate::hlc::Hlc::new()), Arc::clone(&faults),
+        ).with_ack_timeout_ms(ms);
+        faults.hold_sync.store(true, Ordering::SeqCst);
+        (dir, state, Arc::new(handle), faults)
+    }
+
+    /// Let the writer's held syncs go, now and from here on.
+    fn let_go(faults: &WalFaults) {
+        faults.hold_sync.store(false, Ordering::SeqCst);
+        faults.release.notify_one();
+    }
+
+    /// **The bound ends the wait, not the write** (#1152). Three writes to one key and one to another, on a disk that does
+    /// not answer: every caller is told *unknown* within its bound. When the disk answers, every record is on it once, in
+    /// the order it was handed over, so the later write to the key is the one a restart reads. Nothing was dropped, the
+    /// writer refuses nothing, and the next append and sync are answered.
+    #[tokio::test]
+    async fn a_record_whose_caller_stopped_waiting_is_written_in_its_place() {
+        let (dir, _state, handle, faults) = impatient_writer("late-order", SyncMode::Flush, 40);
+        let first = [
+            handle.append_acked(entry("k/same", b"v1", 1, false)).await,
+            handle.append_sync(entry("k/same", b"v2", 2, false)).await,
+            handle.append_sync_before_apply(entry("k/other", b"o", 3, false)).await,
+            handle.append(entry("k/same", b"v3", 4, false)).await,
+            handle.sync().await,
+        ];
+        for r in first {
+            let e = r.expect_err("the disk has not answered");
+            assert_eq!(wait_ran_out(&e), Some(&WaitRanOut { bound: Duration::from_millis(40), handed_over: true }), "{e}");
+        }
+        let waits = |w| handle.waits().timed_out(w);
+        assert_eq!((waits(LocalWait::WalAck), waits(LocalWait::WalSync), waits(LocalWait::WalQueue)), (2, 3, 0));
+        let_go(&faults);
+        // A sync queued behind them all: answered, so they are on the disk.
+        let mut synced = handle.sync().await;
+        for _ in 0..500 {
+            if synced.is_ok() { break; }
+            synced = handle.sync().await;
+        }
+        synced.expect("the writer answers again");
+        assert_eq!(keys_on_disk(&dir), (["k/same", "k/same", "k/other", "k/same"].map(String::from).to_vec(), WalEnd::Clean));
+        assert_eq!((handle.dropped_appends(), handle.refusing_appends()), (0, None));
+        let after = replay_into_fresh_store(&dir).await;
+        assert_eq!(live_value(&after, "k/same").as_deref(), Some(&b"v3"[..]), "the later write wins, as it did in the store");
+        assert_eq!(live_value(&after, "k/other").as_deref(), Some(&b"o"[..]), "a required write nobody applied can come back at a restart");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **A late failure is still the log's to count**: the caller was told *unknown*, and when the sync then fails its
+    /// record is a dropped append and the writer refuses until a snapshot repairs it, as if the caller had waited.
+    #[tokio::test]
+    async fn a_sync_that_fails_after_its_caller_left_is_counted_and_poisons() {
+        let (dir, _state, handle, faults) = impatient_writer("late-failure", SyncMode::Async, 40);
+        assert!(wait_ran_out(&handle.append_sync(entry("k", b"v", 1, false)).await.expect_err("held")).is_some());
+        assert_eq!((handle.dropped_appends(), handle.refusing_appends()), (0, None), "nothing is known yet");
+        faults.fail_sync.store(true, Ordering::SeqCst);
+        let_go(&faults);
+        for _ in 0..5_000 {
+            if handle.refusing_appends().is_some() { break; }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(handle.refusing_appends().is_some(), "the failed sync poisons the writer");
+        assert_eq!(handle.dropped_appends(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **A record that found no room was never the log's**: it is not on the disk when the queue moves again. The store
+    /// holds it, so it is a dropped append, and the next snapshot carries it; a required write's, which nothing applied, is
+    /// in neither and is not counted.
+    #[tokio::test]
+    async fn a_record_that_found_no_room_is_in_no_queue_and_a_snapshot_carries_the_store() {
+        let dir = unique_dir("no-room");
+        let (tx, mut rx) = mpsc::channel(1);
+        let full = WalHandle::from_parts(tx, SyncMode::Flush).with_ack_timeout_ms(30);
+        full.append_try(entry("k/fills", b"v", 1, false));
+        for (applied, r) in [
+            (true, full.append_acked(entry("k/applied", b"v", 2, false)).await),
+            (true, full.append_sync(entry("k/applied", b"v", 3, false)).await),
+            (false, full.append_sync_before_apply(entry("k/required", b"v", 4, false)).await),
+        ] {
+            let e = r.expect_err("no room");
+            assert_eq!(wait_ran_out(&e).map(|w| w.handed_over), Some(false), "{applied}: {e}");
+        }
+        assert_eq!((full.dropped_appends(), full.waits().timed_out(LocalWait::WalQueue)), (2, 3));
+        assert!(matches!(rx.recv().await, Some(WalMsg::Append { entry, .. }) if &*entry.key == "k/fills"));
+        assert!(rx.try_recv().is_err(), "a record that ran out of room was sent all the same");
+        // The store is what the snapshot reads: a value applied there and unknown to the log is on the disk after one.
+        let (state, node) = (KvState::new(0), NodeId::new("127.0.0.1", 1).unwrap());
+        crate::store::apply_and_notify(&state, &crate::framing::make_gossip_update_stamped(&node, 1, Arc::from("k/applied"), bytes::Bytes::from_static(b"v"), false, 3));
+        let handle = spawn_wal_writer(dir.clone(), SyncMode::Flush, 1_000_000, 3_600, state, node, Arc::new(crate::hlc::Hlc::new()), 1, None, None);
+        handle.trigger_snapshot().await.expect("a snapshot");
+        let after = replay_into_fresh_store(&dir).await;
+        assert_eq!(live_value(&after, "k/applied").as_deref(), Some(&b"v"[..]));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The log's own answer is a failure whatever its kind: a network disk's `ETIMEDOUT` is not this node's bound.
+    #[test]
+    fn an_answer_that_says_timed_out_is_a_failure_and_not_an_unknown() {
+        use crate::receipt::LocalDurability;
+        let answered = io::Error::new(io::ErrorKind::TimedOut, "the disk's own timeout");
+        assert!(matches!(LocalDurability::from_append_error(&answered), LocalDurability::Failed(why) if why.contains("own timeout")));
+        let ours = |handed_over| LocalDurability::from_append_error(&io::Error::new(io::ErrorKind::TimedOut, WaitRanOut { bound: Duration::from_secs(5), handed_over }));
+        assert!(matches!(ours(true), LocalDurability::Unknown(why) if why.contains("may still write it")));
+        assert!(matches!(ours(false), LocalDurability::Unknown(why) if why.contains("not handed")));
     }
 
     /// **N concurrent `append_sync` calls take two syncs, not N + 1** — counted, not timed. One call is

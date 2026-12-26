@@ -641,6 +641,13 @@ pub struct SystemStats {
     /// stopped — the last also in [`frames_dropped_on_evict`](Self::frames_dropped_on_evict). A batch whose write
     /// failed is not here: [`frames_fate_unknown`](Self::frames_fate_unknown).
     pub dropped_frames: u64,
+    /// This node's own writes that waited longer than a second for their log or for room in a gossip shard, and were
+    /// answered (#1152): a slow disk, or a process without CPU. By wait: `gossip_local_write_slow_waits_total{wait}`.
+    pub local_write_slow_waits: u64,
+    /// This node's own writes that **stopped waiting** for their log (`wal_ack_timeout_ms`) or for room in a gossip shard
+    /// (`gossip_room_timeout_ms`): each answered `unknown`, or not queued, and never held its caller longer (#1152). Any
+    /// value above 0 names a disk or a shard to look at. By wait: `gossip_local_write_wait_timeouts_total{wait}`.
+    pub local_write_wait_timeouts: u64,
     /// Cumulative frames of a peer data writer's batch whose write failed (an I/O error, the write stall) or was
     /// interrupted by an eviction or shutdown (#867). Some of a batch may have reached the peer, so these are
     /// **neither delivered nor dropped** — not in [`dropped_frames`](Self::dropped_frames). Rising beside
@@ -1975,7 +1982,8 @@ impl GossipAgent {
         ];
         let kv_state      = KvState::with_scoped_prefixes(config.max_store_entries, scoped);
         let default_ttl   = config.default_ttl;
-        let gossip_txs = mycelium_core::outbound::GossipTxs::new(gossip_txs_vec, mycelium_core::outbound::Unsent::default());
+        let gossip_txs = mycelium_core::outbound::GossipTxs::new(gossip_txs_vec, mycelium_core::outbound::Unsent::default())
+            .with_room_timeout_ms(config.gossip_room_timeout_ms);
         // Last time each peer was heard from, in monotonic nanoseconds from the clock seam.
         let peers_arc: Arc<papaya::HashMap<NodeId, std::time::Instant>> = Arc::new(papaya::HashMap::new());
         // The data writers, shared with the control lanes (B1), which read them for their rules.

@@ -191,7 +191,8 @@ impl LocalApplication {
 /// Read [`Failed`](Self::Failed) precisely: it means *durability was not established*, **not**
 /// that the record is absent. The WAL writes the record before it syncs, so after a failure the
 /// bytes may or may not be on disk and a later replay may restore them. Nothing is promised;
-/// nothing is denied either.
+/// nothing is denied either. [`Unknown`](Self::Unknown) says less still: nobody has answered yet.
+///
 /// Serialisable because the AE slice records the rung an effect achieved **into the evidence
 /// journal** — the join the composition finding asked for (`docs/design/composed-effect.md`). It is
 /// carried there rather than restated as a string, because a second spelling of a durability rung
@@ -216,34 +217,62 @@ pub enum LocalDurability {
     /// Durability was **not established**: the node is configured to persist and its log is not open
     /// (it was never started), the writer was gone, or the write or sync returned an error. Never read as "the record is absent".
     Failed(String),
+    /// **Nobody knows yet**: the write stopped waiting for its log at the bound (`GossipConfig::wal_ack_timeout_ms`), and
+    /// the log had not answered. The record may be on disk, may reach it later, or may never. Read it neither as
+    /// durable nor as failed: ask again, or write again. The string says which wait ran out, and whether the record had
+    /// been handed to the log.
+    Unknown(String),
     /// No persistence is configured on this node, so nothing was promised and nothing is claimed.
     NotConfigured,
 }
 
 impl LocalDurability {
     /// Does this receipt establish that the operation is on disk? Only [`OnDisk`](Self::OnDisk)
-    /// does — `Buffered` and `NotConfigured` promise nothing, and `Failed` denies nothing.
+    /// does — `Buffered` and `NotConfigured` promise nothing, `Failed` denies nothing, and `Unknown` says nothing.
     pub fn is_durable(&self) -> bool {
         matches!(self, LocalDurability::OnDisk)
     }
 
     /// The state's stable name — the **one vocabulary** the gateway JSON (`"local_durability"`)
-    /// and the SDKs share (item 1 PR 7): `on_disk` · `buffered` · `not_configured` · `failed`.
+    /// and the SDKs share (item 1 PR 7): `on_disk` · `buffered` · `not_configured` · `failed` ·
+    /// `unknown`.
     /// Pinned by a test, because a rename here is a wire change for every SDK.
     pub fn tag(&self) -> &'static str {
         match self {
             LocalDurability::OnDisk => "on_disk",
             LocalDurability::Buffered => "buffered",
             LocalDurability::Failed(_) => "failed",
+            LocalDurability::Unknown(_) => "unknown",
             LocalDurability::NotConfigured => "not_configured",
         }
     }
 
-    /// Why durability was not established — `Some` only for [`Failed`](Self::Failed).
+    /// Why durability was not established — `Some` only for [`Failed`](Self::Failed), and so not for
+    /// [`Unknown`](Self::Unknown), which is no failure.
     pub fn failure_reason(&self) -> Option<&str> {
         match self {
             LocalDurability::Failed(reason) => Some(reason),
             _ => None,
+        }
+    }
+
+    /// The JSON field a gateway puts beside `"local_durability"` for a state that has something to explain:
+    /// `local_durability_error` for [`Failed`](Self::Failed), `local_durability_detail` for [`Unknown`](Self::Unknown). Two
+    /// names, so a reader that takes an `…_error` for a failure never takes an unknown for one.
+    pub fn json_explanation(&self) -> Option<(&'static str, &str)> {
+        match self {
+            LocalDurability::Failed(why) => Some(("local_durability_error", why)),
+            LocalDurability::Unknown(why) => Some(("local_durability_detail", why)),
+            _ => None,
+        }
+    }
+
+    /// What an append's `Err` establishes: [`Unknown`](Self::Unknown) if the wait for the log ran out
+    /// ([`persistence::wait_ran_out`](crate::persistence::wait_ran_out)), [`Failed`](Self::Failed) for the log's own answer.
+    pub fn from_append_error(e: &std::io::Error) -> Self {
+        match crate::persistence::wait_ran_out(e) {
+            Some(ran_out) => LocalDurability::Unknown(ran_out.to_string()),
+            None => LocalDurability::Failed(e.to_string()),
         }
     }
 }
@@ -721,8 +750,13 @@ mod tests {
         assert_eq!(LocalDurability::Buffered.tag(), "buffered");
         assert_eq!(LocalDurability::NotConfigured.tag(), "not_configured");
         assert_eq!(LocalDurability::Failed("disk".into()).tag(), "failed");
+        assert_eq!(LocalDurability::Unknown("late".into()).tag(), "unknown");
         assert_eq!(LocalDurability::Failed("disk".into()).failure_reason(), Some("disk"));
+        assert_eq!(LocalDurability::Failed("disk".into()).json_explanation(), Some(("local_durability_error", "disk")));
+        assert_eq!(LocalDurability::Unknown("late".into()).json_explanation(), Some(("local_durability_detail", "late")));
+        assert_eq!(LocalDurability::Unknown("late".into()).failure_reason(), None, "an unknown is no failure");
         for state in [LocalDurability::OnDisk, LocalDurability::Buffered, LocalDurability::NotConfigured] {
+            assert_eq!(state.json_explanation(), None, "{state:?} explains nothing");
             assert_eq!(state.failure_reason(), None, "{state:?} carries no failure reason");
         }
     }
@@ -758,6 +792,7 @@ mod tests {
         assert!(LocalDurability::OnDisk.is_durable());
         assert!(!LocalDurability::Buffered.is_durable());
         assert!(!LocalDurability::Failed("writer gone".into()).is_durable());
+        assert!(!LocalDurability::Unknown("late".into()).is_durable());
         assert!(!LocalDurability::NotConfigured.is_durable());
     }
 

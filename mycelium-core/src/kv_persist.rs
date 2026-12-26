@@ -497,7 +497,7 @@ impl HeldKey {
         if !apply_withdrawal(&ctx, &update) {
             return;
         }
-        dispatch_gossip_send(&ctx.gossip_txs, msg, ctx.node_id.id_hash(), ForwardHint::All).await;
+        dispatch_gossip_send(&ctx.gossip_txs, msg, ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames).await;
     }
 }
 

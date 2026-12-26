@@ -672,6 +672,49 @@ pub async fn sleep_ms(stream: &str, ms: u64) {
     }
 }
 
+/// Wait for `fut`, at most `ms`: `None` when the bound ran out first.
+///
+/// What a recording holds is the **outcome**, not the timer: a wait that was answered writes nothing, so a bound put on an
+/// existing wait changes no recording, and one that ran out writes `timeout(ms)` on `stream`. A replay therefore takes the
+/// bound only when that is the recorded next choice, and waits for the answer otherwise. Two waits that overlap on one
+/// `stream` with one bound are told apart by nothing: the first polled takes a recorded one.
+#[cfg(not(feature = "sim"))]
+#[inline]
+pub async fn timeout_ms<F: std::future::Future>(_stream: &str, ms: u64, fut: F) -> Option<F::Output> {
+    tokio::time::timeout(std::time::Duration::from_millis(ms), fut).await.ok()
+}
+
+/// [`timeout_ms`], through the kernel.
+#[cfg(feature = "sim")]
+pub async fn timeout_ms<F: std::future::Future>(stream: &str, ms: u64, fut: F) -> Option<F::Output> {
+    if matches!(installed::mode(), Some(mycelium_sim::Mode::Replay)) {
+        return tokio::select! { biased;
+            out = fut => Some(out),
+            () = replayed_timeout(stream, ms) => None,
+        };
+    }
+    let out = tokio::time::timeout(std::time::Duration::from_millis(ms), fut).await.ok();
+    if out.is_none() && matches!(installed::mode(), Some(mycelium_sim::Mode::Record)) {
+        installed::timer_record("timeout", stream, ms);
+    }
+    out
+}
+
+/// Resolves when a `timeout(ms)` on `stream` is the replay's next recorded choice; a kernel taken away meanwhile leaves
+/// the bound a real one.
+#[cfg(feature = "sim")]
+async fn replayed_timeout(stream: &str, ms: u64) {
+    loop {
+        if !matches!(installed::mode(), Some(mycelium_sim::Mode::Replay)) {
+            return tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
+        if installed::timer_replay_if_next("timeout", stream, ms).is_some() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+}
+
 /// How a replayed wait is taken.
 ///
 /// **Unarmed** (every replay before the scheduler seam's first arm): check the request against the
@@ -2406,6 +2449,30 @@ mod tests {
             took < std::time::Duration::from_millis(100),
             "but no wall time was spent waiting: {took:?}"
         );
+    }
+
+    /// **A bounded wait records its outcome**: nothing when it was answered, so a bound put on a wait changes no recording
+    /// taken before, and `timeout(ms)` when it ran out — which a replay then takes without waiting, while it waits for an
+    /// answer the recording had, however late that comes.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_bounded_wait_replays_the_outcome_it_had() {
+        install_recording();
+        assert_eq!(timeout_ms("t/answer", 5_000, async { 7 }).await, Some(7));
+        assert_eq!(timeout_ms("t/answer", 300, std::future::pending::<u8>()).await, None);
+        let after = wall_now_ms();
+        let trace = installed::take().expect("installed").kernel.trace().to_text();
+        assert_eq!(trace.matches("timeout(").count(), 1, "only the one that ran out: {trace}");
+        assert!(trace.contains("timeout(300ms)"), "{trace}");
+
+        install_replaying(&trace);
+        // Answered in the recording: a replay gives it the time it needs, past its bound if need be.
+        let late = async { tokio::time::sleep(std::time::Duration::from_millis(30)).await; 7 };
+        assert_eq!(timeout_ms("t/other", 1, late).await, Some(7), "no `timeout` of this stream is recorded");
+        let started = std::time::Instant::now();
+        assert_eq!(timeout_ms("t/answer", 300, std::future::pending::<u8>()).await, None);
+        assert!(started.elapsed() < std::time::Duration::from_millis(200), "the bound was waited for: {:?}", started.elapsed());
+        assert_eq!(wall_now_ms(), after, "and the clocks elapsed it");
+        installed::take();
     }
 
     /// **An authored timer result is honoured by the timer — and recorded clock reads still

@@ -168,8 +168,8 @@ struct Released {
 }
 
 /// Wait — bounded by `bound` on the timer seam, so a recorded run replays it — until `wal`'s writer has exited and each of
-/// `journals` has lost its last other handle (an append task holds its own until it settles; a journal's lock goes
-/// with the last one). `false` when the bound ran out first. Shared by a refused start and `shutdown()`.
+/// `journals` has lost its last other handle and has no write at the disk (an append task holds its own until it settles;
+/// a journal's lock goes with the last handle and the last write). `false` when the bound ran out first. Shared by a refused start and `shutdown()`.
 pub(super) async fn released_within(
     wal:      Option<Arc<crate::persistence::WalHandle>>,
     journals: Vec<Arc<super::journal::Journal>>,
@@ -181,7 +181,7 @@ pub(super) async fn released_within(
             wal.shutdown().await;
         }
         for j in journals {
-            while Arc::strong_count(&j) > 1 {
+            while Arc::strong_count(&j) > 1 || j.writing() {
                 mycelium_core::sim_seam::sleep_ms(stream, 1).await;
             }
         }
@@ -1017,7 +1017,8 @@ impl GossipAgent {
                     self.config.default_ttl,
                     self.data_at_rest_cipher.get().cloned(),
                     defer_snapshot,
-                );
+                )
+                .with_ack_timeout_ms(self.config.wal_ack_timeout_ms);
                 let handle = Arc::new(handle);
                 handle.hold_ownership(ownership);
                 guard.wal = Some(Arc::clone(&handle));

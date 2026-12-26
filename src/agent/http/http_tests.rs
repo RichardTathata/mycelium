@@ -15,6 +15,9 @@ fn commit_json_renders_the_receipt_alone() {
     // A failed *durability* is still a committed value.
     assert_eq!(super::commit_json(&LocalDurability::Failed("no ack".into())),
         serde_json::json!({ "ok": true, "local_durability": "failed", "local_durability_error": "no ack" }));
+    // An unknown is no failure: its reason is not under the name a reader takes for one.
+    assert_eq!(super::commit_json(&LocalDurability::Unknown("no answer yet".into())),
+        serde_json::json!({ "ok": true, "local_durability": "unknown", "local_durability_detail": "no answer yet" }));
 }
 
 /// Realignment repairs R9's third door (verification policy, 2026-10-06): `POST /gateway/govern/timing`

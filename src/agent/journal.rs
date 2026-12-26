@@ -78,6 +78,7 @@
 //! `repair_tests`. *Strength:* `SelfImposedPrevention` over this node's own records; it prevents
 //! nothing at a resource.
 
+use mycelium_core::local_wait::{LocalWait, WaitLog};
 use mycelium_core::persistence::OwnershipLock;
 use mycelium_core::receipt::LocalDurability;
 use sha2::{Digest, Sha256};
@@ -136,12 +137,15 @@ pub struct Appended {
     pub durability: LocalDurability,
 }
 
+/// A share in a journal's ownership ([`Journal::lock`]).
+type Owned = Arc<OwnershipLock>;
+
 pub(crate) enum Msg {
-    Append { bytes: Vec<u8>, ack: oneshot::Sender<Result<(u64, LocalDurability), String>> },
+    Append { bytes: Vec<u8>, ack: oneshot::Sender<Result<(u64, LocalDurability), String>>, owner: Option<Owned> },
     /// Replace the file with the records `keep` answers `true` for ([`Journal::rewrite`]).
     // Its one sender, the identity journal's compaction, is in builds with `tls`.
     #[cfg_attr(not(feature = "tls"), allow(dead_code))]
-    Rewrite { keep: KeepRecord, ack: oneshot::Sender<Result<RewriteOutcome, String>> },
+    Rewrite { keep: KeepRecord, ack: oneshot::Sender<Result<RewriteOutcome, String>>, owner: Option<Owned> },
 }
 
 /// A compaction's choice, record by record, made **inside the writer** — after every append acknowledged before it,
@@ -181,9 +185,12 @@ pub struct Journal {
     /// The replay-seam stream this journal's queue records under — per destination.
     stream: &'static str,
     path:   PathBuf,
-    /// The exclusive OS lock on `<path>.lock`, held for this handle's lifetime and released when
-    /// the last `Arc` drops. `None` only for the test-only handles that own no file.
-    _lock:  Option<OwnershipLock>,
+    /// The exclusive OS lock on `<path>.lock`, held for this handle's lifetime **and by every message its writer has not
+    /// finished with**: a write still at the disk when the handle goes keeps the file owned until it is done, so no
+    /// second owner scans and truncates under it. `None` only for the test-only handles that own no file.
+    lock:   Option<Owned>,
+    /// The appends that waited long for their acknowledgement, and those that stopped waiting (#1160).
+    waits:  WaitLog,
     /// Whether `open` truncated the file: records past the cut — a torn tail, or a frame damaged mid-file
     /// that the scan stopped at — are gone, and a reader that folds the journal cannot see which. Read by the
     /// evidence profile's history (gateway + tls), so unread in a build without it.
@@ -223,7 +230,7 @@ impl Journal {
         stream: &'static str,
         hooks: Hooks,
     ) -> Result<Arc<Self>, std::io::Error> {
-        let Hooks { fault, stall, trace, crash } = hooks;
+        let Hooks { fault, stall, trace, crash, hold } = hooks;
         let path = path.to_path_buf();
         // Every directory this creates has its entry synced in the one above it, and once the file
         // exists the directory naming it is synced — on every open, before the writer is spawned, so
@@ -240,7 +247,7 @@ impl Journal {
         // stands as it was, and the temporary — possibly half written — is removed, under the lock, before anything else.
         remove_stale_compaction(&path, trace.as_ref())?;
         let recovered = recover(&path)?;
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
         fsync_parent(&path, trace.as_ref())?;
         if recovered.valid_end < recovered.file_len {
             // A torn tail. Nothing in it was ever acknowledged: an append is acknowledged only after
@@ -260,88 +267,24 @@ impl Journal {
         }
         // Where the existing journal ends is where this node's sequence resumes; counting records
         // rather than assuming an empty file means a restart does not renumber history.
-        let mut seq = recovered.records;
+        let seq = recovered.records;
 
         let (tx, mut rx) = mpsc::channel::<Msg>(QUEUE_DEPTH);
-        let file_path = path.clone(); // only a test's trace reads it
+        let mut writer = Writer { file, path: path.clone(), seq, poisoned: None, fault, stall, trace, crash, hold };
         tokio::spawn(async move {
-            // After a failed append the file's end is unknown — part of a frame may be on disk —
-            // and the writer must not put an acknowledged record behind it. It refuses every later
-            // append by name until a reopen scans and repairs the file (F02's second half).
-            let mut poisoned: Option<String> = None;
             while let Some(msg) = rx.recv().await {
-                let (bytes, ack) = match msg {
-                    Msg::Append { bytes, ack } => (bytes, ack),
-                    Msg::Rewrite { mut keep, ack } => {
-                        let reply = match &poisoned {
-                            Some(why) => Err(format!(
-                                "the journal is poisoned by an earlier failure and refuses until it is reopened and repaired: {why}"
-                            )),
-                            None => match rewrite_file(&file_path, &mut file, &mut keep, trace.as_ref(), crash.as_deref()) {
-                                Ok(done) => {
-                                    seq = done.kept;
-                                    Ok(RewriteOutcome::Done(done))
-                                }
-                                Err(RewriteError { poison: false, why }) => Ok(RewriteOutcome::Unchanged(why)),
-                                Err(RewriteError { poison: true, why }) => {
-                                    poisoned = Some(format!("compaction: {why}"));
-                                    Err(why)
-                                }
-                            },
-                        };
-                        let _ = ack.send(reply);
-                        continue;
-                    }
+                // Each write and its sync run on the blocking pool, one at a time and in order (#1160): a disk that does
+                // not answer holds that thread, never a runtime worker and the tasks and timers on it.
+                writer = match tokio::task::spawn_blocking(move || { writer.take(msg); writer }).await {
+                    Ok(writer) => writer,
+                    // The runtime is stopping, or the write panicked: the queue closes, and every later append is refused.
+                    Err(e) => return tracing::error!(error = %e, "journal: the writer has stopped"),
                 };
-                // A test's stall (#1088): the append is dropped unanswered and nothing is written, so the caller reads
-                // `DeliveryUnknown` at once and the writer stays healthy. Checked first, so a stalled append neither
-                // consumes a set `fault` nor reaches the poisoned refusal below.
-                if stall.as_deref().is_some_and(|s| {
-                    s.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
-                }) {
-                    drop(ack);
-                    continue;
-                }
-                if let Some(why) = &poisoned {
-                    let _ = ack.send(Err(format!(
-                        "the journal is poisoned by an earlier failed append and refuses until it is reopened and repaired: {why}"
-                    )));
-                    continue;
-                }
-                let reply = match u32::try_from(bytes.len()) {
-                    // Nothing was written, so nothing is poisoned.
-                    Err(_) => Err("record too large".to_string()),
-                    Ok(len) => {
-                        // One frame, one write: a length and a body written separately could be
-                        // interleaved by a second writer, which the lock now prevents, and left a
-                        // prefix without its body on a failure between the two.
-                        let mut frame = Vec::with_capacity(4 + bytes.len());
-                        frame.extend_from_slice(&len.to_le_bytes());
-                        frame.extend_from_slice(&bytes);
-                        let written = write_frame(&mut file, &frame, fault.as_deref());
-                        if written.is_ok() {
-                            note(trace.as_ref(), "append.sync", &file_path);
-                        }
-                        match written {
-                            Ok(()) => {
-                                seq += 1;
-                                Ok((seq - 1, LocalDurability::OnDisk))
-                            }
-                            Err(e) => {
-                                poisoned = Some(format!("seq {seq}: {e}"));
-                                Err(e.to_string())
-                            }
-                        }
-                    }
-                };
-                // The caller may have timed out and gone; that is their `DeliveryUnknown`, and from
-                // here the record is on disk regardless.
-                let _ = ack.send(reply);
             }
         });
 
         let truncated_at_open = recovered.valid_end < recovered.file_len;
-        Ok(Arc::new(Self { tx, stream, path, _lock: Some(lock), truncated_at_open }))
+        Ok(Arc::new(Self { tx, stream, path, lock: Some(Arc::new(lock)), waits: WaitLog::default(), truncated_at_open }))
     }
 
     /// Where the journal lives.
@@ -371,14 +314,14 @@ impl Journal {
         match mycelium_core::sim_seam::chan_try_send(
             self.stream,
             &self.tx,
-            Msg::Append { bytes, ack: ack_tx },
+            Msg::Append { bytes, ack: ack_tx, owner: self.lock.clone() },
         ) {
             mycelium_core::sim_seam::ChanVerdict::Sent => {}
             mycelium_core::sim_seam::ChanVerdict::Full => return Err(JournalError::Saturated),
             mycelium_core::sim_seam::ChanVerdict::Closed => return Err(JournalError::Closed),
         }
 
-        let (seq, durability) = await_ack(ack_rx).await?;
+        let (seq, durability) = self.answer(ack_rx).await?;
         Ok(Appended { content_hash, seq, durability })
     }
 
@@ -404,24 +347,154 @@ impl Journal {
     #[cfg_attr(not(feature = "tls"), allow(dead_code))] // both callers, the identity ledger and the decision memory, are under `tls`
     pub(crate) async fn rewrite(&self, keep: KeepRecord) -> Result<RewriteOutcome, JournalError> {
         let (ack_tx, ack_rx) = oneshot::channel();
-        match mycelium_core::sim_seam::chan_try_send(self.stream, &self.tx, Msg::Rewrite { keep, ack: ack_tx }) {
+        match mycelium_core::sim_seam::chan_try_send(self.stream, &self.tx, Msg::Rewrite { keep, ack: ack_tx, owner: self.lock.clone() }) {
             mycelium_core::sim_seam::ChanVerdict::Sent => {}
             mycelium_core::sim_seam::ChanVerdict::Full => return Err(JournalError::Saturated),
             mycelium_core::sim_seam::ChanVerdict::Closed => return Err(JournalError::Closed),
         }
-        await_ack(ack_rx).await
+        self.answer(ack_rx).await
+    }
+
+    /// Wait for the writer's answer: its result, or `DeliveryUnknown` when none arrives in [`ACK_TIMEOUT`] or the writer
+    /// dropped the acknowledgement. A wait over a second is counted and logged, answered or not (#1160): it is what a
+    /// caller of a node that answers only once its record is on disk sees as a slow call.
+    async fn answer<T>(&self, ack_rx: oneshot::Receiver<Result<T, String>>) -> Result<T, JournalError> {
+        let started = mycelium_core::sim_seam::mono_now_ns();
+        let bound = mycelium_core::local_wait::bound_outside_one_thread_tests(ACK_TIMEOUT);
+        match tokio::time::timeout(bound, ack_rx).await {
+            Ok(answered) => {
+                if self.waits.completed(LocalWait::JournalAppend, self.stream, started) {
+                    #[cfg(feature = "metrics")]
+                    metrics::counter!("mycelium_journal_slow_appends_total", "journal" => self.stream).increment(1);
+                }
+                match answered {
+                    Ok(Ok(done)) => Ok(done),
+                    Ok(Err(e)) => Err(JournalError::Failed(e)),
+                    // The writer dropped the ack without replying.
+                    Err(_) => Err(JournalError::DeliveryUnknown),
+                }
+            }
+            Err(_) => {
+                self.waits.ran_out(LocalWait::JournalAppend, self.stream, bound);
+                #[cfg(feature = "metrics")]
+                metrics::counter!("mycelium_journal_append_timeouts_total", "journal" => self.stream).increment(1);
+                Err(JournalError::DeliveryUnknown)
+            }
+        }
+    }
+
+    /// The waits for this journal's acknowledgement ([`LocalWait::JournalAppend`]): slow ones, and ones that ran out.
+    #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))] // its reader is the evidence profile
+    pub(crate) fn waits(&self) -> &WaitLog {
+        &self.waits
+    }
+
+    /// Whether a message handed to the writer is not finished with: the file stays owned until it is.
+    pub(crate) fn writing(&self) -> bool {
+        self.lock.as_ref().is_some_and(|l| Arc::strong_count(l) > 1)
     }
 }
 
-/// Wait for the writer's answer: its result, or `DeliveryUnknown` when none arrives in [`ACK_TIMEOUT`] or the writer
-/// dropped the acknowledgement.
-async fn await_ack<T>(ack_rx: oneshot::Receiver<Result<T, String>>) -> Result<T, JournalError> {
-    match tokio::time::timeout(ACK_TIMEOUT, ack_rx).await {
-        Ok(Ok(Ok(done))) => Ok(done),
-        Ok(Ok(Err(e))) => Err(JournalError::Failed(e)),
-        // The writer dropped the ack without replying.
-        Ok(Err(_)) => Err(JournalError::DeliveryUnknown),
-        Err(_) => Err(JournalError::DeliveryUnknown),
+/// The journal's writer: the file, where its numbering stands, and why it refuses, if it does. Moved to the blocking pool
+/// for each message and back.
+struct Writer {
+    file:     std::fs::File,
+    /// The journal's own path: a rewrite replaces the file there, and a test's trace names it.
+    path:     PathBuf,
+    seq:      u64,
+    /// After a failed append the file's end is unknown — part of a frame may be on disk — and the writer must not put an
+    /// acknowledged record behind it. It refuses every later append by name until a reopen scans and repairs the file
+    /// (F02's second half).
+    poisoned: Option<String>,
+    fault:    Option<Arc<std::sync::atomic::AtomicBool>>,
+    stall:    Option<Arc<std::sync::atomic::AtomicU32>>,
+    trace:    Option<Trace>,
+    crash:    Option<Arc<CrashAt>>,
+    hold:     Option<Arc<HeldSync>>,
+}
+
+impl Writer {
+    /// Do what `msg` asks and answer it. **Blocking.** The message's share of the ownership is let go before the answer,
+    /// so a caller that has it and drops the handle finds the file free.
+    fn take(&mut self, msg: Msg) {
+        match msg {
+            Msg::Append { bytes, ack, owner } => {
+                // A test's stall (#1088): the append is dropped unanswered and nothing is written, so the caller reads
+                // `DeliveryUnknown` at once and the writer stays healthy. Checked first, so a stalled append neither
+                // consumes a set `fault` nor reaches the poisoned refusal.
+                let stalled = self.stall.as_deref().is_some_and(|s| {
+                    s.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
+                });
+                let reply = (!stalled).then(|| self.append(&bytes));
+                drop(owner);
+                // The caller may have timed out and gone; that is their `DeliveryUnknown`, and from
+                // here the record is on disk regardless.
+                if let Some(reply) = reply {
+                    let _ = ack.send(reply);
+                }
+            }
+            Msg::Rewrite { mut keep, ack, owner } => {
+                let reply = self.rewrite(&mut keep);
+                drop(owner);
+                let _ = ack.send(reply);
+            }
+        }
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> Result<(u64, LocalDurability), String> {
+        if let Some(why) = &self.poisoned {
+            return Err(format!(
+                "the journal is poisoned by an earlier failed append and refuses until it is reopened and repaired: {why}"
+            ));
+        }
+        // Too large: nothing was written, so nothing is poisoned.
+        let len = u32::try_from(bytes.len()).map_err(|_| "record too large".to_string())?;
+        // One frame, one write: a length and a body written separately could be interleaved by a second writer, which the
+        // lock now prevents, and left a prefix without its body on a failure between the two.
+        let mut frame = Vec::with_capacity(4 + bytes.len());
+        frame.extend_from_slice(&len.to_le_bytes());
+        frame.extend_from_slice(bytes);
+        if let Err(e) = self.write_frame(&frame) {
+            self.poisoned = Some(format!("seq {}: {e}", self.seq));
+            return Err(e.to_string());
+        }
+        note(self.trace.as_ref(), "append.sync", &self.path);
+        self.seq += 1;
+        Ok((self.seq - 1, LocalDurability::OnDisk))
+    }
+
+    /// Write one frame and fsync it. `fault`, set only by a test, turns this call into a short write
+    /// followed by an error — the failure shape a full disk or a pulled cable produces.
+    fn write_frame(&mut self, frame: &[u8]) -> std::io::Result<()> {
+        use std::io::Write as _;
+        if self.fault.as_deref().is_some_and(|f| f.swap(false, std::sync::atomic::Ordering::SeqCst)) {
+            self.file.write_all(&frame[..4])?;
+            return Err(std::io::Error::other("injected write failure after a partial frame"));
+        }
+        self.file.write_all(frame)?;
+        if let Some(hold) = &self.hold {
+            wait_at(hold);
+        }
+        // `OnDisk` is a claim, and this is what makes it true. Without it the receipt would say
+        // durable and mean "in the page cache".
+        self.file.sync_data()
+    }
+
+    fn rewrite(&mut self, keep: &mut KeepRecord) -> Result<RewriteOutcome, String> {
+        if let Some(why) = &self.poisoned {
+            return Err(format!("the journal is poisoned by an earlier failure and refuses until it is reopened and repaired: {why}"));
+        }
+        match rewrite_file(&self.path, &mut self.file, keep, self.trace.as_ref(), self.crash.as_deref()) {
+            Ok(done) => {
+                self.seq = done.kept;
+                Ok(RewriteOutcome::Done(done))
+            }
+            Err(RewriteError { poison: false, why }) => Ok(RewriteOutcome::Unchanged(why)),
+            Err(RewriteError { poison: true, why }) => {
+                self.poisoned = Some(format!("compaction: {why}"));
+                Err(why)
+            }
+        }
     }
 }
 
@@ -529,7 +602,7 @@ impl Journal {
                 drop(ack);
             }
         });
-        Arc::new(Self { tx, stream, path: PathBuf::from("<stalled>"), _lock: None, truncated_at_open: false })
+        Arc::new(Self { tx, stream, path: PathBuf::from("<stalled>"), lock: None, waits: WaitLog::default(), truncated_at_open: false })
     }
 
     /// **A journal whose disk is never slow** (#926): its writer keeps each record in memory and
@@ -556,7 +629,7 @@ impl Journal {
             let mut seq = 0u64;
             while let Some(msg) = rx.recv().await {
                 match msg {
-                    Msg::Append { bytes, ack } => {
+                    Msg::Append { bytes, ack, .. } => {
                         // Stored before the acknowledgement, as a real append is on disk before it: a
                         // reader after an `Ok` finds the record.
                         records.pin().insert(seq, bytes);
@@ -569,7 +642,7 @@ impl Journal {
                 }
             }
         });
-        Arc::new(Self { tx, stream, path, _lock: None, truncated_at_open: false })
+        Arc::new(Self { tx, stream, path, lock: None, waits: WaitLog::default(), truncated_at_open: false })
     }
 
     /// The records an [`in_memory`](Self::in_memory) journal has acknowledged, in sequence order;
@@ -597,7 +670,7 @@ impl Journal {
         stream: &'static str,
         fault: Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<Arc<Self>, std::io::Error> {
-        Self::open_inner(path.as_ref(), stream, Hooks { fault: Some(fault), stall: None, trace: None, crash: None })
+        Self::open_inner(path.as_ref(), stream, Hooks { fault: Some(fault), ..Hooks::default() })
     }
 
     /// A real journal with both append hooks (#1088): `fault` as [`open_with_fault`](Self::open_with_fault), and
@@ -612,7 +685,7 @@ impl Journal {
         fault: Option<Arc<std::sync::atomic::AtomicBool>>,
         stall: Option<Arc<std::sync::atomic::AtomicU32>>,
     ) -> Result<Arc<Self>, std::io::Error> {
-        Self::open_inner(path.as_ref(), stream, Hooks { fault, stall, trace: None, crash: None })
+        Self::open_inner(path.as_ref(), stream, Hooks { fault, stall, ..Hooks::default() })
     }
 
     /// A real journal that reports the storage steps it takes, in order, on `trace`: `dir.sync`
@@ -624,7 +697,7 @@ impl Journal {
         stream: &'static str,
         trace: Trace,
     ) -> Result<Arc<Self>, std::io::Error> {
-        Self::open_inner(path.as_ref(), stream, Hooks { fault: None, stall: None, trace: Some(trace), crash: None })
+        Self::open_inner(path.as_ref(), stream, Hooks { trace: Some(trace), ..Hooks::default() })
     }
 
     /// A real journal whose next rewrite stops where `crash` says ([`CrashAt`]), reporting its storage steps on
@@ -635,7 +708,14 @@ impl Journal {
         crash: Arc<CrashAt>,
         trace: Option<Trace>,
     ) -> Result<Arc<Self>, std::io::Error> {
-        Self::open_inner(path.as_ref(), stream, Hooks { fault: None, stall: None, trace, crash: Some(crash) })
+        Self::open_inner(path.as_ref(), stream, Hooks { trace, crash: Some(crash), ..Hooks::default() })
+    }
+
+    /// A real journal whose next sync waits in the disk's place until the test lets it go ([`HeldSync`]).
+    pub(crate) fn open_with_held_sync(
+        path: impl AsRef<Path>, stream: &'static str, hold: Arc<HeldSync>,
+    ) -> Result<Arc<Self>, std::io::Error> {
+        Self::open_inner(path.as_ref(), stream, Hooks { hold: Some(hold), ..Hooks::default() })
     }
 
     /// The replay-seam stream this journal records under. Production never asks a journal its
@@ -656,6 +736,29 @@ struct Hooks {
     trace: Option<Trace>,
     /// Where a rewrite stops as a crash would ([`CrashAt`]).
     crash: Option<Arc<CrashAt>>,
+    /// A disk that does not answer: each append's sync waits for it.
+    hold: Option<Arc<HeldSync>>,
+}
+
+/// A disk that takes a frame and does not answer its sync until told to: `HELD` when set, `REACHED` once a sync waits at
+/// it, `0` to let it go. The wait blocks its thread, as the system call would, for at most ten seconds.
+type HeldSync = std::sync::atomic::AtomicU8;
+#[cfg(test)]
+pub(crate) const HELD: u8 = 1;
+const REACHED: u8 = 2;
+
+fn wait_at(hold: &HeldSync) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if hold.load(SeqCst) == 0 {
+        return;
+    }
+    hold.store(REACHED, SeqCst);
+    for _ in 0..10_000 {
+        if hold.load(SeqCst) == 0 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 /// Report one storage step to a test's trace, if one is attached.
@@ -667,24 +770,6 @@ fn note(trace: Option<&Trace>, op: &'static str, dir: &Path) {
 
 /// A test's trace: each storage step, with the directory it synced (or the file, for an append).
 type Trace = std::sync::mpsc::Sender<(&'static str, PathBuf)>;
-
-/// Write one frame and fsync it. `fault`, set only by a test, turns this call into a short write
-/// followed by an error — the failure shape a full disk or a pulled cable produces.
-fn write_frame(
-    file: &mut std::fs::File,
-    frame: &[u8],
-    fault: Option<&std::sync::atomic::AtomicBool>,
-) -> std::io::Result<()> {
-    use std::io::Write as _;
-    if fault.is_some_and(|f| f.swap(false, std::sync::atomic::Ordering::SeqCst)) {
-        file.write_all(&frame[..4])?;
-        return Err(std::io::Error::other("injected write failure after a partial frame"));
-    }
-    file.write_all(frame)?;
-    // `OnDisk` is a claim, and this is what makes it true. Without it the receipt would say
-    // durable and mean "in the page cache".
-    file.sync_data()
-}
 
 /// Take the exclusive OS lock on `<path>.lock` — the same [`OwnershipLock`] the KV WAL holds, so a
 /// second owner of either file is refused the same way. Held by the handle for its lifetime;
@@ -962,7 +1047,7 @@ mod tests {
         let path = temp("saturation");
         // A writer that never drains, so the queue fills and stays full.
         let (tx, _held) = mpsc::channel::<Msg>(1);
-        let j = Journal { tx, stream: "test/journal", path: path.clone(), _lock: None, truncated_at_open: false };
+        let j = Journal { tx, stream: "test/journal", path: path.clone(), lock: None, waits: WaitLog::default(), truncated_at_open: false };
 
         // Fill the one slot, then the next append has nowhere to go.
         let first = j.append(b"a".to_vec());

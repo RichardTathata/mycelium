@@ -138,6 +138,17 @@ impl EvidenceJournal {
         self.inner.truncated_at_open()
     }
 
+    /// How many appends waited over a second for the disk and were acknowledged (#1160).
+    pub fn slow_appends(&self) -> u64 {
+        self.inner.waits().slow(mycelium_core::local_wait::LocalWait::JournalAppend)
+    }
+
+    /// How many appends stopped waiting for the disk at the journal's bound, five seconds: their records' fate is unknown,
+    /// and under [`EvidenceProfile::Strict`] each refused its action.
+    pub fn append_timeouts(&self) -> u64 {
+        self.inner.waits().timed_out(mycelium_core::local_wait::LocalWait::JournalAppend)
+    }
+
     /// Append one evidence record, returning only once it is fsynced.
     ///
     /// The content hash is computed over the exact bytes written, so the chain's reference cannot
