@@ -6,7 +6,7 @@
 
 Five nodes on this machine, without TLS (with it, the two are already refused at the handshake: a 3.0 fleet has another
 CA). A node that is up before the other dials it: `old` is told of `new`, and `new2` of `old`. `old2` is told of `old` alone and
-`new3` of `new` alone. Two keys are written on `old` and two on `new`. They must reach every node of the same release, which
+`new3` of `new` alone. Two keys are written in each release. They must reach every node of the same release, which
 shows that each release still gossips, and be on no node of the other. `new` must refuse `old` at both doors, count it and say
 in its log, at most once a minute, what to do; `old` must name the version it refused; and `old2` and `new3` must never meet the other release,
 since nobody told them of it.
@@ -130,27 +130,28 @@ def main():
                 nodes.append(Node(name, binary, tmp, p[i], p[5 + i], peers))
                 until(f'{name} answers /stats', nodes, lambda: nodes[-1].call('/stats'))
                 return nodes[-1]
-            # In this order: a node dials the peers it is given at once, and once its failure detector has given one up it
-            # only probes it.
+            # One at a time, each writing until the peer it was told of has refused a frame of its own: a node sends its
+            # writes to the peers it was given, until its failure detector gives them up a few seconds later.
+            def refused(door):
+                return new.call('/stats')['wire_version_refused_by_door'][door] > 0
+
+            def write(node, key):
+                return node.call('/gateway/kv', {'key': key, 'value_b64': 'dg=='})
             new = start('new', args.new, 0, [])
             old = start('old', old_binary, 1, [new.id])
+            until('the new node refuses a frame of the old one', nodes, lambda: write(old, 'app/written-on-old') and refused('frame'))
+            until('the new node refuses a datagram of the old one', nodes, lambda: refused('datagram'))
             new2 = start('new2', args.new, 2, [new.id, old.id])
+            until('the old node refuses a frame of a new one', nodes,
+                  lambda: write(new2, 'app/written-on-new') and 'Unsupported wire version 13' in old.log())
             old2 = start('old2', old_binary, 3, [old.id])
             new3 = start('new3', args.new, 4, [new.id])
             olds, news = (old, old2), (new, new2, new3)
-            old.call('/gateway/kv', {'key': 'app/written-on-old', 'value_b64': 'dg=='})
-            new.call('/gateway/kv', {'key': 'app/written-on-new', 'value_b64': 'dg=='})
             until('each key reaches every node of its release', nodes,
                   lambda: old2.has('app/written-on-old') and all(n.has('app/written-on-new') for n in news))
-
-            def refused():
-                by_door = new.call('/stats')['wire_version_refused_by_door']
-                return by_door['frame'] > 0 and by_door['datagram'] > 0
-            until('the new node refuses the old one at both doors', nodes, refused)
-            until('the old node refuses the new one', nodes, lambda: 'Unsupported wire version 13' in old.log())
             # A second write each way, now that both sides have met, and time for it to spread.
-            old.call('/gateway/kv', {'key': 'app/second-on-old', 'value_b64': 'dg=='})
-            new.call('/gateway/kv', {'key': 'app/second-on-new', 'value_b64': 'dg=='})
+            write(old, 'app/second-on-old')
+            write(new, 'app/second-on-new')
             until('the second keys spread within each release', nodes,
                   lambda: old2.has('app/second-on-old') and all(n.has('app/second-on-new') for n in news))
 
