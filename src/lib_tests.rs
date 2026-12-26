@@ -22383,11 +22383,12 @@ async fn two_defaults_are_merged_into_one_successor() {
 /// races a retirement is a detected conflict** (#606's review, round 2, A). `p` = {A,B} chose `work/s = v`, never
 /// committed; `g2` = {D,E,F} names `p`. (i) A drop of `p` is refused at D's door and at E's acceptor — no retirement of
 /// `p` elsewhere is visible, so `p` may still retire. Forced — the operator's assertion that `p`'s majority is gone —
-/// it is decided. (ii) The assertion was false: A and B are alive and the drop has not reached them (taken out of their
-/// stores, as lag would). F, no longer waiting, decides `work/s = w` in `g2`; `p` retires into `g2`; the drop is void;
+/// it is decided. (ii) The assertion was false: A and B are alive and the drop has not reached them (their readers drop
+/// every record of it until `p` has retired: taken out of their stores instead, a copy still on its way put it back and
+/// the retirement was refused, #1113). F, no longer waiting, decides `work/s = w` in `g2`; `p` retires into `g2`; the drop is void;
 /// the completion's carry finds `w` above `v` — a conflict: counted on the commit-conflict tripwire, the slot
 /// reported `conflict` and never `carried`, `w` standing, the completion decided with it on record.
-#[cfg(feature = "consensus")]
+#[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_retirement_is_a_detected_conflict() {
     let (agents, _l, _serial) = electorate_mesh(5, |_| {}).await;
@@ -22410,21 +22411,25 @@ async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_reti
     assert!(admits(&crate::agent::electorate::engine(&e.task_ctx), &SignalScope::Group(Arc::from("g2")), &drop_slot,
         Some((g2.epoch, g2.digest())), d.node_id(), Some(&unforced.encode())).is_err(), "E refuses the unforced drop too");
     assert!(agents.iter().all(|n| n.electorate_drop("g2", "p").is_none()));
-    // Forced: the operator's assertion, decided by g2's majority.
+    // Forced: the operator's assertion, decided by g2's majority. No record of it reaches A or B (lag): not the committed
+    // key, its certificate, nor the slot's own records, by gossip or by a state pull.
+    let encoded = drop_slot.replace('/', "%2F");
+    let cert_key = crate::agent::electorate::drop_cert_key("g2", "p");
+    for n in [a, b] {
+        let (slot, encoded, cert) = (drop_slot.clone(), encoded.clone(), cert_key.clone());
+        n.task_ctx.kv_state.frame_filter.pin().insert(1113, Arc::new(move |v: &crate::store::FrameView<'_>|
+            matches!(v, crate::store::FrameView::Kv { key, .. } if key.contains(&slot) || key.contains(&encoded) || *key == cert)));
+    }
     let dr = d.drop_predecessor("g2", "p", true).await.expect("a forced drop is admitted");
     assert!(dr.force);
     poll_until(|| [d, e, f].iter().all(|n| n.electorate_drop("g2", "p").is_some()), 20_000).await;
-    // (ii) The assertion was false and the drop has not reached p (lag): F decides freely, then p retires into g2.
-    let drop_keys = [format!("consensus/committed/{drop_slot}"), crate::agent::electorate::drop_cert_key("g2", "p")];
-    for n in [a, b] {
-        for k in &drop_keys { n.task_ctx.kv_state.store.pin().remove(k.as_str()); }
-        n.task_ctx.electorate_drops.pin().remove(crate::agent::electorate::migration_key("g2", "p").as_str());
-        n.task_ctx.electorate_dropped_known.pin().remove(crate::agent::electorate::migration_key("g2", "p").as_str());
-    }
+    // (ii) The assertion was false and the drop has not reached p: F decides freely, then p retires into g2.
     assert!(matches!(f.consensus().group_propose("g2", &slot, Bytes::from_static(b"w"), commit_cfg()).await, ConsensusResult::Committed { .. }),
         "g2 decides freely once p is dropped");
+    assert!([a, b].iter().all(|n| n.electorate_drop("g2", "p").is_none()), "the setup: the drop is not visible in p");
     a.retire_electorate("p", "g2").await.expect("p retires into g2 where the drop is not visible");
     retirement_converges(&agents, "p").await;
+    for n in [a, b] { n.task_ctx.kv_state.frame_filter.pin().remove(&1113); }
     assert!(d.electorate_drop("g2", "p").is_none(), "the drop is void once the retirement is visible");
     let before = d.task_ctx.commit_conflicts.load(std::sync::atomic::Ordering::Relaxed);
     let states = complete(&agents, d, "g2").await;
