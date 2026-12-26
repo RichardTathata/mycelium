@@ -285,3 +285,17 @@ async fn a_primary_seen_on_one_look_is_not_a_rival() {
     gb.shutdown().await;
     ga.shutdown().await;
 }
+
+/// A candidate counts itself, whether or not its own advertisement resolves — which it does not while the node's hybrid
+/// clock runs further ahead of its wall clock than an advertisement may be. It waited for ever with no role, and the
+/// namespace with no primary once the other node died. Here the advertisement is simply gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_candidate_that_does_not_resolve_itself_still_serves() {
+    let g = agent(mycelium::test_util::alloc_port(), &[]).await;
+    let x = space(&g, "unseen", BoardRole::Auto, None).await;
+    until("it is a candidate", &[&x], || x.role_reg.lock().is_some()).await;
+    drop(x.role_reg.lock().take());
+    until("it serves", &[&x], || x.is_primary()).await;
+    x.shutdown().await;
+    g.shutdown().await;
+}

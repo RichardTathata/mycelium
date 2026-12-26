@@ -923,17 +923,15 @@ impl TupleSpace {
         // Which election rules this build can compute, so the ring negotiates rather than
         // flag-days (`mycelium::election`).
         let (attr, value) = mycelium::election::rule_attribute();
-        let reg = self.agent.capabilities().advertise_capability(
-            Capability::new("tuple", format!("{ns}.candidate")).with(attr, value),
-            self.cfg.cap_refresh,
-        );
+        let own = Capability::new("tuple", format!("{ns}.candidate")).with(attr, value);
+        let reg = self.agent.capabilities().advertise_capability(own.clone(), self.cfg.cap_refresh);
         *self.role_reg.lock() = Some(reg);
 
         let mut look = mycelium::election::FirstLook::default();
         // Any other node's advertisement written from here on: one this node's own log restored was written before, and a
         // connection of its own says nothing about whether anybody sends to it.
-        let own = format!("cap/{}/", self.agent.node_id());
-        let heard = self.agent.kv().subscribe_prefix_with_predicate("cap/", move |key| !key.starts_with(&own));
+        let mine = format!("cap/{}/", self.agent.node_id());
+        let heard = self.agent.kv().subscribe_prefix_with_predicate("cap/", move |key| !key.starts_with(&mine));
         let begun = tokio::time::Instant::now();
 
         loop {
@@ -945,7 +943,12 @@ impl TupleSpace {
                 }
                 return;
             }
-            let candidates = self.resolve_role_pairs("candidate");
+            let mut candidates = self.resolve_role_pairs("candidate");
+            // This node is one whether or not its own advertisement resolves here: it does not while the hybrid clock,
+            // drawn on by a peer's, runs further ahead of the wall clock than an advertisement may be.
+            if !candidates.iter().any(|(n, _)| n == self.agent.node_id()) {
+                candidates.push((self.agent.node_id().clone(), own.clone()));
+            }
             let ids = candidates.iter().map(|(n, _)| n.clone()).collect();
             let settle = mycelium::election::settle(&self.agent, self.cfg.cap_refresh);
             // A node given no peers has nobody to hear, until a peer finds it.

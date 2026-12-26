@@ -85,6 +85,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard
   any peer it was given** (2026-12-26, #1176), for at most twice the settle, which with
   bootstrap peers is now at least twice the reconnect backoff. A node restarted under its old address used to elect itself beside a living primary.
+- **An `Auto` tuple space or blackboard always counts itself as a candidate** (2026-12-26, #1176). One whose own
+  advertisement did not resolve, as when a peer's clock ran more than three `cap_refresh` ahead, stayed without a role for as
+  long as that lasted.
 - **A promoted mirror, or a primary reopened from a log, no longer issues ids another primary may be issuing** (2026-12-26,
   #1176). Two went on from one fence and gave one id to two items; an ack of one then removed the other from a mirror of both.
 - **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
