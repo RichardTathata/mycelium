@@ -58,6 +58,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Two primaries of one tuple-space or blackboard namespace are detected** (2026-12-26, #1176): logged once an episode with
+  both node ids, and counted in `TupleSpace::rivals`, `Blackboard::rivals` and the tuple overview. **They still do not
+  become one**; `docs/operations/companions.md` says what an operator does. New in the core: `election::{FirstLook,
+  RivalWatch, RivalStats}`.
 - **`cross_group_propose_receipt`** (2026-12-25): `cross_group_propose`, answering with a `CommitReceipt`.
 
 ### Changed
@@ -68,6 +72,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard
+  any peer it was given** (2026-12-26, #1176), for at most twice the settle, or the settle and twice the reconnect backoff
+  if longer. A node restarted under its old address used to elect itself beside a living primary.
+- **A promoted mirror no longer issues the ids of a primary that is still alive** (2026-12-26, #1176). Both went on from one
+  fence and gave one id to two items.
 - **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
   never started wrote nothing, and its receipt named the disk. A KV write's receipt there is `Failed` too, where it said
   `NotConfigured`, and a required-sync write is refused for its true reason (§263).

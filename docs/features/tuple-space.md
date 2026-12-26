@@ -76,6 +76,12 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
   from its WAL; and a replicated `Ack` lost in flight to a running mirror, with no restart, is never repaired — the
   mirror re-drains the primary only after a record of its own was refused (`mirror_gap`), so it keeps the item queued
   ([the ledger row](../operations/what-is-proven.md#board-failover-retires-acked)).
+- **Not built: two primaries of one namespace do not become one.** Nodes that elected, or promoted, without seeing each
+  other both serve, each with items the other does not hold, until an operator empties one and restarts it. Each primary
+  detects the other within two `cap_refresh`, logs it once, and counts it (`TupleSpace::rivals`). The first election waits
+  for a view that holds still, and for a peer to be heard, up to a bound, which makes this rarer. A promoted mirror starts
+  its ids at least 2^20 past the last one it knew, so it does not issue those of a primary that is still alive (up to that
+  many of them, where the old primary's clock is ahead). [What to do](../operations/companions.md#two-primaries-of-one-namespace).
 - **Evidence:** the ledger row
   [a failed WAL append is never followed by an acknowledged one](../operations/what-is-proven.md#failed-wal-append-never-followed-acknowledged),
   both companions' WALs included.

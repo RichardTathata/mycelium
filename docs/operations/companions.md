@@ -39,6 +39,39 @@ left blank. The obligations every companion owes are the
   soft-state (`GET /gateway/tuple/overview`, `tuple:read`), and `tracing` logs. A `/metrics`-based companion dashboard will have no
   data — don't build one.
 
+## Two primaries of one namespace
+
+**Two primaries of one tuple-space or blackboard namespace do not become one yet. An operator has to act.** (The wiki's
+curators do converge, by their own sentinel, below.)
+
+**How it happens.** Two `Auto` nodes elect before they have seen each other — a slow start, a cold cluster, a partition —
+or a secondary promotes because it cannot *see* a primary that is alive. Each then serves its own items. A caller on
+either node uses that node's; every other caller uses the primary whose node id sorts first. Nothing is lost while both
+live, but work posted to one is invisible at the other.
+
+**What makes it rarer.** A candidate elects only after the settle (2 × `cap_refresh`, at least 2 s), once the candidates it
+sees held still for a `cap_refresh`. One that was given bootstrap peers also waits until another node's advertisement has
+reached it: a node restarted under its old address is sent nothing until its peers dial it again. Both waits end at twice
+the settle, or 2 × `reconnect_backoff_secs` past it if that is later: 40 s at the defaults. Where one node must be the
+primary, say so: one `Primary`, the others `Secondary`.
+
+**How you see it.** Each primary looks for another every `cap_refresh`, and on the second look in a row logs one error for
+the whole episode, naming both nodes. `TupleSpace::rivals()` and `Blackboard::rivals()` give `rivals`, the other primaries
+it sees now, and `detected`, how often it began to. The tuple space also publishes them, from the first episode on, as
+`sys/tuple/{node}/{ns}/rivals/now` and `…/detected`, and in `GET /gateway/tuple/overview`. **Alert on `rivals` above 0.**
+
+**What to do.**
+
+1. Pick the primary to keep: the one whose node id sorts first, since remote callers already use it.
+2. Stop sending new work through the other node.
+3. Empty the other **through its own node** (its handle, or its gateway), where calls are served from its own store: take
+   or claim, and ack, until `depth()` shows nothing queued and nothing in flight.
+4. Restart it. An `Auto` node then finds the primary and becomes its mirror. If both were configured `Primary`, make one
+   `Secondary` first.
+
+Restarting before step 3 is done strands work: with `persist: false` it is gone; with a log it is held by a mirror, which
+serves it only if it is promoted later.
+
 ## mycelium-tuple-space — staged pull pipelines
 
 - **Durability.** WAL off by default — set `persist: true` + `wal_path`. fsync every `checkpoint_every`
@@ -87,9 +120,8 @@ left blank. The obligations every companion owes are the
   terminal. An un-drained board grows **unbounded**; size it against consumer throughput and alert on
   `depth().available`. `claim_timeout_secs` (default **300**) re-queues an *in-flight* claim whose
   claimer missed the deadline — that is **not** eviction.
-- **Failover.** `cap_refresh` **10 s**; the promotion watch is **simpler** than tuple-space's (no
-  orphan-grace guard), so a cold start where two nodes come up together is more exposed to a brief
-  split-brain — assign explicit `Primary` / `Secondary` roles on a cold cluster if that matters.
+- **Failover.** `cap_refresh` **10 s**, with the tuple space's orphan grace. Two boards that both became primary stay
+  so ([two primaries of one namespace](#two-primaries-of-one-namespace)).
 - **A returning or lost-ack mirror is reconciled** (ER6). The snapshot carries the primary's acked ids (100 000 in
   memory, 16 384 kept through compaction) and its next id; a mirror discards what the primary names acked, never what
   the snapshot merely lacks, and fences its ids. A running mirror probes a digest every 3 × `cap_refresh` and re-syncs

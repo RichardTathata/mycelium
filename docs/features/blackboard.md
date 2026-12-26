@@ -95,6 +95,12 @@ and `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion`, in the 
   as unvouched and can be served again after a promotion); an ack lost within the last probe interval, which a
   promotion in that window does not see; and unvouched facts on a returning node, kept by design (at-least-once)
   ([the ledger row](../operations/what-is-proven.md#board-failover-retires-acked)).
+- **Not built: two primaries of one namespace do not become one.** Nodes that elected, or promoted, without seeing each
+  other both serve, each with facts the other does not hold, until an operator empties one and restarts it. Each primary
+  detects the other within two `cap_refresh`, logs it once, and counts it (`Blackboard::rivals`). The first election waits
+  for a view that holds still, and for a peer to be heard, up to a bound, which makes this rarer. A promoted mirror starts
+  its ids at least 2^20 past the last one it knew, so it does not issue those of a primary that is still alive (up to that
+  many of them, where the old primary's clock is ahead). [What to do](../operations/companions.md#two-primaries-of-one-namespace).
 - **Evidence:** the ledger row
   [a failed WAL append is never followed by an acknowledged one](../operations/what-is-proven.md#failed-wal-append-never-followed-acknowledged),
   both companions' WALs included.
