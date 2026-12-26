@@ -330,15 +330,14 @@ async fn a_snapshot_that_covers_a_dropped_append_restores_the_replica_answer() {
         i += 1;
     }
     let dropped = format!("s1152/fill/{}", i - 1);
-    drop(release);
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while wal.sync().await.is_err() {
-        assert!(std::time::Instant::now() < deadline, "the log never answered again");
-    }
+    // Asked while the log is held: once it moves, the queue it drains is longer than the snapshot threshold, so the writer
+    // takes a snapshot of its own at a moment this test does not choose.
+    assert_eq!(wal.uncovered_drops(), wal.dropped_appends(), "nothing covers them yet");
     assert_eq!(asked_for(&a, &dropped, b"v").await, Answer::Failed, "in no log, and no snapshot has run");
+    drop(release);
     wal.trigger_snapshot().await.expect("a snapshot");
     assert_eq!(asked_for(&a, &dropped, b"v").await, Answer::Persisted, "the snapshot holds it");
-    assert!(wal.dropped_appends() > 0, "still counted");
+    assert!(wal.dropped_appends() > 0 && wal.uncovered_drops() == 0, "still counted, and covered");
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
