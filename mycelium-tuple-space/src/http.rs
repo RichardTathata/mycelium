@@ -56,6 +56,7 @@ fn err_response(e: &TupleError) -> Response {
         }
         TupleError::Timeout => (StatusCode::REQUEST_TIMEOUT, HeaderMap::new()),
         TupleError::NotFound => (StatusCode::NOT_FOUND, HeaderMap::new()),
+        TupleError::ItemTooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, HeaderMap::new()),
         _ => (StatusCode::BAD_GATEWAY, HeaderMap::new()),
     };
     headers.insert("Content-Type", HeaderValue::from_static("application/json"));

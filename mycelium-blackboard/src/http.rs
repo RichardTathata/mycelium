@@ -45,6 +45,7 @@ fn err_response(e: &BlackboardError) -> Response {
             (StatusCode::SERVICE_UNAVAILABLE, h)
         }
         BlackboardError::NotFound => (StatusCode::NOT_FOUND, HeaderMap::new()),
+        BlackboardError::FactTooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, HeaderMap::new()),
         _ => (StatusCode::BAD_GATEWAY, HeaderMap::new()),
     };
     headers.insert("Content-Type", HeaderValue::from_static("application/json"));

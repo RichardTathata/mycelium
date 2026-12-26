@@ -36,8 +36,8 @@ This feature is turned on in code, from the `mycelium-tuple-space` crate; its `g
   `tuple:write`; a raw route's `tuple.{ns}.{op}` kind needs the family scope. Scopes are checked only where the node is built with
   `compliance`: the crate depends on `mycelium` without default features, so the scope wall is your build's, and
   without it any valid bearer reaches the routes ([what-is-proven](../operations/what-is-proven.md#companion-s-rpc-kind-needs-family)).
-- Settings to size: `worker_timeout_secs` (default 300), `high_watermark` (500), `mirror_payload_limit` (1 MiB) and
-  `cap_refresh` (10 s) ([companions § mycelium-tuple-space](../operations/companions.md#mycelium-tuple-space--staged-pull-pipelines)).
+- Settings to size: `worker_timeout_secs` (default 300), `high_watermark` (500), `mirror_payload_limit` (1 MiB),
+  `replay_chunk_bytes` (5 MiB, also the most a primary serves) and `cap_refresh` (10 s) ([companions § mycelium-tuple-space](../operations/companions.md#mycelium-tuple-space--staged-pull-pipelines)).
 - `rpc_roundtrip_two_nodes`, in [`mycelium-tuple-space/tests/rpc_roundtrip.rs`](../../mycelium-tuple-space/tests/rpc_roundtrip.rs).
 
 ## See it work
@@ -55,6 +55,12 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
 - **Not built:** exactly-once delivery; a payload above `mirror_payload_limit` is not live-replicated and relies on the
   WAL; the first promotion on a fresh cluster can take about 100 s (the orphan grace); one owner per `wal_path`, and a
   WAL with a corrupt middle record refuses the open rather than truncating.
+- **A mirror of a space of any size finishes its first sync**: the primary serves it in chunks of at most half a
+  frame, each at least one whole item. **An item no frame can carry** (a little over 10.4 MB) is refused when it is put on a space with a
+  mirror, or from another node (`TupleError::ItemTooLarge`, with the limit; HTTP 413). One stored before is left out of the sync,
+  named in a warning and counted (`TupleSpace::sync_oversized_items`). A mirror whose sync fails warns once, naming the
+  space and the primary, and counts each failure (`mirror_sync_failures`)
+  ([companions](../operations/companions.md#what-a-mirrors-sync-can-carry)).
 - **An item's id is not reissued, under one assumption** (ER3). A space with no id history — transient, or a WAL that is
   missing or empty — starts its ids at the wall clock (ms × 1024) plus a discriminator below 1 024, so a restarted space does not reuse the ids of its
   previous life, which [destination commit](destination-commit.md) keys effects on; a WAL with history fences at its

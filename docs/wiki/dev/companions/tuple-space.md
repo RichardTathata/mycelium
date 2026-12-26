@@ -70,6 +70,10 @@ Design: `docs/plans/mycelium-tuple-space.md`. Key facts:
   (compaction drops `Ack`s, the state chunk carries no acked ids, the mirror index unseeded at
   restart, and a replicated `Ack` lost to a running mirror with no restart — a re-drain fires
   only on `mirror_gap`) are not built.
+- **A sync chunk is the primary's to bound** (#1180): `SYNC_CHUNK_BYTES`, half a frame, whatever the mirror asks, and always
+  one whole record. A record over `MAX_RECORD_BYTES` goes as a stand-in (`encode_or_stand_in`: a `Take` naming its id, and for a
+  `Complete` the `Ack` of the item it finished) — dropping it in silence would leave that item live on a mirror. Both
+  limits derive from `mycelium::MAX_FRAME_BYTES`.
 - **Discovery-wait is symmetric across the API** (#162, Run 41's API finding): every pipeline
   op (`put`/`put_keyed`/`take`/`take_by_key`/`complete`/`complete_keyed`/`ack`) resolves the
   primary via the bounded blocking path (3× `cap_refresh`) — `BackpressureMode::Raise` means

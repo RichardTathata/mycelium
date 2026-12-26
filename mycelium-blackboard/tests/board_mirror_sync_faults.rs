@@ -1,16 +1,16 @@
 //! Two faults of the mirror, shown through the public API with real nodes on loopback (2026-12-26).
 //!
-//! 1. **The first sync never finishes.** A snapshot is one RPC answer holding the whole board, and a frame carries
-//!    10 MiB: the primary's writer drops the answer, the mirror waits out its 10 s and asks for the same again. There
-//!    is no setting that avoids it.
+//! 1. **The first sync never finished.** A snapshot was one RPC answer holding the whole board, and a frame carries
+//!    10 MiB: the primary's writer dropped the answer, the mirror waited out its 10 s and asked for the same again.
 //! 2. **A primary restarted empty hides the mirror's facts.** The mirror promotes only when the primary's
 //!    advertisement evaporates; a primary back before that is served from, empty, while the mirror holds the facts.
 //!
-//! Each failing test asserts the behaviour wanted and is `#[ignore]`d with its reason; the controls beside it run in CI.
+//! 1 is fixed (#1180), and its tests run. 2 waits for its design (#1181): its failing tests assert the behaviour wanted
+//! and are `#[ignore]`d with the reason; the controls beside them run in CI.
 
 use bytes::Bytes;
 use mycelium::{CapFilter, GossipAgent, GossipConfig, NodeId};
-use mycelium_blackboard::{Blackboard, BoardConfig, BoardRole, Predicate};
+use mycelium_blackboard::{Blackboard, BlackboardError, BoardConfig, BoardRole, Predicate};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once};
@@ -58,18 +58,25 @@ fn alarms(what: &str) -> Vec<String> {
 // ── Nodes, each on its own runtime so that one can be killed without a goodbye ─
 
 struct Node {
-    rt: Option<tokio::runtime::Runtime>,
+    rt: Rt,
     port: u16,
     agent: Arc<GossipAgent>,
     ts: Arc<Blackboard>,
 }
 
 /// A runtime may not be dropped inside another's task, as a failing assertion would do.
-impl Drop for Node {
+struct Rt(Option<tokio::runtime::Runtime>);
+impl Drop for Rt {
     fn drop(&mut self) {
-        if let Some(rt) = self.rt.take() {
+        if let Some(rt) = self.0.take() {
             rt.shutdown_background();
         }
+    }
+}
+impl std::ops::Deref for Rt {
+    type Target = tokio::runtime::Runtime;
+    fn deref(&self) -> &tokio::runtime::Runtime {
+        self.0.as_ref().expect("taken only by drop")
     }
 }
 
@@ -84,7 +91,7 @@ impl Node {
         capture_logs();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+            let rt = Rt(Some(tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap()));
             let c = cfg.clone();
             let built = rt
                 .spawn(async move {
@@ -109,10 +116,10 @@ impl Node {
                 .await
                 .unwrap();
             match built {
-                Ok((agent, ts)) => return Node { rt: Some(rt), port, agent, ts },
+                Ok((agent, ts)) => return Node { rt, port, agent, ts },
                 // The port, or the log's lock, of the node this one replaces is still held.
                 Err(e) => {
-                    rt.shutdown_background();
+                    drop(rt);
                     assert!(Instant::now() < deadline, "node on {port} did not start: {e}");
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
@@ -121,18 +128,17 @@ impl Node {
     }
 
     /// The process dies: no advertisement withdrawn, no log synced.
-    fn crash(mut self) {
-        self.rt.take().unwrap().shutdown_background();
+    fn crash(self) {
+        drop(self);
     }
 
     /// An orderly stop, as a service manager's restart makes it.
-    async fn stop(mut self) {
+    async fn stop(self) {
         let (ts, agent) = (Arc::clone(&self.ts), Arc::clone(&self.agent));
-        self.rt.as_ref().unwrap().spawn(async move {
+        self.rt.spawn(async move {
             ts.shutdown().await;
             agent.shutdown().await;
         }).await.unwrap();
-        self.rt.take().unwrap().shutdown_background();
     }
 
     fn id(&self) -> String {
@@ -226,16 +232,14 @@ async fn a_mirror_of_a_board_that_fits_a_frame_finishes_its_first_sync() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fault 1: a snapshot over the 10 MiB frame is dropped by the primary's writer, and asked for again for ever"]
 async fn a_mirror_of_a_large_board_finishes_its_first_sync() {
     let (mem, _a, _b) = first_sync("big-mem", &[MIB; 12], false, Duration::from_secs(25)).await;
     let (log, _a, _b) = first_sync("big-log", &[MIB; 12], true, Duration::from_secs(25)).await;
     assert!(mem && log, "transient board synced: {mem}; logged board synced: {log}");
 }
 
-/// What the unfinished sync costs: the promoted mirror serves only what was posted since it joined.
+/// What the unfinished sync cost: the promoted mirror served only what was posted since it joined.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fault 1: after an unfinished first sync a failover loses every fact posted before the mirror joined"]
 async fn a_failover_keeps_the_facts_posted_before_the_mirror_joined() {
     let (_, a, b) = first_sync("big-failover", &[MIB; 12], false, Duration::from_secs(12)).await;
     a.ts.post(BTreeMap::new(), Bytes::from_static(b"after the join")).await.unwrap();
@@ -245,10 +249,9 @@ async fn a_failover_keeps_the_facts_posted_before_the_mirror_joined() {
     assert_eq!(held, 13);
 }
 
-/// On loopback, a snapshot adds 116 bytes to its facts when nothing was acked: 5 before them and 13 after, 8 of the
-/// RPC's nonce, 90 of the signal's envelope (it carries node ids, so longer host names add a few more). Each run of
-/// acked ids the primary remembers adds 12.
-const SNAPSHOT_ROOM: usize = 10 * MIB - 1 - 116;
+/// The most fact bytes one frame carries on loopback, where the whole board as one answer added 116 bytes to them. A page
+/// stays well below; before #1180 there were no pages.
+const FRAME_ROOM: usize = mycelium::MAX_FRAME_BYTES - 1 - 116;
 /// Ten facts without attributes, 14 bytes each beyond the payload, summing to `bytes`.
 fn ten_facts(bytes: usize) -> Vec<usize> {
     let payload = bytes - 10 * 14;
@@ -258,14 +261,123 @@ fn ten_facts(bytes: usize) -> Vec<usize> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_snapshot_that_exactly_fills_the_frame_syncs() {
-    assert!(first_sync("edge", &ten_facts(SNAPSHOT_ROOM), false, Duration::from_secs(20)).await.0);
+async fn a_board_that_exactly_fills_a_frame_syncs() {
+    assert!(first_sync("edge", &ten_facts(FRAME_ROOM), false, Duration::from_secs(20)).await.0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fault 1: it begins one byte past what a frame carries, 10 485 643 bytes of facts on loopback"]
-async fn a_snapshot_one_byte_past_the_frame_syncs() {
-    assert!(first_sync("over", &ten_facts(SNAPSHOT_ROOM + 1), false, Duration::from_secs(12)).await.0);
+async fn a_board_one_byte_past_a_frame_syncs() {
+    assert!(first_sync("over", &ten_facts(FRAME_ROOM + 1), false, Duration::from_secs(12)).await.0);
+}
+
+/// Facts around the largest a frame carries, as for the tuple space: with a mirror the largest is taken and mirrored, one
+/// byte more refused with that limit; with none it is taken, and a later mirror gets everything else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fact_no_frame_can_carry_is_refused_or_named() {
+    let huge = 11 * MIB;
+    let (done, a, b) = first_sync("huge", &[KIB, huge, 6 * MIB, KIB], false, Duration::from_secs(20)).await;
+    assert!(done, "a fact that cannot go does not hold the others up");
+    assert_eq!((a.ts.sync_oversized_facts(), b.ts.mirror_sync_failures()), (1, 0));
+    assert_eq!(lines_with("no frame can carry", "ns=huge").len(), 1);
+
+    let post = |n: &Node, size: usize| {
+        let (ts, attrs) = (Arc::clone(&n.ts), BTreeMap::from([("k".to_string(), "value".to_string())]));
+        async move { ts.post(attrs, Bytes::from(vec![7; size])).await }
+    };
+    let Err(BlackboardError::FactTooLarge { size, limit }) = post(&a, huge).await else { panic!("not refused by size") };
+    assert!(size == huge && limit < mycelium::MAX_FRAME_BYTES);
+    for n in [&a, &b] {
+        let refused = post(n, limit + 1).await;
+        assert!(matches!(refused, Err(BlackboardError::FactTooLarge { limit: l, .. }) if l == limit), "{refused:?}");
+    }
+    post(&a, limit).await.expect("the largest is taken");
+    let c = Node::start(mycelium::test_util::alloc_port(), a.port, cfg("huge", BoardRole::Secondary, None)).await;
+    assert!(eventually(Duration::from_secs(20), || lines_with("initial mirror sync drained", "ns=huge").len() == 2).await);
+    // Well past the four probes that start a re-sync: the fact no mirror can hold is not a difference to repair.
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    assert_eq!((b.ts.mirror_digest_resyncs(), c.ts.mirror_digest_resyncs()), (0, 0));
+    drop(b);
+    assert_eq!(after_failover(a, &c).await, 4, "all but the one no frame can carry");
+}
+
+/// Posts, claims and acks while the pages go over: the promoted mirror holds what the primary held, no less and no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn writes_during_the_sync_are_neither_lost_nor_undone() {
+    for (ns, wal) in [("busy-mem", false), ("busy-log", true)] {
+        let path = wal.then(|| temp_wal(ns));
+        let (pa, pb) = (mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port());
+        let a = Node::start(pa, pa, cfg(ns, BoardRole::Primary, path.as_deref())).await;
+        let mut live = BTreeSet::new();
+        for _ in 0..30 {
+            live.insert(a.ts.post(BTreeMap::new(), Bytes::from(vec![1; MIB])).await.unwrap());
+        }
+        let b = Node::start(pb, pa, cfg(ns, BoardRole::Secondary, None)).await;
+        // Until the sync is over and for a while past it: one fact posted, one claimed and acked, one claimed and kept.
+        let (end, mut during) = (Instant::now() + Duration::from_secs(25), 0);
+        while !b.synced() || during < 20 {
+            assert!(Instant::now() < end, "{ns}: no sync");
+            for _ in 0..2 {
+                live.insert(a.ts.post(BTreeMap::new(), Bytes::from_static(b"new")).await.unwrap());
+            }
+            let f = a.ts.claim(&Predicate::new()).await.unwrap().unwrap();
+            a.ts.ack(f.id).await.unwrap();
+            live.remove(&f.id);
+            a.ts.claim(&Predicate::new()).await.unwrap().unwrap();
+            during += 1;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await; // the last replicates: a mirror's holdings have no reading to poll
+        a.crash();
+        assert!(eventually(Duration::from_secs(20), || b.ts.is_primary()).await, "the mirror promotes");
+        let held: BTreeSet<u64> = b.ts.read(&Predicate::new()).await.unwrap().iter().map(|f| f.id).collect();
+        assert_eq!(held, live, "{ns}, with {during} rounds of writes");
+        if let Some(p) = path {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// A node that calls itself the board's primary and answers every `snapshot` request with bytes that mean nothing.
+async fn false_primary(ns: &str) -> (Rt, u16, mycelium::CapabilityReg) {
+    let port = mycelium::test_util::alloc_port();
+    let rt = Rt(Some(tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap()));
+    let ns = ns.to_string();
+    let reg = rt.spawn(async move {
+        let mut g = GossipConfig::default();
+        g.bind_port = port;
+        g.swim_failure_detector = false;
+        let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), g));
+        agent.start().await.unwrap();
+        let mut rx = agent.service().rpc_rx(format!("blackboard.{ns}.snapshot"));
+        let reg = agent.capabilities().advertise_capability(mycelium::Capability::new("blackboard", format!("{ns}.primary")), Duration::from_secs(1));
+        tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                agent.service().rpc_respond(&req, Bytes::from_static(b"\xffnot an answer"));
+            }
+        });
+        reg
+    }).await.unwrap();
+    (rt, port, reg)
+}
+
+/// The mirror says that it is not syncing, once however often it fails, naming the board and the primary; it counts
+/// every failure, and still syncs when a primary answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mirror_that_cannot_sync_says_so_once() {
+    capture_logs();
+    let (_rt, port, reg) = false_primary("mute").await;
+    let mirror = Node::start(mycelium::test_util::alloc_port(), port, cfg("mute", BoardRole::Secondary, None)).await;
+    let failed = eventually(Duration::from_secs(30), || mirror.ts.mirror_sync_failures() >= 3).await;
+    assert!(failed, "failures counted: {}", mirror.ts.mirror_sync_failures());
+    let said = lines_with("sync from the primary failed", "ns=mute");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("WARN") && said[0].contains(&format!("primary=127.0.0.1:{port}")), "{said:?}");
+
+    // A real primary, and the false one gone.
+    let real = Node::start(mycelium::test_util::alloc_port(), port, cfg("mute", BoardRole::Primary, None)).await;
+    real.ts.post(BTreeMap::new(), Bytes::from_static(b"x")).await.unwrap();
+    drop(reg);
+    assert!(eventually(Duration::from_secs(30), || mirror.synced()).await, "the mirror syncs from the real primary");
 }
 
 // ── Fault 2: a primary back, empty, before the mirror notices ────────────────
@@ -377,19 +489,19 @@ async fn a_restarted_primary_with_its_log_serves_its_facts() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fault 2: a configured primary without a log is back, empty, before its advertisement evaporates"]
+#[ignore = "#1181: a configured primary without a log is back, empty, before its advertisement evaporates"]
 async fn a_crashed_primary_without_a_log_leaves_its_facts_served() {
     assert!(restart("nolog-crash", BoardRole::Primary, false, false, End::Crash).await.0, "{REASON}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fault 2: a configured primary without a log is back, empty, before the mirror confirms its absence"]
+#[ignore = "#1181: a configured primary without a log is back, empty, before the mirror confirms its absence"]
 async fn a_stopped_primary_without_a_log_leaves_its_facts_served() {
     assert!(restart("nolog-stop", BoardRole::Primary, false, false, End::Stop).await.0, "{REASON}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fault 2: a log lost or moved aside is an empty primary, as without a log"]
+#[ignore = "#1181: a log lost or moved aside is an empty primary, as without a log"]
 async fn a_primary_whose_log_was_lost_leaves_its_facts_served() {
     assert!(restart("lostlog", BoardRole::Primary, true, true, End::Crash).await.0, "{REASON}");
 }
@@ -399,20 +511,20 @@ async fn a_primary_whose_log_was_lost_leaves_its_facts_served() {
 // restarted node elects itself after 2 s, before it has heard of the ring.
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "passes, and slow: about 70 s at the default interval"]
+#[ignore = "#1181, the case that is served: passes, and slow: about 70 s at the default interval"]
 async fn a_crashed_auto_primary_without_a_log_leaves_its_facts_served() {
     assert!(restart_at("auto-crash", BoardRole::Auto, false, false, End::Crash, Duration::from_secs(10)).await.0, "{REASON}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "passes, and slow: about 50 s at the default interval"]
+#[ignore = "#1181, the case that is served: passes, and slow: about 50 s at the default interval"]
 async fn a_stopped_auto_primary_without_a_log_leaves_its_facts_served() {
     assert!(restart_at("auto-stop", BoardRole::Auto, false, false, End::Stop, Duration::from_secs(10)).await.0, "{REASON}");
 }
 
 /// The case after the window: the mirror has promoted, and the configured primary comes back beside it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fault 2's neighbour: a configured primary back after the promotion is a second primary, neither steps down, and clients use the lower id"]
+#[ignore = "#1181: a configured primary back after the promotion is a second primary, neither steps down, and clients use the lower id"]
 async fn a_configured_primary_back_after_the_promotion_does_not_hide_the_facts() {
     assert!(restart("late", BoardRole::Primary, false, false, End::Late).await.0, "{REASON}");
 }

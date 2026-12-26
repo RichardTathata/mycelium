@@ -469,21 +469,29 @@ pub(crate) fn spawn_primary_handlers(
                 let p = req.payload();
                 let reply = match (parse_wal_replay_req(&p), me.store()) {
                     (Some((epoch, from, max_e, max_b)), Some(store)) => {
-                        match store.wal_read_chunk(epoch, from, max_e, max_b) {
+                        me.note_joining(req.sender());
+                        // The mirror's bounds, never past this node's own (#1180), and never no entry at all.
+                        let (max_e, max_b) = (max_e.max(1), max_b.min(crate::store::SYNC_CHUNK_BYTES));
+                        let chunk = match store.wal_read_chunk(epoch, from, max_e, max_b) {
                             // Transient store: no WAL history to page — serve a *state*
                             // chunk instead (a joiner needs live items, not history; the
                             // succession-chain test found the old done-empty reply silently
                             // left late secondaries with a partial mirror). Offsets are
                             // id-cursors here; the epoch of a transient store is always 0,
                             // matching wal_position(), so the driver's epoch check holds.
-                            Ok(None) => {
-                                let (raw, next, done) = store.state_chunk(from, max_e, max_b);
-                                enc_wal_replay_ok(0, done, next, &raw)
-                            }
-                            Ok(Some(c)) => {
+                            Ok(None) => Ok(store.state_chunk(from, max_e, max_b)),
+                            Ok(Some(c)) => Ok(c),
+                            Err(e) => Err(e),
+                        };
+                        match chunk {
+                            Ok(c) => {
+                                me.note_oversized(&c.oversized);
                                 enc_wal_replay_ok(c.epoch, c.done, c.next_offset, &c.raw)
                             }
-                            Err(_) => vec![ST_ERR],
+                            Err(e) => {
+                                tracing::error!(ns = %me.cfg().namespace, error = %e, "tuple-space: the log could not be read for a mirror's sync");
+                                vec![ST_ERR]
+                            }
                         }
                     }
                     _ => vec![ST_ERR],

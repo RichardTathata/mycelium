@@ -93,8 +93,8 @@ use bytes::Bytes;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use mycelium::{
     CapFilter, Capability, CapabilityReg, GossipAgent, NodeId, RpcError, SignalScope,
@@ -159,8 +159,9 @@ pub struct TupleConfig {
     pub heartbeat_interval: Duration,
     /// Max entries per `wal_replay` response.
     pub replay_chunk_size: usize,
-    /// Max bytes per `wal_replay` response. The chunk is bounded by
-    /// whichever of the two limits is hit first.
+    /// Max bytes per `wal_replay` response, asked for by the mirror. The chunk is bounded by whichever of the two
+    /// limits is hit first, except that it always holds one whole record. The primary serves at most half a frame
+    /// (5 MiB, the default) whatever is asked (#1180).
     pub replay_chunk_bytes: usize,
     pub backpressure_mode: BackpressureMode,
     /// Capability advertisement refresh. Readers evaporate entries at 3×
@@ -182,7 +183,7 @@ impl Default for TupleConfig {
             mirror_payload_limit: 1024 * 1024,
             heartbeat_interval: Duration::from_secs(5),
             replay_chunk_size: 200,
-            replay_chunk_bytes: 32 * 1024 * 1024,
+            replay_chunk_bytes: store::SYNC_CHUNK_BYTES,
             backpressure_mode: BackpressureMode::Raise,
             cap_refresh: Duration::from_secs(10),
         }
@@ -213,6 +214,10 @@ pub enum TupleError {
     /// This store has no next id below 2^53 (ER3-F1): it issues nothing new rather than an id a mirror would refuse,
     /// or wrap its counter. Reached only through a record or a WAL naming an id at the edge.
     IdSpaceExhausted,
+    /// The payload does not fit a frame, so it could not reach the primary or, on a space with a mirror, the mirror
+    /// (#1180). Nothing was put, and a `complete` left the taken item as it was. `limit` is the largest payload this
+    /// stage (and key) takes. A space with no mirror takes a larger one from a producer on the primary's own node.
+    ItemTooLarge { size: usize, limit: usize },
 }
 
 /// What a take did, for the door's record: an item, nothing (it timed out), or unknown (a transport error — the
@@ -239,6 +244,9 @@ impl std::fmt::Display for TupleError {
             TupleError::Rpc(s) => write!(f, "rpc error: {s}"),
             TupleError::Refused(r) => r.fmt(f),
             TupleError::IdSpaceExhausted => write!(f, "id space exhausted: no next id below 2^53"),
+            TupleError::ItemTooLarge { size, limit } => {
+                write!(f, "payload of {size} bytes does not fit a frame; the limit here is {limit}")
+            }
         }
     }
 }
@@ -318,6 +326,13 @@ pub struct TupleSpace {
     /// Set when a mirrored record could not be applied (its WAL append was refused): the backfill
     /// drains the primary again, so the record is re-delivered once the WAL is repaired.
     mirror_gap: AtomicBool,
+    /// Nodes that asked this primary to sync, and when (#1180): mirrors from that moment, before their advertisement is
+    /// here. An entry counts for two `cap_refresh`, by when a lost advertisement has been sent again.
+    joining: parking_lot::Mutex<HashMap<NodeId, Instant>>,
+    /// Failed sync attempts, whether the current run of them has been warned of, and items passed over (#1180).
+    sync_failures: AtomicU64,
+    sync_failing: AtomicBool,
+    oversized_items: AtomicU64,
     /// Set by `shutdown` before it takes the tasks, so an `init_store` racing it aborts the
     /// maintenance task it starts instead of leaving it to hold the store (and the WAL's lock).
     shutting_down: AtomicBool,
@@ -344,6 +359,10 @@ impl TupleSpace {
             replay_cursor: parking_lot::Mutex::new((0, 0)),
             last_heartbeat_sender: parking_lot::Mutex::new(None),
             mirror_stages: parking_lot::Mutex::new(MirrorIndex::default()),
+            joining: parking_lot::Mutex::new(HashMap::new()),
+            sync_failures: AtomicU64::new(0),
+            sync_failing: AtomicBool::new(false),
+            oversized_items: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
             mirror_gap: AtomicBool::new(false),
             metrics_running: AtomicBool::new(false),
@@ -444,6 +463,72 @@ impl TupleSpace {
         tracing::error!(id, error = %e, "tuple-space: mirror record refused; it is re-fetched once the WAL is repaired");
         self.mirror_stages.lock().forget(id);
         self.mirror_gap.store(true, Ordering::Release);
+    }
+
+    /// Attempts by this mirror to sync from its primary that failed (#1180). While they fail, a promotion would serve
+    /// only what was replicated since the mirror joined; the first of a run is also logged, naming the primary.
+    pub fn mirror_sync_failures(&self) -> u64 {
+        self.sync_failures.load(Ordering::Relaxed)
+    }
+
+    /// Times this primary left an item out of a mirror's sync because no frame can carry it (#1180), each logged with
+    /// its id and stage. Such an item is held by this node only.
+    pub fn sync_oversized_items(&self) -> u64 {
+        self.oversized_items.load(Ordering::Relaxed)
+    }
+
+    fn note_sync(&self, primary: &NodeId, outcome: &Result<(), String>) {
+        let ns = &self.cfg.namespace;
+        match outcome {
+            Ok(()) => {
+                self.sync_failing.store(false, Ordering::Relaxed);
+                tracing::info!(%ns, "tuple-space: join-time wal backfill drained");
+            }
+            Err(reason) => {
+                self.sync_failures.fetch_add(1, Ordering::Relaxed);
+                if !self.sync_failing.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(%ns, %primary, %reason, "tuple-space: this mirror's sync from the primary failed; it \
+                        holds only part of the space until one succeeds (retrying; said once until then)");
+                }
+            }
+        }
+    }
+
+    pub(crate) fn note_oversized(&self, items: &[store::Oversized]) {
+        for o in items {
+            self.oversized_items.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(ns = %self.cfg.namespace, id = o.id, stage = %o.stage, bytes = o.bytes, limit = store::MAX_RECORD_BYTES,
+                "tuple-space: an item no frame can carry was left out of a mirror's sync; if it is not done, only this node holds it");
+        }
+    }
+
+    /// `node` asks to sync. Called before its answer is read from the store, so what is put after that is replicated to
+    /// it: a write between the answer and the node's advertisement was in neither (#1180).
+    pub(crate) fn note_joining(&self, node: &NodeId) {
+        let mut joining = self.joining.lock();
+        joining.retain(|_, asked| asked.elapsed() < self.cfg.cap_refresh * 2);
+        joining.insert(node.clone(), Instant::now());
+    }
+
+    /// Every node that mirrors this space: those that advertise it, and those that have just asked to sync.
+    fn mirrors(&self) -> Vec<NodeId> {
+        let mut nodes = self.resolve_role("secondary");
+        for (node, asked) in self.joining.lock().iter() {
+            if asked.elapsed() < self.cfg.cap_refresh * 2 && !nodes.contains(node) {
+                nodes.push(node.clone());
+            }
+        }
+        nodes
+    }
+
+    /// Refuse a payload no frame can carry: always from a producer on another node (`remote`), whose request would be
+    /// dropped, and at the primary while the space has a mirror (#1180).
+    fn check_size(&self, stage: &str, key: Option<&str>, payload: &Bytes, remote: bool) -> Result<(), TupleError> {
+        let limit = store::max_payload(stage, key);
+        if payload.len() > limit && (remote || !self.mirrors().is_empty()) {
+            return Err(TupleError::ItemTooLarge { size: payload.len(), limit });
+        }
+        Ok(())
     }
 
     pub(crate) fn store(&self) -> Option<Arc<TupleStore>> {
@@ -708,11 +793,9 @@ impl TupleSpace {
                     else {
                         continue;
                     };
-                    if me.drive_wal_replay(primary, 0, 0).await {
-                        tracing::info!(
-                            ns = %me.cfg.namespace,
-                            "tuple-space: join-time wal backfill drained"
-                        );
+                    let outcome = me.drive_wal_replay(primary.clone(), 0, 0).await;
+                    me.note_sync(&primary, &outcome);
+                    if outcome.is_ok() {
                         // Drained once. Stay, to drain again whenever a mirrored record was refused
                         // (`mirror_gap`), so it is re-delivered after the WAL repairs.
                         loop {
@@ -897,7 +980,7 @@ impl TupleSpace {
         };
         let Some(target) = old_primary else { return };
         let (epoch, offset) = self.promotion_replay_cursor();
-        if self.drive_wal_replay(target, epoch, offset).await {
+        if self.drive_wal_replay(target, epoch, offset).await.is_ok() {
             tracing::info!("tuple-space: wal replay drained before promotion");
         } else {
             tracing::warn!(
@@ -909,14 +992,13 @@ impl TupleSpace {
     /// Drive the paginated `wal_replay` RPC against `target`, applying records into the
     /// mirror (idempotent — the id→stage map dedupes overlap with live `replicate` RPCs
     /// and epoch restarts). Shared by the promotion replay and the join-time backfill.
-    /// Returns `true` when the target's WAL reported drained, `false` on unreachable /
-    /// undecodable / loop-exhausted (callers decide the log severity).
+    /// `Ok` when the target reported it drained, else why not (callers decide the log severity).
     async fn drive_wal_replay(
         self: &Arc<Self>,
         target: NodeId,
         mut epoch: u64,
         mut offset: u64,
-    ) -> bool {
+    ) -> Result<(), String> {
         let kind = rpc::rpc_kind(&self.cfg.namespace, "wal_replay");
         for _ in 0..10_000 {
             let req = rpc::enc_wal_replay_req(
@@ -930,8 +1012,7 @@ impl TupleSpace {
                 .service()
                 .rpc_call(target.clone(), Arc::clone(&kind), req, Duration::from_secs(10))
                 .await;
-            let Ok(resp) = resp else { return false };
-            let Ok(chunk) = rpc::dec_wal_replay_resp(&resp) else { return false };
+            let chunk = resp.map_err(rpc_err).and_then(|r| rpc::dec_wal_replay_resp(&r)).map_err(|e| e.to_string())?;
             if chunk.epoch != epoch {
                 // Compaction reset the offsets — restart from 0; the mirror
                 // map dedupes re-applied puts.
@@ -940,12 +1021,15 @@ impl TupleSpace {
                 continue;
             }
             self.apply_records(&store::decode_records(&chunk.raw));
-            offset = chunk.next_offset;
             if chunk.done {
-                return true;
+                return Ok(());
             }
+            if chunk.next_offset <= offset {
+                return Err(format!("no progress at offset {offset}"));
+            }
+            offset = chunk.next_offset;
         }
-        false
+        Err("not drained in 10 000 chunks".into())
     }
 
     /// Mirror application of replicated/replayed records. Identical for the
@@ -1010,6 +1094,7 @@ impl TupleSpace {
     // ── Serving paths (primary) — shared by RPC handlers and local calls ────
 
     pub(crate) fn serve_put(&self, stage: &str, payload: Bytes) -> Result<u64, TupleError> {
+        self.check_size(stage, None, &payload, false)?;
         let store = self.store_expect();
         let id = store.put(stage, payload.clone())?;
         self.replicate(Record::Put {
@@ -1039,6 +1124,7 @@ impl TupleSpace {
         next_stage: &str,
         payload: Bytes,
     ) -> Result<u64, TupleError> {
+        self.check_size(next_stage, None, &payload, false)?;
         let store = self.store_expect();
         let new_id = store.complete(id, next_stage, payload.clone())?;
         self.clear_inflight_key(id);
@@ -1064,6 +1150,7 @@ impl TupleSpace {
     // The key is carried on the WAL record AND on replication (G1b) so a keyed in-flight item
     // re-queues under its key across a primary crash / promotion.
     pub(crate) fn serve_put_keyed(&self, stage: &str, key: Arc<str>, payload: Bytes) -> Result<u64, TupleError> {
+        self.check_size(stage, Some(&key), &payload, false)?;
         let store = self.store_expect();
         let id = store.put_keyed(stage, Arc::clone(&key), payload.clone())?;
         self.replicate(Record::Put { id, stage: Arc::from(stage), payload, key: Some(key) });
@@ -1090,6 +1177,7 @@ impl TupleSpace {
         key: Arc<str>,
         payload: Bytes,
     ) -> Result<u64, TupleError> {
+        self.check_size(next_stage, Some(&key), &payload, false)?;
         let store = self.store_expect();
         let new_id = store.complete_keyed(id, next_stage, Arc::clone(&key), payload.clone())?;
         self.clear_inflight_key(id);
@@ -1106,7 +1194,7 @@ impl TupleSpace {
         {
             return;
         }
-        let secondaries = self.resolve_role("secondary");
+        let secondaries = self.mirrors();
         if secondaries.is_empty() {
             return;
         }
@@ -1275,6 +1363,7 @@ impl TupleSpace {
         if self.serving_locally().is_some() {
             return self.serve_put(stage, payload.clone());
         }
+        self.check_size(stage, None, payload, true)?;
         let primary = self.resolve_primary_blocking().await?;
         // The pressure pheromone lets producers back off without spending an
         // RPC on a saturated primary; the store's watermark check remains
@@ -1359,6 +1448,7 @@ impl TupleSpace {
         if self.serving_locally().is_some() {
             return self.serve_complete(id, next_stage, payload);
         }
+        self.check_size(next_stage, None, &payload, true)?;
         let primary = self.resolve_primary_blocking().await?;
         let resp = self
             .agent
@@ -1388,6 +1478,7 @@ impl TupleSpace {
         if self.serving_locally().is_some() {
             return self.serve_put_keyed(stage, Arc::from(key), payload);
         }
+        self.check_size(stage, Some(key), &payload, true)?;
         let primary = self.resolve_primary_blocking().await?;
         if self.pressure_fresh(&primary, stage) {
             return Err(TupleError::Backpressure { retry_after_ms: 500 });
@@ -1466,6 +1557,7 @@ impl TupleSpace {
         if self.serving_locally().is_some() {
             return self.serve_complete_keyed(id, next_stage, Arc::from(key), payload);
         }
+        self.check_size(next_stage, Some(key), &payload, true)?;
         let primary = self.resolve_primary_blocking().await?;
         let resp = self
             .agent
@@ -1825,6 +1917,38 @@ mod wal_role_tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// #1180: a write after a mirror's sync was answered, and before its advertisement has reached the primary, was in
+    /// neither the answer nor the replication. The asker here never advertises at all.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_node_that_asked_to_sync_is_replicated_to_at_once() {
+        let a = agent().await;
+        let mut pcfg = mirror_cfg("asked", false, temp_wal("unused-asked"));
+        pcfg.role = TupleRole::Primary;
+        let ts = TupleSpace::new(Arc::clone(&a), pcfg).await.unwrap();
+        let port = mycelium::test_util::alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.bootstrap_peers = vec![a.node_id().clone()];
+        let asker = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+        asker.start().await.unwrap();
+        let mut replicated = asker.service().rpc_rx(rpc::rpc_kind("asked", "replicate"));
+        let mut answered = false;
+        for _ in 0..20 {
+            let (to, kind) = (a.node_id().clone(), rpc::rpc_kind("asked", "wal_replay"));
+            let answer = asker.service().rpc_call(to, kind, rpc::enc_wal_replay_req(0, 0, 200, 1 << 20), Duration::from_millis(500)).await;
+            if answer.is_ok_and(|r| r.first() == Some(&0)) {
+                answered = true;
+                break;
+            }
+        }
+        assert!(answered, "the primary answers the sync");
+        ts.put("s", Bytes::from_static(b"x")).await.unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(5), replicated.recv()).await;
+        assert!(got.is_ok_and(|r| r.is_some()), "the write is replicated to the node that synced");
+        ts.shutdown().await;
+        asker.shutdown().await;
+    }
+
     /// #597 re-review, finding 3: a promotion while a gap is pending replayed from the heartbeat
     /// cursor — the old primary's head — which cannot cover the refused records before it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2007,7 +2131,7 @@ mod wal_role_tests {
         }
         primary.ack(y).unwrap();
         primary.ack(z).unwrap();
-        let (raw, _, done) = primary.state_chunk(0, usize::MAX, usize::MAX);
+        let store::WalChunkData { raw, done, .. } = primary.state_chunk(0, usize::MAX, usize::MAX);
         assert!(done);
         ts.apply_records(&store::decode_records(&raw));
         let mirror = ts.store().unwrap();

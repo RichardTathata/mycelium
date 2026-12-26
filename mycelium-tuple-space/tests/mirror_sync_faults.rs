@@ -1,16 +1,16 @@
 //! Two faults of the mirror, shown through the public API with real nodes on loopback (2026-12-26).
 //!
-//! 1. **The first sync never finishes.** The backfill asks for up to `replay_chunk_bytes` (32 MiB by default) in one
-//!    RPC answer, and a frame carries 10 MiB: the primary's writer drops the answer, the mirror waits out its 10 s
-//!    and asks for the same chunk again.
+//! 1. **The first sync never finished.** The backfill asked for up to 32 MiB in one RPC answer, and a frame carries
+//!    10 MiB: the primary's writer dropped the answer, the mirror waited out its 10 s and asked for the same again.
 //! 2. **A primary restarted empty hides the mirror's items.** The mirror promotes only when the primary's
 //!    advertisement evaporates; a primary back before that is served from, empty, while the mirror holds the items.
 //!
-//! Each failing test asserts the behaviour wanted and is `#[ignore]`d with its reason; the controls beside it run in CI.
+//! 1 is fixed (#1180), and its tests run. 2 waits for its design (#1181): its failing tests assert the behaviour wanted
+//! and are `#[ignore]`d with the reason; the controls beside them run in CI.
 
 use bytes::Bytes;
 use mycelium::{CapFilter, GossipAgent, GossipConfig, NodeId};
-use mycelium_tuple_space::{TupleConfig, TupleRole, TupleSpace};
+use mycelium_tuple_space::{TupleConfig, TupleError, TupleRole, TupleSpace};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once};
@@ -58,18 +58,25 @@ fn alarms(what: &str) -> Vec<String> {
 // ── Nodes, each on its own runtime so that one can be killed without a goodbye ─
 
 struct Node {
-    rt: Option<tokio::runtime::Runtime>,
+    rt: Rt,
     port: u16,
     agent: Arc<GossipAgent>,
     ts: Arc<TupleSpace>,
 }
 
 /// A runtime may not be dropped inside another's task, as a failing assertion would do.
-impl Drop for Node {
+struct Rt(Option<tokio::runtime::Runtime>);
+impl Drop for Rt {
     fn drop(&mut self) {
-        if let Some(rt) = self.rt.take() {
+        if let Some(rt) = self.0.take() {
             rt.shutdown_background();
         }
+    }
+}
+impl std::ops::Deref for Rt {
+    type Target = tokio::runtime::Runtime;
+    fn deref(&self) -> &tokio::runtime::Runtime {
+        self.0.as_ref().expect("taken only by drop")
     }
 }
 
@@ -84,7 +91,7 @@ impl Node {
         capture_logs();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+            let rt = Rt(Some(tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap()));
             let c = cfg.clone();
             let built = rt
                 .spawn(async move {
@@ -109,10 +116,10 @@ impl Node {
                 .await
                 .unwrap();
             match built {
-                Ok((agent, ts)) => return Node { rt: Some(rt), port, agent, ts },
+                Ok((agent, ts)) => return Node { rt, port, agent, ts },
                 // The port, or the log's lock, of the node this one replaces is still held.
                 Err(e) => {
-                    rt.shutdown_background();
+                    drop(rt);
                     assert!(Instant::now() < deadline, "node on {port} did not start: {e}");
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
@@ -121,18 +128,17 @@ impl Node {
     }
 
     /// The process dies: no advertisement withdrawn, no log synced.
-    fn crash(mut self) {
-        self.rt.take().unwrap().shutdown_background();
+    fn crash(self) {
+        drop(self);
     }
 
     /// An orderly stop, as a service manager's restart makes it.
-    async fn stop(mut self) {
+    async fn stop(self) {
         let (ts, agent) = (Arc::clone(&self.ts), Arc::clone(&self.agent));
-        self.rt.as_ref().unwrap().spawn(async move {
+        self.rt.spawn(async move {
             ts.shutdown().await;
             agent.shutdown().await;
         }).await.unwrap();
-        self.rt.take().unwrap().shutdown_background();
     }
 
     fn id(&self) -> String {
@@ -221,8 +227,8 @@ async fn first_sync(ns: &str, sizes: &[usize], wal: bool, chunk: Option<usize>, 
 const KIB: usize = 1024;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_mirror_finishes_its_first_sync_when_each_chunk_fits_a_frame() {
-    // 240 items: two chunks of at most 200, the larger 9.8 MiB.
+async fn a_mirror_finishes_its_first_sync_when_200_items_fit_a_frame() {
+    // 200 records, the entry bound, are 9.8 MiB.
     for (ns, wal) in [("fit-mem", false), ("fit-log", true)] {
         let (done, a, b) = first_sync(ns, &[50 * KIB; 240], wal, None, Duration::from_secs(20)).await;
         assert!(done, "{ns}: the control must sync");
@@ -232,23 +238,20 @@ async fn a_mirror_finishes_its_first_sync_when_each_chunk_fits_a_frame() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fault 1: a first chunk over the 10 MiB frame is dropped by the primary's writer, and asked for again for ever"]
 async fn a_mirror_of_a_large_transient_store_finishes_its_first_sync() {
     let (done, _a, _b) = first_sync("big-mem", &[60 * KIB; 240], false, None, Duration::from_secs(35)).await;
     assert!(done, "the mirror never finished its first sync");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fault 1: a first chunk over the 10 MiB frame is dropped by the primary's writer, and asked for again for ever"]
 async fn a_mirror_of_a_large_logged_store_finishes_its_first_sync() {
     let (done, _a, _b) = first_sync("big-log", &[60 * KIB; 240], true, None, Duration::from_secs(35)).await;
     assert!(done, "the mirror never finished its first sync");
 }
 
-/// On loopback, a chunk answer adds 116 bytes to its records: 18 of the answer's own header, 8 of the RPC's
-/// nonce and 90 of the signal's envelope (it carries node ids, so longer host names add a few more). A frame
-/// carries 10 MiB, its version byte included.
-const CHUNK_ROOM: usize = 10 * KIB * KIB - 1 - 116;
+/// The most record bytes one frame carries on loopback, where an answer adds 116 bytes to them: 18 of its own header, 8
+/// of the RPC's nonce and 90 of the signal's envelope. A chunk stays well below; before #1180 one could pass it.
+const FRAME_ROOM: usize = mycelium::MAX_FRAME_BYTES - 1 - 116;
 /// Ten items whose log records, 20 bytes each beyond the payload, sum to `records` bytes.
 fn ten_items(records: usize) -> Vec<usize> {
     let payload = records - 10 * 20;
@@ -258,29 +261,155 @@ fn ten_items(records: usize) -> Vec<usize> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_chunk_that_exactly_fills_the_frame_syncs() {
-    assert!(first_sync("edge-log", &ten_items(CHUNK_ROOM), true, None, Duration::from_secs(20)).await.0);
+async fn a_store_that_exactly_fills_a_frame_syncs() {
+    assert!(first_sync("edge-log", &ten_items(FRAME_ROOM), true, None, Duration::from_secs(20)).await.0);
     // A transient store's last chunk ends with a 21-byte record naming the last id issued.
-    assert!(first_sync("edge-mem", &ten_items(CHUNK_ROOM - 21), false, None, Duration::from_secs(20)).await.0);
+    assert!(first_sync("edge-mem", &ten_items(FRAME_ROOM - 21), false, None, Duration::from_secs(20)).await.0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fault 1: it begins one byte past what a frame carries, 10 485 643 bytes of records on loopback"]
-async fn a_chunk_one_byte_past_the_frame_syncs() {
-    let log = first_sync("over-log", &ten_items(CHUNK_ROOM + 1), true, None, Duration::from_secs(12)).await.0;
-    let mem = first_sync("over-mem", &ten_items(CHUNK_ROOM - 20), false, None, Duration::from_secs(12)).await.0;
+async fn a_store_one_byte_past_a_frame_syncs() {
+    let log = first_sync("over-log", &ten_items(FRAME_ROOM + 1), true, None, Duration::from_secs(12)).await.0;
+    let mem = first_sync("over-mem", &ten_items(FRAME_ROOM - 20), false, None, Duration::from_secs(12)).await.0;
     assert!(log && mem, "logged store synced: {log}; transient store synced: {mem}");
 }
 
-/// The same setting's other edge, with no line from either node: an item larger than the chunk.
+/// `replay_chunk_bytes` smaller than an item: each chunk still holds one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "beside fault 1: a logged record larger than replay_chunk_bytes yields empty chunks for ever, so the sync never finishes"]
-async fn a_logged_item_larger_than_the_replay_chunk_syncs() {
-    let (done, _a, _b) = first_sync("tiny-log", &[100 * KIB; 3], true, Some(64 * KIB), Duration::from_secs(12)).await;
-    assert!(done, "the mirror never finished its first sync");
+async fn an_item_larger_than_the_replay_chunk_syncs() {
+    for (ns, wal) in [("tiny-mem", false), ("tiny-log", true)] {
+        let (done, _a, _b) = first_sync(ns, &[100 * KIB; 3], wal, Some(64 * KIB), Duration::from_secs(12)).await;
+        assert!(done, "{ns}: the mirror never finished its first sync");
+    }
 }
 
-/// The setting that avoids it today: `replay_chunk_bytes` on the **mirror** (the requester names the bound).
+/// `replay_chunk_bytes` far above a frame: the primary keeps to its own bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mirror_that_asks_for_too_much_still_syncs() {
+    for (ns, wal) in [("greedy-mem", false), ("greedy-log", true)] {
+        let (done, _a, _b) = first_sync(ns, &[60 * KIB; 240], wal, Some(1 << 30), Duration::from_secs(20)).await;
+        assert!(done, "{ns}: the mirror never finished its first sync");
+    }
+}
+
+/// Items around the largest a frame carries. With a mirror, the largest is taken and mirrored, and one byte more is
+/// refused with that limit, by the primary and by a producer elsewhere; with none it is taken, and a mirror that joins
+/// later gets everything else, while the primary counts and names what it could not send.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_item_no_frame_can_carry_is_refused_or_named() {
+    for (ns, wal) in [("huge-mem", false), ("huge-log", true)] {
+        let huge = 11 * KIB * KIB;
+        let (done, a, b) = first_sync(ns, &[KIB, huge, KIB], wal, None, Duration::from_secs(8)).await;
+        assert!(!done && b.mirrored() == 2, "{ns}: the other two items are mirrored, not {}", b.mirrored());
+        assert_eq!(b.ts.mirror_sync_failures(), 0, "{ns}: passing an item over is not a failed sync");
+        assert_eq!(a.ts.sync_oversized_items(), 1);
+        let named = lines_with("no frame can carry", &format!("ns={ns}"));
+        assert!(named.len() == 1 && named[0].contains("stage=s"), "{named:?}");
+
+        let refusal = |r: Result<u64, TupleError>| match r {
+            Err(TupleError::ItemTooLarge { size, limit }) => (size, limit),
+            other => panic!("{ns}: not refused by size: {other:?}"),
+        };
+        let (size, limit) = refusal(a.ts.put("s", Bytes::from(vec![0; huge])).await);
+        assert!(size == huge && limit < mycelium::MAX_FRAME_BYTES);
+        let over = Bytes::from(vec![7; limit + 1]);
+        assert_eq!(refusal(a.ts.put("s", over.clone()).await), (limit + 1, limit));
+        assert_eq!(refusal(b.ts.put("s", over.clone()).await), (limit + 1, limit), "{ns}: from another node");
+        let (_, keyed) = refusal(a.ts.put_keyed("s", "key", over.clone()).await);
+        assert_eq!(keyed, limit - 5, "{ns}: the key takes its own bytes from the record");
+        // A `complete` refused for size leaves the item with its worker.
+        let (id, _) = a.ts.take("s", Duration::from_secs(1)).await.unwrap();
+        refusal(a.ts.complete(id, "s", over).await);
+        a.ts.ack(id).await.expect("the item is still held");
+
+        a.ts.put("largest", Bytes::from(vec![9; limit - 6])).await.expect("the largest is taken");
+        // Above `mirror_payload_limit` it is not replicated live: a mirror gets it from a sync.
+        let c = Node::start(mycelium::test_util::alloc_port(), a.port, cfg(ns, TupleRole::Secondary, None)).await;
+        assert!(eventually(Duration::from_secs(20), || c.mirrored() == 2).await, "{ns}: the largest item syncs; {} of 2", c.mirrored());
+    }
+}
+
+/// Puts and completions while the chunks go over: the promoted mirror holds what the primary held, no less and no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn writes_during_the_sync_are_neither_lost_nor_undone() {
+    for (ns, wal) in [("busy-mem", false), ("busy-log", true)] {
+        let path = wal.then(|| temp_wal(ns));
+        let (pa, pb) = (mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port());
+        let a = Node::start(pa, pa, cfg(ns, TupleRole::Primary, path.as_deref())).await;
+        let mut live = BTreeSet::new();
+        for _ in 0..400 {
+            live.insert(a.ts.put("s", Bytes::from(vec![1; 60 * KIB])).await.unwrap());
+        }
+        let b = Node::start(pb, pa, cfg(ns, TupleRole::Secondary, None)).await;
+        // Until the sync is over and for a while past it: one item put, one taken and acked.
+        let (end, mut during) = (Instant::now() + Duration::from_secs(25), 0);
+        while lines_with("backfill drained", &format!("ns={ns}")).is_empty() || during < 20 {
+            assert!(Instant::now() < end, "{ns}: no sync");
+            live.insert(a.ts.put("s", Bytes::from_static(b"new")).await.unwrap());
+            let (id, _) = a.ts.take("s", Duration::from_secs(1)).await.unwrap();
+            a.ts.ack(id).await.unwrap();
+            live.remove(&id);
+            during += 1;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(eventually(Duration::from_secs(15), || b.mirrored() == live.len()).await, "{ns}: {} of {}", b.mirrored(), live.len());
+        a.crash();
+        assert!(eventually(Duration::from_secs(20), || b.ts.is_primary()).await, "the mirror promotes");
+        let mut held = BTreeSet::new();
+        while let Ok((id, _)) = b.ts.take("s", Duration::from_millis(50)).await {
+            held.insert(id);
+        }
+        assert_eq!(held, live, "{ns}, with {during} writes");
+        if let Some(p) = path {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// A node that calls itself the space's primary and answers every `wal_replay` request with bytes that mean nothing.
+async fn false_primary(ns: &str) -> (Rt, u16, mycelium::CapabilityReg) {
+    let port = mycelium::test_util::alloc_port();
+    let rt = Rt(Some(tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap()));
+    let ns = ns.to_string();
+    let reg = rt.spawn(async move {
+        let mut g = GossipConfig::default();
+        g.bind_port = port;
+        g.swim_failure_detector = false;
+        let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), g));
+        agent.start().await.unwrap();
+        let mut rx = agent.service().rpc_rx(format!("tuple.{ns}.wal_replay"));
+        let reg = agent.capabilities().advertise_capability(mycelium::Capability::new("tuple", format!("{ns}.primary")), Duration::from_secs(1));
+        tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                agent.service().rpc_respond(&req, Bytes::from_static(b"\xffnot an answer"));
+            }
+        });
+        reg
+    }).await.unwrap();
+    (rt, port, reg)
+}
+
+/// The mirror says that it is not syncing, once however often it fails, naming the space and the primary; it counts
+/// every failure, and still syncs when a primary answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mirror_that_cannot_sync_says_so_once() {
+    capture_logs();
+    let (_rt, port, reg) = false_primary("mute").await;
+    let mirror = Node::start(mycelium::test_util::alloc_port(), port, cfg("mute", TupleRole::Secondary, None)).await;
+    let failed = eventually(Duration::from_secs(30), || mirror.ts.mirror_sync_failures() >= 3).await;
+    assert!(failed, "failures counted: {}", mirror.ts.mirror_sync_failures());
+    let said = lines_with("sync from the primary failed", "ns=mute");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("WARN") && said[0].contains(&format!("primary=127.0.0.1:{port}")), "{said:?}");
+
+    // A real primary, and the false one gone.
+    let real = Node::start(mycelium::test_util::alloc_port(), port, cfg("mute", TupleRole::Primary, None)).await;
+    real.ts.put("s", Bytes::from_static(b"x")).await.unwrap();
+    drop(reg);
+    assert!(eventually(Duration::from_secs(30), || mirror.mirrored() == 1).await, "the mirror syncs from the real primary");
+}
+
+/// What avoided it before the fix still works: `replay_chunk_bytes` on the mirror.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_smaller_replay_chunk_lets_a_large_store_sync() {
     for (ns, wal) in [("knob-mem", false), ("knob-log", true)] {
@@ -291,13 +420,12 @@ async fn a_smaller_replay_chunk_lets_a_large_store_sync() {
     }
 }
 
-/// What the unfinished sync costs: the primary dies, the mirror promotes, and serves only what was put since it joined.
+/// What the unfinished sync cost: the promoted mirror served only what was put since it joined.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fault 1: after an unfinished first sync a failover loses every item put before the mirror joined"]
 async fn a_failover_keeps_the_items_put_before_the_mirror_joined() {
     let (_, a, b) = first_sync("big-failover", &[60 * KIB; 240], false, None, Duration::from_secs(12)).await;
     a.ts.put("s", Bytes::from_static(b"after the join")).await.unwrap();
-    assert!(eventually(Duration::from_secs(10), || b.mirrored() >= 1).await, "live replication reaches the mirror");
+    eventually(Duration::from_secs(10), || b.mirrored() == 241).await; // the last by live replication
     a.crash();
     assert!(eventually(Duration::from_secs(20), || b.ts.is_primary()).await, "the mirror promotes");
     eprintln!("[big-failover] promoted with {} of 241 items; alarms {:?}", b.mirrored(), alarms("ns=big-failover"));
@@ -415,19 +543,19 @@ async fn a_restarted_primary_with_its_log_serves_its_items() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fault 2: a configured primary without a log is back, empty, before its advertisement evaporates"]
+#[ignore = "#1181: a configured primary without a log is back, empty, before its advertisement evaporates"]
 async fn a_crashed_primary_without_a_log_leaves_its_items_served() {
     assert!(restart("nolog-crash", TupleRole::Primary, false, false, End::Crash).await.0, "{REASON}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fault 2: a configured primary without a log is back, empty, before the mirror confirms its absence"]
+#[ignore = "#1181: a configured primary without a log is back, empty, before the mirror confirms its absence"]
 async fn a_stopped_primary_without_a_log_leaves_its_items_served() {
     assert!(restart("nolog-stop", TupleRole::Primary, false, false, End::Stop).await.0, "{REASON}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fault 2: a log lost or moved aside is an empty primary, as without a log"]
+#[ignore = "#1181: a log lost or moved aside is an empty primary, as without a log"]
 async fn a_primary_whose_log_was_lost_leaves_its_items_served() {
     assert!(restart("lostlog", TupleRole::Primary, true, true, End::Crash).await.0, "{REASON}");
 }
@@ -438,20 +566,20 @@ async fn a_primary_whose_log_was_lost_leaves_its_items_served() {
 // primaries, for each kind of end.
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fault 2 under Auto (at most offsets, about 100 s): both nodes become primary, neither steps down, and clients use the empty one, whose id is lower"]
+#[ignore = "#1181, under Auto (at most offsets, about 100 s): both nodes become primary, neither steps down, and clients use the empty one, whose id is lower"]
 async fn a_crashed_auto_primary_without_a_log_leaves_its_items_served() {
     assert!(restart_at("auto-crash", TupleRole::Auto, false, false, End::Crash, Duration::from_secs(10)).await.0, "{REASON}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fault 2 under Auto (at most offsets, about 100 s): both nodes become primary, neither steps down, and clients use the empty one, whose id is lower"]
+#[ignore = "#1181, under Auto (at most offsets, about 100 s): both nodes become primary, neither steps down, and clients use the empty one, whose id is lower"]
 async fn a_stopped_auto_primary_without_a_log_leaves_its_items_served() {
     assert!(restart_at("auto-stop", TupleRole::Auto, false, false, End::Stop, Duration::from_secs(10)).await.0, "{REASON}");
 }
 
 /// The case after the window: the mirror has promoted, and the configured primary comes back beside it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "fault 2's neighbour: a configured primary back after the promotion is a second primary, neither steps down, and clients use the lower id"]
+#[ignore = "#1181: a configured primary back after the promotion is a second primary, neither steps down, and clients use the lower id"]
 async fn a_configured_primary_back_after_the_promotion_does_not_hide_the_items() {
     assert!(restart("late", TupleRole::Primary, false, false, End::Late).await.0, "{REASON}");
 }

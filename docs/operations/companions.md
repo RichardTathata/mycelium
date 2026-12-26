@@ -39,6 +39,25 @@ left blank. The obligations every companion owes are the
   soft-state (`GET /gateway/tuple/overview`, `tuple:read`), and `tracing` logs. A `/metrics`-based companion dashboard will have no
   data — don't build one.
 
+### What a mirror's sync can carry
+
+A mirror copies its primary when it joins, in answers of at most 5 MiB, half the 10 MiB one frame carries, however large
+the store is.
+
+- **One item has a limit.** A payload takes at most a frame less 64 KiB (10 420 224 bytes), less its own encoding: a few
+  tens of bytes, with the stage and key, or the attributes. The error states the exact figure.
+- **Over it, the write is refused** when the space or board has a mirror, or when the writer is on another node:
+  `TupleError::ItemTooLarge`, `BlackboardError::FactTooLarge`, HTTP 413 at the gateway. With no mirror, a writer on the
+  primary's own node may still store one.
+- **One stored before the mirror joined does not hold the sync up.** The primary leaves it out, logs `no frame can carry`
+  with its id and size, and counts it (`sync_oversized_items()`, `sync_oversized_facts()`). Only that node holds it: take
+  it there, and keep large payloads elsewhere, with a reference in the item.
+- **A failed sync is retried, counted and said once.** The mirror logs a WARN, `this mirror's sync from the primary
+  failed`, naming the space or board, the primary and the reason, then stays quiet until a sync succeeds.
+  `mirror_sync_failures()` counts every attempt. **Until the first sync succeeds the mirror holds only what was written
+  since it joined, and a promotion would serve only that.** Success is the INFO line `join-time wal backfill drained`
+  (tuple space) or `initial mirror sync drained` (blackboard).
+
 ## mycelium-tuple-space — staged pull pipelines
 
 - **Durability.** WAL off by default — set `persist: true` + `wal_path`. fsync every `checkpoint_every`
@@ -56,8 +75,12 @@ left blank. The obligations every companion owes are the
   start (tuple space) or re-syncs from it first (blackboard), and a mirror never re-applies an item it saw
   acked. An Auto-mode node whose store refuses to open logs why and withdraws its candidacy. At open, a file ending *inside* its last record is a crash's torn tail and is truncated; a
   record that is all there and does not decode, **with data after it**, refuses the open (`InvalidData`,
-  file and byte named, file untouched) — the node does not become primary. Move the file aside to start
-  empty; there is no quarantine switch. Compaction rewrites the log from the log itself (never from
+  file and byte named, file untouched) — the node does not become primary. With **no mirror**, move the file
+  aside to start empty; there is no quarantine switch. **With a mirror, do not start the primary empty:** clients
+  would be served from it while the mirror still holds the items and serves none of them. Leave the node
+  down until the mirror has promoted (`is_primary()` there, or its log line `primary evaporated — promoting`:
+  up to about five `cap_refresh`, 50 s by default, and 10 s more for the tuple space). Then move the file aside and
+  start the node as `Secondary`. Compaction rewrites the log from the log itself (never from
   memory, so a write in flight is never left out) into `<wal_path>.compact`, syncs it, renames it, then
   syncs the directory, so it survives a power loss; it keeps the id high-water mark, so a restart never
   reissues an acked id.
@@ -87,15 +110,14 @@ left blank. The obligations every companion owes are the
   terminal. An un-drained board grows **unbounded**; size it against consumer throughput and alert on
   `depth().available`. `claim_timeout_secs` (default **300**) re-queues an *in-flight* claim whose
   claimer missed the deadline — that is **not** eviction.
-- **Failover.** `cap_refresh` **10 s**; the promotion watch is **simpler** than tuple-space's (no
-  orphan-grace guard), so a cold start where two nodes come up together is more exposed to a brief
-  split-brain — assign explicit `Primary` / `Secondary` roles on a cold cluster if that matters.
+- **Failover.** `cap_refresh` **10 s**; promotion as for the tuple space, with the same 10× orphan grace: a cold secondary
+  that never saw a primary can take ~100 s to promote itself.
 - **A returning or lost-ack mirror is reconciled** (ER6). The snapshot carries the primary's acked ids (100 000 in
   memory, 16 384 kept through compaction) and its next id; a mirror discards what the primary names acked, never what
   the snapshot merely lacks, and fences its ids. A running mirror probes a digest every 3 × `cap_refresh` and re-syncs
   after four consecutive mismatches (within about two minutes at the default `cap_refresh`); a re-sync that repaired
-  nothing doubles that, up to 32 probes (about 16 minutes), so an always-behind mirror costs one whole-board
-  snapshot per 16 minutes. Watch `Blackboard::mirror_retired()`, `mirror_unvouched()` (facts kept that the primary
+  nothing doubles that, up to 32 probes (about 16 minutes), so an always-behind mirror costs one copy of the
+  whole board, in pages, per 16 minutes. Watch `Blackboard::mirror_retired()`, `mirror_unvouched()` (facts kept that the primary
   could not vouch for — nonzero after a mirror returns from a long absence or a primary restarted empty),
   `mirror_refused_acked()` (a replicated post under an id this node remembers acked: counted at each full sync —
   most often a fact the primary still holds whose `Ack` was lost before an old primary died, kept out of the digest's

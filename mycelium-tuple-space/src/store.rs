@@ -972,14 +972,15 @@ impl TupleStore {
     /// records, ordered by id, bounded by `max_entries`/`max_bytes`. The id is the pagination
     /// cursor (ids are monotone from `next_id`), so items put mid-scan are still picked up and
     /// items acked mid-scan simply drop out — at-least-once, deduped by the mirror's apply.
-    /// Returns `(raw, next_id, done)`. Lock discipline: one stage lock at a time, then the
+    /// A chunk always holds the first item, however large, unless no frame can carry it: then it is passed over and
+    /// named in `oversized` (#1180). The epoch is 0, a transient store's. Lock discipline: one stage lock at a time, then the
     /// inflight lock — sequential, never nested.
     pub(crate) fn state_chunk(
         &self,
         from_id: u64,
         max_entries: usize,
         max_bytes: usize,
-    ) -> (Vec<u8>, u64, bool) {
+    ) -> WalChunkData {
         // (id, stage, payload, correlation key) — one live item's snapshot.
         type LiveItem = (u64, Arc<str>, Bytes, Option<Arc<str>>);
         let mut items: Vec<LiveItem> = Vec::new();
@@ -1013,12 +1014,16 @@ impl TupleStore {
         // Read after the scan, so it is past every id the chunk names (ER6-T).
         let issued_next = self.next_id.load(Ordering::Relaxed);
         let mut raw = Vec::new();
+        let mut oversized = Vec::new();
         let mut next = from_id;
         for (n, (id, stage, payload, key)) in items.into_iter().enumerate() {
-            if n >= max_entries || raw.len() >= max_bytes {
-                return (raw, next, false);
+            let rec = Record::Put { id, stage, payload, key };
+            let len = rec.encoded_len();
+            // The size before the record is added: checked after, a chunk could pass the bound by a whole item.
+            if n > 0 && (n >= max_entries || (raw.len() + len > max_bytes && len <= MAX_RECORD_BYTES)) {
+                return WalChunkData { epoch: 0, raw, next_offset: next, done: false, oversized };
             }
-            Record::Put { id, stage, payload, key }.encode(&mut raw);
+            oversized.extend(rec.encode_or_stand_in(&mut raw));
             next = id + 1;
         }
         // The last chunk ends with a lone `Take` naming the last id this store issued (ER6-T): live
@@ -1031,7 +1036,7 @@ impl TupleStore {
         if let Some(last) = issued_next.checked_sub(1) {
             Record::Take { id: last, taken_at_ms: 0 }.encode(&mut raw);
         }
-        (raw, next, true)
+        WalChunkData { epoch: 0, raw, next_offset: next, done: true, oversized }
     }
 
     /// Serves a replay chunk from the WAL. `None` for a transient store.
@@ -1219,12 +1224,40 @@ const REC_COMPLETE: u8 = 4;
 const REC_PUT_KEYED: u8 = 5;
 const REC_COMPLETE_KEYED: u8 = 6;
 
-/// One chunk of raw WAL records served to a replaying secondary.
+/// Room kept in a frame for what travels around a record: the RPC and answer headers, and the signal envelope, which
+/// carries both node ids (90 bytes on loopback; a DNS name is at most 253).
+const FRAME_HEADROOM: usize = 64 * 1024;
+
+/// The largest encoded record a peer can be sent (#1180): a frame less [`FRAME_HEADROOM`].
+pub(crate) const MAX_RECORD_BYTES: usize = mycelium::MAX_FRAME_BYTES - FRAME_HEADROOM;
+
+/// The most a sync chunk holds, whatever the mirror asks for, unless one record alone is larger (#1180): half a frame,
+/// so an answer never nears the limit at which the writer drops it.
+pub(crate) const SYNC_CHUNK_BYTES: usize = mycelium::MAX_FRAME_BYTES / 2;
+
+/// The largest payload whose record fits [`MAX_RECORD_BYTES`] at `stage`, under `key`: measured as a `Complete`, the
+/// longer of the two records that carry one, so an item that was put can also be completed forward.
+pub(crate) fn max_payload(stage: &str, key: Option<&str>) -> usize {
+    let empty = Record::Complete { old_id: 0, new_id: 0, stage: Arc::from(stage), payload: Bytes::new(), key: key.map(Arc::from) };
+    MAX_RECORD_BYTES.saturating_sub(empty.encoded_len())
+}
+
+/// An item no frame can carry, left out of a sync chunk (#1180).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Oversized {
+    pub id: u64,
+    pub stage: Arc<str>,
+    pub bytes: usize,
+}
+
+/// One chunk of raw records served to a syncing secondary.
 pub(crate) struct WalChunkData {
     pub epoch: u64,
     pub raw: Vec<u8>,
     pub next_offset: u64,
     pub done: bool,
+    /// Items this chunk passed over; `raw` holds what still has to be said of each ([`Record::encode_or_stand_in`]).
+    pub oversized: Vec<Oversized>,
 }
 
 /// One WAL record. `Complete` is a distinct type (not Ack + Put) so replay
@@ -1239,6 +1272,38 @@ pub(crate) enum Record {
 }
 
 impl Record {
+    /// How many bytes [`encode`](Self::encode) appends.
+    fn encoded_len(&self) -> usize {
+        let text = |stage: &str, key: &Option<Arc<str>>| 2 + stage.len() + key.as_ref().map_or(0, |k| 2 + k.len());
+        5 + match self {
+            Record::Put { stage, payload, key, .. } => 8 + text(stage, key) + 4 + payload.len(),
+            Record::Take { .. } => 16,
+            Record::Ack { .. } => 8,
+            Record::Complete { stage, payload, key, .. } => 16 + text(stage, key) + 4 + payload.len(),
+        }
+    }
+
+    /// Encode the record for a sync chunk — or, when no frame can carry it, what a mirror must still learn from it
+    /// (#1180): that its id was issued (a `Take`, which changes no liveness there), and for a `Complete` that the item
+    /// it completed is done, or a promoted mirror would serve that one again.
+    fn encode_or_stand_in(self, buf: &mut Vec<u8>) -> Option<Oversized> {
+        let bytes = self.encoded_len();
+        if bytes <= MAX_RECORD_BYTES {
+            self.encode(buf);
+            return None;
+        }
+        let (id, stage) = match self {
+            Record::Put { id, stage, .. } => (id, stage),
+            Record::Complete { old_id, new_id, stage, .. } => {
+                Record::Ack { id: old_id }.encode(buf);
+                (new_id, stage)
+            }
+            Record::Take { .. } | Record::Ack { .. } => unreachable!("a record without a payload fits"),
+        };
+        Record::Take { id, taken_at_ms: 0 }.encode(buf);
+        Some(Oversized { id, stage, bytes })
+    }
+
     pub(crate) fn encode(&self, buf: &mut Vec<u8>) {
         let body_start = buf.len() + 5; // [kind u8][len u32]
         match self {
@@ -1788,6 +1853,7 @@ impl WalWriter {
                 raw: Vec::new(),
                 next_offset: 0,
                 done: false,
+                oversized: Vec::new(),
             });
         }
         // A cursor of 0 (or anything inside the header) starts at the first
@@ -1801,21 +1867,19 @@ impl WalWriter {
                 raw: Vec::new(),
                 next_offset: head,
                 done: true,
+                oversized: Vec::new(),
             });
         }
-        let want = ((head - from_offset) as usize).min(max_bytes.max(64));
-        let mut raw = vec![0u8; want];
-        // Positioned reads so the append cursor (O_APPEND) is untouched.
-        g.file.seek(SeekFrom::Start(from_offset))?;
-        let mut filled = 0;
-        while filled < want {
-            let n = g.file.read(&mut raw[filled..])?;
-            if n == 0 {
-                break;
-            }
-            filled += n;
+        let left = (head - from_offset) as usize;
+        let mut raw = read_at(&mut g.file, from_offset, left.min(max_bytes.max(64)))?;
+        // A first record larger than the chunk is read whole (#1180): cut short it decoded to nothing, and the mirror
+        // asked for the same offset for ever.
+        if let Some(len) = raw.get(1..5).and_then(|b| b.try_into().ok()).map(|b| 5 + u32::from_le_bytes(b) as usize)
+            && len > raw.len()
+            && len <= left
+        {
+            raw = read_at(&mut g.file, from_offset, len)?;
         }
-        raw.truncate(filled);
         // Trim to whole records within the entry budget.
         let mut consumed = 0usize;
         let mut entries = 0usize;
@@ -1828,15 +1892,44 @@ impl WalWriter {
                 None => break, // partial record at the end of the chunk
             }
         }
+        if consumed == 0 {
+            let what = format!("the record at offset {from_offset} does not decode");
+            return Err(io::Error::new(io::ErrorKind::InvalidData, what));
+        }
         raw.truncate(consumed);
         let next = from_offset + consumed as u64;
+        // Only a record read whole, above, can be larger than a frame carries: a chunk is at most half of one.
+        let mut oversized = Vec::new();
+        if entries == 1 && consumed > MAX_RECORD_BYTES
+            && let Some((rec, _)) = Record::decode(&raw)
+        {
+            raw.clear();
+            oversized.extend(rec.encode_or_stand_in(&mut raw));
+        }
         Ok(WalChunkData {
             epoch: g.epoch,
             raw,
             next_offset: next,
             done: next >= head,
+            oversized,
         })
     }
+}
+
+/// `len` bytes of the log at `offset`, fewer at its end. A positioned read: the append cursor (O_APPEND) is untouched.
+fn read_at(file: &mut File, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+    let mut buf = vec![0u8; len];
+    file.seek(SeekFrom::Start(offset))?;
+    let mut filled = 0;
+    while filled < len {
+        let n = file.read(&mut buf[filled..])?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    buf.truncate(filled);
+    Ok(buf)
 }
 
 /// One item's state as the log records it.
@@ -3623,7 +3716,7 @@ mod tests {
         let mut got = Vec::new();
         let mut cursor = 0u64;
         for _ in 0..10 {
-            let (raw, next, done) = store.state_chunk(cursor, 3, usize::MAX);
+            let WalChunkData { raw, next_offset: next, done, .. } = store.state_chunk(cursor, 3, usize::MAX);
             let records = decode_records(&raw);
             for r in &records {
                 if let Record::Put { id, .. } = r {
@@ -3644,7 +3737,7 @@ mod tests {
         let (b2, _) = store.take("s", Duration::from_millis(200)).await.unwrap();
         store.ack(a).unwrap();
         store.ack(b2).unwrap();
-        let (raw, _, done) = store.state_chunk(0, usize::MAX, usize::MAX);
+        let WalChunkData { raw, done, .. } = store.state_chunk(0, usize::MAX, usize::MAX);
         let live: Vec<u64> = decode_records(&raw)
             .iter()
             .filter_map(|r| match r {
@@ -3657,9 +3750,91 @@ mod tests {
         assert!(!live.contains(&a) && !live.contains(&b2), "acked ids resurrected");
 
         // Exhausted cursor → no item + done; the last chunk ends with the id fence (ER6-T).
-        let (raw, _, done) = store.state_chunk(u64::MAX, 10, usize::MAX);
+        let WalChunkData { raw, done, .. } = store.state_chunk(u64::MAX, 10, usize::MAX);
         let recs = decode_records(&raw);
         assert!(done && matches!(recs.as_slice(), [Record::Take { .. }]), "{recs:?}");
+    }
+
+    /// Every chunk of a sync at `max_bytes`, from a store with or without a log: each within the bound unless it holds
+    /// one record, and each moving on.
+    fn drain(store: &TupleStore, max_bytes: usize) -> (Vec<Record>, Vec<Oversized>) {
+        let (epoch, mut from, mut records, mut oversized) = (store.wal_position().0, 0, Vec::new(), Vec::new());
+        loop {
+            let c = match store.wal_read_chunk(epoch, from, 200, max_bytes).unwrap() {
+                Some(c) => c,
+                None => store.state_chunk(from, 200, max_bytes),
+            };
+            let got = decode_records(&c.raw);
+            // A transient store's last chunk also ends with the 21-byte record that names the last id.
+            let bound = max_bytes.max(64) + if c.done { 21 } else { 0 };
+            let puts = got.iter().filter(|r| matches!(r, Record::Put { .. })).count();
+            assert!(c.raw.len() <= bound || puts == 1, "{} bytes in a chunk of {max_bytes}", c.raw.len());
+            records.extend(got);
+            oversized.extend(c.oversized);
+            if c.done {
+                return (records, oversized);
+            }
+            assert!(c.next_offset > from, "no progress at {from}");
+            from = c.next_offset;
+        }
+    }
+
+    /// #1180: whatever the bound, a sync covers the store once, with a log and without.
+    #[tokio::test]
+    async fn chunks_cover_the_store_once_within_their_bound() {
+        let path = temp_wal("chunk-bound");
+        for store in [TupleStore::transient(500), TupleStore::persistent(&path, 1, 500).unwrap()] {
+            let ids: Vec<u64> = [0usize, 10, 400, 90, 5_000, 1, 1, 300]
+                .iter().map(|n| store.put("s", Bytes::from(vec![0; *n])).unwrap()).collect();
+            for bound in [1, 104, 500, 4_999, SYNC_CHUNK_BYTES] {
+                let (records, oversized) = drain(&store, bound);
+                let got: Vec<u64> = records.iter().filter_map(|r| match r { Record::Put { id, .. } => Some(*id), _ => None }).collect();
+                assert_eq!((got, oversized.len()), (ids.clone(), 0), "bound {bound}");
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// #1180: a record no frame can carry is passed over and named, and the mirror still learns what it must from it:
+    /// the item a `Complete` finished is done, and neither id is free.
+    #[tokio::test]
+    async fn an_oversized_record_is_passed_over_and_named() {
+        let limit = max_payload("s", None);
+        let path = temp_wal("oversized");
+        for store in [TupleStore::transient(500), TupleStore::persistent(&path, 1, 500).unwrap()] {
+            let done = store.put("s", b("done")).unwrap();
+            store.take("s", Duration::from_millis(100)).await.unwrap();
+            let moved = store.complete(done, "s", Bytes::from(vec![0; limit + 9])).unwrap(); // 8 bytes shorter as a `Put`
+            let largest = store.put("s", Bytes::from(vec![0; limit])).unwrap();
+            let (records, oversized) = drain(&store, SYNC_CHUNK_BYTES);
+            assert_eq!(oversized.iter().map(|o| (o.id, &*o.stage)).collect::<Vec<_>>(), [(moved, "s")]);
+            assert!(oversized[0].bytes > MAX_RECORD_BYTES);
+            assert!(records.iter().all(|r| r.encoded_len() <= MAX_RECORD_BYTES));
+            assert!(records.iter().any(|r| matches!(r, Record::Put { id, .. } if *id == largest)), "the largest goes");
+            assert!(records.iter().any(|r| matches!(r, Record::Take { id, .. } if *id == moved)), "the id is named");
+            if store.wal.is_some() {
+                assert!(records.iter().any(|r| matches!(r, Record::Ack { id } if *id == done)), "the finished item is done");
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The size every limit is computed from is the size encoded.
+    #[test]
+    fn encoded_len_is_what_encode_writes() {
+        let (stage, key): (Arc<str>, Option<Arc<str>>) = (Arc::from("stage"), Some(Arc::from("key")));
+        for rec in [
+            Record::Put { id: 1, stage: Arc::clone(&stage), payload: b("p"), key: None },
+            Record::Put { id: 1, stage: Arc::clone(&stage), payload: b("p"), key: key.clone() },
+            Record::Take { id: 1, taken_at_ms: 2 },
+            Record::Ack { id: 1 },
+            Record::Complete { old_id: 1, new_id: 2, stage: Arc::clone(&stage), payload: b("p"), key: None },
+            Record::Complete { old_id: 1, new_id: 2, stage, payload: b("p"), key },
+        ] {
+            let mut buf = Vec::new();
+            rec.encode(&mut buf);
+            assert_eq!(buf.len(), rec.encoded_len(), "{rec:?}");
+        }
     }
 
     /// Run-42 falsification probe (semantic correctness): the documented lane invariant —

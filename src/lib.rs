@@ -388,6 +388,9 @@ pub use agent::grant_decision::{sign_grant_decision, sign_grant_decision_graded,
 /// site that can only be seamed in a `sim` build is a call site nobody seams (the wasm host's
 /// self-election draw, 2026-10-03).
 pub use mycelium_core::sim_seam;
+/// The largest frame one peer writes to another, its version byte included. A companion that sends its own state in RPC
+/// answers derives its limits from this, less room for the envelope (#1180); a larger answer is dropped by the writer.
+pub use mycelium_core::MAX_FRAME_BYTES;
 /// The self-connect test every outbound dial that owns its socket runs after the connect (#895).
 pub use mycelium_core::self_connect;
 /// The rule catalogue's descriptor types (plan I1): each crate registers its decision points as
