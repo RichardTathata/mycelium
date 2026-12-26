@@ -49,7 +49,8 @@ The id is the hash of the CA's two keys, Ed25519 and ML-DSA-65, so nobody can ma
 the CA's certificate and nowhere in the configuration. A successor CA has new keys and keeps the id.
 
 `mycelium tls show <file or directory>` says what a file is: the fleet, the key's id, whom a certificate names, the days it has
-left. It marks each file 3.0 refuses and then exits 1.
+left. It exits 1 when 3.0 refuses a file (each is marked), when the directory holds no certificate and no key, and when it holds
+two fleets' certificates. A successor's id is that CA's claim, and it says so: the commitment of the CA before it confirms it.
 
 - **A CA or a key a 2.x release made is refused** at every start and by every command, and never converted
   ([the upgrade steps](../guide/deprecations.md#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)).
@@ -339,8 +340,10 @@ new CA and a restart of every node. What this release changes, and an operator s
 
 **A node is trusted by its certificate record alone**: `sys/identity-cert/{node}/{key}`, a
 certificate the fleet CA issued that names the node. No key is trusted because an identity record carried it, a first sighting
-included, whatever the setting below says. A node hands its record to each peer it connects to, so peers know each other at once
-and the rest of the fleet hears by gossip.
+included, whatever the setting below says. A node sends its record first on each connection it makes, and the peer checks
+it before it reads what the node signed, so writes are taken from the first one on. The rest of the fleet hears by gossip. A signed
+write that another node passes on before the record is there is refused, logged as `identity not yet received`, and comes with the
+next state pull: within `health_check_interval_secs` × `peer_eviction_intervals`, 30 seconds at the defaults.
 
 **What `require_identity_proofs` still decides** (`true` by default) is which keys enter a node's
 **history** set, which only audit verification reads. An older key signed older audit records, so they are kept to verify those.
@@ -354,8 +357,10 @@ and the rest of the fleet hears by gossip.
 require_identity_proofs = false     # or GOSSIP_REQUIRE_IDENTITY_PROOFS=0 (a strict boolean); inert without [tls]
 ```
 
-**The limit.** The history of a node nobody here has met is still taken on first sight, from a record signed by its own key: it
-verifies old audit records, and nothing that is trusted now.
+**The limit.** The history of a node nobody here has met is still taken on first sight, from a record signed by its own key. No
+key in it is trusted for anything a node does now, but audit verification reads it, and an audit record carries no proof of when it
+was signed: so for a node this one has not met, records a member forged today verify as well as old ones do. Verify a node's audit
+chain at a node that has met it.
 
 ---
 

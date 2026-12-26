@@ -65,10 +65,10 @@ which needs two processes and lives in the Docker suites.
 ## What it guarantees, and what it does not
 
 - **No key without a certificate:** `a_node_seen_first_in_a_bare_identity_record_has_no_trusted_key` and
-  `a_node_over_a_2x_ca_or_key_does_not_start_and_doctor_says_the_same`, in
+  `a_refused_identity_writes_nothing_and_doctor_says_the_same`, in
   [`src/agent/fleet_profile_tests.rs`](../../src/agent/fleet_profile_tests.rs).
 - **Not covered:** a holder of the CA's key; a copy of the CA, which is the same fleet; the history of a node nobody here has met,
-  taken on first sight and read by audit verification alone.
+  taken on first sight and read by audit verification alone, where a record forged today verifies as an old one does.
 - **Guarantees:** [`id.proofs_required`](../reference/guarantee-catalogue.md#id.proofs_required),
   [`id.ca_key_off_node`](../reference/guarantee-catalogue.md#id.ca_key_off_node) and
   [`id.revocation_authority`](../reference/guarantee-catalogue.md#id.revocation_authority).

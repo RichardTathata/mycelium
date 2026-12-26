@@ -509,7 +509,8 @@ one entry against 32 + 96 as two — and shows one node verifying the other's si
 could only do with the other's certificate record in hand.
 
 **And the limit it does not close.** The *history* of a node you have never seen is taken on first sight, since there is
-nothing yet to check it against. Nothing is trusted now because of it; old audit records under such a key would verify.
+nothing yet to check it against. Nothing is trusted now because of it, but audit records under such a key verify, whenever they
+were written: verify a node's audit chain at a node that has met it.
 
 **Rolling upgrade window.** Each wire version is backward-compatible with the previous one:
 `read_frame` accepts both `WIRE_VERSION` and `PREV_WIRE_VERSION` (currently **12** and **11**

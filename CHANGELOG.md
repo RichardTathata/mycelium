@@ -62,8 +62,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   deleted. A CA made with another tool cannot be a fleet's root. `mycelium dev consent` refuses a 2.x consent key.
 - **Breaking: no key is trusted because an identity record carried it** (§268). A node is trusted by its certificate record
   alone, whatever its CA's generation. Before, a node with a first CA trusted the first key it saw for a node it had never met.
-- **Breaking: a node whose `ca_cert_pem` names a CA it holds no key for does not make another** (§268): it refuses to start,
-  where it founded a fleet of its own.
+- **Breaking: a node that holds a CA's certificate and not its key does not make another CA** (§268), whether `ca_cert_pem` names
+  it or it is `ca-cert.pem` in `auto_cert_dir`: it refuses to start. It founded a fleet of its own, and in the second case wrote
+  over the certificate.
+- **Breaking: a node given a certificate that is not its own refuses to start** (§268): another node's, a CA's, or one `key_pem` is
+  not the key of. It ran, and no peer believed what it signed.
 
 ### Added
 
@@ -73,8 +76,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   fleets' nodes refuse each other by name, `other_fleet`.
 - **`mycelium tls show <file or directory>`** (2026-12-26): what each certificate and key file is, its fleet, its key's id and
   the days it has left, with every file 3.0 refuses marked and exit 1. `--format json` too.
-- **A node hands its certificate record to each peer it connects to** (2026-12-26), so a peer that is new to it takes its signed
-  writes at once and not after the next state sync.
+- **A node sends its certificate record first on each connection it makes** (2026-12-26), and the peer judges it before it reads
+  the next signed frame, so a peer that is new to a node takes its signed writes from the first one on. A signed frame refused
+  because its signer is not known yet is not remembered as seen: a copy by another path is taken.
+- **"Signed by a key its node has revoked" is said only of a revoked key** (2026-12-26): a key whose certificate record a node has
+  not judged is refused as unknown, and no longer raises `kv_revoked_key_refused` or reads as revoked in a knowledge record.
 - **The signing envelope** (2026-12-26): one form for a signature, whose signed bytes name the kind of record, the fleet
   and the key, with a registry of the kinds (`mycelium::sig`, [`docs/reference/signatures.md`](docs/reference/signatures.md)).
   An application signs its own data in it with `GossipAgent::sign_app`, under its node's fleet, and checks it with

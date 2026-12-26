@@ -160,7 +160,9 @@ write (on stderr in the text form).
 - `show` — `path` as given, and `files`: for each certificate and key file, `path` and `kind` (`ca`, `node`, `client`,
   `consent`, `certificate`, `commitment`, `key`, `client_key`, `other`), and where they apply `refused` (why Mycelium 3.0 does not take
   it), `names` (the node or principal), `fleet_id`, `generation`, `key_id`, `issued_by`, `not_after_ms` and `days_left`. A field
-  that does not apply is absent. **Exit 1 when a file is `refused`, with the document printed**; 2 for a path that cannot be read,
+  that does not apply is absent. `fleet_id_claimed: true` marks a successor CA, whose id is its own claim: only the commitment of
+  the CA before it (`ca-commit.pem`) confirms it. `problem` is there when the files together are no fleet's: none is a certificate or
+  a key, or they are of two fleets. **Exit 1 when a file is `refused` or there is a `problem`, with the document printed**; 2 for a path that cannot be read,
   without one. A key file is shown by its public half's id. `show` does not check that a certificate was issued by the CA
   beside it ([`tls_show.rs`](../../src/tls_show.rs)).
 - `pin` — `cert`, `spki_sha256`. A CA certificate or a file with a key is refused as in the text form.

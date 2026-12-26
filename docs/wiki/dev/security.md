@@ -304,13 +304,21 @@ nobody has met. Audit verification still reads the history set.
   self-signature: webpki checks none of a root's own fields.
 - **`roots_close_legacy` is true for every root that passes**, so `CoreCtx::trusted_keys` never reads `peer_keys` on a node with
   `[tls]`. `peer_keys` feeds the history set and names a signer by its hash, nothing else.
-- **The handshake teaches no key for records.** A node hands its own certificate record to each peer it connects to
-  (`revocation::hand_own_certificate`, from the anchor sink). Without it, with SWIM on, a peer learned the record only at its next
-  state sync, up to a health interval later, and refused every signed frame until then: ten tests said so when the legacy
-  class closed. Its nonce is a hash of the record, so a reconnect floods nothing.
+- **The handshake teaches no key for records.** A node's own certificate record is the first frame on each data connection it
+  makes (`revocation::own_certificate_frame`, through `NodeTls::own_record`), and a reader judges a record it has just applied
+  before it checks the next signed frame (`connection::judge_noted_records`). **Both halves are needed**: a frame refused for an
+  unknown signer is not sent again and comes only with the next state pull, 30 s at the defaults, and a record judged by the
+  identity watcher alone loses to the frame right behind it. The record goes to that peer alone (`ttl` 1), so a reconnect floods
+  nothing, under a nonce from the OS, so nobody can use it first. A frame refused for an unknown signer is un-marked in the seen
+  set (`ShardedSeen::forget`), so a copy by a second path is taken; one whose signature fails stays marked. **A control lane
+  does not send the record**: a vote from a node its peer has not judged is dropped, as before, and the ballot retries.
+- **Not trusted is not revoked.** `CoreCtx::is_key_revoked` is the only thing to report as revoked: a key without standing is one
+  whose certificate record is not judged yet, as every key is at first contact and after a rotation. A healthy pair counted
+  `kv_revoked_key_refused` while the two were read as one.
 - **A test that waits for two nodes to know each other waits on `trusted_keys`**, not on `peer_keys`, which a handshake fills.
 - **Files are read before anything is written** (`check_identity_files`, in `preflight` so `doctor` says the same): a refused start
-  leaves the directory as it was. A rotation reads the CA and the key file it replaces first.
+  leaves the directory as it was. It refuses everything `load_or_generate` would, so a new refusal goes there, and a row in
+  `a_refused_identity_writes_nothing_and_doctor_says_the_same` compares the directories. A rotation reads the CA and the key file it replaces first.
 - **A client's key file has one form in every version**, so nothing but its name says what it is; the same for a consent public key
   sent by hand.
 - Fixtures: `mycelium-core/tests/fixtures/certs/`, and 2.46's files under `2x/`, which are for refusals.

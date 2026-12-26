@@ -214,7 +214,7 @@ the notice.
 | 265 | a node or fetcher that reads an AgentFacts document, board or stored field signed by 2.x; code that names `FactsForm`, `TraceDigestForm`, `signature_jcs_b64` or `signature_jcs`, or matches `TraceAdapterError` without a `_` arm; a tool that stores or joins `observation` record ids or parses their body; a dashboard on `mycelium_agentfacts_legacy_form_verified_total`; a holder of a trace anchor sealed by mycelium-reason 0.12.x; a publisher of a value nested past 122 levels; a signer whose document names, in `certification.publicKey`, a key other than the one it is served under, or that key in another encoding | 3.0.0 (#1104, #933) | upgrade every signer; publish each field again; read `verified_document` and `verified_value` without a form; watch `mycelium_agentfacts_records_refused_total{record}`; check an old anchor with the release that sealed it | **Yes** for the Rust items; **no** for what no longer verifies and for the metric ([§265](#265-an-agentfacts-record-or-a-trace-anchor-outside-the-one-signed-form-does-not-verify-300-1104)) |
 | 266 | Rust code outside the defining crate that builds one of the settings types §266 lists with a struct expression, or destructures one without `..` | 3.0.0 | `X::default()`, or `X::new(…)` where a field is required, then assign what differs | **Yes** — `E0639`, or `E0638` for a pattern ([§266](#266-the-settings-types-an-embedder-builds-are-non_exhaustive-300)) |
 | 267 | an application that passes `GossipAgent::sign_with_identity`, or a software consent key's `sign`, bytes that begin `mycelium/sig/` | 3.0.0 | sign with `GossipAgent::sign_app`; give your own messages another beginning | **No** — `sign_with_identity` answers `None` and logs why; the consent key answers `consent_key_envelope` ([§267](#267-raw-signing-refuses-bytes-that-begin-myceliumsig-300)) |
-| 268 | **every fleet with `[tls]`**: its CA, every node's key and certificate, every client's certificate and every consent key; a CA made with another tool; a node whose `ca_cert_pem` names a CA it holds no key for, without `cert_pem`; code that calls `mint_ca_at` or `fleet_ca_subject`, or matches `HandshakeRefusal` or `CaCommitError` | 3.0.0 | make a new CA with `mycelium tls ca` and issue everything again under it ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
+| 268 | **every fleet with `[tls]`**: its CA, every node's key and certificate, every client's certificate and every consent key; a CA made with another tool; a node that holds a CA's certificate and not its key, without `cert_pem`; a node whose `cert_pem` is not its own; code that calls `mint_ca_at` or `fleet_ca_subject`, or matches `HandshakeRefusal` or `CaCommitError` | 3.0.0 | make a new CA with `mycelium tls ca` and issue everything again under it ([§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12381,8 +12381,15 @@ again under it.
 - **A client's certificate comes with a small public file**, `client-<issuer>-<name>.json`: the principal and the fleet's id.
 - **A consent key has a new file name.** `mycelium dev consent` refuses the 2.x key, `consent_key_2x`, and leaves it there.
 
-**Nothing of yours is overwritten or deleted.** A refusal leaves the directory as it was. `tls ca` refuses a directory that
-holds a CA. `tls issue` replaces an issued key only with `--force`, and a 2.x key never.
+**Nothing of yours is overwritten or deleted.** A start that is refused for its CA, certificate or key writes nothing, in the
+certificate directory or the data directory. A node never makes a CA over a `ca-cert.pem` or a `ca-key.pem` that is there. `tls ca`
+refuses a directory that holds either. `tls issue` replaces a key and certificate it issued only with `--force`, and a file it
+cannot read as one of those, a 2.x key among them, never.
+
+**A 2.x data directory is not kept.** 3.0 reads no 2.x data: give every node an empty `[persistence]` `base_path`, and put your
+application's own data back through your application. **Today nothing refuses an old one.** A node started on it opens it, serves
+the old entries and gossips them to the new fleet. What the old fleet's nodes signed is another matter: no 2.x certificate or key revocation
+counts under the new CA, and the node's audit chain does not verify any more, the old records or the new ones after them.
 
 **What you do.** Stop the whole fleet: a 2.x node and a 3.0 node do not peer. On the host that keeps the CA's key, with the
 3.0 binary:
@@ -12405,7 +12412,7 @@ mycelium tls show ./fleet-ca-3 && mycelium tls show ./issued-3
 ```
 
 On each node, put `10_0_0_7_7946.cert.pem`, `10_0_0_7_7946.key.pem` and `./fleet-ca-3/ca-cert.pem` in a **new** certificate
-directory, point `[tls]` at them, and ask before you start:
+directory, point `[tls]` at them, point `[persistence]` at an empty directory, and ask before you start:
 
 ```bash
 mycelium doctor node.toml          # prints the refusal start() would give, or "would start"
@@ -12423,8 +12430,12 @@ Every federation partner that pinned a gateway's key needs the new pin (`myceliu
 ECDSA CA, or a company's intermediate CA, cannot be a fleet's root. Keep the fleet's CA for the mesh, and your company's
 certificate for what people see: `gateway_tls` serves any certificate you give it ([gateway-tls.md](../operations/gateway-tls.md)).
 
-**A node with `ca_cert_pem` and no CA key does not make a CA any more.** It founded a fleet of its own beside the CA it was
-told to trust. It now refuses to start and says to issue its certificate (`cert_pem`, `key_pem`).
+**A node that holds the fleet's CA certificate and not its key does not make a CA any more**, whether `ca_cert_pem` names the
+certificate or it is `ca-cert.pem` in `auto_cert_dir`. It founded a fleet of its own beside the CA it was told to trust, and in the
+second case wrote over that certificate. It now refuses to start and says to issue its certificate (`cert_pem`, `key_pem`).
+
+**A node refuses a certificate that is not its own**: one issued to another node, a CA's own, or one `key_pem` is not the key of,
+each naming the files. Peers judge a node by the name in its certificate, so it ran and nobody believed what it signed.
 
 **A node with no `[tls]`** starts as before: no CA, no fleet id, nothing signed.
 
@@ -12443,4 +12454,4 @@ what to type.
   `cargo test --lib --features tls -- fleet_profile_tests tls_show`.
 - **Code:** `mycelium-core/src/tls/fleet_profile.rs` (`fleet_profile`, `first_fleet_id`), `mycelium-core/src/tls/key_file.rs`
   (`PairKey`), `mycelium-core/src/tls.rs` (`root_profile`, `check_identity_files`, `roots_close_legacy`);
-  `src/agent/revocation.rs` (`hand_own_certificate`); `src/tls_show.rs`.
+  `src/agent/revocation.rs` (`own_certificate_frame`), `mycelium-core/src/context.rs` (`is_key_revoked`); `src/tls_show.rs`.
