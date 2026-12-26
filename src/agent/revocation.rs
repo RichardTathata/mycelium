@@ -69,7 +69,7 @@ use std::sync::Arc;
 
 use crate::node_id::NodeId;
 use mycelium_core::removal::NodeStanding;
-use mycelium_core::tls::NodeRecord;
+use mycelium_core::tls::{sha256, NodeRecord};
 use mycelium_core::CoreCtx;
 use super::TaskCtx;
 
@@ -285,6 +285,8 @@ const UNJUDGED: u64 = u64::MAX;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct KeptCert {
     der: Arc<[u8]>,
+    /// Its SHA-256, kept with it: every fold asks for it several times for each certificate, and a record is 5.7 KB.
+    digest: [u8; 32],
     /// The certificate's issuer name (DER) — one kept certificate per issuer.
     issuer: Vec<u8>,
     /// When its key was first certified for the node, ms, then its own issue: the anchor's rank is the lowest first among
@@ -468,7 +470,7 @@ fn in_set(map: &papaya::HashMap<NodeId, HashSet<[u8; 32]>>, n: &NodeId, d: &[u8;
 fn anchored_on_disk(seen: &AnchorsSeen, tally: &AppendTally, n: &NodeId) -> bool {
     let journaled = tally.journaled.pin();
     let Some(on_disk) = journaled.get(n) else { return false };
-    seen.pin().get(n).is_some_and(|m| m.values().flat_map(|a| a.certs.iter()).any(|c| on_disk.contains(&<[u8; 32]>::from(Sha256::digest(&c.der)))))
+    seen.pin().get(n).is_some_and(|m| m.values().flat_map(|a| a.certs.iter()).any(|c| on_disk.contains(&c.digest)))
 }
 
 /// One compaction of the identity journal `j`; how many records it removed.
@@ -531,7 +533,7 @@ async fn compact(j: Arc<super::journal::Journal>, seen: Arc<AnchorsSeen>, tally:
         if !restorable(&der) {
             return true;
         }
-        let digest: [u8; 32] = Sha256::digest(&der).into();
+        let digest: [u8; 32] = sha256(&der);
         let needed = || {
             seen.pin().get(&n).is_some_and(|m| m.values().any(|a| a.certs.iter().any(|c| *c.der == *der))) || in_set(&tally_in.inflight, &n, &digest)
         };
@@ -745,7 +747,7 @@ impl IdentityLedger {
     /// process has, so a restart in a later phase than the journal's drops what no longer verifies.
     fn restore_anchor(&self, node: &NodeId, der: Vec<u8>) {
         let Some((key, cert)) = kept(&der, UNJUDGED) else { return };
-        let digest: [u8; 32] = Sha256::digest(&der).into();
+        let digest: [u8; 32] = sha256(&der);
         if set_edit(&self.anchor_tally.journaled, node, digest, true) {
             self.anchor_tally.journaled_total.fetch_add(1, Ordering::Relaxed);
         }
@@ -766,7 +768,7 @@ impl IdentityLedger {
     #[cfg_attr(not(test), allow(dead_code))] // its caller, `change_roots`, has none outside the tests until PR 2b
     pub(crate) fn kept_certs(&self) -> Vec<(NodeId, [u8; 32])> {
         self.anchors_seen.pin().iter().flat_map(|(n, m)| {
-            m.values().flat_map(|a| a.certs.iter()).map(|c| (n.clone(), Sha256::digest(&c.der).into())).collect::<Vec<_>>()
+            m.values().flat_map(|a| a.certs.iter()).map(|c| (n.clone(), c.digest)).collect::<Vec<_>>()
         }).collect()
     }
 
@@ -799,7 +801,7 @@ impl IdentityLedger {
     /// memory. With `node` `None`, over every node.
     fn dead_journaled(&self, node: Option<&NodeId>) -> usize {
         let dead_of = |n: &NodeId, set: &HashSet<[u8; 32]>| {
-            let kept: HashSet<[u8; 32]> = self.anchors_seen.pin().get(n).map(|m| m.values().flat_map(|a| a.certs.iter()).map(|c| Sha256::digest(&c.der).into()).collect()).unwrap_or_default();
+            let kept: HashSet<[u8; 32]> = self.anchors_seen.pin().get(n).map(|m| m.values().flat_map(|a| a.certs.iter()).map(|c| c.digest).collect()).unwrap_or_default();
             let dead = set.iter().filter(|d| !kept.contains(*d) && !in_set(&self.anchor_tally.inflight, n, d)).count();
             // A peer with no kept certificate journaled keeps one dead record as its memory ([`compact`]).
             if set.iter().any(|d| kept.contains(d)) { dead } else { dead.saturating_sub(1) }
@@ -814,7 +816,7 @@ impl IdentityLedger {
     /// How many of `node`'s certificates this node still keeps are journaled or in flight: what §120's "keeps more than
     /// the budget at once" counts ([`Self::journal_anchor`] refuses only when this meets the budget).
     fn kept_held(&self, node: &NodeId) -> usize {
-        let kept: HashSet<[u8; 32]> = self.anchors_seen.pin().get(node).map(|m| m.values().flat_map(|a| a.certs.iter()).map(|c| Sha256::digest(&c.der).into()).collect()).unwrap_or_default();
+        let kept: HashSet<[u8; 32]> = self.anchors_seen.pin().get(node).map(|m| m.values().flat_map(|a| a.certs.iter()).map(|c| c.digest).collect()).unwrap_or_default();
         let t = &self.anchor_tally;
         let mut held: HashSet<[u8; 32]> = t.journaled.pin().get(node).cloned().unwrap_or_default();
         held.extend(t.inflight.pin().get(node).cloned().unwrap_or_default());
@@ -903,10 +905,15 @@ impl IdentityLedger {
     /// merged it), then handed to the journal: the store-then-WAL order. A certificate already journaled or in flight
     /// is left; one this cannot hand to the journal (no runtime, an encode failure) is counted, and the next fold tries
     /// it again (#805's review F2).
+    #[cfg(test)]
     fn journal_anchor(&self, node: &NodeId, der: &[u8]) {
+        self.journal_record(node, der, sha256(der));
+    }
+
+    /// [`Self::journal_anchor`] with the digest of `der`, which the caller keeps with it.
+    fn journal_record(&self, node: &NodeId, der: &[u8], digest: [u8; 32]) {
         let Some(j) = self.journal.load_full() else { return };
         let t = &self.anchor_tally;
-        let digest: [u8; 32] = Sha256::digest(der).into();
         let held = |m: &papaya::HashMap<NodeId, HashSet<[u8; 32]>>| m.pin().get(node).map_or(0, |s| s.len());
         if t.journaled.pin().get(node).is_some_and(|s| s.contains(&digest)) || t.inflight.pin().get(node).is_some_and(|s| s.contains(&digest)) {
             return;
@@ -995,7 +1002,7 @@ impl IdentityLedger {
     /// Whether this node holds retry or refusal bookkeeping for `node`'s certificate `der` (the pruning test).
     #[cfg(test)]
     pub(super) fn anchor_bookkeeping_for_test(&self, node: &NodeId, der: &[u8]) -> bool {
-        let key = (node.clone(), <[u8; 32]>::from(Sha256::digest(der)));
+        let key = (node.clone(), sha256(der));
         self.anchor_tally.retry.pin().contains_key(&key) || self.anchor_tally.refused_noted.pin().contains(&key)
     }
 
@@ -1029,7 +1036,7 @@ impl IdentityLedger {
     /// Whether `node`'s certificate `der` is journaled durably (I2's tests).
     #[cfg(test)]
     pub(super) fn anchor_journaled_for_test(&self, node: &NodeId, der: &[u8]) -> bool {
-        let digest: [u8; 32] = Sha256::digest(der).into();
+        let digest: [u8; 32] = sha256(der);
         self.anchor_tally.journaled.pin().get(node).is_some_and(|s| s.contains(&digest))
     }
 
@@ -1040,7 +1047,7 @@ impl IdentityLedger {
         self.anchors_seen.pin().compute(node.clone(), |existing| {
             let mut m = existing.map(|(_, m)| m.clone()).unwrap_or_default();
             if keep {
-                m.entry(key).or_default().certs.push(KeptCert { der: Arc::from(der), issuer: key.to_vec(), issued: (1, 1), judged: UNJUDGED, expires: u64::MAX });
+                m.entry(key).or_default().certs.push(KeptCert { der: Arc::from(der), digest: sha256(der), issuer: key.to_vec(), issued: (1, 1), judged: UNJUDGED, expires: u64::MAX });
             } else {
                 m.remove(&key);
             }
@@ -1077,7 +1084,7 @@ impl IdentityLedger {
             .unwrap()
             .iter()
             .filter_map(|b| match mycelium_core::serde_fixint::from_slice::<JournalEntry>(b) {
-                Ok(JournalEntry::Anchor { node, der }) if node == name => Some(Sha256::digest(&der).into()),
+                Ok(JournalEntry::Anchor { node, der }) if node == name => Some(sha256(&der)),
                 _ => None,
             })
             .collect();
@@ -1238,7 +1245,7 @@ pub(super) fn cert_verdict_for_test(ledger: &IdentityLedger, tls: &mycelium_core
 
 /// The verdict and the roots generation it was reached under (the cached one's tag on a hit).
 fn cert_facts_with(ledger: &IdentityLedger, tls: &mycelium_core::tls::NodeTls, der: &[u8], between: impl FnOnce()) -> (u64, Option<CertFacts>) {
-    let digest: [u8; 32] = Sha256::digest(der).into();
+    let digest: [u8; 32] = sha256(der);
     if let Some((generation, expires, hit)) = ledger.cert_cache.pin().get(&digest)
         && *generation == tls.roots_generation()
         && mycelium_core::sim_seam::wall_now_ms() < *expires
@@ -1282,7 +1289,7 @@ fn judge_cert_tagged(ctx: &CoreCtx, tls: &mycelium_core::tls::NodeTls, ledger: &
     let id = match NodeRecord::parse(der) {
         Ok(record) => record.identity,
         Err(why) => {
-            ledger.refuse_record(&Sha256::digest(der).into(), why);
+            ledger.refuse_record(&sha256(der), why);
             return (tls.roots_generation(), None);
         }
     };
@@ -1310,7 +1317,7 @@ fn kept(record: &[u8], judged: u64) -> Option<([u8; 32], KeptCert)> {
     let issuer = mycelium_core::tls::cert_issuer_der(r.cert)?;
     let expires = mycelium_core::tls::cert_not_after_ms(r.cert).unwrap_or(u64::MAX);
     let issued = (r.first_issued_ms, r.identity.issued_ms.unwrap_or(0));
-    Some((r.identity.key, KeptCert { der: Arc::from(record), issuer, issued, judged, expires }))
+    Some((r.identity.key, KeptCert { der: Arc::from(record), digest: sha256(record), issuer, issued, judged, expires }))
 }
 
 /// A revocation record found for a node: where, its bytes, and what it says.
@@ -1373,7 +1380,7 @@ fn rejudge_kept(ctx: &CoreCtx, tls: &mycelium_core::tls::NodeTls, ledger: &Ident
     for (key, der) in stale {
         let (tag, verdict) = judge_cert_tagged(ctx, tls, ledger, node, &der, Some(key));
         if tag == g0 {
-            out.insert(Sha256::digest(&der).into(), verdict.is_some());
+            out.insert(sha256(&der), verdict.is_some());
         }
     }
     out
@@ -1395,7 +1402,7 @@ fn merge_anchors_seen(
     g0: u64,
 ) -> Option<HashMap<[u8; 32], u64>> {
     let mut merged_out: Option<HashMap<[u8; 32], u64>> = None;
-    let mut fresh: Vec<Arc<[u8]>> = Vec::new();
+    let mut fresh: Vec<([u8; 32], Arc<[u8]>)> = Vec::new();
     let mut gone: Vec<[u8; 32]> = Vec::new();
     let mut dropped = 0u64;
     let mut capped = 0u64;
@@ -1415,7 +1422,7 @@ fn merge_anchors_seen(
         let mut m: HashMap<[u8; 32], KeptAnchor> = existing.map(|(_, m)| m.clone()).unwrap_or_default();
         for a in m.values_mut() {
             a.certs.retain_mut(|c| {
-                let digest: [u8; 32] = Sha256::digest(&c.der).into();
+                let digest = c.digest;
                 match rejudged.get(&digest) {
                     Some(true) => {
                         c.judged = g0;
@@ -1445,10 +1452,10 @@ fn merge_anchors_seen(
         }
         // Every kept certificate is offered to the journal, which skips what is journaled or in flight: a failed or
         // never-handed append is tried again here (#805's review F2).
-        fresh = m.values().flat_map(|a| a.certs.iter()).map(|c| Arc::clone(&c.der)).collect();
+        fresh = m.values().flat_map(|a| a.certs.iter()).map(|c| (c.digest, Arc::clone(&c.der))).collect();
         // Certificates this merge stops keeping (dropped, replaced or capped): their retry bookkeeping goes with them.
         gone = existing.map(|(_, old)| {
-            old.values().flat_map(|a| a.certs.iter()).filter(|c| !fresh.contains(&c.der)).map(|c| Sha256::digest(&c.der).into()).collect()
+            old.values().flat_map(|a| a.certs.iter()).filter(|c| !fresh.iter().any(|(d, _)| *d == c.digest)).map(|c| c.digest).collect()
         }).unwrap_or_default();
         merged_out = Some(m.iter().filter_map(|(k, a)| a.rank().map(|r| (*k, r))).collect());
         if existing.is_none() && m.is_empty() {
@@ -1467,8 +1474,8 @@ fn merge_anchors_seen(
     if capped > 0 {
         ledger.over_cap.fetch_add(capped, Ordering::Relaxed);
     }
-    for der in &fresh {
-        ledger.journal_anchor(node, der);
+    for (digest, der) in &fresh {
+        ledger.journal_record(node, der, *digest);
     }
     ledger.prune_anchor_bookkeeping(node, &gone);
     merged_out
@@ -1902,12 +1909,16 @@ pub(crate) fn own_history_at_start(ctx: &TaskCtx, tls: &mycelium_core::tls::Node
 }
 
 /// The newest issuance among this node's own certificates — its records in the store and the one
-/// it runs with. A rotation issues strictly after it (`generate_rotation_after`).
+/// it runs with. A rotation issues strictly after it (`generate_rotation_after`). **Only records the CA made for this node
+/// count**: any member can write under this node's prefix, and a date of its choosing would put the next key's first issue
+/// so far ahead that no peer takes it.
 pub(crate) fn own_newest_issuance(ctx: &CoreCtx) -> u64 {
     let issued = |record: &[u8]| NodeRecord::parse(record).ok().and_then(|r| r.identity.issued_ms);
     let mut newest = ctx.tls.get().and_then(|t| issued(&t.node_record())).unwrap_or(0);
     for (_, der) in crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{CERT_PREFIX}{}/", ctx.node_id)) {
-        if let Some(at) = issued(&der) {
+        let ours = |tls: &Arc<mycelium_core::tls::NodeTls>| NodeRecord::parse(&der)
+            .is_ok_and(|r| r.identity.node_uris.contains(&mycelium_core::tls::node_uri(&ctx.node_id)) && tls.verify_node_record(&r).1.is_ok());
+        if ctx.tls.get().is_some_and(ours) && let Some(at) = issued(&der) {
             newest = newest.max(at);
         }
     }

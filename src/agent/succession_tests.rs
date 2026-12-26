@@ -466,7 +466,6 @@ async fn removing_every_anchor_of_a_node_fails_closed_with_legacy_open() {
     ctx.peer_keys.pin().insert(l.clone(), vec![[0x61u8; 32]]);
     refold(ctx);
     assert_eq!(ctx.trusted_keys(&n), vec![kn]);
-    let ka = ctx.tls.get().unwrap().verifying_key_bytes();
     a.change_roots(ctx.tls.get().unwrap().node_record(), vec![der1, der2.clone()]).await.unwrap();
     let a2 = crate::test_util::certified_again(&ca2, &ia, a.task_ctx.tls.get().unwrap());
     a.change_roots(a2, vec![der2]).await.unwrap();
@@ -510,7 +509,6 @@ async fn a_kept_anchor_survives_its_record_hidden_and_an_old_ca_one_is_dropped_a
     put(&a.task_ctx, &path, &n2);
     refold(&a.task_ctx);
     assert_eq!(revocation::kept_for_test(&a.task_ctx.identity_ledger, &n, &kn).len(), 2, "widened: one certificate per issuer");
-    let ka = a.task_ctx.tls.get().unwrap().verifying_key_bytes();
     let a2 = crate::test_util::certified_again(&ca2, &ia, a.task_ctx.tls.get().unwrap());
     let dropped_before = a.task_ctx.identity_ledger.anchors_dropped.load(std::sync::atomic::Ordering::Relaxed);
     a.change_roots(a2.clone(), vec![der2.clone()]).await.unwrap();
@@ -1001,7 +999,6 @@ async fn a_change_of_roots_compacts_the_anchor_journal_before_it_answers() {
     refold(&a.task_ctx);
     assert!(!ledger.anchor_journaled_for_test(&n, &n2), "the budget is full and nothing has compacted");
     // Narrow.
-    let ka = a.task_ctx.tls.get().unwrap().verifying_key_bytes();
     let a2 = crate::test_util::certified_again(&ca2, &ia, a.task_ctx.tls.get().unwrap());
     a.change_roots(a2, vec![der2.clone()]).await.unwrap();
     assert!(ledger.anchor_journaled_for_test(&n, &n2), "journaled before the change of roots returned: {}", anchor_journal_counters(&ledger));
@@ -1043,7 +1040,6 @@ async fn a_compaction_then_a_restart_leaves_a_fail_closed_peer_fail_closed() {
         let (km2, m2) = member_cert(&base.join("m2"), &ca1, &m, None);
         put(&a.task_ctx, &revocation::cert_record_key(&m, &km2), &m2);
         refold(&a.task_ctx);
-        let ka = a.task_ctx.tls.get().unwrap().verifying_key_bytes();
         a.change_roots(a.task_ctx.tls.get().unwrap().node_record(), vec![der1.clone(), der2.clone()]).await.unwrap();
         let a2 = crate::test_util::certified_again(&ca2, &ia, a.task_ctx.tls.get().unwrap());
         a.change_roots(a2.clone(), vec![der2.clone()]).await.unwrap();

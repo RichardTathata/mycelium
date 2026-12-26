@@ -59,7 +59,11 @@ keys, over that certificate and the node's ML-DSA-65 key. `tls issue --node` wri
 **copy the whole file**; a node given the certificate without it refuses to start. In the fleet a certificate without a valid
 endorsement gives its key no trust at all (`identity_cert_refused` on `GET /stats`).
 
-COSTS
+A certificate with its endorsement is 5.7 KB, where the certificate alone is about 0.35 KB. It is the first frame on every
+connection a node opens, and each node holds one for every key of every node: about 0.6 MB in a fleet of 100 nodes with one key
+each. Checking one takes about 0.1 ms, 0.03 ms of it for the certificate, and a node checks each once: a copy it has already checked
+costs a hash. (Release build on an Apple M-series laptop that was also doing other work; measure with
+`cargo test --release -p mycelium-core --lib --features tls what_a_record_costs -- --ignored --nocapture`.)
 
 ### The issue list
 

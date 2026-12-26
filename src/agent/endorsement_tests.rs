@@ -214,3 +214,27 @@ async fn a_bad_first_frame_does_not_cost_the_connection() {
         assert!(known && lands && connected, "{len} bytes: {known} {lands} {connected}");
     }
 }
+
+/// **A member cannot date this node's next key.** It writes a record of its own making under this node's prefix, dated far
+/// ahead; the CA did not make it, so the rotation does not start from its date.
+///
+/// Seen failing first: the new key was dated a year ahead, and every peer ignored its certificate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_planted_record_does_not_date_the_next_rotation() {
+    let dir = fresh("floor");
+    let (id, a) = started(&dir, vec![]).await;
+    let now = mycelium_core::sim_seam::wall_now_ms();
+    let ahead = now + 365 * 86_400_000;
+    let foreign = fresh("floor-ca");
+    crate::mint_ca(&foreign).unwrap();
+    let sk = key(11);
+    put(&a, record_path(&id, &sk), endorsed(&foreign, &certificate(&foreign, &id, &sk, ahead, ahead)));
+    let new = a.rotate_identity(std::time::Duration::from_millis(10)).await.unwrap();
+    let record = a.kv().get(&super::revocation::cert_record_key(&id, &new)).unwrap();
+    let first = mycelium_core::tls::NodeRecord::parse(&record).unwrap().first_issued_ms;
+    a.shutdown().await;
+    for d in [dir, foreign] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    assert!(first < now + 60_000, "DATED AHEAD: by a record this node's CA never made");
+}

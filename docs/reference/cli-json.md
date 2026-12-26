@@ -58,7 +58,7 @@ The `explain`, `declare` and `tls` rows are identity-and-lifecycle N3, and `skil
 and every value must equal the golden's. A value that differs between runs is written in the golden with the run's own
 directories and gateway as `${CA}`, `${OUT}` and `${GATEWAY}` (and the guide's text as `${GUIDE}`), compared exactly once substituted; a fingerprint of a
 fresh key as `"<sha256>"`, which the test cross-checks against `tls pin`; and a free-text report or error as
-`"<contains:TEXT>"`, and a number of days as `"<days>"`. A field added, dropped or renamed fails there.
+`"<contains:TEXT>"`, a number of days as `"<days>"`, and a time in the last hour as `"<ms>"`. A field added, dropped or renamed fails there.
 `--format text` (the default) prints what each command printed before.
 
 ## `mycelium explain <decisions.jsonl> --format json` — `mycelium.explain/1`
@@ -158,8 +158,11 @@ write (on stderr in the text form).
   Golden `tests/fixtures/cli/tls-issue-consent.json`. Not issued by a shipped binary while the grade extension's OID is
   provisional ([consent certificates](../features/consent-certificates.md)).
 - `show` — `path` as given, and `files`: for each certificate and key file, `path` and `kind` (`ca`, `node`, `client`,
-  `consent`, `certificate`, `commitment`, `key`, `client_key`, `other`), and where they apply `refused` (why Mycelium 3.0 does not take
-  it), `names` (the node or principal), `fleet_id`, `generation`, `key_id`, `issued_by`, `not_after_ms` and `days_left`. A field
+  `consent`, `certificate`, `commitment`, `key`, `client_key`, `issue_list`, `other`), and where they apply `refused` (why Mycelium 3.0 does not take
+  it), `names` (the node or principal), `fleet_id`, `generation`, `key_id`, `endorsement` (of a node's
+  certificate: `valid` when the CA beside it endorsed the key, `unchecked` when that CA is not there), `first_issued_ms` (when the
+  key was first certified), `replaced: true` (the issue list beside it holds a newer key for the name), `issued_keys` (of an issue
+  list: how many), `issued_by`, `not_after_ms` and `days_left`. A field
   that does not apply is absent. `fleet_id_claimed: true` marks a successor CA, whose id is its own claim: only the commitment of
   the CA before it (`ca-commit.pem`) confirms it. `problem` is there when the files together are no fleet's: none is a certificate or
   a key, or they are of two fleets. **Exit 1 when a file is `refused` or there is a `problem`, with the document printed**; 2 for a path that cannot be read,

@@ -320,6 +320,15 @@ nobody has met. Audit verification still reads the history set.
   400 records.
 - **A frame is marked as seen once its signer is known**, or its signature is found bad: one refused for an unknown signer is taken
   when it comes by another path. One read from another connection while the signer's record is being judged waits for that.
+- **A certificate record is a certificate and the CA's endorsement of the node's key pair** (`tls/node_record.rs`, §274).
+  `NodeRecord::parse` then `NodeTls::verify_node_record` is the one reader: the connection, the fold, the owner's publishing and a
+  start all pass there. Without the endorsement a certificate is good for the handshake alone, and it is refused **before** the cap of
+  16 keys, or sixteen forged certificates would push the real key out.
+- **Rank is the first issue** (`first_issued_ms`, OID 67762.3.1), not the serial, for a node's keys and for a client's and a consent
+  key's (`client_cert::Mark`; there the serial breaks the tie between two certificates of one key, which a grade depends on). The CA's
+  issue list (`tls/issue_list.rs`) is what keeps a key's first issue when it is certified again.
+- **`own_newest_issuance` counts only records the CA made for this node.** It read any record under the node's prefix, so a member
+  could date the node's next key a year ahead and have every peer ignore it.
 - **Not trusted is not revoked.** `CoreCtx::is_key_revoked` is the only thing to report as revoked: a key without standing is one
   whose certificate record is not judged yet, as every key is at first contact and after a rotation. A healthy pair counted
   `kv_revoked_key_refused` while the two were read as one.
@@ -683,9 +692,9 @@ inclusion proofs, PRs #77–#82; revocation is now also applied on the consensus
 audit 2026-07-15 pass 3). **Since post-360 plan row Q** revocation reaches *every* verifier
 of a node's key through one answer, `CoreCtx::trusted_keys` (`mycelium-core/src/context.rs`), over
 `CoreCtx::key_standing` (`mycelium-core/src/removal.rs`). Standing comes only from **certificate records**
-(`sys/identity-cert/{node}/{key}`: the CA-issued certificate naming the node by `mycelium://<node>`, issuance in the
-serial): an anchored node trusts exactly its anchored, unrevoked keys; a revocation of P counts only when signed by an
-anchored key issued after P's. Records are keyed `(P, S)`, self-contained, journaled when counted, republished by the
+(`sys/identity-cert/{node}/{key}`: the CA-issued certificate naming the node by `mycelium://<node>`, with the CA's endorsement):
+an anchored node trusts exactly its anchored, unrevoked keys; a revocation of P counts only when signed by an
+anchored key first certified after P. Records are keyed `(P, S)`, self-contained, journaled when counted, republished by the
 owner. The decision record is `docs/design/revocation-authority.md` (rev 3, three design reviews); its limits — the CA
 holder, the secure posture's re-issue-only recovery, legacy certificates — are stated there and in the runbook.
 **The handshake too** (row Q's follow-up, 2.35.0): both sides of a mesh handshake refuse a certificate whose key is

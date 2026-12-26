@@ -65,11 +65,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Breaking: a node that holds a CA's certificate and not its key does not make another CA** (§268), whether `ca_cert_pem` names
   it or it is `ca-cert.pem` in `auto_cert_dir`: it refuses to start. It founded a fleet of its own, and in the second case wrote
   over the certificate.
+- **Breaking: a node's certificate counts only with the fleet CA's endorsement of its key** (`deprecations.md` §274), which
+  `mycelium tls issue --node` writes as a second block of the certificate's file: copy the whole file. §268's steps produce it, and
+  nothing else is asked of an operator. A node given a certificate without it refuses to start; in the fleet such a certificate is
+  counted (`identity_cert_refused`) and gives no trust.
+- **Breaking: a key ranks by when the CA first certified it** (§274), which every certificate now says
+  (`1.3.6.1.4.1.67762.3.1`). It ranked by its certificate's own issue, so certifying an old key again let it revoke the key that had
+  replaced it.
 - **Breaking: a node given a certificate that is not its own refuses to start** (§268): another node's, a CA's, or one `key_pem` is
   not the key of. It ran, and no peer believed what it signed.
 
 ### Added
 
+- **The CA keeps a list of the keys it has certified** (`deprecations.md` §274), `issued.jsonl` beside its key: back it up with it.
+  `mycelium tls show` reads it, and says of a node's certificate whether the CA beside it endorsed the key.
 - **A fleet has an id** (2026-12-26, `deprecations.md` §268): the hash of its first CA's Ed25519 and ML-DSA-65 keys, carried in
   the CA's certificate under `1.3.6.1.4.1.67762.2.2` and kept by a successor. `mycelium tls ca` prints it,
   `GossipAgent::fleet_id` gives a node's, and `tls issue --client` writes it to a public file beside the client's key. Two

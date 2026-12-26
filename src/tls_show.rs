@@ -154,7 +154,7 @@ pub fn show(path: &Path) -> std::io::Result<Vec<Shown>> {
 /// What is wrong with the files taken together, when nothing is wrong with each: there are none, or they are of more than
 /// one fleet. A certificate names its fleet by its issuer.
 pub fn problem(files: &[Shown]) -> Option<String> {
-    if files.iter().all(|f| f.kind == "other") {
+    if files.iter().all(|f| f.kind == "other" || f.kind == "issue_list") {
         return Some("no certificate and no key file here".into());
     }
     let mut fleets: Vec<&str> = files.iter()
