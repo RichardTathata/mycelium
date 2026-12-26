@@ -94,16 +94,7 @@ mod authority_not_in_build_tests {
         let port = crate::test_util::alloc_port();
         let mut cfg = crate::GossipConfig::default();
         cfg.bind_port = port;
-        cfg.authority = Some(crate::config::AuthorityConfig {
-            declarations: "units".into(),
-            unit: "purchaser".into(),
-            journal: "evidence.log".into(),
-            tier: Default::default(),
-            freshness_ms: 120_000,
-            skew_ms: 1_000,
-            entitle_grants: Default::default(),
-            scope: None,
-        });
+        cfg.authority = Some(crate::config::AuthorityConfig::new("units", "purchaser", "evidence.log"));
         let a = crate::GossipAgent::new(crate::NodeId::new("127.0.0.1", port).unwrap(), cfg);
         let e = a.start().await.expect_err("refused").to_string();
         assert!(e.contains("authority") && e.contains("compliance"), "{e}");

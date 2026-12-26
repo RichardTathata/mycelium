@@ -269,7 +269,7 @@ async fn a_kind_whose_every_worker_is_full_sheds_while_a_tap_reads() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a measurement, not a check; its result is recorded in docs/reference/configuration.md"]
 async fn worst_case_chunk_apply_with_an_fsync_wal() {
-    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    use crate::config::{PersistenceConfig, SyncMode};
     use crate::framing::SyncEntry;
     // (entries, value bytes, tombstones, sync mode). The last two are the worst a chunk can hold: the
     // sender's chunk budget counts `key + value + 64` per entry, so ~145 000 tombstones with short
@@ -287,9 +287,12 @@ async fn worst_case_chunk_apply_with_an_fsync_wal() {
         let dir = std::env::temp_dir().join(format!("mycelium-chunk-apply-{px}"));
         let mut cfg = GossipConfig::default();
         cfg.bind_port = px;
-        cfg.persistence = Some(PersistenceConfig {
-            base_path: dir.clone(), sync_mode: mode,
-            snapshot_wal_threshold: 1_000_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse,
+        cfg.persistence = Some({
+            let mut persistence = PersistenceConfig::new(dir.clone());
+            persistence.sync_mode = mode;
+            persistence.snapshot_wal_threshold = 1_000_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
         let x = GossipAgent::new(NodeId::new("127.0.0.1", px).unwrap(), cfg);
         x.start().await.unwrap();

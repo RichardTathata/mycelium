@@ -23,7 +23,7 @@ fn put_req(stage: &str, payload: &[u8]) -> Vec<u8> {
 }
 
 fn token(name: &str, token: &str, scopes: &[&str]) -> GatewayNamedToken {
-    GatewayNamedToken { name: name.into(), token: token.into(), scopes: scopes.iter().map(|s| s.to_string()).collect() }
+    GatewayNamedToken::new(name, token, scopes.iter().map(|s| s.to_string()).collect())
 }
 
 /// Seen failing first with the gate's table returning `None` for every kind: the `mesh:write`-only raw call answered
@@ -44,7 +44,7 @@ async fn a_tuple_put_through_a_raw_route_needs_tuple_write_as_the_spaces_own_rou
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip).unwrap(), cfg));
     let ts = TupleSpace::new(
         Arc::clone(&agent),
-        TupleConfig { namespace: Arc::from("work"), role: TupleRole::Primary, persist: false, ..Default::default() },
+        { let mut tuples = TupleConfig::default(); tuples.namespace = Arc::from("work"); tuples.role = TupleRole::Primary; tuples.persist = false; tuples },
     ).await.unwrap();
     agent.with_http_routes(Arc::clone(&ts).http_router());
     agent.start().await.unwrap();

@@ -315,10 +315,13 @@ let _governor = agent.manage_opacity(
 // Library overrides all vetoes when fill_ratio == 1.0 (channel completely full).
 let has_inflight = Arc::new(AtomicBool::new(false));
 let inflight = has_inflight.clone();
+let mut hint = OpacityHint::default();
+hint.threshold = 0.80;
+hint.hysteresis = 0.25;
 let _governor = agent.manage_opacity_gated(
     signal_kind::BOUNDARY_OPAQUE,
     SignalScope::Group("nlp"),
-    OpacityHint { threshold: 0.80, hysteresis: 0.25, ..Default::default() },
+    hint,
     move |state| {
         // Veto transition if we have in-flight work, unless fill is above 90%
         state.fill_ratio >= 0.9 || !inflight.load(Ordering::Relaxed)

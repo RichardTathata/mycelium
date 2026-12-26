@@ -264,12 +264,9 @@ fn build_provider(
             "ollama",
             ollama_model,
         ));
-        let profile = ModelProfile {
-            model: MODEL.to_string(),
-            ctx_window: Some(8192),
-            family: Some("llama".into()),
-            extra: Vec::new(),
-        };
+        let mut profile = ModelProfile::new(MODEL.to_string());
+        profile.ctx_window = Some(8192);
+        profile.family = Some("llama".into());
         let template = PromptTemplate {
             system: String::new(), // governed SYSTEM lives in the deployed Ollama model
             user_template: "{{input}}".into(),
@@ -420,12 +417,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _librarian_role = spawn_librarian(
         Arc::clone(&librarian.agent),
         Arc::clone(&library) as Arc<_>,
-        LibrarianConfig {
-            manifest_path: lib_dir.join(MANIFEST_FILE),
-            publisher: publisher_pub,
-            sync_interval: Duration::from_millis(500),
-            manifest_source: None,
-        },
+        LibrarianConfig::new(lib_dir.join(MANIFEST_FILE), publisher_pub, Duration::from_millis(500)),
     );
     println!("[librarian] up — manifest → catalogue sync running");
 

@@ -11,6 +11,8 @@ All notable changes to this crate. It versions **independently** of the Mycelium
 A MINOR (0.13.0): new API and a change in what `anchor()` seals. Requires `mycelium` 2.45.0 or later
 (`canonical_json`).
 
+- **`RouterConfig` and `ModelProfile` are `#[non_exhaustive]`** (`deprecations.md` §266). **Source break** for a struct
+  literal, `..Default::default()` included: start from `RouterConfig::default()` or `ModelProfile::new(model)` and assign.
 - **The trace anchor hashes the records as stored and names its form; `verify_anchor` checks it** (mycelium #933,
   `deprecations.md` §248). `TraceRecorder::anchor` hashed `serde_json`'s rendering of each parsed event, which changed
   in serde_json 1.0.157 (§201). It now hashes `trace_digest(agent, run_id)` — each record's KV

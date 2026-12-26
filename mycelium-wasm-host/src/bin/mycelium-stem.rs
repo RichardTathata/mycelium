@@ -150,15 +150,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The decision trace (plan I5): off unless asked for; written as `decisions.jsonl` beside its
     // counters on shutdown, so a reader knows what the trace is missing.
     let sink = trace_dir.as_ref().map(|_| Arc::new(mycelium::decision::DecisionSink::default()));
-    let opts = StemOptions {
-        source,
-        tick: Duration::from_millis(tick_ms.max(50)),
-        self_elect_p: self_elect.clamp(0.0, 1.0),
-        trace: sink.clone(),
-        stage_dir: stage_dir.as_ref().map(std::path::PathBuf::from),
-        max_stage_bytes: mycelium_wasm_host::DEFAULT_MAX_STAGE_BYTES,
-        ..StemOptions::default()
-    };
+    let mut opts = StemOptions::default();
+    opts.source = source;
+    opts.tick = Duration::from_millis(tick_ms.max(50));
+    opts.self_elect_p = self_elect.clamp(0.0, 1.0);
+    opts.trace = sink.clone();
+    opts.stage_dir = stage_dir.as_ref().map(std::path::PathBuf::from);
+    opts.max_stage_bytes = mycelium_wasm_host::DEFAULT_MAX_STAGE_BYTES;
 
     // The librarian's publisher key, parsed once: the librarian owns it, and (A3) the gateway
     // publish route refuses entries under it, since the librarian's manifest would tombstone them.
@@ -256,7 +254,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Some(spawn_librarian(
                         Arc::clone(&agent),
                         staged as Arc<_>,
-                        LibrarianConfig { manifest_path: manifest.into(), publisher, sync_interval: Duration::from_secs(5), manifest_source: Some(manifest_store) },
+                        {
+                            let mut librarian = LibrarianConfig::new(manifest, publisher, Duration::from_secs(5));
+                            librarian.manifest_source = Some(manifest_store);
+                            librarian
+                        },
                     ))
                 }
                 #[cfg(not(feature = "object_store"))]
@@ -277,7 +279,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(spawn_librarian(
                     Arc::clone(&agent),
                     Arc::new(FsLibrarySource::open(dir)?) as Arc<_>,
-                    LibrarianConfig { manifest_path: manifest.into(), publisher, sync_interval: Duration::from_secs(5), manifest_source: manifest_store },
+                    { let mut librarian = LibrarianConfig::new(manifest, publisher, Duration::from_secs(5)); librarian.manifest_source = manifest_store; librarian },
                 ))
             }
             (Some(_), None) => return Err("--librarian needs --library".into()),

@@ -17,11 +17,12 @@ use mycelium_wiki::{GitStore, GitStoreConfig, Predicate, Section, SectionId, Wik
 
 fn store() -> (tempfile::TempDir, GitStore) {
     let dir = tempfile::tempdir().unwrap();
-    let s = GitStore::open(GitStoreConfig {
-        dir: dir.path().to_path_buf(),
-        subdir: "councils/testville".into(),
-        message_prefix: "wiki(testville)".into(),
-        ..Default::default()
+    let s = GitStore::open({
+        let mut store_cfg = GitStoreConfig::default();
+        store_cfg.dir = dir.path().to_path_buf();
+        store_cfg.subdir = "councils/testville".into();
+        store_cfg.message_prefix = "wiki(testville)".into();
+        store_cfg
     })
     .unwrap();
     (dir, s)
@@ -250,7 +251,7 @@ fn concurrent_idempotent_appends_deliver_every_edit_exactly_once() {
     // edit lands exactly once.
     let dir = tempfile::tempdir().unwrap();
     let s = Arc::new(
-        GitStore::open(GitStoreConfig { dir: dir.path().to_path_buf(), ..Default::default() }).unwrap(),
+        GitStore::open({ let mut store_cfg = GitStoreConfig::default(); store_cfg.dir = dir.path().to_path_buf(); store_cfg }).unwrap(),
     );
     s.write_page("p", &[sec("c", "Log", "", &[])], &BTreeMap::new()).unwrap();
 
@@ -300,7 +301,7 @@ fn two_store_instances_race_the_ref_cas_not_each_other() {
     // elect exactly one; the loser re-reads, sees moved content, and Conflicts.
     let dir = tempfile::tempdir().unwrap();
     let mk = || {
-        GitStore::open(GitStoreConfig { dir: dir.path().to_path_buf(), ..Default::default() }).unwrap()
+        GitStore::open({ let mut store_cfg = GitStoreConfig::default(); store_cfg.dir = dir.path().to_path_buf(); store_cfg }).unwrap()
     };
     let a = mk();
     let b = mk();
@@ -406,11 +407,12 @@ fn gate_script(dir: &Path) -> Vec<String> {
 fn the_write_gate_refuses_before_commit_and_leaves_no_residue() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
-    let s = GitStore::open(GitStoreConfig {
-        dir: repo.clone(),
-        subdir: "councils/testville".into(),
-        validate_cmd: Some(gate_script(tmp.path())),
-        ..Default::default()
+    let s = GitStore::open({
+        let mut store_cfg = GitStoreConfig::default();
+        store_cfg.dir = repo.clone();
+        store_cfg.subdir = "councils/testville".into();
+        store_cfg.validate_cmd = Some(gate_script(tmp.path()));
+        store_cfg
     })
     .unwrap();
 
@@ -509,10 +511,7 @@ fn a_gate_refusal_refuses_the_whole_batch_atomically() {
     // with one invalid page must not land a partial meeting (the deployment's crash invariant).
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
-    let s = GitStore::open(GitStoreConfig {
-        validate_cmd: Some(gate_script(tmp.path())),
-        ..GitStoreConfig::for_group(&repo, "testville")
-    })
+    let s = GitStore::open({ let mut store_cfg = GitStoreConfig::for_group(&repo, "testville"); store_cfg.validate_cmd = Some(gate_script(tmp.path())); store_cfg })
     .unwrap();
 
     let mut batch = meeting_batch();
@@ -729,10 +728,7 @@ fn a_custom_page_format_plugs_in_end_to_end() {
 
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
-    let s = GitStore::open(GitStoreConfig {
-        format: std::sync::Arc::new(JsonFormat),
-        ..GitStoreConfig::for_group(&repo, "testville")
-    })
+    let s = GitStore::open({ let mut store_cfg = GitStoreConfig::for_group(&repo, "testville"); store_cfg.format = std::sync::Arc::new(JsonFormat); store_cfg })
     .unwrap();
 
     let a = sec("s-a", "Symptoms", "gateway 503s", &[("node", "e_rl_rk")]);
@@ -799,11 +795,12 @@ fn concurrent_erase_and_batch_write_serialise_through_the_ref_cas() {
     // or an absent one, and the final head agrees with what the store serves.
     let dir = tempfile::tempdir().unwrap();
     let open = || {
-        GitStore::open(GitStoreConfig {
-            dir: dir.path().to_path_buf(),
-            subdir: "councils/testville".into(),
-            message_prefix: "wiki(testville)".into(),
-            ..Default::default()
+        GitStore::open({
+            let mut store_cfg = GitStoreConfig::default();
+            store_cfg.dir = dir.path().to_path_buf();
+            store_cfg.subdir = "councils/testville".into();
+            store_cfg.message_prefix = "wiki(testville)".into();
+            store_cfg
         })
         .unwrap()
     };
@@ -852,26 +849,28 @@ fn concurrent_erase_and_batch_write_serialise_through_the_ref_cas() {
 // store must tell them apart.
 
 fn fenced(dir: &Path, expected: &str, author: &str) -> GitStore {
-    GitStore::open(GitStoreConfig {
-        dir: dir.to_path_buf(),
-        subdir: "councils/testville".into(),
-        message_prefix: "wiki(testville)".into(),
-        author_name: author.into(),
-        mandate: Some(mycelium_wiki::mandate_fence::MandateFence {
+    GitStore::open({
+        let mut store_cfg = GitStoreConfig::default();
+        store_cfg.dir = dir.to_path_buf();
+        store_cfg.subdir = "councils/testville".into();
+        store_cfg.message_prefix = "wiki(testville)".into();
+        store_cfg.author_name = author.into();
+        store_cfg.mandate = Some(mycelium_wiki::mandate_fence::MandateFence {
             refname: "refs/mycelium/mandate/testville".into(),
             expected: expected.into(),
-        }),
-        ..Default::default()
+        });
+        store_cfg
     })
     .unwrap()
 }
 
 fn plain_store(dir: &Path) -> GitStore {
-    GitStore::open(GitStoreConfig {
-        dir: dir.to_path_buf(),
-        subdir: "councils/testville".into(),
-        message_prefix: "wiki(testville)".into(),
-        ..Default::default()
+    GitStore::open({
+        let mut store_cfg = GitStoreConfig::default();
+        store_cfg.dir = dir.to_path_buf();
+        store_cfg.subdir = "councils/testville".into();
+        store_cfg.message_prefix = "wiki(testville)".into();
+        store_cfg
     })
     .unwrap()
 }
@@ -1144,7 +1143,7 @@ fn a_page_retired_by_one_group_stays_retired_after_a_concurrent_publish() {
 fn whole_tree_history() -> (tempfile::TempDir, GitStore) {
     let tmp = tempfile::tempdir().unwrap();
     let remote = bare_origin(tmp.path());
-    let whole = |d: std::path::PathBuf| GitStoreConfig { dir: d, subdir: String::new(), ..Default::default() }
+    let whole = |d: std::path::PathBuf| { let mut store_cfg = GitStoreConfig::default(); store_cfg.dir = d; store_cfg.subdir = String::new(); store_cfg }
         .with_remote(&remote);
     let a = GitStore::open(whole(tmp.path().join("a"))).unwrap();
     a.write_page("notice", &[sec("s-n", "Notice", "closed monday", &[])], &BTreeMap::new()).unwrap();

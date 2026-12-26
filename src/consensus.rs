@@ -70,7 +70,11 @@ use tokio::{
 /// Use [`ConsensusConfig::default`] and override only what you need. When
 /// `quorum_size` is 0, the library computes majority from the live group
 /// membership or peer count at proposal time.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `ConsensusConfig::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ConsensusConfig {
     /// Minimum number of distinct voters needed to commit.
     ///
@@ -6259,12 +6263,11 @@ mod topology_tests {
     #[test]
     fn evaluate_gate_soft_always_passes() {
         let voters: AHashMap<NodeId, Option<LocalityPath>> = AHashMap::new();
-        let policy = GroupTopologyPolicy {
-            prefer_shared_depth: 0,
-            spread_depth:        Some(1),
-            spread_min_distinct: 3,
-            enforcement:         TopologyEnforcement::Soft,
-        };
+        let mut policy = GroupTopologyPolicy::default();
+        policy.prefer_shared_depth = 0;
+        policy.spread_depth = Some(1);
+        policy.spread_min_distinct = 3;
+        policy.enforcement = TopologyEnforcement::Soft;
         let (passes, _) = evaluate_topology_gate(&voters, &policy);
         assert!(passes, "Soft enforcement must never block");
     }
@@ -6274,12 +6277,11 @@ mod topology_tests {
         let mut voters: AHashMap<NodeId, Option<LocalityPath>> = AHashMap::new();
         voters.insert(nid(1), Some(loc(&["eu", "az1"])));
         voters.insert(nid(2), Some(loc(&["eu", "az1"])));
-        let policy = GroupTopologyPolicy {
-            prefer_shared_depth: 0,
-            spread_depth:        Some(1),
-            spread_min_distinct: 2,
-            enforcement:         TopologyEnforcement::Hard,
-        };
+        let mut policy = GroupTopologyPolicy::default();
+        policy.prefer_shared_depth = 0;
+        policy.spread_depth = Some(1);
+        policy.spread_min_distinct = 2;
+        policy.enforcement = TopologyEnforcement::Hard;
         let (passes, distinct) = evaluate_topology_gate(&voters, &policy);
         assert!(!passes, "two voters in the same AZ must fail spread_min_distinct=2");
         assert_eq!(distinct, 1);
@@ -6296,12 +6298,11 @@ mod topology_tests {
         // GossipConfig::validate, but if it somehow appears at runtime (hot-reload
         // bug), the gate falls through to pass rather than stall production.
         let voters: AHashMap<NodeId, Option<LocalityPath>> = AHashMap::new();
-        let policy = GroupTopologyPolicy {
-            prefer_shared_depth: 0,
-            spread_depth:        None,
-            spread_min_distinct: 2,
-            enforcement:         TopologyEnforcement::Hard,
-        };
+        let mut policy = GroupTopologyPolicy::default();
+        policy.prefer_shared_depth = 0;
+        policy.spread_depth = None;
+        policy.spread_min_distinct = 2;
+        policy.enforcement = TopologyEnforcement::Hard;
         let (passes, _) = evaluate_topology_gate(&voters, &policy);
         assert!(passes);
     }
@@ -6313,12 +6314,11 @@ mod topology_tests {
         voters.insert(nid(1), Some(loc(&["eu"])));
         voters.insert(nid(2), None);
         voters.insert(nid(3), None);
-        let policy = GroupTopologyPolicy {
-            prefer_shared_depth: 0,
-            spread_depth:        Some(0),
-            spread_min_distinct: 2,
-            enforcement:         TopologyEnforcement::Hard,
-        };
+        let mut policy = GroupTopologyPolicy::default();
+        policy.prefer_shared_depth = 0;
+        policy.spread_depth = Some(0);
+        policy.spread_min_distinct = 2;
+        policy.enforcement = TopologyEnforcement::Hard;
         let (passes, distinct) = evaluate_topology_gate(&voters, &policy);
         assert!(!passes);
         assert_eq!(distinct, 1, "only the EU voter contributes diversity; the two legacy votes do not");

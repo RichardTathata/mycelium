@@ -1519,7 +1519,11 @@ pub struct OpacityHandle {
 ///
 /// All fields have documented defaults; use [`OpacityHint::default()`] and override
 /// only what you need.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `OpacityHint::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct OpacityHint {
     /// Suggested threshold at which `BOUNDARY_OPAQUE` should be emitted (0.0–1.0).
     ///

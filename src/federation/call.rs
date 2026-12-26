@@ -75,7 +75,11 @@ pub struct FederatedCaller {
 }
 
 /// What the **receiving** domain will accept, independent of what a credential claims.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `CallPolicy::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CallPolicy {
     /// The longest validity window this domain honours, however long the credential claims.
     pub max_lifetime: Duration,

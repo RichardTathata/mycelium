@@ -76,13 +76,7 @@ async fn gateway_kv_writes_stay_prompt_across_a_peer_restart() {
 
     let mut ca = cfg(pa, vec![id(pb), id(pc)]);
     ca.http_port = Some(http);
-    ca.persistence = Some(PersistenceConfig {
-        base_path: dir.clone(),
-        sync_mode: SyncMode::Flush,
-        snapshot_wal_threshold: 10_000,
-        snapshot_interval_secs: 300,
-        on_unreadable: Default::default(),
-    });
+    ca.persistence = Some({ let mut persistence = PersistenceConfig::new(dir.clone()); persistence.sync_mode = SyncMode::Flush; persistence });
     let a = Arc::new(GossipAgent::new(id(pa), ca));
     let b = Arc::new(GossipAgent::new(id(pb), cfg(pb, vec![id(pa), id(pc)])));
     let c = Arc::new(GossipAgent::new(id(pc), cfg(pc, vec![id(pa), id(pb)])));

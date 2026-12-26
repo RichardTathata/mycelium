@@ -65,17 +65,10 @@ fn the_gateway_guarantees_read_not_in_build() {
 #[tokio::test]
 async fn a_credential_binding_refuses_the_start_and_reads_not_in_build() {
     let mut cfg = GossipConfig::default();
-    cfg.egress_credentials = vec![mycelium::CredentialBinding {
-        name: "model".into(),
-        host: "api.example.com".into(),
-        path_prefix: None,
-        form: mycelium::CredentialForm::Bearer,
-        header: None,
-        username: None,
-        value_env: Some("MYCELIUM_ROW_L_GATEWAY_FREE".into()),
-        value_file: None,
-        allow_plaintext: false,
-        port: None,
+    cfg.egress_credentials = vec![{
+        let mut binding = mycelium::CredentialBinding::new("model", "api.example.com", mycelium::CredentialForm::Bearer);
+        binding.value_env = Some("MYCELIUM_ROW_L_GATEWAY_FREE".into());
+        binding
     }];
     let e = node(cfg.clone()).guarantee_report();
     let entry = e.entries.iter().find(|e| e.id == "egress.credentials").expect("registered");

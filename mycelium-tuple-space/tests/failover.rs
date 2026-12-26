@@ -58,15 +58,14 @@ async fn wait_peered(agents: &[&Arc<GossipAgent>]) {
 }
 
 fn ts_cfg(ns: &str, role: TupleRole) -> TupleConfig {
-    TupleConfig {
-        namespace: Arc::from(ns),
-        role,
-        // Fast evaporation so the failure detector fires within test budget:
-        // promotion latency ≈ 3 × cap_refresh.
-        cap_refresh: Duration::from_millis(300),
-        heartbeat_interval: Duration::from_millis(200),
-        ..Default::default()
-    }
+    let mut tuples = TupleConfig::default();
+    tuples.namespace = Arc::from(ns);
+    tuples.role = role;
+    // Fast evaporation so the failure detector fires within test budget:
+    // promotion latency ≈ 3 × cap_refresh.
+    tuples.cap_refresh = Duration::from_millis(300);
+    tuples.heartbeat_interval = Duration::from_millis(200);
+    tuples
 }
 
 /// Primary + secondary + client: items put through the primary survive its

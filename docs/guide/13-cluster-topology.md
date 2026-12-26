@@ -435,13 +435,9 @@ joining nodes learn from a seed that has not yet converged. Give seeds
 persistence (`SyncMode::Flush`) to eliminate this window:
 
 ```rust
-seed_config.persistence = Some(PersistenceConfig {
-    base_path:              "/data/mycelium".into(),   // {base_path}/{node_id}/kv/
-    sync_mode:              SyncMode::Flush,
-    snapshot_wal_threshold: 10_000,
-    snapshot_interval_secs: 300,
-    on_unreadable:          Default::default(),   // "refuse" (2.20.0; the struct has no Default)
-});
+let mut persistence = PersistenceConfig::new("/data/mycelium");   // {base_path}/{node_id}/kv/
+persistence.sync_mode = SyncMode::Flush;
+seed_config.persistence = Some(persistence);
 ```
 
 ---

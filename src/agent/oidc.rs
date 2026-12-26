@@ -790,7 +790,7 @@ mod tests {
         let hop = spawn_redirector(302, format!("http://127.0.0.1:{denied}/jwks")).await;
         let mut c = cfg();
         c.jwks_uri = Some(format!("http://localhost:{hop}/jwks"));
-        let v = OidcVerifier::new(c, crate::config::EgressPolicy { allow_hosts: vec!["localhost".into()] });
+        let v = OidcVerifier::new(c, { let mut egress = crate::config::EgressPolicy::default(); egress.allow_hosts = vec!["localhost".into()]; egress });
         assert!(v.fetch_keys().await.is_err(), "a denied host is a failed fetch, not a withdrawal");
         assert_eq!(hits.load(Ordering::SeqCst), 0, "the denied host is never contacted");
     }
@@ -807,7 +807,9 @@ mod tests {
     }
 
     fn open_egress() -> crate::config::EgressPolicy {
-        crate::config::EgressPolicy { allow_hosts: Vec::new() }
+        let mut egress = crate::config::EgressPolicy::default();
+        egress.allow_hosts = Vec::new();
+        egress
     }
 
     /// **A JWKS past its bound is a failed fetch** (#760's review, L1). The fixture's keys after 1 MiB of padding are not

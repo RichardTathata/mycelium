@@ -217,6 +217,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cert_dir);
     }
 
+    /// A node serving the edge under `opts`, with one published field its own board can hold: `domain.json`'s
+    /// `Cache-Control` and node count, and `agent-facts.json`'s, with the `ttl` the signed document states.
+    async fn served_under(opts: FactsOptions) -> ((String, usize), (String, u64)) {
+        let (gossip_port, http_port) = (alloc_port(), alloc_port());
+        let id = NodeId::new("127.0.0.1", gossip_port).unwrap();
+        let cert_dir = std::env::temp_dir().join(format!("myc-af-ttl-{gossip_port}"));
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = gossip_port;
+        cfg.http_port = Some(http_port);
+        cfg.tls = Some({
+            let mut tls = mycelium::config::TlsConfig::default();
+            tls.auto_cert_dir = cert_dir.clone();
+            tls
+        });
+        let agent = Arc::new(GossipAgent::new(id, cfg));
+        mount_agent_facts(&agent, opts);
+        agent.start().await.unwrap();
+        crate::try_publish_field(&agent, "status", serde_json::json!("ready")).unwrap();
+        let mut held = false;
+        for _ in 0..200 {
+            held = !crate::domain_facts(&agent, 60_000).is_empty();
+            if held {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(held, "the node's own view holds the field, so a board without it dropped it for its age");
+        tokio::time::sleep(Duration::from_millis(20)).await; // the field is some milliseconds old, as any served one is
+
+        let client = reqwest::Client::builder().timeout(Duration::from_secs(2)).build().unwrap();
+        let get = async |path: &str| {
+            for _ in 0..100 {
+                if let Ok(r) = client.get(format!("http://127.0.0.1:{http_port}{path}")).send().await
+                    && r.status() == 200
+                {
+                    let cache = r.headers()["cache-control"].to_str().unwrap().to_string();
+                    return (cache, r.json::<serde_json::Value>().await.unwrap());
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("{path} did not answer");
+        };
+        let (board_cache, board) = get(DOMAIN_FACTS_PATH).await;
+        let (facts_cache, facts) = get(AGENT_FACTS_PATH).await;
+        let ttl = facts["document"]["ttl"].as_u64().unwrap_or_else(|| panic!("a ttl in {facts}"));
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        ((board_cache, board["nodes"].as_array().unwrap().len()), (facts_cache, ttl))
+    }
+
+    /// The options as `default()` gives them serve a board that holds what the fleet publishes.
+    #[tokio::test]
+    async fn the_default_options_serve_a_board_with_its_fields() {
+        let (board, facts) = served_under(FactsOptions::default()).await;
+        assert_eq!(board, ("public, max-age=300".to_string(), 1), "the domain board");
+        assert_eq!(facts, ("public, max-age=300".to_string(), 300), "the node's document");
+    }
+
+    /// **`ttl_secs = 0`, when an operator writes it, is an empty board**: every field is older than nothing. It was the
+    /// default until 3.0.0 (`deprecations.md` §266).
+    #[tokio::test]
+    async fn a_zero_ttl_serves_an_empty_board() {
+        let (board, facts) = served_under(FactsOptions { ttl_secs: 0, ..Default::default() }).await;
+        assert_eq!(board, ("public, max-age=0".to_string(), 0), "the domain board");
+        assert_eq!(facts, ("public, max-age=0".to_string(), 0), "the node's document");
+    }
+
     /// **A document that cannot be signed answers `503` and says why** (#1104): a `ttl_secs` of 2^53 or more has no RFC
     /// 8785 form. The domain board, which signs nothing, still answers.
     #[tokio::test]

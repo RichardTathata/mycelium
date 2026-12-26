@@ -38,7 +38,7 @@ async fn main() {
     agent.start().await.unwrap();
     let bb = Blackboard::new(
         Arc::clone(&agent),
-        BoardConfig { namespace: Arc::from("microgrid"), role: BoardRole::Primary, ..Default::default() },
+        { let mut board = BoardConfig::default(); board.namespace = Arc::from("microgrid"); board.role = BoardRole::Primary; board },
     )
     .await
     .unwrap();

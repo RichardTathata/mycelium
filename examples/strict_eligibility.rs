@@ -215,11 +215,9 @@ fn show(name: &str, e: &StrictEligibility) {
 
 fn main() {
     println!("\x1b[1mStrict eligibility — a food co-op's rotating coordinator\x1b[0m");
-    let rules = IncumbencyRules {
-        max_consecutive_terms: Some(2),
-        max_cumulative_ms: Some(3 * TERM),
-        ..IncumbencyRules::default()
-    };
+    let mut rules = IncumbencyRules::default();
+    rules.max_consecutive_terms = Some(2);
+    rules.max_cumulative_ms = Some(3 * TERM);
     let now = 7 * TERM; // the start of term 7: who may coordinate it?
     note("the members' rules: nobody coordinates for more than two terms in a row, or three in all");
     note("terms 1–6: amara · bea · bea · chidi · dana · dana — term 7 is being filled");

@@ -66,13 +66,11 @@ fn attrs(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 /// Build a wiki over a shared store dir on an already-started agent.
 async fn wiki_on(agent: &Arc<GossipAgent>, dir: &std::path::Path, role: WikiRole) -> Arc<Wiki<FsStore>> {
     let store = Arc::new(FsStore::open(dir, "ops").unwrap());
-    let wcfg = WikiConfig {
-        group: "ops".into(),
-        role,
-        cap_refresh: Duration::from_millis(400),
-        drain_interval: Duration::from_millis(150),
-        lint_interval: Duration::from_millis(300),
-    };
+    let mut wcfg = WikiConfig::new("ops");
+    wcfg.role = role;
+    wcfg.cap_refresh = Duration::from_millis(400);
+    wcfg.drain_interval = Duration::from_millis(150);
+    wcfg.lint_interval = Duration::from_millis(300);
     Wiki::new(Arc::clone(agent), wcfg, store).await
 }
 

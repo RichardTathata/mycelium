@@ -56,22 +56,17 @@ fn secret_file(tag: &str, contents: &str) -> std::path::PathBuf {
 /// A binding to `host`; a loopback host is pinned to `port` (row L's review, finding 3: a loopback
 /// binding must name its port).
 fn binding_at(name: &str, host: &str, port: u16, form: CredentialForm, file: &std::path::Path) -> CredentialBinding {
-    CredentialBinding { port: Some(port), ..binding(name, host, form, file) }
+    let mut binding = binding(name, host, form, file);
+    binding.port = Some(port);
+    binding
 }
 
 fn binding(name: &str, host: &str, form: CredentialForm, file: &std::path::Path) -> CredentialBinding {
-    CredentialBinding {
-        port: None,
-        name: name.into(),
-        host: host.into(),
-        path_prefix: None,
-        form,
-        header: (form == CredentialForm::Header).then(|| "x-api-key".to_string()),
-        username: (form == CredentialForm::Basic).then(|| "svc".to_string()),
-        value_env: None,
-        value_file: Some(file.to_path_buf()),
-        allow_plaintext: false,
-    }
+    let mut binding = CredentialBinding::new(name, host, form);
+    binding.header = (form == CredentialForm::Header).then(|| "x-api-key".to_string());
+    binding.username = (form == CredentialForm::Basic).then(|| "svc".to_string());
+    binding.value_file = Some(file.to_path_buf());
+    binding
 }
 
 fn gate(bindings: &[CredentialBinding]) -> EgressCredentials {
@@ -213,7 +208,7 @@ async fn send_once_attaches_at_the_bound_host_and_follows_no_redirect() {
     assert!(matches!(e, CredentialError::NotAuthorised { .. }), "{e}");
     assert!(at_target.lock().unwrap().is_empty());
     // The node's allow-list first.
-    let strict = EgressCredentials::load(&[], &EgressPolicy { allow_hosts: vec!["only.example".into()] }).unwrap();
+    let strict = EgressCredentials::load(&[], &{ let mut egress = EgressPolicy::default(); egress.allow_hosts = vec!["only.example".into()]; egress }).unwrap();
     let e = strict.send_once(get(format!("http://localhost:{target}/"), "x", "y")).await.expect_err("denied");
     assert!(matches!(e, CredentialError::EgressDenied { .. }), "{e}");
     assert!(at_target.lock().unwrap().is_empty());
@@ -326,7 +321,8 @@ async fn a_300_is_not_followed() {
 #[tokio::test]
 async fn the_allow_list_still_gates_the_first_url_and_every_hop() {
     let f = secret_file("allow", SECRET);
-    let egress = EgressPolicy { allow_hosts: vec!["localhost".into()] };
+    let mut egress = EgressPolicy::default();
+    egress.allow_hosts = vec!["localhost".into()];
     let (target, at_target) = recorder(None).await;
     let (hop, _) = recorder(Some(format!("http://127.0.0.1:{target}/"))).await;
     let g = EgressCredentials::load(&[binding_at("model", "localhost", hop, CredentialForm::Bearer, &f)], &egress).unwrap();

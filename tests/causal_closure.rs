@@ -92,7 +92,7 @@ async fn a_closure_over_three_nodes_names_every_dependent_record_and_no_independ
     let ran_b = Arc::new(AtomicUsize::new(0));
     let ran_c = Arc::new(AtomicUsize::new(0));
     // B's decision sink is saturated at one record, so its own decisions past the first are dropped and counted.
-    let sink_b = Arc::new(DecisionSink::new(SinkConfig { max_records: 1, ..SinkConfig::default() }));
+    let sink_b = Arc::new(DecisionSink::new({ let mut bounds = SinkConfig::default(); bounds.max_records = 1; bounds }));
     let a = node("a", ga, Some(ha), &[], None, None).await;
     let b = node("b", gb, None, &[ga], Some(Arc::clone(&ran_b)), Some(Arc::clone(&sink_b))).await;
     let c = node("c", gc, Some(hc), &[ga], Some(Arc::clone(&ran_c)), None).await;

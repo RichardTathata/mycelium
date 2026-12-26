@@ -1666,7 +1666,7 @@ mod tests {
         cfg.http_port = Some(crate::test_util::alloc_port());
         let r = agent(cfg.clone()).guarantee_report();
         assert_eq!(state(&r, "gw.token_tables"), "not_configured");
-        cfg.gateway_named_tokens = vec![crate::GatewayNamedToken { name: "ops".into(), token: "t".into(), scopes: vec!["*".into()] }];
+        cfg.gateway_named_tokens = vec![crate::GatewayNamedToken::new("ops", "t", vec!["*".into()])];
         let r = agent(cfg).guarantee_report();
         assert_eq!(state(&r, "gw.token_tables"), "enforced");
         assert_eq!(state(&r, "gw.not_open"), "enforced", "a token table closes the gateway");
@@ -1708,7 +1708,12 @@ mod tests {
         assert_eq!(state(&r, "persist.sync_mode"), "not_applicable");
         assert_eq!(state(&r, "at_rest.cipher"), "not_applicable");
         let mut cfg = GossipConfig::default();
-        cfg.persistence = Some(crate::config::PersistenceConfig { on_unreadable: Default::default(), base_path: std::env::temp_dir().join(format!("g-{}", crate::test_util::alloc_port())), sync_mode: crate::config::SyncMode::Async, snapshot_wal_threshold: 1_000_000, snapshot_interval_secs: 3_600 });
+        cfg.persistence = Some({
+            let mut persistence = crate::config::PersistenceConfig::new(std::env::temp_dir().join(format!("g-{}", crate::test_util::alloc_port())));
+            persistence.snapshot_wal_threshold = 1_000_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
+        });
         let r = agent(cfg).guarantee_report();
         assert_eq!(state(&r, "persist.configured"), "enforced");
         assert_eq!(state(&r, "persist.sync_mode"), "not_configured", "the default sync mode is async");
@@ -2168,7 +2173,12 @@ mod tests {
             cfg.bind_port = port;
             cfg.http_port = Some(crate::test_util::alloc_port());
             cfg.profile = Some("secure-single-domain".into());
-            cfg.persistence = Some(PersistenceConfig { base_path: base.join(format!("{mode:?}")), sync_mode: mode, snapshot_wal_threshold: 10, snapshot_interval_secs: 300, on_unreadable: Default::default() });
+            cfg.persistence = Some({
+                let mut persistence = PersistenceConfig::new(base.join(format!("{mode:?}")));
+                persistence.sync_mode = mode;
+                persistence.snapshot_wal_threshold = 10;
+                persistence
+            });
             GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg)
         };
         let os = start_under(SyncMode::Os);
@@ -2247,7 +2257,12 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let tmp = std::env::temp_dir().join(format!("mycelium-gcat-{}", std::process::id()));
         let mut persisted = GossipConfig::default();
-        persisted.persistence = Some(crate::config::PersistenceConfig { base_path: tmp.clone(), sync_mode: crate::config::SyncMode::Flush, snapshot_wal_threshold: 10, snapshot_interval_secs: 300, on_unreadable: Default::default() });
+        persisted.persistence = Some({
+            let mut persistence = crate::config::PersistenceConfig::new(tmp.clone());
+            persistence.sync_mode = crate::config::SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 10;
+            persistence
+        });
         persisted.egress.allow_hosts = vec!["api.example".into()];
         let mut dev = GossipConfig::default();
         dev.profile = Some("dev".into());

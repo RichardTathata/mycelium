@@ -41,12 +41,13 @@ async fn main() {
     agent.start().await.unwrap();
     let ts = TupleSpace::new(
         Arc::clone(&agent),
-        TupleConfig {
-            namespace: Arc::from("admission"),
-            role: TupleRole::Primary,
-            high_watermark: WATERMARK,
-            backpressure_mode: BackpressureMode::Raise,
-            ..Default::default()
+        {
+            let mut tuples = TupleConfig::default();
+            tuples.namespace = Arc::from("admission");
+            tuples.role = TupleRole::Primary;
+            tuples.high_watermark = WATERMARK;
+            tuples.backpressure_mode = BackpressureMode::Raise;
+            tuples
         },
     )
     .await

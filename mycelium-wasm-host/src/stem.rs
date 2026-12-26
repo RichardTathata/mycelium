@@ -63,7 +63,11 @@ pub enum StemSource {
 }
 
 /// How a stem node runs.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `StemOptions::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct StemOptions {
     pub source:             StemSource,
     /// The provisioner's tick.
@@ -965,9 +969,12 @@ mod tests {
     /// host's default stands. Planted: with the wiring removed the first assertion fails.
     #[test]
     fn hosts_call_deadline_ms_reaches_the_stems_wasm_host() {
-        let h = mycelium::HostsDecl { call_deadline_ms: Some(250), ..Default::default() };
+        let mut h = mycelium::HostsDecl::default();
+        h.call_deadline_ms = Some(250);
         assert_eq!(wasm_host_for(&h).unwrap().call_deadline(), Some(Duration::from_millis(250)));
-        let fuelled = mycelium::HostsDecl { call_deadline_ms: Some(250), fuel_per_call: Some(10), ..Default::default() };
+        let mut fuelled = mycelium::HostsDecl::default();
+        fuelled.call_deadline_ms = Some(250);
+        fuelled.fuel_per_call = Some(10);
         let host = wasm_host_for(&fuelled).unwrap();
         assert!(host.is_metered());
         assert_eq!(host.call_deadline(), Some(Duration::from_millis(250)));
@@ -978,7 +985,8 @@ mod tests {
     /// install by and the provisioner elects against; absent, the host's 256 MiB stands.
     #[test]
     fn hosts_memory_limit_bytes_reaches_the_stems_wasm_host() {
-        let h = mycelium::HostsDecl { memory_limit_bytes: Some(32 << 20), ..Default::default() };
+        let mut h = mycelium::HostsDecl::default();
+        h.memory_limit_bytes = Some(32 << 20);
         assert_eq!(wasm_host_for(&h).unwrap().memory_cap(), 32 << 20);
         assert_eq!(wasm_host_for(&mycelium::HostsDecl::default()).unwrap().memory_cap(), crate::host::DEFAULT_MEMORY_LIMIT_BYTES as u64);
     }
@@ -1074,11 +1082,11 @@ mod tests {
         };
         let units = |egress: &str| units_with("pack", "", Some(egress));
         let mut cfg = mycelium::GossipConfig::default();
-        cfg.egress = mycelium::EgressPolicy { allow_hosts: vec!["127.0.0.1".into(), "api.example.com".into()] };
-        cfg.egress_credentials = vec![mycelium::CredentialBinding {
-            name: "model".into(), host: "api.example.com".into(), port: None, path_prefix: None,
-            form: mycelium::CredentialForm::Bearer, header: None, username: None,
-            value_env: Some("MYCELIUM_TEST_EGRESS_VALUE_ENV_7F".into()), value_file: None, allow_plaintext: false,
+        cfg.egress = { let mut egress = mycelium::EgressPolicy::default(); egress.allow_hosts = vec!["127.0.0.1".into(), "api.example.com".into()]; egress };
+        cfg.egress_credentials = vec![{
+            let mut binding = mycelium::CredentialBinding::new("model", "api.example.com", mycelium::CredentialForm::Bearer);
+            binding.value_env = Some("MYCELIUM_TEST_EGRESS_VALUE_ENV_7F".into());
+            binding
         }];
         let unstarted = GossipAgent::new(NodeId::new("127.0.0.1", alloc_port()).unwrap(), cfg);
         let e = start_egress_proxies(&unstarted, &units_with("pack", "env = [\"MYCELIUM_TEST_EGRESS_VALUE_ENV_7F\"]\n", None)).unwrap_err().to_string();
@@ -1144,10 +1152,10 @@ mod tests {
         std::fs::write(&file, VALUE).unwrap();
         let mut cfg = mycelium::GossipConfig::default();
         cfg.bind_port = alloc_port();
-        cfg.egress_credentials = vec![mycelium::CredentialBinding {
-            name: "model".into(), host: "api.example.com".into(), port: None, path_prefix: None,
-            form: mycelium::CredentialForm::Bearer, header: None, username: None,
-            value_env: None, value_file: Some(file.clone()), allow_plaintext: false,
+        cfg.egress_credentials = vec![{
+            let mut binding = mycelium::CredentialBinding::new("model", "api.example.com", mycelium::CredentialForm::Bearer);
+            binding.value_file = Some(file.clone());
+            binding
         }];
         let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg));
         a.start().await.expect("starts");
@@ -1203,10 +1211,10 @@ mod tests {
         let link = dir.join("value-file");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let mut cfg = mycelium::GossipConfig::default();
-        cfg.egress_credentials = vec![mycelium::CredentialBinding {
-            name: "model".into(), host: "api.example.com".into(), port: None, path_prefix: None,
-            form: mycelium::CredentialForm::Bearer, header: None, username: None,
-            value_env: None, value_file: Some(link.clone()), allow_plaintext: false,
+        cfg.egress_credentials = vec![{
+            let mut binding = mycelium::CredentialBinding::new("model", "api.example.com", mycelium::CredentialForm::Bearer);
+            binding.value_file = Some(link.clone());
+            binding
         }];
         let a = GossipAgent::new(NodeId::new("127.0.0.1", alloc_port()).unwrap(), cfg);
         let units = NodeCapabilityConfig::from_toml_str(&format!(
@@ -1856,10 +1864,11 @@ mod tests {
     /// a refusal that names it. Written before `api_key_env` existed and seen failing to compile.
     #[test]
     fn a_served_skill_reads_its_key_from_the_environment() {
-        let decl = |literal: Option<&str>, env: Option<&str>| mycelium::ServeDecl {
-            ns: "llm".into(), name: "m".into(), endpoint: "http://127.0.0.1:9/v1".into(), model: "x".into(),
-            while_live: None, api_key: literal.map(str::to_string), api_key_env: env.map(str::to_string),
-            credential: None, max_tokens: None, temperature: None,
+        let decl = |literal: Option<&str>, env: Option<&str>| {
+            let mut serve = mycelium::ServeDecl::new("m", "http://127.0.0.1:9/v1", "x");
+            serve.api_key = literal.map(str::to_string);
+            serve.api_key_env = env.map(str::to_string);
+            serve
         };
         // The crate is `#![deny(unsafe_code)]` (post-360 P3); this env write is its only `unsafe`.
         // SAFETY — the hazard, stated honestly: edition 2024 marks `set_var` unsafe because a
@@ -1922,10 +1931,12 @@ mod tests {
         cfg.bind_port = port;
         cfg.bootstrap_peers = vec![NodeId::new("127.0.0.1", seed.node_id().to_socket_addr().port()).unwrap()];
         cfg.health_check_interval_secs = 2;
-        cfg.egress_credentials = vec![mycelium::CredentialBinding {
-            name: "model".into(), host: "localhost".into(), path_prefix: Some("/v1".into()),
-            form: mycelium::CredentialForm::Bearer, header: None, username: None,
-            value_env: None, value_file: Some(secret_file.clone()), allow_plaintext: false, port: Some(endpoint_port),
+        cfg.egress_credentials = vec![{
+            let mut binding = mycelium::CredentialBinding::new("model", "localhost", mycelium::CredentialForm::Bearer);
+            binding.path_prefix = Some("/v1".into());
+            binding.value_file = Some(secret_file.clone());
+            binding.port = Some(endpoint_port);
+            binding
         }];
         let node = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
         node.start().await.expect("agent start");
@@ -1962,10 +1973,10 @@ mod tests {
         cfg.bind_port = port;
         cfg.bootstrap_peers = vec![NodeId::new("127.0.0.1", seed.node_id().to_socket_addr().port()).unwrap()];
         cfg.health_check_interval_secs = 2;
-        cfg.egress_credentials = vec![mycelium::CredentialBinding {
-            name: "model".into(), host: "api.example.com".into(), path_prefix: None,
-            form: mycelium::CredentialForm::Bearer, header: None, username: None,
-            value_env: None, value_file: Some(secret_file.clone()), allow_plaintext: false, port: None,
+        cfg.egress_credentials = vec![{
+            let mut binding = mycelium::CredentialBinding::new("model", "api.example.com", mycelium::CredentialForm::Bearer);
+            binding.value_file = Some(secret_file.clone());
+            binding
         }];
         let node = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
         node.start().await.expect("agent start");
@@ -1985,11 +1996,8 @@ mod tests {
     #[cfg(feature = "llm")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_serve_naming_a_binding_the_node_lacks_refuses_the_start() {
-        let d = mycelium::ServeDecl {
-            ns: "llm".into(), name: "m".into(), endpoint: "https://api.example/v1".into(), model: "x".into(),
-            while_live: None, api_key: None, api_key_env: None, credential: Some("openai".into()),
-            max_tokens: None, temperature: None,
-        };
+        let mut d = mycelium::ServeDecl::new("m", "https://api.example/v1", "x");
+        d.credential = Some("openai".into());
         assert_eq!(resolve_serve_key(&d).unwrap(), Some(mycelium::credential_placeholder("openai")));
         let (seed, lib_dir, head, _ids) = blob_library("credential", &[("pack", b"weights standing in")]).await;
         let units = NodeCapabilityConfig::from_toml_str(&format!(

@@ -62,7 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // is 2), so both depots must vote within the ballot budget; a little headroom absorbs a delayed
     // vote-gossip on a loaded CI runner. (Phase 2 below deliberately keeps a tight 1-ballot config to
     // *demonstrate* a timeout — don't touch it.)
-    let robust = || ConsensusConfig { max_ballots: 6, ..ConsensusConfig::default() };
+    let robust = || { let mut round = ConsensusConfig::default(); round.max_ballots = 6; round };
 
     // Every depot joins its bloc and runs a consensus listener (a voter). Multi-node consensus
     // requires a listener on every node, else votes never arrive and ballots time out.
@@ -112,11 +112,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         GroupQuorum { group: "north".into(), quorum: 0.5, veto: false },
         GroupQuorum { group: "east".into(),  quorum: 0.5, veto: false },
     ];
-    let fast = ConsensusConfig {
-        phase1_timeout: Duration::from_millis(300),
-        max_ballots: 1,
-        ..ConsensusConfig::default()
-    };
+    let mut fast = ConsensusConfig::default();
+    fast.phase1_timeout = Duration::from_millis(300);
+    fast.max_ballots = 1;
     let r2 = depots[0].agent.consensus()
         .cross_group_propose("donation/needs-east", Bytes::from_static(b"accept"), needs_east, fast)
         .await;
@@ -126,7 +124,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ── Phase 3 — an epoch-leased commitment decays → the slot reopens ─────────
     println!("[phase 3] committing a SHORT-LEASED decision (lease 1s) — decisions evaporate too");
-    let leased = ConsensusConfig { committed_lease_secs: Some(1), ..ConsensusConfig::default() };
+    let mut leased = ConsensusConfig::default();
+    leased.committed_lease_secs = Some(1);
     let just_north = vec![GroupQuorum { group: "north".into(), quorum: 0.5, veto: false }];
     let r3 = depots[0].agent.consensus()
         .cross_group_propose("donation/leased-slot", Bytes::from_static(b"hold-bay-3"), just_north, leased)

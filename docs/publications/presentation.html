@@ -1310,10 +1310,11 @@ pip install mycelium-py
 npm install mycelium-ts
         </div>
         <div class="code-block" style="font-size:11.5px;">
-<span class="cm">// Three-line cluster join (Rust)</span>
-<span class="ck">let</span> cfg = GossipConfig { port: <span class="cn">7946</span>,
-  bootstrap_peers: <span class="cs">vec!</span>[<span class="cv">"10.0.0.1:7946"</span>], ..Default::default() };
-<span class="ck">let</span> agent = GossipAgent::new(cfg).await?;
+<span class="cm">// Join a cluster (Rust)</span>
+<span class="ck">let mut</span> cfg = GossipConfig::<span class="cs">default</span>();
+cfg.bind_port = <span class="cn">7946</span>;
+cfg.bootstrap_peers = <span class="cs">vec!</span>[<span class="cv">"10.0.0.1:7946"</span>.parse()?];
+<span class="ck">let</span> agent = GossipAgent::new(NodeId::new(<span class="cv">"10.0.0.2"</span>, <span class="cn">7946</span>)?, cfg);
 agent.<span class="cs">start</span>().await?;
 <span class="cm">// you are now in the mesh</span>
         </div>
@@ -1607,11 +1608,9 @@ agent.<span class="cs">consensus</span>().<span class="cs">cross_group_propose</
       <div>
         <div class="code-block" style="font-size:11.5px;">
 <span class="cm">// Enable mTLS — one config line</span>
-GossipConfig {
-  tls: <span class="cs">Some</span>(TlsConfig::<span class="cs">default</span>()),
-  <span class="cm">// or: gateway_auth_token = Some("token")</span>
-  ..
-}
+cfg.tls = <span class="cs">Some</span>(TlsConfig::<span class="cs">default</span>());
+<span class="cm">// and a bearer for the gateway:</span>
+cfg.gateway_auth_token = <span class="cs">Some</span>(<span class="cv">"token"</span>.into());
         </div>
         <div class="callout callout-red" style="margin-top:10px;">
           <strong>Threat model:</strong> mTLS stops external injection. KV-write signing stops a compromised cluster node from injecting modified KV frames. Both layers are required for the integrity the threat model claims — crash-fault, attributed.

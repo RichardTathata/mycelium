@@ -25,7 +25,10 @@ This feature is turned on in code, from the `mycelium-agentfacts` crate, on a no
 `agent-facts.json` answers `503`; `domain.json` is served either way, listing the board's verified fields.
 
 - [`mount_agent_facts`](../../mycelium-agentfacts/src/http.rs) with [`FactsOptions`](../../mycelium-agentfacts/src/lib.rs)
-  (`endpoints`, `locality`, `ttl_secs`, an optional `revocation` head), before `start()`. Both routes are **declared
+  (`endpoints`, `locality`, `ttl_secs`, an optional `revocation` head), before `start()`. `ttl_secs` is both routes'
+  `max-age` and the age past which a field leaves the board: 300 unless you assign it, and `0` is an empty board
+  (`the_default_options_serve_a_board_with_its_fields`, `a_zero_ttl_serves_an_empty_board`, in
+  [`mycelium-agentfacts/src/http.rs`](../../mycelium-agentfacts/src/http.rs)). Both routes are **declared
   public** with their reasons ([`agent_facts_routes`](../../mycelium-agentfacts/src/http.rs), SR1's `DeclaredRoutes`,
   handed over with `with_declared_routes`), so they answer without a bearer even on a gateway with a credential model,
   and sit outside the `/gateway` scope wall: no token is needed. A router merged with `with_http_routes` would be gated

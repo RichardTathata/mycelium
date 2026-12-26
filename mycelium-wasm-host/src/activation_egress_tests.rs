@@ -34,7 +34,9 @@ async fn upstream() -> (u16, Arc<Mutex<Vec<String>>>) {
 }
 
 fn start(hosts: Vec<String>, credentials: Vec<String>, node: &EgressPolicy) -> Result<EgressProxy, String> {
-    let decl = EgressDecl { hosts, credentials };
+    let mut decl = EgressDecl::default();
+    decl.hosts = hosts;
+    decl.credentials = credentials;
     EgressProxy::start(ProxyOptions {
         label: "data/pack".into(),
         decl: &decl,
@@ -143,7 +145,8 @@ async fn a_placeholder_the_activation_may_not_name_is_refused_and_never_sent() {
 /// allow-list denies is refused by name (the old list standing), and the proxy listens on loopback only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_host_the_node_denies_is_refused_and_the_proxy_binds_loopback_only() {
-    let node = EgressPolicy { allow_hosts: vec!["api.example.com".into()] };
+    let mut node = EgressPolicy::default();
+    node.allow_hosts = vec!["api.example.com".into()];
     let e = start(vec!["https://other.example".into()], Vec::new(), &node).expect_err("denied by the node");
     assert!(e.contains("data/pack") && e.contains("allow-list does not permit other.example"), "{e}");
     let p = start(vec!["https://api.example.com".into()], Vec::new(), &node).expect("permitted");
@@ -254,7 +257,8 @@ fn start_with_peer_uid(hosts: Vec<String>, limits: ProxyLimits, peer_uid: Option
 }
 
 fn start_with_budget(hosts: Vec<String>, limits: ProxyLimits, peer_uid: Option<PeerUidLookup>, budget: Arc<FdBudget>) -> EgressProxy {
-    let decl = EgressDecl { hosts, ..Default::default() };
+    let mut decl = EgressDecl::default();
+    decl.hosts = hosts;
     EgressProxy::start(ProxyOptions {
         label: "data/pack".into(),
         decl: &decl,
@@ -915,13 +919,13 @@ async fn every_encoding_header_is_read_before_a_body_is_relayed() {
         let port = answering_with(extra, chunked).await;
         let file = std::env::temp_dir().join(format!("act-egress-n5-{}-{port}", std::process::id()));
         std::fs::write(&file, "sk-n5-7f").unwrap();
-        let binding = mycelium::CredentialBinding {
-            name: "model".into(), host: "127.0.0.1".into(), port: Some(port), path_prefix: None,
-            form: mycelium::CredentialForm::Bearer, header: None, username: None,
-            value_env: None, value_file: Some(file.clone()), allow_plaintext: false,
-        };
+        let mut binding = mycelium::CredentialBinding::new("model", "127.0.0.1", mycelium::CredentialForm::Bearer);
+        binding.port = Some(port);
+        binding.value_file = Some(file.clone());
         let gate = Arc::new(mycelium::EgressCredentials::load(&[binding], &EgressPolicy::default()).unwrap());
-        let decl = EgressDecl { hosts: vec![format!("http://127.0.0.1:{port}")], credentials: vec!["model".into()] };
+        let mut decl = EgressDecl::default();
+        decl.hosts = vec![format!("http://127.0.0.1:{port}")];
+        decl.credentials = vec!["model".into()];
         let p = EgressProxy::start(ProxyOptions {
             label: "data/pack".into(), decl: &decl, node_egress: &EgressPolicy::default(), bind: EgressProxy::DEFAULT_BIND,
             gate: Some(gate), limits: ProxyLimits::default(), peer_uid: None, fd_budget: None,
@@ -967,13 +971,13 @@ async fn a_bodiless_answer_or_repeated_identity_is_relayed() {
         let port = answering_status(status, extra).await;
         let file = std::env::temp_dir().join(format!("act-egress-r3-{}-{port}", std::process::id()));
         std::fs::write(&file, "sk-r3-7f").unwrap();
-        let binding = mycelium::CredentialBinding {
-            name: "model".into(), host: "127.0.0.1".into(), port: Some(port), path_prefix: None,
-            form: mycelium::CredentialForm::Bearer, header: None, username: None,
-            value_env: None, value_file: Some(file.clone()), allow_plaintext: false,
-        };
+        let mut binding = mycelium::CredentialBinding::new("model", "127.0.0.1", mycelium::CredentialForm::Bearer);
+        binding.port = Some(port);
+        binding.value_file = Some(file.clone());
         let gate = Arc::new(mycelium::EgressCredentials::load(&[binding], &EgressPolicy::default()).unwrap());
-        let decl = EgressDecl { hosts: vec![format!("http://127.0.0.1:{port}")], credentials: vec!["model".into()] };
+        let mut decl = EgressDecl::default();
+        decl.hosts = vec![format!("http://127.0.0.1:{port}")];
+        decl.credentials = vec!["model".into()];
         let p = EgressProxy::start(ProxyOptions {
             label: "data/pack".into(), decl: &decl, node_egress: &EgressPolicy::default(), bind: EgressProxy::DEFAULT_BIND,
             gate: Some(gate), limits: ProxyLimits::default(), peer_uid: None, fd_budget: None,
@@ -1053,13 +1057,13 @@ async fn an_https_entry_gets_the_credential_over_tls_and_an_echo_of_it_is_masked
     let (port, ca_pem, seen) = tls_echo().await;
     let file = std::env::temp_dir().join(format!("act-egress-tls-{}", std::process::id()));
     std::fs::write(&file, SECRET).unwrap();
-    let binding = mycelium::CredentialBinding {
-        name: "model".into(), host: "localhost".into(), port: Some(port), path_prefix: None,
-        form: mycelium::CredentialForm::Bearer, header: None, username: None,
-        value_env: None, value_file: Some(file.clone()), allow_plaintext: false,
-    };
+    let mut binding = mycelium::CredentialBinding::new("model", "localhost", mycelium::CredentialForm::Bearer);
+    binding.port = Some(port);
+    binding.value_file = Some(file.clone());
     let gate = Arc::new(mycelium::EgressCredentials::load_trusting_root(&[binding], &EgressPolicy::default(), &ca_pem).unwrap());
-    let decl = EgressDecl { hosts: vec![format!("https://localhost:{port}")], credentials: vec!["model".into()] };
+    let mut decl = EgressDecl::default();
+    decl.hosts = vec![format!("https://localhost:{port}")];
+    decl.credentials = vec!["model".into()];
     let p = EgressProxy::start(ProxyOptions {
         label: "data/pack".into(), decl: &decl, node_egress: &EgressPolicy::default(), bind: EgressProxy::DEFAULT_BIND,
         gate: Some(Arc::clone(&gate)), limits: ProxyLimits::default(), peer_uid: None, fd_budget: None,
@@ -1110,13 +1114,13 @@ async fn an_encoded_response_is_refused_where_a_value_could_hide_in_it() {
     });
     let file = std::env::temp_dir().join(format!("act-egress-gz-{}", std::process::id()));
     std::fs::write(&file, "sk-gz-7f").unwrap();
-    let binding = mycelium::CredentialBinding {
-        name: "model".into(), host: "127.0.0.1".into(), port: Some(port), path_prefix: None,
-        form: mycelium::CredentialForm::Bearer, header: None, username: None,
-        value_env: None, value_file: Some(file.clone()), allow_plaintext: false,
-    };
+    let mut binding = mycelium::CredentialBinding::new("model", "127.0.0.1", mycelium::CredentialForm::Bearer);
+    binding.port = Some(port);
+    binding.value_file = Some(file.clone());
     let gate = Arc::new(mycelium::EgressCredentials::load(&[binding], &EgressPolicy::default()).unwrap());
-    let decl = EgressDecl { hosts: vec![format!("http://127.0.0.1:{port}")], credentials: vec!["model".into()] };
+    let mut decl = EgressDecl::default();
+    decl.hosts = vec![format!("http://127.0.0.1:{port}")];
+    decl.credentials = vec!["model".into()];
     let p = EgressProxy::start(ProxyOptions {
         label: "data/pack".into(), decl: &decl, node_egress: &EgressPolicy::default(), bind: EgressProxy::DEFAULT_BIND,
         gate: Some(gate), limits: ProxyLimits::default(), peer_uid: None, fd_budget: None,

@@ -65,7 +65,11 @@ use crate::store::{PageWrite, VersionedPage, WikiStore};
 const MARKER: &str = "<!-- mycelium-section ";
 
 /// Configuration for a [`GitStore`].
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `GitStoreConfig::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct GitStoreConfig {
     /// **Optional mandate fence** (v3 item 5 PR 3, `docs/design/scoped-mandates.md` §5).
     ///

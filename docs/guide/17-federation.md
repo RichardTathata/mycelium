@@ -63,12 +63,10 @@ URLs, an optional jurisdiction, the publish TTL):
 ```rust
 use mycelium_agentfacts::{mount_agent_facts, FactsOptions};
 
-let opts = FactsOptions {
-    endpoints: vec![format!("http://{host}/.well-known/agent-facts.json")],
-    locality:  Some("southwark".into()),   // jurisdiction / zone the facts carry
-    ttl_secs:  30,                          // the quilt re-pulls after this (Cache-Control max-age)
-    ..Default::default()                    // revocation: None (see below)
-};
+let mut opts = FactsOptions::default();     // revocation: None (see below)
+opts.endpoints = vec![format!("http://{host}/.well-known/agent-facts.json")];
+opts.locality = Some("southwark".into());   // jurisdiction / zone the facts carry
+opts.ttl_secs = 30;                         // the quilt re-pulls after this (Cache-Control max-age)
 mount_agent_facts(&agent, opts);   // agent: Arc<GossipAgent>
 agent.start().await?;
 ```
@@ -222,7 +220,8 @@ side — what you send — and the provider side had no counter at all, which th
 and left as a decision. The decision is the mirror of what the other side already does:
 
 ```rust
-CallPolicy { max_in_flight_per_partner: 8, ..CallPolicy::default() }   // 0 = unlimited
+let mut policy = CallPolicy::default();
+policy.max_in_flight_per_partner = 8;   // 0 = unlimited
 ```
 
 Over the cap is `CallRefusal::AtCapacity` and JSON-RPC **-32004** — refused, not queued, and kept

@@ -255,16 +255,15 @@ impl Policy {
     /// the mapping is unit-testable. Tier A (boundary) and Tier C (authorized_callers) are not
     /// AgentPolicy concerns and are applied separately in [`apply`](crate::apply).
     pub fn to_agent_policy(&self) -> AgentPolicy {
-        AgentPolicy {
-            allowed_tools: self.allowed_tools.clone(),
-            denied_tools: self.denied_tools.clone(),
-            tool_budget: self.tool_budget,
-            max_turns: self.max_turns,
-            require_approval_for: self.require_approval_for.clone(),
-            require_grant_for: self.require_grant_for.clone(),
-            required_capabilities: self.required_capabilities.clone(),
-            ..AgentPolicy::default()
-        }
+        let mut policy = AgentPolicy::default();
+        policy.allowed_tools = self.allowed_tools.clone();
+        policy.denied_tools = self.denied_tools.clone();
+        policy.tool_budget = self.tool_budget;
+        policy.max_turns = self.max_turns;
+        policy.require_approval_for = self.require_approval_for.clone();
+        policy.require_grant_for = self.require_grant_for.clone();
+        policy.required_capabilities = self.required_capabilities.clone();
+        policy
     }
 }
 

@@ -206,12 +206,12 @@ async fn a_lane_reader_does_not_wait_for_the_wal() {
     let _ = std::fs::remove_dir_all(&base);
     let b_base = base.clone();
     let (a, b, na, nb) = pair(|_| {}, move |c| {
-        c.persistence = Some(mycelium_core::config::PersistenceConfig {
-            base_path: b_base.clone(),
-            sync_mode: mycelium_core::config::SyncMode::Flush,
-            snapshot_wal_threshold: 1_000_000,
-            snapshot_interval_secs: 3_600,
-            on_unreadable: Default::default(),
+        c.persistence = Some({
+            let mut persistence = mycelium_core::config::PersistenceConfig::new(b_base.clone());
+            persistence.sync_mode = mycelium_core::config::SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 1_000_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
     }).await;
     let mut rx = b.mesh().signal_rx_with_capacity(TEST_CONTROL_KIND, 64);

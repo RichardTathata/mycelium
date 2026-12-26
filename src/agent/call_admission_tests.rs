@@ -109,10 +109,10 @@ async fn node_with(opts: Opts) -> Node {
     }
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens = vec![
-        crate::config::GatewayNamedToken { name: "alice".into(), token: "alice-secret".into(), scopes: vec!["mcp:invoke".into()] },
-        crate::config::GatewayNamedToken { name: "sdk".into(), token: "sdk-secret".into(), scopes: vec!["mesh:serve".into()] },
+        crate::config::GatewayNamedToken::new("alice", "alice-secret", vec!["mcp:invoke".into()]),
+        crate::config::GatewayNamedToken::new("sdk", "sdk-secret", vec!["mesh:serve".into()]),
         // A second serving principal (#806's review, M5: another principal's `stopped`).
-        crate::config::GatewayNamedToken { name: "sdk2".into(), token: "sdk2-secret".into(), scopes: vec!["mesh:serve".into()] },
+        crate::config::GatewayNamedToken::new("sdk2", "sdk2-secret", vec!["mesh:serve".into()]),
     ];
     // An operator's protected kind, served to an SDK agent over `rpc/serve` (the doors that cannot stop a call).
     cfg.protected_rpc_kinds = vec![CUSTOM.into(), PLAIN_RPC.into()];

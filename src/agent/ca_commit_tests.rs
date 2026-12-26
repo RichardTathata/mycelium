@@ -56,12 +56,12 @@ fn node(base: &Path, name: &str, d1: &Path, persist: bool) -> (NodeId, GossipCon
     tls.ca_cert_pem = Some(d1.join("ca-cert.pem"));
     cfg.tls = Some(tls);
     if persist {
-        cfg.persistence = Some(crate::config::PersistenceConfig {
-            base_path: base.join(format!("{name}-persist")),
-            sync_mode: crate::config::SyncMode::Flush,
-            snapshot_wal_threshold: 1_000,
-            snapshot_interval_secs: 3_600,
-            on_unreadable: crate::config::OnUnreadable::Refuse,
+        cfg.persistence = Some({
+            let mut persistence = crate::config::PersistenceConfig::new(base.join(format!("{name}-persist")));
+            persistence.sync_mode = crate::config::SyncMode::Flush;
+            persistence.snapshot_wal_threshold = 1_000;
+            persistence.snapshot_interval_secs = 3_600;
+            persistence
         });
     }
     (id, cfg)

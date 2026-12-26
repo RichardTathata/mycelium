@@ -182,8 +182,8 @@ impl Fixture {
             scopes.dedup();
             assert!(!scopes.iter().any(|s| s == "*"), "the holder names its scopes; it is not a wildcard");
             cfg.gateway_scoped_tokens = vec![
-                crate::GatewayToken { token: HOLDER.into(), scopes },
-                crate::GatewayToken { token: LACKER.into(), scopes: vec!["sr2:none".into()] },
+                crate::GatewayToken::new(HOLDER, scopes),
+                crate::GatewayToken::new(LACKER, vec!["sr2:none".into()]),
             ];
         }
         #[cfg(not(feature = "compliance"))]

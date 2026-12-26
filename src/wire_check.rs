@@ -123,7 +123,11 @@ impl ArtifactDescription {
 }
 
 /// Options for one check.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `CheckOptions::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CheckOptions {
     /// Treat *would bind by provisioning* as an error: the deployment must be wired by what is
     /// deployed, not by what could be installed.

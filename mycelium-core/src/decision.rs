@@ -248,7 +248,11 @@ impl DecisionRecord {
 }
 
 /// The sink's bounds. Defaults: 4096 records, 1 MiB, 256 bytes per input value.
+///
+/// `#[non_exhaustive]` since 3.0.0, so a setting added later breaks no caller: outside this crate, start from
+/// `SinkConfig::default()` and assign what differs (`docs/guide/deprecations.md` §266).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SinkConfig {
     pub max_records: usize,
     pub max_bytes: usize,
