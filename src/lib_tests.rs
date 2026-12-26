@@ -12504,7 +12504,7 @@ async fn probe_concurrent_audit_chain_is_contiguous_and_verifies() {
 
 /// WS-F M16-A prerequisite: the public node-identity signing surface (`sign_with_identity` +
 /// `identity_public_key`) lets a public-API consumer self-certify a document under the node
-/// identity and a fetcher verify it — the foundation AgentFacts emission builds on.
+/// identity and a fetcher verify it.
 #[cfg(feature = "tls")]
 #[tokio::test]
 async fn test_wsf_public_identity_signing_round_trips() {
@@ -12524,7 +12524,7 @@ async fn test_wsf_public_identity_signing_round_trips() {
     let a = Arc::new(GossipAgent::new(id, cfg));
     a.start().await.unwrap();
 
-    let doc = b"agent-facts-document-bytes";
+    let doc = b"a document's bytes";
     let sig = a.sign_with_identity(doc).expect("tls node signs");
     let pk = a.identity_public_key().expect("tls node has a public key");
 
@@ -12560,6 +12560,7 @@ async fn an_application_signs_under_its_own_name_and_raw_signing_refuses_the_env
     let id = NodeId::new("127.0.0.1", port).unwrap();
     let bare = GossipAgent::new(id.clone(), GossipConfig::default());
     assert_eq!(bare.sign_app("orders", b"x"), Err(SignAppError::NoIdentity));
+    assert_eq!(bare.sign_origin(&domain::FACTS_FIELD, b"x"), None);
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
     cfg.tls = Some({
@@ -12582,6 +12583,12 @@ async fn an_application_signs_under_its_own_name_and_raw_signing_refuses_the_env
     assert_eq!(sig::verify_app(fleet, &orders, &keys, b"x", &signed), Ok(&keys[0]));
     assert_eq!(sig::verify_app(fleet, &other, &keys, b"x", &signed), Err(Refusal::Signature));
     assert_eq!(sig::verify(&domain::IDENTITY_ROLE, fleet, &keys, b"x", &signed), Err(Refusal::Signature));
+    // A record that states its fleet: under its own kind and its own fleet only.
+    let field = a.sign_origin(&domain::FACTS_FIELD, b"x").unwrap();
+    let stated = sig::OriginFleet(fleet);
+    assert_eq!(sig::verify(&domain::FACTS_FIELD, stated, &keys, b"x", &field), Ok(&keys[0]));
+    assert_eq!(sig::verify(&domain::FACTS_DOCUMENT, stated, &keys, b"x", &field), Err(Refusal::Signature));
+    assert_eq!(sig::verify(&domain::FACTS_FIELD, sig::OriginFleet(elsewhere), &keys, b"x", &field), Err(Refusal::Signature));
     for bad in ["", "Orders", "a/b"] {
         assert_eq!(a.sign_app(bad, b"x"), Err(SignAppError::Name), "{bad:?}");
     }

@@ -219,6 +219,7 @@ the notice.
 | 272 | Rust code that matches `LocalDurability` and handles its `_` arm as a failure, reads `io::Error`s of `WalHandle`, calls `dispatch_gossip_send` or `GossipTxs::send_counted`, or names `ops::SLOW_WRITE_WAIT`; a `SystemStats` literal; an HTTP or SDK client that compares `local_durability` with a closed set, or gives up on a write in 7 s or less; a TypeScript mock of `KvReceipt` or `CommitResult`; a caller of a provider under an evidence journal that waits 5 s or less | 3.0.0 (#1152, #1160) | handle `Unknown` / `"unknown"` as *no answer yet*, neither durable nor failed; raise the client's timeout | **Partly** ([§272](#272-a-local-write-stops-waiting-and-its-durability-can-be-unknown-300)) |
 | 273 | an application that puts a payload over about 10.4 MB into a mirrored tuple space or blackboard, or from another node; a stage, key or attribute over 65 535 bytes; a configuration with `replay_chunk_bytes` above 5 MiB | 3.0.0 | store the payload elsewhere and put a reference; drop the setting | **No** ([§273](#273-an-item-or-fact-too-large-for-one-frame-is-refused-and-a-replay-chunk-is-at-most-half-a-frame-300)) |
 | 274 | **every fleet with `[tls]`**, with [§268](#268-a-fleet-has-an-id-and-30-takes-only-a-ca-and-keys-made-for-it-300) and in the same steps; a script that copies, rewrites or concatenates a node's `cert.pem`; code that calls `issue_node_cert_for_key`, `issue_client_cert_for_key`, `reroot_material` or builds a `CertIdentity` | 3.0.0 | follow §268's steps once; copy the whole certificate file; back up `issued.jsonl` with the CA's key ([§274](#274-the-fleets-ca-endorses-each-nodes-key-and-a-key-ranks-by-its-first-certificate-300)) | **Yes** for Rust; **no** for the files, which refuse the start by name |
+| 279 | **every reader of AgentFacts outside the fleet, in any language, at the same time as the fleet it reads**; code that calls `SignedFacts::from_served`, `verified_document`, `verified_bytes`, `SignedField::new`, `verify`, `verify_any` or `verified_value`, or reads `SignedFacts::alg`; a tool that parses `facts/` values or the domain board; a dashboard on `mycelium_agentfacts_records_refused_total` | 3.0.0 | build the signing envelope's bytes by [the steps](../reference/signatures.md#checking-agentfacts-from-outside-the-fleet), or read with `mycelium-agentfacts` 3.0; upgrade every node; publish each field again | **Yes** for Rust; **no** for a reader in another language, whose check fails ([§279](#279-agentfacts-are-signed-in-the-signing-envelope-and-every-outside-reader-builds-it-300)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -12178,7 +12179,8 @@ and [§258](#258-agentfacts-are-signed-over-rfc-8785-beside-the-legacy-form-a-nu
 RFC 8785 (JCS) is the only form an AgentFacts record is signed over, and the records as stored the only bytes a trace
 anchor covers. There is no switch and no fallback.
 
-- **One signature.** The edge document carries `signature_b64` and each field `signature`, now over the JCS bytes.
+- **One signature.** The edge document carries `signature_b64` and each field `signature`, now over the JCS bytes, in the signing
+  envelope ([§279](#279-agentfacts-are-signed-in-the-signing-envelope-and-every-outside-reader-builds-it-300)).
   `signature_jcs_b64` and `signature_jcs` are gone, and are not read from a record that has them.
 - **A record signed only over `serde_json`'s rendering does not verify** where that rendering differs from the JCS bytes:
   `verify` answers `false`, `claim` answers `BadSignature`, and `read_verified_fields` and the domain board leave the field
@@ -12222,17 +12224,8 @@ anchor covers. There is no switch and no fallback.
 | the form in what `verified_bytes`, `verified_document` and `verified_value` return | the bytes, the document or the value alone |
 | `mycelium_reason::TraceDigestForm`, `trace_digest`'s third argument, `VerifiedAnchor::form`, `AnchorVerifyError::Mismatch::form` | nothing: there is one form |
 
-**A fetcher in another domain, on another release.**
-
-| Fetcher | Reads a 3.0 document or board |
-|---|---|
-| 2.45, 2.46 | **yes**: both try the first signature over the JCS bytes (2.45.0 and 2.46.0 were run over `tests/fixtures/agentfacts/vector.json`) |
-| 2.44 or older | only where the two renderings are the same bytes |
-
-The other way, a 3.0 fetcher reads what a 2.x domain serves only where the two renderings are the same bytes: a 2.46
-signer's JCS signature is in a member 3.0 does not read. Most documents are such, since the node composes them from text
-and small integers; a capability schema holding `2.0` or `1e-6` is not. **The cost:** such a 2.46 domain reads as
-unverified, and counted, at a 3.0 fetcher until it upgrades.
+**A fetcher in another domain, on another release,** reads nothing of a 3.0 domain, and a 3.0 fetcher nothing of a 2.x one:
+both upgrade together ([§279](#279-agentfacts-are-signed-in-the-signing-envelope-and-every-outside-reader-builds-it-300)).
 
 **Why.** `serde_json`'s rendering is not a standard and changed in 1.0.157 (§201), so a signature over it holds only
 between two builds that render alike. A signer promises its own bytes; with one form, every verifier rebuilds the same
@@ -12244,9 +12237,7 @@ the other member would be kept for a release 3.0 does not otherwise support.
 
 **Will the compiler tell me?** **Yes** for the Rust items. **No** for a record that no longer verifies, or the metric.
 
-**What you do.** Upgrade every node of the domain together. Publish each field again: 3.0 does not support
-data 2.x stored, though a 2.x field whose two renderings are the same bytes still verifies, so do not take one that reads
-as a sign that all do. Then watch `mycelium_agentfacts_records_refused_total`: it should stay flat. If it climbs, a record
+**What you do.** Upgrade every node of the domain together. Publish each field again: 3.0 reads none that 2.x stored. Then watch `mycelium_agentfacts_records_refused_total`: it should stay flat. If it climbs, a record
 is forged, or for one of these genuine reasons:
 
 - a signer is still on 2.x, here or in a domain you fetch from;
@@ -12259,7 +12250,7 @@ is forged, or for one of these genuine reasons:
 Move a dashboard off the removed metric. Check a trace anchor sealed by mycelium-reason 0.12.x with that
 release, or seal the run again.
 
-- ***Check:*** `cargo test -p mycelium-agentfacts --lib -- serde_json_form one_signature never_appears_in_verified_bytes copied too_deep naming_another counted_once golden`;
+- ***Check:*** `cargo test -p mycelium-agentfacts --lib -- serde_json_form never_appears_in_verified_bytes copied too_deep naming_another counted_once golden`;
   `cargo test -p mycelium-reason --features compliance,knowledge --lib -- anchor trace_digest rfc_8785 unsafe_number`.
 - **Code:** `mycelium-agentfacts/src/lib.rs` (`jcs_canonical`, `SignedFacts::verified_bytes`, `refused_records`),
   `src/crdt.rs` (`SignedField::verified_at`, `domain_facts`); `mycelium-reason/src/trace.rs` (`trace_digest`,
@@ -12711,3 +12702,60 @@ every node holds it twice for each key of each node
 - **Code:** `mycelium-core/src/tls/node_record.rs` (`NodeRecord`), `mycelium-core/src/tls/issue_list.rs`,
   `mycelium-core/src/tls.rs` (`FIRST_ISSUED_OID`, `verify_node_record`, `date_issue`); `src/agent/revocation.rs`
   (`judge_cert_tagged`), `src/agent/client_cert.rs` (`Mark`).
+
+## 279. AgentFacts are signed in the signing envelope, and every outside reader builds it (3.0.0)
+
+**What changes.** An AgentFacts document and a stored field are signed in the [signing envelope](../reference/signatures.md), as two
+kinds of record, `facts/document` and `facts/field`. The signed bytes name the kind, the fleet and the key, and a field's also its
+node. **A plain Ed25519 check of the JSON fails**, in every language.
+
+- **A field does not verify as a document**, nor the reverse. Each was one Ed25519 signature over JSON, so a field's was also a good
+  signature on a document of the same members.
+- **A field of node X is not read at node Y**, also where both hold one key: the field names its node, and the reader takes the
+  node from the path. Both read X's value as Y's before.
+- **A record of another fleet is not read inside a fleet.** An outside reader takes the fleet the record states, which the
+  signature covers.
+
+**What is served and stored.**
+
+| | Before | Now |
+|---|---|---|
+| `agent-facts.json` | `alg`, `document`, `public_key_b64`, `signature_b64` (64 bytes) | `document`, `domain`, `fleet`, `public_key_b64`, `signature_b64` (73 bytes: suite, key hint, signature) |
+| a field | `field`, `issued_at_ms`, `value`, `signature` (a list of 64 numbers) | the same, with `fleet` and `node`; `signature` is one base64 string of 73 bytes |
+| `domain.json` | `nodes` | `domain` and `nodes` |
+
+The document itself, the routes, the cache times and the rules on numbers and depth do not change.
+
+**There is one form and no transition.** 3.0 does not read what 2.x signed, and no 2.x reader verifies what 3.0 signs. A 3.0 reader
+says of a 2.x record that it states no fleet, and to upgrade the node that made it (`FactsRefused::NotThisForm`); a 2.x reader
+answers *does not verify*, without a reason. So agree one window with everybody who reads your facts.
+
+**What an outside reader does.** Everything it needs is in what it fetched: the key in `public_key_b64`, the fleet id in `fleet`.
+[The steps, with a table for the document and the board](../reference/signatures.md#checking-agentfacts-from-outside-the-fleet). Test
+against [`tests/fixtures/agentfacts/vector.json`](../../tests/fixtures/agentfacts/vector.json). A reader that must know whose facts
+they are pins the key or the fleet id: ask the operator for it.
+
+| Rust, before | Now |
+|---|---|
+| `SignedFacts::from_served(&body)`: `Option` | `Result<_, FactsRefused>` |
+| `SignedFacts::verified_bytes`, `verified_document`: `Option` | `Result<_, FactsRefused>` |
+| `SignedFacts::alg` | gone; `domain` and `fleet` are new |
+| `SignedField::new(field, value, issued_at_ms, signature)` | `SignedField::from_served(&json)` |
+| `SignedField::verify(key)`, `verify_any(keys)`, `verified_value(keys)`: `Option` | the node first: `verify(node, key)`, `verify_any(node, keys)`, `verified_value(node, keys)`: `Result<_, FactsRefused>` |
+| `SignedField::signature: Vec<u8>` | `mycelium::sig::Signature`; `node` and `fleet` are new |
+| `mycelium_agentfacts_records_refused_total{record}` | `{record, reason}`: sum over `reason` for the old number |
+
+`GossipAgent::sign_origin` is new: it signs these two kinds, as the node in its own fleet.
+
+**Not covered.** An older genuine value of a field, put back at its own key, is read until it is `ttl_secs` old, as before.
+
+**Who is affected.** Anyone in the index row.
+
+**Will the compiler tell me?** **Yes** for the Rust items. **No** for a reader in another language or a tool that parses the JSON.
+
+**What you do.** Upgrade every node of the fleet and every outside reader in one window, then publish each field again.
+
+- ***Check:*** `cargo test -p mycelium-agentfacts`; `pytest mycelium-py/tests/test_sig_v3.py`; `npx jest tests/sig_v3.test.ts` in
+  `mycelium-ts`.
+- **Code:** `mycelium-agentfacts/src/lib.rs` (`SignedFacts::check`), `src/crdt.rs` (`SignedField::check`, `verified_at`),
+  `src/refused.rs`; `src/agent/mod.rs` (`sign_origin`).

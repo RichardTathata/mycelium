@@ -6,6 +6,10 @@
 //! the node Ed25519 identity** — no issuer/TRS authority (Core Principle 1; trust is the fetcher's
 //! to decide). It is a superset of the A2A Agent Card Mycelium already serves.
 //!
+//! A document and a [`SignedField`] are signed in Mycelium's signing envelope ([`mycelium::sig`]), as two kinds of record
+//! (`facts/document`, `facts/field`), each stating the fleet it comes from. How a fetcher that does not use this crate
+//! checks one: `docs/reference/signatures.md`, *Checking AgentFacts from outside the fleet*.
+//!
 //! ## Decoupled from NANDA's churning field names (the load-bearing rule)
 //!
 //! [`AgentFacts`] is a **stable, substrate-shaped** struct (our names: capabilities, locality,
@@ -20,6 +24,7 @@
 
 
 use base64::Engine as _;
+use mycelium::sig::{self, domain, FleetId, OriginFleet, PublicKey};
 use mycelium::GossipAgent;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -28,11 +33,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod crdt;
 mod http;
 mod knowledge;
+mod refused;
 pub use crdt::{
     domain_facts, read_verified_fields, try_publish_field, NodeFacts, SignedField, FACTS_PREFIX,
 };
 pub use http::{agent_facts_routes, mount_agent_facts, AGENT_FACTS_PATH, DOMAIN_FACTS_PATH};
 pub use knowledge::{ClaimError, claim, subject_for};
+pub use refused::FactsRefused;
 
 /// Unix-ms now, through the substrate's replay seam (`mycelium::sim_seam::wall_now_ms`, the one
 /// wall clock every `now_ms` reads — post-360 row J, 2026-10-12).
@@ -228,17 +235,21 @@ pub fn to_nanda_jsonld(facts: &AgentFacts) -> Value {
     doc
 }
 
-/// A self-signed AgentFacts document ready to publish at the edge. The signature is Ed25519 over the document's
-/// RFC 8785 (JCS) bytes ([`mycelium::canonical_json`]), by the node identity; a fetcher verifies it against
-/// `public_key_b64` (self-certified — trust is the fetcher's decision). A fetcher rebuilds one from
-/// what it pulled with [`from_served`](Self::from_served).
+/// A self-signed AgentFacts document ready to publish at the edge. The signature is the node identity's, in the signing
+/// envelope ([`mycelium::sig`]) as a `facts/document` of the fleet it states, over the document's RFC 8785 (JCS) bytes
+/// ([`mycelium::canonical_json`]); a fetcher verifies it against `public_key_b64` (self-certified — trust is the
+/// fetcher's decision). A fetcher rebuilds one from what it pulled with [`from_served`](Self::from_served).
 #[non_exhaustive]
 #[derive(Clone, Debug, Serialize)]
 pub struct SignedFacts {
     pub document:       Value,
-    pub alg:            &'static str,
+    /// The kind of record the signature is for: `facts/document`.
+    pub domain:         &'static str,
+    /// The id of the fleet the signer says it is of, 64 lowercase hex digits. The signature covers it: a document presented
+    /// with another does not verify. A reader **inside** a fleet compares it with its own ([`GossipAgent::fleet_id`]).
+    pub fleet:          String,
     pub public_key_b64: String,
-    /// Over the RFC 8785 form, the only one signed or verified (`deprecations.md` §265).
+    /// The envelope's carried signature, base64: suite, key hint, signature (`docs/reference/signatures.md`).
     pub signature_b64:  String,
 }
 
@@ -304,7 +315,7 @@ pub(crate) fn thread_refused_counts() -> [u64; 2] {
     THREAD_REFUSED.with(|c| c.get())
 }
 
-pub(crate) fn count_refused(record: Refused) {
+pub(crate) fn count_refused(record: Refused, why: FactsRefused) {
     REFUSED[record as usize].fetch_add(1, Ordering::Relaxed);
     #[cfg(test)]
     THREAD_REFUSED.with(|c| {
@@ -316,13 +327,11 @@ pub(crate) fn count_refused(record: Refused) {
         Refused::Document => "document",
         Refused::Field => "field",
     };
-    metrics::counter!("mycelium_agentfacts_records_refused_total", "record" => record).increment(1);
+    metrics::counter!("mycelium_agentfacts_records_refused_total", "record" => record, "reason" => why.code()).increment(1);
 }
 
-/// How many times this process read an AgentFacts record as absent because it did not verify: forged, altered, signed
-/// over anything but its RFC 8785 bytes, holding a number that has none, not decodable, naming another key inside, too
-/// deep for the board's puller to parse, or at a key other than its own (another field's name, or a path that names no
-/// node). Process-wide, since start, and
+/// How many times this process read an AgentFacts record as absent because it did not verify, for any reason
+/// [`FactsRefused`] names, or because it was too deep for the board's puller to parse. Process-wide, since start, and
 /// a rate of reads, not a number of records: a refused field on the board counts at every pull. Not counted: a stale
 /// field, and a field of a node whose keys this node does not know, which is not judged.
 #[non_exhaustive]
@@ -335,7 +344,7 @@ pub struct RefusedRecords {
 }
 
 /// The refused-record counters ([`RefusedRecords`]); also on the `metrics` facade as
-/// `mycelium_agentfacts_records_refused_total{record="document"|"field"}`.
+/// `mycelium_agentfacts_records_refused_total{record="document"|"field",reason}`, the reason being [`FactsRefused::code`].
 pub fn refused_records() -> RefusedRecords {
     let n = |r: Refused| REFUSED[r as usize].load(Ordering::Relaxed);
     RefusedRecords { documents: n(Refused::Document), fields: n(Refused::Field) }
@@ -397,22 +406,48 @@ pub fn unsafe_numbers() -> UnsafeNumbers {
     }
 }
 
+/// The text form of a fleet id: 64 lowercase hex digits, the one spelling read.
+pub(crate) fn fleet_of(text: &str) -> Option<FleetId> {
+    let digits = text.as_bytes();
+    if digits.len() != 64 {
+        return None;
+    }
+    let digit = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    let mut id = [0; 32];
+    for (byte, pair) in id.iter_mut().zip(digits.chunks_exact(2)) {
+        *byte = digit(pair[0])? << 4 | digit(pair[1])?;
+    }
+    FleetId::from_bytes(id)
+}
+
 impl SignedFacts {
-    /// Rebuild a document from the JSON an edge endpoint served, for a fetcher to [`verify`](Self::verify). `None` if it
-    /// has no `document`, `public_key_b64` or `signature_b64`, or one of the last two is not a string. A body with a
-    /// `document` and not the rest is counted ([`refused_records`]); one without is not a record.
-    pub fn from_served(body: &Value) -> Option<Self> {
-        let document = body.get("document")?;
-        let text = |k: &str| body.get(k)?.as_str().map(str::to_string);
-        let (Some(public_key_b64), Some(signature_b64)) = (text("public_key_b64"), text("signature_b64")) else {
-            count_refused(Refused::Document);
-            return None;
+    /// Rebuild a document from the JSON an edge endpoint served, for a fetcher to [`verify`](Self::verify). Refused, saying
+    /// what to do, when a member is missing or is not a string, when it is another kind of record, and when it is in the form
+    /// a 2.x node signs. A body with a `document` that is refused is counted ([`refused_records`]); one without is not a
+    /// record.
+    pub fn from_served(body: &Value) -> Result<Self, FactsRefused> {
+        let Some(document) = body.get("document") else { return Err(FactsRefused::Malformed) };
+        let read = || {
+            if body.get("fleet").is_none() && body.get("domain").is_none() {
+                return Err(FactsRefused::NotThisForm);
+            }
+            let text = |k: &str| body.get(k).and_then(Value::as_str).ok_or(FactsRefused::Malformed);
+            let domain = domain::FACTS_DOCUMENT.info().name;
+            if text("domain")? != domain {
+                return Err(FactsRefused::AnotherKind);
+            }
+            let (fleet, public_key_b64, signature_b64) = (text("fleet")?.into(), text("public_key_b64")?.into(), text("signature_b64")?.into());
+            Ok(Self { document: document.clone(), domain, fleet, public_key_b64, signature_b64 })
         };
-        Some(Self { document: document.clone(), alg: "ed25519", public_key_b64, signature_b64 })
+        read().inspect_err(|why| count_refused(Refused::Document, *why))
     }
 
-    /// Verify the self-signature: a valid Ed25519 signature over the document's RFC 8785 bytes, by
-    /// `public_key_b64`, the key served beside it. (Whether to *trust* that key is the caller's.) The document's own
+    /// Verify the self-signature: `facts/document`, of the fleet the document is served with, by `public_key_b64`, the key
+    /// served beside it. (Whether to *trust* that key, and that fleet, is the caller's.) The document's own
     /// `certification.publicKey`, where present, must be that key. A document that does not verify, or whose bytes do not
     /// parse, is counted once a call ([`refused_records`]).
     ///
@@ -420,42 +455,39 @@ impl SignedFacts {
     /// rewritten from `2` to `2.0` still verifies. Act on [`verified_document`](Self::verified_document), the document
     /// parsed from the bytes that verified.
     pub fn verify(&self) -> bool {
-        self.verified().is_some()
+        self.verified().is_ok()
     }
 
-    /// The bytes the self-signature covers — what [`claim`] files as the record's body. `None` if it does not verify.
-    pub fn verified_bytes(&self) -> Option<Vec<u8>> {
+    /// The document's RFC 8785 bytes, once the self-signature over them holds — what [`claim`] files as the record's body.
+    pub fn verified_bytes(&self) -> Result<Vec<u8>, FactsRefused> {
         self.verified().map(|(bytes, _)| bytes)
     }
 
     /// The signed bytes and the document they parse to: the one place a refusal is counted.
-    fn verified(&self) -> Option<(Vec<u8>, Value)> {
-        let verified = self.check();
-        if verified.is_none() {
-            count_refused(Refused::Document);
-        }
-        verified
+    fn verified(&self) -> Result<(Vec<u8>, Value), FactsRefused> {
+        self.check().inspect_err(|why| count_refused(Refused::Document, *why))
     }
 
-    fn check(&self) -> Option<(Vec<u8>, Value)> {
-        use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-        let key = <[u8; 32]>::try_from(b64().decode(&self.public_key_b64).ok()?.as_slice()).ok()?;
-        let sig = <[u8; 64]>::try_from(b64().decode(&self.signature_b64).ok()?.as_slice()).ok()?;
-        let bytes = jcs_canonical(&self.document)?;
-        VerifyingKey::from_bytes(&key).ok()?.verify(&bytes, &Signature::from_bytes(&sig)).ok()?;
-        let document: Value = serde_json::from_slice(&bytes).ok()?;
+    fn check(&self) -> Result<(Vec<u8>, Value), FactsRefused> {
+        let fleet = fleet_of(&self.fleet).ok_or(FactsRefused::Malformed)?;
+        let key = b64().decode(&self.public_key_b64).map_err(|_| FactsRefused::Malformed)?;
+        let key = PublicKey::from_bytes(sig::Suite::Ed25519, &key).map_err(FactsRefused::Key)?;
+        let signature = sig::Signature::from_base64(&self.signature_b64).map_err(FactsRefused::Signature)?;
+        let bytes = jcs_canonical(&self.document).ok_or(FactsRefused::UnsafeNumber)?;
+        sig::verify(&domain::FACTS_DOCUMENT, OriginFleet(fleet), &[key], &bytes, &signature).map_err(FactsRefused::Signature)?;
+        let document: Value = serde_json::from_slice(&bytes).map_err(|_| FactsRefused::TooDeep)?;
         // Whoever signs can write any key inside: a copy signed by another key must not still name its first owner's.
         let named = document.get("certification").and_then(|c| c.get("publicKey"));
         if named.is_some_and(|k| k.as_str() != Some(self.public_key_b64.as_str())) {
-            return None;
+            return Err(FactsRefused::AnotherKeyNamed);
         }
-        Some((bytes, document))
+        Ok((bytes, document))
     }
 
     /// The document parsed from the bytes the self-signature covers (#933's review): what a reader acts on. It equals
-    /// `document` except where two values share those bytes — a signed `2` presented as `2.0` comes back `2`. `None` if
-    /// the signature does not verify.
-    pub fn verified_document(&self) -> Option<Value> {
+    /// `document` except where two values share those bytes — a signed `2` presented as `2.0` comes back `2`. Refused as
+    /// [`verify`](Self::verify) refuses, with the reason.
+    pub fn verified_document(&self) -> Result<Value, FactsRefused> {
         self.verified().map(|(_, document)| document)
     }
 
@@ -466,7 +498,7 @@ impl SignedFacts {
 }
 
 /// Build **and** self-sign this node's AgentFacts (the one-shot edge document). Run-dark: nothing is published until an
-/// operator calls this and serves the result. Signed over the document's RFC 8785 bytes. A capability schema
+/// operator calls this and serves the result. Signed over the document's RFC 8785 bytes, in the signing envelope. A capability schema
 /// holding a number of magnitude 2^53 or more, or nested too deeply to be read back, is carried as its source text; such a
 /// number anywhere else refuses the document ([`FactsSignError::UnsafeNumber`]).
 ///
@@ -480,7 +512,7 @@ pub fn try_signed_agent_facts(agent: &GossipAgent, opts: &FactsOptions) -> Resul
 fn readable(mut build: impl FnMut() -> Result<SignedFacts, FactsSignError>) -> Result<SignedFacts, FactsSignError> {
     for _ in 0..3 {
         let signed = build()?;
-        if signed.check().is_some() {
+        if signed.check().is_ok() {
             return Ok(signed);
         }
     }
@@ -494,12 +526,14 @@ fn sign_facts_once(agent: &GossipAgent, opts: &FactsOptions) -> Result<SignedFac
         count_unsafe(Unsafe::DocumentRefused);
         return Err(FactsSignError::UnsafeNumber);
     };
-    let signature = agent.sign_with_identity(&jcs).ok_or(FactsSignError::NoIdentity)?;
+    let signature = agent.sign_origin(&domain::FACTS_DOCUMENT, &jcs).ok_or(FactsSignError::NoIdentity)?;
+    let fleet = agent.fleet_id().ok_or(FactsSignError::NoIdentity)?;
     let public_key = agent.identity_public_key().ok_or(FactsSignError::NoIdentity)?;
     Ok(SignedFacts {
-        signature_b64: b64().encode(signature),
+        signature_b64: signature.to_base64(),
         document,
-        alg: "ed25519",
+        domain: domain::FACTS_DOCUMENT.info().name,
+        fleet: fleet.to_string(),
         public_key_b64: b64().encode(public_key),
     })
 }
@@ -566,7 +600,7 @@ mod tests {
         ] {
             for value in presented {
                 let facts = signed_over(0x07, json!({ "n": value }), format!(r#"{{"n":{written}}}"#).as_bytes());
-                assert_eq!(facts.verified_document(), None, "bytes writing {written} verified for {}", facts.document);
+                assert_eq!(facts.verified_document(), Err(FactsRefused::UnsafeNumber), "bytes writing {written} verified for {}", facts.document);
             }
         }
     }
@@ -581,15 +615,26 @@ mod tests {
     /// That document's RFC 8785 bytes, written out by hand rather than computed by the code under test.
     pub(crate) const DIVERGENT_DOCUMENT_JCS: &str = r#"{"a":2,"big":9000000000000000,"mid":1000000000000000,"n":{"x":2,"y":[0.000001,"s"]}}"#;
 
+    /// The fleet of the records signed without an agent.
+    pub(crate) fn origin() -> OriginFleet {
+        OriginFleet(FleetId::from_bytes([0xf1; 32]).unwrap())
+    }
+
+    /// `document`, with a document's signature over `bytes`, whatever they say.
     pub(crate) fn signed_over(seed: u8, document: Value, bytes: &[u8]) -> SignedFacts {
-        use ed25519_dalek::Signer;
-        let sk = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
+        let key = sig::SecretKey::ed25519(&ed25519_dalek::SigningKey::from_bytes(&[seed; 32]));
         SignedFacts {
             document,
-            alg: "ed25519",
-            public_key_b64: b64().encode(sk.verifying_key().to_bytes()),
-            signature_b64: b64().encode(sk.sign(bytes).to_bytes()),
+            domain: domain::FACTS_DOCUMENT.info().name,
+            fleet: origin().0.to_string(),
+            public_key_b64: b64().encode(key.public().as_bytes()),
+            signature_b64: sig::sign(&domain::FACTS_DOCUMENT, origin(), &key, bytes).unwrap().to_base64(),
         }
+    }
+
+    /// The vectors the SDKs' suites read too.
+    pub(crate) fn vector() -> Value {
+        serde_json::from_str(include_str!("../../tests/fixtures/agentfacts/vector.json")).unwrap()
     }
 
     /// **A document signed over its RFC 8785 form verifies** (#933). A signer that signs JCS — the next release's
@@ -661,20 +706,32 @@ mod tests {
         assert!(!facts.verify(), "a JCS signature verified a swapped integer");
     }
 
-    /// **A served document has one signature, and a fetcher needs it** (`deprecations.md` §265). What `to_json` writes
-    /// has no `signature_jcs_b64`; a body carrying only that member, 2.46's second signature, is not a document.
+    /// **A document is read in one form, and what is not in it says what to do** (`deprecations.md` §279): the fleet it states
+    /// is covered by the signature, one without a member is not read, and a genuine one a 2.x node served is refused by that
+    /// name. Its key verifies the plain Ed25519 signature it carries, which is what makes it genuine.
     #[test]
-    fn a_served_document_round_trips_with_its_one_signature() {
+    fn a_document_in_another_form_is_refused_by_name() {
         let facts = signed_over(0x07, divergent_document(), DIVERGENT_DOCUMENT_JCS.as_bytes());
-        let mut body: Value = serde_json::from_str(&facts.to_json()).unwrap();
+        let body: Value = serde_json::from_str(&facts.to_json()).unwrap();
         let members: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(members, ["alg", "document", "public_key_b64", "signature_b64"]);
-        assert!(SignedFacts::from_served(&body).expect("round-trips").verify());
-        let signature = body.as_object_mut().unwrap().remove("signature_b64").unwrap();
-        body["signature_jcs_b64"] = signature;
-        assert!(SignedFacts::from_served(&body).is_none(), "a body without signature_b64 was read as a document");
-        body["signature_b64"] = json!(7);
-        assert!(SignedFacts::from_served(&body).is_none(), "a signature that is not a string was read");
+        assert_eq!(members, ["document", "domain", "fleet", "public_key_b64", "signature_b64"]);
+        let read = |edit: &dyn Fn(&mut Value)| {
+            let mut body = body.clone();
+            edit(&mut body);
+            SignedFacts::from_served(&body).and_then(|f| f.verified_document()).err().map(FactsRefused::code)
+        };
+        assert_eq!(read(&|_| ()), None);
+        assert_eq!(read(&|b| b["fleet"] = json!("ab".repeat(32))), Some("signature"), "the fleet is not signed");
+        assert_eq!(read(&|b| b["fleet"] = json!("AB".repeat(32))), Some("malformed"));
+        assert_eq!(read(&|b| b["domain"] = json!("facts/field")), Some("another_kind"));
+        for member in ["domain", "fleet", "public_key_b64", "signature_b64"] {
+            assert_eq!(read(&|b| { b.as_object_mut().unwrap().remove(member); }), Some("malformed"), "without {member}");
+            assert_eq!(read(&|b| b[member] = json!(7)), Some("malformed"), "{member} not a string");
+        }
+        assert_eq!(read(&|b| *b = vector()["document_of_2x"].clone()), Some("not_this_form"));
+        // Dressed as this form, its plain signature is still not one.
+        assert_eq!(read(&|b| { *b = vector()["document_of_2x"].clone(); b["domain"] = json!("facts/document"); b["fleet"] = json!(facts.fleet); }), Some("suite_unknown"));
+        assert!(FactsRefused::NotThisForm.to_string().contains("upgrade that node to 3.0"));
     }
 
     /// `depth` nested arrays: `[[…]]`.
@@ -706,8 +763,8 @@ mod tests {
             drop(reg);
             let (facts, counted) = found.expect("advertised");
             let as_text = facts.document["capabilities"][0]["inputSchema"] == json!(schema);
-            let served = serde_json::from_str::<Value>(&facts.to_json()).ok().and_then(|b| SignedFacts::from_served(&b)).and_then(|f| f.verified_document());
-            seen.push((depth, as_text, counted, served.is_some()));
+            let served = serde_json::from_str::<Value>(&facts.to_json()).ok().map(|b| SignedFacts::from_served(&b).and_then(|f| f.verified_document()));
+            seen.push((depth, as_text, counted, matches!(served, Some(Ok(_)))));
         }
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
         let _ = std::fs::remove_dir_all(&cert_dir);
@@ -748,7 +805,7 @@ mod tests {
             let before = thread_refused_counts()[0];
             let f = with(Some(inner.clone()));
             assert!(!f.verify(), "verified while naming {inner} inside");
-            assert_eq!((f.verified_document(), claim(&f, 1).err()), (None, Some(ClaimError::BadSignature)));
+            assert_eq!((f.verified_document(), claim(&f, 1).err()), (Err(FactsRefused::AnotherKeyNamed), Some(ClaimError::BadSignature)));
             assert_eq!(thread_refused_counts()[0], before + 3, "each of the three reads counts once");
         }
     }
@@ -764,7 +821,7 @@ mod tests {
             let mut body = good.clone();
             edit(&mut body);
             let before = thread_refused_counts()[0];
-            let read = SignedFacts::from_served(&body).and_then(|f| f.verified_document()).is_some();
+            let read = SignedFacts::from_served(&body).and_then(|f| f.verified_document()).is_ok();
             (read, thread_refused_counts()[0] - before)
         };
         let drop_member = |v: &mut Value, k: &str| { v.as_object_mut().unwrap().remove(k); };
@@ -778,7 +835,7 @@ mod tests {
         let facts = signed_over(0x07, deep.clone(), &jcs_canonical(&deep).unwrap());
         let before = thread_refused_counts()[0];
         assert!(!facts.verify(), "a document no reader can parse verified");
-        assert_eq!(facts.verified_document(), None);
+        assert_eq!(facts.verified_document(), Err(FactsRefused::TooDeep));
         assert_eq!(thread_refused_counts()[0], before + 2, "counted once a call");
     }
 
@@ -983,31 +1040,5 @@ mod tests {
             revocation: None, cluster: None,
         };
         assert!(to_nanda_jsonld(&facts).get("cluster").is_none(), "no cluster name ⇒ field omitted");
-    }
-}
-
-/// Ed25519 golden vector (the ed25519-dalek 2 → 3 upgrade, 2026-12-06): a document self-signed from a fixed seed, as
-/// [`try_signed_agent_facts`] signs it, gives the signature ed25519-dalek 2.2.0 gave (pinned in
-/// `tests/fixtures/ed25519/vectors.json`) and verifies through [`SignedFacts::verify`].
-#[cfg(test)]
-mod ed25519_golden {
-    use super::*;
-
-    #[test]
-    fn a_self_signed_document_signs_the_pinned_bytes() {
-        let sk = ed25519_dalek::SigningKey::from_bytes(&[0x07; 32]);
-        let document = serde_json::json!({"@context": "https://example.org/agentfacts", "id": "agent:10.0.0.2:7946", "skills": ["weather.forecast"]});
-        let sig = mycelium_core::tls::sign_bytes(&sk, &jcs_canonical(&document).unwrap());
-        let facts = SignedFacts {
-            document,
-            alg: "ed25519",
-            public_key_b64: b64().encode(sk.verifying_key().to_bytes()),
-            signature_b64: b64().encode(sig),
-        };
-        assert!(facts.verify());
-        let pinned: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/ed25519/vectors.json")).unwrap();
-        assert_eq!(pinned["agentfacts.signed_facts"].as_str(), Some(facts.signature_b64.as_str()), "agentfacts.signed_facts: now {}", facts.signature_b64);
-        let mine: Vec<&String> = pinned.as_object().unwrap().keys().filter(|k| k.starts_with("agentfacts.")).collect();
-        assert_eq!(mine, ["agentfacts.signed_facts"], "an agentfacts.* entry this test does not check");
     }
 }

@@ -5,8 +5,8 @@ inside the signed bytes. A signature made for one kind of record, one fleet or o
 is the format. The code is [`mycelium-core/src/sig.rs`](../../mycelium-core/src/sig.rs); where the two differ, the code
 is right.
 
-> **Not built yet, for most records.** Signed in this form today are the three `federation/` domains and an application's
-> own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it in a change of its own, and
+> **Not built yet, for most records.** Signed in this form today are the three `federation/` domains, the two
+> `facts/` domains and an application's own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it in a change of its own, and
 > until then is signed as before. The
 > places that still sign by hand are listed in
 > [`scripts/signature-sites-baseline.txt`](../../scripts/signature-sites-baseline.txt).
@@ -174,6 +174,59 @@ strings.
 
 A descriptor is for whoever reads it and names no reader.
 
+### What an AgentFacts payload holds
+
+Both payloads are JSON in its RFC 8785 form (JCS): members in order, no spaces, one spelling for each number. A payload with a
+number of magnitude 2^53 or more is refused, on both sides.
+
+| Domain | Payload |
+|---|---|
+| `facts/document` | the served `document` |
+| `facts/field` | `{"f": field, "n": node, "t": issued_at_ms, "v": value}` |
+
+The scope is *origin*: the served JSON states its fleet, as `fleet`, 64 lowercase hex digits.
+
+## Checking AgentFacts from outside the fleet
+
+A reader needs no key, certificate or setting of the fleet. What it fetched holds everything:
+
+| | `/.well-known/agent-facts.json` | each field of `/.well-known/agent-facts/domain.json` |
+|---|---|---|
+| domain | `domain`, which must be `facts/document` | the board's `domain`, which must be `facts/field` |
+| fleet id | `fleet` | the field's `fleet` |
+| public key | `public_key_b64`, 32 bytes | the `public_key_b64` of the `nodes` entry that lists the field |
+| carried signature | `signature_b64` | the field's `signature` |
+| payload | `document`, in RFC 8785 form | `{"f": field, "n": node, "t": issued_at_ms, "v": value}`, in RFC 8785 form |
+
+1. Refuse a record without `fleet`: its node runs a release before 3.0 and must be upgraded. For a field, refuse one whose
+   `node` is not that of its `nodes` entry.
+2. Refuse a payload with a number of magnitude 2^53 or more, before a parser can round it. Write the payload in its RFC 8785
+   form.
+3. Decode the carried signature: 73 bytes, `01`, then the key hint, then the 64-byte Ed25519 signature. The key id is
+   `SHA-256("mycelium/key/v3" 00 ‖ 01 ‖ public key)`, and the hint must be its first 8 bytes.
+4. Lay out [the signed bytes](#the-signed-bytes): suite `1`, the domain, scope kind `2`, the fleet id, the key id, the payload.
+5. Verify the Ed25519 signature over them, with [the checks a library may leave out](#what-ed25519-checks).
+6. For a document whose `certification` names a `publicKey`, that must be `public_key_b64`.
+7. Act on the payload you verified, not on the JSON as it was served: `2` and `2.0` have one RFC 8785 form.
+
+```python
+def signed_bytes(domain: str, fleet: str, public_key: bytes, payload: bytes) -> bytes:
+    key_id = hashlib.sha256(b"mycelium/key/v3\0\x01" + public_key).digest()
+    name = domain.encode()
+    return (b"mycelium/sig/v3\0" + bytes([1, len(name)]) + name + b"\x02" + bytes.fromhex(fleet)
+            + key_id + len(payload).to_bytes(8, "little") + payload)
+```
+
+**What a good signature says:** the holder of that key signed this record, as one of that fleet. The key and the fleet id are both
+the record's own claim, so a reader that must know whose they are gets them another way, once, and compares: the fleet id is what
+`mycelium tls show` prints for the fleet's CA certificate. A field signed before its node changed keys does not verify with the
+board's one key until the node publishes it again.
+
+[`tests/fixtures/agentfacts/vector.json`](../../tests/fixtures/agentfacts/vector.json) has a document, a board, their
+payloads, and changed ones with the name each is refused under. The Python and TypeScript SDKs have no public function for
+this; their tests (`mycelium-py/tests/test_sig_v3.py`, `mycelium-ts/tests/sig_v3.test.ts`) check that file by the steps above
+and can be copied. In Rust, use `mycelium-agentfacts`: `SignedFacts::from_served` and `SignedField::from_served`.
+
 ## Names set aside
 
 Set aside for records that do not exist in this form, and signable by nothing: `kv/entry`, `mesh/message`,
@@ -185,6 +238,8 @@ Set aside for records that do not exist in this form, and signable by nothing: `
 [`GossipAgent::sign_app`](../../src/agent/mod.rs) signs an application's bytes with the node's identity key as
 `app/{name}` in the node's fleet (`GossipAgent::fleet_id`), and [`sig::verify_app`](../../mycelium-core/src/sig.rs) checks them. The name is 1 to 64 of `a-z`, `0-9`,
 `.` and `-`, and the prefix is always added, so an application cannot make a record of the substrate.
+
+`GossipAgent::sign_origin` signs in the two `facts/` domains, as this node in its own fleet, and in no other.
 
 `GossipAgent::sign_with_identity` signs the bytes it is given, as they are. It refuses any that begin `mycelium/sig/`, so
 it never makes a signature this format would accept. A software consent key refuses them too. `tls::sign_bytes` does not:

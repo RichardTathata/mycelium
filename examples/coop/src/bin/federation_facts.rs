@@ -31,10 +31,10 @@ async fn wait_until(secs: u64, mut cond: impl FnMut() -> bool) -> bool {
 }
 
 /// Reconstruct a `SignedFacts` from a served edge document — exactly what an independent NANDA-quilt
-/// puller does (the lib type round-trips through JSON). The caller checks `.verify()`.
+/// puller does (the lib type round-trips through JSON). The caller verifies it.
 fn parse_signed_facts(body: &str) -> Option<mycelium_agentfacts::SignedFacts> {
     let v: Value = serde_json::from_str(body).ok()?;
-    mycelium_agentfacts::SignedFacts::from_served(&v)
+    mycelium_agentfacts::SignedFacts::from_served(&v).ok()
 }
 
 #[tokio::main]
@@ -90,8 +90,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let signed = signed.expect("coop-b fetched coop-a's AgentFacts (with its capability)");
     // Act on the document the verified bytes say, not the one presented beside the signature (#933).
-    let doc = signed.verified_document().expect("[coop-b] A's self-signed AgentFacts must verify against the key served beside it");
+    let doc = signed.verified_document().expect("[coop-b] A's self-signed AgentFacts must verify with the key and the fleet served beside it");
     println!("[coop-b] fetched coop-a's AgentFacts and verified the self-signature ✓ (no shared CA)");
+    assert_eq!(Some(&signed.fleet), coop_a.agent.fleet_id().map(|f| f.to_string()).as_ref(), "it states coop-a's fleet");
+    assert_ne!(Some(&signed.fleet), coop_b.agent.fleet_id().map(|f| f.to_string()).as_ref(), "which is not coop-b's");
 
     // ── B reads the capability list and decides to route overflow to A ──────────
     let caps = doc["capabilities"].as_array().cloned().unwrap_or_default();
@@ -106,7 +108,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut forged = signed.clone();
     forged.document["jurisdiction"] = serde_json::json!("forged-zone");
     assert!(!forged.verify(), "a tampered AgentFacts document must fail verification");
-    println!("[coop-b] a tampered copy of the document fails verification ✓");
+    let mut elsewhere = signed.clone();
+    elsewhere.fleet = coop_b.agent.fleet_id().expect("coop-b's fleet").to_string();
+    assert!(!elsewhere.verify(), "a document said to be of another fleet must fail verification");
+    println!("[coop-b] a tampered copy of the document fails verification ✓, and so does one said to be of another fleet ✓");
 
     println!("\nAll assertions passed — cross-domain capability discovery via self-certified AgentFacts, no shared trust authority.");
 

@@ -61,7 +61,7 @@ pub fn subject_for(public_key_b64: &str) -> String {
 /// **A verified AgentFacts document as a claim.**
 ///
 /// The signature is checked first; a document that does not verify produces no record. The body is
-/// the document's RFC 8785 bytes — the bytes that were signed ([`SignedFacts::verified_bytes`]) — so the
+/// the document's RFC 8785 bytes, which the signature covers ([`SignedFacts::verified_bytes`]), so the
 /// record digests exactly what the node put its name to.
 ///
 /// `at_ms` is the caller's: pass the document's issuance time if you have the [`AgentFacts`] it was
@@ -71,7 +71,7 @@ pub fn subject_for(public_key_b64: &str) -> String {
 ///
 /// [`AgentFacts`]: crate::AgentFacts
 pub fn claim(signed: &SignedFacts, at_ms: u64) -> Result<KnowledgeRecord, ClaimError> {
-    let Some(body) = signed.verified_bytes() else {
+    let Ok(body) = signed.verified_bytes() else {
         return Err(ClaimError::BadSignature);
     };
     let issuer = IssuerId::new(&signed.public_key_b64).ok_or(ClaimError::EmptyKey)?;
@@ -88,28 +88,15 @@ pub fn claim(signed: &SignedFacts, at_ms: u64) -> Result<KnowledgeRecord, ClaimE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::Engine as _;
-    use ed25519_dalek::{Signer, SigningKey};
     use mycelium::knowledge::resolution::{classify, ReaderPolicy, ReleaseId, Verdict};
     use mycelium::knowledge::store::KnowledgeStore;
     use mycelium::knowledge::{Link, LinkKind, RecordId};
     use serde_json::json;
 
-    fn b64() -> base64::engine::GeneralPurpose {
-        base64::engine::general_purpose::STANDARD
-    }
-
     /// A genuinely self-signed document from a fixed seed — no RNG, so the test is deterministic.
     fn signed(seed: u8, document: serde_json::Value) -> SignedFacts {
-        let sk = SigningKey::from_bytes(&[seed; 32]);
         let bytes = crate::jcs_canonical(&document).unwrap();
-        let sig = sk.sign(&bytes);
-        SignedFacts {
-            document,
-            alg: "ed25519",
-            public_key_b64: b64().encode(sk.verifying_key().to_bytes()),
-            signature_b64: b64().encode(sig.to_bytes()),
-        }
+        crate::tests::signed_over(seed, document, &bytes)
     }
 
     #[test]

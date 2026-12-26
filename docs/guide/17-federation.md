@@ -91,14 +91,14 @@ instead ([deprecations §233](deprecations.md#233-every-gateway-route-is-closed-
 ### Pull and verify another domain
 
 The fetcher needs nothing from you but the URL. It reconstructs the signed document and checks the
-signature against the public key **served beside it** — the whole point: no issuer to consult.
+signature with the public key and the fleet id **served beside it** — the whole point: no issuer to consult.
 
 ```rust
 let body = reqwest::get(&a_facts_url).await?.text().await?;
 let v: serde_json::Value = serde_json::from_str(&body)?;
-let signed = mycelium_agentfacts::SignedFacts::from_served(&v).expect("a served document");
+let signed = mycelium_agentfacts::SignedFacts::from_served(&v)?;               // refused: says what to do
 
-let doc = signed.verified_document().expect("verifies");      // against the key served with it: what was signed
+let doc = signed.verified_document()?;      // against the key and fleet served with it: what was signed
 let caps = doc["capabilities"].as_array().unwrap();
 if caps.iter().any(|c| c["id"] == "route/optimize") {
     // discovered + verified across a trust boundary → route overflow here
@@ -114,10 +114,13 @@ forged.document["jurisdiction"] = serde_json::json!("forged-zone");
 assert!(!forged.verify());   // the signature no longer covers the document
 ```
 
+**Without this crate,** a fetcher builds the signed bytes itself: a plain Ed25519 check of the JSON fails.
+[The steps, for the document and for the domain board](../reference/signatures.md#checking-agentfacts-from-outside-the-fleet).
+
 ### The trust model — self-certified, no issuer authority
 
-- **The signature is the node's identity.** The served body carries the node's Ed25519 key, `public_key_b64`,
-  and a fetcher verifies against *that*; a document naming another key in its `certification.publicKey` is refused. There is no CA, no registry, no issuer to trust — trust is the
+- **The signature is the node's identity.** The served body carries the node's Ed25519 key, `public_key_b64`, and
+  its fleet's id, `fleet`, and a fetcher verifies with *those*; a document naming another key in its `certification.publicKey` is refused. There is no CA, no registry, no issuer to trust — trust is the
   fetcher's decision. Two domains with separate auto-CAs discover each other without sharing a root.
 - **`cluster` field** — carries the node's `cluster_name` ([chapter 13](13-cluster-topology.md)) so
   a fetcher can tell *which environment* a node belongs to. Omitted when unset.
@@ -143,8 +146,8 @@ let board  = domain_facts(&agent, 30_000);                              // every
 
 A number of 2^53 or more cannot be signed exactly: `try_publish_field` refuses it, so send it as a string.
 
-Each field is verified with `verify_any(&pubkeys)` against the domain's known identity keys, so a
-forged or stale field simply doesn't appear on the board.
+Each field is verified as that node's, against the keys trusted for it, in the serving node's own fleet, so a
+forged, misplaced or stale field simply doesn't appear on the board.
 
 ### Run it
 

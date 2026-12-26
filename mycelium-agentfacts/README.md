@@ -8,9 +8,10 @@ public API (companion-crate contract, same as `mycelium-tuple-space` / `mycelium
 
 A domain self-elects to publish (run-dark by default). [`try_signed_agent_facts`] builds a document
 from **live substrate state** (this node's `cap/` capabilities + schemas, locality, identity) and
-**self-signs it with the node Ed25519 identity** (`GossipAgent::sign_with_identity`). A fetcher
-verifies the signature, over the document's RFC 8785 (JCS) bytes, against the public key served beside it
-(a document that names another key inside is refused) — **self-certified, no issuer/TRS authority**
+**self-signs it with the node Ed25519 identity** in Mycelium's signing envelope (`GossipAgent::sign_origin`). A fetcher
+verifies it with the public key and the fleet id served beside it
+([the steps, for any language](../docs/reference/signatures.md#checking-agentfacts-from-outside-the-fleet); a document that
+names another key inside is refused) — **self-certified, no issuer/TRS authority**
 (Core Principle 1; trust is the fetcher's decision). It is a superset of the A2A Agent Card.
 
 ## Decoupled from NANDA's churning field names
@@ -49,13 +50,13 @@ anti-entropy** is the convergent, concurrent-safe merge.
 - `try_publish_field(agent, field, value)` — self-sign one field, gossip it (LWW by HLC; distinct
   fields never conflict, same-field newest-wins).
 - `read_verified_fields(agent, node, ttl_ms)` — read + **verify** a node's fields against its
-  identity key, drop forged or stale ones, return the merged `{field: value}`. A forged
+  identity key, drop forged, misplaced or stale ones (a field names its node and its fleet), return the merged `{field: value}`. A forged
   `facts/{node}/…` write (LWW-accepted by the substrate — detection-not-prevention) reads back as
   absent. Late joiners catch up via anti-entropy. **Push intra-domain; pull at the edge.**
 
 ## Status
 
-- **M16-A complete:** model + `from_agent` builder + `to_nanda_jsonld` + `SignedFacts`/`verify` +
+- **M16-A complete:** model + `from_agent` builder + `to_nanda_jsonld` + `SignedFacts`/`verified_document` +
   edge endpoint (`mount_agent_facts`, `agent_facts_routes`).
 - **M16-B complete:** per-field signed CRDT layer (`try_publish_field` / `read_verified_fields`),
   proven single-node (LWW + forgery rejection) and **cross-node** (intra-domain gossip + verify).

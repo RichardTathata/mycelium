@@ -46,7 +46,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `TraceDigestForm`. A field copied to a key other than its owner's is absent and counted.
   A value nested too deeply to be read back is refused (`FactsSignError::TooDeep`), and a document naming another key inside
   does not verify. A `mycelium-reason` trace
-  observation's body and id are over RFC 8785 bytes, so its id changes. A 2.45 or 2.46 fetcher reads a 3.0 document. **Source breaks**, each named by the compiler.
+  observation's body and id are over RFC 8785 bytes, so its id changes. **Source breaks**, each named by the compiler.
 - **The struct literal of a settings type, outside its crate** (§266). The settings types an embedder builds are
   `#[non_exhaustive]`, 52 more of them across `mycelium`, `mycelium-core` and six companions, so a setting added later breaks
   no caller. Build one with `default()`, or with `new(…)` where a field has no default (`PersistenceConfig::new(path)`),
@@ -105,7 +105,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and the key, with a registry of the kinds (`mycelium::sig`, [`docs/reference/signatures.md`](docs/reference/signatures.md)).
   An application signs its own data in it with `GossipAgent::sign_app`, under its node's fleet, and checks it with
   `sig::verify_app`. **The
-  federation's records are signed in it** (below); every other record of the substrate moves in a change of its own. The format has a pair of Ed25519 and ML-DSA-65
+  federation's records and AgentFacts are signed in it** (below); every other record of the substrate moves in a change of its own. The format has a pair of Ed25519 and ML-DSA-65
   that verifies only when both halves do. CI refuses a new place that signs or verifies outside `sig.rs`
   (`scripts/check-signature-sites.py`).
 
@@ -165,6 +165,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `FederatedCaller` literals, `verify_federated_call`, `verify_federated_credential`, `verify_descriptor`,
   `CatalogReply::verify`, `PresentedCall::signature_bytes`, `FederationEdge::claim` (use `authorize_and_claim`), `FederationEdge::new` and
   `with_signing_key`, `FederationClient::new` and `with_partner_key`.
+- **Breaking: AgentFacts are signed in the signing envelope, and every reader outside the fleet moves with it** (`deprecations.md`
+  §279). A document and a stored field are two kinds of record, so a field's signature no longer verifies as a document; a field
+  names its node, so node X's is not read as node Y's where both hold one key; and both state their fleet. A plain Ed25519 check of
+  the served JSON fails. What an outside reader needs is in the JSON, `public_key_b64` and `fleet`, and
+  [the steps](docs/reference/signatures.md#checking-agentfacts-from-outside-the-fleet) are the same in every language. **There is no
+  mixed mode:** 3.0 reads nothing 2.x signed, says so, and the reverse fails. `mycelium_agentfacts_records_refused_total` has a
+  `reason`. New: `GossipAgent::sign_origin`, `FactsRefused`, `SignedField::from_served`. **Source breaks**, each named by the
+  compiler: §279 lists them.
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
   That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses
   them too, as `consent_key_envelope` (`deprecations.md` §267).

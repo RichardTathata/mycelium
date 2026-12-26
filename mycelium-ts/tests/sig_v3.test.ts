@@ -14,6 +14,7 @@
 import { createHash, createPrivateKey, createPublicKey, sign, verify, KeyObject } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { holdsUnsafeInteger } from "../src/client_sig";
 
 const DIR = join(__dirname, "..", "..", "tests", "fixtures", "sig-v3");
 const FILES: any[] = readdirSync(DIR).filter((n) => n.endsWith(".json")).sort().map((n) => JSON.parse(readFileSync(join(DIR, n), "utf8")));
@@ -147,4 +148,48 @@ test("a key that is not sound is refused by name", () => {
   const checked = KEYS.refused.filter((k: any) => k.expect !== "mixed_order");
   expect([SMALL_ORDER.size, checked.length]).toEqual([8, 13]);
   for (const c of checked) expect([c.name, ed25519KeyRefusal(unhex(c.key_hex))]).toEqual([c.name, c.expect]);
+});
+
+// AgentFacts, read as docs/reference/signatures.md tells a reader outside the fleet to.
+const FACTS = JSON.parse(readFileSync(join(DIR, "..", "agentfacts", "vector.json"), "utf8"));
+
+/** RFC 8785: members in the order of their UTF-16 code units, scalars as ECMAScript writes them. */
+function canonicalJson(value: any): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
+}
+
+/** Why an AgentFacts document, or with `atNode` the field that stood at that node's place, is refused. */
+function factsRefusal(body: any, publicKeyB64: string, atNode?: string): string | null {
+  if (body.fleet === undefined) return "not_this_form";
+  let [domain, payload, carried] = ["facts/document", body.document, body.signature_b64];
+  if (atNode === undefined) {
+    if (body.domain !== "facts/document") return "another_kind";
+  } else {
+    if (body.node !== atNode) return "another_node";
+    [domain, payload, carried] = ["facts/field", { f: body.field, n: body.node, t: body.issued_at_ms, v: body.value }, body.signature];
+  }
+  if (holdsUnsafeInteger(payload)) return "unsafe_number";
+  const file = { suite: ED25519, scope_kind: 2, public_key: publicKeyB64 };
+  const why = refusal(file, Buffer.from(carried, "base64"), Buffer.from(canonicalJson(payload), "utf8"), domain, unhex(body.fleet));
+  const named = atNode === undefined ? body.document.certification?.publicKey : undefined;
+  return why === null && named !== undefined && named !== publicKeyB64 ? "another_key_named" : why;
+}
+
+test("an AgentFacts document and a board are checked from what they state", () => {
+  const document = JSON.parse(FACTS.document_served);
+  expect(canonicalJson(document.document)).toBe(FACTS.document_payload);
+  expect(factsRefusal(document, document.public_key_b64)).toBeNull();
+  const board = JSON.parse(FACTS.board_served);
+  expect(board.domain).toBe("facts/field");
+  const [node] = board.nodes;
+  const [field] = node.fields;
+  expect(canonicalJson({ f: field.field, n: field.node, t: field.issued_at_ms, v: field.value })).toBe(FACTS.field_payload);
+  expect(factsRefusal(field, node.public_key_b64, node.node)).toBeNull();
+});
+
+test("a changed AgentFacts record is refused by the name it states", () => {
+  expect(FACTS.refused.length).toBeGreaterThanOrEqual(10);
+  for (const c of FACTS.refused) expect([c.name, factsRefusal(c.body, FACTS.public_key_b64, c.at_node)]).toEqual([c.name, c.expect]);
 });

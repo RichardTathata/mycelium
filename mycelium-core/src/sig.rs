@@ -62,7 +62,7 @@
 //!
 //! # What is not here
 //!
-//! Of the substrate's records only the federation's are signed in this form (`mycelium::federation`); each other kind
+//! Of the substrate's records only the federation's (`mycelium::federation`) and AgentFacts (`mycelium-agentfacts`) are signed in this form; each other kind
 //! moves here in a change of its own, and
 //! `scripts/signature-sites-baseline.txt` lists every place that still signs or verifies by hand. A node does not know
 //! its fleet's id yet, so a caller passes it.

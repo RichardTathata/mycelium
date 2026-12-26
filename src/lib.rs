@@ -330,7 +330,7 @@ pub mod membership;
 pub use mycelium_core::{config, error, hlc, signal};
 /// **The signing envelope** (`mycelium/sig/v3`) and its registry of domains: `docs/reference/signatures.md`. An
 /// application signs its own data with [`GossipAgent::sign_app`] and checks it with [`sig::verify_app`]. Of
-/// the substrate's own records, the federation's are signed in this form so far.
+/// the substrate's own records, the federation's and AgentFacts are signed in this form so far.
 #[cfg(feature = "tls")]
 pub use mycelium_core::sig;
 #[cfg(feature = "tls")]
