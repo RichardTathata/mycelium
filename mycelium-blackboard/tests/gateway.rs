@@ -102,3 +102,58 @@ async fn gateway_claim_lifecycle_and_race() {
     bb.shutdown().await;
     agent.shutdown().await;
 }
+
+/// A gateway node that is only a client of the board, with no primary anywhere: its URL and an HTTP client.
+async fn client_gateway(ns: &str) -> (Arc<GossipAgent>, String, reqwest::Client) {
+    let (port, http_port) = (mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port());
+    let mut g = GossipConfig::default();
+    g.bind_port = port;
+    g.http_port = Some(http_port);
+    let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), g));
+    let mut c = BoardConfig::default();
+    c.namespace = Arc::from(ns);
+    c.role = BoardRole::Client;
+    c.cap_refresh = Duration::from_millis(200);
+    let companion = Blackboard::new(Arc::clone(&agent), c).await.unwrap();
+    agent.with_http_routes(companion.http_router());
+    agent.start().await.unwrap();
+    let (url, http) = (format!("http://127.0.0.1:{http_port}"), reqwest::Client::new());
+    for _ in 0..100 {
+        if http.get(format!("{url}/health")).send().await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    (agent, url, http)
+}
+
+async fn answer(r: reqwest::RequestBuilder) -> (u16, serde_json::Value) {
+    let r = r.send().await.unwrap();
+    let status = r.status().as_u16();
+    let text = r.text().await.unwrap();
+    (status, serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)))
+}
+
+/// A post takes a payload as large as a frame carries, and refuses a larger one itself, naming the limit: the web
+/// server's own 2 MB bound used to answer first, with neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fact_is_refused_at_the_frames_limit_and_not_before() {
+    let (agent, url, http) = client_gateway("limit").await;
+    let post = |attributes: serde_json::Value, payload: usize| {
+        let body = serde_json::json!({ "attributes": attributes, "payload_b64": b64(&vec![0; payload]) });
+        answer(http.post(format!("{url}/gateway/bb/post")).json(&body))
+    };
+    let kind = || serde_json::json!({ "kind": "surplus" });
+    let (status, told) = post(kind(), mycelium::MAX_FRAME_BYTES).await;
+    let error = told["error"].as_str().unwrap_or_default();
+    assert_eq!(status, 413, "{told}");
+    let limit: usize = error.rsplit(' ').next().unwrap().parse().expect("the error ends with the limit");
+    assert!(limit > 10_000_000 && limit < mycelium::MAX_FRAME_BYTES, "{error}");
+    let size: usize = error.split(' ').find_map(|w| w.parse().ok()).expect("the error gives the size");
+    // The largest passes the size checks, and only then is there no primary to take it.
+    let (status, told) = post(kind(), limit - (size - mycelium::MAX_FRAME_BYTES)).await;
+    assert_eq!(status, 503, "{told}");
+    let (status, told) = post(serde_json::json!({ "kind": "n".repeat(65_536) }), 0).await;
+    assert_eq!(status, 400, "{told}");
+    agent.shutdown().await;
+}
