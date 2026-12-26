@@ -584,8 +584,9 @@ async fn a_request_the_agents_door_created_after_the_start_is_not_fenced() {
 /// process, P1, a gateway's clock is pushed ahead (as a peer's stamp may push it, within the drift bound) and the
 /// forecaster asks for a grant; the treasurer signs an issue naming the block, and P1 issues it. The gateway stops, its
 /// decision journal is lost with the WAL kept (so it cannot remember, and fences), and it starts as P2. Its clock is
-/// pushed to just before P1's tick and the forecaster asks the same — so P2 mints at P1's tick, with P1's block
-/// (asserted: a clock tick between the push and the door's would fail the test, never pass it). A member tombstones
+/// pushed to P1's millisecond, its door is told to mint at P1's tick (`SpentDecisions::mint_tick`: a background write
+/// between the push and the door's own tick took it, #1185), and the forecaster asks the same — so P2 mints at P1's
+/// tick, with P1's block (both asserted). A member tombstones
 /// P1's answer, and P1's signed issue is replayed: `409 decision_predates_start`, since P2's ids carry P2's start tag
 /// and P1's does not. Seen failing first with the start tag left out of the ids and of the lift's check: P2 minted P1's
 /// id again and the replay was answered `200` — a second grant from one signature.
@@ -604,7 +605,7 @@ async fn an_earlier_processs_request_under_an_id_minted_again_is_not_lifted() {
     };
     let ask = |a: Arc<GossipAgent>| async move {
         let (status, asked) = http(http_port, "fc-secret", reqwest::Method::POST, "/gateway/grants/request", Some(serde_json::json!({"tool": TOOL, "arguments": {"city": "Sète"}, "window_secs": 600}))).await;
-        assert_eq!(status, 200, "{asked}");
+        assert_eq!((status, &asked["reused"]), (200, &serde_json::json!(false)), "minted, not a standing request answered again: {asked}");
         let request = asked["request"].as_str().unwrap().to_string();
         (request.clone(), record_at(&a, &key_of(&request)))
     };
@@ -620,10 +621,12 @@ async fn an_earlier_processs_request_under_an_id_minted_again_is_not_lifted() {
     let deleted = std::fs::remove_file(&journal_path).is_ok();
 
     let p2 = start().await;
-    // Just before P1's tick, so P2's door ticks to it (the same physical millisecond, so the same expiry). P1's request
-    // is answered (its `…/issued` is back from the WAL), so the door mints rather than reuse it.
-    p2.task_ctx.hlc.force_state_for_tests(u64::from_str_radix(&request_1[..16], 16).unwrap() - 1);
-    let (request_2, _) = ask(Arc::clone(&p2)).await;
+    // The clock at P1's physical millisecond, so the same expiry; the door's tick is P1's. P1's request is answered (its
+    // `…/issued` is back from the WAL), so the door mints rather than reuse it.
+    let tick_1 = u64::from_str_radix(&request_1[..16], 16).unwrap();
+    p2.task_ctx.hlc.force_state_for_tests(tick_1);
+    p2.task_ctx.grant_decisions_spent.next_mint_for_test.store(tick_1, std::sync::atomic::Ordering::Release);
+    let (request_2, record_2) = ask(Arc::clone(&p2)).await;
     // Past P1's writes, so the tombstone is the later one.
     p2.task_ctx.hlc.force_state_for_tests(mycelium_core::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + 60_000, 0));
     let issued = format!("{}/issued", key_of(&request_1));
@@ -636,7 +639,8 @@ async fn an_earlier_processs_request_under_an_id_minted_again_is_not_lifted() {
 
     assert_eq!(first.0, 200, "{}", first.1);
     assert!(deleted && tombstoned, "the journal deleted, the WAL kept; P1's answer tombstoned");
-    assert_eq!(request_2[..16], request_1[..16], "P2 minted at P1's tick (the clock was pushed to the same state)");
+    assert_eq!(request_2[..16], request_1[..16], "P2 minted at P1's tick");
+    assert_eq!(crate::Shown::from_record(&record_2), crate::Shown::from_record(&record_1), "with P1's block, so only the start tag tells the two apart");
     assert_eq!(code(&replay), (409, Some("decision_predates_start".into())), "MINTED AGAIN: an earlier process's signed issue was lifted: {}", replay.1);
     assert_eq!((memory(&stats, "fence_lifted_minted_here"), memory(&stats, "before_start"), stats["grant_decision_memory"]["remembers"].as_bool()), (Some(0), Some(1), Some(false)), "{stats}");
 }

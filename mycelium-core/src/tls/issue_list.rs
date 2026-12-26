@@ -52,11 +52,14 @@ pub(crate) enum Asks {
 impl Asks {
     /// Steps of 100 ms.
     fn steps(self) -> u32 {
-        match self {
-            Self::Command => if cfg!(test) { 10 } else { 300 },
-            Self::Start => if cfg!(test) { 5 } else { 50 },
+        let steps = match self {
+            Self::Command => 300,
+            Self::Start => 50,
             Self::Rotation => 0,
-        }
+        };
+        #[cfg(test)]
+        let steps = steps.min(MOST_STEPS.get());
+        steps
     }
 }
 
@@ -64,6 +67,8 @@ impl Asks {
 thread_local! {
     /// The steps this thread has waited.
     pub(crate) static WAITED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The most steps this thread waits: lowered by the test of the wait itself, so that it need not take 30 s.
+    pub(crate) static MOST_STEPS: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
 }
 
 /// The list, and nobody else's to read or add to until this is dropped.

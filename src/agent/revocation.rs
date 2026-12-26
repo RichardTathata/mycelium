@@ -684,6 +684,9 @@ pub(crate) struct IdentityLedger {
     refused_seen: papaya::HashSet<[u8; 32]>,
     /// When a refused record was last named in the log, on the monotonic clock, ns; 0 for never.
     refused_named_at: AtomicU64,
+    /// Test only: how many certificates a fold asked about, cached or not: what a record that carries many costs.
+    #[cfg(test)]
+    pub(crate) certs_asked: AtomicU64,
     /// Records skipped because a per-node or per-key cap was full.
     pub(crate) over_cap: AtomicU64,
     /// Counted revocations the journal could not take (full, or a failed append).
@@ -1257,6 +1260,8 @@ pub(super) fn cert_verdict_for_test(ledger: &IdentityLedger, tls: &mycelium_core
 
 /// The verdict and the roots generation it was reached under (the cached one's tag on a hit).
 fn cert_facts_with(ledger: &IdentityLedger, tls: &mycelium_core::tls::NodeTls, der: &[u8], between: impl FnOnce()) -> (u64, Option<CertFacts>) {
+    #[cfg(test)]
+    ledger.certs_asked.fetch_add(1, Ordering::Relaxed);
     let digest: [u8; 32] = sha256(der);
     if let Some((generation, expires, hit)) = ledger.cert_cache.pin().get(&digest)
         && *generation == tls.roots_generation()

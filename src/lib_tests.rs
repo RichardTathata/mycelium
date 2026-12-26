@@ -2481,13 +2481,30 @@ async fn three_signed_nodes_tweaked(tag: &str, proofs: bool, tweak_b: impl Fn(&m
     (a, b, c, nb, nc, cert_dir)
 }
 
-/// A frame A forges in C's name: unsigned, `sender` = C.
+/// A frame A forges in C's name: unsigned, `sender` = C. Returns the frame's nonce, which
+/// `unsigned_forgery_reaches` reads the receipt by.
 #[cfg(feature = "tls")]
-fn forge_unsigned_as(a: &GossipAgent, victim: &NodeId, key: String, value: Bytes, tomb: bool) {
+fn forge_unsigned_as(a: &GossipAgent, victim: &NodeId, key: String, value: Bytes, tomb: bool) -> u64 {
     let mut u = crate::framing::make_gossip_update(&a.node_id, a.task_ctx.default_ttl, Arc::from(key.as_str()), value, tomb, &a.task_ctx.hlc);
     u.sender = victim.id_hash();
+    let nonce = u.nonce;
     crate::framing::dispatch_gossip_try_send(&a.task_ctx.gossip_txs, crate::framing::WireMessage::Data(u), a.node_id.id_hash(),
         crate::framing::ForwardHint::All, &a.task_ctx.kv_state.dropped_frames);
+    nonce
+}
+
+/// Re-send [`forge_unsigned_as`] until `b`'s reader has read a copy, as [`forgery_reaches`] does for a signed forgery:
+/// the reader marks a `Data` frame's nonce as it comes off the wire and judges the frame without yielding, so once this
+/// returns `true` the verdict is in `b`'s store and counters.
+#[cfg(feature = "tls")]
+async fn unsigned_forgery_reaches(a: &GossipAgent, b: &GossipAgent, victim: &NodeId, key: &str, value: Bytes, tomb: bool) -> bool {
+    assert_eq!(tokio::runtime::Handle::current().runtime_flavor(), tokio::runtime::RuntimeFlavor::CurrentThread,
+        "the receipt is read on a current-thread runtime only");
+    for _ in 0..20 {
+        let nonce = forge_unsigned_as(a, victim, key.to_string(), value.clone(), tomb);
+        if within_3s(|| b.task_ctx.seen.contains(nonce)).await { return true; }
+    }
+    false
 }
 
 /// **The reviewer's impersonation, lifted** (#611's second review). With proofs off, A garbled C's
@@ -2499,21 +2516,25 @@ fn forge_unsigned_as(a: &GossipAgent, victim: &NodeId, key: String, value: Bytes
 async fn an_unsigned_identity_forgery_cannot_make_a_member_sign_as_another() {
     let (a, b, c, _nb, nc, dir) = three_signed_nodes("forge-imp", false).await;
     let a_vk = a.task_ctx.tls.get().unwrap().signing_key().verifying_key().to_bytes();
-    forge_unsigned_as(&a, &nc, format!("sys/identity-signed/{nc}"), Bytes::from_static(b"x"), false);
-    forge_unsigned_as(&a, &nc, format!("sys/identity-proof/{nc}"), Bytes::from_static(b"x"), false);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    forge_unsigned_as(&a, &nc, format!("sys/identity/{nc}"), Bytes::copy_from_slice(&a_vk), false);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let a_sk = a.task_ctx.tls.get().unwrap().signing_key();
+    // Each forgery has B's receipt and is in B's count of refused unsigned frames: a lost one would pass every check below.
+    let refused = |b: &GossipAgent| b.task_ctx.transport_bounds.kv_unsigned_refused.load(Ordering::Relaxed);
+    let refused0 = refused(&b);
+    for (key, value) in [("sys/identity-signed", Bytes::from_static(b"x")), ("sys/identity-proof", Bytes::from_static(b"x")), ("sys/identity", Bytes::copy_from_slice(&a_vk))] {
+        let was = refused(&b);
+        assert!(unsigned_forgery_reaches(&a, &b, &nc, &format!("{key}/{nc}"), value.clone(), false).await, "a copy of the forged {key} reached B (A's losses: {})", a_loss_counts(&a));
+        let landed = b.kv().get(&format!("{key}/{nc}")) == Some(value);
+        assert!(!landed && refused(&b) > was, "IMPERSONATION: B took an unsigned {key} in C's name (landed {landed})");
+    }
+    assert!(refused(&b) >= refused0 + 3);
+    tokio::time::sleep(Duration::from_millis(500)).await; // B's identity watcher would merge a key it was given
     assert!(!b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&a_vk)), "A's key did not enter C's set at B");
-    let mut u = crate::framing::make_gossip_update(&a.node_id, a.task_ctx.default_ttl, Arc::from("forged/as-c"), Bytes::from_static(b"by-A"), false, &a.task_ctx.hlc);
-    u.sender = nc.id_hash();
-    let msg = crate::framing::make_kv_wire_msg(u, nc.id_hash(), a.task_ctx.tls.get().map(Arc::as_ref));
-    crate::framing::dispatch_gossip_try_send(&a.task_ctx.gossip_txs, msg, a.node_id.id_hash(),
-        crate::framing::ForwardHint::All, &a.task_ctx.kv_state.dropped_frames);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let received = forgery_reaches(&a, &b, &nc, &a_sk, "forged/as-c", b"by-A").await;
     let landed = b.kv().get("forged/as-c").is_some();
+    let a_losses = a_loss_counts(&a);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+    assert!(received, "a copy of the signed forgery reached B's reader (A's losses: {a_losses})");
     assert!(!landed, "IMPERSONATION: A wrote as C at a node requiring signed frames");
 }
 
@@ -2548,7 +2569,8 @@ fn legacy_certificate_for(cfg: &mut GossipConfig, node: &NodeId) {
 
 /// Row S: A garbles C's sealed record and proof and writes C's bare identity as `ka ‖ k0` — each its
 /// own signed write, signer = sender = A, a valid frame. Returns A's signing key and whether B came
-/// to hold `ka` for C within the bound.
+/// to hold `ka` for C within the bound. B's store holding the bare record is asserted: `held` is
+/// read as `false` by the tests, and a record that never came would say the same.
 #[cfg(feature = "tls")]
 async fn poison_identity(a: &GossipAgent, b: &GossipAgent, c: &GossipAgent, nc: &NodeId) -> (Arc<ed25519_dalek::SigningKey>, bool) {
     let a_sk = a.task_ctx.tls.get().unwrap().signing_key();
@@ -2556,7 +2578,14 @@ async fn poison_identity(a: &GossipAgent, b: &GossipAgent, c: &GossipAgent, nc: 
     let k0 = c.identity_public_key().unwrap();
     let _ = a.kv().set(format!("sys/identity-signed/{nc}"), b"x".to_vec());
     let _ = a.kv().set(format!("sys/identity-proof/{nc}"), b"x".to_vec());
-    let _ = a.kv().set(format!("sys/identity/{nc}"), [ka, k0].concat());
+    let bare = [ka, k0].concat();
+    let mut stored = false;
+    for _ in 0..20 {
+        let _ = a.kv().set(format!("sys/identity/{nc}"), bare.clone());
+        stored = within_3s(|| b.kv().get(&format!("sys/identity/{nc}")).is_some_and(|v| v.as_ref() == bare.as_slice())).await;
+        if stored { break; }
+    }
+    assert!(stored, "A's bare identity record for C never reached B's store (A's losses: {})", a_loss_counts(a));
     let held = within_3s(|| b.task_ctx.peer_keys.pin().get(nc).is_some_and(|k| k.contains(&ka))).await;
     (a_sk, held)
 }
@@ -2617,7 +2646,7 @@ async fn by_default_a_poisoned_identity_key_does_not_reach_the_history_set() {
         use crate::{audit_key, AuditAction, AuditOutcome, AuditRecord, SignedAuditRecord};
         let r1 = AuditRecord { node_id: nc.clone(), seq: 1, hlc: 9, principal: "attacker".into(), action: AuditAction::Admin, target: "role/grant".into(), outcome: AuditOutcome::Success, detail: None, prev_hash: h0 };
         let _ = a.kv().set(audit_key(&nc, 1), SignedAuditRecord::sign(r1, &a_sk).encode());
-        let _ = within_3s(|| b.kv().get(&audit_key(&nc, 1)).is_some()).await;
+        assert!(within_3s(|| b.kv().get(&audit_key(&nc, 1)).is_some()).await, "A's forged audit record reached B");
         tokio::time::sleep(Duration::from_millis(300)).await;
         b.audit_verify(&nc).is_ok()
     };
@@ -2738,9 +2767,11 @@ async fn an_explicit_false_still_opts_out_of_identity_proofs() {
 async fn an_identity_tombstone_does_not_erase_a_members_keys() {
     for proofs in [false, true] {
         let (a, b, c, _nb, nc, dir) = three_signed_nodes(if proofs { "forge-tomb-p" } else { "forge-tomb" }, proofs).await;
-        forge_unsigned_as(&a, &nc, format!("sys/identity/{nc}"), Bytes::new(), true);
-        // And the same tombstone signed by A as itself — a member's own write, signer == sender.
-        assert!(a.kv().delete(format!("sys/identity/{nc}")));
+        let bare = format!("sys/identity/{nc}");
+        let received = unsigned_forgery_reaches(&a, &b, &nc, &bare, Bytes::new(), true).await;
+        // And the same tombstone signed by A as itself — a member's own write, signer == sender. B holds it.
+        assert!(a.kv().delete(bare.clone()));
+        let tombstoned = within_3s(|| b.task_ctx.kv_state.store.pin().get(bare.as_str()).is_some_and(|e| e.data.is_none())).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         let forgotten = b.task_ctx.peer_keys.pin().get(&nc).is_none_or(|k| k.is_empty());
         let _ = c.kv().set("after/c", b"v".to_vec());
@@ -2751,6 +2782,7 @@ async fn an_identity_tombstone_does_not_erase_a_members_keys() {
         }
         a.shutdown().await; b.shutdown().await; c.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
+        assert!(received && tombstoned, "proofs={proofs}: both tombstones reached B (unsigned {received}, A's own {tombstoned})");
         assert!(!forgotten, "proofs={proofs} DOS: an identity tombstone erased C's key at B");
         assert!(arrived, "proofs={proofs}: and C's later signed write reached B by gossip");
     }
@@ -2778,12 +2810,12 @@ async fn a_replayed_pre_rotation_sealed_record_does_not_replace_the_current_one(
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&k1)), "B learned C's rotated key");
-    forge_unsigned_as(&a, &nc, sealed_key.clone(), old.clone(), false);
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    let received = unsigned_forgery_reaches(&a, &b, &nc, &sealed_key, old.clone(), false).await;
     let b_holds_old = b.kv().get(&sealed_key) == Some(old.clone());
     let stale = b.task_ctx.transport_bounds.kv_identity_stale_refused.load(Ordering::Relaxed);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+    assert!(received, "a copy of the replay reached B's reader");
     assert!(!b_holds_old, "REPLAY: a genuine pre-rotation sealed record, replayed unsigned with a fresh timestamp, replaced C's current one");
     assert!(stale >= 1, "and the refusal is counted");
 }
@@ -3290,19 +3322,20 @@ async fn a_poisoned_identity_key_neither_revokes_nor_signs_for_an_anchored_membe
     let _ = a.kv().set(format!("sys/identity-signed/{nc}"), b"x".to_vec());
     let _ = a.kv().set(format!("sys/identity-proof/{nc}"), b"x".to_vec());
     let _ = a.kv().set(format!("sys/identity/{nc}"), [ka, k0].concat());
-    let _ = within_3s(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&ka))).await;
-    let _ = a.kv().set(crate::agent::revocation::revocation_key(&nc, &k0), revocation_signed_by(&nc, k0, &a_sk));
+    let poisoned = within_3s(|| b.task_ctx.peer_keys.pin().get(&nc).is_some_and(|k| k.contains(&ka))).await;
+    let p1 = crate::agent::revocation::revocation_key(&nc, &k0);
+    let _ = a.kv().set(p1.clone(), revocation_signed_by(&nc, k0, &a_sk));
     let (p2, v2) = revocation_v2_by(&nc, k0, &a_sk, vec![]);
     let _ = a.kv().set(p2.clone(), v2);
-    let _ = within_3s(|| b.kv().get(&p2).is_some()).await;
+    let revocations = within_3s(|| b.kv().get(&p1).is_some() && b.kv().get(&p2).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    send_signed_as(&a, &nc, &a_sk, "poison/as-c", b"by-ka");
+    let received = forgery_reaches(&a, &b, &nc, &a_sk, "poison/as-c", b"by-ka").await;
     let plant = plant_lands(&c, &b, "poison/plant").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
     let k0_trusted = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
     let landed = b.kv().get("poison/as-c").is_some();
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+    assert!(poisoned && revocations && received, "the setup: B holds ka for C ({poisoned}), A's revocations ({revocations}) and has read A's write as C ({received})");
     assert!(k0_trusted, "POISON: a key A wrote into C's identity revoked C's key at B");
     assert!(plant, "C's writes still arrive at B");
     assert!(!landed, "POISON: a key A wrote into C's identity signs as C at B");
@@ -3755,8 +3788,10 @@ async fn a_node_whose_key_pem_names_a_retired_key_refuses_to_start() {
 /// **Junk revocation records keep a fold bounded** (the final review's finding 3). Five records for C,
 /// each carrying 2,000 copies of C's own certificate, made one fold CA-check 10,000 certificates
 /// (3.3 s in the review). A record may carry at most two certificates, judged certificates are cached
-/// by hash, and the caps apply before any check. The bound stated: one fold under 250 ms. Seen failing
-/// first on 38da0472: "FOLD COST: one fold took".
+/// by hash, and the caps apply before any check. The bound is on the certificates a fold asks about, cached ones
+/// included: the junk is one certificate many times over, so its chain is checked once with or without the cap, and the
+/// hash of each copy is the cost. It was 250 ms of wall clock, which a loaded machine spends on its own. Seen failing
+/// first on 38da0472, and with the cap planted away: 10,002 asked, against 2.
 #[cfg(all(feature = "tls", feature = "compliance"))]
 #[tokio::test]
 async fn junk_revocation_records_keep_a_fold_bounded() {
@@ -3774,13 +3809,16 @@ async fn junk_revocation_records_keep_a_fold_bounded() {
         let _ = b.kv().set(path, bytes);
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let t = std::time::Instant::now();
+    let asked = || b.task_ctx.identity_ledger.certs_asked.load(Ordering::Relaxed);
+    let before = asked();
     crate::agent::revocation::refresh_through_for_test(&b.task_ctx);
-    let took = t.elapsed();
+    let asked = asked() - before;
     let k0_trusted = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(took < Duration::from_millis(250), "FOLD COST: one fold took {took:?}");
+    println!("FOLD asked about {asked} certificates");
+    assert!(asked > 0, "the fold asked about no certificate: the junk was not there to be judged");
+    assert!(asked <= 24, "FOLD COST: one fold asked about {asked} certificates, of 5 records allowed 2 each");
     assert!(k0_trusted, "and the junk revoked nothing");
 }
 
@@ -17757,8 +17795,9 @@ async fn test_boundary_h_p1_issuer_binding_on_live_nodes() {
 /// 1. No grant presented: authority not established, and the skill is **never reached**.
 /// 2. A valid grant, possessed for this call, with a fresh revocation checkpoint: the mandate is
 ///    **established**, the policy permits, and the skill answers.
-/// 3. The authority revokes the appointment: the same call is refused, and the skill is not reached
-///    again.
+/// 3. The authority revokes the appointment: the same call is refused **by the gateway**, before anything is sent, and
+///    the skill is not reached again. Read from the node's evidence journal: the provider enforces too by then and
+///    gives the same words, so the answer alone does not say who refused (#925).
 ///
 /// Closure plan C2 adds two things. The provider receives, in the caller envelope, **exactly the
 /// mandate the client presented**, for it to verify for itself; and the streaming door
@@ -17804,6 +17843,14 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
     let me = agent.node_id().clone();
     let resource = format!("skill:depot/dispatch@{me}");
 
+    // The evidence journal says which enforcement point decided each call. `Lenient`, and read behind a barrier
+    // (`settled_for_test`): whether the disk keeps up is not this test's question.
+    std::fs::create_dir_all(&cert_dir).unwrap();
+    let evidence = cert_dir.join("evidence.log");
+    let journal = crate::agent::evidence_journal::EvidenceJournal::open(&evidence, crate::agent::evidence_journal::EvidenceProfile::Lenient).unwrap();
+    agent.with_evidence_journal(Arc::clone(&journal));
+    let decided = || async { journal.settled_for_test().await; decided_in(&evidence) };
+    let since = |was: (usize, usize, usize), now: (usize, usize, usize)| (now.0 - was.0, now.1 - was.1, now.2 - was.2);
     agent.with_action_evaluator(Arc::new(
         ReferenceEvaluator::new("rev-a1")
             .with_catalogue("cat-a1", "1")
@@ -17939,15 +17986,19 @@ async fn test_boundary_h_a1_gateway_establishes_mandates_end_to_end() {
     // C3: with provider enforcement on as well, the same call passes **both** doors: the gateway
     // carried enough (the mandate and the resource claim) for the provider to verify it for itself.
     agent.with_provider_enforcement();
+    let mark = decided().await;
     let body = send(Some(serde_json::json!({ "mandate": presented }))).await;
     assert!(body.get("error").is_none(), "established at the gateway and at the provider: {body}");
     assert_eq!(reached.load(Ordering::SeqCst), 3);
+    assert_eq!(since(mark, decided().await), (1, 1, 0), "one decision at the provider, one gateway permit: the journal sees both doors");
 
     // 3. The authority revokes the appointment: refused, and the skill is not reached again.
     agent.offer_revocation_checkpoint(&checkpoint(2, &["t1"])).unwrap();
+    let mark = decided().await;
     let body = send(Some(serde_json::json!({ "mandate": presented }))).await;
     assert!(body.get("error").is_some(), "a revoked appointment is not established: {body}");
     assert_eq!(reached.load(Ordering::SeqCst), 3);
+    assert_eq!(since(mark, decided().await), (0, 0, 1), "GATEWAY: the gateway did not refuse the revoked mandate itself (provider decisions, gateway permits, gateway refusals)");
 
     agent.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
@@ -19203,6 +19254,25 @@ async fn test_c7_the_bypass_matrix_no_door_runs_revoked_work() {
     c7_bypass_matrix_arm(C7Arm::Revoked).await;
 }
 
+/// The evidence records of the journal at `path`: `(decisions at the provider, permits at a gateway door, refusals at a
+/// gateway door)` — which enforcement point decided a call, read from the journal, not from the answer. A test's barrier
+/// is passed over; any other record must decode, or "the provider decided nothing" could be a record nobody could read.
+#[cfg(all(feature = "compliance", feature = "a2a"))]
+fn decided_in(path: &std::path::Path) -> (usize, usize, usize) {
+    use crate::agent::action_evaluator::{DecisionKind, RecordKind};
+    let records: Vec<crate::AeEvidence> = crate::read_evidence_journal(path)
+        .unwrap()
+        .iter()
+        .filter(|b| b.as_slice() != crate::agent::evidence_journal::BARRIER)
+        .map(|b| serde_json::from_slice(b).expect("an evidence record decodes"))
+        .filter(|e: &crate::AeEvidence| e.kind == RecordKind::Decided)
+        .collect();
+    let at_gateway = |permit: bool| {
+        records.iter().filter(|e| e.enforcement_point.starts_with("gateway:") && (e.decision == DecisionKind::Permit) == permit).count()
+    };
+    (records.iter().filter(|e| e.enforcement_point == "provider").count(), at_gateway(true), at_gateway(false))
+}
+
 /// What checkpoint seq 2 says in a [C7 arm](test_c7_the_bypass_matrix_no_door_runs_revoked_work).
 #[cfg(all(feature = "compliance", feature = "a2a"))]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19230,20 +19300,9 @@ struct C7Node {
 
 #[cfg(all(feature = "compliance", feature = "a2a"))]
 impl C7Node {
-    /// This node's evidence records: `(decisions at the provider, permits at a gateway door, refusals at a gateway
-    /// door)` — which enforcement point decided a call, read from the journal, not from the answer.
+    /// This node's evidence records, as [`decided_in`] reads them.
     fn decided(&self) -> (usize, usize, usize) {
-        use crate::agent::action_evaluator::{DecisionKind, RecordKind};
-        let records: Vec<crate::AeEvidence> = crate::read_evidence_journal(&self.cert_dir.join("evidence.log"))
-            .unwrap()
-            .iter()
-            .map(|b| serde_json::from_slice(b).unwrap())
-            .filter(|e: &crate::AeEvidence| e.kind == RecordKind::Decided)
-            .collect();
-        let at_gateway = |permit: bool| {
-            records.iter().filter(|e| e.enforcement_point.starts_with("gateway:") && (e.decision == DecisionKind::Permit) == permit).count()
-        };
-        (records.iter().filter(|e| e.enforcement_point == "provider").count(), at_gateway(true), at_gateway(false))
+        decided_in(&self.cert_dir.join("evidence.log"))
     }
     fn counts(&self) -> (usize, usize, usize) {
         use std::sync::atomic::Ordering::SeqCst;
@@ -22755,11 +22814,12 @@ async fn two_defaults_are_merged_into_one_successor() {
 /// races a retirement is a detected conflict** (#606's review, round 2, A). `p` = {A,B} chose `work/s = v`, never
 /// committed; `g2` = {D,E,F} names `p`. (i) A drop of `p` is refused at D's door and at E's acceptor — no retirement of
 /// `p` elsewhere is visible, so `p` may still retire. Forced — the operator's assertion that `p`'s majority is gone —
-/// it is decided. (ii) The assertion was false: A and B are alive and the drop has not reached them (taken out of their
-/// stores, as lag would). F, no longer waiting, decides `work/s = w` in `g2`; `p` retires into `g2`; the drop is void;
+/// it is decided. (ii) The assertion was false: A and B are alive and the drop has not reached them (their readers drop
+/// every record of it until `p` has retired: taken out of their stores instead, a copy still on its way put it back and
+/// the retirement was refused, #1113). F, no longer waiting, decides `work/s = w` in `g2`; `p` retires into `g2`; the drop is void;
 /// the completion's carry finds `w` above `v` — a conflict: counted on the commit-conflict tripwire, the slot
 /// reported `conflict` and never `carried`, `w` standing, the completion decided with it on record.
-#[cfg(feature = "consensus")]
+#[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_retirement_is_a_detected_conflict() {
     let (agents, _l, _serial) = electorate_mesh(5, |_| {}).await;
@@ -22782,21 +22842,25 @@ async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_reti
     assert!(admits(&crate::agent::electorate::engine(&e.task_ctx), &SignalScope::Group(Arc::from("g2")), &drop_slot,
         Some((g2.epoch, g2.digest())), d.node_id(), Some(&unforced.encode())).is_err(), "E refuses the unforced drop too");
     assert!(agents.iter().all(|n| n.electorate_drop("g2", "p").is_none()));
-    // Forced: the operator's assertion, decided by g2's majority.
+    // Forced: the operator's assertion, decided by g2's majority. No record of it reaches A or B (lag): not the committed
+    // key, its certificate, nor the slot's own records, by gossip or by a state pull.
+    let encoded = drop_slot.replace('/', "%2F");
+    let cert_key = crate::agent::electorate::drop_cert_key("g2", "p");
+    for n in [a, b] {
+        let (slot, encoded, cert) = (drop_slot.clone(), encoded.clone(), cert_key.clone());
+        n.task_ctx.kv_state.frame_filter.pin().insert(1113, Arc::new(move |v: &crate::store::FrameView<'_>|
+            matches!(v, crate::store::FrameView::Kv { key, .. } if key.contains(&slot) || key.contains(&encoded) || *key == cert)));
+    }
     let dr = d.drop_predecessor("g2", "p", true).await.expect("a forced drop is admitted");
     assert!(dr.force);
     poll_until(|| [d, e, f].iter().all(|n| n.electorate_drop("g2", "p").is_some()), 20_000).await;
-    // (ii) The assertion was false and the drop has not reached p (lag): F decides freely, then p retires into g2.
-    let drop_keys = [format!("consensus/committed/{drop_slot}"), crate::agent::electorate::drop_cert_key("g2", "p")];
-    for n in [a, b] {
-        for k in &drop_keys { n.task_ctx.kv_state.store.pin().remove(k.as_str()); }
-        n.task_ctx.electorate_drops.pin().remove(crate::agent::electorate::migration_key("g2", "p").as_str());
-        n.task_ctx.electorate_dropped_known.pin().remove(crate::agent::electorate::migration_key("g2", "p").as_str());
-    }
+    // (ii) The assertion was false and the drop has not reached p: F decides freely, then p retires into g2.
     assert!(matches!(f.consensus().group_propose("g2", &slot, Bytes::from_static(b"w"), commit_cfg()).await, ConsensusResult::Committed { .. }),
         "g2 decides freely once p is dropped");
+    assert!([a, b].iter().all(|n| n.electorate_drop("g2", "p").is_none()), "the setup: the drop is not visible in p");
     a.retire_electorate("p", "g2").await.expect("p retires into g2 where the drop is not visible");
     retirement_converges(&agents, "p").await;
+    for n in [a, b] { n.task_ctx.kv_state.frame_filter.pin().remove(&1113); }
     assert!(d.electorate_drop("g2", "p").is_none(), "the drop is void once the retirement is visible");
     let before = d.task_ctx.commit_conflicts.load(std::sync::atomic::Ordering::Relaxed);
     let states = complete(&agents, d, "g2").await;
@@ -22814,6 +22878,43 @@ async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_reti
         assert_eq!(n.task_ctx.split_decisions.confirmed_total(), 0, "{}: {:?}", n.node_id(), n.task_ctx.split_decisions.evidence());
     }
     for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
+}
+
+/// **Members that elect a leader at the same moment run out of ballots** (#877; #882's second shape). Three members call
+/// `elect_leader` together, 60 rounds. Each has three ballots, pre-empts the others' and is pre-empted, and answers
+/// `Timeout` in a fraction of a second, long before any phase's 5 s. 2026-12-26: in 59 of 60 rounds at least one member
+/// did, in 18 of them all three, so nobody led; the median `Timeout` took 0.16 s and no consensus message was lost. The
+/// gateway answers it `504`, which is what S12 saw. A reproduction, not a gate: the engine change that ends it is decided
+/// on #877 and not built.
+#[cfg(feature = "consensus")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "reproduces #877: cargo test --lib members_that_elect_at_once_run_out_of_ballots -- --ignored --nocapture"]
+async fn members_that_elect_at_once_run_out_of_ballots() {
+    const ROUNDS: usize = 60;
+    let (agents, _l, _serial) = electorate_mesh(3, |_| {}).await;
+    let (mut rounds_with_a_timeout, mut rounds_with_no_leader, mut slowest) = (0, 0, Duration::ZERO);
+    for round in 0..ROUNDS {
+        let group = format!("elect-{round}");
+        for n in &agents { n.mesh().join_group(group.as_str()); }
+        roster_converges(&agents, &group, &agents.iter().collect::<Vec<_>>()).await;
+        let calls: Vec<_> = agents.iter().map(|a| {
+            let (consensus, group) = (a.consensus(), group.clone());
+            tokio::spawn(async move { let t = std::time::Instant::now(); (consensus.elect_leader(&group).await, t.elapsed()) })
+        }).collect();
+        let mut timeouts = 0;
+        for call in calls {
+            match call.await.unwrap() {
+                (Err(crate::ConsistencyError::Timeout { .. }), took) => { timeouts += 1; slowest = slowest.max(took); }
+                (other, _) => assert!(other.is_ok(), "round {round}: {other:?}"),
+            }
+        }
+        rounds_with_a_timeout += usize::from(timeouts > 0);
+        rounds_with_no_leader += usize::from(timeouts == agents.len());
+    }
+    let drops: Vec<_> = agents.iter().map(|a| a.system_stats().consensus_signal_drops).collect();
+    println!("{rounds_with_a_timeout} of {ROUNDS} rounds had a Timeout, {rounds_with_no_leader} no leader; slowest Timeout {slowest:?}; consensus messages lost: {drops:?}");
+    for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
+    assert_eq!(rounds_with_a_timeout, 0, "members that contend for one slot are told Timeout");
 }
 
 /// **A verified completion stands as proof of the retirement, and the predecessor's records are on the successor's

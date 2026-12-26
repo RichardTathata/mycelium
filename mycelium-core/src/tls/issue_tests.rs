@@ -1,5 +1,5 @@
 //! **When a CA dates a key**: a clock that ran ahead, two issues at one time, and what a successor CA knows of the keys before it.
-use super::issue_list::{self, Issued, ISSUE_LIST_FILE, ISSUE_LOCK_FILE, WAITED};
+use super::issue_list::{self, Issued, ISSUE_LIST_FILE, ISSUE_LOCK_FILE, MOST_STEPS, WAITED};
 use super::*;
 use crate::config::TlsConfig;
 use crate::node_id::NodeId;
@@ -184,6 +184,7 @@ fn a_held_issue_list_refuses_a_command_and_stops_no_node() {
     let (tx, done) = std::sync::mpsc::channel();
     let at = dir.clone();
     let asked = std::thread::spawn(move || {
+        MOST_STEPS.set(5);
         let issued = issue_node_cert(&at, &NodeId::new("127.0.0.1", 9001).unwrap(), &at.join("out")).map(drop).map_err(|e| e.to_string());
         let started = start(&over(&at)).map(|t| t.verifying_key_bytes());
         WAITED.set(0);
