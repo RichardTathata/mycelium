@@ -16,11 +16,11 @@
 #[cfg(feature = "tls")]
 pub type AnchorSink = std::sync::Arc<dyn Fn(&crate::node_id::NodeId, [u8; 32]) + Send + Sync>;
 
-/// The frame that carries this node's own certificate record, first on each connection it makes ([`NodeTls::own_record`]).
+/// The frame that carries this node's own certificate record, first on each connection it makes ([`NodeTls::set_record_hooks`]).
 #[cfg(feature = "tls")]
 pub type OwnRecord = std::sync::Arc<dyn Fn() -> Option<bytes::Bytes> + Send + Sync>;
 
-/// Judge the certificate records in the store ([`NodeTls::set_record_judge`]): called with `None` first and with the same
+/// Judge the certificate records in the store ([`NodeTls::set_record_hooks`]): called with `None` first and with the same
 /// variable again until it is `true`, once a judging that began after the first call has ended.
 #[cfg(feature = "tls")]
 pub type RecordJudge = std::sync::Arc<dyn Fn(&mut Option<u64>) -> bool + Send + Sync>;
