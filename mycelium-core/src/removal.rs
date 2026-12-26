@@ -118,9 +118,11 @@ pub struct KeyStanding {
     /// standing judged under the current roots from one the fold has not yet re-judged (#805's review F10).
     judged_under_plus1: std::sync::atomic::AtomicU64,
     /// Nodes whose certificate record a connection is applying and judging now, by id hash ([`Self::judging`]).
+    #[cfg(feature = "tls")]
     judging: papaya::HashMap<u64, u32>,
     /// Certificate records judged with their key still not trusted — dated ahead of this node's clock, past a cap — by
     /// digest, and the roots generation they were judged under ([`Self::judge_again`]).
+    #[cfg(feature = "tls")]
     judged: papaya::HashMap<[u8; 32], u64>,
     /// Mesh TLS handshakes refused by the fleet's own certificate checks, one counter per
     /// [`HandshakeRefusal`](crate::bounds::HandshakeRefusal) — closure plan C5's follow-up to #936. Held here because
@@ -135,14 +137,17 @@ pub struct KeyStanding {
 const _: () = assert!(crate::bounds::HandshakeRefusal::ALL.len() == 7);
 
 /// The most records [`KeyStanding::judge_again`] remembers.
+#[cfg(feature = "tls")]
 const MAX_JUDGED_RECORDS: usize = 4_096;
 
 /// A node whose certificate record is being applied and judged ([`KeyStanding::judging`]).
+#[cfg(feature = "tls")]
 pub(crate) struct Judging<'a> {
     standing: &'a KeyStanding,
     node: u64,
 }
 
+#[cfg(feature = "tls")]
 impl Drop for Judging<'_> {
     fn drop(&mut self) {
         self.standing.judging.pin().compute(self.node, |held| match held {
@@ -180,11 +185,13 @@ impl KeyStanding {
 
     /// Say that a connection is applying a certificate record of the node with this id hash, until the guard is dropped: a
     /// frame that node signed, read from another connection meanwhile, waits for the outcome.
+    #[cfg(feature = "tls")]
     pub(crate) fn judging(&self, node: u64) -> Judging<'_> {
         self.judging.pin().update_or_insert(node, |n| n + 1, 1);
         Judging { standing: self, node }
     }
 
+    #[cfg(feature = "tls")]
     pub(crate) fn is_judging(&self, node: u64) -> bool {
         !self.judging.is_empty() && self.judging.pin().contains_key(&node)
     }
@@ -192,6 +199,7 @@ impl KeyStanding {
     /// Whether the record with this digest is to be judged under roots generation `generation`: `false` once it has been,
     /// so one sent over and over is judged once. Only records the fleet's CA issued are remembered, so nobody else can fill
     /// this; it is emptied when full.
+    #[cfg(feature = "tls")]
     pub(crate) fn judge_again(&self, digest: [u8; 32], generation: u64) -> bool {
         let judged = self.judged.pin();
         if judged.get(&digest) == Some(&generation) {

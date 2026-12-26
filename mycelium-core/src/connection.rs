@@ -1426,8 +1426,8 @@ pub async fn handle_connection(
                         Some((node, held, trusted))
                     };
                     let mut found = look();
-                    let unknown = |found: &Option<(NodeId, Vec<[u8; 32]>, Vec<[u8; 32]>)>| found.as_ref().is_none_or(|(_, _, trusted)| trusted.is_empty());
-                    if unknown(&found) {
+                    let known = |found: &Option<(_, _, Vec<[u8; 32]>)>| found.as_ref().is_some_and(|(_, _, trusted)| !trusted.is_empty());
+                    if !known(&found) {
                         // Another connection may be judging this signer's record now: its outcome is a moment away.
                         for _ in 0..200 {
                             if !task_ctx.key_standing.is_judging(signer) {
@@ -1439,7 +1439,7 @@ pub async fn handle_connection(
                     }
                     // **Marked as seen only once the signer is known**, or the signature is found bad or made with a revoked
                     // key: a frame refused because its signer is not known yet is no duplicate when it comes by another path.
-                    if !unknown(&found) && seen.mark_and_check(update.nonce, ts) {
+                    if known(&found) && seen.mark_and_check(update.nonce, ts) {
                         continue;
                     }
                     if let Some((signer_node, mut held, pub_key_set)) = found {
