@@ -79,11 +79,25 @@ pub struct Taken {
     pub ack: Option<Ack>,
 }
 
+/// A put or an advance that was accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Placed {
+    /// The item, at the hop where it is now.
+    pub at: ItemRef,
+    /// To queue. `None` where another content of the item stands at that hop: that one was queued when it came.
+    pub ticket: Option<Ticket>,
+    /// Two contents of the item met at that hop, and one of them was dropped. To be counted and logged.
+    pub conflict: Option<Conflict>,
+}
+
 /// What [`Store::maintain`] did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct Maintained {
     pub rewritten: Option<Rewritten>,
+    /// A sync failed, and the rewrite made up for it: nothing is lost, and the disk is not well.
+    pub sync_failed: Option<LogError>,
 }
 
 struct Inner<B> {
@@ -138,7 +152,8 @@ impl<B: Stored> Store<B> {
         (Store { node: node.into(), inner: Mutex::new(Inner { ledger, ids, marked: HashSet::new(), failed: 0, pass_over: 0 }), log }, opening)
     }
 
-    /// Look at what is held, without waiting for a file. For pages: [`Pass::ask`](super::Pass::ask), [`Ledger::answer`].
+    /// Look at what is held, without waiting for a file. **`look` runs under the store's lock:** it must not call the store or
+    /// take another lock, and everybody waits for it. For pages: [`Pass::ask`](super::Pass::ask), [`Ledger::answer`].
     pub fn read<R>(&self, look: impl FnOnce(&Ledger<B>, &IdSource) -> R) -> R {
         let inner = self.inner.lock();
         look(&inner.ledger, &inner.ids)
@@ -157,7 +172,7 @@ impl<B: Stored> Store<B> {
     }
 
     /// A new item at hop 0.
-    pub fn put(&self, body: B) -> Result<Ticket, StoreError> {
+    pub fn put(&self, body: B) -> Result<Placed, StoreError> {
         fits(&body)?;
         let id = {
             let mut inner = self.inner.lock();
@@ -170,19 +185,20 @@ impl<B: Stored> Store<B> {
             }
         };
         let at = ItemRef { id, hop: 0 };
-        let print = body.fingerprint();
-        self.commit(vec![Change::Live { at, body }])?;
-        Ok(Ticket { at, print })
+        self.place(at, body)
     }
 
     /// The item at `at` goes on to the next hop as `body`.
-    pub fn advance(&self, at: ItemRef, body: B) -> Result<Ticket, StoreError> {
+    pub fn advance(&self, at: ItemRef, body: B) -> Result<Placed, StoreError> {
         fits(&body)?;
         let next = at.next().ok_or(StoreError::NotFound)?;
         let _mark = self.mark(at)?;
-        let print = body.fingerprint();
-        self.commit(vec![Change::Live { at: next, body }])?;
-        Ok(Ticket { at: next, print })
+        self.place(next, body)
+    }
+
+    fn place(&self, at: ItemRef, body: B) -> Result<Placed, StoreError> {
+        let did = self.commit(vec![Change::Live { at, body }])?.into_iter().next().unwrap_or_default();
+        Ok(Placed { at, ticket: did.ticket, conflict: did.conflict })
     }
 
     /// The item at `at` is done.
@@ -214,11 +230,11 @@ impl<B: Stored> Store<B> {
         Ok(taken)
     }
 
-    /// What to do with a ticket that comes up in its lane. `leased`: somebody has the item, and its ticket arrives again when
-    /// the lease ends. A kept ticket is free when the change that keeps it returns: that caller wakes the takes that wait.
-    pub fn offer(&self, ticket: &Ticket, leased: impl FnOnce(&Ticket) -> bool) -> Offer {
+    /// What to do with a ticket that comes up in its lane. `leased`: somebody has the item. Its ticket arrives again when the
+    /// lease ends. A kept ticket is free when the change that keeps it returns: that caller wakes the takes that wait.
+    pub fn offer(&self, ticket: &Ticket, leased: bool) -> Offer {
         let inner = self.inner.lock();
-        if inner.ledger.value(ticket.at.id) != Some(ticket.value()) || leased(ticket) {
+        if inner.ledger.value(ticket.at.id) != Some(ticket.value()) || leased {
             Offer::Drop
         } else if inner.marked.contains(&ticket.at.id) {
             Offer::Keep
@@ -245,7 +261,7 @@ impl<B: Stored> Store<B> {
         let mut inner = self.inner.lock();
         inner.failed = if done.is_ok() { 0 } else { (inner.failed + 1).min(6) };
         inner.pass_over = if inner.failed == 0 { 0 } else { (1 << inner.failed) + 1 };
-        Ok(Maintained { rewritten: Some(done?) })
+        Ok(Maintained { rewritten: Some(done?), sync_failed: synced.err() })
     }
 
     /// What the log would be, rewritten, in bytes.

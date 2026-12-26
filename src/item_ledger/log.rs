@@ -21,8 +21,9 @@
 //!
 //! After each [sync](Log::sync) the log writes a mark: *all before this offset is on the disk*. When it is opened:
 //!
-//! - **damage after the last mark is what a crash leaves.** Nobody was told that it was synced. It is cut, and what was cut
-//!   is reported ([`Cut`]).
+//! - **damage after the last mark is what a crash leaves.** It is cut and reported ([`Cut`]), and every whole record behind it
+//!   is taken. The mark itself is on the disk only with the next sync, except in a file that a rewrite or an opening made, so
+//!   a fault of the disk in the last synced records may look like this.
 //! - **damage before it is a fault**, of the disk or of a hand. Every record whose checksums hold is taken, the file is kept
 //!   beside the new one as `damaged-…`, and the store is told that its history is [incomplete](History::Incomplete), until
 //!   [`Log::made_whole`]. That is remembered through restarts.
@@ -35,12 +36,13 @@
 use super::crc::crc32c;
 use super::disk::{Disk, DiskFile, RealDisk};
 use super::{Applied, Body, Change, Fingerprint, ItemId, ItemRef, LARGEST_BODY, Ledger, Run};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use std::collections::BTreeMap;
 use std::io;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 
 const MAGIC: &[u8; 8] = b"MYCELIUM";
 const FILE_IS: &[u8; 4] = b"ILOG";
@@ -145,7 +147,7 @@ pub enum LogError {
     Unreadable { path: PathBuf, at: u64 },
     TooLong(TooLong),
     /// Appends are refused since the failure named here, until a rewrite.
-    Refusing(String),
+    Refusing(Refused),
     /// A rewrite read less than was written: the file was damaged under it. It is left as it is; opened again, the log
     /// takes what can be read and knows that its history is incomplete.
     Damaged { path: PathBuf },
@@ -167,7 +169,12 @@ impl std::fmt::Display for LogError {
             LogError::NotALog { path } => write!(f, "{} is not an item log; it was not changed", path.display()),
             LogError::Newer { path, format } => write!(f, "{} has format {format}, and this version reads {FORMAT}; it was not changed", path.display()),
             LogError::OtherFleet { path, theirs, ours } => {
-                write!(f, "{} was written in {}, and this node is in {}; it was not changed", path.display(), fleet(theirs), fleet(ours))
+                write!(f, "{} was written in {}, and this node is in {}; it was not changed", path.display(), fleet(theirs), fleet(ours))?;
+                if theirs.is_none() {
+                    // the node has been given a fleet since: the same store, and no way to know that
+                    f.write_str(". If it is this store's, from before the node was in a fleet: move its directory aside and let the store fill from its mirrors, or start without the fleet as before and drain it first")?;
+                }
+                Ok(())
             }
             LogError::OtherStore { path } => write!(f, "{} is the log of another store; it was not changed", path.display()),
             LogError::InUse { path } => write!(f, "{} is open in another store or process", path.display()),
@@ -210,12 +217,42 @@ pub enum History {
     Incomplete,
 }
 
-/// What a crash left behind the last synced record, and was cut.
+/// Why a log takes no changes until it is rewritten.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Refused {
+    /// A write failed, and what of it is in the file could not be taken back.
+    Write = 1,
+    /// A sync failed: what is on the disk is not known.
+    Sync,
+    /// A rewritten log could not be given its name, or it has it and the system does not know.
+    Rename,
+    /// A rewritten log has its name, and that may not outlive a power loss.
+    Name,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Refused::Write => "a write failed and could not be taken back",
+            Refused::Sync => "a sync failed",
+            Refused::Rename => "a rewritten log could not be given its name",
+            Refused::Name => "the name of a rewritten log could not be synced",
+        })
+    }
+}
+
+/// What a crash left behind the last mark that is not whole. Whole records behind it are taken: they say what is true, and
+/// that nothing more was lost is not sure.
+///
+/// **It cannot be told from a disk's fault in the same place:** what was written after the last mark, and that mark, which the
+/// next sync covers. So this is worth an operator's look when no crash is known of.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Cut {
+    /// Bytes that are no whole record.
     pub bytes: u64,
-    /// Whole records among them, behind the first that was not.
+    /// Whole records behind the first of them, that were taken.
     pub records: u64,
 }
 
@@ -470,7 +507,7 @@ fn walk(source: &Source<'_>, places: Range<u64>, each: &mut Each<'_>) -> Result<
             true => {
                 let head: [u8; FRAME] = read.get(at, FRAME).map_err(io)?.try_into().unwrap_or_default();
                 let word = |i: usize| u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
-                let fits = word(0) as usize <= LARGEST_RECORD && framed(word(0) as usize) as u64 <= end - at;
+                let fits = (1..=LARGEST_RECORD).contains(&(word(0) as usize)) && framed(word(0) as usize) as u64 <= end - at;
                 (fits && owner.seal(number, at, word(0), word(4)) == word(8)).then_some((word(0) as usize, word(4)))
             }
             false => None,
@@ -528,9 +565,32 @@ struct Current {
     /// What the last mark says.
     synced: u64,
     /// Appends are refused, and why.
-    refusing: Option<String>,
+    refusing: Option<Refused>,
     incomplete: bool,
     rewriting: bool,
+    /// A sync of the file is under way. One at a time: the system tells one caller of a failed write-back, and the next
+    /// that it is well.
+    syncing: bool,
+}
+
+/// What a log says of itself: kept apart, so that nobody waits for the disk to read it.
+#[derive(Default)]
+struct Shown {
+    end: AtomicU64,
+    unsynced: AtomicU64,
+    incomplete: AtomicBool,
+    rewriting: AtomicBool,
+    refusing: AtomicU8,
+}
+
+impl Shown {
+    fn show(&self, c: &Current) {
+        self.end.store(c.end, Relaxed);
+        self.unsynced.store(c.said.saturating_sub(c.synced), Relaxed);
+        self.incomplete.store(c.incomplete, Relaxed);
+        self.rewriting.store(c.rewriting, Relaxed);
+        self.refusing.store(c.refusing.map_or(0, |why| why as u8), Relaxed);
+    }
 }
 
 /// An open log. Appends, syncs and a rewrite may run at once.
@@ -539,6 +599,9 @@ pub struct Log {
     disk: Arc<dyn Disk>,
     owner: Owner,
     current: Mutex<Current>,
+    /// `syncing` ends.
+    synced: Condvar,
+    shown: Shown,
     /// Held as long as this is.
     _only: Option<crate::OwnershipLock>,
 }
@@ -631,6 +694,7 @@ impl Log {
         }
         let mut ledger = Ledger::new();
         let (mut whole, mut cut, mut synced) = (false, None, HEAD as u64);
+        let mut torn = false;
         let mut take = |ledger: &mut Ledger<B>, number: u64, may_be_a_crash: bool| -> Result<bool, LogError> {
             let Found { file, len, .. } = &files[&number];
             let source = Source { file: &**file, owner, number, path: path(&name_of(number)) };
@@ -653,15 +717,17 @@ impl Log {
                 synced = found.synced;
                 return Ok(false);
             };
-            if may_be_a_crash && bad >= found.synced {
+            let crash = may_be_a_crash && bad >= found.synced;
+            if crash {
                 synced = found.synced;
-                cut = Some((bad, Cut { bytes: len - bad, records: found.behind.len() as u64 }));
-                return Ok(false);
+                let whole: u64 = found.behind.iter().map(|r| r.end - r.start).sum();
+                cut = Some((bad, Cut { bytes: len - bad - whole, records: found.behind.len() as u64 }));
+                torn = !found.behind.is_empty();
             }
             for place in found.behind {
                 walk(&source, place, &mut apply)?;
             }
-            Ok(true)
+            Ok(!crash)
         };
         for number in files.range(base.unwrap_or(0)..).map(|f| *f.0).collect::<Vec<_>>() {
             // only the end of a log that is whole up to there can be a crash's
@@ -682,7 +748,8 @@ impl Log {
         let incomplete = damaged || (!whole && files.range(base.unwrap_or(0)..).any(|(_, f)| f.is(INCOMPLETE)));
         let kept_name = |n: u64| format!("{KEPT}{n:016x}");
         let mut kept = Vec::new();
-        let current = match (last, damaged) {
+        // whole records behind a crash's damage: they are taken, and need a file without the hole
+        let current = match (last, damaged || torn) {
             (Some(number), false) => {
                 let Found { file, len, .. } = &files[&number];
                 let mut end = *len;
@@ -703,13 +770,13 @@ impl Log {
                     }
                 }
                 disk.sync_names().map_err(io("syncing", ""))?;
-                Current { file: Arc::clone(file), number, end, said: end, synced: synced.min(end), refusing: None, incomplete, rewriting: false }
+                Current { file: Arc::clone(file), number, end, said: end, synced: synced.min(end), refusing: None, incomplete, rewriting: false, syncing: false }
             }
             _ => {
                 // past the files that were kept, too: none of them is ever written over
                 let number = names.iter().filter_map(|n| numbered(n, KEPT)).chain(last).max().map_or(1, |l| l + 1);
-                let set_aside = files.keys().next().zip(last).map(|(a, z)| (*a, z));
-                let head = Head { flags: BASE | if damaged { INCOMPLETE } else { 0 }, number, aside: set_aside };
+                let set_aside = files.keys().next().zip(last).map(|(a, z)| (*a, z)).filter(|_| damaged);
+                let head = Head { flags: BASE | if incomplete { INCOMPLETE } else { 0 }, number, aside: set_aside };
                 let mut to = Writer::begin(&*disk, owner, head).map_err(io("writing", UNFINISHED))?;
                 for (t, body) in ledger.live() {
                     to.change(&Change::Live { at: t.at, body: body.clone() })?.map_err(io("writing", UNFINISHED))?;
@@ -717,25 +784,31 @@ impl Log {
                 for run in ledger.done() {
                     to.change(&Change::<B>::Done(run))?.map_err(io("writing", UNFINISHED))?;
                 }
-                to.flush().and_then(|()| to.file.sync()).map_err(io("writing", UNFINISHED))?;
+                to.close().map_err(io("writing", UNFINISHED))?;
                 disk.rename(UNFINISHED, &name_of(number)).map_err(io("naming", UNFINISHED))?;
                 disk.sync_names().map_err(io("syncing", ""))?;
                 // the new file is there to stay: only now is an old one given another name
                 for n in files.keys() {
-                    disk.rename(&name_of(*n), &kept_name(*n)).map_err(io("keeping", &name_of(*n)))?;
-                    kept.push(path(&kept_name(*n)));
+                    if damaged {
+                        disk.rename(&name_of(*n), &kept_name(*n)).map_err(io("keeping", &name_of(*n)))?;
+                        kept.push(path(&kept_name(*n)));
+                    } else {
+                        disk.remove(&name_of(*n)).map_err(io("removing", &name_of(*n)))?;
+                    }
                 }
-                if !kept.is_empty() {
+                if !files.is_empty() {
                     disk.sync_names().map_err(io("syncing", ""))?;
                 }
-                Current { file: to.file, number, end: to.end, said: to.end, synced: HEAD as u64, refusing: None, incomplete, rewriting: false }
+                Current { file: to.file, number, end: to.end, said: to.said, synced: to.said, refusing: None, incomplete, rewriting: false, syncing: false }
             }
         };
-        let log = Log { dir: config.dir.clone(), disk, owner, current: Mutex::new(current), _only: only };
+        let shown = Shown::default();
+        shown.show(&current);
+        let log = Log { dir: config.dir.clone(), disk, owner, current: Mutex::new(current), synced: Condvar::new(), shown, _only: only };
         log.mark_synced()?;
         let history = if incomplete { History::Incomplete } else if ledger.is_empty() { History::New } else { History::Whole };
         if let Some((_, cut)) = cut {
-            tracing::warn!(log = %config.dir.display(), bytes = cut.bytes, records = cut.records, "item log: cut what a crash left behind the last synced record");
+            tracing::warn!(log = %config.dir.display(), bytes = cut.bytes, records = cut.records, "item log: a crash left something behind the last synced record that is not whole; every whole record was taken");
         }
         if damaged {
             tracing::error!(log = %config.dir.display(), ?kept, live = ledger.live_len(), "item log: damaged before its last synced record; every whole record was taken, the file is kept, and the history is incomplete");
@@ -743,12 +816,15 @@ impl Log {
         Ok(Opened { log, ledger, history, cut: cut.map(|c| c.1), kept })
     }
 
-    /// Everything up to the end is on the disk: say so in the file.
+    /// Everything up to the end is on the disk: say so in the file, and put that on the disk too.
     fn mark_synced(&self) -> Result<(), LogError> {
         let mut c = self.current.lock();
         if c.synced < c.said {
             let to = c.said;
             self.mark(&mut c, to);
+            self.shown.show(&c);
+            let path = self.path(c.number);
+            c.file.sync().map_err(|error| LogError::Io { doing: "syncing", path, error })?;
         }
         Ok(())
     }
@@ -769,15 +845,16 @@ impl Log {
     /// Write frames behind the last record, or nothing.
     fn write(&self, c: &mut Current, mut frames: Frames) -> Result<(), LogError> {
         if let Some(why) = &c.refusing {
-            return Err(LogError::Refusing(why.clone()));
+            return Err(LogError::Refusing(*why));
         }
         frames.seal(&self.owner, c.number, c.end);
         if let Err(error) = c.file.append(&frames.bytes) {
             // Part of it may be there. Take it back, or nothing may be written behind it.
             if let Err(e) = c.file.cut(c.end) {
-                c.refusing = Some(format!("a write failed ({error}) and could not be taken back ({e})"));
-                tracing::error!(log = %self.dir.display(), %error, "item log: a failed write could not be taken back; changes are refused until a rewrite");
+                c.refusing = Some(Refused::Write);
+                tracing::error!(log = %self.dir.display(), %error, cut = %e, "item log: a failed write could not be taken back; changes are refused until a rewrite");
             }
+            self.shown.show(c);
             return Err(LogError::Io { doing: "writing", path: self.path(c.number), error });
         }
         c.end += frames.bytes.len() as u64;
@@ -797,35 +874,45 @@ impl Log {
         let mut c = self.current.lock();
         self.write(&mut c, frames)?;
         c.said = c.end;
+        self.shown.show(&c);
         Ok(())
     }
 
     /// Put on the disk all that was written before this was called, and mark it. Appends go on meanwhile.
     pub fn sync(&self) -> Result<(), LogError> {
         let (file, number, upto) = {
-            let c = self.current.lock();
+            let mut c = self.current.lock();
+            while c.syncing {
+                self.synced.wait(&mut c);
+            }
             if let Some(why) = &c.refusing {
-                return Err(LogError::Refusing(why.clone()));
+                return Err(LogError::Refusing(*why));
             }
             if c.synced >= c.said {
                 return Ok(());
             }
+            c.syncing = true;
             (Arc::clone(&c.file), c.number, c.said)
         };
         let done = file.sync();
         let mut c = self.current.lock();
+        c.syncing = false;
+        self.synced.notify_all();
         if c.number != number {
-            return Ok(()); // rewritten meanwhile, and the new file was synced with all of this in it
+            // Rewritten meanwhile, and the new file was synced with all of this in it. Its name may not have been.
+            return c.refusing.map_or(Ok(()), |why| Err(LogError::Refusing(why)));
         }
         if let Err(error) = done {
             // The kernel may have dropped what it could not write, and would call the next sync a success.
-            c.refusing = Some(format!("a sync failed: {error}"));
+            c.refusing = Some(Refused::Sync);
             tracing::error!(log = %self.dir.display(), %error, "item log: a sync failed; changes are refused until a rewrite");
+            self.shown.show(&c);
             return Err(LogError::Io { doing: "syncing", path: self.path(number), error });
         }
         if c.synced < upto {
             self.mark(&mut c, upto);
         }
+        self.shown.show(&c);
         Ok(())
     }
 
@@ -845,31 +932,33 @@ impl Log {
             c.said = c.end;
         }
         self.sync()?;
-        self.current.lock().incomplete = false;
+        let mut c = self.current.lock();
+        c.incomplete = false;
+        self.shown.show(&c);
         Ok(())
     }
 
     /// Whether damage took part of the history and nothing has made up for it.
     pub fn is_incomplete(&self) -> bool {
-        self.current.lock().incomplete
+        self.shown.incomplete.load(Relaxed)
     }
 
     /// Why changes are refused, if they are.
-    pub fn refusing(&self) -> Option<String> {
-        self.current.lock().refusing.clone()
+    pub fn refusing(&self) -> Option<Refused> {
+        let why = self.shown.refusing.load(Relaxed);
+        [Refused::Write, Refused::Sync, Refused::Rename, Refused::Name].into_iter().find(|r| *r as u8 == why)
     }
 
     /// Bytes in the file, and those of them that no sync has covered.
     pub fn bytes(&self) -> (u64, u64) {
-        let c = self.current.lock();
-        (c.end, c.said.saturating_sub(c.synced))
+        (self.shown.end.load(Relaxed), self.shown.unsynced.load(Relaxed))
     }
 
     /// Whether a [rewrite](Self::rewrite) is needed, or worth it: the file is large and more than twice what a new one would
     /// hold.
     pub(super) fn wants_rewrite(&self, needed: u64) -> bool {
-        let c = self.current.lock();
-        !c.rewriting && (c.refusing.is_some() || c.end > SMALL.max(needed.saturating_mul(2)))
+        let end = self.shown.end.load(Relaxed);
+        !self.shown.rewriting.load(Relaxed) && (self.refusing().is_some() || end > SMALL.max(needed.saturating_mul(2)))
     }
 
     /// Write a new file with only what the log still says, and go on in it.
@@ -888,7 +977,11 @@ impl Log {
             (Arc::clone(&c.file), c.number, c.end)
         };
         let done = self.rewrite_from(from, number, end);
-        self.current.lock().rewriting = false;
+        {
+            let mut c = self.current.lock();
+            c.rewriting = false;
+            self.shown.show(&c);
+        }
         if done.is_err() {
             // `new` is taken away by the next rewrite or opening, if not here
             let _ = self.disk.remove(UNFINISHED);
@@ -953,23 +1046,24 @@ impl Log {
             return Err(LogError::Busy);
         }
         self.copy(&source, copied..c.end, &mut to)?;
-        to.flush().and_then(|()| to.file.sync()).map_err(new)?;
+        to.close().map_err(new)?;
         let name = name_of(number + 1);
         if let Err(error) = self.disk.rename(UNFINISHED, &name) {
             // It may have been done all the same, and an opening would then read the new file: nothing more may go into this one.
-            c.refusing = Some(format!("a rewritten log could not be given its name: {error}"));
+            c.refusing = Some(Refused::Rename);
+            self.shown.show(&c);
             return Err(new(error));
         }
         // From here the new file is the log, whatever comes: it has its name, and an opening would read it.
         let before = c.end;
-        *c = Current { file: Arc::clone(&to.file), number: number + 1, end: to.end, said: to.end, synced: HEAD as u64, refusing: None, incomplete: c.incomplete, rewriting: true };
+        *c = Current { file: Arc::clone(&to.file), number: number + 1, end: to.end, said: to.said, synced: to.said, refusing: None, incomplete: c.incomplete, rewriting: true, syncing: c.syncing };
         if let Err(error) = self.disk.sync_names() {
             // The name may be lost with the power, and an opening would then read the old file: nothing more may go into this one.
-            c.refusing = Some(format!("the name of a rewritten log could not be synced: {error}"));
+            c.refusing = Some(Refused::Name);
+            self.shown.show(&c);
             return Err(LogError::Io { doing: "syncing", path: self.dir.clone(), error });
         }
-        let all = c.end;
-        self.mark(&mut c, all);
+        self.shown.show(&c);
         let after = c.end;
         drop(c);
         if let Err(error) = self.disk.remove(&name_of(number)) {
@@ -1033,6 +1127,8 @@ struct Writer {
     number: u64,
     /// The end of the file once `frames` is written.
     end: u64,
+    /// The end of the last record that is not a mark.
+    said: u64,
     frames: Frames,
 }
 
@@ -1040,7 +1136,7 @@ impl Writer {
     fn begin(disk: &dyn Disk, owner: Owner, head: Head) -> io::Result<Writer> {
         let file = disk.create(UNFINISHED)?;
         file.append(&owner.head(&head))?;
-        Ok(Writer { file, owner, number: head.number, end: HEAD as u64, frames: Frames::default() })
+        Ok(Writer { file, owner, number: head.number, end: HEAD as u64, said: HEAD as u64, frames: Frames::default() })
     }
 
     fn change<B: Stored>(&mut self, change: &Change<B>) -> Result<io::Result<()>, TooLong> {
@@ -1058,6 +1154,16 @@ impl Writer {
 
     fn if_full(&mut self) -> io::Result<()> {
         if self.frames.bytes.len() >= WINDOW { self.flush() } else { Ok(()) }
+    }
+
+    /// The last of it: a mark that all before it is on the disk, and the sync that makes that true, of the mark too. The file
+    /// has no name of a log's yet, so nobody reads the mark before.
+    fn close(&mut self) -> io::Result<()> {
+        self.flush()?;
+        self.said = self.end;
+        self.frames.mark(self.said);
+        self.flush()?;
+        self.file.sync()
     }
 
     fn flush(&mut self) -> io::Result<()> {

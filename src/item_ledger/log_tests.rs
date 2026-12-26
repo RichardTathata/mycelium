@@ -5,6 +5,7 @@ use super::*;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,12 +23,19 @@ impl Body for Text {
 }
 impl Stored for Text {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLong> {
+        if let Some(meanwhile) = MEANWHILE.take() {
+            meanwhile();
+        }
         put_part(out, self.0.as_bytes())
     }
     fn decode(mut bytes: &[u8], print: Fingerprint) -> Option<Self> {
         let text = Text(String::from_utf8(take_part(&mut bytes)?.to_vec()).ok()?);
         (bytes.is_empty() && text.fingerprint() == print).then_some(text)
     }
+}
+std::thread_local! {
+    /// Happens once, when this thread next encodes a content: a change is accepted then, and not yet written.
+    static MEANWHILE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 fn text(s: &str) -> Text {
     Text(s.into())
@@ -519,6 +527,8 @@ fn closed() -> (Mem, Vec<u8>, Known) {
 }
 const FILE: &str = "log-0000000000000001";
 const HEAD: usize = 112;
+/// Where the first change of a new file is: behind the head and the mark that covers it.
+const FIRST: usize = HEAD + 24;
 
 /// The file is cut short at every byte. Before what the mark covers, that is damage: all whole records are taken, the file
 /// is kept as it was, and the store knows that its history is incomplete, also when it is opened again.
@@ -617,10 +627,10 @@ fn the_same_hole_is_a_crash_before_a_mark_and_damage_after_one() {
     };
     let crash = dig(disk.bytes(FILE));
     let (after, opening) = open(&crash);
-    assert_eq!((after.read(|l, _| l.live_len()), opening.history), (1, History::Whole));
+    assert_eq!((after.read(|l, _| l.live_len()), opening.history), (2, History::Whole), "what is whole behind the hole is taken");
     let cut = opening.cut.unwrap();
-    assert_eq!((cut.records, cut.bytes as usize), (1, disk.bytes(FILE).len() - hole), "one whole record was behind the hole");
-    assert_eq!(crash.names(), [FILE]);
+    assert_eq!((cut.records, cut.bytes as usize * 2), (1, disk.bytes(FILE).len() - hole));
+    assert_eq!((crash.names(), opening.kept.len()), (vec!["log-0000000000000002".to_string()], 0));
     store.log().unwrap().sync().unwrap();
     let (after, opening) = open(&dig(disk.bytes(FILE)));
     assert_eq!((after.read(|l, _| l.live_len()), opening.history), (2, History::Incomplete));
@@ -652,7 +662,7 @@ fn a_mark_does_not_speak_for_what_was_written_during_the_sync() {
 #[test]
 fn a_power_loss_while_a_damaged_log_is_opened_loses_neither_its_records_nor_the_file() {
     let (_, mut bytes, _) = closed();
-    bytes[HEAD + 20] ^= 1;
+    bytes[FIRST + 20] ^= 1;
     let damaged = Mem::with(&[(FILE, bytes.clone())]);
     let whole = damaged.after_a_kill();
     let was = known(&open(&whole).0);
@@ -705,7 +715,7 @@ fn an_opening_syncs_what_it_found_before_it_marks_it() {
 fn a_history_made_whole_stays_whole_through_a_rewrite_and_an_opening() {
     for rewrite_first in [false, true] {
         let (_, mut bytes, _) = closed();
-        bytes[HEAD + 20] ^= 1;
+        bytes[FIRST + 20] ^= 1;
         let disk = Mem::with(&[(FILE, bytes)]);
         let (store, opening) = open(&disk);
         let log = store.log().unwrap();
@@ -725,7 +735,7 @@ fn a_history_made_whole_stays_whole_through_a_rewrite_and_an_opening() {
 #[test]
 fn a_rewrite_in_the_middle_of_being_made_whole_keeps_that() {
     let (_, mut bytes, _) = closed();
-    bytes[HEAD + 20] ^= 1;
+    bytes[FIRST + 20] ^= 1;
     let disk = Mem::with(&[(FILE, bytes)]);
     let store = Arc::new(open(&disk).0);
     let (s, once) = (Arc::clone(&store), std::sync::atomic::AtomicBool::new(false));
@@ -773,7 +783,7 @@ fn a_file_that_was_kept_is_never_written_over() {
 fn a_rewrite_keeps_what_stands_and_drops_the_rest() {
     let disk = Mem::new();
     let (store, _) = open(&disk);
-    let tickets: Vec<Ticket> = (0..50).map(|i| store.put(text(&format!("item {i}").repeat(20))).unwrap()).collect();
+    let tickets: Vec<Placed> = (0..50).map(|i| store.put(text(&format!("item {i}").repeat(20))).unwrap()).collect();
     for t in &tickets[..40] {
         store.finish(t.at).unwrap();
     }
@@ -793,7 +803,7 @@ fn a_rewrite_keeps_what_stands_and_drops_the_rest() {
 fn a_rewrite_reads_a_file_in_its_own_order() {
     let disk = Mem::new();
     let (store, _) = open(&disk);
-    let tickets: Vec<Ticket> = (0..600).map(|_| store.put(text(&"x".repeat(10_000))).unwrap()).collect();
+    let tickets: Vec<Placed> = (0..600).map(|_| store.put(text(&"x".repeat(10_000))).unwrap()).collect();
     (0..600).for_each(|i| {
         store.advance(tickets[i * 397 % 600].at, text(&"y".repeat(10_000))).unwrap();
     });
@@ -891,7 +901,7 @@ fn a_rewrite_that_reads_less_than_was_written_changes_nothing() {
         store.put(text(&format!("item {i}"))).unwrap();
     });
     let whole = disk.bytes(FILE);
-    for damage in [HEAD + 30, whole.len() - 1] {
+    for damage in [FIRST + 30, whole.len() - 1] {
         disk.files().nodes[0].seen[damage] ^= 1;
         assert!(matches!(store.log().unwrap().rewrite(), Err(LogError::Damaged { .. })), "{damage}");
         assert_eq!(disk.names(), [FILE]);
@@ -908,8 +918,8 @@ fn a_store_rewrites_its_log_when_most_of_it_is_dead_and_backs_off_when_that_fail
     let disk = Mem::new();
     let (store, _) = open(&disk);
     let big = text(&"x".repeat(1 << 20));
-    let tickets: Vec<Ticket> = (0..6).map(|_| store.put(big.clone()).unwrap()).collect();
-    assert_eq!(store.maintain().unwrap().rewritten, None, "all of it is live");
+    let tickets: Vec<Placed> = (0..6).map(|_| store.put(big.clone()).unwrap()).collect();
+    assert!(store.maintain().unwrap().rewritten.is_none(), "all of it is live");
     tickets[..4].iter().for_each(|t| store.finish(t.at).unwrap());
     disk.plan(|_, what| if what == "create new" { Fault::Fails } else { Fault::None });
     let tried: Vec<bool> = (0..20).map(|_| store.maintain().is_err()).collect();
@@ -918,6 +928,202 @@ fn a_store_rewrites_its_log_when_most_of_it_is_dead_and_backs_off_when_that_fail
     disk.plan(|_, _| Fault::None);
     assert!((0..70).any(|_| store.maintain().unwrap().rewritten.is_some()));
     assert_eq!(store.maintain().unwrap().rewritten, None);
+}
+
+// ── two at once, and what outlives a power loss ──
+
+/// Linux tells one of the calls that sync a file of a failed write-back, and the pages count as clean from then on. Two syncs
+/// at once: neither may say Ok for what is lost, whichever of the two the kernel tells.
+#[test]
+fn of_two_syncs_at_once_neither_says_ok_for_what_the_other_was_told_is_lost() {
+    for told in 0..2 {
+        let disk = Mem::new();
+        let store = Arc::new(open(&disk).0);
+        (0..5).for_each(|i| {
+            store.put(text(&format!("item {i}"))).unwrap();
+        });
+        let (calls, under_way, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (c, u, m, d) = (Arc::clone(&calls), Arc::clone(&under_way), Arc::clone(&most), disk.clone());
+        disk.hook(move |what| if what.starts_with("sync log") {
+            m.fetch_max(u.fetch_add(1, SeqCst) + 1, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            d.files().nodes.iter_mut().for_each(|n| n.dirty.clear()); // the write-back failed
+            u.fetch_sub(1, SeqCst);
+        });
+        disk.plan(move |_, what| if what.starts_with("sync log") && c.fetch_add(1, SeqCst) == told { Fault::Fails } else { Fault::None });
+        let said: Vec<bool> = std::thread::scope(|s| {
+            let both: Vec<_> = (0..2).map(|_| s.spawn(|| store.log().unwrap().sync().is_ok())).collect();
+            both.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(most.load(SeqCst), 1, "one sync of a file at a time");
+        if told == 0 {
+            assert_eq!(said, [false, false], "the second would have been told nothing");
+            assert!(store.log().unwrap().refusing().is_some());
+        }
+    }
+}
+
+/// Nothing is synced after the rewrite or the opening but by them. The power goes, and one bit turns near the start of the
+/// file: only its record is gone, and the store knows that.
+#[test]
+fn a_rewrite_and_an_opening_leave_a_mark_that_outlives_the_power() {
+    let bits = |disk: &Mem, name: &str| {
+        for at in [200, disk.bytes(name).len() / 2] {
+            let mut bytes = disk.bytes(name);
+            bytes[at] ^= 0x10;
+            let (store, opening) = open(&Mem::with(&[(name, bytes)]));
+            assert_eq!((store.read(|l, _| l.live_len()), opening.history), (1_999, History::Incomplete), "{name} at {at}: {:?}", opening.cut);
+        }
+    };
+    let filled = || {
+        let disk = Mem::new();
+        let (store, _) = open(&disk);
+        (0..2_000).for_each(|i| {
+            store.put(text(&format!("item number {i}"))).unwrap();
+        });
+        (disk, store)
+    };
+    let (disk, store) = filled();
+    store.log().unwrap().rewrite().unwrap();
+    bits(&disk.after_power_loss(Left::Nothing), "log-0000000000000002");
+    let (disk, store) = filled();
+    drop(store);
+    let again = disk.after_a_kill(); // all of it written, none of it synced
+    drop(open(&again));
+    bits(&again.after_power_loss(Left::Nothing), FILE);
+}
+
+/// The first sync's own mark is lost with the power. A bit that turns then looks like what a crash leaves, and costs its record
+/// and no more: what is whole behind it is taken.
+#[test]
+fn nothing_whole_is_thrown_away_behind_what_looks_like_a_crash() {
+    let disk = Mem::new();
+    let (store, _) = open(&disk);
+    (0..2_000).for_each(|i| {
+        store.put(text(&format!("item number {i}"))).unwrap();
+    });
+    store.log().unwrap().sync().unwrap();
+    let left = disk.after_power_loss(Left::Nothing);
+    let mut bytes = left.bytes(FILE);
+    bytes[200] ^= 0x10;
+    let disk = Mem::with(&[(FILE, bytes)]);
+    let (store, opening) = open(&disk);
+    assert_eq!((store.read(|l, _| l.live_len()), opening.history), (1_999, History::Whole));
+    assert!(opening.cut.is_some_and(|c| c.bytes < 200 && c.records == 1_999), "{:?}", opening.cut);
+    // and the next opening finds one whole file
+    let was = known(&store);
+    let (store, opening) = open(&disk.after_power_loss(Left::Nothing));
+    assert_eq!((known(&store), opening.cut, opening.kept.len()), (was, None, 0));
+}
+
+/// The bytes, the refusal and the history are for an operator's screen: they do not wait for the disk.
+#[test]
+fn what_a_log_says_of_itself_does_not_wait_for_the_last_part_of_a_rewrite() {
+    let disk = Mem::new();
+    let store = Arc::new(open(&disk).0);
+    store.put(text("item")).unwrap();
+    let (s, n, asked) = (Arc::clone(&store), AtomicUsize::new(0), Arc::new(AtomicUsize::new(0)));
+    let a = Arc::clone(&asked);
+    disk.hook(move |what| if what == "sync new" && n.fetch_add(1, SeqCst) == 1 {
+        let (s, a) = (Arc::clone(&s), Arc::clone(&a));
+        let look = std::thread::spawn(move || {
+            let log = s.log().unwrap();
+            let _ = (log.bytes(), log.refusing(), log.is_incomplete());
+            a.fetch_add(1, SeqCst);
+        });
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while !look.is_finished() && std::time::Instant::now() < end {
+            std::thread::yield_now();
+        }
+        assert!(look.is_finished(), "it waits for the disk");
+    });
+    store.log().unwrap().rewrite().unwrap();
+    assert_eq!(asked.load(SeqCst), 1);
+}
+
+/// A sync that began on the old file and ends after the rewrite: all it was asked for is in the new file, and synced. If the
+/// new file's name could not be synced, it is not.
+#[test]
+fn a_sync_that_ends_after_a_rewrite_says_what_the_new_file_is() {
+    for name_fails in [false, true] {
+        let disk = Mem::new();
+        let store = Arc::new(open(&disk).0);
+        let t = store.put(text("item")).unwrap();
+        let (s, once) = (Arc::clone(&store), AtomicUsize::new(0));
+        disk.hook(move |what| if what.starts_with("sync log") && once.fetch_add(1, SeqCst) == 0 {
+            assert_eq!(s.log().unwrap().rewrite().is_err(), name_fails);
+        });
+        // the old file's sync fails: that no longer matters to anybody
+        disk.plan(move |_, what| if what == format!("sync {FILE}") || (name_fails && what == "sync names") { Fault::Fails } else { Fault::None });
+        assert_eq!(store.log().unwrap().sync().is_ok(), !name_fails);
+        assert_eq!(store.log().unwrap().refusing().is_some(), name_fails);
+        *disk.hook.lock().unwrap() = None;
+        if !name_fails {
+            assert!(known(&open(&disk.after_power_loss(Left::Nothing)).0).contains_key(&t.at.id));
+        }
+    }
+}
+
+/// A new file's number is past every file there, also those that are read past.
+#[test]
+fn a_new_file_takes_the_place_of_none_that_is_there() {
+    let (_, bytes, _) = closed();
+    let mut hit = bytes.clone();
+    hit[FIRST + 20] ^= 1;
+    // the base is damaged, and a file with a higher number is no part of the log: its head names another number
+    let names = [(FILE, hit), ("log-0000000000000007", bytes.clone())];
+    let disk = Mem::with(&names);
+    let (_, opening) = open(&disk);
+    assert_eq!((opening.history, opening.kept.len()), (History::Incomplete, 2));
+    assert_eq!((disk.names().last().unwrap().as_str(), disk.bytes("damaged-0000000000000007") == bytes), ("log-0000000000000008", true));
+}
+
+/// A failed sync that a rewrite mends in the same call is told: the disk is not well.
+#[test]
+fn maintain_tells_of_a_sync_that_failed_though_it_mended_the_log() {
+    let disk = Mem::new();
+    let (store, _) = open(&disk);
+    store.put(text("item")).unwrap();
+    disk.plan(|_, what| if what.starts_with("sync log") { Fault::Fails } else { Fault::None });
+    let did = store.maintain().unwrap();
+    assert!(did.rewritten.is_some() && matches!(did.sync_failed, Some(LogError::Io { .. })), "{did:?}");
+    assert_eq!(store.log().unwrap().refusing(), None);
+}
+
+/// Another content of the next hop stands already when an advance is applied: the caller is told, as decided, not only the
+/// store that sent it.
+#[test]
+fn an_advance_whose_content_does_not_stand_says_so() {
+    for mine_stands in [false, true] {
+        let disk = Mem::new();
+        let store = Arc::new(open(&disk).0);
+        let t = store.put(text("item")).unwrap();
+        let up = t.at.next().unwrap();
+        let (low, high) = if text("a").fingerprint() < text("b").fingerprint() { ("a", "b") } else { ("b", "a") };
+        let (mine, theirs) = if mine_stands { (high, low) } else { (low, high) };
+        let s = Arc::clone(&store);
+        MEANWHILE.set(Some(Box::new(move || {
+            s.carry(vec![Change::Live { at: up, body: text(theirs) }]).unwrap();
+        })));
+        let did = store.advance(t.at, text(mine)).unwrap();
+        let conflict = did.conflict.expect("two contents met");
+        assert_eq!((did.at, conflict.at, conflict.kept, did.ticket.is_some()), (up, up, text(high).fingerprint(), mine_stands));
+        assert_eq!(store.read(|l, _| l.body(up).cloned()), Some(text(high)));
+    }
+}
+
+/// A record without a body is damage, whatever its checksums say: no version writes one.
+#[test]
+fn a_record_of_no_length_is_damage() {
+    let (_, mut bytes, all) = closed();
+    let at = bytes.len();
+    let owner = [&[7u8; 32][..], &Fingerprint::of(&[b"tuple/orders"]).0, &1u64.to_le_bytes(), &(at as u64).to_le_bytes(), &[0; 8]];
+    let seal = super::crc::crc32c(&owner);
+    bytes.extend([0; 8]);
+    bytes.extend(seal.to_le_bytes());
+    bytes.extend([0; 4]);
+    let (store, opening) = open(&Mem::with(&[(FILE, bytes)]));
+    assert_eq!((known(&store), opening.history, opening.cut.map(|c| c.bytes)), (all, History::Whole, Some(16)));
 }
 
 // ── marks, and whose file it is ──
@@ -931,24 +1137,24 @@ fn an_item_whose_change_is_being_written_is_kept_from_everyone_else() {
     let (s, seen) = (Arc::clone(&store), Arc::new(Mutex::new(Vec::new())));
     let log = Arc::clone(&seen);
     disk.hook(move |what| if what.starts_with("write") {
-        log.lock().unwrap().push((matches!(s.finish(t.at), Err(StoreError::Busy)), matches!(s.advance(t.at, text("up")), Err(StoreError::Busy)), s.offer(&t, |_| false)));
+        log.lock().unwrap().push((matches!(s.finish(t.at), Err(StoreError::Busy)), matches!(s.advance(t.at, text("up")), Err(StoreError::Busy)), s.offer(&t.ticket.unwrap(), false)));
     });
     store.finish(t.at).unwrap();
     assert_eq!(*seen.lock().unwrap(), [(true, true, Offer::Keep)]);
     *disk.hook.lock().unwrap() = None;
-    assert_eq!(store.offer(&t, |_| false), Offer::Drop);
+    assert_eq!(store.offer(&t.ticket.unwrap(), false), Offer::Drop);
     assert!(matches!(store.finish(t.at), Err(StoreError::NotFound)));
     // a refused write leaves the item as it was, free for the next
     let t = store.put(text("another")).unwrap();
     disk.plan(|_, what| if what.starts_with("write") { Fault::Fails } else { Fault::None });
     assert!(store.finish(t.at).is_err());
-    assert_eq!((store.offer(&t, |_| false), store.offer(&t, |_| true)), (Offer::Take, Offer::Drop));
+    assert_eq!((store.offer(&t.ticket.unwrap(), false), store.offer(&t.ticket.unwrap(), true)), (Offer::Take, Offer::Drop));
 }
 
 #[test]
 fn a_store_says_which_items_are_not_there_and_which_have_gone_on() {
     let (store, opening) = Store::<Text>::open(NODE, None).unwrap();
-    assert_eq!((opening.history, store.log().is_none(), store.maintain().unwrap()), (History::New, true, Maintained::default()));
+    assert_eq!((opening.history, store.log().is_none(), store.maintain().unwrap().rewritten.is_none()), (History::New, true, true));
     let t = store.put(text("item")).unwrap();
     let up = store.advance(t.at, text("up")).unwrap();
     assert!(matches!(store.finish(t.at), Err(StoreError::NotFound)));
@@ -964,6 +1170,15 @@ fn a_store_says_which_items_are_not_there_and_which_have_gone_on() {
     let taken = store.receive(vec![Change::Live { at: up.at, body: text("zz") }, Change::Live { at: mine, body: text("copy") }, Change::Done(ahead)], now).unwrap();
     assert_eq!((taken.tickets.len(), taken.conflicts.len(), taken.ack), (2, 1, Some(Ack { of: ahead.first().term(), refused: 1 })));
     assert_eq!(store.put(text("next")).unwrap().at.id.counter(), 10);
+    // a new term stands above the store's own, though no item of that one is held
+    let (empty, _) = Store::<Text>::open(NODE, None).unwrap();
+    let mut last = empty.read(|_, ids| ids.term());
+    for _ in 0..50 {
+        empty.new_term();
+        let term = empty.read(|_, ids| ids.term());
+        assert!(term > last);
+        last = term;
+    }
     // a new term stands above every term that is held, also of a store whose clock is ahead
     let ahead_of_us = ItemRef { id: ItemId::new(Term::for_test(now + 60_000, None, 5), 0).unwrap(), hop: 0 };
     store.carry(vec![Change::Live { at: ahead_of_us, body: text("from a fast clock") }]).unwrap();
@@ -1051,7 +1266,7 @@ fn a_whole_record_of_an_unknown_kind_or_content_refuses_the_open() {
     let (disk, _, _) = closed();
     let disk = disk.after_a_kill();
     let e = Log::open_on::<Other>(Arc::new(disk.clone()), &config(), None).unwrap_err();
-    assert!(matches!(e, LogError::Unreadable { at: 112, .. }) && disk.asked().is_empty(), "{e}");
+    assert!(matches!(e, LogError::Unreadable { at: 136, .. }) && disk.asked().is_empty(), "{e}");
 }
 
 /// The format allows a log of several files: a base, and later ones that go on from it.
@@ -1096,7 +1311,7 @@ fn a_log_of_several_files_is_read_from_its_newest_base_on() {
     assert_eq!(open(&Mem::with(&[(FILE, one.clone()), ("log-0000000000000003", third)])).1.history, History::Incomplete, "the second is missing");
     // a damaged base: what the file before it still says is taken too
     let mut hit = two.clone();
-    hit[HEAD + 20] ^= 1;
+    hit[HEAD + 20] ^= 1; // a rewritten file has its mark behind what it was made with
     let d = both(&one, hit);
     let (s, o) = open(&d);
     assert_eq!((o.history, o.kept.len(), known(&s).contains_key(&t.at.id), known(&s).contains_key(&u.at.id)), (History::Incomplete, 2, true, true));

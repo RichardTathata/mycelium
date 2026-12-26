@@ -76,10 +76,15 @@ which forgets; and *absent there, so completed*, which is false after a loss.
 `log.rs` has the format and the rules in its module doc; `store.rs` joins it to the ledger; `disk.rs` is the few operations
 it asks of a disk.
 
-- **A mark tells a crash from damage.** After a sync the log writes how far it reached. Damage behind the last mark is what
-  a power loss leaves, and is cut: nobody was told that it was synced. Damage before it is a fault: every whole record is
-  taken, the file is kept as `damaged-…`, and the store is told that its history is incomplete until `made_whole`. Without
-  the mark the two look alike, and a store would either drop good records silently or refuse to start after a power cut.
+- **A mark tells a crash from damage.** After a sync the log writes how far it reached. Damage before the last mark is a
+  fault: every whole record is taken, the file is kept as `damaged-…`, and the store is told that its history is incomplete
+  until `made_whole`. Damage behind it is what a power loss leaves: it is reported as `Cut`, and whole records behind it are
+  taken all the same.
+- **What a mark cannot tell.** A mark reaches the disk with the sync after it. So a fault of the disk in the last synced
+  records looks like a crash, and the history is then called whole. A file that a rewrite or an opening made has its mark
+  synced with it, so this never reaches further back than the last sync but one.
+- **One sync at a time.** Linux tells one of the calls that sync a file of a failed write-back, and answers the next that all
+  is well. Two at once could therefore say "synced" for what is lost.
 - **A record's checksum covers its place:** fleet, store, file number and offset. A length that was hit is seen as damage and
   not as the end of the file, and a record of another file or place never counts. A checksum sees faults, not forgery.
 - **Written, then held; never the lock while writing.** An advance or a completion marks its item, is written with the lock
