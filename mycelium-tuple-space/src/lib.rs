@@ -895,7 +895,8 @@ impl TupleSpace {
     /// The ring's own name, which is what makes rendezvous spread: two rings must order the same candidates
     /// differently, or every ring lands on one node (P10 — a coordinator nobody declared).
     fn ring(&self) -> String {
-        format!("tuple/{}.primary", self.cfg.namespace)
+        let ns = &self.cfg.namespace;
+        format!("tuple/{ns}.primary")
     }
 
     /// Periodic monitoring writer: per-stage counters under

@@ -930,7 +930,8 @@ impl Blackboard {
     /// The ring's own name, which is what makes rendezvous spread: two rings must order the same candidates
     /// differently, or every ring lands on one node (P10 — a coordinator nobody declared).
     fn ring(&self) -> String {
-        format!("blackboard/{}.primary", self.cfg.namespace)
+        let ns = &self.cfg.namespace;
+        format!("blackboard/{ns}.primary")
     }
 
     fn become_secondary(self: &Arc<Self>) {
