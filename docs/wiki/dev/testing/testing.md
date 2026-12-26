@@ -544,6 +544,32 @@ bound; any third answer still fails
 (`agent::split_decision_tests::a_relayed_commit_names_its_signer_where_verified_and_a_copier_elsewhere`, failed once in
 CI on #1142, a docs-only change). A test of what a record *does* on arrival needs none of this.
 
+## Lag is modelled at the reader, not by emptying the store (2026-12-26, #1113)
+
+"This node has not seen the record" was written as removing the key from the node's store and caches. A copy still on its
+way then puts it back: the poll before it waited for the record at three nodes and removed it from two others, which it
+had not waited for. The state is only true while nothing arrives, so hold it where records arrive: a frame filter
+(`test-frame-filter`) on the node, set before the record exists, dropping every key that carries it, by gossip and by
+state pull, and lifted once the step that needs the lag is done. Assert the setup where it is used, so that a filter that
+misses a key fails there and not three steps later
+(`a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_retirement_is_a_detected_conflict`).
+
+## A bound shorter than the period it waits on (2026-12-26, #1132)
+
+A record written before a node joined reaches it by a state pull, and under SWIM the node pulls on its health tick: 10 s
+by default, and from one peer once in three ticks. A test that allowed 10 s allowed one pull. With the first tick before
+the peer was known, or that pull unanswered, it read the empty store and named the wrong fault. Lengthening the bound
+hides it; shorten the period instead (`health_check_interval_secs = 1`), so that a missed pull is made again well inside
+the bound. And assert that the record arrived before asserting what the node made of it.
+
+## A test that needs one clock reading takes it, not races for it (2026-12-26, #1185, #1189)
+
+Setting a clock and then calling the code that reads it leaves room for another reader. A test pushed a node's HLC to one
+tick before the one it wanted and asked over HTTP; a background write took the tick. The door now asks
+`SpentDecisions::mint_tick`, which a test can answer. The other form is real time: a script's self-test gave stubs 5 s of
+wall clock, and a loaded machine spent it starting them. It now runs the script on a clock that only the script's own
+sleeps move, so its cases count polls exactly, and the stub ends a loop that forgot to sleep.
+
 ## A held hook models the fault, not more than it
 
 A test hook that holds a path must hold what the fault it stands for would hold, and no more (2026-12-17). The M4
@@ -623,7 +649,10 @@ is in the receiving node's seen-set (`ShardedSeen::contains`, test-support): the
 it checks the signature, then checks and applies the frame without yielding, so on a current-thread runtime (which the
 helper asserts) the verdict on that copy is in the store and counters when the receipt reads true, and no settle sleep
 follows. Where the forgery is signed by a revoked key, the test also reads `kv_revoked_key_refused` after the receipt.
-The live tests of the same shape not yet converted are #1117. A control sent once behind the forgery, on the same shard, is not a
+Tests with no restart in them have the
+same hole without the flake: a forgery lost on the way passes them. `unsigned_forgery_reaches` is the receipt for an
+unsigned frame, `poison_identity` asserts that B's store holds the record it plants, and `mycelium test --faults`' revoke
+class sends its forgery again until the peer counts a refusal (#1117). A control sent once behind the forgery, on the same shard, is not a
 receipt: it can be lost on its own, and a frame keyed for one peer is routed by different rules from a frame for all.
 
 **Poll the predicate you actually depend on.** A structural poll is only as good as what it
