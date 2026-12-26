@@ -64,6 +64,12 @@ impl Depot {
     }
 }
 
+/// Whether each of `agents` trusts a key for every other: the point from which a signed frame of one is accepted by the
+/// rest. A node is trusted by the certificate record it hands each peer it connects to.
+pub fn know_each_other(agents: &[&Arc<GossipAgent>]) -> bool {
+    agents.iter().all(|a| agents.iter().all(|b| !a.trusted_identity_keys(b.node_id()).is_empty()))
+}
+
 /// Bring one depot online: build config, mount the AgentFacts lens, start, publish baseline facts.
 pub async fn spawn_depot(opts: DepotOpts) -> Result<Depot, Box<dyn std::error::Error>> {
     let id = NodeId::new("127.0.0.1", opts.gossip_port)?;

@@ -45,7 +45,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use coop::common::{alloc_ports, announce_loads, spawn_depot, Donation, DepotOpts, Loads};
+use coop::common::{alloc_ports, announce_loads, know_each_other, spawn_depot, Donation, DepotOpts, Loads};
 use ed25519_dalek::SigningKey;
 use mycelium::capability::NamespacePattern;
 use mycelium::{CapFilter, Capability, NodeId};
@@ -226,11 +226,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         namespace: Arc::from("rescue"), role: TupleRole::Client, persist: false, ..Default::default()
     }).await?;
     // Peers + identity keys (TLS: signed frames from a not-yet-known signer are dropped —
-    // testing.md's identity-readiness gate; 5 nodes ⇒ 5 sys/identity/ entries everywhere).
+    // testing.md's identity-readiness gate).
     wait_until(30, || {
         !worker.agent.peers().is_empty() && !seeder.agent.peers().is_empty()
-            && [&buffer.agent, &seeder.agent, &provider_a.agent, &provider_b.agent, &provider_c.agent, &worker.agent]
-                .iter().all(|a| a.kv().scan_prefix("sys/identity/").len() >= 6)
+            && know_each_other(&[&buffer.agent, &seeder.agent, &provider_a.agent, &provider_b.agent, &provider_c.agent, &worker.agent])
     }).await;
     // Structural: wait until the client can reach the tuple-space primary (depth() succeeds).
     // Generous budget (30 s) — a constrained CI runner peers + elects the primary more slowly.

@@ -58,6 +58,7 @@ use mycelium::federation::{
     DomainId, DomainPolicy, TrustBundle,
 };
 use mycelium::{ConsensusConfig, ConsensusResult, DomainProfile, GossipAgent, GossipConfig, NodeId, TlsConfig};
+use rustls::pki_types::{pem::PemObject, CertificateDer};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
@@ -678,23 +679,11 @@ async fn run_probe() {
 /// SPKI pin of its identity (what its HTTPS gateway serves) to `FED_PIN_OUT/<node>.pin`, for the
 /// partner to pin. Exits when done; the nodes wait for it.
 async fn run_pki() {
-    use ed25519_dalek::pkcs8::DecodePrivateKey;
     let ca_dir = std::path::PathBuf::from(must("FED_CA_DIR"));
     let out = std::path::PathBuf::from(must("FED_CERT_OUT"));
     if !ca_dir.join("ca-key.pem").exists() {
-        // The CA is minted the one way the library mints one: a node started over an empty
-        // certificate directory. It runs here, beside the key, and never joins a mesh.
-        let mut cfg = GossipConfig::auto();
-        cfg.bind_address = "127.0.0.1".into();
-        cfg.bind_port = 57999;
-        cfg.tls = Some({
-            let mut tls = TlsConfig::default();
-            tls.auto_cert_dir = ca_dir.clone();
-            tls
-        });
-        let issuer = GossipAgent::new(NodeId::new("127.0.0.1", 57999).expect("issuer id"), cfg);
-        issuer.start().await.expect("the issuer mints the domain CA");
-        issuer.shutdown().await;
+        // What `mycelium tls ca` does: this domain's fleet is founded here, beside the key.
+        mycelium::mint_ca(&ca_dir).expect("the issuer mints the domain CA");
     }
     let node_list = must("FED_NODES");
     let nodes: Vec<&str> = node_list.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
@@ -716,16 +705,13 @@ async fn run_pki() {
         let id = NodeId::new(host, port.parse().expect("port")).expect("node id");
         let sanitized = id.as_str().replace([':', '.'], "_");
         let dir = out.join(&sanitized);
-        let (_cert, key) = mycelium::issue_node_cert(&ca_dir, &id, &dir).expect("issue a node certificate");
+        let (cert, _key) = mycelium::issue_node_cert(&ca_dir, &id, &dir).expect("issue a node certificate");
         std::fs::copy(ca_dir.join("ca-cert.pem"), dir.join("ca-cert.pem")).expect("copy ca-cert.pem");
         if pin_nodes.iter().any(|p| p == node) {
             let pin_dir = std::path::PathBuf::from(must("FED_PIN_OUT"));
             std::fs::create_dir_all(&pin_dir).expect("pin dir");
-            let pem = std::fs::read_to_string(&key).expect("read node key");
-            let b64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
-            let der = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).expect("PEM base64");
-            let sk = ed25519_dalek::SigningKey::from_pkcs8_der(&der).expect("PKCS#8 node key");
-            let pin = mycelium::federation::pinning::ed25519_spki_sha256(&sk.verifying_key().to_bytes());
+            let der = <CertificateDer as PemObject>::from_pem_file(&cert).expect("read the node's certificate");
+            let pin = mycelium::federation::pinning::spki_sha256(&der).expect("the pin of its key");
             std::fs::write(pin_dir.join(format!("{sanitized}.pin")), pin.iter().map(|b| format!("{b:02x}")).collect::<String>())
                 .expect("write pin");
         }

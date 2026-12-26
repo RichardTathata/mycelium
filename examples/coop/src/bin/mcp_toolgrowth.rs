@@ -33,7 +33,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use coop::common::{alloc_ports, announce_loads, spawn_depot, DepotOpts, Loads};
+use coop::common::{alloc_ports, announce_loads, know_each_other, spawn_depot, DepotOpts, Loads};
 use coop::install::trusted_line;
 use ed25519_dalek::SigningKey;
 use mycelium::{Capability, CapFilter, EchoBackend, LlmBackend, signal_kind};
@@ -141,11 +141,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("[llm-agent] up — needs to report a donation weight in tonnes");
 
     // Peers + identity keys (TLS: a receiver drops signed frames from a sender whose
-    // sys/identity/ has not gossiped in — testing.md's identity-readiness gate).
+    // certificate record has not arrived — testing.md's identity-readiness gate).
     wait_until(20, || {
         !agent.agent.peers().is_empty() && !host.agent.peers().is_empty()
-            && [&library.agent, &host.agent, &agent.agent]
-                .iter().all(|a| a.kv().scan_prefix("sys/identity/").len() >= 3)
+            && know_each_other(&[&library.agent, &host.agent, &agent.agent])
     }).await;
 
     // ── tool-host watches demand; INSTALLS the tool when the fabric asks ─────────

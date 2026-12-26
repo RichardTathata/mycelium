@@ -34,7 +34,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use coop::common::{alloc_ports, announce_loads, spawn_depot, DepotOpts, Loads};
+use coop::common::{alloc_ports, announce_loads, know_each_other, spawn_depot, DepotOpts, Loads};
 use coop::install::trusted_line;
 use ed25519_dalek::SigningKey;
 use mycelium::{CapFilter, Capability};
@@ -126,11 +126,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("[installer|caller] up");
 
     // Peers + identity keys (TLS: signed frames from a not-yet-known signer are dropped —
-    // testing.md's identity-readiness gate; 3 nodes up ⇒ 3 sys/identity/ entries everywhere).
+    // testing.md's identity-readiness gate).
     wait_until(20, || {
         !installer.agent.peers().is_empty() && !caller.agent.peers().is_empty()
-            && [&librarian.agent, &installer.agent, &caller.agent]
-                .iter().all(|a| a.kv().scan_prefix("sys/identity/").len() >= 3)
+            && know_each_other(&[&librarian.agent, &installer.agent, &caller.agent])
     }).await;
 
     // ── Phase 1 — the catalogue is cluster-wide: the installer sees the entry ────
@@ -232,11 +231,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ── Phase 6 — a late joiner still installs, from the peer cache ──────────────
     let late = spawn_depot(mk("late", p[6], p[7], installer.gossip_port)).await?;
-    // The librarian is dead by now, but identity keys are durable KV — the late joiner needs
-    // the LIVE nodes' identities (installer, caller, its own) before its signed frames land.
+    // The librarian is dead by now. The late joiner and the live nodes (installer, caller) must trust each other's
+    // keys before its signed frames land.
     wait_until(20, || {
         !late.agent.peers().is_empty()
-            && late.agent.kv().scan_prefix("sys/identity/").len() >= 3
+            && know_each_other(&[&late.agent, &installer.agent, &caller.agent])
     }).await;
 
     let seen_late = wait_until(20, || {
