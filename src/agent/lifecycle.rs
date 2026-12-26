@@ -1209,17 +1209,22 @@ impl GossipAgent {
             {
                 let peer_keys = Arc::clone(&self.task_ctx.peer_keys);
                 let anchor_keys = Arc::clone(&self.task_ctx.peer_anchor_keys);
-                // Weak: the context holds the identity, which holds this sink.
-                let (ctx, writers) = (Arc::downgrade(&self.task_ctx), Arc::downgrade(&self.peer_writers));
                 let sink: mycelium_core::tls::AnchorSink =
                     Arc::new(move |peer: &crate::node_id::NodeId, key: [u8; 32]| {
                         super::helpers::record_peer_anchor(&anchor_keys, &peer_keys, peer, key);
-                        if let (Some(ctx), Some(writers)) = (ctx.upgrade(), writers.upgrade()) {
-                            super::revocation::hand_own_certificate(&ctx, &writers, peer);
-                        }
                     });
                 if let Some(t) = self.task_ctx.tls.get() {
                     t.set_anchor_sink(sink);
+                    // Weak: the context holds the identity, which holds these.
+                    let (own, judge) = (Arc::downgrade(&self.task_ctx), Arc::downgrade(&self.task_ctx));
+                    t.set_record_hooks(
+                        Arc::new(move || super::revocation::own_certificate_frame(&*own.upgrade()?)),
+                        Arc::new(move |ticket| {
+                            let Some(ctx) = judge.upgrade() else { return true };
+                            let ticket = *ticket.get_or_insert_with(|| super::revocation::fold_ticket(&ctx));
+                            super::revocation::refresh_answers(&ctx, ticket)
+                        }),
+                    );
                 }
             }
             // Seed peer_keys from any sys/identity/ entries already in the local store.

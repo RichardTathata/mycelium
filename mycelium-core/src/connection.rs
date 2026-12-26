@@ -349,13 +349,14 @@ fn self_authenticating_identity(ctx: &CoreCtx, update: &GossipUpdate) -> Identit
     message.extend_from_slice(&(history.len() as u32).to_le_bytes());
     message.extend_from_slice(history);
     if !crate::tls::verify_bytes(&signer, &message, &proof[32..]) { return IdentityFrame::Other; }
-    // Post-360 plan row Q: a key `n` has revoked proves nothing for `n`, first sighting or not; and
-    // for a node a certificate record anchors, a key without standing proves nothing either.
-    if ctx.key_standing.is_distrusted(&node, &signer) || ctx.removed.is_key_removed(&signer) {
-        // No standing at all is not a revocation: this node has not judged a certificate of `n` yet, and until it has,
-        // the record is an unsigned frame like any other.
-        let unjudged = ctx.key_standing.get(&node).is_none_or(|s| s.anchored.is_none() && !s.revoked.contains(&signer));
-        return if unjudged && !ctx.removed.is_key_removed(&signer) { IdentityFrame::Other } else { IdentityFrame::Revoked };
+    // Post-360 plan row Q: a key `n` has revoked proves nothing for `n`, first sighting or not.
+    if ctx.is_key_revoked(&node, &signer) {
+        return IdentityFrame::Revoked;
+    }
+    // Nor does one no judged certificate names for `n`. That is not a revocation: this node has not judged that
+    // certificate yet, and until it has, the record is an unsigned frame like any other.
+    if ctx.key_standing.is_distrusted(&node, &signer) {
+        return IdentityFrame::Other;
     }
     let gossiped = ctx.peer_keys.pin().get(&node).cloned().unwrap_or_default();
     let anchored = ctx.peer_anchor_keys.pin().get(&node).cloned().unwrap_or_default();
@@ -390,6 +391,39 @@ fn certificate_record_proves_itself(ctx: &CoreCtx, rest: &str, der: &[u8]) -> bo
     let Some(id) = crate::tls::cert_identity(der) else { return false };
     let hex: String = id.key.iter().map(|b| format!("{b:02x}")).collect();
     hex == key_hex && id.node_uris.contains(&crate::tls::node_uri(&node)) && tls.verify_member_cert(der)
+}
+
+/// Note a certificate record just applied, when it proves itself and its key is not trusted yet: the next signed frame, on
+/// any connection, waits until it is judged ([`judge_noted_records`]).
+#[cfg(feature = "tls")]
+fn note_certificate_record(ctx: &CoreCtx, key: &str, der: &[u8]) {
+    let Some(rest) = key.strip_prefix(crate::signal::kv_ns::IDENTITY_CERT) else { return };
+    let known = || {
+        let (node, _) = rest.split_once('/')?;
+        let (node, id) = (node.parse::<NodeId>().ok()?, crate::tls::cert_identity(der)?);
+        Some(ctx.trusted_keys(&node).contains(&id.key) || ctx.is_key_revoked(&node, &id.key))
+    };
+    if !known().unwrap_or(true) && certificate_record_proves_itself(ctx, rest, der) {
+        ctx.key_standing.note_record();
+    }
+}
+
+/// Judge the certificate records connections have applied since the last judging, before a signed frame is checked: the
+/// identity watcher judges them too, a moment later, and a frame right behind its signer's record would be refused in that
+/// moment, never to be sent again. Once for each such record; a frame waits at most a second for a judging that another
+/// thread runs, and is then checked against what is known.
+#[cfg(feature = "tls")]
+async fn judge_noted_records(ctx: &CoreCtx) {
+    let Some(noted) = ctx.key_standing.records_due() else { return };
+    let Some(judge) = ctx.tls.get().and_then(|t| t.record_judge()) else { return };
+    let mut ticket = None;
+    for _ in 0..500 {
+        if judge(&mut ticket) {
+            ctx.key_standing.records_answered(noted);
+            return;
+        }
+        crate::sim_seam::sleep_ms("connection/judge-record", 2).await;
+    }
 }
 
 /// Stamp an accepted frame's origin as alive for the SWIM failure detector (§9 O15): only a member
@@ -455,6 +489,8 @@ pub async fn handle_connection(
     // minute's warning a signer mismatch or a revoked key would have had.
     #[cfg(feature = "tls")]
     let mut untagged_warn = crate::bounds::WarnGate::default();
+    #[cfg(feature = "tls")]
+    let mut unjudged_warn = crate::bounds::WarnGate::default();
     let node_id_str = node_id.to_string();
     let self_hash   = node_id.id_hash();
     // Per-connection anti-entropy rate limit. StateRequest triggers an O(store_size) scan;
@@ -1014,6 +1050,8 @@ pub async fn handle_connection(
                     // Apply (running the `sys/` tripwire), then persist (persistence.rs durability
                     // invariant 1). An anti-entropy entry names no writer: `Origin::Unknown`.
                     apply_inbound_then_append(wal.as_ref(), &kv_state, &update, Origin::Unknown, &node_id_str, self_hash, &sys_violations, inbound_observer.as_ref()).await;
+                    #[cfg(feature = "tls")]
+                    note_certificate_record(&task_ctx, &update.key, &update.value);
                 }
                 #[cfg(feature = "metrics")]
                 metrics::counter!("gossip_anti_entropy_rounds_total").increment(1);
@@ -1193,7 +1231,7 @@ pub async fn handle_connection(
                     task_ctx.transport_bounds.kv_revoked_key_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if let Some(suppressed) = identity_exempt_warn.admit(crate::sim_seam::mono_now_ns(), WARN_EVERY_NS) {
                         warn!(from = %peer_addr, key = %update.key, suppressed,
-                            "sealed identity record signed by a key its node has revoked, or without standing for a certificate-anchored node — refused");
+                            "sealed identity record signed by a key its node has revoked — refused");
                     }
                     continue;
                 }
@@ -1236,6 +1274,8 @@ pub async fn handle_connection(
                 apply_inbound_then_append(wal.as_ref(), &kv_state, &update, Origin::Sender(update.sender), &node_id_str, self_hash, &sys_violations, inbound_observer.as_ref()).await;
                 #[cfg(feature = "metrics")]
                 metrics::counter!("gossip_messages_received_total").increment(1);
+                #[cfg(feature = "tls")]
+                note_certificate_record(&task_ctx, &update.key, &update.value);
 
                 // Push-based boundary sync: if the received key is grp/{group}/{this_node},
                 // update the boundary immediately rather than waiting for the GC-tick reconcile.
@@ -1317,6 +1357,7 @@ pub async fn handle_connection(
                 // Signature verification: the signer's key must be known (fail-closed below).
                 #[cfg(feature = "tls")]
                 {
+                    judge_noted_records(&task_ctx).await;
                     // Retained key set per node (WS5): try every published key so a
                     // rotated-in signature verifies even before the old key ages out — every key the
                     // node still holds, that is: not one it has revoked (post-360 plan row Q).
@@ -1358,15 +1399,24 @@ pub async fn handle_connection(
                             } else {
                                 // Row Q: say so when the signature is good under a key the node has
                                 // revoked — a compromised key still in use, counted for the operator.
-                                // Only on this failure path; a valid frame pays nothing for it.
-                                let revoked_signed = held.iter()
+                                // Only on this failure path; a valid frame pays nothing for it. A key held and
+                                // neither trusted nor revoked is one whose certificate is not judged yet.
+                                let signed_by = held.iter()
                                     .filter(|k| !pub_key_set.contains(k))
-                                    .any(|k| crate::tls::verify_bytes(k, &tagged, &sig_bytes) || crate::tls::verify_bytes(k, &canonical, &sig_bytes));
-                                if revoked_signed {
+                                    .find(|k| crate::tls::verify_bytes(k, &tagged, &sig_bytes) || crate::tls::verify_bytes(k, &canonical, &sig_bytes));
+                                if signed_by.is_some_and(|k| task_ctx.is_key_revoked(&signer_node, k)) {
                                     task_ctx.transport_bounds.kv_revoked_key_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                     if let Some(suppressed) = signer_mismatch_warn.admit(crate::sim_seam::mono_now_ns(), WARN_EVERY_NS) {
                                         warn!(
                                             "SignedData from {} (signer={:#x}, key {}) is signed by a key its node has revoked, dropping ({} more suppressed since the last warning)",
+                                            peer_addr, signer, update.key, suppressed
+                                        );
+                                    }
+                                } else if signed_by.is_some() {
+                                    seen.forget(update.nonce);
+                                    if let Some(suppressed) = unjudged_warn.admit(crate::sim_seam::mono_now_ns(), WARN_EVERY_NS) {
+                                        warn!(
+                                            "SignedData from {} (signer={:#x}, key {}) is signed by a key whose certificate record this node has not judged, dropping (identity not yet received; {} more suppressed since the last warning)",
                                             peer_addr, signer, update.key, suppressed
                                         );
                                     }
@@ -1391,6 +1441,7 @@ pub async fn handle_connection(
                     // security-bearing record verifies it at read under the owner-signed rule
                     // (`docs/wiki/dev/owner-signed-records.md`); this transport check does not repeat.
                     else {
+                        seen.forget(update.nonce);
                         warn!(
                             "SignedData from unknown signer {:#x} via {}, dropping (identity not yet received)",
                             signer, peer_addr

@@ -117,6 +117,10 @@ pub struct KeyStanding {
     /// The roots generation the last **complete** fold judged under, plus one (`0`: none yet) — so a reader can tell a
     /// standing judged under the current roots from one the fold has not yet re-judged (#805's review F10).
     judged_under_plus1: std::sync::atomic::AtomicU64,
+    /// Certificate records that proved themselves and were applied by a connection while their key was not trusted yet, and
+    /// how many of them have been judged since ([`Self::records_due`]).
+    records: std::sync::atomic::AtomicU64,
+    records_judged: std::sync::atomic::AtomicU64,
     /// Mesh TLS handshakes refused by the fleet's own certificate checks, one counter per
     /// [`HandshakeRefusal`](crate::bounds::HandshakeRefusal) — closure plan C5's follow-up to #936. Held here because
     /// both certificate verifiers already hold this node's `KeyStanding` (and the agent's is `CoreCtx::key_standing`), so
@@ -152,6 +156,21 @@ impl KeyStanding {
     /// Handshakes refused for every reason: `GET /stats` `mesh_handshakes_refused`.
     pub fn handshakes_refused(&self) -> u64 {
         crate::bounds::HandshakeRefusal::ALL.iter().map(|r| self.handshakes_refused_at(*r)).sum()
+    }
+
+    /// A certificate record for a key not trusted yet is in the store: judge it before the next signed frame is read.
+    pub fn note_record(&self) {
+        self.records.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// Whether such a record waits to be judged: the mark to give [`Self::records_answered`] afterwards.
+    pub fn records_due(&self) -> Option<u64> {
+        let noted = self.records.load(std::sync::atomic::Ordering::Acquire);
+        (self.records_judged.load(std::sync::atomic::Ordering::Acquire) < noted).then_some(noted)
+    }
+
+    pub fn records_answered(&self, noted: u64) {
+        self.records_judged.fetch_max(noted, std::sync::atomic::Ordering::AcqRel);
     }
 
     /// Replace `node`'s standing.

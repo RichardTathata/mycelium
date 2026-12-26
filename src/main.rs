@@ -1204,14 +1204,22 @@ fn tls_show(args: Vec<String>, json: bool) -> i32 {
     #[cfg(feature = "tls")]
     {
         let files = match mycelium::tls_show::show(std::path::Path::new(path)) { Ok(f) => f, Err(e) => { eprintln!("{path}: {e}"); return 2; } };
+        let problem = mycelium::tls_show::problem(&files);
         if json {
-            print_json(&tls_doc(serde_json::json!({ "command": "show", "path": path, "files": files })));
+            let mut doc = serde_json::json!({ "command": "show", "path": path, "files": files });
+            if let Some(p) = &problem {
+                doc["problem"] = p.as_str().into();
+            }
+            print_json(&tls_doc(doc));
         } else {
             for file in &files {
                 print!("{}", file.render());
             }
+            if let Some(p) = &problem {
+                eprintln!("{path}: {p}");
+            }
         }
-        i32::from(files.iter().any(|f| f.refused.is_some()))
+        i32::from(problem.is_some() || files.iter().any(|f| f.refused.is_some()))
     }
     #[cfg(not(feature = "tls"))]
     {

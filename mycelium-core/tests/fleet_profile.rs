@@ -151,6 +151,27 @@ fn a_2x_node_key_is_never_written_over() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Nor is any file there that is not a 3.0 key or a certificate, whatever it is. Seen failing first: each was replaced.
+#[test]
+fn issuing_again_keeps_a_file_it_cannot_read() {
+    let dir = fresh("keep-unread");
+    let ca = dir.join("ca");
+    tls::mint_ca(&ca).unwrap();
+    let out = dir.join("out");
+    let (cert, key) = tls::issue_node_cert(&ca, &id(), &out).unwrap();
+    for file in [&key, &cert] {
+        let was = std::fs::read(file).unwrap();
+        std::fs::write(file, b"an operator's notes").unwrap();
+        let before = files(&out);
+        let issued = tls::issue_node_cert(&ca, &id(), &out).map_err(|e| e.to_string());
+        assert_eq!(files(&out), before, "{file:?} REPLACED");
+        assert!(issued.is_err_and(|e| e.contains("not written over") && e.contains(file.file_name().unwrap().to_str().unwrap())));
+        std::fs::write(file, was).unwrap();
+    }
+    assert!(tls::issue_node_cert(&ca, &id(), &out).is_ok(), "plant: over its own files it issues");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A certificate another fleet's CA issued, beside this fleet's CA: refused at the start, naming both.
 #[test]
 fn a_node_certificate_of_another_fleet_is_refused_at_start() {

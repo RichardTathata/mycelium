@@ -16,6 +16,13 @@
 #[cfg(feature = "tls")]
 pub type AnchorSink = std::sync::Arc<dyn Fn(&crate::node_id::NodeId, [u8; 32]) + Send + Sync>;
 
+/// The frame that carries this node's own certificate record, first on each connection it makes ([`NodeTls::own_record`]).
+pub type OwnRecord = std::sync::Arc<dyn Fn() -> Option<bytes::Bytes> + Send + Sync>;
+
+/// Judge the certificate records in the store ([`NodeTls::set_record_judge`]): called with `None` first and with the same
+/// variable again until it is `true`, once a judging that began after the first call has ended.
+pub type RecordJudge = std::sync::Arc<dyn Fn(&mut Option<u64>) -> bool + Send + Sync>;
+
 pub struct NodeTls {
     #[cfg(feature = "tls")]
     server_config: arc_swap::ArcSwap<rustls::ServerConfig>,
@@ -52,6 +59,8 @@ pub struct NodeTls {
     /// captures long-lived map `Arc`s, independent of the swapped cert/config).
     #[cfg(feature = "tls")]
     peer_anchor_sink: std::sync::OnceLock<AnchorSink>,
+    own_record: std::sync::OnceLock<OwnRecord>,
+    record_judge: std::sync::OnceLock<RecordJudge>,
     /// This node's current certificate (DER), published as its certificate record
     /// (`sys/identity-cert/{node}/{key}`, post-360 plan row Q). Rotates with the identity.
     #[cfg(feature = "tls")]
@@ -156,6 +165,20 @@ impl NodeTls {
     /// Idempotent (first wins).
     pub fn set_anchor_sink(&self, sink: AnchorSink) {
         let _ = self.peer_anchor_sink.set(sink);
+    }
+
+    /// Install what gives this node's own certificate record and what judges its peers'. Set once at start.
+    pub fn set_record_hooks(&self, own: OwnRecord, judge: RecordJudge) {
+        let _ = (self.own_record.set(own), self.record_judge.set(judge));
+    }
+
+    /// The frame with this node's certificate record, for a peer it has just connected to.
+    pub(crate) fn own_record(&self) -> Option<bytes::Bytes> {
+        self.own_record.get().and_then(|f| f())
+    }
+
+    pub(crate) fn record_judge(&self) -> Option<RecordJudge> {
+        self.record_judge.get().cloned()
     }
 
     /// Record a directly-connected peer's CA-validated key via the installed sink; no-op if none
@@ -1718,6 +1741,19 @@ impl OfferedCommitment {
 /// — malformed, empty, carrying a key, a signature a trusted CA did not make — refuses the start in both cases.
 pub const EARLY_COMMITMENT_BESIDE_A_PIN_STARTS: bool = true;
 
+/// **Test-only**: the nodes (by id) that may start on a certificate that does not name them, for a test of what their
+/// peers then make of them. A build without `test-support` has no such set and refuses every one.
+#[cfg(all(feature = "tls", any(test, feature = "test-support")))]
+#[doc(hidden)]
+pub static TEST_UNNAMED_CERTIFICATE: std::sync::LazyLock<papaya::HashSet<String>> = std::sync::LazyLock::new(papaya::HashSet::new);
+
+#[cfg(all(test, feature = "tls"))]
+thread_local! {
+    /// A plant for the check's race with a CA being created: run once on this thread between the check's look at the lock
+    /// and its look at the two files.
+    static CA_AT_REST_PLANT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 #[cfg(feature = "tls")]
 mod imp {
     use super::{key_file::{KeyFileError, PairKey}, FleetProfile, NodeTls};
@@ -1791,15 +1827,7 @@ mod imp {
         };
         let present = || ca_cert_path.exists() && auto_ca_key_path.exists();
 
-        // The operator named the fleet's CA. A CA made here because a file is missing would found another fleet.
-        if let Some(named) = cfg.ca_cert_pem.as_ref().filter(|_| !present()) {
-            let missing = if named.exists() { &auto_ca_key_path } else { named };
-            return Err(err(format!(
-                "TLS: `ca_cert_pem` names this node's CA, {named:?}, and {missing:?} is missing, so nothing here can sign this \
-                 node's certificate, and a node does not make another CA in its place. Issue its certificate on the CA's \
-                 host (`mycelium tls issue --node`) and set `cert_pem` and `key_pem`"
-            )));
-        }
+        named_ca_is_whole(cfg)?;
 
         let mut waited = 0u32;
         loop {
@@ -1814,24 +1842,86 @@ mod imp {
                     // A key without its certificate is the fleet's CA with its certificate lost, or a creation that
                     // stopped part-way — never an empty directory to mint into: a new CA over the fleet's key would
                     // replace the root every node trusts (#699's review, finding 6).
-                    if cfg.ca_cert_pem.is_none()
-                        && let Some(why) = lone_key_state(dir, true)
-                    {
+                    // And a certificate without its key is the fleet's, copied here: never written over.
+                    if let Some(why) = lone_key_state(dir, true).or_else(|| lone_certificate(dir)) {
                         return Err(err(why));
                     }
                     return generate_and_publish_ca(dir, &auto_ca_cert_path, &auto_ca_key_path);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if waited >= CA_WAIT_STEPS {
-                        return Err(err(format!(
-                            "TLS: another process holds {lock_path:?} and no CA appeared within 30s; \
-                             if that process crashed while generating the CA, remove the lock and restart"
-                        )));
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    waited += 1;
+                    wait_for_ca_lock(&lock_path, &mut waited)?;
                 }
                 Err(e) => return Err(err(format!("TLS: cannot take CA lock {lock_path:?}: {e}"))),
+            }
+        }
+    }
+
+    /// One step of the bounded wait for another process that is creating the CA, or the refusal at its end.
+    fn wait_for_ca_lock(lock_path: &Path, waited: &mut u32) -> Result<(), GossipError> {
+        if *waited >= CA_WAIT_STEPS {
+            return Err(GossipError::InvalidField { field: "tls", reason: format!(
+                "TLS: another process holds {lock_path:?} and no CA appeared within 30s; \
+                 if that process crashed while generating the CA, remove the lock and restart"
+            ) });
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        *waited += 1;
+        Ok(())
+    }
+
+    /// The operator named the fleet's CA (`ca_cert_pem`), and this node signs its own certificate: both of the CA's files
+    /// are there, or the start is refused. A CA made here because one is missing would found another fleet.
+    fn named_ca_is_whole(cfg: &TlsConfig) -> Result<(), GossipError> {
+        let Some(named) = &cfg.ca_cert_pem else { return Ok(()) };
+        let key = cfg.auto_cert_dir.join("ca-key.pem");
+        let missing = if !named.exists() { named } else if !key.exists() { &key } else { return Ok(()) };
+        Err(GossipError::InvalidField { field: "tls", reason: format!(
+            "TLS: `ca_cert_pem` names this node's CA, {named:?}, and {missing:?} is missing, so nothing here can sign this \
+             node's certificate, and a node does not make another CA in its place. Issue its certificate on the CA's \
+             host (`mycelium tls issue --node`) and set `cert_pem` and `key_pem`"
+        ) })
+    }
+
+    /// `dir` holds `ca-cert.pem` without `ca-key.pem`: a fleet's certificate copied to a node that was given no certificate
+    /// of its own. Every creation of a CA publishes the key first, so this is never one that stopped part-way.
+    /// **The certificate is looked for before the key**, so one being published now is not read as this.
+    fn lone_certificate(dir: &Path) -> Option<String> {
+        let (cert, key) = (dir.join("ca-cert.pem"), dir.join("ca-key.pem"));
+        (cert.exists() && !key.exists()).then(|| format!(
+            "TLS: {cert:?} is a fleet's CA certificate, and its key {key:?} is not here, so nothing here can sign this node's \
+             certificate, and a node does not make another CA over it. Issue this node's certificate on the CA's host \
+             (`mycelium tls issue --node`) and set `cert_pem` and `key_pem`; to start a new fleet, set `auto_cert_dir` to a \
+             new directory"
+        ))
+    }
+
+    /// Whether this node's CA is on disk, for a node that signs its own certificate; refused when half of it is, once no
+    /// other process is creating one there. Reads only.
+    fn ca_at_rest(cfg: &TlsConfig) -> Result<bool, GossipError> {
+        named_ca_is_whole(cfg)?;
+        if cfg.ca_cert_pem.is_some() {
+            return Ok(true);
+        }
+        let dir = &cfg.auto_cert_dir;
+        let (cert, key, lock) = (dir.join("ca-cert.pem"), dir.join("ca-key.pem"), dir.join("ca.lock"));
+        let mut waited = 0;
+        loop {
+            if cert.exists() && key.exists() {
+                return Ok(true);
+            }
+            if lock.exists() {
+                wait_for_ca_lock(&lock, &mut waited)?;
+                continue;
+            }
+            #[cfg(test)]
+            if let Some(plant) = super::CA_AT_REST_PLANT.with(|p| p.borrow_mut().take()) {
+                plant();
+            }
+            let Some(why) = lone_key_state(dir, false).or_else(|| lone_certificate(dir)) else { return Ok(false) };
+            // Half a CA, read while another process published the other half: that process still holds its lock, or it has
+            // released it and the pair is whole.
+            if !lock.exists() && !(cert.exists() && key.exists()) {
+                return Err(GossipError::InvalidField { field: "tls", reason: why });
             }
         }
     }
@@ -1931,6 +2021,8 @@ mod imp {
         removed: Arc<crate::removal::RemovedSet>,
         standing: Arc<crate::removal::KeyStanding>,
     ) -> Result<NodeTls, GossipError> {
+        // Everything already on disk is read before anything is written, so a refusal leaves the directory as it was.
+        check_identity_files(cfg, node_id)?;
         create_private_dir(&cfg.auto_cert_dir).map_err(|e| {
             GossipError::InvalidField { field: "tls", reason: format!("TLS: cannot create cert dir {:?}: {e}", cfg.auto_cert_dir) }
         })?;
@@ -1938,46 +2030,35 @@ mod imp {
             tracing::warn!("{said}");
         }
 
-        // ── 1. Node signing / identity key ────────────────────────────────
-        let sanitized = node_id.as_str().replace([':', '.'], "_");
-        let auto_key_path = cfg.auto_cert_dir.join(format!("{sanitized}.key"));
-        // Everything already on disk is read before anything is written, so a refusal leaves the directory as it was.
-        check_identity_files(cfg, node_id)?;
-        let key = match &cfg.key_pem {
-            Some(p) => load_node_key(p)?,
-            None if auto_key_path.exists() => load_node_key(&auto_key_path)?,
-            None => {
-                let key = generate_node_key()?;
-                save_node_key(&key, &auto_key_path)?;
-                key
-            }
-        };
-        let signing_key = key.ed25519().clone();
-
-        // ── 2 + 3. The CA, and the node cert ─────────────────────────────
+        // ── 1 + 2. The CA, and the node's signing / identity key ─────────
         // A **pre-issued** node certificate (`cert_pem`, issued off-node by `issue_node_cert`) needs
         // the CA *certificate* only: the CA key is neither loaded nor looked for, and nothing is
         // minted — the init that lets `id.ca_key_off_node` hold on a running node (plan §8,
         // 2026-10-03). Without one, the node cert is re-signed at every start with the CA key,
         // which must then be on this node (and is minted here when absent).
-        let (ca_cert_der, node_cert_der) = match &cfg.cert_pem {
-            Some(cert_path) => {
-                if cfg.key_pem.is_none() {
-                    return Err(GossipError::InvalidField {
-                        field: "tls",
-                        reason: "TLS: `cert_pem` names a pre-issued certificate, so `key_pem` must name its key (the node cannot re-sign a certificate it was issued)".into(),
-                    });
-                }
-                let ca_cert_der = load_ca_cert_only(cfg)?;
-                let pem = fs::read_to_string(cert_path).map_err(|e| GossipError::InvalidField {
-                    field: "tls", reason: format!("TLS: read node cert {cert_path:?}: {e}"),
-                })?;
-                (ca_cert_der, pem_cert_to_der(&pem)?)
+        let (ca_cert_der, node_cert_der, signing_key) = match (&cfg.cert_pem, &cfg.key_pem) {
+            (Some(cert), Some(key)) => {
+                let (ca, cert, key) = pre_issued(cfg, node_id, cert, key)?;
+                (ca, cert, key.ed25519().clone())
             }
-            None => {
+            (Some(_), None) => return Err(cert_without_key()),
+            (None, _) => {
+                // The CA first: a CA that is refused, or never appears, leaves no node key behind.
                 let (ca_cert_der, ca_key) = load_or_create_ca(cfg)?;
+                let auto_key_path = own_key_path(cfg, node_id);
+                let key = match &cfg.key_pem {
+                    Some(p) => load_node_key(p)?,
+                    None if auto_key_path.exists() => load_node_key(&auto_key_path)?,
+                    None => {
+                        let key = generate_node_key()?;
+                        save_node_key(&key, &auto_key_path)?;
+                        key
+                    }
+                };
+                let signing_key = key.ed25519().clone();
+                // ── 3. The node cert ──
                 let node_cert_der = node_cert_under(node_id, &public_key_of(&signing_key), &ca_cert_der, &ca_key.issuer, super::issuance_after(0))?;
-                (ca_cert_der, node_cert_der)
+                (ca_cert_der, node_cert_der, signing_key)
             }
         };
 
@@ -2003,6 +2084,8 @@ mod imp {
             fleet_server_verifier: Arc::new(LiveFleetServerVerifier(Arc::clone(&fleet_server_current))),
             fleet_server_current,
             peer_anchor_sink: std::sync::OnceLock::new(),
+            own_record: std::sync::OnceLock::new(),
+            record_judge: std::sync::OnceLock::new(),
             node_cert: arc_swap::ArcSwap::from_pointee(cert_bytes),
             cert_verifier: arc_swap::ArcSwap::from_pointee(cert_verifier),
             roots: arc_swap::ArcSwap::from_pointee(roots),
@@ -2056,8 +2139,7 @@ mod imp {
     ) -> Result<super::RotationMaterial, GossipError> {
         // The CA, and the key file this replaces, are read first: a refusal leaves the node's key as it was.
         let (ca_cert_der, ca_key) = load_existing_ca(cfg)?;
-        let sanitized = node_id.as_str().replace([':', '.'], "_");
-        let auto_key_path = cfg.auto_cert_dir.join(format!("{sanitized}.key"));
+        let auto_key_path = own_key_path(cfg, node_id);
         if auto_key_path.exists() {
             load_node_key(&auto_key_path)?;
         }
@@ -2204,9 +2286,10 @@ mod imp {
     ///   or its temporaries. Nothing can have been issued from that key; the recovery removes the key and the markers.
     /// - **a lost certificate** — no marker. That key may have issued every node's certificate, and every node holds a
     ///   copy of `ca-cert.pem`: the recovery copies one back, and nothing ever tells anyone to delete the key.
+    /// - **a key that is not a 3.0 one** — refused as [`load_ca_key`] refuses it, whichever of the two it was.
     ///
-    /// Named by `tls ca`, `tls issue`, rotation and a node's start alike. A certificate without a key is neither —
-    /// a node's own directory holds exactly that — and reads as an existing CA.
+    /// Named by `tls ca`, `tls issue`, rotation and a node's start alike. A certificate without a key is neither: a node
+    /// given its own certificate holds exactly that, and one that was not is refused by [`lone_certificate`].
     fn lone_key_state(ca_dir: &Path, holding_lock: bool) -> Option<String> {
         let (cert, key) = (ca_dir.join("ca-cert.pem"), ca_dir.join("ca-key.pem"));
         if !key.exists() || cert.exists() {
@@ -2216,6 +2299,12 @@ mod imp {
         let lock = ca_dir.join("ca.lock");
         if !holding_lock && lock.exists() {
             markers.insert(0, lock);
+        }
+        // A 2.x key: its certificate is a 2.x one too, and copying that back would only be refused in turn.
+        if let Ok(bytes) = fs::read(&key).map(zeroize::Zeroizing::new)
+            && let Err(why) = PairKey::parse(&bytes)
+        {
+            return Some(ca_key_refused(&key, &why));
         }
         Some(if markers.is_empty() {
             format!(
@@ -2554,9 +2643,17 @@ mod imp {
         let sanitized = node_id.as_str().replace([':', '.'], "_");
         let cert_path = out_dir.join(format!("{sanitized}.cert.pem"));
         let key_path = out_dir.join(format!("{sanitized}.key.pem"));
-        // Replacing a 3.0 key is the caller's to ask for; a 2.x one is kept, whoever asks.
-        if let Err(why @ (KeyFileError::RawKey | KeyFileError::NoSeed)) = fs::read(&key_path).map_or(Ok(()), |b| PairKey::parse(&b).map(|_| ())) {
-            return Err(err(format!("TLS: {key_path:?} is not written over: {why}. Issue into a new directory")));
+        // Replacing a 3.0 key and its certificate is the caller's to ask for; a file this cannot read as one is kept.
+        let kept = |path: &Path, why: String| err(format!("TLS: {path:?} is not written over: {why}. Issue into a new directory"));
+        match fs::read(&key_path).map(zeroize::Zeroizing::new) {
+            Ok(bytes) => drop(PairKey::parse(&bytes).map_err(|why| kept(&key_path, why.to_string()))?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(kept(&key_path, format!("it cannot be read: {e}"))),
+        }
+        match fs::read_to_string(&cert_path) {
+            Ok(pem) => drop(pem_cert_to_der(&pem).map_err(|why| kept(&cert_path, why.to_string()))?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(kept(&cert_path, format!("it cannot be read: {e}"))),
         }
         write_public(&cert_path, cert_der_to_pem(node_cert_der.as_ref()).as_bytes()).map_err(|e| err(format!("TLS: write {cert_path:?}: {e}")))?;
         save_node_key(&key, &key_path)?;
@@ -2656,62 +2753,109 @@ mod imp {
         Ok((ca_cert_der, ca_key))
     }
 
+    fn ca_key_refused(path: &Path, why: &KeyFileError) -> String {
+        format!(
+            "TLS: the CA key {path:?} is refused: {why}. Make the fleet's CA with `mycelium tls ca --out <a new directory>` \
+             (docs/guide/deprecations.md §{FLEET_PROFILE_SECTION})"
+        )
+    }
+
     /// The CA's key at `path`: a 3.0 key file, and the key of the certificate at `cert_path` — both halves of it.
     fn load_ca_key(path: &Path, cert_path: &Path, profile: &FleetProfile) -> Result<CaKey, GossipError> {
         let err = |reason: String| GossipError::InvalidField { field: "tls", reason };
         let bytes = zeroize::Zeroizing::new(fs::read(path).map_err(|e| {
             err(format!("TLS: needs the CA key ({path:?}) — rotation and issuance sign with it, a node never needs it: {e}"))
         })?);
-        let pair = PairKey::parse(&bytes).map_err(|why| err(format!(
-            "TLS: the CA key {path:?} is refused: {why}. Make the fleet's CA with `mycelium tls ca --out <a new directory>` \
-             (docs/guide/deprecations.md §{FLEET_PROFILE_SECTION})"
-        )))?;
+        let pair = PairKey::parse(&bytes).map_err(|why| err(ca_key_refused(path, &why)))?;
         if pair.secret().public() != &profile.key {
             return Err(err(format!("TLS: {path:?} is not the key of the CA certificate {cert_path:?}: one of the two is another CA's")));
         }
         CaKey::new(pair).map_err(|e| err(format!("TLS: the CA key {path:?}: {e}")))
     }
 
-    /// Refuse the node certificate at `path` when it names another CA than the one in `ca_path` as its issuer: it chains to
-    /// nothing this node trusts, and no peer would take it.
-    fn issued_by(path: &Path, ca_path: &Path, ca: &[u8]) -> Result<(), GossipError> {
+    /// **What a node was given** (`cert_pem` and `key_pem`), with the CA certificate it trusts: read, and refused when the
+    /// certificate is a CA's, another CA's issue, another node's, or not the key's. A peer judges a node by the
+    /// `mycelium://` name in its certificate, so on any of these the node would run and no peer would believe it.
+    fn pre_issued(cfg: &TlsConfig, node_id: &NodeId, path: &Path, key_path: &Path) -> Result<(CertificateDer<'static>, CertificateDer<'static>, PairKey), GossipError> {
         let err = |reason: String| GossipError::InvalidField { field: "tls", reason };
+        const REISSUE: &str = "Issue this node's own on the CA's host (`mycelium tls issue --node`)";
+        let ca_path = cfg.ca_cert_pem.clone().unwrap_or(cfg.auto_cert_dir.join("ca-cert.pem"));
+        let ca = load_ca_cert_only(cfg)?;
         let pem = fs::read_to_string(path).map_err(|e| err(format!("TLS: read node cert {path:?}: {e}")))?;
         let der = pem_cert_to_der(&pem)?;
-        let (issuer, subject) = (super::tbs_name(&der, super::TbsName::Issuer), super::tbs_name(ca, super::TbsName::Subject));
+        if der == ca || super::is_ca_certificate(&der) == Some(true) {
+            return Err(err(format!("TLS: `cert_pem` {path:?} is a CA's certificate, not one issued to a node. {REISSUE}")));
+        }
+        let (issuer, subject) = (super::tbs_name(&der, super::TbsName::Issuer), super::tbs_name(&ca, super::TbsName::Subject));
         if issuer.is_none() || issuer != subject {
             let named = super::cert_issuer_cn(&der).unwrap_or_else(|| "a CA this cannot name".into());
             return Err(err(format!(
                 "TLS: the node certificate {path:?} was issued by {named}, and this node's CA is {ca_path:?} ({}): issue it under \
                  that CA (`mycelium tls issue --node`)",
-                super::ca_subject_cn(ca).unwrap_or_default()
+                super::ca_subject_cn(&ca).unwrap_or_default()
             )));
         }
-        Ok(())
+        let identity = super::cert_identity(&der);
+        let names = identity.as_ref().map(|id| id.node_uris.as_slice()).unwrap_or_default();
+        if !names.contains(&super::node_uri(node_id)) && !may_run_unnamed(node_id) {
+            let whose = if names.is_empty() { "names no node".into() } else { format!("is {}'s", names.join(", ").replace("mycelium://", "")) };
+            return Err(err(format!("TLS: the node certificate {path:?} {whose}, and this node is {node_id}: no peer would believe what it signs. {REISSUE}")));
+        }
+        let key = load_node_key(key_path)?;
+        if identity.is_none_or(|id| id.key != public_key_of(key.ed25519())) {
+            return Err(err(format!(
+                "TLS: `key_pem` {key_path:?} is not the key of the certificate {path:?}: the two were not issued together, or an \
+                 issue stopped between writing them. {REISSUE}, and copy both files"
+            )));
+        }
+        Ok((ca, der, key))
     }
 
-    /// **Read every identity file this node's configuration names, and write nothing**: the CA certificate, the CA key
-    /// beside it, the node's certificate and its key, each where [`load_or_generate`] reads it. A file that is not there is no refusal
-    /// here. `start()` asks this before it does anything, and `mycelium doctor` with it.
-    pub fn check_identity_files(cfg: &TlsConfig, node_id: &NodeId) -> Result<(), GossipError> {
-        let own = |name: &str| cfg.auto_cert_dir.join(name);
-        let cert = cfg.ca_cert_pem.clone().unwrap_or_else(|| own("ca-cert.pem"));
-        if cert.exists() {
-            let pem = fs::read_to_string(&cert).map_err(|e| GossipError::InvalidField { field: "tls", reason: format!("TLS: read {cert:?}: {e}") })?;
-            let (ca, profile) = ca_cert_to_der(&pem, &cert, root_is_operators(cfg))?;
-            // With a certificate issued elsewhere the CA's key is neither needed nor read (`id.ca_key_off_node`).
-            let key = own("ca-key.pem");
-            if cfg.cert_pem.is_none() && key.exists() {
-                load_ca_key(&key, &cert, &profile)?;
-            }
-            if let Some(own) = cfg.cert_pem.as_ref().filter(|p| p.exists()) {
-                issued_by(own, &cert, &ca)?;
-            }
+    /// Whether a test lets `node` run on a certificate that does not name it ([`super::TEST_UNNAMED_CERTIFICATE`]).
+    fn may_run_unnamed(_node: &NodeId) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        return super::TEST_UNNAMED_CERTIFICATE.pin().contains(_node.as_str());
+        #[cfg(not(any(test, feature = "test-support")))]
+        false
+    }
+
+    fn cert_without_key() -> GossipError {
+        GossipError::InvalidField {
+            field: "tls",
+            reason: "TLS: `cert_pem` names a pre-issued certificate, so `key_pem` must name its key (the node cannot re-sign a certificate it was issued)".into(),
         }
-        let sanitized = node_id.as_str().replace([':', '.'], "_");
-        let key = cfg.key_pem.clone().unwrap_or_else(|| own(&format!("{sanitized}.key")));
-        if key.exists() {
-            load_node_key(&key)?;
+    }
+
+    /// Where a node keeps the key it made itself.
+    fn own_key_path(cfg: &TlsConfig, node_id: &NodeId) -> std::path::PathBuf {
+        cfg.auto_cert_dir.join(format!("{}.key", node_id.as_str().replace([':', '.'], "_")))
+    }
+
+    /// **Refuse what [`load_or_generate`] would refuse, and write nothing**: every identity file this node's configuration
+    /// names or its directory holds is read as the start reads it. An empty directory is no refusal: the start makes a CA
+    /// there. While another process is creating that CA this waits, as the start does. `start()` asks this before it does
+    /// anything, and `mycelium doctor` with it.
+    pub fn check_identity_files(cfg: &TlsConfig, node_id: &NodeId) -> Result<(), GossipError> {
+        match (&cfg.cert_pem, &cfg.key_pem) {
+            // With a certificate issued elsewhere the CA's key is neither needed nor read (`id.ca_key_off_node`).
+            (Some(cert), Some(key)) => {
+                pre_issued(cfg, node_id, cert, key)?;
+            }
+            (Some(_), None) => return Err(cert_without_key()),
+            (None, key) => {
+                if ca_at_rest(cfg)? {
+                    load_existing_ca(cfg)?;
+                }
+                match key {
+                    Some(key) => drop(load_node_key(key)?),
+                    None => {
+                        let own = own_key_path(cfg, node_id);
+                        if own.exists() {
+                            load_node_key(&own)?;
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -2725,9 +2869,21 @@ mod imp {
         PairKey::generate().map_err(|e| GossipError::InvalidField { field: "tls", reason: format!("TLS: generate a key: {e}") })
     }
 
+    /// Whole under a temporary name, then renamed: a rotation replaces the node's only identity key, and a crash part-way
+    /// through the write would otherwise leave neither the old key nor the new one.
     fn save_node_key(key: &PairKey, path: &Path) -> Result<(), GossipError> {
         let err = |e: String| GossipError::InvalidField { field: "tls", reason: format!("TLS: write key {path:?}: {e}") };
-        write_private(path, key.to_pem().map_err(err)?.as_bytes()).map_err(|e| err(e.to_string()))
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(format!(".tmp-{}", std::process::id()));
+        let tmp = std::path::PathBuf::from(tmp);
+        let pem = key.to_pem().map_err(err)?;
+        write_private(&tmp, pem.as_bytes())
+            .and_then(|()| fs::File::open(&tmp)?.sync_all())
+            .and_then(|()| fs::rename(&tmp, path))
+            .map_err(|e| {
+                let _ = fs::remove_file(&tmp);
+                err(e.to_string())
+            })
     }
 
     /// Write a private key readable by its owner only: created `0600` on unix whatever the umask, and narrowed to
@@ -4069,8 +4225,7 @@ mod ca_race_tests {
         assert_eq!(mode(&ca_dir.join("ca-key.pem")), 0o600, "the CA key");
         let out = fresh_dir("modes-issued");
         let node = NodeId::new("127.0.0.1", 9402).unwrap();
-        let stale = out.join("127_0_0_1_9402.key.pem");
-        std::fs::write(&stale, b"left by an older release").unwrap();
+        let (_, stale) = super::imp::issue_node_cert(&ca_dir, &node, &out).unwrap();
         std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
         let (_cert, key) = super::imp::issue_node_cert(&ca_dir, &node, &out).unwrap();
         assert_eq!(mode(&key), 0o600, "an issued node key, rewritten over a 0644 file");
@@ -4084,6 +4239,142 @@ mod ca_race_tests {
         for d in [ca_dir, out, own] {
             let _ = std::fs::remove_dir_all(d);
         }
+    }
+
+    /// A node key is replaced whole or not at all: with the write stopped, the old key is still there. Stopped here by a
+    /// directory where the temporary goes; seen failing first, when the key was written in place.
+    #[test]
+    fn a_node_key_that_cannot_be_written_leaves_the_old_one() {
+        let dir = fresh_dir("key-replaced");
+        let cfg = TlsConfig { auto_cert_dir: dir.clone(), ..TlsConfig::default() };
+        let node = crate::NodeId::new("127.0.0.1", 9407).unwrap();
+        super::load_or_generate(&cfg, &node, Arc::default(), Default::default()).unwrap();
+        let path = dir.join("127_0_0_1_9407.key");
+        let was = std::fs::read(&path).unwrap();
+        let stop = dir.join(format!("127_0_0_1_9407.key.tmp-{}", std::process::id()));
+        std::fs::create_dir(&stop).unwrap();
+        let rotate = || super::generate_rotation(&cfg, &node, Arc::default(), Default::default()).map(|_| ()).map_err(|e| e.to_string());
+        let (stopped, after) = (rotate(), std::fs::read(&path).unwrap());
+        std::fs::remove_dir(&stop).unwrap();
+        let (rotated, replaced) = (rotate(), std::fs::read(&path).unwrap());
+        let left = std::fs::read_dir(&dir).unwrap().count();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(stopped.is_err() && after == was, "{stopped:?}");
+        assert!(rotated.is_ok() && replaced != was && left == 3, "plant: {rotated:?}, {left} files");
+    }
+
+    /// A lock no process holds any more, and no CA: refused after the wait, naming the lock, by the check `doctor` runs as
+    /// by the start, and no node key is left behind. Seen failing first: the check said nothing, and the start wrote the
+    /// node's key before it looked for the CA.
+    #[test]
+    fn an_abandoned_ca_lock_is_refused_and_nothing_is_written() {
+        let dir = fresh_dir("abandoned-lock");
+        std::fs::write(dir.join("ca.lock"), b"").unwrap();
+        let cfg = TlsConfig { auto_cert_dir: dir.clone(), ..TlsConfig::default() };
+        let node = crate::NodeId::new("127.0.0.1", 9405).unwrap();
+        let checked = super::check_identity_files(&cfg, &node).map_err(|e| e.to_string());
+        let started = super::load_or_generate(&cfg, &node, Arc::default(), Default::default()).map(|_| ()).map_err(|e| e.to_string());
+        let left = std::fs::read_dir(&dir).unwrap().count();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(checked, started);
+        assert!(started.as_ref().is_err_and(|e| e.contains("ca.lock")), "{started:?}");
+        assert_eq!(left, 1, "the lock alone");
+    }
+
+    /// A creation that takes the lock just after the check found none, and has published its key by the time the check looks:
+    /// the check waits for the certificate. Fails when the check believes what it read without looking at the lock again.
+    #[test]
+    fn a_creation_that_starts_under_the_check_is_waited_for() {
+        let (dir, made) = (fresh_dir("under-check"), fresh_dir("under-check-made"));
+        super::mint_ca(&made).unwrap();
+        let cfg = TlsConfig { auto_cert_dir: dir.clone(), ..TlsConfig::default() };
+        let creating = {
+            let (dir, made) = (dir.clone(), made.clone());
+            move || {
+                std::fs::write(dir.join("ca.lock"), b"").unwrap();
+                std::fs::copy(made.join("ca-key.pem"), dir.join("ca-key.pem")).unwrap();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    std::fs::copy(made.join("ca-cert.pem"), dir.join(".cert.tmp-1")).unwrap();
+                    std::fs::rename(dir.join(".cert.tmp-1"), dir.join("ca-cert.pem")).unwrap();
+                    std::fs::remove_file(dir.join("ca.lock")).unwrap();
+                });
+            }
+        };
+        super::CA_AT_REST_PLANT.with(|p| *p.borrow_mut() = Some(Box::new(creating)));
+        let checked = super::check_identity_files(&cfg, &crate::NodeId::new("127.0.0.1", 9408).unwrap()).map_err(|e| e.to_string());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        for d in [dir, made] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        assert_eq!(checked, Ok(()));
+    }
+
+    /// The check, run over and over while another thread creates the CA, never reads the half that is published first as a
+    /// CA with a half missing.
+    #[test]
+    fn a_ca_being_created_is_never_read_as_half_a_ca() {
+        let node = crate::NodeId::new("127.0.0.1", 9406).unwrap();
+        for round in 0..40 {
+            let dir = fresh_dir(&format!("half-{round}"));
+            let cfg = TlsConfig { auto_cert_dir: dir.clone(), ..TlsConfig::default() };
+            let made = std::sync::atomic::AtomicBool::new(false);
+            let refused = std::thread::scope(|s| {
+                let reader = s.spawn(|| {
+                    let mut last = false;
+                    while !last {
+                        last = made.load(std::sync::atomic::Ordering::Acquire);
+                        super::check_identity_files(&cfg, &node).map_err(|e| e.to_string())?;
+                    }
+                    Ok::<(), String>(())
+                });
+                if round % 2 == 0 { load_or_create_ca(&cfg).unwrap(); } else { super::mint_ca(&dir).unwrap(); }
+                made.store(true, std::sync::atomic::Ordering::Release);
+                reader.join().unwrap()
+            });
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!(refused, Ok(()), "round {round}");
+        }
+    }
+
+    /// A pair is one key only when both halves are: a CA key file whose Ed25519 half is the certificate's and whose ML-DSA
+    /// half is not is another key, and a successor that keeps its predecessor's ML-DSA half has not changed keys. Each
+    /// fails with its check comparing the Ed25519 half alone.
+    #[test]
+    fn the_ml_dsa_half_of_a_ca_key_counts() {
+        use super::{imp::CaKey, key_file::PairKey};
+        let pair = |ed: u8, ml: u8| PairKey::from_seeds(ed25519_dalek::SigningKey::from_bytes(&[ed; 32]), zeroize::Zeroizing::new([ml; 32])).unwrap();
+        let ca = |ed, ml, fleet, generation| {
+            let key = CaKey::new(pair(ed, ml)).unwrap();
+            let cert = super::imp::self_signed_ca(fleet, generation, &key).unwrap();
+            (cert, key)
+        };
+        let (cert, _) = ca(1, 2, None, 0);
+        let fleet = super::fleet_profile(cert.as_ref()).unwrap().fleet;
+
+        let dir = fresh_dir("halves");
+        std::fs::write(dir.join("ca-cert.pem"), super::imp::cert_der_to_pem(cert.as_ref())).unwrap();
+        let load = |key: PairKey| {
+            std::fs::write(dir.join("ca-key.pem"), key.to_pem().unwrap().as_bytes()).unwrap();
+            load_or_create_ca(&TlsConfig { auto_cert_dir: dir.clone(), ..TlsConfig::default() }).map(|_| ()).map_err(|e| e.to_string())
+        };
+        assert_eq!(load(pair(1, 2)), Ok(()), "plant: the certificate's own key");
+        for (what, key) in [("ML-DSA", pair(1, 9)), ("Ed25519", pair(9, 2))] {
+            let r = load(key);
+            assert!(r.as_ref().is_err_and(|e| e.contains("is not the key of")), "another {what} half: {r:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let commit = |ed, ml| {
+            let (next, _) = ca(ed, ml, Some(fleet), 1);
+            let predecessor = super::sha256(cert.as_ref());
+            let message = super::CaCommitment::message(&predecessor, next.as_ref());
+            let c = super::CaCommitment { predecessor, sig: super::sign_bytes(pair(1, 2).ed25519(), &message), successor_der: next.as_ref().to_vec() };
+            c.verify(&[cert.as_ref().to_vec()])
+        };
+        assert_eq!(commit(3, 4), Ok(1), "plant: a successor with both halves new");
+        assert_eq!(commit(3, 2), Err(super::CaCommitError::NotDistinct), "the ML-DSA half kept");
+        assert_eq!(commit(1, 4), Err(super::CaCommitError::NotDistinct), "the Ed25519 half kept");
     }
 
     /// Eight nodes start at the same instant on one empty directory, twenty times over. Every one

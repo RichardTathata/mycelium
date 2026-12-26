@@ -3147,8 +3147,9 @@ impl GossipAgent {
 
     /// The verifying keys this node **trusts for `node` now** (post-360 plan row Q,
     /// `docs/design/revocation-authority.md`): for a node with a certificate record, exactly its
-    /// anchored keys it has not revoked; for a legacy node, its retained identity keys minus any
-    /// revocation; plus this node's own current key when `node` is self. What a companion verifying a
+    /// anchored keys it has not revoked; for any other node none, whatever an identity record says, so a node this one has
+    /// just met has none until its certificate record is here and judged; plus this node's own current key when `node` is
+    /// self. What a companion verifying a
     /// member's signature should read — never the raw `sys/identity/{node}` value, which any member can
     /// write.
     #[cfg(feature = "tls")]

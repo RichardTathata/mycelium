@@ -69,6 +69,14 @@ impl ShardedSeen {
         self.shard(nonce).pin().insert(nonce, SeenEntry { ts, first_budget: None, counted: false }).is_some()
     }
 
+    /// Forget `nonce`: the frame it marked was refused only because this node has not judged its signer's certificate
+    /// record yet, so a later copy of that frame, by another path, is one to look at again and no duplicate. Never for a
+    /// frame whose signature failed.
+    #[cfg(feature = "tls")]
+    pub fn forget(&self, nonce: u64) {
+        self.shard(nonce).pin().remove(&nonce);
+    }
+
     /// The signal reader's mark (RG5 step 1): records `nonce` with receive timestamp `ts` and, for a first copy, the
     /// hop budget it is passed on with (`budget`, the clamped TTL; `None` for a frame addressed to this node, whose
     /// route ends here). A later copy is a duplicate as with [`Self::mark_and_check`] (its timestamp refreshed the

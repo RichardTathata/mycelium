@@ -1889,30 +1889,30 @@ pub(crate) fn publish_own_certificate(ctx: &TaskCtx, tls: &mycelium_core::tls::N
     }
 }
 
-/// **Hand a peer this node has just connected to its own certificate record**, on that connection's queue. A peer trusts
-/// this node's key by that record alone, never by the handshake, and would otherwise wait for its next state sync — up
-/// to a health interval in which it refuses every write this node signs. The frame is the store's own entry, unsigned as
-/// the record always leaves (it proves itself), under one nonce for the record's life: a peer that has seen it drops the
-/// copy, and one that has not passes it on, so a reconnect floods nothing. Best effort: a full queue leaves it to the sync.
-pub(crate) fn hand_own_certificate(ctx: &TaskCtx, writers: &papaya::HashMap<NodeId, mycelium_core::writer::WriterEntry>, peer: &NodeId) {
-    let Some(tls) = ctx.tls.get() else { return };
-    let Some(tx) = writers.pin().get(peer).map(|w| w.tx.clone()) else { return };
+/// **This node's own certificate record, as the first frame on each connection it makes** (`NodeTls::own_record`). A peer
+/// trusts this node's key by that record alone, never by the handshake, and a signed frame that came before it would be
+/// refused and not sent again: it would wait for the peer's next state pull, a window of
+/// `health_check_interval_secs × peer_eviction_intervals` (30 s at the defaults). The peer judges the record before it reads
+/// the next signed frame (`connection::judge_noted_records`).
+///
+/// The frame is the store's own entry, unsigned as the record always leaves (it proves itself). It goes to that peer and no
+/// further, so a reconnect floods nothing, and under a nonce drawn from the operating system: a peer drops a frame whose
+/// nonce it has seen, so one a member could work out it could also use first.
+pub(crate) fn own_certificate_frame(ctx: &TaskCtx) -> Option<bytes::Bytes> {
+    let tls = ctx.tls.get()?;
     let path = cert_record_key(&ctx.node_id, &tls.verifying_key_bytes());
-    let Some((value, timestamp)) = ctx.kv_state.store.pin().get(path.as_str()).and_then(|e| e.data.clone().map(|d| (d, e.timestamp))) else { return };
-    let digest = mycelium_core::tls::sha256(&[path.as_bytes(), &timestamp.to_le_bytes()].concat());
-    let mut nonce = [0u8; 8];
-    nonce.copy_from_slice(&digest[..8]);
+    let (value, timestamp) = ctx.kv_state.store.pin().get(path.as_str()).and_then(|e| e.data.clone().map(|d| (d, e.timestamp)))?;
     let update = crate::framing::GossipUpdate {
-        nonce: u64::from_le_bytes(nonce),
+        nonce: mycelium_core::sim_seam::os_random_u64().ok()?.max(1),
         sender: ctx.node_id.id_hash(),
-        ttl: ctx.default_ttl,
+        ttl: 1,
         is_tombstone: false,
         timestamp,
         key: Arc::from(path),
         value,
     };
     // signed-dispatch: allow (a certificate record proves itself, and leaves unsigned from every door)
-    let _ = tx.try_send_counted("writer/certificate", mycelium_core::codec::wire_to_bytes(&crate::framing::WireMessage::Data(update)));
+    Some(mycelium_core::codec::wire_to_bytes(&crate::framing::WireMessage::Data(update)))
 }
 
 /// At start: take up this node's own revocations — its v2 records, and each v1 record (at the old

@@ -26,41 +26,122 @@ fn over(dir: &Path) -> (NodeId, GossipConfig) {
     (NodeId::new("127.0.0.1", port).unwrap(), cfg)
 }
 
-/// Seen failing first: a 2.46 CA started a node, and `doctor` reported nothing against it.
-#[tokio::test]
-async fn a_node_over_a_2x_ca_or_key_does_not_start_and_doctor_says_the_same() {
-    for case in ["ca", "node-key"] {
-        let dir = fresh(case);
-        let (id, mut cfg) = over(&dir.join("tls"));
-        std::fs::create_dir_all(dir.join("tls")).unwrap();
-        let file = if case == "ca" {
-            std::fs::write(dir.join("tls/ca-cert.pem"), OLD_CERT).unwrap();
-            std::fs::write(dir.join("tls/ca-key.pem"), OLD_KEY).unwrap();
-            "ca-cert.pem".to_string()
+/// Every file under `dir` and what it holds, and every directory.
+fn tree(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let mut all = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            all.push((path.clone(), None));
+            all.extend(tree(&path));
         } else {
-            crate::mint_ca(&dir.join("tls")).unwrap();
-            let name = format!("{}.key", id.as_str().replace([':', '.'], "_"));
-            std::fs::write(dir.join("tls").join(&name), [7u8; 32]).unwrap();
-            name
-        };
+            all.push((path.clone(), Some(std::fs::read(&path).unwrap())));
+        }
+    }
+    all.sort();
+    all
+}
+
+/// **Every identity a node refuses to start with is refused before anything is written, and `doctor` says the same**: a
+/// 2.x file, a CA with a half missing, and a certificate that is another node's, the CA's own or another key's. Each case
+/// compares the whole directory before and after.
+///
+/// Seen failing first, by case: the 2.x ones started a node; `ca-cert.pem alone` started one over a CA of its own, the
+/// fleet's certificate replaced; `another node's` and `the CA's own` certificate started one no peer believes; and the
+/// rest were refused after the data directory was made, with nothing from `doctor`.
+#[tokio::test]
+async fn a_refused_identity_writes_nothing_and_doctor_says_the_same() {
+    type Lay = fn(&Path, &NodeId, &mut crate::TlsConfig);
+    fn put(path: &Path, bytes: impl AsRef<[u8]>) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    /// A CA made elsewhere, its certificate in the node's directory, and `node`'s certificate and key named.
+    fn issued(d: &Path, node: &NodeId, tls: &mut crate::TlsConfig) {
+        crate::mint_ca(&d.join("ca")).unwrap();
+        put(&d.join("tls/ca-cert.pem"), std::fs::read(d.join("ca/ca-cert.pem")).unwrap());
+        let (cert, key) = crate::issue_node_cert(&d.join("ca"), node, &d.join("out")).unwrap();
+        (tls.cert_pem, tls.key_pem) = (Some(cert), Some(key));
+    }
+    fn other() -> NodeId { NodeId::new("127.0.0.1", 1).unwrap() }
+    let cases: Vec<(&str, Lay, &[&str])> = vec![
+        ("a 2.x CA", |d, _, _| { put(&d.join("tls/ca-cert.pem"), OLD_CERT); put(&d.join("tls/ca-key.pem"), OLD_KEY); }, &["ca-cert.pem", "Mycelium 3.0", "§268"]),
+        ("a 2.x node key", |d, id, _| {
+            crate::mint_ca(&d.join("tls")).unwrap();
+            put(&d.join("tls").join(format!("{}.key", id.as_str().replace([':', '.'], "_"))), [7u8; 32]);
+        }, &[".key", "Mycelium 3.0", "§268"]),
+        ("ca-cert.pem alone", |d, _, _| { crate::mint_ca(&d.join("tls")).unwrap(); std::fs::remove_file(d.join("tls/ca-key.pem")).unwrap(); },
+            &["ca-cert.pem", "ca-key.pem", "tls issue --node", "cert_pem"]),
+        ("ca-key.pem alone", |d, _, _| { crate::mint_ca(&d.join("tls")).unwrap(); std::fs::remove_file(d.join("tls/ca-cert.pem")).unwrap(); },
+            &["ca-key.pem", "copy one back"]),
+        ("a 2.x ca-key.pem alone", |d, _, _| put(&d.join("tls/ca-key.pem"), OLD_KEY), &["ca-key.pem", "Mycelium 3.0", "mycelium tls ca", "§268"]),
+        ("a creation stopped between its files", |d, _, _| {
+            crate::mint_ca(&d.join("tls")).unwrap();
+            std::fs::rename(d.join("tls/ca-cert.pem"), d.join("tls/.cert.tmp-1")).unwrap();
+        }, &["ca-key.pem", "interrupted", ".cert.tmp-1"]),
+        ("another CA's key", |d, _, _| {
+            crate::mint_ca(&d.join("tls")).unwrap();
+            crate::mint_ca(&d.join("ca")).unwrap();
+            std::fs::copy(d.join("ca/ca-key.pem"), d.join("tls/ca-key.pem")).unwrap();
+        }, &["ca-key.pem", "ca-cert.pem", "another CA's"]),
+        ("another node's certificate", |d, _, t| issued(d, &other(), t), &["127_0_0_1_1.cert.pem", "127.0.0.1:1", "tls issue --node"]),
+        ("the CA's own certificate", |d, id, t| { issued(d, id, t); t.cert_pem = Some(d.join("ca/ca-cert.pem")); }, &["ca/ca-cert.pem", "a CA's certificate"]),
+        ("another certificate's key", |d, id, t| {
+            issued(d, id, t);
+            t.key_pem = Some(crate::issue_node_cert(&d.join("ca"), id, &d.join("again")).unwrap().1);
+        }, &[".cert.pem", "again", "not the key"]),
+        ("another fleet's certificate", |d, id, t| {
+            issued(d, id, t);
+            crate::mint_ca(&d.join("ca2")).unwrap();
+            put(&d.join("tls/ca-cert.pem"), std::fs::read(d.join("ca2/ca-cert.pem")).unwrap());
+        }, &[".cert.pem", "was issued by", "tls/ca-cert.pem"]),
+        ("cert_pem without key_pem", |d, id, t| { issued(d, id, t); t.key_pem = None; }, &["cert_pem", "key_pem"]),
+        ("cert_pem naming no file", |d, id, t| { issued(d, id, t); t.cert_pem = Some(d.join("gone.pem")); }, &["gone.pem"]),
+        ("key_pem naming no file", |d, id, t| { issued(d, id, t); t.key_pem = Some(d.join("gone.pem")); }, &["gone.pem"]),
+        ("cert_pem and no CA certificate", |d, id, t| { issued(d, id, t); std::fs::remove_dir_all(d.join("tls")).unwrap(); }, &["ca-cert.pem", "pre-issued"]),
+        ("ca_cert_pem and no key", |d, _, t| { crate::mint_ca(&d.join("ca")).unwrap(); t.ca_cert_pem = Some(d.join("ca/ca-cert.pem")); }, &["ca_cert_pem", "tls issue --node"]),
+        ("two certificates in ca_cert_pem", |d, id, t| {
+            issued(d, id, t);
+            let pem = std::fs::read_to_string(d.join("ca/ca-cert.pem")).unwrap();
+            put(&d.join("two.pem"), pem.repeat(2));
+            t.ca_cert_pem = Some(d.join("two.pem"));
+        }, &["two.pem", "holds 2 certificates"]),
+    ];
+    let mut wrong = Vec::new();
+    for (case, lay, says) in cases {
+        let dir = fresh("refused");
+        let (id, mut cfg) = over(&dir.join("tls"));
+        lay(&dir, &id, cfg.tls.as_mut().unwrap());
         let data = dir.join("data");
         cfg.persistence = Some(crate::config::PersistenceConfig::new(data.clone()));
-        let toml = dir.join("node.toml");
-        std::fs::write(&toml, format!("bind_port = {}\n[tls]\nauto_cert_dir = {:?}\n[persistence]\nbase_path = {data:?}\n", cfg.bind_port, dir.join("tls"))).unwrap();
-
-        let doctor = crate::doctor::run(Some(&toml)).refusal;
+        let t = cfg.tls.as_ref().unwrap();
+        let named = |field: &str, p: &Option<PathBuf>| p.as_ref().map(|p| format!("{field} = {p:?}\n")).unwrap_or_default();
+        std::fs::write(dir.join("node.toml"), format!(
+            "bind_port = {}\n[tls]\nauto_cert_dir = {:?}\n{}{}{}[persistence]\nbase_path = {data:?}\n",
+            cfg.bind_port, dir.join("tls"), named("ca_cert_pem", &t.ca_cert_pem), named("cert_pem", &t.cert_pem), named("key_pem", &t.key_pem),
+        )).unwrap();
+        let before = tree(&dir);
+        let doctor = crate::doctor::run(Some(&dir.join("node.toml"))).refusal.map(|r| r.reason);
         let agent = GossipAgent::new(id, cfg);
         let started = agent.start().await;
         agent.shutdown().await;
-        let left = std::fs::read_dir(dir.join("tls")).unwrap().count();
-        let wrote = data.exists();
+        let after = tree(&dir);
         let _ = std::fs::remove_dir_all(&dir);
-        let refused = started.expect_err("STARTED over a 2.x file").to_string();
-        assert!(refused.contains(&file) && refused.contains("Mycelium 3.0") && refused.contains("§268"), "{case}: {refused}");
-        assert_eq!(doctor.expect("doctor reports the refusal").reason, refused, "{case}: doctor in start()'s words");
-        assert!(!wrote, "{case}: no store was opened");
-        assert_eq!(left, if case == "ca" { 2 } else { 3 }, "{case}: nothing written beside it");
+        match started {
+            Ok(_) => wrong.push(format!("{case}: STARTED")),
+            Err(e) => {
+                let e = e.to_string();
+                wrong.extend(says.iter().filter(|s| !e.contains(**s)).map(|s| format!("{case}: does not say {s:?}: {e}")));
+                if doctor.as_ref() != Some(&e) { wrong.push(format!("{case}: doctor says {doctor:?}, start() {e:?}")); }
+            }
+        }
+        if after != before {
+            let was: Vec<_> = before.iter().map(|f| &f.0).collect();
+            let new: Vec<_> = after.iter().map(|f| &f.0).filter(|p| !was.contains(p)).collect();
+            wrong.push(format!("{case}: WROTE: new {new:?}, or a file changed"));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Seen failing first: B trusted the stranger's key for a node it had never seen, on the word of a record any member can
@@ -98,4 +179,275 @@ async fn a_node_seen_first_in_a_bare_identity_record_has_no_trusted_key() {
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     assert!(trusted.is_empty(), "TRUSTED: a key from a bare identity record");
+}
+
+/// Two nodes of one fleet, not started; each dials the other when `both`, else the second dials the first. No state sync
+/// runs within a test's length, so what one learns of the other comes with the connection.
+fn pair(dir: &Path, both: bool) -> [(NodeId, GossipAgent); 2] {
+    let (mut a, mut b) = (over(&dir.join("tls")), over(&dir.join("tls")));
+    b.1.bootstrap_peers = vec![a.0.clone()];
+    if both {
+        a.1.bootstrap_peers = vec![b.0.clone()];
+    }
+    [a, b].map(|(id, mut cfg)| {
+        cfg.health_check_interval_secs = 60;
+        cfg.reconnect_backoff_secs = 1;
+        (id.clone(), GossipAgent::new(id, cfg))
+    })
+}
+
+async fn within(secs: u64, f: impl Fn() -> bool) -> bool {
+    let t = Instant::now();
+    while !f() {
+        if t.elapsed() > Duration::from_secs(secs) {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    true
+}
+
+/// Hold `x`'s judging of certificate records until the answer is set, as a busy host would for a moment.
+fn hold_judging(x: &GossipAgent) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let judging = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let go = std::sync::Arc::clone(&judging);
+    x.task_ctx.identity_ledger.fold_plant.store(Some(std::sync::Arc::new(Box::new(move || {
+        // In place: a task waiting on this worker's queue would otherwise wait with it, the test's own among them.
+        tokio::task::block_in_place(|| {
+            let t = Instant::now();
+            while !go.load(std::sync::atomic::Ordering::SeqCst) && t.elapsed() < Duration::from_secs(40) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+    }))));
+    judging
+}
+
+fn refused_as_revoked(x: &GossipAgent) -> u64 {
+    x.task_ctx.transport_bounds.kv_revoked_key_refused.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// **A key this node has judged no certificate for is not a revoked one, and a frame refused for it may come again.** A
+/// holds a key for C from C's identity record alone, as it does at first contact and after a rotation, and B passes on a
+/// frame C signed. It is refused, and not counted or reported as signed by a revoked key: C never revoked any. Then C's
+/// certificate record comes, and the same frame by a second path is taken.
+///
+/// Seen failing first, each: the frame was counted in `kv_revoked_key_refused`; a reader of knowledge records was told that C
+/// had revoked its key; and the second copy was dropped as a duplicate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_not_judged_yet_is_unknown_and_not_revoked() {
+    let dir = fresh("unjudged");
+    let [(ia, a), (ib, b)] = pair(&dir, false);
+    a.start().await.unwrap();
+    b.start().await.unwrap();
+    let met = within(20, || !a.trusted_identity_keys(&ib).is_empty() && b.connected_peers().contains(&ia)).await;
+
+    let ic = NodeId::new("127.0.0.1", alloc_port()).unwrap();
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[0x35; 32]);
+    let vk = sk.verifying_key().to_bytes();
+    let proof = super::helpers::encode_identity_proof(&vk, &crate::tls::sign_bytes(&sk, &super::helpers::identity_proof_message(&vk)));
+    let _ = b.kv().set(format!("sys/identity-signed/{ic}"), super::helpers::encode_sealed_identity(&vk, &proof));
+    let held = within(20, || a.task_ctx.peer_keys.pin().get(&ic).is_some_and(|k| k.contains(&vk))).await;
+
+    let update = crate::framing::make_gossip_update(&ic, 1, "by-c".into(), bytes::Bytes::from_static(b"v"), false, &b.task_ctx.hlc);
+    let nonce = update.nonce;
+    let sig = crate::tls::sign_bytes(&sk, &crate::framing::kv_signing_message(&crate::framing::canonical_sign_bytes(&update)));
+    let (mut lo, mut hi) = ([0u8; 32], [0u8; 32]);
+    lo.copy_from_slice(&sig[..32]);
+    hi.copy_from_slice(&sig[32..]);
+    let frame = crate::framing::WireMessage::SignedData { update, signer: ic.id_hash(), signature: (lo, hi) };
+    let send = || crate::framing::dispatch_gossip_try_send(&b.task_ctx.gossip_txs, frame.clone(), ib.id_hash(), crate::framing::ForwardHint::All, &b.task_ctx.kv_state.dropped_frames);
+    send();
+    let _ = b.kv().set("fence".to_string(), b"v".to_vec());
+    let fenced = within(20, || a.kv().get("fence").is_some()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let refused = a.kv().get("by-c").is_none();
+    let (counted, marked) = (refused_as_revoked(&a), a.task_ctx.seen.contains(nonce));
+    #[cfg(feature = "compliance")]
+    let said = a.knowledge_member_keys().get(&ic).cloned().unwrap_or_default();
+
+    let der = mycelium_core::tls::issue_node_cert_for_key(&dir.join("tls"), &ic, vk, 0).unwrap();
+    let hex: String = vk.iter().map(|b| format!("{b:02x}")).collect();
+    let _ = b.kv().set(format!("sys/identity-cert/{ic}/{hex}"), der);
+    let judged = within(20, || a.trusted_identity_keys(&ic).contains(&vk)).await;
+    send();
+    let taken = within(5, || a.kv().get("by-c").is_some()).await;
+    a.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(met && held && fenced && refused && judged, "setup: {met} {held} {fenced} {refused} {judged}");
+    assert_eq!(counted, 0, "REVOKED: counted for a key nobody revoked");
+    #[cfg(feature = "compliance")]
+    assert!(said.revoked.is_empty() && said.retained.is_empty(), "nor told to a reader of knowledge records: {said:?}");
+    assert!(!marked && taken, "DROPPED AS SEEN: marked {marked}, taken {taken}");
+}
+
+/// The other door for the same mistake: a sealed identity record, sent unsigned, whose signer this node has judged no
+/// certificate for. It is refused as an unsigned frame, for a node never seen and for one whose other key is certified (a
+/// rotation, its new certificate not here yet), and in neither case as signed by a revoked key.
+///
+/// Seen failing first for the certified node; with the rule for a node never seen taken out, that half fails too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sealed_identity_under_an_unjudged_key_is_refused_and_not_as_revoked() {
+    let dir = fresh("sealed-unjudged");
+    let [(ia, a), (_, b)] = pair(&dir, false);
+    a.start().await.unwrap();
+    b.start().await.unwrap();
+    let met = within(20, || !b.trusted_identity_keys(&ia).is_empty() && !a.peers().is_empty()).await;
+    let sk = ed25519_dalek::SigningKey::from_bytes(&[0x34; 32]);
+    let key = sk.verifying_key().to_bytes();
+    let proof = super::helpers::encode_identity_proof(&key, &crate::tls::sign_bytes(&sk, &super::helpers::identity_proof_message(&key)));
+    let sealed = super::helpers::encode_sealed_identity(&key, &proof);
+    let bounds = &b.task_ctx.transport_bounds;
+    let mut seen = Vec::new();
+    for owner in [NodeId::new("127.0.0.1", alloc_port()).unwrap(), ia.clone()] {
+        let before = (bounds.kv_unsigned_refused.load(std::sync::atomic::Ordering::Relaxed), refused_as_revoked(&b));
+        let arrived = within(20, || {
+            let mut u = crate::framing::make_gossip_update(&a.node_id, 1, format!("sys/identity-signed/{owner}").into(), sealed.clone().into(), false, &a.task_ctx.hlc);
+            u.sender = owner.id_hash();
+            crate::framing::dispatch_gossip_try_send(&a.task_ctx.gossip_txs, crate::framing::WireMessage::Data(u), a.node_id.id_hash(), crate::framing::ForwardHint::All, &a.task_ctx.kv_state.dropped_frames);
+            bounds.kv_unsigned_refused.load(std::sync::atomic::Ordering::Relaxed) > before.0 || refused_as_revoked(&b) > before.1
+        }).await;
+        seen.push((owner == ia, arrived, refused_as_revoked(&b) - before.1));
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(met, "setup: B trusts A");
+    assert_eq!(seen, [(false, true, 0), (true, true, 0)], "(certified under another key, refused, REVOKED)");
+}
+
+/// **The hand-over of the certificate record** (`revocation::own_certificate_frame`): B starts while A is down, so the frame
+/// B published its record in is lost. When A is up B dials it, and with no state sync in reach A comes to trust B from that
+/// connection alone. Fails with the hand-over taken out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_certificate_record_is_handed_over_on_the_connection() {
+    let dir = fresh("hand-over");
+    let [(_, a), (ib, b)] = pair(&dir, false);
+    b.start().await.unwrap();
+    let lost = within(20, || b.system_stats().dropped_frames > 0).await;
+    a.start().await.unwrap();
+    let handed = within(20, || {
+        let _ = b.kv().set("dial".to_string(), b"v".to_vec());
+        !a.trusted_identity_keys(&ib).is_empty()
+    }).await;
+    // Counted for a record that came as a frame of its own, and never for one a state pull brought.
+    let framed = a.task_ctx.transport_bounds.kv_identity_exempt.load(std::sync::atomic::Ordering::Relaxed);
+    let _ = b.kv().set("after".to_string(), b"v".to_vec());
+    let lands = within(10, || a.kv().get("after").is_some()).await;
+    a.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(lost, "setup: B's first frames reached nobody");
+    assert!(handed && framed > 0, "NOT HANDED OVER: no certificate record came with the connection");
+    assert!(lands, "and then a signed write lands at once");
+}
+
+/// Two hand-overs of one record are two frames: neither has a nonce made from the record, which any member holds and
+/// could send first. Seen failing first: the second was the first's nonce again.
+#[tokio::test]
+async fn a_handed_over_record_goes_under_a_fresh_nonce_and_to_that_peer_alone() {
+    let dir = fresh("nonce");
+    let (id, cfg) = over(&dir.join("tls"));
+    let a = GossipAgent::new(id, cfg);
+    a.start().await.unwrap();
+    let mut sent = Vec::new();
+    for _ in 0..2 {
+        let frame = super::revocation::own_certificate_frame(&a.task_ctx).expect("a started node has its record");
+        match mycelium_core::codec::decode_wire(&frame).unwrap() {
+            crate::framing::WireMessage::Data(u) => sent.push((u.nonce, u.ttl)),
+            other => panic!("{other:?}"),
+        }
+    }
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_ne!(sent[0].0, sent[1].0, "PREDICTABLE: one nonce for the record's life");
+    assert!(sent.iter().all(|s| s.1 == 1), "to this peer and no further");
+}
+
+/// Both nodes dial at once, over and over: each comes to trust the other, writes land both ways, and nothing is counted as
+/// revoked or as another fleet's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn both_sides_dialling_at_once_come_to_trust_each_other() {
+    for round in 0..5 {
+        let dir = fresh("both-dial");
+        crate::mint_ca(&dir.join("tls")).unwrap();
+        let [(ia, a), (ib, b)] = pair(&dir, true);
+        let (ra, rb) = tokio::join!(a.start(), b.start());
+        ra.unwrap();
+        rb.unwrap();
+        let trust = within(20, || !a.trusted_identity_keys(&ib).is_empty() && !b.trusted_identity_keys(&ia).is_empty()).await;
+        let _ = (a.kv().set("from/a".to_string(), b"v".to_vec()), b.kv().set("from/b".to_string(), b"v".to_vec()));
+        let land = within(10, || a.kv().get("from/b").is_some() && b.kv().get("from/a").is_some()).await;
+        let counts = (refused_as_revoked(&a), refused_as_revoked(&b));
+        a.shutdown().await;
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(trust && land, "round {round}: {trust} {land}");
+        assert_eq!(counts, (0, 0), "round {round}: REVOKED");
+    }
+}
+
+/// B rotates its key while A is meeting it: A ends with B's new key, B's writes land, and neither key is ever counted as
+/// revoked, because neither was.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_rotated_during_first_contact_is_learned_and_not_counted_as_revoked() {
+    for wait_ms in [0, 5, 20, 60, 150] {
+        let dir = fresh("rotate-first");
+        let [(_, a), (ib, b)] = pair(&dir, true);
+        a.start().await.unwrap();
+        b.start().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+        let new = b.rotate_identity(Duration::from_millis(50)).await.unwrap();
+        for i in 0..20 {
+            let _ = b.kv().set(format!("during/{i}"), b"v".to_vec());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let learned = within(20, || a.trusted_identity_keys(&ib).contains(&new)).await;
+        let _ = b.kv().set("after".to_string(), b"v".to_vec());
+        let lands = within(10, || a.kv().get("after").is_some()).await;
+        let counts = (refused_as_revoked(&a), refused_as_revoked(&b));
+        a.shutdown().await;
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(learned && lands, "rotated after {wait_ms} ms: learned {learned}, lands {lands}");
+        assert_eq!(counts, (0, 0), "rotated after {wait_ms} ms: REVOKED");
+    }
+}
+
+/// **What a node writes right behind its certificate record is taken**, however long the peer takes to judge that record.
+/// A frame refused as from an unknown signer is not sent again, and its nonce is marked, so it comes only with A's next
+/// state pull. A pulls when B joins its peers and then once in 30 s at the defaults these two run with; the writes here are
+/// made just after that first pull, which `marker` shows, and while A's judging still waits.
+///
+/// Seen failing first: refused, and landed with the next pull, 30 s later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_right_behind_the_signers_record_is_taken() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = fresh("right-behind");
+    let [a, b] = [0, 1].map(|_| over(&dir.join("tls")));
+    let (ia, ib) = (a.0.clone(), b.0.clone());
+    let a = GossipAgent::new(a.0, { let mut c = a.1; c.reconnect_backoff_secs = 1; c });
+    let b = GossipAgent::new(b.0, { let mut c = b.1; c.reconnect_backoff_secs = 1; c.bootstrap_peers = vec![ia.clone()]; c });
+    a.start().await.unwrap();
+    let judging = hold_judging(&a);
+    b.start().await.unwrap();
+    let _ = b.kv().set("marker".to_string(), b"v".to_vec());
+    // Where frames are refused, `marker` comes by the pull; where they wait for the judging, it waits with them.
+    let pulled = within(8, || a.kv().get("marker").is_some()).await;
+    let unjudged = a.trusted_identity_keys(&ib).is_empty();
+    let t = Instant::now();
+    for i in 0..20 {
+        let _ = b.kv().set(format!("first/{i}"), b"v".to_vec());
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    judging.store(true, SeqCst);
+    let landed = within(60, || (0..20).all(|i| a.kv().get(&format!("first/{i}")).is_some())).await;
+    let took = t.elapsed();
+    a.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(unjudged && landed, "setup: {unjudged} {landed} (pulled first: {pulled})");
+    assert!(took < Duration::from_secs(5), "LATE: the first writes landed after {took:?}");
 }

@@ -2540,6 +2540,8 @@ fn legacy_certificate_for(cfg: &mut GossipConfig, node: &NodeId) {
     let t = cfg.tls.as_mut().unwrap();
     t.cert_pem = Some(cert_path);
     t.key_pem = Some(key_path);
+    // `start()` refuses such a certificate; this asks what a peer makes of a node that runs on one all the same.
+    crate::tls::TEST_UNNAMED_CERTIFICATE.pin().insert(node.to_string());
 }
 
 /// Row S: A garbles C's sealed record and proof and writes C's bare identity as `ka ‖ k0` — each its

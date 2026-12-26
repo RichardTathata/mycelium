@@ -318,6 +318,29 @@ mod tls {
         let named = format!("Mycelium fleet {} CA generation 0", &fleet[..16]);
         assert_no_secrets(&doc, &raw, &[dir.as_path()], &["show", "key", "client_key", "127.0.0.1:7973", "token:fleet/svc", &named]);
 
+        // A directory that holds nothing, and one that holds two fleets', is no fleet's. Seen failing first: exit 0 for both.
+        let other = scratch("show-other");
+        std::fs::create_dir_all(&other).unwrap();
+        let other_s = other.display().to_string();
+        let problem = |json: bool| {
+            let mut args = vec!["tls", "show", other_s.as_str()];
+            if json { args.extend(["--format", "json"]); }
+            let o = run(&args);
+            let said = if json { serde_json::from_str::<Value>(&stdout(&o)).unwrap()["problem"].as_str().unwrap_or_default().to_string() } else { String::from_utf8_lossy(&o.stderr).into_owned() };
+            (o.status.code(), said)
+        };
+        for json in [false, true] {
+            let (code, said) = problem(json);
+            assert!(code == Some(1) && said.contains("no certificate"), "empty: {code:?} {said}");
+        }
+        assert!(run(&["tls", "ca", "--out", &other_s]).status.success());
+        std::fs::copy(dir.join("127_0_0_1_7973.cert.pem"), other.join("node.pem")).unwrap();
+        for json in [false, true] {
+            let (code, said) = problem(json);
+            assert!(code == Some(1) && said.contains("2 fleets") && said.contains(&fleet[..16]), "two fleets: {code:?} {said}");
+        }
+        let _ = std::fs::remove_dir_all(&other);
+
         std::fs::write(dir.join("ca-cert.pem"), include_str!("../mycelium-core/tests/fixtures/certs/2x/fleet/ca-cert.pem")).unwrap();
         let old = run(&["tls", "show", &format!("{dir_s}/ca-cert.pem")]);
         assert_eq!(old.status.code(), Some(1), "a 2.x CA");

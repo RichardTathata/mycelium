@@ -30,6 +30,10 @@ pub struct Shown {
     /// The fleet's id: a CA's, or a commitment's successor's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fleet_id: Option<String>,
+    /// `true` when the id is this CA's own claim. A first CA's id is the hash of its keys, checked here; a successor's keys
+    /// are new, and only the commitment of the CA before it (`ca-commit.pem`) ties it to the fleet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fleet_id_claimed: bool,
     /// The CA's generation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation: Option<u64>,
@@ -74,7 +78,11 @@ impl Shown {
         };
         line("REFUSED", self.refused.clone());
         line("names", self.names.clone());
-        line("fleet", self.fleet_id.clone());
+        line("fleet", self.fleet_id.as_ref().map(|id| if self.fleet_id_claimed {
+            format!("{id} (this CA's claim: only the CA before it can confirm it, in ca-commit.pem)")
+        } else {
+            id.clone()
+        }));
         line("generation", self.generation.map(|g| g.to_string()));
         line("key id", self.key_id.clone());
         line("issued by", self.issued_by.clone());
@@ -105,6 +113,20 @@ pub fn show(path: &Path) -> std::io::Result<Vec<Shown>> {
         out.extend(show_bytes(&file, &bytes, now));
     }
     Ok(out)
+}
+
+/// What is wrong with the files taken together, when nothing is wrong with each: there are none, or they are of more than
+/// one fleet. A certificate names its fleet by its issuer.
+pub fn problem(files: &[Shown]) -> Option<String> {
+    if files.iter().all(|f| f.kind == "other") {
+        return Some("no certificate and no key file here".into());
+    }
+    let mut fleets: Vec<&str> = files.iter()
+        .filter_map(|f| f.fleet_id.as_deref().and_then(|id| id.get(..16)).or_else(|| f.issued_by.as_deref()?.strip_prefix("Mycelium fleet ")?.get(..16)))
+        .collect();
+    fleets.sort_unstable();
+    fleets.dedup();
+    (fleets.len() > 1).then(|| format!("certificates of {} fleets here, by the first digits of their ids: {}", fleets.len(), fleets.join(", ")))
 }
 
 fn show_bytes(path: &Path, bytes: &[u8], now_ms: u64) -> Vec<Shown> {
@@ -139,6 +161,7 @@ fn commitment(path: &Path, text: &str) -> Shown {
     match tls::CaCommitment::from_pem(text).map_err(|e| e.to_string()).and_then(|c| tls::fleet_profile(&c.successor_der).map_err(|e| e.to_string())) {
         Ok(successor) => {
             (shown.fleet_id, shown.generation) = (Some(successor.fleet.to_string()), Some(successor.generation));
+            shown.fleet_id_claimed = successor.generation > 0;
             shown.key_id = Some(successor.key.id().to_string());
         }
         Err(e) => shown.refused = Some(e),
@@ -154,6 +177,7 @@ fn certificate(path: &Path, der: &[u8], now_ms: u64) -> Shown {
         match tls::fleet_profile(der) {
             Ok(p) => {
                 (shown.fleet_id, shown.generation) = (Some(p.fleet.to_string()), Some(p.generation));
+                shown.fleet_id_claimed = p.generation > 0;
                 shown.key_id = Some(p.key.id().to_string());
             }
             Err(e) => shown.refused = Some(e.to_string()),
@@ -194,6 +218,9 @@ mod tests {
         assert!(first.iter().chain(&next).all(|s| s.refused.is_none()), "{first:?} {next:?}");
         assert_eq!(first[0].fleet_id, next[0].fleet_id, "a successor keeps its fleet's id");
         assert_eq!((first[0].generation, next[0].generation), (Some(0), Some(1)));
+        assert_eq!((first[0].fleet_id_claimed, next[0].fleet_id_claimed), (false, true), "a successor's id is its claim");
+        assert!(!first[0].render().contains("claim") && next[0].render().contains("this CA's claim"), "{}", next[0].render());
+        assert_eq!(problem(&[first.clone(), next.clone()].concat()), None, "one fleet, and two CAs of it");
         assert_eq!(first[0].key_id, first[1].key_id, "the key file is the certificate's");
         assert!(first[0].days_left.unwrap() > 20_000);
         let text = first[0].render();

@@ -333,6 +333,13 @@ impl CoreCtx {
         keys
     }
 
+    /// Is `key` one `node` has revoked, or a removed member's? **The only thing to report as revoked.** A key that is merely
+    /// not [trusted](Self::trusted_keys) may be one whose certificate record this node has not judged yet, as every key is
+    /// at first contact and after a rotation: it is refused all the same, and it is unknown, not revoked.
+    pub fn is_key_revoked(&self, node: &NodeId, key: &[u8; 32]) -> bool {
+        self.key_standing.is_revoked(node, key) || self.removed.is_key_removed(key)
+    }
+
     /// Drop from `keys` (offered for `node`) every key this node does not trust for it: revoked by
     /// `node`, not among an anchored node's anchored keys, or a removed member's. This node's own
     /// current key is always kept for itself (its certificate record may not have been judged yet).
