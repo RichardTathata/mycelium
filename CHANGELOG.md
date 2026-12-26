@@ -58,10 +58,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Two primaries of one tuple-space or blackboard namespace are detected** (2026-12-26, #1176): logged once an episode with
-  both node ids, and counted in `TupleSpace::rivals`, `Blackboard::rivals` and the tuple overview. **They still do not
-  become one**; `docs/operations/companions.md` says what an operator does. New in the core: `election::{FirstLook,
-  RivalWatch, RivalStats}`.
+- **Two primaries of one tuple-space or blackboard namespace are detected** (2026-12-26, #1176): logged with
+  both node ids and the one to keep, and counted in `TupleSpace::rivals`, `Blackboard::rivals` and the tuple overview. **They still do not
+  become one**; `docs/operations/companions.md` says what an operator does. New in the core: `election::{settle,
+  FirstLook, RivalWatch, RivalStats}`.
 - **The signing envelope** (2026-12-26): one form for a signature, whose signed bytes name the kind of record, the fleet
   and the key, with a registry of the kinds (`mycelium::sig`, [`docs/reference/signatures.md`](docs/reference/signatures.md)).
   An application signs its own data in it with `GossipAgent::sign_app` and checks it with `sig::verify_app`. **No record of
@@ -83,10 +83,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **An `Auto` tuple space or blackboard no longer elects itself on a view that is still changing, or before it has heard
-  any peer it was given** (2026-12-26, #1176), for at most twice the settle, or the settle and twice the reconnect backoff
-  if longer. A node restarted under its old address used to elect itself beside a living primary.
-- **A promoted mirror no longer issues the ids of a primary that is still alive** (2026-12-26, #1176). Both went on from one
-  fence and gave one id to two items.
+  any peer it was given** (2026-12-26, #1176), for at most twice the settle, which with
+  bootstrap peers is now at least twice the reconnect backoff. A node restarted under its old address used to elect itself beside a living primary.
+- **A promoted mirror, or a primary reopened from a log, no longer issues ids another primary may be issuing** (2026-12-26,
+  #1176). Two went on from one fence and gave one id to two items; an ack of one then removed the other from a mirror of both.
 - **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
   never started wrote nothing, and its receipt named the disk. A KV write's receipt there is `Failed` too, where it said
   `NotConfigured`, and a required-sync write is refused for its true reason (§263).

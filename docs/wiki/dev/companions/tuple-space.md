@@ -71,9 +71,11 @@ Design: `docs/plans/mycelium-tuple-space.md`. Key facts:
   restart, and a replicated `Ack` lost to a running mirror with no restart — a re-drain fires
   only on `mirror_gap`) are not built.
 - **Two primaries do not become one** (#1176, open). What there is (2026-12-26), in both companions, the rules pure in
-  `src/election.rs`: `FirstLook` (elect on a view that held still, after a foreign `cap/` write *since the candidacy
-  began*, both under one bound) and `RivalWatch` (another primary on two looks in a row is one episode, logged and
-  counted). A promotion jumps the id fence, `leave_the_old_primarys_ids`: the old primary may be alive and issuing from it.
+  `src/election.rs`: `FirstLook` (after `settle`, elect on a view that held still, after a foreign `cap/` write *since the
+  candidacy began*, both under one bound) and `RivalWatch` (another primary counts once its advertisement is written again
+  after it was first seen: a dead one's lingers three refreshes). Every primary with a past, promoted or reopened from a
+  log, jumps the id fence (`leave_the_old_primarys_ids`): from one fence two primaries give one id to two items, and a
+  shared mirror drops the one when the other is acked. `src/two_primaries_tests.rs` performs the runbook's recovery.
 - **Discovery-wait is symmetric across the API** (#162, Run 41's API finding): every pipeline
   op (`put`/`put_keyed`/`take`/`take_by_key`/`complete`/`complete_keyed`/`ack`) resolves the
   primary via the bounded blocking path (3× `cap_refresh`) — `BackpressureMode::Raise` means

@@ -58,9 +58,9 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
 - **An item's id is not reissued, under one assumption** (ER3). A space with no id history — transient, or a WAL that is
   missing or empty — starts its ids at the wall clock (ms × 1024) plus a discriminator below 1 024, so a restarted space does not reuse the ids of its
   previous life, which [destination commit](destination-commit.md) keys effects on; a WAL with history fences at its
-  highest id + 1 and needs no clock. **The limit:** two fresh starts of one namespace whose clocks read within
+  highest id + 1, and a primary that serves from one starts further on (below). **The limit:** two fresh starts of one namespace whose clocks read within
   *N*/1024 ms of each other (*N* the ids the earlier one issued, plus up to 1 023 for the discriminators) can overlap —
-  a clock stepped back, or a device with no real-time clock booting at a repeatable time; two primaries of one namespace started in the same millisecond start at different ids (1 in 1 024 at the same one), and their ids overlap once either has issued as many as their discriminators are apart — under 1 024, about 341 on average; a reissued id then needs that double start and a healed split-brain, and is a stated limit, not fixed (ER3-F1, decided 2026-11-28); in one process the bump is 1 024 per store, so a store that issued
+  a clock stepped back, or a device with no real-time clock booting at a repeatable time; two primaries of one namespace started in the same millisecond start at different ids (1 in 1 024 at the same one), and their ids overlap once either has issued as many as their discriminators are apart — under 1 024, about 341 on average; that needs two fresh starts at once, and no healed split: both serve, and one id then names two of their items; in one process the bump is 1 024 per store, so a store that issued
   more than 1 024 ids and is recreated within milliseconds can overlap, and *N* stores created in one process put the
   last base about *N* ms ahead of the clock. Ids stay below 2^53: a record naming an id with no next id below 2^53 is refused and
   counted, and a store whose counter reaches that edge refuses to issue (`TupleError::IdSpaceExhausted`) rather than
@@ -77,11 +77,14 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
   mirror re-drains the primary only after a record of its own was refused (`mirror_gap`), so it keeps the item queued
   ([the ledger row](../operations/what-is-proven.md#board-failover-retires-acked)).
 - **Not built: two primaries of one namespace do not become one.** Nodes that elected, or promoted, without seeing each
-  other both serve, each with items the other does not hold, until an operator empties one and restarts it. Each primary
-  detects the other within two `cap_refresh`, logs it once, and counts it (`TupleSpace::rivals`). The first election waits
-  for a view that holds still, and for a peer to be heard, up to a bound, which makes this rarer. A promoted mirror starts
-  its ids at least 2^20 past the last one it knew, so it does not issue those of a primary that is still alive (up to that
-  many of them, where the old primary's clock is ahead). [What to do](../operations/companions.md#two-primaries-of-one-namespace).
+  other both serve, each with items the other does not hold, until an operator moves the work of one and restarts it. Each
+  primary detects the other once it sees it alive, logs it and counts it (`TupleSpace::rivals`). The first election waits for a
+  view that holds still, and for a peer to be heard, up to a bound, which makes this rarer.
+  [What to do](../operations/companions.md#two-primaries-of-one-namespace).
+- **A new primary does not go on from ids another may be issuing.** A promoted mirror, and a primary reopened from a log,
+  start at least 2^20 past the last id they know, or at the clock's base if that is higher. **The limits:** another primary
+  that issues more than those 2^20 ids, with a clock ahead of this one's, reaches them; and two that start at the same moment
+  from copies of one log, each a random step on, meet with a chance of about *n* / 2^25 once each has issued *n*.
 - **Evidence:** the ledger row
   [a failed WAL append is never followed by an acknowledged one](../operations/what-is-proven.md#failed-wal-append-never-followed-acknowledged),
   both companions' WALs included.

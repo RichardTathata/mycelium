@@ -59,8 +59,8 @@ and `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion`, in the 
   last ~1 s at a clean shutdown, which does not fsync the WAL ([companions § mycelium-blackboard](../operations/companions.md#mycelium-blackboard--shared-fact-pool)).
 - **A fact's id is not reissued, under one assumption** (ER3): a board with no id history (transient, or a missing or
   empty WAL) starts its ids at the wall clock (ms × 1024) plus a discriminator below 1 024, a WAL with history at its
-  highest id + 1. **The limit**, as for the [tuple space](tuple-space.md): fresh starts within *N*/1024 ms of each
-  other can overlap (*N* plus up to 1 023 for the discriminators), two primaries of one namespace started in the same millisecond start at different ids (1 in 1 024 at the same one), and their ids overlap once either has issued as many as their discriminators are apart — under 1 024, about 341 on average; a reissued id then needs that double start and a healed split-brain, and is a stated limit, not fixed (ER3-F1, decided 2026-11-28), the in-process bump
+  highest id + 1, and a primary that serves from one starts further on (below). **The limit**, as for the [tuple space](tuple-space.md): fresh starts within *N*/1024 ms of each
+  other can overlap (*N* plus up to 1 023 for the discriminators), two primaries of one namespace started in the same millisecond start at different ids (1 in 1 024 at the same one), and their ids overlap once either has issued as many as their discriminators are apart — under 1 024, about 341 on average; that needs two fresh starts at once, and no healed split: both serve, and one id then names two of their facts, the in-process bump
   is 1 024 per board, and *N* boards created in one process put the last base about *N* ms ahead of the clock
   ([the ledger row](../operations/what-is-proven.md#fresh-id-space-not-reissued)). A replicated record naming an id with
   no next id below 2^53 is refused and counted, never wrapped, and a board whose counter reaches that edge refuses to
@@ -96,11 +96,14 @@ and `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion`, in the 
   promotion in that window does not see; and unvouched facts on a returning node, kept by design (at-least-once)
   ([the ledger row](../operations/what-is-proven.md#board-failover-retires-acked)).
 - **Not built: two primaries of one namespace do not become one.** Nodes that elected, or promoted, without seeing each
-  other both serve, each with facts the other does not hold, until an operator empties one and restarts it. Each primary
-  detects the other within two `cap_refresh`, logs it once, and counts it (`Blackboard::rivals`). The first election waits
-  for a view that holds still, and for a peer to be heard, up to a bound, which makes this rarer. A promoted mirror starts
-  its ids at least 2^20 past the last one it knew, so it does not issue those of a primary that is still alive (up to that
-  many of them, where the old primary's clock is ahead). [What to do](../operations/companions.md#two-primaries-of-one-namespace).
+  other both serve, each with facts the other does not hold, until an operator moves the work of one and restarts it. Each
+  primary detects the other once it sees it alive, logs it and counts it (`Blackboard::rivals`). The first election waits for a
+  view that holds still, and for a peer to be heard, up to a bound, which makes this rarer.
+  [What to do](../operations/companions.md#two-primaries-of-one-namespace).
+- **A new primary does not go on from ids another may be issuing.** A promoted mirror, and a primary reopened from a log,
+  start at least 2^20 past the last id they know, or at the clock's base if that is higher. **The limits:** another primary
+  that issues more than those 2^20 ids, with a clock ahead of this one's, reaches them; and two that start at the same moment
+  from copies of one log, each a random step on, meet with a chance of about *n* / 2^25 once each has issued *n*.
 - **Evidence:** the ledger row
   [a failed WAL append is never followed by an acknowledged one](../operations/what-is-proven.md#failed-wal-append-never-followed-acknowledged),
   both companions' WALs included.

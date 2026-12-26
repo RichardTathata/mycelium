@@ -46,31 +46,47 @@ curators do converge, by their own sentinel, below.)
 
 **How it happens.** Two `Auto` nodes elect before they have seen each other — a slow start, a cold cluster, a partition —
 or a secondary promotes because it cannot *see* a primary that is alive. Each then serves its own items. A caller on
-either node uses that node's; every other caller uses the primary whose node id sorts first. Nothing is lost while both
-live, but work posted to one is invisible at the other.
+either node uses that node's. Every other caller uses the primary whose node id comes first **as text**:
+`10.0.0.10:7100` before `10.0.0.9:7100`. Nothing is lost while both live, but work given to one is invisible at the other.
 
-**What makes it rarer.** A candidate elects only after the settle (2 × `cap_refresh`, at least 2 s), once the candidates it
-sees held still for a `cap_refresh`. One that was given bootstrap peers also waits until another node's advertisement has
-reached it: a node restarted under its old address is sent nothing until its peers dial it again. Both waits end at twice
-the settle, or 2 × `reconnect_backoff_secs` past it if that is later: 40 s at the defaults. Where one node must be the
-primary, say so: one `Primary`, the others `Secondary`.
+**What makes it rarer.** A candidate elects only after its settle: 2 × `cap_refresh`, at least 2 s, and with bootstrap peers
+at least 2 × `reconnect_backoff_secs` (the live value, where the timing governor changes it). By then the candidates it sees
+must have held still for a `cap_refresh` and, with bootstrap peers, another node's advertisement must have reached it.
+These two waits end at twice the settle: 20 s and 40 s at the defaults, for each node from its own start. A node whose peers
+answer but advertise nothing waits the whole time, like one whose peers do not answer.
 
-**How you see it.** Each primary looks for another every `cap_refresh`, and on the second look in a row logs one error for
-the whole episode, naming both nodes. `TupleSpace::rivals()` and `Blackboard::rivals()` give `rivals`, the other primaries
-it sees now, and `detected`, how often it began to. The tuple space also publishes them, from the first episode on, as
-`sys/tuple/{node}/{ns}/rivals/now` and `…/detected`, and in `GET /gateway/tuple/overview`. **Alert on `rivals` above 0.**
+Two primaries still arise where a node cannot see another for longer than that: a partition; a slower start; or **a peer
+whose reconnect backoff is longer than this node's**, since a node waits by its own. Keep `reconnect_backoff_secs` the same
+on every node. Where one node must be the primary, say so: one `Primary`, the others `Secondary`.
 
-**What to do.**
+**How you see it.** Each primary looks for another every `cap_refresh`. One counts when its advertisement is refreshed after
+it was first seen, so the last advertisement of a node that died does not. The primary then logs an error that names both
+nodes and the one to keep, and another if a different primary appears. `TupleSpace::rivals()` and `Blackboard::rivals()`
+give `rivals`, the other primaries it sees now, and `detected`, how often it began to see any; a link that comes and goes
+makes one split several. The tuple space also publishes them, once there is something to report, as
+`sys/tuple/{node}/{ns}/rivals/now` and `…/detected`, and in `GET /gateway/tuple/overview`; they go when that node stops or
+starts again. **Alert on `rivals` above 0.**
 
-1. Pick the primary to keep: the one whose node id sorts first, since remote callers already use it.
-2. Stop sending new work through the other node.
-3. Empty the other **through its own node** (its handle, or its gateway), where calls are served from its own store: take
-   or claim, and ack, until `depth()` shows nothing queued and nothing in flight.
-4. Restart it. An `Auto` node then finds the primary and becomes its mirror. If both were configured `Primary`, make one
-   `Secondary` first.
+**What to do.** Steps 2 and 3 move the work; an item that is only acked is gone.
 
-Restarting before step 3 is done strands work: with `persist: false` it is gone; with a log it is held by a mirror, which
-serves it only if it is promoted later.
+1. Keep the primary the log names, the first by text: remote callers already use it.
+2. Stop giving new work to the other node.
+3. Through the **other** node (its handle, or its gateway), where calls are served from its own store, take or claim each
+   item. Then either do its work, or put it again **through the kept primary's node**, with the same stage and key, or the
+   same attributes. **Only then ack it on the other node.** If the kept one refuses it (`Backpressure`), do not ack: retry.
+   Go on until `depth()` on the other node shows nothing queued **and nothing in flight**. An item a remote worker took
+   stays in flight until the worker finishes it or its deadline passes (`worker_timeout_secs`, `claim_timeout_secs`: 300 s
+   by default), and is then queued again.
+4. Restart the other node. An `Auto` node finds the primary and becomes its mirror. If both were configured `Primary`, make
+   it `Secondary` first.
+
+- **An item put again has a new id.** An effect recorded under the old one
+  ([destination commit](../features/destination-commit.md)) does not recognise it, so move only items whose work has not
+  begun. If you stop between the put and the ack, both nodes hold the item.
+- **Facts that are only read** have to be moved too: claim each on the other node, post it on the kept one, ack it. Nobody
+  finds them on the kept primary otherwise.
+- **Restarting before step 3 is done strands work.** With `persist: false` it is gone. With a log it is held by a mirror,
+  which serves it only if it is promoted later.
 
 ## mycelium-tuple-space — staged pull pipelines
 
