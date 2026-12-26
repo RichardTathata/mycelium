@@ -587,6 +587,8 @@ impl ConsensusHandle {
     /// Coarse-grained by design (a consensus round per acquire, ~1 s to let the commit converge) —
     /// suited to leader election, shard/config ownership, not high-rate fine-grained locking.
     ///
+    /// One try. While others try for the same free lock it lets the one that is ahead finish, for at most 1 s in all.
+    ///
     /// Returns [`ConsistencyError::Superseded`] if another holder won the lock (or a live lease is
     /// held elsewhere). #164: the pre-2026-07-10 implementation returned on the *local* optimistic
     /// commit (no mutual exclusion under a race) and its release tombstoned the wrong key (locks
@@ -597,7 +599,7 @@ impl ConsensusHandle {
         name: &str,
         ttl:  Duration,
     ) -> Result<LockGuard, ConsistencyError> {
-        self.acquire(name, &self.lock_value(), ttl, Duration::ZERO).await.map_err(|refused| refused.error)
+        self.acquire(name, &self.lock_value(), ttl, crate::consensus::SINGLE_TRY_RIVAL_WAIT).await.map_err(|refused| refused.error)
     }
 
     /// A lock acquire's value, `{holder}:{nonce}` (#164). Expiry is the consensus commit-*lease*, not a JSON
@@ -608,8 +610,8 @@ impl ConsensusHandle {
         Bytes::from(format!("{}:{:016x}", self.ctx.node_id, lock_nonce()).into_bytes())
     }
 
-    /// One try for the lock `name` with `value` ([`lock_value`](Self::lock_value)), which waits at most `decision_wait`
-    /// for a rival's decision once its ballots are spent (`ConsensusConfig::decision_wait`). A caller that tries again
+    /// One try for the lock `name` with `value` ([`lock_value`](Self::lock_value)), which waits at most `rival_wait`
+    /// for other acquirers (`ConsensusConfig::rival_wait`). A caller that tries again
     /// for the same acquire passes the same value: a rival may still commit an earlier try's envelope, and the next try
     /// then renews its own lock instead of waiting out its own lease as a stranger's.
     pub(crate) async fn acquire(
@@ -617,12 +619,12 @@ impl ConsensusHandle {
         name:          &str,
         value:         &Bytes,
         ttl:           Duration,
-        decision_wait: Duration,
+        rival_wait: Duration,
     ) -> Result<LockGuard, NotAcquired> {
         let slot = format!("lock/{name}");
         let value = value.clone();
         let cfg = ConsensusConfig {
-            decision_wait,
+            rival_wait,
             // Rounded **up** (review D4): the lease must not end before the holder's monotonic
             // deadline (`started + ttl`), which a 1.9 s TTL leased as 1 s did by ~0.9 s.
             committed_lease_secs: Some(lease_secs_ceil(ttl)),

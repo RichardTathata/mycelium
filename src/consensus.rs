@@ -88,12 +88,11 @@ pub struct ConsensusConfig {
     pub phase1_timeout: Duration,
     /// Maximum number of ballot attempts before returning [`ConsensusResult::Timeout`].
     pub max_ballots:    u32,
-    /// How long a proposal whose ballots are spent waits for the slot's decision when its last ballot was refused in
-    /// the prepare phase or at its own acceptor: another proposer is ahead, and its commit is usually a moment away.
-    /// Never longer than `phase1_timeout`, and never when the last ballot ended any other way. A caller with a deadline
-    /// of its own sets what is left of it; with [`Duration::ZERO`] the slot is read once and not waited for (the locks'
-    /// single try does this). Default: `Duration::MAX`, so `phase1_timeout` is the bound.
-    pub decision_wait: Duration,
+    /// How long, counted from the call, this proposal may spend waiting for **other proposers**: standing back between
+    /// ballots while one it lost to finishes, and, once its own are spent, waiting to hear what one decided. Each wait has
+    /// a bound of its own too: 500 ms between two ballots, `phase1_timeout` after the last. It does not bound the ballots.
+    /// A caller with a deadline sets what is left of it; [`Duration::ZERO`] waits for nobody. Default: `Duration::MAX`.
+    pub rival_wait: Duration,
     /// Maximum random sleep (ms) before each ballot retry. Breaks lock-step livelock
     /// when two proposers increment their ballots in unison and repeatedly Nack each
     /// other. Two proposers sleeping for independent durations in `[0, N)` ms will
@@ -190,7 +189,7 @@ impl Default for ConsensusConfig {
             quorum_size:             0,
             phase1_timeout:          Duration::from_secs(5),
             max_ballots:             3,
-            decision_wait:           Duration::MAX,
+            rival_wait:              Duration::MAX,
             ballot_retry_jitter_ms:  50,
             count_opaque_as_absent:  false,
             abstain_when_opaque:     false,
@@ -248,7 +247,7 @@ pub enum ConsensusResult {
     ///
     /// The slot is read before this is answered, so a decision this node holds by then is reported as `Committed` (this
     /// proposal's own, adopted and committed by another proposer), [`AlreadyDecided`](Self::AlreadyDecided) or
-    /// [`Superseded`](Self::Superseded). How long it waits for one is [`ConsensusConfig::decision_wait`].
+    /// [`Superseded`](Self::Superseded). How long it waits for one is [`ConsensusConfig::rival_wait`].
     Timeout {
         slot:          Arc<str>,
         ballots_tried: u32,
@@ -1785,13 +1784,12 @@ impl ConsensusEngine {
         opaque_recompute:  Option<OpaqueRecompute>,
     ) -> Proposed {
         let asked = value.clone();
-        let wait = config.decision_wait.min(config.phase1_timeout);
-        let mut end = Ending::default();
+        let (mut end, last_wait) = (Ending::new(config.rival_wait), config.phase1_timeout);
         let proposed = own_or_superseded(
             self.propose_inner(scope, slot, value, quorum_size, config, opaque_recompute, None, &mut end).await,
             &asked,
         );
-        self.settle(proposed, &end, wait).await
+        self.settle(proposed, &end, last_wait).await
     }
 
     /// [`propose_receipt`](Self::propose_receipt), answering with the outcome alone.
@@ -1819,7 +1817,7 @@ impl ConsensusEngine {
         &self, group: &str, predecessor: &str, slot: &Arc<str>, envelope: Bytes, quorum: usize, above: u64,
     ) -> ConsensusResult {
         let asked = envelope.clone();
-        let mut end = Ending::default();
+        let mut end = Ending::new(Duration::MAX);
         let proposed = self.propose_inner(
             SignalScope::Group(Arc::from(group)), Arc::clone(slot), envelope, quorum,
             crate::agent::electorate::decision_config(), None, Some((predecessor, above)), &mut end,
@@ -1972,6 +1970,7 @@ impl ConsensusEngine {
             _                     => None,
         };
 
+        let mut rivals = Rivals::listen(&self.task_ctx);
         for _attempt in 0..config.max_ballots {
             // Re-checked per ballot: a slot withheld while this proposal ran ends it here, before its own promise.
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
@@ -2051,6 +2050,7 @@ impl ConsensusEngine {
                 Phase1::Closed => return Err(gate_refused(slot, tag.as_ref())),
             };
             if let Some(floor) = retry_floor {
+                if last == LastAttempt::Contended && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, floor), &mut rivals, end).await; }
                 ballot_retry_pause(config.ballot_retry_jitter_ms).await;
                 let Some(next) = next_ballot(floor.max(self.read_ballot(&ballot_key)).max(ballot)) else {
                     return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_size));
@@ -2102,6 +2102,7 @@ impl ConsensusEngine {
                 // Already committed to a different value at this ballot. Cannot win here; move up
                 // rather than emit a proposal we are not entitled to support.
                 last = LastAttempt::Contended;
+                if _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, ballot), &mut rivals, end).await; }
                 let Some(next) = next_ballot(ballot.max(self.read_ballot(&ballot_key))) else {
                     return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_size));
                 };
@@ -2193,7 +2194,7 @@ impl ConsensusEngine {
                 BallotOutcome::NackHigher(b, reported) => {
                     // Refused at this ballot: another proposer is ahead — contention, however few
                     // votes had arrived (the review of #579).
-                    last = LastAttempt::Outrun;
+                    last = LastAttempt::Contended;
                     nack_ballot = b;
                     // **Accepted-value preservation.** An acceptor that refused us reported what
                     // it already holds; the next ballot must carry *that* value, not ours. Without
@@ -2229,6 +2230,7 @@ impl ConsensusEngine {
                     }
             }
 
+            if nack_ballot > 0 && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, nack_ballot), &mut rivals, end).await; }
             ballot_retry_pause(config.ballot_retry_jitter_ms).await;
             let Some(next) = next_ballot(nack_ballot.max(self.read_ballot(&ballot_key)).max(ballot)) else {
                 return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_size));
@@ -2261,13 +2263,46 @@ impl ConsensusEngine {
         })
     }
 
+    /// **Stand back for the proposer this one lost a ballot to** (#882): wait before drawing the next ballot, because
+    /// drawing it at once pre-empts a rival that is about to win, which then does the same back, until nobody has a ballot
+    /// left. It lasts while [`rival_ahead`](Self::rival_ahead) and no decision is seen here, at most [`STAND_BACK_MAX`],
+    /// and no longer than the caller has left. `lost` is the ballot that was refused, and the one the refusal named.
+    ///
+    /// **It moves only the moment a proposer draws its next ballot.** No promise, no acceptance and no vote depends on it,
+    /// so what can be decided is what could be without it. Proposers that hear each other are in one order, by ballot and
+    /// then by node, so one of them is ahead of all and does not wait; and one whose rival died goes on when the bound ends.
+    async fn stand_back(&self, slot: &str, lost: (u64, u64), rivals: &mut Rivals, end: &Ending) {
+        let since = mycelium_core::sim_seam::mono_instant();
+        while self.live_digest(slot).is_none() && self.rival_ahead(slot, lost, rivals) {
+            let left = STAND_BACK_MAX.saturating_sub(mycelium_core::sim_seam::mono_elapsed(&since)).min(end.left());
+            if left.is_zero() { return; }
+            mycelium_core::sim_seam::sleep_ms("consensus/stand-back", STAND_BACK_POLL_MS.min(left.as_millis().max(1) as u64)).await;
+        }
+    }
+
+    /// Whether another proposer is ahead of this node's ballot `lost.0` for `slot`, which a refusal naming `lost.1` ended:
+    ///
+    /// - this node's own acceptor is promised to it, and the promise is still good: one at or below the slot's floor is
+    ///   over, its ballot decided and that decision ended;
+    /// - or that acceptor has not heard the ballot that refused this one, whose prepare is then on its way;
+    /// - or its prepare was heard here at a higher ballot, or at the same one from a node that sorts higher. Proposers that
+    ///   start together draw the same ballot; each one's own acceptor is then promised to itself and refuses the others, and
+    ///   without this none would let another by.
+    fn rival_ahead(&self, slot: &str, lost: (u64, u64), rivals: &mut Rivals) -> bool {
+        let me = self.task_ctx.node_id.id_hash();
+        rivals.hear(self, slot);
+        if rivals.highest > (lost.0, me) { return true; }
+        let Some((promised, to)) = self.task_ctx.consensus_accepted.pin().get(slot).map(|a| (a.promised, a.promised_to)) else { return true };
+        promised < lost.1 || (promised > self.floor(slot) && to.is_some_and(|to| to != me && to != FLOOR_SENTINEL))
+    }
+
     /// **What the slot says once a proposal has not committed** (#877, #882). Every proposal of a caller's value ends here;
     /// a carry ballot does not.
     ///
     /// A proposal that spent its ballots used to answer `Timeout` without looking, though a rival may have decided the
     /// slot meanwhile, for the caller's own value too: a rival's phase 1 adopts what this node accepted. So the slot is
-    /// read now, and when the last ballot was refused in the prepare phase or at this node's own acceptor, for up to
-    /// `wait` more, until it shows a live decision:
+    /// read now, and when the last ballot was refused, for up to `wait` more and no longer than the caller has
+    /// (`ConsensusConfig::rival_wait`), until it shows a live decision:
     ///
     /// - **this proposal's own envelope**, accepted by this node's own acceptor during this proposal: committed;
     /// - the caller's value in another envelope, or in one this node did not accept: `AlreadyDecided`;
@@ -2284,6 +2319,7 @@ impl ConsensusEngine {
         if let Some(own) = &end.own && (named || end.spent.is_some()) {
             let wait = if matches!(end.spent, Some((LastAttempt::Contended, _))) { wait } else { Duration::ZERO };
             let since = mycelium_core::sim_seam::mono_instant();
+            let wait = wait.min(end.left());
             loop {
                 if let Some(found) = self.decided_meanwhile(own, end.claimed).await { return found; }
                 let left = wait.saturating_sub(mycelium_core::sim_seam::mono_elapsed(&since));
@@ -2293,7 +2329,7 @@ impl ConsensusEngine {
         }
         if matches!(refused, ConsensusResult::Timeout { .. }) {
             end.count_timeout();
-            if let (Some(own), Some((LastAttempt::Contended | LastAttempt::Outrun, _))) = (&end.own, end.spent) {
+            if let (Some(own), Some((LastAttempt::Contended, _))) = (&end.own, end.spent) {
                 note_contended(&self.task_ctx, own);
             }
         }
@@ -3617,10 +3653,9 @@ impl ConsensusEngine {
         config: ConsensusConfig,
     ) -> Proposed {
         let asked = value.clone();
-        let wait = config.decision_wait.min(config.phase1_timeout);
-        let mut end = Ending::default();
+        let (mut end, last_wait) = (Ending::new(config.rival_wait), config.phase1_timeout);
         let proposed = own_or_superseded(self.cross_propose_inner(slot, value, groups, config, &mut end).await, &asked);
-        self.settle(proposed, &end, wait).await
+        self.settle(proposed, &end, last_wait).await
     }
 
     async fn cross_propose_inner(
@@ -3724,6 +3759,7 @@ impl ConsensusEngine {
         let own_bytes = value.clone();
         let mut last = LastAttempt::None;
 
+        let mut rivals = Rivals::listen(&self.task_ctx);
         for _attempt in 0..config.max_ballots {
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
                 return Err(crate::agent::acceptor_guard::withheld_timeout(slot, _attempt, quorum_required));
@@ -3767,6 +3803,7 @@ impl ConsensusEngine {
                 Phase1::Closed => return Err(gate_refused(slot, None)),
             };
             if let Some(floor) = retry_floor {
+                if last == LastAttempt::Contended && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, floor), &mut rivals, end).await; }
                 ballot_retry_pause(config.ballot_retry_jitter_ms).await;
                 let Some(next) = next_ballot(floor.max(self.read_ballot(&ballot_key)).max(ballot)) else {
                     return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_required));
@@ -3787,6 +3824,7 @@ impl ConsensusEngine {
             let floor = self.floor(&slot);
             if !claim_envelope_in(&self.task_ctx.consensus_accepted, &slot, ballot, &value, self.task_ctx.node_id.id_hash(), floor, self.made_in(None)) {
                 last = LastAttempt::Contended;
+                if _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, ballot), &mut rivals, end).await; }
                 let Some(next) = next_ballot(ballot.max(self.read_ballot(&ballot_key))) else {
                     return Err(self.ballots_exhausted(slot, _attempt + 1, quorum_required));
                 };
@@ -3867,7 +3905,7 @@ impl ConsensusEngine {
                                 slot: s, seen_ballot, accepted_ballot, accepted, accepted_is_envelope,
                             }) if s == slot && seen_ballot >= ballot => {
                                 nack_ballot = seen_ballot;
-                                last = LastAttempt::Outrun;
+                                last = LastAttempt::Contended;
                                 if let Some(v) = accepted
                                     && accepted_ballot >= learned.as_ref().map(|(b, _, _)| *b).unwrap_or(0) {
                                         learned = Some((accepted_ballot, v, accepted_is_envelope));
@@ -3877,7 +3915,7 @@ impl ConsensusEngine {
                             Some(ConsensusMsg::Nack { slot: s, seen_ballot })
                                 if s == slot && seen_ballot >= ballot => {
                                 nack_ballot = seen_ballot;
-                                last = LastAttempt::Outrun;
+                                last = LastAttempt::Contended;
                                 break 'collect;
                             }
                             _ => {}
@@ -3892,6 +3930,7 @@ impl ConsensusEngine {
                     return Err(live_decision_refusal(slot, &existing, &carry.own.value_digest, ballot));
                 }
 
+            if nack_ballot > 0 && _attempt + 1 < config.max_ballots { self.stand_back(&slot, (ballot, nack_ballot), &mut rivals, end).await; }
             ballot_retry_pause(config.ballot_retry_jitter_ms).await;
             // Adopt before retrying: a value an acceptor already holds outranks ours.
             if let Some((ab, v, is_env)) = learned.take()
@@ -4532,19 +4571,19 @@ enum LastAttempt {
     Prepare { others: usize },
     /// A quorum promised, but its highest acceptance is known only by digest and is not this value.
     Blocked,
-    /// An acceptor had promised this ballot or a higher one to someone else before this one could be proposed, or this
-    /// node's own acceptor refused the claim — another proposer is ahead.
+    /// An acceptor had promised this ballot or a higher one to someone else, whichever phase it said so in, or this node's
+    /// own acceptor refused the claim — another proposer is ahead.
     Contended,
-    /// The proposal was refused while votes were collected: another proposer took a higher ballot meanwhile.
-    Outrun,
     /// The voting phase ran; the timeout's count of other voters decides.
     Vote,
 }
 
 /// What a proposal's ballot loop leaves for [`ConsensusEngine::settle`]: enough to tell this proposal's decision from any
-/// other in the slot, and how its last ballot ended.
-#[derive(Default)]
+/// other in the slot, how its last ballot ended, and what it may still spend on waiting for others.
 struct Ending {
+    /// When the call began, and how long after it the proposal may still wait for a rival (`ConsensusConfig::rival_wait`).
+    began:   std::time::Instant,
+    may:     Duration,
     /// The envelope this proposal built for the caller's value; `None` when it was refused before its first ballot.
     own:     Option<crate::consensus_life::Envelope>,
     /// Whether this node's own acceptor accepted that envelope during this proposal. Local evidence, which no record a
@@ -4555,6 +4594,13 @@ struct Ending {
 }
 
 impl Ending {
+    fn new(may: Duration) -> Self {
+        Self { began: mycelium_core::sim_seam::mono_instant(), may, own: None, claimed: false, spent: None }
+    }
+
+    /// What is left of the time this proposal may wait for others.
+    fn left(&self) -> Duration { self.may.saturating_sub(mycelium_core::sim_seam::mono_elapsed(&self.began)) }
+
     /// Count a proposal that ran out of ballots, by why ([`timeout_reason`]). Nothing for one that ended earlier: its
     /// own exit counted it.
     fn count_timeout(&self) {
@@ -4578,7 +4624,7 @@ fn timeout_reason(last: LastAttempt, others: usize) -> &'static str {
         LastAttempt::Prepare { others: 0 } | LastAttempt::None => "no_voters",
         LastAttempt::Prepare { .. } => "promise_short",
         LastAttempt::Blocked => "blocked",
-        LastAttempt::Contended | LastAttempt::Outrun => "contended",
+        LastAttempt::Contended => "contended",
         LastAttempt::Vote if others == 0 => "no_voters",
         LastAttempt::Vote => "quorum_short",
     }
@@ -4636,6 +4682,44 @@ impl CrossState {
         }
     }
 }
+
+/// The other proposers a proposal hears of while it runs, from the prepares they send: read only once it has lost a ballot.
+/// A tap, so it bears no load of this node's; what it loses when full costs a proposer no more than its stand-back.
+struct Rivals {
+    tap:     mpsc::Receiver<Signal>,
+    /// The highest `(ballot, proposer)` heard for the slot.
+    highest: (u64, u64),
+}
+
+impl Rivals {
+    fn listen(ctx: &TaskCtx) -> Self {
+        Self { tap: ctx.signal_handlers.register_tap(Arc::from(consensus_kind::PROPOSE), 64), highest: (0, 0) }
+    }
+
+    fn hear(&mut self, engine: &ConsensusEngine, slot: &str) {
+        while let Ok(sig) = self.tap.try_recv() {
+            // A signature is checked only on a message that names the slot at all.
+            if !sig.payload.windows(slot.len().max(1)).any(|w| w == slot.as_bytes()) { continue; }
+            let Some(
+                ConsensusMsg::PrepareTerm { slot: s, ballot, proposer } | ConsensusMsg::PrepareIn { slot: s, ballot, proposer, .. }
+                | ConsensusMsg::CarryPrepare { slot: s, ballot, proposer, .. } | ConsensusMsg::CarryPrepareTagged { slot: s, ballot, proposer, .. },
+            ) = engine.decode_verify(&sig) else { continue };
+            if &*s == slot && proposer != engine.task_ctx.node_id { self.highest = self.highest.max((ballot, proposer.id_hash())); }
+        }
+    }
+}
+
+/// The longest a proposer stands back between two ballots ([`ConsensusEngine::stand_back`]). It has to outlast the ballot
+/// of the rival it waits for, whose prepare, vote and commit cross the fleet in 0.2 s at the median and under 0.8 s at p95
+/// on a loaded machine: of 240 contended elections, 40 had no leader with 100 ms and 13 with 500 ms, before proposers were
+/// also ordered by the prepares they hear (#882). It is what a rival that died costs, once for each ballot but the last.
+pub(crate) const STAND_BACK_MAX: Duration = Duration::from_millis(500);
+/// How often it looks whether the rival is done.
+const STAND_BACK_POLL_MS: u64 = 10;
+
+/// What a single try for a lock may spend waiting for other acquirers: a stand-back after each ballot but the last, and
+/// no more, so a lock that is free or held costs what it did.
+pub(crate) const SINGLE_TRY_RIVAL_WAIT: Duration = STAND_BACK_MAX.saturating_mul(2);
 
 /// How often [`ConsensusEngine::settle`] reads the slot while it waits.
 const DECISION_POLL_MS: u64 = 25;

@@ -2646,8 +2646,13 @@ on the frame's own receipt*.
   (2 in 168), fully linked with zero drops, and the diagnostics tell its two shapes apart: (a) one node returns
   `Timeout` while the other commits the first node's own envelope, so nobody holds the lock for its TTL (#1116, a
   product defect, built separately); (b) both return `Timeout` with no record for the slot, two proposers drawing
-  ballots from the shared key and pre-empting each other through all three ballots, which waits on the maintainer's
-  decision on a proposer yield (#877/#882) and is *not built*.
+  ballots from the shared key and pre-empting each other through all three ballots, which waited on the maintainer's
+  decision on a proposer yield (#877/#882). **Built 2026-12-27**, on the decision of 2026-12-22 and its extension of
+  2026-12-26: a proposer that loses a ballot stands back for its rival, at most 500 ms; one whose ballots are spent reads
+  the slot, and waits for the decision after any refusal, in the vote as well as before it (the extension). Of 480
+  elections by every member at once, 1 had no leader with three members and 9 with five, where it was 42 and 70 of 120;
+  the lock race of this row's test failed 0 of 640 loaded runs, where it was 6
+  (`members_that_elect_at_once_learn_who_leads`; [the record](../wiki/dev/.log/2026-12-26-contended-proposals.md)).
 - the Strands fleet demo — `IncompleteSession`: `msg/3` was missing when its count arrived, a race in the demo; passed
   on rerun.
 - `a_seat_decided_too_late_for_its_window_is_not_admitted` — failed once, under machine load.

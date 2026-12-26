@@ -303,7 +303,7 @@ pub(super) async fn gw_overlay_lock_acquire(
     );
     let cfg = crate::consensus::ConsensusConfig {
         committed_lease_secs: Some(ttl_secs),
-        decision_wait: std::time::Duration::ZERO, // a single try, as `distributed_lock`
+        rival_wait: crate::consensus::SINGLE_TRY_RIVAL_WAIT, // a single try, as `distributed_lock`
         ..crate::consensus::ConsensusConfig::default()
     };
 

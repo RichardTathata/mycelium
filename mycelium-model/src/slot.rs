@@ -61,6 +61,12 @@ pub struct SlotModel {
     /// every member with a proposal in flight receives (a plain group's, and a large electorate's). That is the
     /// over-approximation CI pins: every run with the flag is one of its runs, and so is every mix of the two addresses.
     pub votes_to_proposer: bool,
+    /// Whether a proposer that lost a ballot **stands back**: it draws no other while its own acceptor is promised to a
+    /// rival and it sees no decision, until it stops waiting (`Action::StopWaiting`; in the engine, 500 ms). The refusal
+    /// that starts it in the engine is not modelled: here every failed ballot does, which waits more often.
+    pub stands_back: bool,
+    /// The planted fault: it never stops waiting.
+    pub stands_back_for_ever: bool,
 }
 
 impl SlotModel {
@@ -71,7 +77,7 @@ impl SlotModel {
         Self {
             members: 3, outsider: true, proposers: 2, calls: 1, max_ballot: 2, lease: 1, skew: 0, margin: 0,
             horizon: 0, release: false, retries: true, whole_ballots: false, count_outside_votes: false,
-            votes_to_proposer: false,
+            votes_to_proposer: false, stands_back: false, stands_back_for_ever: false,
         }
     }
 
@@ -112,7 +118,7 @@ impl SlotModel {
         Self {
             members: 3, outsider: false, proposers: 2, calls: 1, max_ballot: 3, lease: 4, skew: 2, margin: 2,
             horizon: 6, release: true, retries: false, whole_ballots: true, count_outside_votes: false,
-            votes_to_proposer: false,
+            votes_to_proposer: false, stands_back: false, stands_back_for_ever: false,
         }
     }
 
@@ -127,6 +133,25 @@ impl SlotModel {
     pub fn with_votes_to_proposer(mut self) -> Self {
         self.votes_to_proposer = true;
         self
+    }
+
+    /// A proposer that lost a ballot stands back for its rival (`stands_back`; the engine's `stand_back`, #882).
+    pub fn with_standing_back(mut self) -> Self {
+        self.stands_back = true;
+        self
+    }
+
+    /// The planted fault of the stand-back: it has no end but the rival's decision.
+    pub fn with_standing_back_for_ever(mut self) -> Self {
+        self.stands_back_for_ever = true;
+        self.with_standing_back()
+    }
+
+    /// Whether `p` is between two ballots and may not draw the next yet.
+    fn standing_back(&self, s: &SlotState, p: Node) -> bool {
+        let node = &s.nodes[usize::from(p)];
+        self.stands_back && matches!(node.phase, Phase::Between { waited: false, .. })
+            && node.acc.promised_to.is_some_and(|to| to != p) && view(node).live.is_none()
     }
 
     /// The planted fault of the lease area: the lease ended with no margin — which is the engine as it stands
@@ -174,7 +199,7 @@ pub enum Msg {
 pub enum Phase {
     Idle,
     /// Between two ballots of one call.
-    Between { own: Val, current: Val, adopted_from: u64, last: u64 },
+    Between { own: Val, current: Val, adopted_from: u64, last: u64, waited: bool },
     Preparing { own: Val, current: Val, adopted_from: u64, ballot: u64, promisers: Set, reports: Vec<(u64, Val)> },
     Proposing { own: Val, value: Val, adopted_from: u64, ballot: u64, voters: Set },
 }
@@ -207,6 +232,8 @@ pub enum Action {
     Tick(Option<Node>),
     /// A call begins at this ballot.
     Begin(Node, u64),
+    /// The proposer stops standing back, whatever its rival came to.
+    StopWaiting(Node),
     /// The call's next ballot.
     Retry(Node, u64),
     /// The ballot times out.
@@ -327,7 +354,7 @@ impl SlotModel {
 impl SlotModel {
     /// A ballot failed: the call goes on to another, or — a call of one ballot — ends.
     fn failed(&self, own: Val, current: Val, adopted_from: u64, last: u64) -> Phase {
-        if self.retries { Phase::Between { own, current, adopted_from, last } } else { Phase::Idle }
+        if self.retries { Phase::Between { own, current, adopted_from, last, waited: false } } else { Phase::Idle }
     }
 }
 
@@ -375,7 +402,11 @@ impl Model for SlotModel {
                     out.extend((1..=top).map(|b| Action::Begin(p, b))),
                 Phase::Idle => {}
                 Phase::Between { last, .. } => {
-                    out.extend((last + 1..=top).map(|b| Action::Retry(p, b)));
+                    if !self.standing_back(s, p) {
+                        out.extend((last + 1..=top).map(|b| Action::Retry(p, b)));
+                    } else if !self.stands_back_for_ever {
+                        out.push(Action::StopWaiting(p));
+                    }
                     out.push(Action::Return(p));
                 }
                 // A call of one ballot that is this proposer's last ends in nothing a stalled ballot does not.
@@ -423,8 +454,12 @@ impl Model for SlotModel {
                 node.calls += 1;
                 self.start_ballot(&mut s, p, own, own, 0, ballot);
             }
+            Action::StopWaiting(p) => {
+                let Phase::Between { ref mut waited, .. } = s.nodes[usize::from(p)].phase else { return None };
+                *waited = true;
+            }
             Action::Retry(p, ballot) => {
-                let Phase::Between { own, current, adopted_from, last } = s.nodes[usize::from(p)].phase else { return None };
+                let Phase::Between { own, current, adopted_from, last, .. } = s.nodes[usize::from(p)].phase else { return None };
                 if ballot <= last { return None; }
                 self.start_ballot(&mut s, p, own, current, adopted_from, ballot);
             }
@@ -505,7 +540,7 @@ impl Model for SlotModel {
                     Some((at, held)) if at >= adopted_from => (held, at),
                     _ => (value, adopted_from),
                 };
-                node.phase = Phase::Between { own, current, adopted_from, last: ballot };
+                node.phase = Phase::Between { own, current, adopted_from, last: ballot, waited: false };
             }
             Action::Deliver(Msg::Vote { ballot, voter, value, to }, p) => {
                 if to.is_some_and(|to| to != p) { return None; }
@@ -596,6 +631,20 @@ impl Model for SlotModel {
                 decided.iter().any(|(b, v)| decided.iter().any(|(c, w)| b != c && v == w))
             }));
         }
+        if self.stands_back {
+            out.push(Property::<Self>::always(MAY_PROPOSE_AGAIN, |m, s| {
+                (0..m.proposers).all(|p| {
+                    let mut next = Vec::new();
+                    m.actions(s, &mut next);
+                    let last = match s.nodes[usize::from(p)].phase { Phase::Between { last, .. } if last < m.max_ballot => last, _ => return true };
+                    next.iter().any(|a| matches!(a, Action::Retry(q, b) if *q == p && *b > last) || matches!(a, Action::StopWaiting(q) if *q == p))
+                })
+            }));
+            out.push(Property::<Self>::sometimes(WAITED_AND_DECIDED, |_, s| {
+                decisions(s).iter().any(|(b, v)| s.nodes.iter().any(|n| matches!(n.phase, Phase::Between { waited: false, last, .. }
+                    if last < *b && n.acc.promised_to == Some(v.proposer))))
+            }));
+        }
         if self.horizon > self.lease {
             out.push(Property::<Self>::sometimes(REUSED_AFTER_LAPSE, |_, s| {
                 let decided = decisions(s);
@@ -637,6 +686,11 @@ pub const ONE_HOLDER: &str = "no holder is granted while another is inside its o
 /// Invariant: the plan's sentence taken literally, whatever the holder does — no node is granted while another
 /// is inside its own deadline less δ. It is a fact about readers and the skew bound, so no margin can break it.
 pub const GRANT_OUTSIDE_SKEW: &str = "no holder is granted while another is inside its own deadline less the skew bound";
+/// Invariant, for a proposer that stands back: one with a ballot left can always come to draw it, whatever became of the
+/// rival it waits for. The rival may have returned, or its messages may all be lost.
+pub const MAY_PROPOSE_AGAIN: &str = "a proposer that stands back can come to propose again";
+/// Reachability: a rival's ballot decides while a proposer stands back for it.
+pub const WAITED_AND_DECIDED: &str = "a rival decides while a proposer stands back for it";
 /// Reachability: something is decided.
 pub const DECIDED: &str = "a value is decided";
 /// Reachability: a later ballot decides the value an earlier one decided (a proposer adopted it).

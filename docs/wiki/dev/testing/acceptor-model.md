@@ -128,6 +128,17 @@ quorums over different views of a plain group's roster are outside what the mode
 deliver a ballot's votes to its own proposer already and do not read the flag. CI keeps the over-approximation; the
 ledger row says why.
 
+## A proposer that stands back (#882, 2026-12-27)
+
+After a refused ballot a proposer waits before it draws the next, while its own acceptor is promised to a rival, at most
+500 ms (`ConsensusEngine::stand_back`). It moves only when a ballot is drawn, and the model draws ballots at any moment, so
+every schedule with the wait is one of `SlotModel::acceptor`'s, and safety needed no run. What did need one is that nobody
+waits for ever. `SlotModel::with_standing_back` gives `Phase::Between` a wait that ends with the rival's decision or a
+`StopWaiting` step: 9,938,235 states, one value, and `MAY_PROPOSE_AGAIN` everywhere. Its planted twin has no `StopWaiting`:
+a rival is promised a ballot, nothing of it arrives, and the other proposer has a ballot it can never draw, in seven steps.
+The model waits after every failed ballot, the engine after a refused one; the engine also waits for a rival whose prepare
+it heard at the same ballot, which the model does not say. Both waits end the same way. 500 ms is a step here, not a length.
+
 ## What a spent proposal is told (#877, #882, 2026-12-26)
 
 Once its ballots are spent a proposer reads the slot, and may wait for a rival's decision, before it answers its caller

@@ -264,8 +264,9 @@ pub(crate) async fn claim_seat(ctx: &Arc<TaskCtx>, c: &FleetCounter, point: &str
         committed_lease_secs: Some(super::consensus_handle::lease_secs_ceil(lease)),
         phase1_timeout: CLAIM_PHASE_TIMEOUT,
         max_ballots: CLAIM_MAX_BALLOTS,
-        // The lease's margin is derived from the ballots alone, so the slot is read after them and not waited for.
-        decision_wait: std::time::Duration::ZERO,
+        // The lease's margin is derived from the ballots alone, so a claim waits for no other proposer: it reads the slot
+        // once its ballots are spent, and does not stand back between them.
+        rival_wait: std::time::Duration::ZERO,
         ballot_retry_jitter_ms: CLAIM_RETRY_JITTER_MS,
         ..ConsensusConfig::default()
     };

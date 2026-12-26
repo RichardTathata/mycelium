@@ -714,8 +714,8 @@ let slices = agent.consensus().group_trust("workers");
 | Signing | With `tls` feature: all consensus payloads are Ed25519-signed; forged ballots are dropped. Without: trusted-domain only; Byzantine fault tolerance is out of scope |
 
 `quorum_size = 0` uses `floor(N/2) + 1` (simple majority). `phase1_timeout` is tunable via
-`ConsensusConfig`. So is `decision_wait`: how long a proposal whose last ballot lost to another proposer waits to hear
-what that proposer decided, never longer than `phase1_timeout`. Give it what is left of your own deadline; the `max_peers` cap is a `GossipConfig` field.
+`ConsensusConfig`. So is `rival_wait`: how long, in all, a proposal may wait for other proposers. Give it what is left
+of your own deadline; the `max_peers` cap is a `GossipConfig` field.
 
 ---
 
@@ -726,6 +726,19 @@ what that proposer decided, never longer than `phase1_timeout`. Give it what is 
 Mycelium's thesis is **consistency as a service, not a foundation** — the epidemic substrate
 is always fast; stronger guarantees are opt-in per operation. The overlay layer surfaces these
 as first-class APIs without touching the gossip core.
+
+#### When several propose at once
+
+A proposer that loses a ballot to another stands back, for at most half a second, so that the other can finish. One that
+has no ballot left reads the slot, and waits up to `phase1_timeout` (5 s by default) to hear what the other decided. So of
+several callers of `elect_leader` or `consistent_set`, one wins and the rest are told who, or what, did.
+
+`Timeout` (`504` from the gateway) is what is left when nobody was decided in that time. It is rare, and takes about 5 s to
+arrive. It means nobody is known to have won. It does not mean your value lost. **Trying again is right**: for an election
+or a lock nothing else is needed, and for a value of yours, read the slot first. A caller that cannot wait that long sets
+`rival_wait` in `ConsensusConfig`, and then hears `Timeout` more often. `LockService::lock` tries again for you, within its
+`wait`. A single try (`try_lock`, `distributed_lock`, the gateway's lock route) waits for other acquirers at most 1 s in
+all.
 
 #### Consensus KV (`consistent_set` / `consistent_get`)
 

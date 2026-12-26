@@ -134,14 +134,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A commit on a node configured to persist with no log open is `Failed`, not `OnDisk`** (2026-12-25). A node that was
   never started wrote nothing, and its receipt named the disk. A KV write's receipt there is `Failed` too, where it said
   `NotConfigured`, and a required-sync write is refused for its true reason (§263).
-- **Members that contend for one slot are told what was decided, not `Timeout`** (#877, #882). Proposers that pre-empted
-  one another spent their ballots within a fraction of a second and answered `Timeout`, with a decision a moment away or
-  already made, their own value included. A proposal now reads the slot first, and waits for the decision when its last
-  ballot was refused before the vote (`ConsensusConfig::decision_wait`, new; at most `phase1_timeout`). So a `Timeout`
-  after such a ballot can take `phase1_timeout` (5 s by default) longer than it did: a caller with less time sets
-  `decision_wait`. The caller's own
-  proposal, committed by another proposer, is `Committed`. `LockService::lock` tries again after a contended `Timeout`,
-  within its `wait`; `try_lock` does not wait. A proposal that had adopted another's value is no longer told
+- **Members that contend for one slot are told what was decided, not `Timeout`** (#877, #882). Proposers pre-empted one
+  another until none had a ballot left, within a fraction of a second, and answered `Timeout`: in a third of the elections
+  that three members held at once, nobody led. A proposer that loses a ballot now stands back for the one it lost to, at
+  most 500 ms, before it draws the next. One with no ballot left reads the slot, and waits up to `phase1_timeout` for the
+  decision. A `Timeout` that nobody won can so take about 5 s longer than it did, and trying again is right.
+  `ConsensusConfig::rival_wait` (new) bounds both waits for a caller with less time. The caller's own proposal, committed by
+  another proposer, is `Committed`. `LockService::lock` tries again after a contended `Timeout`, within its `wait`; a single
+  try waits for other acquirers at most 1 s. A proposal that had adopted another's value is no longer told
   `AlreadyDecided`, "decided for your value", when that other value wins: it is `Superseded`. With it: a seat claim whose
   own attempt another proposer committed holds the seat (#1125), and `set_capability_authz_via_consensus` applies a policy
   that was decided after it had answered `Timeout`, when it is called again (#1127).

@@ -463,7 +463,7 @@ async fn a_spent_proposal_waits_for_the_rivals_decision_as_long_as_it_may() {
     let (a, b, _la, _lb) = linked_pair().await;
     let propose = |slot: &'static str, wait: Duration| {
         let ca = a.consensus();
-        async move { ca.cluster_propose(slot, Bytes::from_static(b"a"), ConsensusConfig { decision_wait: wait, ..ConsensusConfig::default() }).await }
+        async move { ca.cluster_propose(slot, Bytes::from_static(b"a"), ConsensusConfig { rival_wait: wait, ..ConsensusConfig::default() }).await }
     };
     let left = refuse_claims(&a, "spent/now", 3);
     let t = std::time::Instant::now();

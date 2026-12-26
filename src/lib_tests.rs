@@ -22329,29 +22329,53 @@ async fn a_drop_needs_a_retirement_elsewhere_and_a_forced_drop_that_races_a_reti
     for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
 }
 
-/// **Members that elect a leader at the same moment all learn who leads** (#877; #882's second shape). Three and then five
-/// members call `elect_leader` together, 60 rounds each: nobody is told `Timeout`, and nobody names another leader. Before
-/// the engine read the slot once its ballots were spent, at least one of three was told `Timeout` in 119 of 120 rounds.
-/// Prints how long a call took.
+/// **Members that elect a leader at the same moment learn who leads** (#877; #882's second shape). Three and then five
+/// members call `elect_leader` together, 20 rounds each. Nobody names another leader, and nobody is told `Timeout` in a round
+/// somebody won. A round nobody won is still possible, 9 of 480 with five members when measured, so what is held is a bound: 4 of 40.
+/// Before proposers stood back for one another it was a third of the rounds with three and over half with five.
+/// `MYCELIUM_ELECT_ROUNDS` runs more, to measure.
 #[cfg(feature = "consensus")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "a measurement: cargo test --lib members_that_elect_at_once -- --ignored --nocapture"]
-async fn members_that_elect_at_once_all_learn_who_leads() {
-    let mut timeouts = 0;
-    for members in [3, 5] { timeouts += elect_at_once(members, 60).await; }
-    assert_eq!(timeouts, 0, "rounds in which a member that contended for the slot was told Timeout");
+async fn members_that_elect_at_once_learn_who_leads() {
+    let rounds = std::env::var("MYCELIUM_ELECT_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(20);
+    let (mut told_timeout, mut no_leader) = (0, 0);
+    for members in [3, 5] {
+        let (t, n) = elect_at_once(members, members, rounds, false).await;
+        (told_timeout, no_leader) = (told_timeout + t, no_leader + n);
+    }
+    assert_eq!(told_timeout, no_leader, "a member was told Timeout in a round somebody won");
+    assert!(no_leader * 10 <= rounds * 2, "{no_leader} of {} rounds had no leader", rounds * 2);
 }
 
-/// `rounds` elections by every one of `members` nodes at once; the rounds in which any was told `Timeout`.
+/// **A rival that died after it was promised a ballot delays the next election and does not stop it** (#882). Every member's
+/// acceptor is promised to a node that will never speak again; one member then calls `elect_leader` and leads, after it has
+/// stood back once for the dead node.
 #[cfg(feature = "consensus")]
-async fn elect_at_once(members: usize, rounds: usize) -> usize {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_is_elected_although_a_promised_rival_died() {
+    for members in [3, 5] {
+        assert_eq!(elect_at_once(members, 1, 5, true).await, (0, 0), "{members} members: told Timeout for a rival that had died");
+    }
+}
+
+/// `rounds` elections by the first `callers` of `members` nodes at once — with `dead_rival`, each member's acceptor promised first to a
+/// node that is gone — and the rounds in which any was told `Timeout`, and in which all were.
+#[cfg(feature = "consensus")]
+async fn elect_at_once(members: usize, callers: usize, rounds: usize, dead_rival: bool) -> (usize, usize) {
     let (agents, _l, _serial) = electorate_mesh(members, |_| {}).await;
     let (mut with_timeout, mut with_no_leader, mut took) = (0, 0, Vec::new());
     for round in 0..rounds {
         let group = format!("elect-{round}");
         for n in &agents { n.mesh().join_group(group.as_str()); }
         roster_converges(&agents, &group, &agents.iter().collect::<Vec<_>>()).await;
-        let calls: Vec<_> = agents.iter().map(|a| {
+        if dead_rival {
+            let gone = NodeId::new("127.0.0.1", 15_700).unwrap().id_hash();
+            for n in &agents {
+                let promise = crate::consensus::AcceptorSlot { promised: 5, promised_to: Some(gone), ..Default::default() };
+                n.task_ctx.consensus_accepted.pin().insert(Arc::from(format!("leader/{group}")), promise);
+            }
+        }
+        let calls: Vec<_> = agents.iter().take(callers).map(|a| {
             let (consensus, group) = (a.consensus(), group.clone());
             tokio::spawn(async move { let t = std::time::Instant::now(); (consensus.elect_leader(&group).await, t.elapsed()) })
         }).collect();
@@ -22367,13 +22391,13 @@ async fn elect_at_once(members: usize, rounds: usize) -> usize {
         }
         assert!(leaders.len() <= 1, "round {round}: two leaders: {leaders:?}");
         with_timeout += usize::from(timeouts > 0);
-        with_no_leader += usize::from(timeouts == agents.len());
+        with_no_leader += usize::from(timeouts == callers);
     }
     took.sort_unstable();
-    println!("ELECT {members} members: {with_timeout} of {rounds} rounds had a Timeout, {with_no_leader} no leader; a call took {} ms at the median, {} at p95, {} at most",
-        took[took.len() / 2], took[took.len() * 95 / 100], took[took.len() - 1]);
+    println!("ELECT {callers} of {members} members{}: {with_timeout} of {rounds} rounds had a Timeout, {with_no_leader} no leader; a call took {} ms at the median, {} at p95, {} at most",
+        if dead_rival { ", a promised rival dead" } else { "" }, took[took.len() / 2], took[took.len() * 95 / 100], took[took.len() - 1]);
     for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
-    with_timeout
+    (with_timeout, with_no_leader)
 }
 
 /// **A verified completion stands as proof of the retirement, and the predecessor's records are on the successor's

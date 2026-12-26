@@ -88,14 +88,18 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
 - **A re-proposal of the decided value is `AlreadyDecided`**, not `Superseded` (which means another value won) and
   not `Committed` (no ballot ran); the locks, `consistent_set` and the receipt path read it as they read
   `Superseded` (engineering review ER29).
+- **A proposer that loses a ballot stands back for the one it lost to**, before it draws its next: while that rival
+  is ahead and no decision is seen, for at most 500 ms. Its own acceptor's promise says who is ahead, and between proposers
+  of the same ballot their node ids do. It changes only when a ballot is drawn, never what
+  an acceptor answers. A rival that died costs those 500 ms for each ballot but the last.
 - **A proposal that runs out of ballots reads the slot before it answers `Timeout`.** A live decision of its own
   proposal, which another proposer adopted and committed, is `Committed`; one of the same value from another proposal
-  is `AlreadyDecided`; one of another value is `Superseded`. If its last ballot was refused before the vote, it waits for
-  that decision up to `ConsensusConfig::decision_wait`, and never longer than `phase1_timeout`. The single tries of a lock
-  (`distributed_lock`, `try_lock`, the gateway's lock route) do not wait. `LockService::lock` does, and tries again after
-  a contended `Timeout`, within its own `wait`. An own decision that is over, or that a later one replaced, is never
-  reported as committed. A lease renewal that was not decided is `AlreadyDecided` while the earlier term stands: the
-  value holds, until the earlier term ends.
+  is `AlreadyDecided`; one of another value is `Superseded`. If its last ballot was refused, it waits for that decision up
+  to `phase1_timeout`. `ConsensusConfig::rival_wait` bounds both waits together. The single tries of a lock
+  (`distributed_lock`, `try_lock`, the gateway's lock route) wait at most 1 s in all; a free lock nobody else wants, and one
+  that is held, cost no wait. `LockService::lock` waits, and tries again after a contended `Timeout`, within its own
+  `wait`. An own decision that is over, or that a later one replaced, is never reported as committed. A lease renewal that
+  was not decided is `AlreadyDecided` while the earlier term stands: the value holds, until the earlier term ends.
 - **A lock acquire that did not commit is read against the slot** (#1116): on `Timeout`, `Superseded` or
   `AlreadyDecided`, `distributed_lock` (so `try_lock` and `LockService::lock`) and `POST /gateway/overlay/lock/acquire`
   grant the lock when this node's own acceptor accepted this acquire's envelope and the slot's live decision is that

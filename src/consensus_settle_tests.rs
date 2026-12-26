@@ -32,7 +32,7 @@ fn timeout() -> Proposed {
 
 /// A proposal of `own` whose ballots are spent, the last one refused before it could be proposed.
 fn spent(own: &Envelope, claimed: bool) -> Ending {
-    Ending { own: Some(own.clone()), claimed, spent: Some((LastAttempt::Contended, 1)) }
+    Ending { own: Some(own.clone()), claimed, spent: Some((LastAttempt::Contended, 1)), ..Ending::new(Duration::MAX) }
 }
 
 /// **"Committed" is this proposal's own live decision, and no other.** Each case plants what the slot holds when a
@@ -82,22 +82,22 @@ async fn a_refusal_is_judged_by_the_callers_value() {
     let theirs = envelope(b"theirs", &NodeId::new("127.0.0.1", 1).unwrap(), 2, 20);
     plant(&e, 2, &theirs);
     let own = envelope(b"mine", a.node_id(), 1, 10);
-    let end = Ending { own: Some(own), claimed: false, spent: None };
+    let end = Ending { own: Some(own), claimed: false, spent: None, ..Ending::new(Duration::MAX) };
     let said = Err(ConsensusResult::AlreadyDecided { slot: Arc::from(SLOT), ballot: 2 });
     assert!(matches!(e.settle(said, &end, Duration::ZERO).await, Err(ConsensusResult::Superseded { .. })), "told its value was decided");
     a.shutdown().await;
 }
 
-/// **It waits for a decision only when another proposer was ahead before the vote, and no longer than it was given.**
+/// **It waits for a decision only when another proposer was ahead, and no longer than it was given.**
 #[tokio::test]
 async fn only_a_refused_ballot_waits_and_only_as_long_as_it_may() {
     let (a, e) = solo().await;
     let own = envelope(b"mine", a.node_id(), 1, 10);
     let wait = Duration::from_millis(400);
-    for (last, waits) in [(LastAttempt::Contended, true), (LastAttempt::Outrun, false), (LastAttempt::Vote, false),
+    for (last, waits) in [(LastAttempt::Contended, true), (LastAttempt::Vote, false),
         (LastAttempt::Prepare { others: 0 }, false), (LastAttempt::Blocked, false)] {
         let t = std::time::Instant::now();
-        let end = Ending { own: Some(own.clone()), claimed: true, spent: Some((last, 0)) };
+        let end = Ending { own: Some(own.clone()), claimed: true, spent: Some((last, 0)), ..Ending::new(Duration::MAX) };
         assert!(matches!(e.settle(timeout(), &end, wait).await, Err(ConsensusResult::Timeout { .. })));
         assert_eq!(t.elapsed() >= wait, waits, "{last:?} took {:?}", t.elapsed());
     }
@@ -109,5 +109,65 @@ async fn only_a_refused_ballot_waits_and_only_as_long_as_it_may() {
         plant(&e, 2, &theirs);
     });
     assert!(matches!(said, Err(ConsensusResult::Superseded { .. })), "{said:?}");
+    a.shutdown().await;
+}
+
+/// **Standing back ends when the rival has decided, when its promise is no longer good, when the caller's time is up, and at
+/// its own bound** (#882). It holds only while this node's own acceptor is promised to another proposer, or has not yet heard
+/// the ballot that refused this one.
+#[tokio::test]
+async fn a_proposer_stands_back_only_while_its_rival_may_win_and_never_past_its_bound() {
+    let (a, e) = solo().await;
+    let rival = NodeId::new("127.0.0.1", 1).unwrap();
+    let slot: Arc<str> = Arc::from(SLOT);
+    let promised_to = |to: u64| { a.task_ctx.consensus_accepted.pin().insert(Arc::clone(&slot), AcceptorSlot { promised: 5, promised_to: Some(to), ..AcceptorSlot::default() }); };
+    let took = |may: Duration, refused_by: u64| { let e = &e; async move {
+        let (t, end) = (std::time::Instant::now(), Ending::new(may));
+        e.stand_back(SLOT, (5, refused_by), &mut Rivals::listen(&e.task_ctx), &end).await;
+        t.elapsed()
+    } };
+    // Promised to itself, at the ballot that refused it: the one that is ahead draws at once.
+    promised_to(a.node_id().id_hash());
+    assert!(took(Duration::MAX, 5).await < Duration::from_millis(200), "it stood back for itself");
+    // The refusal names a ballot this acceptor has not heard of: its rival's prepare is on its way.
+    assert!(took(Duration::MAX, 9).await >= STAND_BACK_MAX);
+    // Promised to a rival that says nothing more: the bound, or the caller's time if that is less.
+    promised_to(rival.id_hash());
+    let t = took(Duration::MAX, 5).await;
+    assert!(t >= STAND_BACK_MAX && t < Duration::from_secs(5), "a rival that died cost {t:?}");
+    let t = took(Duration::from_millis(100), 5).await;
+    assert!(t >= Duration::from_millis(100) && t < STAND_BACK_MAX, "with 100 ms to spare it took {t:?}");
+    // The rival decides while it waits.
+    let (t, ()) = tokio::join!(took(Duration::MAX, 5), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        plant(&e, 5, &envelope(b"theirs", &rival, 5, 20));
+    });
+    assert!(t < STAND_BACK_MAX, "it waited {t:?}, past the rival's decision");
+    // …and that decision ends: the promise it was made under holds nobody back.
+    release_envelope(&a.task_ctx, SLOT, &envelope(b"theirs", &rival, 5, 20));
+    assert!(e.live_digest(SLOT).is_none(), "plant: the decision is over");
+    assert!(took(Duration::MAX, 5).await < Duration::from_millis(200), "a promise for a decision that is over held it back");
+    a.shutdown().await;
+}
+
+/// **Of proposers that drew the same ballot, one goes ahead** (#882). Each one's own acceptor is promised to itself, so only
+/// the prepares they hear tell them apart: the node that sorts higher does not wait, the other does. Seen failing first
+/// without the comparison: neither waited, and with three members 8 of 120 elections had no leader.
+#[tokio::test]
+async fn of_two_proposers_at_one_ballot_the_one_that_sorts_lower_stands_back() {
+    let (a, e) = solo().await;
+    let me = a.node_id().id_hash();
+    let slot: Arc<str> = Arc::from(SLOT);
+    a.task_ctx.consensus_accepted.pin().insert(Arc::clone(&slot), AcceptorSlot { promised: 5, promised_to: Some(me), ..AcceptorSlot::default() });
+    let other = |above: bool| (15_700..15_799).map(|p| NodeId::new("127.0.0.1", p).unwrap()).find(|n| (n.id_hash() > me) == above).unwrap();
+    for (rival, ballot, waits) in [(other(true), 5, true), (other(false), 5, false), (other(false), 6, true), (other(true), 4, false)] {
+        let mut rivals = Rivals::listen(&a.task_ctx);
+        let prepare = ConsensusMsg::PrepareTerm { slot: Arc::clone(&slot), ballot, proposer: rival.clone() };
+        assert!(a.mesh().emit(consensus_kind::PROPOSE, SignalScope::Individual(a.node_id().clone()), encode_consensus_msg(&prepare)));
+        // The control: a prepare for another slot whose name holds this one's says nothing about it.
+        let nested = ConsensusMsg::PrepareTerm { slot: Arc::from("settle/x/deeper"), ballot: 99, proposer: rival };
+        assert!(a.mesh().emit(consensus_kind::PROPOSE, SignalScope::Individual(a.node_id().clone()), encode_consensus_msg(&nested)));
+        assert_eq!(e.rival_ahead(SLOT, (5, 5), &mut rivals), waits, "a rival at ballot {ballot}, sorting {}", if waits == (ballot == 5) { "higher" } else { "lower" });
+    }
     a.shutdown().await;
 }

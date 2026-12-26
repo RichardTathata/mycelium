@@ -1,30 +1,44 @@
-## [2026-12-26] ingest | A proposal that ran out of ballots reads the slot before it answers (#877, #882)
+## [2026-12-27] ingest | Contending proposers let one of them by, and a spent proposal reads the slot (#877, #882)
 
-Contending proposers pre-empt one another through all three ballots in a fraction of a second and answered `Timeout`,
-without looking whether the slot had been decided meanwhile, for their own value too. Built as decided on 2026-12-22:
+Contending proposers pre-empted one another through all three ballots in a fraction of a second, with no message lost, and
+answered `Timeout` without looking whether the slot had been decided meanwhile, for their own value too.
 
-- **The engine reads the slot once the ballots are spent** (`ConsensusEngine::settle`, for `propose_receipt` and
-  `cross_propose`; not for a carry). It waits only when the last ballot was refused in the prepare phase or at the node's
-  own acceptor, for at most `min(phase1_timeout, ConsensusConfig::decision_wait)`.
+- **A proposer that loses a ballot stands back** before it draws the next (`ConsensusEngine::stand_back`), while a rival is
+  ahead and no decision is seen, at most 500 ms (`STAND_BACK_MAX`). It changes only when a ballot is drawn. Ahead is: this
+  node's own acceptor is promised to the rival, or has not yet heard the ballot that refused this one, or the rival's
+  prepare was heard at a higher `(ballot, node)`. The last part is what makes it work: proposers that start together draw
+  the same ballot, each one's own acceptor is then promised to itself, and by the promise alone nobody stands back.
+- **A proposal with no ballot left reads the slot before it answers** (`ConsensusEngine::settle`, for `propose_receipt` and
+  `cross_propose`; not for a carry), and waits for the decision when its last ballot was refused, up to `phase1_timeout`.
+  Waiting after a refusal during the vote, too, extends the decision of 2026-12-22, by the maintainer, 2026-12-26.
+- **`ConsensusConfig::rival_wait`** bounds both waits, from the call. A single try for a lock has 1 s, a seat claim none.
 - **Its own proposal, committed by a rival, is `Committed`**: the slot's live top is this proposal's envelope, token and
   window included, and this node's own acceptor accepted it during the proposal (#1116's rule, now the engine's). The same
   value in any other envelope is `AlreadyDecided`: a renewal keeps its decision's identity, so the identity is not enough.
 - **`LockService::lock` tries again after a contended `Timeout`**, with one value for all its tries, so a decision that
   lands for an earlier try is renewed and not waited out as a stranger's lease.
-- **Found on the way:** a refusal inside the loop compared the live decision with the value the proposal carried by then.
-  A proposer that had adopted a rival's value was told `AlreadyDecided`, "decided for your value", when the rival won.
+- **Found on the way:** a refusal inside the loop compared the live decision with the value the proposal carried by then. A
+  proposer that had adopted a rival's value was told `AlreadyDecided`, "decided for your value", when the rival won.
 - **#1125** (a seat claim whose own attempt a rival committed) and **#1127** (a policy decided after a `Timeout`) are cured
   by the same reading; the second also needs `consensus::decided_from_here` when it is called again.
 
-**Measured, 120 elections by every member at once:**
+**Measured on a shared, loaded machine.** 120 elections by every member at once, rounds with no leader:
 
-| | 3 members: a `Timeout` / no leader | 5 members: a `Timeout` / no leader |
+| | 3 members | 5 members |
 |---|---|---|
-| before | 120 / 42 | 120 / 70 |
-| this change | 57 / 44 | 64 / 61 |
-| waiting after a refused vote too (not built) | 36 / 36 | 58 / 58 |
-| a refused proposer standing back while its acceptor is promised to a rival, at most 500 ms (not built) | 6 / 5 | 8 / 8 |
+| before | 42 | 70 |
+| the slot read, no stand-back | 44 | 61 |
+| standing back by the promise alone | 8 | 11 |
+| and ordered by the prepares heard (built), of **480** | 1 | 9 |
 
-A member told `Timeout` in a round nobody won now hears it after about 5 s, where it took 0.2 s.
-**Not built:** the last two rows. Pages: `acceptor-model.md`, `docs/features/consensus-electorates.md`, guide 04,
-`docs/operations/diagnostics.md`.
+In the built version a `Timeout` came only in rounds nobody won; before, some member was told one in every round. A call
+took 0.2 to 0.3 s at the median with three members and 0.3 to 0.4 s with five; at p95 0.7 s, and 0.9 to 5 s. **With every acceptor promised to a rival that died**, all calling
+at once, 60 rounds: no leader in 1 and 8, where 20 rounds had 6 and 11; 0.74 and 0.79 s at the median. A `try_lock` that
+three and five nodes make at once, 60 rounds: nobody held it in 0 and 5, where it was 24 and 38. A free lock nobody else
+wants (0.17 s) and a held one (about 1 ms) cost what they did.
+
+#882's own test, two nodes and one lock: 0 failures in 640 loaded runs, where it was 6 in 640.
+
+**Not built:** a bound that adapts to the fleet; more ballots. Pages: `acceptor-model.md`,
+`docs/features/consensus-electorates.md`, guide 04, `docs/operations/diagnostics.md`, `docs/operations/what-is-proven.md`,
+`docs/plans/post-360-hardening.md` §3.6.

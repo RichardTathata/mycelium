@@ -111,8 +111,8 @@ impl LockService {
         let consensus = self.consensus();
         // One value for every try: they are one acquire (`ConsensusHandle::acquire`).
         let value = consensus.lock_value();
+        let mut left = wait;
         loop {
-            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             match consensus.acquire(name, &value, ttl, left).await {
                 Ok(guard) => return Ok(guard),
                 // Held elsewhere, or contended with nobody decided (#882) — try again, up to the deadline.
@@ -123,6 +123,7 @@ impl LockService {
                     }
                     let nap = backoff.min(deadline.saturating_duration_since(now));
                     tokio::time::sleep(nap).await;
+                    left = deadline.saturating_duration_since(now + nap);
                     backoff = (backoff * 2).min(Duration::from_secs(2));
                 }
                 // No quorum answered, or the topology refuses it: another try is not what is missing.
