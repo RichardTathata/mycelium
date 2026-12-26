@@ -34,7 +34,7 @@ async fn take(x: &Arc<TupleSpace>) -> Option<(u64, String)> {
 /// What this node's own store has queued, by label.
 fn held(x: &TupleSpace) -> Vec<String> {
     let Some(store) = x.store() else { return Vec::new() };
-    let (raw, _, _) = store.state_chunk(0, usize::MAX, usize::MAX);
+    let raw = store.state_chunk(0, usize::MAX, usize::MAX).raw;
     let mut v: Vec<String> = store::decode_records(&raw)
         .into_iter()
         .filter_map(|r| match r {

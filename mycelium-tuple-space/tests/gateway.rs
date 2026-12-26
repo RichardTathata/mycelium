@@ -229,3 +229,85 @@ fn base64_encode(data: &[u8]) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::STANDARD.encode(data)
 }
+
+/// A gateway node that is only a client of the space, with no primary anywhere: its URL and an HTTP client.
+async fn client_gateway(ns: &str) -> (Arc<GossipAgent>, String, reqwest::Client) {
+    let (port, http_port) = (mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port());
+    gateway(ns, port, http_port, TupleRole::Client).await
+}
+
+async fn gateway(ns: &str, port: u16, http_port: u16, role: TupleRole) -> (Arc<GossipAgent>, String, reqwest::Client) {
+    let mut g = GossipConfig::default();
+    g.bind_port = port;
+    g.http_port = Some(http_port);
+    let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), g));
+    let mut c = TupleConfig::default();
+    c.namespace = Arc::from(ns);
+    c.role = role;
+    c.cap_refresh = Duration::from_millis(200);
+    let companion = TupleSpace::new(Arc::clone(&agent), c).await.unwrap();
+    agent.with_http_routes(companion.http_router());
+    agent.start().await.unwrap();
+    let (url, http) = (format!("http://127.0.0.1:{http_port}"), reqwest::Client::new());
+    for _ in 0..100 {
+        if http.get(format!("{url}/health")).send().await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    (agent, url, http)
+}
+
+async fn answer(r: reqwest::RequestBuilder) -> (u16, serde_json::Value) {
+    let r = r.send().await.unwrap();
+    let status = r.status().as_u16();
+    let text = r.text().await.unwrap();
+    (status, serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)))
+}
+
+/// Every route that takes a payload takes one as large as a frame carries, and refuses a larger one itself, naming the
+/// limit: the web server's own 2 MB bound used to answer first, with neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_payload_is_refused_at_the_frames_limit_and_not_before() {
+    let (agent, url, http) = client_gateway("limit").await;
+    type Body = fn(String) -> serde_json::Value;
+    let routes: [(&str, Body); 3] = [
+        ("put", |p| serde_json::json!({ "stage": "s", "payload_b64": p })),
+        ("put", |p| serde_json::json!({ "stage": "s", "key": "k", "payload_b64": p })),
+        ("complete", |p| serde_json::json!({ "id": 1, "next_stage": "s", "next_payload_b64": p })),
+    ];
+    for (route, body) in routes {
+        let post = |b: serde_json::Value| answer(http.post(format!("{url}/gateway/tuple/{route}")).json(&b));
+        let (status, told) = post(body(base64_encode(&vec![0; mycelium::MAX_FRAME_BYTES]))).await;
+        let error = told["error"].as_str().unwrap_or_default();
+        assert_eq!(status, 413, "{route}: {told}");
+        let limit: usize = error.rsplit(' ').next().unwrap().parse().expect("the error ends with the limit");
+        assert!(limit > 10_000_000 && limit < mycelium::MAX_FRAME_BYTES, "{error}");
+        // The largest passes the size checks, and only then is there no primary to take it.
+        let (status, told) = post(body(base64_encode(&vec![0; limit]))).await;
+        assert_eq!(status, 503, "{route}: {told}");
+        let mut long = body(String::new());
+        *long.get_mut(if route == "put" { "stage" } else { "next_stage" }).unwrap() = "n".repeat(65_536).into();
+        let (status, told) = post(long).await;
+        assert_eq!(status, 400, "{route}: {told}");
+    }
+    agent.shutdown().await;
+}
+
+/// The overview shows, for each node, how often its sync failed and how many items it could not send to a mirror.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_overview_shows_the_sync_counters() {
+    let (port, http_port) = (mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port());
+    let (agent, url, http) = gateway("counters", port, http_port, TupleRole::Primary).await;
+    let mut node = serde_json::Value::Null;
+    for _ in 0..100 {
+        let (_, overview) = answer(http.get(format!("{url}/gateway/tuple/overview"))).await;
+        node = overview["nodes"][0].clone();
+        if node["sync"]["failures"].is_u64() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(node["sync"], serde_json::json!({ "failures": 0, "oversized": 0 }), "{node}");
+    agent.shutdown().await;
+}

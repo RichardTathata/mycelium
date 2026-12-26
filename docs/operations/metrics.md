@@ -9,10 +9,11 @@ series mean and *what to watch for*.
 **What emits them.** All series appear on the node's `GET /metrics` endpoint, which
 exists only when the node is built with the **`metrics`** feature (it installs the
 Prometheus recorder — without it every emit below is a no-op). Some families come from
-companion crates (`mycelium-wasm-host`, `mycelium-guardrails`, `mycelium-reason`) whose
+companion crates (`mycelium-wasm-host`, `mycelium-guardrails`, `mycelium-reason`, `mycelium-tuple-space`,
+`mycelium-blackboard`) whose
 metric calls are always compiled but stay silent until *the node* has that recorder; a
-couple additionally need another feature or an env toggle, called out per family. The
-tuple space and the blackboard emit none; a second primary of one of their namespaces shows in their own counters
+couple additionally need another feature or an env toggle, called out per family. A
+second primary of a tuple-space or blackboard namespace is not among them: it shows in the companions' own counters
 ([companions](companions.md#two-primaries-of-one-namespace)). Every
 series carries a `cluster="<name>"` label when `GOSSIP_CLUSTER_NAME` is set
 ([observability.md](observability.md#naming-environments--monitoring-many-clusters)), and
@@ -32,6 +33,7 @@ The families:
 | [Artifact library](#artifact-library) | `mycelium_artifact_*` | `mycelium-wasm-host` | — |
 | [Guardrails](#guardrails) | `mycelium_guardrails_*` | `mycelium-guardrails` | `compliance` (the Tier-C gate) |
 | [Reason routing](#reason-routing) | `mycelium_reason_route_*` | `mycelium-reason` | — |
+| [Companion syncs](#companion-syncs) | `mycelium_tuple_sync_*`, `mycelium_blackboard_sync_*` | `mycelium-tuple-space`, `mycelium-blackboard` | — |
 
 ---
 
@@ -300,6 +302,18 @@ model provider and fails over. Counters, plus one gauge (0.6.0).
 | `mycelium_reason_route_no_provider_total` | counter | routes that found no eligible provider at all | rising = no provider advertises the requested capability — a coverage gap in inference |
 | `mycelium_reason_route_exhausted_total` | counter | routes that tried every provider and still failed | rising = *all* providers for a request are failing — an inference outage, not a single dead node |
 | `mycelium_reason_route_inflight` | gauge | calls this node's router currently has open (its local reservations, summed over providers) | a value that stays high while `attempts_total` stalls = providers holding calls open (parked or slow); per-provider detail is `InferenceRouter::inflight(node)` |
+
+## Companion syncs
+
+A mirror's copy of its primary, from `mycelium-tuple-space` and `mycelium-blackboard`
+([what a sync can carry](companions.md#what-a-mirrors-sync-can-carry)). A series appears with its first event.
+
+| Metric | Type | Labels | Meaning | Watch for / alert |
+|---|---|---|---|---|
+| `mycelium_tuple_sync_failures_total` | counter | `ns` | on a mirror: attempts to sync from the tuple space's primary that failed | **rising = the mirror holds only part of the space**, and a promotion would serve only that; its log names the primary and the reason |
+| `mycelium_blackboard_sync_failures_total` | counter | `ns` | the same for a board's mirror | as above |
+| `mycelium_tuple_sync_oversized_total` | counter | `ns` | on a primary: times an item too large for a frame was left out of a sync | above 0 = an item only this node holds; its log names it |
+| `mycelium_blackboard_sync_oversized_total` | counter | `ns` | the same for a fact | as above |
 
 ---
 

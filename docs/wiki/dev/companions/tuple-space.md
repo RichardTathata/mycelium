@@ -76,6 +76,17 @@ Design: `docs/plans/mycelium-tuple-space.md`. Key facts:
   after it was first seen: a dead one's lingers three refreshes). Every primary with a past, promoted or reopened from a
   log, jumps the id fence (`leave_the_old_primarys_ids`): from one fence two primaries give one id to two items, and a
   shared mirror drops the one when the other is acked. `src/two_primaries_tests.rs` performs the runbook's recovery.
+- **A sync chunk is the primary's to bound** (#1180): `SYNC_CHUNK_BYTES`, half a frame, whatever the mirror asks, and always
+  one whole record. A record over `MAX_RECORD_BYTES` goes as a stand-in (`encode_or_stand_in`: a `Take` naming its id, and for a
+  `Complete` the `Ack` of the item it finished) — dropping it in silence would leave that item live on a mirror. Both
+  limits derive from `mycelium::MAX_FRAME_BYTES`. The replay loop has no chunk limit; an offset that stands still, or more than 16
+  epoch restarts, fails the attempt.
+- **A promoted mirror applies nothing more** (`MirrorGate`, both crates; the review of #1183): the promotion's own replay made the
+  node "joining", the old primary went on replicating to it, and with equal next ids that primary's `Ack` removed an item
+  accepted here. The gate closes, and waits out an apply in progress, before anything is accepted; `mirrors()` skips a node that
+  advertises primary.
+- **A `Complete` is replicated whatever its size.** Only a `Put` obeys `mirror_payload_limit`. Sending the `Ack` without the
+  successor was rejected: the mirror would then hold neither, where today's fault at least ran the work again.
 - **Discovery-wait is symmetric across the API** (#162, Run 41's API finding): every pipeline
   op (`put`/`put_keyed`/`take`/`take_by_key`/`complete`/`complete_keyed`/`ack`) resolves the
   primary via the bounded blocking path (3× `cap_refresh`) — `BackpressureMode::Raise` means

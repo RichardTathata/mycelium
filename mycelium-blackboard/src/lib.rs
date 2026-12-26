@@ -43,11 +43,11 @@
 
 #![deny(unsafe_code)]
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use mycelium::{CapFilter, Capability, CapabilityReg, GossipAgent, NodeId};
@@ -183,6 +183,13 @@ pub enum BlackboardError {
     /// This board has no next id below 2^53 (ER3-F1): it posts nothing new rather than an id a mirror would refuse, or
     /// wrap its counter. Reached only through a fact, a fence or a WAL naming an id at the edge.
     IdSpaceExhausted,
+    /// The fact does not fit a frame, so it could not reach the primary or, on a board with a mirror, the mirror (#1180).
+    /// Nothing was posted. `size` is the whole fact as it is sent, attributes included. A board with no mirror takes a
+    /// larger one from a poster on the primary's own node.
+    FactTooLarge { size: usize, limit: usize },
+    /// An attribute's name or value, or their number, past the 16-bit field it is written behind (#1180), in a fact or in a
+    /// predicate. Refused at every door, mirror or not.
+    AttributesTooLong { what: &'static str, size: usize, limit: usize },
 }
 
 impl std::fmt::Display for BlackboardError {
@@ -198,6 +205,10 @@ impl std::fmt::Display for BlackboardError {
             BlackboardError::Io(e) => write!(f, "wal io error: {e}"),
             BlackboardError::Refused(r) => r.fmt(f),
             BlackboardError::IdSpaceExhausted => write!(f, "id space exhausted: no next id below 2^53"),
+            BlackboardError::FactTooLarge { size, limit } => {
+                write!(f, "a fact of {size} bytes, attributes included, does not fit a frame; the limit is {limit}")
+            }
+            BlackboardError::AttributesTooLong { what, size, limit } => write!(f, "{what}: {size}; the limit is {limit}"),
         }
     }
 }
@@ -317,9 +328,23 @@ const DIGEST_MISMATCHES_TO_SYNC: u32 = 4;
 /// whose replication is always in flight at probe time.
 const DIGEST_MISMATCHES_MAX: u32 = 32;
 
-/// After a primary answers a probe with a full snapshot (older than PR B), probe once in this many
-/// (review N1) — each such answer is the whole board.
-const LEGACY_PROBE_BACKOFF: u32 = 10;
+/// How long a promotion reads the old primary's board: one that is posted to faster than it is read has no end, and the
+/// board has no primary meanwhile.
+const PROMOTION_SYNC_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long a sync runs before the mirror says so.
+const SLOW_SYNC: Duration = Duration::from_secs(180);
+
+/// What a sync has gathered over the pages it has applied (#1180): the ids the primary carried, those of them this
+/// mirror refused, and how many facts it repaired — retired, or applied with an id below `floor`.
+#[derive(Default)]
+pub(crate) struct Sync {
+    from: u64,
+    floor: u64,
+    carried: HashSet<u64>,
+    refused: HashSet<u64>,
+    repaired: u64,
+}
 
 /// What one digest probe found (ER6 PR B).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -328,10 +353,46 @@ pub(crate) enum Probe {
     Match,
     /// They differ; the primary's next id at this probe (0 without a trailer).
     Mismatch { next_id: u64 },
-    /// The primary is older than PR B: its answer was a full snapshot, applied.
-    Legacy,
     /// No answer, or no store.
     Unknown,
+}
+
+/// Lets another primary's records into this store until this node is a primary itself, and none after (#1180). With two
+/// primaries the same id can name different facts, and the other's `Ack` would remove one accepted here.
+#[derive(Default)]
+struct MirrorGate {
+    closed: AtomicBool,
+    inside: AtomicUsize,
+}
+
+/// Held while a record or a page is applied.
+struct Inside<'a>(&'a AtomicUsize);
+
+impl Drop for Inside<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl MirrorGate {
+    /// `None` once the gate is closed: apply nothing. In [`close`](Self::close)'s order reversed, so one sees the other.
+    fn enter(&self) -> Option<Inside<'_>> {
+        self.inside.fetch_add(1, Ordering::SeqCst);
+        let inside = Inside(&self.inside);
+        (!self.closed.load(Ordering::SeqCst)).then_some(inside)
+    }
+
+    /// Returns when nothing is being applied any more; an apply never awaits, so that is soon.
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        while self.inside.load(Ordering::SeqCst) > 0 {
+            std::thread::yield_now();
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
 }
 
 /// An agent-backed board: posting/reading/claiming over a coordinator-free primary discovered on the
@@ -367,6 +428,17 @@ pub struct Blackboard {
     unvouched: parking_lot::Mutex<HashSet<u64>>,
     /// Full syncs a digest mismatch started (ER6 PR B).
     digest_resyncs: AtomicU64,
+    /// Closed at the promotion (#1180).
+    gate: MirrorGate,
+    /// Nodes that asked this primary to sync, and when (#1180): mirrors from that moment, before their advertisement is
+    /// here. An entry counts for two `cap_refresh`, by when a lost advertisement has been sent again.
+    joining: parking_lot::Mutex<HashMap<NodeId, Instant>>,
+    /// Failed sync attempts, whether the current run of them has been warned of, and facts passed over (#1180).
+    sync_failures: AtomicU64,
+    sync_failing: AtomicBool,
+    /// Whether a sync that runs long has been warned of since one last succeeded.
+    sync_slow: AtomicBool,
+    oversized_facts: AtomicU64,
     /// Test seam: hold each replicated record this long before sending it — replication always in
     /// flight at probe time, with nothing lost.
     #[cfg(test)]
@@ -394,6 +466,12 @@ impl Blackboard {
             refused_live: parking_lot::Mutex::new(HashSet::new()),
             unvouched: parking_lot::Mutex::new(HashSet::new()),
             digest_resyncs: AtomicU64::new(0),
+            gate: MirrorGate::default(),
+            joining: parking_lot::Mutex::new(HashMap::new()),
+            sync_failures: AtomicU64::new(0),
+            sync_failing: AtomicBool::new(false),
+            sync_slow: AtomicBool::new(false),
+            oversized_facts: AtomicU64::new(0),
             #[cfg(test)]
             replicate_delay_ms: AtomicU64::new(0),
             tasks: parking_lot::Mutex::new(Vec::new()),
@@ -545,6 +623,66 @@ impl Blackboard {
         self.digest_resyncs.load(Ordering::Relaxed)
     }
 
+    /// Attempts by this mirror to sync from its primary that failed (#1180). While the first sync fails, a promotion
+    /// would serve only what was replicated since the mirror joined; the first of a run is also logged, naming the primary.
+    pub fn mirror_sync_failures(&self) -> u64 {
+        self.sync_failures.load(Ordering::Relaxed)
+    }
+
+    /// Times this primary left a fact out of a mirror's sync because no frame can carry it (#1180), each logged with its
+    /// id. Such a fact is held by this node only.
+    pub fn sync_oversized_facts(&self) -> u64 {
+        self.oversized_facts.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn note_oversized(&self, facts: &[(u64, usize)]) {
+        for (id, bytes) in facts {
+            self.oversized_facts.fetch_add(1, Ordering::Relaxed);
+            metrics::counter!("mycelium_blackboard_sync_oversized_total", "ns" => self.cfg.namespace.to_string()).increment(1);
+            tracing::warn!(ns = %self.cfg.namespace, id, bytes, limit = rpc::MAX_FACT_BYTES,
+                "blackboard: a fact no frame can carry was left out of a mirror's sync; only this node holds it");
+        }
+    }
+
+    /// `node` asks to sync. Called before its answer is read from the store, so what is posted after that is replicated to
+    /// it: a write between the answer and the node's advertisement was in neither (#1180).
+    pub(crate) fn note_joining(&self, node: &NodeId) {
+        let mut joining = self.joining.lock();
+        joining.retain(|_, asked| asked.elapsed() < self.cfg.cap_refresh * 2);
+        joining.insert(node.clone(), Instant::now());
+    }
+
+    /// Every node that mirrors this board: those that advertise it, and those that have just asked to sync, but
+    /// none that is a primary itself: a mirror asks the old primary once more as it promotes.
+    fn mirrors(&self) -> Vec<NodeId> {
+        let mut nodes = self.resolve_role("secondary");
+        for (node, asked) in self.joining.lock().iter() {
+            if asked.elapsed() < self.cfg.cap_refresh * 2 && !nodes.contains(node) {
+                nodes.push(node.clone());
+            }
+        }
+        if !nodes.is_empty() {
+            let primaries = self.resolve_role("primary");
+            nodes.retain(|n| !primaries.contains(n));
+        }
+        nodes
+    }
+
+    /// Refuse attributes past their length fields from a poster on another node, whose request would be misread: at the
+    /// primary the store itself refuses them. And refuse a fact no frame can carry: always from a poster on another node (`remote`), whose request would be
+    /// dropped, and at the primary while the board has a mirror (#1180).
+    fn check_size(&self, attributes: &BTreeMap<String, String>, payload: &Bytes, remote: bool) -> Result<(), BlackboardError> {
+        if remote {
+            rpc::check_attributes(attributes)?;
+        }
+        // The whole fact: attributes alone can be larger than a frame.
+        let (size, limit) = (rpc::empty_fact_len(attributes) + payload.len(), rpc::MAX_FACT_BYTES);
+        if size > limit && (remote || !self.mirrors().is_empty()) {
+            return Err(BlackboardError::FactTooLarge { size, limit });
+        }
+        Ok(())
+    }
+
     /// A replicated `Ack` for `id`: the primary no longer holds it live (review I1).
     pub(crate) fn forget_refused_live(&self, id: u64) {
         self.refused_live.lock().remove(&id);
@@ -611,6 +749,7 @@ impl Blackboard {
     // ── Role assumption ──────────────────────────────────────────────────────
 
     fn become_primary(self: &Arc<Self>) {
+        self.gate.close(); // before anything is accepted here
         let store = self.store_expect();
         // A mirror, or a board reopened from a log another node may hold a copy of, goes on from a fence it can share.
         if (self.is_secondary() || store.reopened())
@@ -680,7 +819,7 @@ impl Blackboard {
                     if me.is_primary() {
                         return; // promoted while waiting — it now owns the full board
                     }
-                    if me.sync_from_primary().await {
+                    if me.sync_from_primary(0).await.is_some() {
                         tracing::info!(ns = %me.cfg.namespace, "blackboard: initial mirror sync drained");
                         // Drained once. Stay, to re-sync whenever a mirrored fact was refused
                         // (`mirror_gap`), so it is re-delivered after the WAL repairs — and, every
@@ -689,14 +828,11 @@ impl Blackboard {
                         // `Post` or `Ack`. Replication in flight at probe time also mismatches, and
                         // no sync cures that: a sync that retired nothing and refetched nothing the
                         // primary issued before the streak began doubles `threshold`, up to
-                        // `DIGEST_MISMATCHES_MAX`; one that repaired something resets it. Against a
-                        // primary older than PR B, whose answer is a full snapshot, the probe backs
-                        // off to one in `LEGACY_PROBE_BACKOFF`.
+                        // `DIGEST_MISMATCHES_MAX`; one that repaired something resets it.
                         let mut ticks: u32 = 0;
                         let mut mismatches: u32 = 0;
                         let mut threshold = DIGEST_MISMATCHES_TO_SYNC;
                         let mut floor: Option<u64> = None;
-                        let mut skip: u32 = 0;
                         loop {
                             tick.tick().await;
                             if me.is_primary() {
@@ -707,10 +843,6 @@ impl Blackboard {
                             }
                             ticks = ticks.wrapping_add(1);
                             if !ticks.is_multiple_of(DIGEST_PROBE_TICKS) {
-                                continue;
-                            }
-                            if skip > 0 {
-                                skip -= 1;
                                 continue;
                             }
                             match me.probe_primary().await {
@@ -725,7 +857,7 @@ impl Blackboard {
                                             "blackboard: the mirror's digest differs from the primary's — re-syncing");
                                         mismatches = 0;
                                         floor = None;
-                                        match me.digest_resync(streak_floor).await {
+                                        match me.sync_from_primary(streak_floor).await {
                                             Some(0) => {
                                                 threshold = (threshold * 2).min(DIGEST_MISMATCHES_MAX);
                                                 tracing::info!(ns = %me.cfg.namespace, threshold,
@@ -739,11 +871,6 @@ impl Blackboard {
                                 Probe::Match => {
                                     mismatches = 0;
                                     floor = None;
-                                }
-                                Probe::Legacy => {
-                                    mismatches = 0;
-                                    floor = None;
-                                    skip = LEGACY_PROBE_BACKOFF - 1;
                                 }
                                 Probe::Unknown => {}
                             }
@@ -797,13 +924,7 @@ impl Blackboard {
                             "blackboard: no primary ever seen within the orphan grace — promoting");
                     }
                     if let Some(old) = me.promotion_sync_target() {
-                        if me.sync_from(old).await {
-                            me.mirror_gap.store(false, Ordering::Release);
-                            tracing::info!(ns = %me.cfg.namespace, "blackboard: re-synced a pending gap before promoting");
-                        } else {
-                            tracing::error!(ns = %me.cfg.namespace,
-                                "blackboard: promoting with a mirror gap the old primary could not fill — facts refused by this mirror's WAL may be missing");
-                        }
+                        me.fill_gap_from(old, PROMOTION_SYNC_LIMIT).await;
                     }
                     me.become_primary();
                     return;
@@ -835,7 +956,10 @@ impl Blackboard {
 
         loop {
             tokio::time::sleep(self.cfg.cap_refresh).await;
-            if !self.resolve_role("primary").is_empty() {
+            let settle = mycelium::election::settle(&self.agent, self.cfg.cap_refresh);
+            // Not before the settle: a node back at once still resolves the advertisement of its own earlier life, and a
+            // primary sends nothing to a node that seems to be one (`mirrors`).
+            if begun.elapsed() >= settle && !self.resolve_role("primary").is_empty() {
                 match self.init_store() {
                     Ok(()) => self.become_secondary(),
                     Err(e) => self.withdraw_after_store_refusal(&e),
@@ -849,7 +973,6 @@ impl Blackboard {
                 candidates.push((self.agent.node_id().clone(), own.clone()));
             }
             let ids = candidates.iter().map(|(n, _)| n.clone()).collect();
-            let settle = mycelium::election::settle(&self.agent, self.cfg.cap_refresh);
             let heard = *heard.borrow() > 0 || !mycelium::election::has_peers(&self.agent);
             if !look.ready(begun.elapsed(), settle, heard, ids) {
                 continue;
@@ -869,41 +992,84 @@ impl Blackboard {
         }
     }
 
-    /// Pull the primary's current live facts into the mirror (one snapshot RPC). Returns `true` iff a
-    /// full snapshot was fetched and applied — the caller retries until this drains once, so a
-    /// transient-unresolvable primary cannot leave a partial mirror (audit 2026-07-15 pass 3).
-    async fn sync_from_primary(self: &Arc<Self>) -> bool {
-        let Ok(primary) = self.resolve_primary() else { return false };
-        self.sync_from(primary).await
+    /// Run one sync, and say so if it is still running `after` that long: once, until a sync succeeds.
+    async fn watch_sync<T, E>(&self, primary: &NodeId, after: Duration, sync: impl Future<Output = Result<T, E>>) -> Result<T, E> {
+        let mut sync = std::pin::pin!(sync);
+        let outcome = match tokio::time::timeout(after, &mut sync).await {
+            Ok(outcome) => outcome,
+            Err(_) => {
+                if !self.sync_slow.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(ns = %self.cfg.namespace, %primary, "blackboard: this mirror's sync from the primary is still running \
+                        after {} s; it may hold only part of the board until that ends (said once until one succeeds)", after.as_secs());
+                }
+                sync.await
+            }
+        };
+        if outcome.is_ok() {
+            self.sync_slow.store(false, Ordering::Relaxed);
+        }
+        outcome
     }
 
-    /// One snapshot RPC to `primary`, applied into the mirror.
-    async fn sync_from(self: &Arc<Self>, primary: NodeId) -> bool {
-        match self.fetch_snapshot(primary).await {
-            Some(resp) => self.apply_snapshot(&resp),
-            None => false,
+    /// Before a promotion with a refused fact pending: the pages of the primary this mirror last heard from, which may still
+    /// answer.
+    async fn fill_gap_from(self: &Arc<Self>, old: NodeId, limit: Duration) {
+        let ns = &self.cfg.namespace;
+        match tokio::time::timeout(limit, self.sync_from(old.clone(), 0)).await {
+            Ok(Ok(_)) => {
+                self.mirror_gap.store(false, Ordering::Release);
+                tracing::info!(%ns, "blackboard: re-synced a pending gap before promoting");
+            }
+            Ok(Err(_)) => tracing::error!(%ns,
+                "blackboard: promoting with a mirror gap the old primary could not fill — facts refused by this mirror's WAL may be missing"),
+            Err(_) => tracing::warn!(%ns, old_primary = %old,
+                "blackboard: the old primary still answers, but its board was not read to the end within {} s; promoting with a \
+                mirror gap — facts refused by this mirror's WAL may be missing", limit.as_secs()),
         }
     }
 
-    /// A full snapshot from `primary`, or `None` if it did not answer.
-    async fn fetch_snapshot(self: &Arc<Self>, primary: NodeId) -> Option<Bytes> {
-        self.note_primary_seen(&primary);
-        let kind = rpc::rpc_kind(&self.cfg.namespace, "snapshot");
-        self.agent.service().rpc_call(primary, kind, Bytes::new(), Duration::from_secs(10)).await.ok()
+    /// Sync from the current primary, counting a failure and warning of the first in a run (#1180). `None` if there is
+    /// no primary or the sync failed: the caller retries, so a mirror is not left partial (audit 2026-07-15 pass 3).
+    async fn sync_from_primary(self: &Arc<Self>, floor: u64) -> Option<u64> {
+        let primary = self.resolve_primary().ok()?;
+        let (ns, outcome) = (&self.cfg.namespace, self.watch_sync(&primary, SLOW_SYNC, self.sync_from(primary.clone(), floor)).await);
+        match &outcome {
+            Err(_) if self.gate.is_closed() => {} // promoted meanwhile, which is no failure
+            Ok(_) => self.sync_failing.store(false, Ordering::Relaxed),
+            Err(reason) => {
+                self.sync_failures.fetch_add(1, Ordering::Relaxed);
+                metrics::counter!("mycelium_blackboard_sync_failures_total", "ns" => ns.to_string()).increment(1);
+                if !self.sync_failing.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(%ns, %primary, %reason, "blackboard: this mirror's sync from the primary failed; it may \
+                        hold only part of the board until one succeeds (retrying; said once until then)");
+                }
+            }
+        }
+        outcome.ok()
     }
 
-    /// The full sync a digest mismatch starts (review round 2): how many facts it repaired —
-    /// retired, or refetched with an id below `floor` (issued before the mismatch streak began, so
-    /// not merely in flight) — or `None` if no sync was applied.
-    async fn digest_resync(self: &Arc<Self>, floor: u64) -> Option<u64> {
-        let primary = self.resolve_primary().ok()?;
-        let resp = self.fetch_snapshot(primary).await?;
-        self.apply_snapshot_counted(&resp, floor)
+    /// Every page of `primary`'s board, each applied as it comes (#1180). Returns how many facts it repaired: retired,
+    /// or refetched with an id below `floor` (issued before a mismatch streak began, so not merely in flight).
+    async fn sync_from(self: &Arc<Self>, primary: NodeId, floor: u64) -> Result<u64, BlackboardError> {
+        self.note_primary_seen(&primary);
+        let kind = rpc::rpc_kind(&self.cfg.namespace, "snapshot");
+        let mut sync = Sync { floor, ..Default::default() };
+        loop {
+            let from = Bytes::copy_from_slice(&sync.from.to_le_bytes());
+            let resp = self
+                .agent
+                .service()
+                .rpc_call(primary.clone(), Arc::clone(&kind), from, Duration::from_secs(10))
+                .await
+                .map_err(|e| BlackboardError::Rpc(e.to_string()))?;
+            if self.apply_page(&mut sync, &resp)? {
+                return Ok(sync.repaired);
+            }
+        }
     }
 
     /// One digest probe (ER6 PR B): ask the primary for its digest only, refresh the id fence from
-    /// its next id, and compare its live set with this mirror's vouched facts. A primary older than
-    /// PR B answers a full snapshot, which is applied as a sync.
+    /// its next id, and compare its live set with this mirror's vouched facts.
     async fn probe_primary(self: &Arc<Self>) -> Probe {
         let Ok(primary) = self.resolve_primary() else { return Probe::Unknown };
         let kind = rpc::rpc_kind(&self.cfg.namespace, "snapshot");
@@ -916,10 +1082,7 @@ impl Blackboard {
             return Probe::Unknown;
         };
         let Ok(decoded) = rpc::dec_snapshot_resp(&resp) else { return Probe::Unknown };
-        let Some(digest) = decoded.digest else {
-            self.apply_snapshot(&resp);
-            return Probe::Legacy;
-        };
+        let Some(digest) = decoded.digest else { return Probe::Unknown };
         self.compare_digest(decoded.trailer.map(|t| t.next_id), digest)
     }
 
@@ -945,74 +1108,75 @@ impl Blackboard {
         if (count, mix) == (digest.count, digest.mix) { Probe::Match } else { Probe::Mismatch { next_id: next_id.unwrap_or(0) } }
     }
 
-    /// Apply a primary's snapshot response into this mirror (ER6, D6a). **Positive evidence, never
-    /// absence:** a fact the snapshot lacks is kept unless the primary names its id acked — a mirror
-    /// that holds a fact the primary never did (a promoted mirror's, an unvouched one) keeps it. In
-    /// order: each id the trailer names acked is discarded (and remembered, so the facts below cannot
-    /// bring it back); the facts are added; the id fence moves past the primary's next id. A snapshot
-    /// with no trailer (a primary older than ER6) only adds, as before. `true` iff it applied.
-    pub(crate) fn apply_snapshot(&self, resp: &Bytes) -> bool {
-        self.apply_snapshot_counted(resp, 0).is_some()
-    }
-
-    /// [`apply_snapshot`](Self::apply_snapshot), returning how many facts it repaired: retired,
-    /// or applied with an id below `floor`. `None` if nothing was applied.
-    fn apply_snapshot_counted(&self, resp: &Bytes, floor: u64) -> Option<u64> {
-        let (Ok(rpc::DecodedSnapshot { facts, trailer, .. }), Some(store)) = (rpc::dec_snapshot_resp(resp), self.store()) else {
-            return None;
+    /// Apply one page of a primary's board into this mirror (ER6, D6a; #1180); `Ok(true)` when it was the last.
+    /// **Positive evidence, never absence:** a fact the pages lack is kept unless the primary names its id acked — a
+    /// mirror that holds a fact the primary never did (a promoted mirror's, an unvouched one) keeps it.
+    ///
+    /// Each page's facts are applied as they come. The last page names the ids acked when *it* was read, so a fact
+    /// carried by an earlier page and acked since is discarded here even if its replicated `Ack` was lost. What a claim,
+    /// a release or a post does between two pages is on [`BoardStore::mirror_snapshot`].
+    pub(crate) fn apply_page(&self, sync: &mut Sync, resp: &Bytes) -> Result<bool, BlackboardError> {
+        let page = rpc::dec_snapshot_resp(resp)?;
+        let Some(_inside) = self.gate.enter() else {
+            return Err(BlackboardError::Rpc("this node was promoted meanwhile".into()));
         };
-        let mut repaired = 0u64;
-        let carried: HashSet<u64> = facts.iter().map(|f| f.id).collect();
-        if let Some(t) = &trailer {
-            let mut retired = 0u64;
-            for id in t.acked_ids() {
-                match store.discard(id) {
-                    Ok(true) => retired += 1,
-                    Ok(false) => {}
-                    // The fact stays live in the log (at-least-once); the memory holds the id, so
-                    // it is not served again before a restart.
-                    Err(e) => tracing::error!(id, error = %e, "blackboard: a retired mirror fact's ack not logged"),
-                }
-            }
-            repaired += retired;
-            if retired > 0 {
-                self.mirror_retired.fetch_add(retired, Ordering::Relaxed);
-                tracing::info!(ns = %self.cfg.namespace, retired, "blackboard: retired mirrored facts the primary reports acked");
-            }
-        }
-        let mut refused = HashSet::new();
-        for f in facts {
+        let store = self.store().ok_or(BlackboardError::NoProvider)?;
+        for f in page.facts {
             let id = f.id;
+            sync.carried.insert(id);
             match store.apply_with_id(id, f.attributes, f.payload) {
                 Ok(store::PostOutcome::Refused) => {
-                    refused.insert(id); // counted by the store
+                    sync.refused.insert(id); // counted by the store
                 }
-                Ok(store::PostOutcome::Applied) if id < floor => repaired += 1,
+                Ok(store::PostOutcome::Applied) if id < sync.floor => sync.repaired += 1,
                 Ok(_) => {}
                 Err(e) => self.note_mirror_gap(id, &e),
             }
         }
-        *self.refused_live.lock() = refused;
-        if let Some(t) = &trailer {
-            if let Err(e) = store.fence_past(t.next_id) {
-                tracing::error!(next_id = t.next_id, error = %e, "blackboard: the mirror's id fence was set but not logged");
+        if let Some(next) = page.more {
+            if next <= sync.from {
+                return Err(BlackboardError::Rpc(format!("no progress at id {}", sync.from)));
             }
-            // What this mirror holds that the primary neither carried nor named acked (D6c): kept and
-            // counted, and left out of the digest. Only an ER6 primary's snapshot is complete enough
-            // to say so; facts replicated after it was read are vouched by their own `Post`.
-            let unvouched: HashSet<u64> = store.live_ids().into_iter().filter(|id| !carried.contains(id) && *id < t.next_id).collect();
-            if !unvouched.is_empty() {
-                tracing::warn!(ns = %self.cfg.namespace, unvouched = unvouched.len(),
-                    "blackboard: the mirror holds facts the primary cannot vouch for; kept (at-least-once)");
-            }
-            *self.unvouched.lock() = unvouched;
+            sync.from = next;
+            return Ok(false);
         }
-        Some(repaired) // a full snapshot (possibly empty) was applied — the mirror is now complete
+        let Some(t) = page.trailer else { return Err(BlackboardError::Rpc("a last page without a trailer".into())) };
+        let mut retired = 0u64;
+        for id in t.acked_ids() {
+            sync.refused.remove(&id); // refused, and the primary acked it too: not live there
+            match store.discard(id) {
+                // One this sync itself brought is not a repair.
+                Ok(true) if !sync.carried.contains(&id) => retired += 1,
+                Ok(_) => {}
+                // The fact stays live in the log (at-least-once); the memory holds the id, so
+                // it is not served again before a restart.
+                Err(e) => tracing::error!(id, error = %e, "blackboard: a retired mirror fact's ack not logged"),
+            }
+        }
+        sync.repaired += retired;
+        if retired > 0 {
+            self.mirror_retired.fetch_add(retired, Ordering::Relaxed);
+            tracing::info!(ns = %self.cfg.namespace, retired, "blackboard: retired mirrored facts the primary reports acked");
+        }
+        *self.refused_live.lock() = std::mem::take(&mut sync.refused);
+        if let Err(e) = store.fence_past(t.next_id) {
+            tracing::error!(next_id = t.next_id, error = %e, "blackboard: the mirror's id fence was set but not logged");
+        }
+        // What this mirror holds that no page carried and the trailer did not name acked (D6c): kept and counted, and
+        // left out of the digest; facts replicated after the last page was read are vouched by their own `Post`.
+        let unvouched: HashSet<u64> = store.live_ids().into_iter().filter(|id| !sync.carried.contains(id) && *id < t.next_id).collect();
+        if !unvouched.is_empty() {
+            tracing::warn!(ns = %self.cfg.namespace, unvouched = unvouched.len(),
+                "blackboard: the mirror holds facts the primary cannot vouch for; kept (at-least-once)");
+        }
+        *self.unvouched.lock() = unvouched;
+        Ok(true)
     }
 
     // ── Serving paths (primary) ──────────────────────────────────────────────
 
     pub(crate) fn serve_post(self: &Arc<Self>, attrs: BTreeMap<String, String>, payload: Bytes) -> Result<u64, BlackboardError> {
+        self.check_size(&attrs, &payload, false)?;
         let store = self.store_expect();
         let id = store.post(attrs.clone(), payload.clone())?;
         self.replicate(rpc::enc_replicate_post(&Fact { id, attributes: attrs, payload }));
@@ -1035,7 +1199,7 @@ impl Blackboard {
 
     /// Fire-and-forget replication of a `Post`/`Ack` record to every live secondary.
     fn replicate(self: &Arc<Self>, body: Bytes) {
-        let secondaries = self.resolve_role("secondary");
+        let secondaries = self.mirrors();
         if secondaries.is_empty() {
             return;
         }
@@ -1099,6 +1263,7 @@ impl Blackboard {
         if self.serving_locally() {
             return self.serve_post(attributes, payload);
         }
+        self.check_size(&attributes, &payload, true)?;
         let primary = self.resolve_primary()?;
         let resp = self
             .agent
@@ -1111,6 +1276,7 @@ impl Blackboard {
 
     /// Non-destructive read (Linda `rd`): all facts matching `predicate`.
     pub async fn read(self: &Arc<Self>, predicate: &Predicate) -> Result<Vec<Fact>, BlackboardError> {
+        rpc::check_predicate(predicate)?;
         if self.serving_locally() {
             return Ok(self.serve_read(predicate));
         }
@@ -1126,6 +1292,7 @@ impl Blackboard {
 
     /// Competitive destructive claim (Linda `in`): claim one fact matching `predicate`, or `None`.
     pub async fn claim(self: &Arc<Self>, predicate: &Predicate) -> Result<Option<Fact>, BlackboardError> {
+        rpc::check_predicate(predicate)?;
         if self.serving_locally() {
             return self.serve_claim(predicate);
         }
@@ -1263,7 +1430,7 @@ mod wal_role_tests {
                 role: BoardRole::Secondary,
                 persist: true,
                 wal_path: path.clone(),
-                cap_refresh: Duration::from_millis(300),
+                cap_refresh: Duration::from_secs(10), // alone: at ten of these it promotes, and takes no more records
                 ..Default::default()
             },
         )
@@ -1482,8 +1649,13 @@ mod wal_role_tests {
     }
 
 
+    fn page_of(store: &BoardStore, from: u64, max_bytes: usize) -> Bytes {
+        Bytes::from(rpc::snapshot_to_bytes(&store.mirror_snapshot(from, max_bytes)))
+    }
+
+    /// The whole board as one page.
     fn snapshot_of(store: &BoardStore) -> Bytes {
-        Bytes::from(rpc::snapshot_to_bytes(&store.mirror_snapshot()))
+        page_of(store, 0, usize::MAX)
     }
 
     /// ER6 (D6a): a fact the primary names acked is retired from the mirror, counted, and the id
@@ -1499,7 +1671,7 @@ mod wal_role_tests {
         let later = primary.post(fact(0).attributes, Bytes::from("later")).unwrap();
         primary.claim(&Predicate::new()).unwrap();
         primary.ack(later).unwrap(); // acked before the mirror ever heard of it
-        assert!(bb.apply_snapshot(&snapshot_of(&primary)));
+        assert!(bb.apply_page(&mut Sync::default(), &snapshot_of(&primary)).unwrap());
         let store = bb.store().unwrap();
         assert!(store.read(&Predicate::new()).is_empty(), "the acked fact is retired");
         assert_eq!(bb.mirror_retired(), 1);
@@ -1518,7 +1690,7 @@ mod wal_role_tests {
         let stale = snapshot_of(&primary);
         let b = primary.post(fact(0).attributes, Bytes::from("b")).unwrap();
         bb.apply_replicated(&rpc::enc_replicate_post(&Fact { id: b, ..fact(0) }));
-        assert!(bb.apply_snapshot(&stale));
+        assert!(bb.apply_page(&mut Sync::default(), &stale).unwrap());
         let ids: Vec<u64> = bb.store().unwrap().read(&Predicate::new()).iter().map(|f| f.id).collect();
         assert!(ids.contains(&b), "the post the snapshot did not see survives: {ids:?}");
         assert_eq!(ids.len(), 2);
@@ -1539,11 +1711,342 @@ mod wal_role_tests {
         let x = restarted.post(fact(0).attributes, Bytes::from("x")).unwrap();
         restarted.claim(&Predicate::new()).unwrap();
         restarted.ack(x).unwrap();
-        assert!(bb.apply_snapshot(&snapshot_of(&restarted)));
+        assert!(bb.apply_page(&mut Sync::default(), &snapshot_of(&restarted)).unwrap());
         let ids: Vec<u64> = bb.store().unwrap().read(&Predicate::new()).iter().map(|f| f.id).collect();
         assert_eq!(ids, vec![only_copy], "the mirror's only copy is kept");
         assert_eq!(bb.mirror_retired(), 0);
         bb.shutdown().await;
+    }
+
+    /// Fetch and apply the sync's next page, one fact long; true when it was the last.
+    fn next_page(bb: &Blackboard, sync: &mut Sync, primary: &BoardStore) -> bool {
+        let page = page_of(primary, sync.from, 1);
+        bb.apply_page(sync, &page).unwrap()
+    }
+
+    /// #1180: what happens on the primary between two pages, with every replicated record of it lost — the pages alone
+    /// must leave the mirror right. One fact a page; ids in order.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn writes_between_two_pages_are_neither_lost_nor_undone() {
+        let bb = Blackboard::new(agent().await, mirror_cfg("pages", false, temp_wal("unused-pages"))).await.unwrap();
+        let primary = BoardStore::transient();
+        let post = |what: &str| primary.post(BTreeMap::from([("k".into(), what.into())]), Bytes::from(vec![0; 100])).unwrap();
+        let claim = |what: &str| primary.claim(&Predicate::new().eq("k", what)).unwrap().unwrap().id;
+        let [acked_after, claimed, released, acked_before, last] =
+            ["acked after its page", "claimed", "released", "acked before its page", "last"].map(post);
+        claim("released");
+        let mut sync = Sync::default();
+        let mut next = || next_page(&bb, &mut sync, &primary);
+
+        assert!(!next()); // carries `acked_after`
+        primary.ack(claim("acked after its page")).unwrap();
+        assert_eq!(claim("claimed"), claimed);
+        primary.release(released).unwrap();
+        primary.ack(claim("acked before its page")).unwrap();
+        // Its `Ack` reaches the mirror before the page would have: refused if carried, and not a difference to keep.
+        bb.apply_replicated(&rpc::enc_replicate_ack(acked_before));
+        assert!(!next()); // `claimed`
+        let posted = post("posted");
+        assert!(!next()); // `released`
+        assert!(!next()); // `last`
+        assert!(next(), "the page with the fact posted meanwhile is the last");
+
+        let mut held = bb.store().unwrap().live_ids();
+        held.sort_unstable();
+        assert_eq!(held, vec![claimed, released, last, posted], "{acked_after} and {acked_before} are done");
+        assert_eq!((bb.mirror_unvouched(), bb.mirror_retired(), bb.mirror_refused_acked()), (0, 0, 0));
+        let (count, mix) = primary.live_digest(&HashSet::new());
+        assert_eq!(bb.compare_digest(None, rpc::SnapshotDigest { count, mix }), Probe::Match);
+        bb.shutdown().await;
+    }
+
+    /// #1180: the two sets a sync leaves behind are built over every page. A fact refused on the first page, because its
+    /// replicated `Ack` overtook it, is not "refused but live" when the last page names it acked; one the primary still
+    /// holds is; and one no page carried is unvouched, where a set built from the last page alone would name them all.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_refused_and_unvouched_sets_span_the_pages() {
+        let bb = Blackboard::new(agent().await, mirror_cfg("sets", false, temp_wal("unused-sets"))).await.unwrap();
+        let orphan = BoardStore::transient().post(BTreeMap::new(), Bytes::new()).unwrap();
+        bb.apply_replicated(&rpc::enc_replicate_post(&Fact { id: orphan, ..fact(0) }));
+        let primary = BoardStore::transient();
+        let ids: Vec<u64> = (0..4).map(|_| primary.post(BTreeMap::new(), Bytes::from(vec![0; 100])).unwrap()).collect();
+        bb.apply_replicated(&rpc::enc_replicate_ack(ids[1])); // remembered acked here, live there
+        let mut sync = Sync::default();
+        let first = page_of(&primary, 0, 1);
+        primary.ack(primary.claim(&Predicate::new()).unwrap().unwrap().id).unwrap();
+        bb.apply_replicated(&rpc::enc_replicate_ack(ids[0])); // overtakes the page that carries it
+        assert!(!bb.apply_page(&mut sync, &first).unwrap());
+        while !next_page(&bb, &mut sync, &primary) {}
+        assert_eq!(*bb.refused_live.lock(), HashSet::from([ids[1]]));
+        assert_eq!(*bb.unvouched.lock(), HashSet::from([orphan]));
+        let (count, mix) = primary.live_digest(&HashSet::new());
+        assert_eq!(bb.compare_digest(None, rpc::SnapshotDigest { count, mix }), Probe::Match);
+        bb.shutdown().await;
+    }
+
+    /// #1180: pages of every size cover the board once, none over its bound unless it holds one fact, and the trailer is
+    /// on the last alone — on a page of its own when it does not fit behind the facts.
+    #[test]
+    fn pages_cover_the_board_once_within_their_bound() {
+        let store = BoardStore::transient();
+        let sizes = [0usize, 10, 400, 90, 5_000, 1, 1, 300];
+        let ids: Vec<u64> = sizes.iter().map(|n| store.post(BTreeMap::new(), Bytes::from(vec![0; *n])).unwrap()).collect();
+        store.claim(&Predicate::new()).unwrap(); // a claimed fact is carried in its place
+        for bound in [1, 104, 500, 4_999, usize::MAX] {
+            let (mut from, mut got) = (0, Vec::new());
+            loop {
+                let page = store.mirror_snapshot(from, bound);
+                let bytes: usize = page.facts.iter().map(rpc::fact_len).sum();
+                assert!(bytes <= bound || page.facts.len() == 1, "{bytes} bytes in a page of {bound}");
+                got.extend(page.facts.iter().map(|f| f.id));
+                let Some(next) = page.more else { break };
+                assert!(next > from && page.next_id == 0 && page.acked.is_empty(), "no trailer before the last page");
+                from = next;
+            }
+            assert_eq!(got, ids, "bound {bound}");
+        }
+
+        let largest = rpc::MAX_FACT_BYTES - rpc::fact_len(&Fact { id: 0, attributes: BTreeMap::new(), payload: Bytes::new() });
+        let store = BoardStore::transient();
+        let id = store.post(BTreeMap::new(), Bytes::from(vec![0; largest])).unwrap();
+        store.discard(id + 10).unwrap();
+        let page = store.mirror_snapshot(0, rpc::PAGE_BYTES);
+        assert_eq!((page.facts.len(), page.more), (1, Some(id + 1)));
+        let last = store.mirror_snapshot(id + 1, rpc::PAGE_BYTES);
+        assert!(last.facts.is_empty() && last.more.is_none() && last.acked == vec![(id + 10, 1)]);
+    }
+
+    /// #1180: a write after a mirror's sync was answered, and before its advertisement has reached the primary, was in
+    /// neither the answer nor the replication. The asker here never advertises at all.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_node_that_asked_to_sync_is_replicated_to_at_once() {
+        let a = agent().await;
+        let mut pcfg = mirror_cfg("asked", false, temp_wal("unused-asked"));
+        pcfg.role = BoardRole::Primary;
+        let ts = Blackboard::new(Arc::clone(&a), pcfg).await.unwrap();
+        let port = mycelium::test_util::alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.bootstrap_peers = vec![a.node_id().clone()];
+        let asker = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+        asker.start().await.unwrap();
+        let mut replicated = asker.service().rpc_rx(rpc::rpc_kind("asked", "replicate"));
+        let mut answered = false;
+        for _ in 0..20 {
+            let (to, kind) = (a.node_id().clone(), rpc::rpc_kind("asked", "snapshot"));
+            let answer = asker.service().rpc_call(to, kind, Bytes::from_static(&[0; 8]), Duration::from_millis(500)).await;
+            if answer.is_ok_and(|r| r.first() == Some(&0)) {
+                answered = true;
+                break;
+            }
+        }
+        assert!(answered, "the primary answers the sync");
+        ts.post(BTreeMap::new(), Bytes::from_static(b"x")).await.unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(5), replicated.recv()).await;
+        assert!(got.is_ok_and(|r| r.is_some()), "the write is replicated to the node that synced");
+        ts.shutdown().await;
+        asker.shutdown().await;
+    }
+
+    /// #1180's review: a promoted mirror went on applying the old primary's records and pages. Where the two next ids were
+    /// equal, that primary's `Ack` of its own fact removed the one this node had accepted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_promoted_mirror_applies_nothing_of_the_old_primarys() {
+        let bb = Blackboard::new(agent().await, mirror_cfg("own", false, temp_wal("unused-own"))).await.unwrap();
+        let old = BoardStore::transient();
+        old.post(fact(0).attributes, Bytes::from("theirs")).unwrap();
+        let mut sync = Sync::default();
+        let page = snapshot_of(&old);
+        bb.become_primary();
+        let own = bb.serve_post(fact(0).attributes, Bytes::from("own")).unwrap();
+        bb.apply_replicated(&rpc::enc_replicate_ack(own));
+        assert!(bb.apply_page(&mut sync, &page).is_err(), "a sync still running at the promotion stops");
+        let facts = bb.store().unwrap().read(&Predicate::new());
+        assert_eq!(facts.iter().map(|f| (f.id, &f.payload[..])).collect::<Vec<_>>(), [(own, &b"own"[..])]);
+        bb.shutdown().await;
+    }
+
+    /// The gate's other half: closing it waits for a record already being applied, which would otherwise land after this
+    /// node has accepted something under the same id.
+    #[test]
+    fn closing_the_gate_waits_for_what_is_being_applied() {
+        let (gate, closed) = (MirrorGate::default(), AtomicBool::new(false));
+        std::thread::scope(|threads| {
+            let inside = gate.enter().expect("open");
+            threads.spawn(|| {
+                gate.close();
+                closed.store(true, Ordering::SeqCst);
+            });
+            while !gate.is_closed() {
+                std::thread::yield_now();
+            }
+            assert!(gate.enter().is_none(), "nothing more gets in");
+            std::thread::sleep(Duration::from_millis(100));
+            let waited = !closed.load(Ordering::SeqCst);
+            drop(inside);
+            assert!(waited, "closed with a record still being applied");
+        });
+        assert!(closed.load(Ordering::SeqCst));
+    }
+
+    /// Counts the events of this thread that say a sync is still running.
+    struct StillRunning(Arc<AtomicU64>);
+    impl tracing::field::Visit for StillRunning {
+        fn record_debug(&mut self, _: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+            self.0.fetch_add(u64::from(format!("{v:?}").contains("still running")), Ordering::Relaxed);
+        }
+    }
+    impl tracing::Subscriber for StillRunning {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, e: &tracing::Event<'_>) {
+            e.record(&mut StillRunning(Arc::clone(&self.0)));
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// A sync that runs long is said once, however many attempts it takes, until one succeeds.
+    #[tokio::test]
+    async fn a_long_sync_is_said_once_an_episode() {
+        let ts = Blackboard::new(agent().await, mirror_cfg("long", false, temp_wal("unused-long"))).await.unwrap();
+        let said = Arc::new(AtomicU64::new(0));
+        let _here = tracing::subscriber::set_default(StillRunning(Arc::clone(&said)));
+        let (primary, soon) = (NodeId::new("127.0.0.1", 9).unwrap(), Duration::from_millis(20));
+        let sync = |millis, outcome: Result<(), ()>| async move {
+            tokio::time::sleep(Duration::from_millis(millis)).await;
+            outcome
+        };
+        for (millis, outcome, expected) in [(0, Ok(()), 0), (60, Err(()), 1), (60, Err(()), 1), (60, Ok(()), 1), (60, Ok(()), 2)] {
+            assert_eq!(ts.watch_sync(&primary, soon, sync(millis, outcome)).await, outcome);
+            assert_eq!(said.load(Ordering::Relaxed), expected);
+        }
+        ts.shutdown().await;
+    }
+
+    /// An old primary that lives and is posted to faster than it is read is never read to the end: the promotion gives up at
+    /// its limit and keeps what it has, or the board would have no primary.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_promotion_does_not_wait_for_a_board_that_keeps_growing() {
+        let a = agent().await;
+        let mut requests = a.service().rpc_rx(rpc::rpc_kind("growing", "snapshot"));
+        let old = Arc::clone(&a);
+        let serving = tokio::spawn(async move {
+            while let Some(req) = requests.recv().await {
+                let from = u64::from_le_bytes(req.payload().as_ref().try_into().unwrap());
+                let page = store::MirrorSnapshot { facts: vec![Fact { id: from + 1, ..fact(0) }], more: Some(from + 2), ..Default::default() };
+                old.service().rpc_respond(&req, Bytes::from(rpc::snapshot_to_bytes(&page)));
+            }
+        });
+        let port = mycelium::test_util::alloc_port();
+        let mut g = GossipConfig::default();
+        g.bind_port = port;
+        g.bootstrap_peers = vec![a.node_id().clone()];
+        let b = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), g));
+        b.start().await.unwrap();
+        let mut cfg = mirror_cfg("growing", false, temp_wal("unused-growing"));
+        cfg.cap_refresh = Duration::from_secs(60);
+        let bb = Blackboard::new(b, cfg).await.unwrap();
+        // A first request can be lost while the two connect, and is a failed sync, not an endless one.
+        let mut read = 0;
+        for _ in 0..5 {
+            let fill = bb.fill_gap_from(a.node_id().clone(), Duration::from_secs(2));
+            tokio::time::timeout(Duration::from_secs(12), fill).await.expect("the promotion goes on without the rest");
+            read = bb.store().unwrap().live_ids().len();
+            if read > 0 {
+                break;
+            }
+        }
+        assert!(read > 0, "and keeps what was read");
+        serving.abort();
+        bb.shutdown().await;
+    }
+
+    /// A node that asked to sync counts as a mirror for two `cap_refresh`, and then only by its advertisement; one that
+    /// advertises primary is none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_joining_node_is_a_mirror_for_two_refreshes_unless_it_is_primary() {
+        let a = agent().await;
+        let mut cfg = mirror_cfg("joining", false, temp_wal("unused-joining"));
+        cfg.role = BoardRole::Primary;
+        cfg.cap_refresh = Duration::from_millis(500);
+        let bb = Blackboard::new(Arc::clone(&a), cfg).await.unwrap();
+        let node = NodeId::new("127.0.0.1", 9).unwrap();
+        bb.note_joining(&node);
+        bb.note_joining(a.node_id()); // this node, which advertises primary
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(bb.mirrors(), vec![node]);
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(bb.mirrors().is_empty());
+        bb.shutdown().await;
+    }
+
+    /// An attribute's name and value are written behind 16-bit lengths, and their number as 16 bits: past those the fact
+    /// corrupted the log or stopped a mirror's sync, and a predicate was read by the primary as another. Refused at every
+    /// door, with or without a mirror.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn attributes_over_their_length_fields_are_refused_at_every_door() {
+        let wal = temp_wal("names");
+        let a = agent().await;
+        let mut cfg = mirror_cfg("names", true, wal.clone());
+        cfg.role = BoardRole::Primary;
+        let primary = Blackboard::new(Arc::clone(&a), cfg.clone()).await.unwrap();
+        let port = mycelium::test_util::alloc_port();
+        let mut g = GossipConfig::default();
+        g.bind_port = port;
+        g.bootstrap_peers = vec![a.node_id().clone()];
+        let b = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), g));
+        b.start().await.unwrap();
+        cfg.role = BoardRole::Client;
+        cfg.persist = false;
+        let client = Blackboard::new(b, cfg).await.unwrap();
+        for _ in 0..200 {
+            if client.depth().await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let one = |k: &str, v: &str| BTreeMap::from([(k.to_string(), v.to_string())]);
+        let many = |n: usize| (0..n).map(|i| (i.to_string(), String::new())).collect::<BTreeMap<_, _>>();
+        let over = "n".repeat(65_536);
+        let told = |e: BlackboardError| {
+            let e = e.to_string();
+            assert!(e.contains("65536") && e.contains("65535"), "{e}");
+        };
+        for bb in [&primary, &client] {
+            for attributes in [one(&over, "v"), one("k", &over), many(65_536)] {
+                told(bb.post(attributes, Bytes::new()).await.expect_err("refused"));
+            }
+            for predicate in [Predicate::new().eq("k", over.as_str()), Predicate::new().present(over.as_str())] {
+                told(bb.read(&predicate).await.expect_err("refused"));
+                told(bb.claim(&predicate).await.expect_err("refused"));
+            }
+            bb.post(one("k", &over[1..]), Bytes::new()).await.expect("the longest value is taken");
+            bb.post(many(65_535), Bytes::new()).await.expect("the most attributes are taken");
+        }
+        let alone = BoardStore::transient();
+        told(alone.post(one("k", &over), Bytes::new()).expect_err("the store refuses it by itself"));
+        let page = page_of(&primary.store().unwrap(), 0, usize::MAX);
+        assert_eq!(rpc::dec_snapshot_resp(&page).unwrap().facts.len(), 4, "a mirror can read the board");
+        primary.shutdown().await;
+        client.shutdown().await;
+        drop(primary);
+        let mut reopened = None;
+        for _ in 0..100 {
+            match BoardStore::persistent(&wal, 1) {
+                Ok(s) => { reopened = Some(s); break; }
+                Err(e) if e.to_string().contains("decode") => panic!("the log is corrupt: {e}"),
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+        assert_eq!(reopened.expect("the log reopens").live_ids().len(), 4);
+        let _ = std::fs::remove_file(&wal);
     }
 
     /// A primary on one agent and a persistent-or-not mirror on a second, peered; the mirror's
@@ -1626,8 +2129,7 @@ mod wal_role_tests {
         bb.apply_replicated(&rpc::enc_replicate_ack(x));
         // A promoted mirror that fenced from a snapshot does not reissue x ...
         let promoted = BoardStore::transient();
-        let snap = first.mirror_snapshot();
-        let resp = Bytes::from(rpc::snapshot_to_bytes(&snap));
+        let resp = snapshot_of(&first);
         let rpc::DecodedSnapshot { trailer, .. } = rpc::dec_snapshot_resp(&resp).unwrap();
         promoted.fence_past(trailer.unwrap().next_id).unwrap();
         let fresh = promoted.post(fact(0).attributes, Bytes::from("new")).unwrap();
@@ -1652,7 +2154,7 @@ mod wal_role_tests {
         bb.apply_replicated(&rpc::enc_replicate_post(&Fact { id: orphan, ..fact(0) }));
         let primary = BoardStore::transient();
         let live = primary.post(fact(0).attributes, Bytes::from("live")).unwrap();
-        assert!(bb.apply_snapshot(&snapshot_of(&primary)));
+        assert!(bb.apply_page(&mut Sync::default(), &snapshot_of(&primary)).unwrap());
         assert_eq!(bb.mirror_unvouched(), 1);
         let ids: Vec<u64> = bb.store().unwrap().read(&Predicate::new()).iter().map(|f| f.id).collect();
         assert_eq!(ids, vec![orphan, live]);
