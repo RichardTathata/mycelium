@@ -65,6 +65,9 @@ prints each decision and asserts none, so its checks are the tests, `three_domai
   `GET /stats`). A partner that receives your credential cannot use it at another domain that trusts you, even one that
   exports the same name. The name is all it goes by: a second deployment with the same domain name and a bundle holding
   the same key accepts it too, so give each environment its own name and keys.
+- **A verified catalogue is an answer to the request made.** A signed one dated more than 30 seconds before the client
+  asked, or after the answer came, is refused, and so is one with an older policy revision than the client has verified.
+  Within those 30 seconds an earlier one of the same revision can be served again.
 - **Every call binds its body.** The credential carries the digest of the bytes sent; a call without one is refused
   (`BodyNotBound`), and so is a body changed on the way (`BodyMismatch`).
 - **Each signature is about one thing.** Credentials, catalogues and descriptors are signed in the
@@ -81,8 +84,8 @@ prints each decision and asserts none, so its checks are the tests, `three_domai
 - **Not built:** a per-partner cap across gateways — the cap is per gateway, so N gateways allow N × cap, and it bounds
   concurrency, not rate; streaming under a federated credential (calls are unary); a pool with health memory — retire
   a replaced gateway with `retire_gateway`; a catalogue that must be signed — an edge without a signing key serves an
-  unsigned one, and a client without the partner's key relies on it as the word of the gateway it asked. The
-  [multi-domain profile](multi-domain-profile.md) requires both keys.
+  unsigned one, and a client without the partner's key relies on it, and says so in its log, as the word of whoever
+  answered. The [multi-domain profile](multi-domain-profile.md) requires both keys.
 - **Evidence:** the ledger rows
   [two meshes do not merge with the link cut](../operations/what-is-proven.md#two-mesh-federation-does-merge-link) and
   [trust does not compose across three domains](../operations/what-is-proven.md#trust-does-compose-across-three-federated),

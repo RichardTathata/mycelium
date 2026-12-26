@@ -148,7 +148,7 @@ converted by a later change. The rules a conversion keeps:
 - **Reading a public key is not free**: the prime-order check costs about a verification. Keep the `PublicKey`.
   `federation::PartnerKeys` is the pattern where configuration holds raw keys: it reads each once and asks the
   configuration's own rule which are acceptable now, so there is one rule. A key that cannot be read gets a refusal of its
-  own, never the author's *bad signature*.
+  own, never the author's *bad signature* — but only when the author has no usable key left, or every forger is told of it.
 - **Another library's Ed25519 `verify` is laxer than ours** (a small-order `R`): the reference lists the exact checks.
 - **A raw signing function refuses `mycelium/sig/`** (`sig::is_enveloped`): `GossipAgent::sign_with_identity` and
   `SoftwareConsentKey::sign`, and the test builds' `sign_consent_p256_in_test_build`. Add the test to any new function that
@@ -884,6 +884,9 @@ The decisions that carry the boundary, each a checked thing rather than a senten
   with its own name, never with one from the request. What a name cannot tell apart is two deployments that share it.
   No mixed mode with 2.x; a header without `destination` is answered with what to do. Every call binds its body; the
   switch that made it optional is gone.
+- **What nobody verified changes nothing that lasts.** A client without the partner's key relies on a catalogue for its
+  freshness window and logs that it does; the highest policy revision it remembers is of verified catalogues only, or one
+  reply with the highest number there is would refuse every later one. A verified catalogue is held to its request's time.
 - **D7 — no `federation/` KV prefix.** Foreign state never enters the gossip medium. `scripts/check-kv-namespaces.sh`
   (`make check`, CI) fails on a forbidden prefix literal in production code — the plan had claimed this sweep
   existed; it was built at PR 1 when it turned out not to.

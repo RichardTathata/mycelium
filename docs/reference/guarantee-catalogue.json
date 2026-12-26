@@ -426,11 +426,11 @@
     },
     {
       "id": "fed.catalogue_signed",
-      "revision": 1,
+      "revision": 2,
       "subsystem": "federation",
       "kind": "node_enforced",
       "promise": "a catalogue is relied on only once it verifies under the partner's key, and the edge signs the catalogue it serves, so neither side acts on an export list a third party wrote",
-      "needs": "`FederationEdge::with_signing_key` on the edge; `FederationClient::with_partner_key` on every client",
+      "needs": "`FederationEdge::with_signing_key` on the edge; `FederationClient::with_partner_key`, with a usable public key, on every client",
       "enforcement_points": [
         "federation::edge::CatalogReply::verify",
         "federation::edge::FederationEdge::catalog_for"

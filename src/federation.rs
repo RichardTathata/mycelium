@@ -413,7 +413,8 @@ fn sign_as(
 ///
 /// **Which keys are acceptable is still the bundle's rule** ([`TrustBundle::acceptable_keys`]); this only keeps them in
 /// the form [`mycelium_core::sig::verify`] takes. A key that cannot be one — not a point on the curve, or a weak one —
-/// verifies nothing, is logged here, and is refused by its own name rather than as the partner's bad signature.
+/// verifies nothing and is logged here. A partner left with no usable key is refused by that name rather than for a bad
+/// signature; one with another key that works is judged by that key.
 #[cfg(feature = "tls")]
 #[derive(Clone, Debug)]
 pub struct PartnerKeys {
@@ -427,7 +428,7 @@ pub struct PartnerKeys {
 pub(crate) enum NotFromPartner {
     /// The bundle has no such partner, or has it revoked.
     Unknown,
-    /// No acceptable key made it, and one of them cannot be read.
+    /// None of the partner's acceptable keys can be used, so nothing of its could verify.
     KeyUnusable(mycelium_core::sig::KeyRefused),
     /// No acceptable key made it.
     Signature,
@@ -435,10 +436,13 @@ pub(crate) enum NotFromPartner {
 
 #[cfg(feature = "tls")]
 impl PartnerKeys {
-    /// Read every key of `bundle`.
+    /// Read every key of `bundle`. Logs a key that cannot be used, and a partner listed more than once.
     pub fn read(bundle: TrustBundle) -> Self {
         let mut read = std::collections::HashMap::new();
-        for p in &bundle.partners {
+        for (n, p) in bundle.partners.iter().enumerate() {
+            if bundle.partners[..n].iter().any(|earlier| earlier.domain == p.domain) {
+                tracing::warn!(partner = %p.domain, "federation: a partner is in the trust bundle more than once; only its first entry is used");
+            }
             for key in std::iter::once(p.key).chain(p.retiring.map(|(old, _)| old)) {
                 read.entry(key).or_insert_with(|| {
                     mycelium_core::sig::PublicKey::from_bytes(mycelium_core::sig::Suite::Ed25519, &key).inspect_err(|why| {
@@ -483,7 +487,9 @@ impl PartnerKeys {
         }
         match mycelium_core::sig::verify(what, (), &keys, payload, signature) {
             Ok(_) => Ok(()),
-            Err(_) => Err(unusable.map_or(NotFromPartner::Signature, NotFromPartner::KeyUnusable)),
+            // With one usable key left, a signature it did not make is a forgery's, or a changed credential's: the
+            // unusable key beside it explains nothing.
+            Err(_) => Err(unusable.filter(|_| keys.is_empty()).map_or(NotFromPartner::Signature, NotFromPartner::KeyUnusable)),
         }
     }
 }
@@ -838,6 +844,38 @@ mod tests {
             assert!(matches!(check(&keys, 1_001), Err(NotFromPartner::KeyUnusable(_))));
             keys.revoke(&alpha);
             assert!(matches!(check(&keys, 0), Err(NotFromPartner::Unknown)));
+        }
+
+        /// While one acceptable key works, a signature none made is a bad signature: the partner can be told from a
+        /// forger, so the unusable key beside it explains nothing. Seen failing first: the forger was answered
+        /// *key unusable*.
+        #[test]
+        fn a_forger_is_a_forger_beside_an_unusable_key() {
+            use mycelium_core::sig::{domain, SecretKey};
+            let (_, pk) = keypair();
+            let alpha = did("alpha.example");
+            let mut weak = [0u8; 32];
+            weak[0] = 1;
+            let forged = sign_as(&domain::FEDERATION_CALL, &SecretKey::ed25519(&SigningKey::from_bytes(&[9; 32])), b"payload");
+            for (current, retiring) in [(pk, weak), (weak, pk)] {
+                let mut bundle = TrustBundle::trusting([(alpha.clone(), retiring)]);
+                bundle.rotate(&alpha, current, 1_000);
+                let keys = PartnerKeys::read(bundle);
+                let answer = keys.verify(&domain::FEDERATION_CALL, &alpha, 0, b"payload", &forged);
+                assert!(matches!(answer, Err(NotFromPartner::Signature)), "{answer:?}");
+            }
+        }
+
+        /// A partner listed twice is trusted by its first entry alone, and that is said when the bundle is read.
+        #[test]
+        fn a_partner_listed_twice_is_warned_about() {
+            let log = crate::test_util::Warnings::capture();
+            let (_, pk) = keypair();
+            PartnerKeys::read(TrustBundle::trusting([(did("alpha.example"), pk), (did("beta.example"), pk)]));
+            assert_eq!(log.take(), Vec::<String>::new());
+            PartnerKeys::read(TrustBundle::trusting([(did("alpha.example"), pk), (did("beta.example"), pk), (did("alpha.example"), [7; 32])]));
+            let said = log.take();
+            assert!(said.iter().any(|w| w.contains("alpha.example") && w.contains("more than once")), "{said:?}");
         }
     }
 }

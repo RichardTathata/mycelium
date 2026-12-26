@@ -14676,6 +14676,80 @@ mod federation_transport {
         server.abort();
     }
 
+    /// A partner's `/federation/catalog` that answers each request with whatever `reply` holds.
+    async fn catalogue_stub() -> (String, Arc<std::sync::Mutex<Option<crate::federation::edge::CatalogReply>>>, tokio::task::JoinHandle<()>) {
+        use axum::{routing::get, Json, Router};
+        let reply = Arc::new(std::sync::Mutex::new(None));
+        let served = Arc::clone(&reply);
+        let app = Router::new().route("/federation/catalog", get(move || async move { Json(served.lock().unwrap().clone()) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        (base_url, reply, tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }))
+    }
+
+    fn catalogue_for_kitchen(revision: u64, issued_at_ms: u64) -> crate::federation::edge::CatalogReply {
+        crate::federation::edge::CatalogReply {
+            domain: DomainId::new("beta.example").unwrap(),
+            for_partner: DomainId::new("kitchen.example").unwrap(),
+            policy_revision: revision,
+            issued_at_ms,
+            exports: vec!["demo/whoami".into()],
+            signature: None,
+        }
+    }
+
+    fn kitchen_client(base_url: &str) -> FederationClient {
+        FederationClient::new(
+            DomainId::new("kitchen.example").unwrap(), "svc/billing", keypair(62).0, DomainId::new("beta.example").unwrap(),
+            vec![GatewayEndpoint { id: "gw".into(), base_url: base_url.into() }], 1, Duration::from_secs(30),
+        )
+    }
+
+    /// **A catalogue nobody verified decides nothing that lasts, and is not relied on in silence.** One unverified reply
+    /// with the highest revision there is does not make a client refuse every later one; the log says the client relies on
+    /// an unverified catalogue, and whether a signature came with it. Seen failing first: the second connect answered
+    /// `StaleRevision { seen: 18446744073709551615, … }`, and nothing was logged.
+    #[tokio::test]
+    async fn an_unverified_catalogue_sets_no_revision_and_is_warned_about() {
+        let log = crate::test_util::Warnings::capture();
+        let (url, reply, server) = catalogue_stub().await;
+        let client = kitchen_client(&url);
+        *reply.lock().unwrap() = Some(catalogue_for_kitchen(u64::MAX, now_ms()));
+        client.connect().await.expect("an unsigned catalogue is relied on without the partner's key");
+        let said = log.take();
+        assert!(said.iter().any(|w| w.contains("beta.example") && w.contains("not verified") && w.contains("signed=false")), "{said:?}");
+        client.connect().await.expect("again");
+        assert_eq!(log.take(), Vec::<String>::new(), "said once, not at every refresh");
+
+        *reply.lock().unwrap() = Some(catalogue_for_kitchen(7, now_ms()).signed(&keypair(63).0));
+        assert_eq!(client.connect().await, Ok(vec!["demo/whoami".to_string()]), "the revision nobody verified locked the client out");
+        let said = log.take();
+        assert!(said.iter().any(|w| w.contains("not verified") && w.contains("signed=true")), "a signature that was there and not checked: {said:?}");
+        server.abort();
+    }
+
+    /// **A signed catalogue is an answer to this request.** A genuine one issued long before the client asked, or dated
+    /// ahead of its clock, by more than the drift two domains are allowed, is refused and leaves the link down. Seen failing
+    /// first: a catalogue signed in 1970 was relied on.
+    #[tokio::test]
+    async fn a_signed_catalogue_from_another_time_is_refused() {
+        let (url, reply, server) = catalogue_stub().await;
+        let (beta_sk, beta_vk) = keypair(63);
+        let client = kitchen_client(&url).with_partner_key(beta_vk);
+        for (when, issued) in [("1970", 1_000), ("a minute old", now_ms() - 60_000), ("a minute ahead", now_ms() + 60_000)] {
+            *reply.lock().unwrap() = Some(catalogue_for_kitchen(1, issued).signed(&beta_sk));
+            let answer = client.connect().await;
+            let Err(ClientError::Catalogue(refusal)) = &answer else { panic!("{when}: {answer:?}") };
+            assert!(refusal.to_string().contains(&issued.to_string()), "{when}: {refusal}");
+            assert_eq!(client.link_state(), LinkState::Down, "{when}");
+        }
+        for (when, issued) in [("now", now_ms()), ("ten seconds behind", now_ms() - 10_000), ("ten seconds ahead", now_ms() + 10_000)] {
+            *reply.lock().unwrap() = Some(catalogue_for_kitchen(1, issued).signed(&beta_sk));
+            assert!(client.connect().await.is_ok(), "{when}");
+        }
+        server.abort();
+    }
+
     /// **The release gate's first leg.** Domain B discovers domain A's catalogue and invokes an
     /// export over HTTP, with the provider told `federation:beta.example/svc/billing`; the export
     /// B was not granted is refused before any byte is sent; a forged, an ungranted and a
@@ -15238,13 +15312,14 @@ mod federation_transport {
         let alpha = DomainId::new("alpha.example").unwrap();
         let beta = DomainId::new("beta.example").unwrap();
         let (beta_sk, beta_vk) = keypair(13);
+        let (alpha_sk, alpha_vk) = keypair(14);
         let edge = Arc::new(FederationEdge::new(
             alpha.clone(),
             ["demo/whoami", "demo/secret"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
             CallPolicy::default(),
-        ));
+        ).with_signing_key(alpha_sk));
 
         // Two CAs: one per mesh. Everything else about the meshes is symmetric.
         let tag = alloc_port();
@@ -15311,7 +15386,7 @@ mod federation_transport {
                 GatewayEndpoint { id: "gw-2".into(), base_url: format!("http://127.0.0.1:{http2}") },
             ],
             2, Duration::from_secs(30),
-        );
+        ).with_partner_key(alpha_vk);
 
         // ── 1. Discover, invoke. ──────────────────────────────────────────────────────────────
         assert_eq!(client.connect().await.unwrap(), vec!["demo/whoami".to_string()]);

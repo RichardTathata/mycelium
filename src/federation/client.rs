@@ -197,7 +197,11 @@ struct ClientState {
     /// The highest policy revision accepted from this partner. `DomainPolicy::revision` is
     /// documented as monotonic; this is what makes that rule true of a *consumer* rather than only
     /// of the producer. See [`CatalogRefusal::StaleRevision`].
+    ///
+    /// Of a **verified** catalogue only: a revision anybody could have written would let one reply refuse every later one.
     highest_revision: Option<u64>,
+    /// Whether the last unverified catalogue relied on carried a signature, once the log has said so.
+    unverified_warned: Option<bool>,
 }
 
 /// One domain's client for one partner. See the module docs for the sequence.
@@ -328,6 +332,7 @@ impl FederationClient {
                 resolver: RemoteResolver::new(freshness),
                 last_catalogue: None,
                 highest_revision: None,
+                unverified_warned: None,
             }),
             last_issued_ms: std::sync::atomic::AtomicU64::new(0),
         }
@@ -434,9 +439,19 @@ impl FederationClient {
     }
 
     /// Whether this client relies on a catalogue only once it verifies under the partner's key
-    /// ([`Self::with_partner_key`]) — half of what `fed.catalogue_signed` reads (Y7).
+    /// ([`Self::with_partner_key`]) — half of what `fed.catalogue_signed` reads (Y7). `false` when the key given is no
+    /// usable key, although the client then refuses every catalogue: it can rely on none.
     pub fn verifies_catalogue(&self) -> bool {
-        self.partner_key.is_some()
+        matches!(self.partner_key, Some(Ok(_)))
+    }
+
+    /// What is missing for [`Self::verifies_catalogue`].
+    pub(crate) fn catalogue_key_missing(&self) -> Option<&'static str> {
+        match &self.partner_key {
+            Some(Ok(_)) => None,
+            Some(Err(_)) => Some("a usable public key in `with_partner_key` on a federation client (the one given is not one, so the client refuses every catalogue)"),
+            None => Some("`with_partner_key` on a federation client (absent: a catalogue is an observation of the gateway asked, nothing more)"),
+        }
     }
 
     /// Whether the outbound allow-list this client is held to is non-empty and permits every one of
@@ -563,7 +578,9 @@ impl FederationClient {
                 serde_json::from_str(&body).map_err(|e| ClientError::Transport(format!("catalogue reply: {e}")))?;
             // Whose catalogue it says it is, and for whom, is asked with or without a key to check the claim under.
             let relied_on = match &self.partner_key {
-                Some(Ok(key)) => reply.verify(&self.partner, &self.origin, key),
+                Some(Ok(key)) => reply
+                    .verify(&self.partner, &self.origin, key)
+                    .and_then(|()| reply.is_answer_to(presented.issued_at_ms, now_ms())),
                 Some(Err(why)) => Err(CatalogRefusal::KeyUnusable { why: why.code() }),
                 None => reply.is_between(&self.partner, &self.origin),
             };
@@ -573,20 +590,33 @@ impl FederationClient {
             }
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
 
-            // A signed reply carries no expiry and no nonce, so an old one still verifies. The
-            // revision is what orders them, and the rule is the consumer's to keep: never accept a
-            // lower one than it has already accepted. Checked *after* the signature and the domain,
-            // so a replay is reported as a replay rather than as whichever check came first.
-            if let Some(seen) = s.highest_revision
-                && reply.policy_revision < seen
-            {
-                s.link.disconnected();
-                return Err(ClientError::Catalogue(CatalogRefusal::StaleRevision {
-                    seen,
-                    offered: reply.policy_revision,
-                }));
+            // Inside the drift allowed, an old signed reply still verifies. The revision is what
+            // orders those, and the rule is the consumer's to keep: never accept a lower one than it
+            // has already accepted. Checked *after* the signature and the domain, so a replay is
+            // reported as a replay rather than as whichever check came first.
+            if self.verifies_catalogue() {
+                if let Some(seen) = s.highest_revision
+                    && reply.policy_revision < seen
+                {
+                    s.link.disconnected();
+                    return Err(ClientError::Catalogue(CatalogRefusal::StaleRevision {
+                        seen,
+                        offered: reply.policy_revision,
+                    }));
+                }
+                s.highest_revision = Some(reply.policy_revision);
+            } else {
+                let signed = reply.signature.is_some();
+                if s.unverified_warned != Some(signed) {
+                    s.unverified_warned = Some(signed);
+                    tracing::warn!(
+                        partner = %self.partner, signed,
+                        "federation: relying on a catalogue that was not verified: this client has no partner key \
+                         (`with_partner_key`), so a signature that came with it was not checked and whoever answered decides \
+                         which exports it lists"
+                    );
+                }
             }
-            s.highest_revision = Some(reply.policy_revision.max(s.highest_revision.unwrap_or(0)));
 
             s.link.connected();
             s.resolver.observe(CatalogObservation {

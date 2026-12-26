@@ -260,8 +260,8 @@ principal of another domain — legitimately federated, or impersonating one.
   (`BodyMismatch`). There is no setting that relaxes either.
 - *Residual:* the destination is a **name**: a second deployment that keeps a domain's name and trust bundle, a staging copy
   for one, accepts what was made for the first, so each environment needs a name and keys of its own; a catalogue is
-  unsigned where the edge has no signing key, and then only the word of the gateway asked (the multi-domain profile
-  requires the keys); a federated principal is trusted to *invoke what was exported*; a captured credential can still be
+  unsigned where the edge has no signing key, and then only the word of whoever answered (logged; the multi-domain
+  profile requires the keys), and a signed one can be served again within the 30 seconds two clocks may differ; a federated principal is trusted to *invoke what was exported*; a captured credential can still be
   served **once at each other gateway** of the domain (the set is per gateway) and **once more after a restart**
   (it is in memory), inside its lifetime (300 s by default); a door an embedder builds on `FederationEdge::authorize`
   alone is replay-blind; one principal filling its partner's window raises the floor for every principal of that

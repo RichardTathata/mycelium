@@ -74,6 +74,9 @@ conditionally, build the edge you want once rather than layering calls.
 **Bump `revision` whenever `grants` changes.** Partners read it, and a catalogue reply carries it;
 leaving it stale makes a real change invisible to the far side.
 
+**Read the log when the edge is built.** It warns of a partner listed twice in the bundle (only the first entry is used),
+of a key that cannot be used, and of a policy whose domain is not the edge's own name.
+
 Check `signs_catalogue()` at start-up. An unsigned catalogue reply is refused by a conforming
 partner, so a missing signing key looks like a partner-side failure from your logs.
 
@@ -178,7 +181,7 @@ fresh random JSON-RPC `id` in every call's body, which the credential binds, so 
 or from two gateways of one domain — are two credentials.
 
 The guard is `/a2a`'s, through `FederationEdge::authorize_and_claim`. `FederationEdge::authorize` on its own is
-**replay-blind**: a door you build on it must claim (`FederationEdge::claim`) or it serves replays.
+**replay-blind**: a door you build uses `authorize_and_claim`, or it serves replays.
 
 What it does not do, and the window it leaves:
 
@@ -332,13 +335,21 @@ Refusals are typed so they route you to the right file. Two pairs matter most:
   partner asked for something you chose not to grant. Reading a forgery as a policy gap sends you to
   edit the wrong file.
 - **`WrongDestination { made_for, this_domain }`** (401) is a genuine credential of a partner you trust, made for
-  another domain. Read `made_for`. If it is a misspelling or an old name of yours, the partner's client is configured
-  with the wrong name: correct it there. If it is **another organisation**, whoever holds that domain's traffic is
-  presenting your partner's credentials here: tell the partner. `GET /stats` counts these as
-  `federation_wrong_destination_refused`; it is 0 in normal running, so alert on any rise.
-- **`KeyUnusable { partner, why }`** is **your** configuration: the key your trust bundle holds for that partner is not a
-  usable public key, usually a mistyped one. It is also logged when the edge is built. On the consumer's side the same
-  mistake is `Catalogue(KeyUnusable)`.
+  another domain. The text quotes both names; compare them character by character, a trailing dot included.
+  - `this_domain` is not your name: your edge was built with the wrong one. Correct it.
+  - `made_for` is a misspelling or an old name of yours: the partner's client has the wrong name for you. Tell them.
+  - `made_for` is **another organisation**: either the partner's client for that organisation has your endpoint's address,
+    or somebody who received the credential is presenting it here. Tell the partner, who can tell the two apart.
+
+  `GET /stats` counts these as `federation_wrong_destination_refused`. Only a credential a trusted partner's key signed
+  counts, so a stranger cannot raise it, and a mistaken client raises it at every attempt. It stays 0 when all names
+  match: alert when it rises.
+- **`KeyUnusable { partner, why }`** is **your** configuration: your trust bundle holds no usable public key for that
+  partner, usually because it was mistyped. The caller is told only that the fault is at your side; the reason is in your
+  log, written when the edge is built. While the partner has another key that works, an unusable one beside it is only
+  logged, and a wrong signature is `BadSignature`. On the consumer's side the same mistake is `Catalogue(KeyUnusable)`.
+- **`Catalogue(NotCurrent)`** is a signed catalogue dated more than 30 seconds before you asked or after the answer came:
+  one kept from another time, or two clocks too far apart. Check both clocks first.
 - **`BodyNotBound`** is a caller that minted a credential without the body's digest. `FederationClient` always sets it, so
   this is a hand-written signer: set `body_sha256`.
 - **HTTP 400, *the federation credential does not name the domain it is made for*** — the calling domain runs an

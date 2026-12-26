@@ -1331,9 +1331,10 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
           in_gateway_build(|c| if gateway_credential_model(&c.config) { Resolution::Enforced } else {
               Resolution::NotConfigured { missing: "a gateway credential model (open: every outbound federated call names `anonymous`)" }
           })),
-        g("fed.catalogue_signed", 1, "federation", Node,
+        // Rev 2: a client whose partner key is no usable key is not met.
+        g("fed.catalogue_signed", 2, "federation", Node,
           "a catalogue is relied on only once it verifies under the partner's key, and the edge signs the catalogue it serves, so neither side acts on an export list a third party wrote",
-          "`FederationEdge::with_signing_key` on the edge; `FederationClient::with_partner_key` on every client",
+          "`FederationEdge::with_signing_key` on the edge; `FederationClient::with_partner_key`, with a usable public key, on every client",
           &["federation::edge::CatalogReply::verify", "federation::edge::FederationEdge::catalog_for"], "docs/operations/federation.md",
           fed_role,
           |c| {
@@ -1342,7 +1343,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
                   if c.federation_edge.get().is_some_and(|e| !e.signs_catalogue()) {
                       return Resolution::NotConfigured { missing: "`FederationEdge::with_signing_key` (the edge serves an unsigned catalogue, which a partner that verifies refuses)" };
                   }
-                  match first_client_missing(c, |cl| (!cl.verifies_catalogue()).then_some("`with_partner_key` on a federation client (absent: a catalogue is an observation of the gateway asked, nothing more)")) {
+                  match first_client_missing(c, |cl| cl.catalogue_key_missing()) {
                       None => Resolution::Enforced,
                       Some(missing) => Resolution::NotConfigured { missing },
                   }
@@ -1985,7 +1986,7 @@ mod tests {
     /// Which one federation setting a fully-configured node drops, for the per-guarantee refusals.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     #[derive(Clone, Copy, PartialEq)]
-    enum FedDrop { Nothing, DomainOpen, Pins, Slots, Credential, EdgeKey, PartnerKey, EgressEmpty, EgressOmitsPartner }
+    enum FedDrop { Nothing, DomainOpen, Pins, Slots, Credential, EdgeKey, PartnerKey, PartnerKeyUnusable, EgressEmpty, EgressOmitsPartner }
 
     /// A node under `secure-multi-domain` with an edge and a client, every federation setting met
     /// but `drop`. Returns the refusal and the live report.
@@ -2029,7 +2030,9 @@ mod tests {
             4, Duration::from_secs(30),
         );
         if drop != FedDrop::Pins { client = client.with_tls_pins(vec![[7; 32]]); }
-        if drop != FedDrop::PartnerKey { client = client.with_partner_key(key(2).verifying_key().to_bytes()); }
+        // All zeros is a point of small order, and no usable key.
+        let partner_key = if drop == FedDrop::PartnerKeyUnusable { [0; 32] } else { key(2).verifying_key().to_bytes() };
+        if drop != FedDrop::PartnerKey { client = client.with_partner_key(partner_key); }
         let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg)
             .with_federation_edge(Arc::new(edge))
             .with_federation_clients([Arc::new(client)]);
@@ -2071,6 +2074,7 @@ mod tests {
     async fn multi_domain_refuses_naming_fed_catalogue_signed() {
         refuses_naming_only(FedDrop::EdgeKey, "fed.catalogue_signed").await;
         refuses_naming_only(FedDrop::PartnerKey, "fed.catalogue_signed").await;
+        refuses_naming_only(FedDrop::PartnerKeyUnusable, "fed.catalogue_signed").await;
     }
     #[cfg(all(feature = "gateway", feature = "tls"))]
     #[tokio::test]

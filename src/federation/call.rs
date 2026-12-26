@@ -115,11 +115,15 @@ pub struct CallPolicy {
     pub max_in_flight_per_partner: usize,
 }
 
+/// How far apart two domains' clocks may be: [`CallPolicy::skew_tolerance`]'s default, and what a client allows a signed
+/// catalogue's issue time.
+pub const DEFAULT_SKEW_TOLERANCE: Duration = Duration::from_secs(30);
+
 impl Default for CallPolicy {
     fn default() -> Self {
         Self {
             max_lifetime: Duration::from_secs(300),
-            skew_tolerance: Duration::from_secs(30),
+            skew_tolerance: DEFAULT_SKEW_TOLERANCE,
             max_in_flight_per_partner: 0,
         }
     }
@@ -147,9 +151,9 @@ pub enum CallRefusal {
     /// Either a partner that received it is presenting it here as its own to use, or the caller has this domain
     /// configured under another name. The two names say which: `made_for` is what the caller signed.
     WrongDestination { made_for: DomainId, this_domain: DomainId },
-    /// The credential verifies under no acceptable key, and a key this domain's **own trust bundle** holds for the
-    /// partner cannot be used (`why`: a [`KeyRefused`](mycelium_core::sig::KeyRefused) code). Not the partner's fault
-    /// and not a forgery: correct the bundle.
+    /// This domain's **own trust bundle** holds no usable key for the partner, so nothing of its can verify (`why`: a
+    /// [`KeyRefused`](mycelium_core::sig::KeyRefused) code). Whether the credential is genuine is unknown: correct the
+    /// bundle. The text sent to the caller names neither the key nor the reason; the log does, when the bundle is read.
     KeyUnusable { partner: DomainId, why: &'static str },
     /// The credential presented for a call binds no request body.
     ///
@@ -215,13 +219,13 @@ impl std::fmt::Display for CallRefusal {
             Self::UnknownDomain => write!(f, "origin domain is not in the trust bundle"),
             Self::WrongDestination { made_for, this_domain } => write!(
                 f,
-                "the credential is made for {made_for} and this domain is {this_domain}: a credential is good at \
-                 one domain only. A caller that meant this one must name it as its partner"
+                "the credential is made for \"{made_for}\" and this domain is \"{this_domain}\": a credential is good \
+                 at one domain only. A caller that meant this one must name it as its partner"
             ),
-            Self::KeyUnusable { partner, why } => write!(
+            Self::KeyUnusable { partner, .. } => write!(
                 f,
-                "the key this domain's trust bundle holds for {partner} cannot be used ({why}): ask {partner} for \
-                 its public key and correct the bundle"
+                "this domain cannot check credentials from {partner} at present: the fault is in its own settings, \
+                 for its operator to correct"
             ),
             Self::BodyNotBound => write!(
                 f,
@@ -369,7 +373,10 @@ fn authentic(
         .verify(&mycelium_core::sig::domain::FEDERATION_CALL, &credential.origin_domain, now_ms, &credential.canonical_bytes(), signature)
         .map_err(|why| match why {
             NotFromPartner::Unknown => CallRefusal::UnknownDomain,
-            NotFromPartner::KeyUnusable(why) => CallRefusal::KeyUnusable { partner: credential.origin_domain.clone(), why: why.code() },
+            NotFromPartner::KeyUnusable(why) => {
+                tracing::debug!(partner = %credential.origin_domain, %why, "federation: a credential refused, the trust bundle holds no usable key for its domain");
+                CallRefusal::KeyUnusable { partner: credential.origin_domain.clone(), why: why.code() }
+            }
             NotFromPartner::Signature => CallRefusal::BadSignature,
         })?;
     // After the signature, so the refusal reports what a trusted partner signed and never what a stranger wrote.
@@ -638,6 +645,44 @@ abababababababababababababababababababababababababababababababab",
             let readdressed = cred();
             assert_eq!(check(&readdressed, &sig, "invoice.submit", &bundle, NOW), Err(CallRefusal::BadSignature));
             assert_eq!(auth(&readdressed), Err(CallRefusal::BadSignature));
+        }
+
+        /// **A name is compared whole.** Each of these is a domain id, one edit from ours, and none is ours. The refusal
+        /// quotes both names, so a trailing dot can be seen. A name with a capital, a space or a port is no domain id.
+        #[test]
+        fn a_name_that_is_nearly_ours_is_another_domain() {
+            for near in ["alpha.example.", "alpha-example", "alpha.example.b", "www.alpha.example", "alpha.exampl", "alphaexample", ".alpha.example"] {
+                let c = FederatedCaller { destination_domain: did(near), ..cred() };
+                let (pk, sig) = signed(&c);
+                let answer = check(&c, &sig, "invoice.submit", &bundle_for(&c.origin_domain, pk), NOW);
+                assert_eq!(answer, Err(CallRefusal::WrongDestination { made_for: did(near), this_domain: did("alpha.example") }));
+                let said = answer.unwrap_err().to_string();
+                assert!(said.contains(&format!("\"{near}\"")) && said.contains("\"alpha.example\""), "{said}");
+            }
+            for no_id in ["Alpha.example", " alpha.example", "alpha.example:443", ""] {
+                assert!(DomainId::new(no_id).is_err(), "{no_id:?}");
+            }
+        }
+
+        /// A body taken away is a body changed.
+        #[test]
+        fn an_emptied_body_is_refused() {
+            let (c, pk, sig) = bound();
+            let answer = check_body(&c, &sig, "invoice.submit", b"", &bundle_for(&c.origin_domain, pk), NOW);
+            assert_eq!(answer, Err(CallRefusal::BodyMismatch));
+        }
+
+        /// What this domain has misconfigured goes to its own log. The caller learns that the fault is here.
+        #[test]
+        fn an_unusable_key_is_not_described_to_the_caller() {
+            let c = cred();
+            let (_, sig) = signed(&c);
+            let mut weak = [0u8; 32];
+            weak[0] = 1;
+            let refusal = check(&c, &sig, "invoice.submit", &bundle_for(&c.origin_domain, weak), NOW).unwrap_err();
+            assert_eq!(refusal, CallRefusal::KeyUnusable { partner: did("beta.example"), why: "small_order" });
+            let said = refusal.to_string();
+            assert!(!said.contains("small_order") && !said.contains("bundle") && !said.contains("key"), "{said}");
         }
 
         /// What a stranger signed is a bad signature, whatever domain it names: only a trusted partner's words are

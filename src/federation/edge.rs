@@ -247,6 +247,15 @@ pub enum CatalogRefusal {
     /// The key this client was given for the partner cannot be used (`why`: a
     /// [`KeyRefused`](mycelium_core::sig::KeyRefused) code), so nothing verifies under it.
     KeyUnusable { why: &'static str },
+    /// The reply is signed and genuine, and its issue time is not that of an answer to this request: before the client
+    /// asked or after the answer came, by more than [`DEFAULT_SKEW_TOLERANCE`](super::call::DEFAULT_SKEW_TOLERANCE). A
+    /// catalogue kept from another time, or two clocks too far apart.
+    NotCurrent {
+        /// What the reply is dated.
+        issued_at_ms: u64,
+        /// When this client asked, by its own clock.
+        asked_at_ms: u64,
+    },
     /// The reply carries an **older** policy revision than one this client has already seen.
     ///
     /// `DomainPolicy::revision` is documented as monotonic — *a consumer that has seen a higher
@@ -280,6 +289,11 @@ impl std::fmt::Display for CatalogRefusal {
             Self::BadSignature => write!(f, "catalogue signature does not verify under the partner's key"),
             Self::WrongDomain { expected, got } => write!(f, "catalogue is for domain {got}, expected {expected}"),
             Self::NotForUs { expected, got } => write!(f, "catalogue was filtered for {got}, not for {expected}"),
+            Self::NotCurrent { issued_at_ms, asked_at_ms } => write!(
+                f,
+                "catalogue was issued at {issued_at_ms} and this client asked at {asked_at_ms}: it answers another \
+                 request, or the two domains' clocks are too far apart"
+            ),
             Self::KeyUnusable { why } => write!(
                 f,
                 "the partner key this client was given cannot be used ({why}): ask the partner for its public key"
@@ -334,6 +348,17 @@ impl CatalogReply {
         Ok(())
     }
 
+    /// Was this issued between the asking and the answer, give or take the drift two domains are allowed? Only a verified
+    /// reply's date means anything.
+    #[cfg(feature = "gateway")]
+    pub(crate) fn is_answer_to(&self, asked_at_ms: u64, answered_at_ms: u64) -> Result<(), CatalogRefusal> {
+        let skew = super::call::DEFAULT_SKEW_TOLERANCE.as_millis() as u64;
+        if self.issued_at_ms.saturating_add(skew) < asked_at_ms || self.issued_at_ms > answered_at_ms.saturating_add(skew) {
+            return Err(CatalogRefusal::NotCurrent { issued_at_ms: self.issued_at_ms, asked_at_ms });
+        }
+        Ok(())
+    }
+
     /// Is this the catalogue `partner` issued to `us`, signed under `partner_key`? Checks the
     /// bindings before the signature so a refusal names the cheaper reason first.
     pub fn verify(&self, partner: &DomainId, us: &DomainId, partner_key: &sig::PublicKey) -> Result<(), CatalogRefusal> {
@@ -343,6 +368,12 @@ impl CatalogReply {
         sig::verify(&sig::domain::FEDERATION_CATALOGUE, (), std::slice::from_ref(partner_key), &self.canonical_bytes(), &signature)
             .map(|_| ())
             .map_err(|_| CatalogRefusal::BadSignature)
+    }
+}
+
+fn warn_if_of_another_domain(edge: &DomainId, policy: &DomainPolicy) {
+    if policy.domain != *edge {
+        tracing::warn!(%edge, policy = %policy.domain, "federation: the edge's policy is of another domain; partners must make credentials for the edge's name");
     }
 }
 
@@ -449,7 +480,7 @@ impl ReplayWindow {
     }
 }
 
-/// A credential claimed at this gateway ([`FederationEdge::claim`]).
+/// A credential claimed at this gateway ([`FederationEdge::authorize_and_claim`]).
 ///
 /// **Any answer spends it.** [`Self::spend`] it once the call is dispatched, and a second
 /// presentation is [`CallRefusal::Replayed`]; dropped unspent — a refusal before the dispatch, or an
@@ -530,7 +561,8 @@ impl Drop for PartnerSlot {
 }
 
 impl FederationEdge {
-    /// `domain` is the name partners must make their credentials for: one made for any other is refused.
+    /// `domain` is the name partners must make their credentials for: one made for any other is refused. A `policy` that
+    /// names another domain is logged: one of the two is a mistake, and `domain` is the one that decides.
     pub fn new(
         domain: DomainId,
         exports: impl IntoIterator<Item = impl Into<String>>,
@@ -538,6 +570,7 @@ impl FederationEdge {
         bundle: TrustBundle,
         call_policy: CallPolicy,
     ) -> Self {
+        warn_if_of_another_domain(&domain, &policy);
         Self {
             domain,
             exports: exports.into_iter().map(Into::into).collect(),
@@ -596,6 +629,7 @@ impl FederationEdge {
     /// Replace the policy. Takes effect on the next request; a call already authorised under the
     /// old revision carries that revision in its `AcceptedCall`.
     pub fn set_policy(&self, policy: DomainPolicy) {
+        warn_if_of_another_domain(&self.domain, &policy);
         self.trust.write().unwrap_or_else(|e| e.into_inner()).policy = policy;
     }
 
@@ -633,8 +667,8 @@ impl FederationEdge {
     ///
     /// **Replay-blind.** This answers whether the credential may make the call, not whether it
     /// already has: the same credential authorises the same way every time it is presented. A door
-    /// that dispatches calls [`Self::authorize_and_claim`] instead, as `/a2a` does, or claims with
-    /// [`Self::claim`] itself; a door that only calls this serves a replay.
+    /// that dispatches calls [`Self::authorize_and_claim`] instead, as `/a2a` does; a door that only
+    /// calls this serves a replay.
     pub fn authorize(
         &self,
         presented: &PresentedCall,
@@ -674,6 +708,10 @@ impl FederationEdge {
     /// it; dropped unspent — a refusal before anything reached a provider — the credential is spent
     /// all the same, and presented again it is refused as [`CallRefusal::AlreadyAnswered`] rather
     /// than counted as a replay. Any answer spends a credential.
+    ///
+    /// The memory behind it is this gateway's own: N gateways serve one credential up to N times, a restart forgets, and
+    /// past [`REPLAY_WINDOW_PER_PARTNER`] it refuses what it can no longer rule out
+    /// ([`CallRefusal::ReplayUndecidable`]).
     pub fn authorize_and_claim(
         self: &Arc<Self>,
         presented: &PresentedCall,
@@ -724,8 +762,9 @@ impl FederationEdge {
     ///   raises the floor for every principal of that partner: another's credential that expires
     ///   sooner is refused as undecidable until the floor passes.
     ///
-    /// Only credentials that verified reach this, so a forger cannot fill a window.
-    pub fn claim(self: &Arc<Self>, presented: &PresentedCall, now_ms: u64) -> Result<ReplayClaim, CallRefusal> {
+    /// **It verifies nothing.** [`Self::authorize_and_claim`], its one caller, has authorised the credential first, so a
+    /// forger cannot fill a window; that is why it is not public.
+    pub(crate) fn claim(self: &Arc<Self>, presented: &PresentedCall, now_ms: u64) -> Result<ReplayClaim, CallRefusal> {
         use sha2::{Digest, Sha256};
         let credential = presented.credential();
         let partner = credential.origin_domain.clone();
@@ -988,6 +1027,50 @@ mod tests {
         let cat = presented(&sk, CATALOG_EXPORT, now);
         assert!(matches!(e.authorize(&cat, CATALOG_EXPORT, TEST_BODY, now), Err(CallRefusal::WrongExport { .. })));
         assert!(matches!(e.authorize(&cat, "invoice.submit", TEST_BODY, now), Err(CallRefusal::WrongExport { .. })));
+    }
+
+    /// An edge and its policy name one domain. Where they differ, at the start or in a policy set later, the log says so.
+    #[test]
+    fn a_policy_of_another_domain_is_warned_about() {
+        let log = crate::test_util::Warnings::capture();
+        let (_, vk) = keypair(7);
+        let e = edge(vk);
+        assert_eq!(log.take(), Vec::<String>::new());
+        e.set_policy(DomainPolicy { domain: DomainId::new("alpha.example.").unwrap(), revision: 4, grants: vec![] });
+        let said = log.take();
+        assert!(said.iter().any(|w| w.contains("alpha.example.") && w.contains("another domain")), "{said:?}");
+        let policy = DomainPolicy { domain: DomainId::new("alhpa.example").unwrap(), revision: 1, grants: vec![] };
+        FederationEdge::new(DomainId::new("alpha.example").unwrap(), ["x"], policy, TrustBundle::default(), CallPolicy::default());
+        let said = log.take();
+        assert!(said.iter().any(|w| w.contains("alhpa.example") && w.contains("another domain")), "{said:?}");
+    }
+
+    /// **The test vector**: the layout's name, the answering domain, the partner, the policy revision, the issue time and
+    /// the exports in the issuer's order.
+    #[test]
+    fn the_catalogues_canonical_bytes_are_pinned() {
+        let reply = CatalogReply {
+            domain: DomainId::new("alpha.example").unwrap(),
+            for_partner: DomainId::new("beta.example").unwrap(),
+            policy_revision: 3,
+            issued_at_ms: 1_789_000_000_000,
+            exports: vec!["invoice.submit".into(), "invoice.status".into()],
+            signature: Some("not covered".into()),
+        };
+        let hex: String = reply.canonical_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            "1d000000\
+6d7963656c69756d2e66656465726174696f6e2f636174616c6f672f31\
+0d000000616c7068612e6578616d706c65\
+0c000000626574612e6578616d706c65\
+0300000000000000\
+00a2b588a0010000\
+02000000\
+0e000000696e766f6963652e7375626d6974\
+0e000000696e766f6963652e737461747573",
+            "a partner's client builds these bytes: a change is a break between domains, and gives `TAG_CATALOG` a new number"
+        );
     }
 
     /// **Every door of the edge asks whom the credential is for**: the auth layer's, the handler's, the combined one and
