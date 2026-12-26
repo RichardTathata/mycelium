@@ -419,11 +419,9 @@ async fn run_node(role: &str) {
                 exports.clone(),
                 DomainPolicy { domain: domain(&dom), revision: 1, grants: parse_grants(&env_or("FED_GRANTS", "")) },
                 parse_trust(&env_or("FED_TRUST", "")),
-                // Bodies bound into the credential and a per-partner slot count (`fed.body_bound`,
-                // `fed.partner_slots`); the dev posture keeps the defaults.
+                // A per-partner slot count (`fed.partner_slots`); the dev posture keeps the default.
                 if secure {
                     let mut calls = CallPolicy::default();
-                    calls.require_body_binding = true;
                     calls.max_in_flight_per_partner = 4;
                     calls
                 } else {
@@ -544,7 +542,7 @@ async fn probe_call(State(c): State<Arc<FederationClient>>, Json(req): Json<Call
 /// `POST /call_unbound` — one federated call whose credential carries **no body digest**, sent
 /// straight to one gateway (`{"gateway":"https://…","export":"…"}`), pinned like the client. A
 /// `FederationClient` always binds its body, so this is the only way the suite can put an unbound
-/// credential in front of an edge that requires binding (`fed.body_bound`). Returns the status and
+/// credential in front of an edge, which refuses it (`fed.body_bound`). Returns the status and
 /// the body the gateway answered.
 async fn probe_call_unbound(State(p): State<ProbeState>, Json(req): Json<UnboundReq>) -> Response {
     use mycelium::federation::{call::FederatedCaller, edge::PresentedCall};
@@ -557,6 +555,7 @@ async fn probe_call_unbound(State(p): State<ProbeState>, Json(req): Json<Unbound
     let presented = PresentedCall::sign(
         &FederatedCaller {
             origin_domain: p.origin.clone(),
+            destination_domain: p.partner.clone(),
             principal: p.principal.clone(),
             export: req.export.clone(),
             issued_at_ms: now,
@@ -593,6 +592,7 @@ struct UnboundReq {
 #[derive(Clone)]
 struct ProbeState {
     origin: DomainId,
+    partner: DomainId,
     principal: String,
     signing: ed25519_dalek::SigningKey,
     http: reqwest::Client,
@@ -622,6 +622,7 @@ async fn run_probe() {
     let principal = env_or("FED_PRINCIPAL", "svc/billing");
     let mut probe = ProbeState {
         origin: origin.clone(),
+        partner: partner.clone(),
         principal: principal.clone(),
         signing: signing.clone(),
         http: reqwest::Client::new(),

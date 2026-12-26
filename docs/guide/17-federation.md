@@ -173,7 +173,7 @@ absence. Design record: [`design/federated-domains.md`](../design/federated-doma
 |---|---|
 | `federation` | `DomainId`, the signed `DomainDescriptor`, the revisioned `DomainPolicy`, the `TrustBundle` (with rotation and revocation) |
 | `federation::catalog` | what a partner may **see** (filter, then publish) and what this gateway has **observed**, with expiry |
-| `federation::call` | the credential bound to *this call*, and the provider adapter that preserves `origin` |
+| `federation::call` | the credential bound to *this call at this domain*, and the provider adapter that preserves `origin` |
 | `federation::gateway` | per-partner budgets, failover only for repeatable exports, `DeliveryUnknown` |
 | `federation::session` | the partition/reconnect state machine — work refused until discovery refreshes |
 | `federation::edge` (`tls`) | the provider side of the transport: the credential's wire form (`PresentedCall`, one header on `/a2a`), `FederationEdge` — authenticate at the auth layer, authorise in the handler — and the filtered catalogue on `GET /federation/catalog` |
@@ -187,7 +187,7 @@ which makes TLS mandatory at `validate()`; the default `Open` is what a non-fede
 
 ```rust
 let edge = Arc::new(FederationEdge::new(
-    alpha,                                   // this domain
+    alpha,                                   // this domain: the only destination it accepts
     ["invoice.submit", "invoice.status"],    // exports = A2A skill ids
     policy,                                  // who is granted what
     TrustBundle::trusting([(beta, beta_key)]),
@@ -209,7 +209,7 @@ let reply = client.call("invoice.submit", text, Repeatability::AtMostOnce).await
 ```
 
 To have `start()` refuse a node whose side of the edge is not set this way — no pins, no partner key, an unsigned
-catalogue, no body binding, no slot cap, an open gateway, a partner host off the egress list, or an open domain
+catalogue, no slot cap, an open gateway, a partner host off the egress list, or an open domain
 profile — start it under `profile = "secure-multi-domain"`
 ([feature page](../features/multi-domain-profile.md), [runbook](../operations/federation.md#starting-under-secure-multi-domain)).
 
@@ -289,8 +289,9 @@ retried — it means the call may already have run. That is the receipt vocabula
 ### Encrypting the link: the pin is the anchor
 
 Everything above is **signed and not encrypted**. The credential binds the origin domain, the
-principal, the export, the validity window and (since 2.12.0) the request body — so an on-path
-attacker cannot alter a call — but it can still *read* every call and every reply.
+destination domain, the principal, the export, the validity window and the request body — so an
+on-path attacker cannot alter a call, and the partner that receives it cannot use it at another
+domain — but an attacker on the path can still *read* every call and every reply.
 
 TLS closes that, and TLS needs a trust anchor. There is no X.509 anywhere in this design: partner
 trust is one Ed25519 key per partner that an operator chose bilaterally. So the anchor is **the
@@ -331,8 +332,8 @@ authority here to check them against, and a name checked against nothing reads l
 proving nothing. And it says nothing about an attacker holding the partner's private key.
 
 A call before `connect` is refused with no HTTP (`Link(Down)`); an export the catalogue never named is
-refused with no HTTP (`Resolve`); a credential the partner does not trust, or one minted for another
-export, is refused *at the partner's gateway* with no dispatch. The provider is handed
+refused with no HTTP (`Resolve`); a credential the partner does not trust, one made for another
+domain, or one minted for another export, is refused *at the partner's gateway* with no dispatch. The provider is handed
 `federation:beta.example/svc/billing` — never "the gateway".
 
 Run it:
@@ -353,10 +354,11 @@ Two domains cannot ask the question that decides how a federation grows:
 cargo run --example federation_trust_is_not_transitive --features tls
 ```
 
-The answer is **no**, three times over, and each is an assertion rather than a paragraph: a trust
+The answer is **no**, four times over, and each is an assertion rather than a paragraph: a trust
 bundle does not compose (gamma's perfectly good credential is `UnknownDomain` at alpha); a grant you
 hold is not a grant you can re-export (beta cannot mint a credential naming gamma without gamma's
-key); and the per-partner budget is pairwise, so gamma saturating its slots cannot refuse beta's
+key); a credential you were given is not one you can spend (what gamma signed for beta is
+`WrongDestination` at alpha, even where alpha trusts gamma); and the per-partner budget is pairwise, so gamma saturating its slots cannot refuse beta's
 calls — a refusal there says `AtCapacity`, which is **transient load**, never `NotPermitted`, which
 is a standing answer about authority that a retry will not change.
 

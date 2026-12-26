@@ -9,8 +9,6 @@
 1 examples/coop/src/card_feed.rs ed25519_dalek::Signer::sign
 1 examples/coop/src/card_feed.rs ed25519_dalek::Verifier::verify
 1 examples/eve_weather/run_client_grant.mjs import crypto
-1 examples/federated_domains.rs mycelium_core::tls::sign_bytes
-2 examples/federation_trust_is_not_transitive.rs ed25519_dalek::Signer::sign
 1 examples/strands_fleet/fleet.py .sign
 1 examples/strands_fleet/fleet.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey
 1 examples/strands_fleet/run_demo.py import cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey
@@ -155,12 +153,6 @@
 3 src/ed25519_golden_tests.rs mycelium_core::tls::sign_bytes
 1 src/ed25519_golden_tests.rs mycelium_core::tls::verify_bytes
 1 src/faults.rs ed25519_dalek::Signer::sign
-3 src/federation.rs mycelium_core::tls::sign_bytes
-1 src/federation.rs mycelium_core::tls::verify_bytes
-2 src/federation/call.rs mycelium_core::tls::sign_bytes
-2 src/federation/call.rs mycelium_core::tls::verify_bytes
-2 src/federation/edge.rs mycelium_core::tls::sign_bytes
-1 src/federation/edge.rs mycelium_core::tls::verify_bytes
 1 src/federation/pinning.rs rustls::crypto::verify_tls12_signature  # the TLS handshake's signature, in rustls's format
 1 src/federation/pinning.rs rustls::crypto::verify_tls13_signature  # the TLS handshake's signature, in rustls's format
 1 src/knowledge.rs mycelium_core::tls::sign_bytes

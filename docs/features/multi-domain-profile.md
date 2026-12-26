@@ -27,7 +27,7 @@ This feature is turned on in code.
 - [`profile`](../reference/configuration.md#profile): `"secure-multi-domain"`, or `GOSSIP_PROFILE`.
 - [`domain_profile`](../reference/configuration.md#domain_profile): `"enforced"` on every member, with SWIM off and `[tls]`.
 - [`with_federation_edge`](../../src/agent/mod.rs): the edge, built with `FederationEdge::new` and a
-  `CallPolicy` that sets `require_body_binding` and `max_in_flight_per_partner`.
+  `CallPolicy` that sets `max_in_flight_per_partner`. Any edge meets `fed.body_bound`: there is nothing to set.
 - [`with_signing_key`](../../src/federation/edge.rs): the edge signs the catalogue it serves.
 - [`with_federation_clients`](../../src/agent/mod.rs): one client per partner, each with its pins and the partner's key.
 - [`with_tls_pins`](../../src/federation/client.rs): the partner's TLS key pinned from the trust bundle.
@@ -52,9 +52,9 @@ mesh nodes of two domains under this profile in Docker ([`examples/federation_no
 [`docker/docker-compose.federation.yml`](../../docker/docker-compose.federation.yml),
 [`tests/integration/run_federation.sh`](../../tests/integration/run_federation.sh): legs 0, 2 and 10 read the
 profile). The per-guarantee runs are tests in [`src/agent/guarantee.rs`](../../src/agent/guarantee.rs),
-one per required federation guarantee, each dropping one setting from a node that has every other and showing `start()`
+one per required federation guarantee but `fed.body_bound`, each dropping one setting from a node that has every other and showing `start()`
 refuses naming that guarantee and no other in the family: `multi_domain_refuses_naming_fed_domain_enforced`,
-`multi_domain_refuses_naming_fed_pinned`, `multi_domain_refuses_naming_fed_body_bound`,
+`multi_domain_refuses_naming_fed_pinned`,
 `multi_domain_refuses_naming_fed_partner_slots`, `multi_domain_refuses_naming_fed_caller_named`,
 `multi_domain_refuses_naming_fed_catalogue_signed` and `multi_domain_refuses_naming_fed_partner_egress`. A late attachment left inert is
 `a_federation_attachment_after_start_is_inert_under_the_multi_domain_profile`, in

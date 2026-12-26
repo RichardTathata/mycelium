@@ -56,12 +56,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   was 0, which kept every field off the domain board and sent `max-age=0`). `PersistenceConfig::new(path)` is
   `SyncMode::Async`, as a file is: assign `SyncMode::Flush` where the last writes must survive a power failure.
 
+- **`CallPolicy::require_body_binding`** (§270): every federated call binds its body, and nothing turns that off. Gone with
+  it: `TAG_POLICY` and `DomainPolicy::canonical_bytes`, a signed form nothing used. **Source breaks**, each named by the
+  compiler.
+
 ### Added
 
 - **The signing envelope** (2026-12-26): one form for a signature, whose signed bytes name the kind of record, the fleet
   and the key, with a registry of the kinds (`mycelium::sig`, [`docs/reference/signatures.md`](docs/reference/signatures.md)).
-  An application signs its own data in it with `GossipAgent::sign_app` and checks it with `sig::verify_app`. **No record of
-  the substrate is signed in it yet**; each moves in a change of its own. The format has a pair of Ed25519 and ML-DSA-65
+  An application signs its own data in it with `GossipAgent::sign_app` and checks it with `sig::verify_app`. **The
+  federation's records are signed in it** (below); every other record of the substrate moves in a change of its own. The format has a pair of Ed25519 and ML-DSA-65
   that verifies only when both halves do. CI refuses a new place that signs or verifies outside `sig.rs`
   (`scripts/check-signature-sites.py`).
 
@@ -69,6 +73,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking: a federation credential names the domain it is made for, and federated partners upgrade together**
+  (`deprecations.md` §270). A credential made for one partner was accepted at any other that trusted the same origin and
+  exported the same name. The destination is now in the signed bytes, and an edge refuses every name but its own
+  (`WrongDestination`, HTTP 401, `federation_wrong_destination_refused` on `GET /stats`), at the call and at the catalogue.
+  Credentials, catalogues and descriptors are signed in the signing envelope. **There is no mixed mode:** a release before
+  3.0 and this one refuse each other's, a 3.0 gateway saying to upgrade the caller, so agree one window with every partner.
+  Keys, names, pins and policies stay; the SDKs need no change. Give a staging deployment its own domain name and keys.
+  A client without the partner's key now also refuses a catalogue filtered for another domain, and a public key that cannot
+  be used is refused as `KeyUnusable` rather than as a bad signature. **Source breaks**, each named by the compiler:
+  `FederatedCaller` literals, `verify_federated_call`, `verify_federated_credential`, `verify_descriptor`,
+  `CatalogReply::verify`, `PresentedCall::signature_bytes`.
 - **`GossipAgent::sign_with_identity` refuses bytes that begin `mycelium/sig/`** (2026-12-26): it answers `None` and logs why.
   That is how a message in the signing envelope begins, and raw signing never makes one. A software consent key refuses
   them too, as `consent_key_envelope` (`deprecations.md` §267).

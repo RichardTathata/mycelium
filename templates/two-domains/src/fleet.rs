@@ -177,7 +177,6 @@ impl Fleet {
                 trust,
                 {
                     let mut calls = CallPolicy::default();
-                    calls.require_body_binding = true;
                     calls.max_in_flight_per_partner = d.max_in_flight_per_partner;
                     calls
                 },
@@ -258,6 +257,7 @@ pub async fn tamper(node: &str, export: &str) -> i32 {
     let presented = PresentedCall::sign(
         &FederatedCaller {
             origin_domain: domain_id(&name),
+            destination_domain: domain_id(partner),
             principal: caller,
             export: export.into(),
             issued_at_ms: now,
@@ -297,6 +297,7 @@ pub async fn replay(node: &str, export: &str) -> i32 {
     let presented = PresentedCall::sign(
         &FederatedCaller {
             origin_domain: domain_id(&name),
+            destination_domain: domain_id(partner),
             principal: caller,
             export: export.into(),
             issued_at_ms: now,

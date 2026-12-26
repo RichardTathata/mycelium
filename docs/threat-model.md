@@ -254,8 +254,14 @@ principal of another domain — legitimately federated, or impersonating one.
   digest of its signed bytes until it expires, and refuses a second presentation as `Replayed` — so a captured call,
   body and all, is not served again at that gateway. Any answer spends the credential: one refused before the
   dispatch is refused again as `AlreadyAnswered` (counted apart from replays), so a refusal ends a credential and a
-  captured copy of a refused call never takes effect later; a retry is a fresh credential.
-- *Residual:* a federated principal is trusted to *invoke what was exported*; a captured credential can still be
+  captured copy of a refused call never takes effect later; a retry is a fresh credential. **A credential is good at one
+  domain and for one body:** both are in its signed bytes, so a partner that received it cannot present it to another
+  domain that trusts the same origin (`WrongDestination`, counted), and a payload rewritten on the way is refused
+  (`BodyMismatch`). There is no setting that relaxes either.
+- *Residual:* the destination is a **name**: a second deployment that keeps a domain's name and trust bundle, a staging copy
+  for one, accepts what was made for the first, so each environment needs a name and keys of its own; a catalogue is
+  unsigned where the edge has no signing key, and then only the word of the gateway asked (the multi-domain profile
+  requires the keys); a federated principal is trusted to *invoke what was exported*; a captured credential can still be
   served **once at each other gateway** of the domain (the set is per gateway) and **once more after a restart**
   (it is in memory), inside its lifetime (300 s by default); a door an embedder builds on `FederationEdge::authorize`
   alone is replay-blind; one principal filling its partner's window raises the floor for every principal of that

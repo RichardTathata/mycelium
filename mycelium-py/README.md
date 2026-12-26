@@ -725,6 +725,10 @@ reply = fed.call("partner.example", "invoice.status", "INV-42")
 gateway* — never the node, never a service account. With no token model configured that principal
 is `anonymous`, which is honest and usually not what you want in a partner's records.
 
+**The partner's name matters.** Your node signs the name it was given for the partner into every credential, and the
+partner refuses any name but its own. That, like a partner on a release before 3.0, arrives as `refused` with
+`partner_status` 400 or 401 in the body and the partner's reason in the detail: a setting for your operator, not a retry.
+
 **Reading a refusal** — two fields, not the message:
 
 ```python

@@ -1296,15 +1296,16 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               #[cfg(not(all(feature = "gateway", feature = "tls")))]
               { let _ = c; Resolution::NotInBuild { feature: "gateway + tls" } }
           }),
-        g("fed.body_bound", 1, "federation", Node,
-          "the edge refuses a federated credential that does not bind the request body, so a payload rewritten between domains does not verify",
-          "`CallPolicy::require_body_binding = true` on the attached `FederationEdge` (the 2.12.0 rolling-upgrade window closed)",
+        // Rev 2: every edge requires the binding; before 3.0 a `CallPolicy` setting asked for it.
+        g("fed.body_bound", 2, "federation", Node,
+          "the edge refuses a federated call whose credential does not bind the request body, so a payload rewritten between domains does not verify",
+          "an attached `FederationEdge`: every edge requires the binding, and nothing turns it off",
           &["federation::call::verify_federated_call", "federation::edge::FederationEdge::authorize"], "docs/operations/federation.md",
           fed_edge_role,
           |c| {
               #[cfg(all(feature = "gateway", feature = "tls"))]
-              { if c.federation_edge.get().is_some_and(|e| e.call_policy().require_body_binding) { Resolution::Enforced } else {
-                  Resolution::NotConfigured { missing: "`CallPolicy::require_body_binding` (false: an attacker on the path can rewrite a body and strip its binding)" }
+              { if c.federation_edge.get().is_some() { Resolution::Enforced } else {
+                  Resolution::NotConfigured { missing: "a `FederationEdge`" }
               } }
               #[cfg(not(all(feature = "gateway", feature = "tls")))]
               { let _ = c; Resolution::NotInBuild { feature: "gateway + tls" } }
@@ -1984,7 +1985,7 @@ mod tests {
     /// Which one federation setting a fully-configured node drops, for the per-guarantee refusals.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     #[derive(Clone, Copy, PartialEq)]
-    enum FedDrop { Nothing, DomainOpen, Pins, BodyBinding, Slots, Credential, EdgeKey, PartnerKey, EgressEmpty, EgressOmitsPartner }
+    enum FedDrop { Nothing, DomainOpen, Pins, Slots, Credential, EdgeKey, PartnerKey, EgressEmpty, EgressOmitsPartner }
 
     /// A node under `secure-multi-domain` with an edge and a client, every federation setting met
     /// but `drop`. Returns the refusal and the live report.
@@ -2019,11 +2020,7 @@ mod tests {
             alpha.clone(), ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), key(2).verifying_key().to_bytes())]),
-            CallPolicy {
-                require_body_binding: drop != FedDrop::BodyBinding,
-                max_in_flight_per_partner: if drop == FedDrop::Slots { 0 } else { 4 },
-                ..CallPolicy::default()
-            },
+            CallPolicy { max_in_flight_per_partner: if drop == FedDrop::Slots { 0 } else { 4 }, ..CallPolicy::default() },
         );
         let edge = if drop == FedDrop::EdgeKey { edge } else { edge.with_signing_key(key(1)) };
         let mut client = FederationClient::new(
@@ -2053,9 +2050,9 @@ mod tests {
         }
     }
 
-    /// Y7's exit, shown for each of the seven: a node under `secure-multi-domain` with one required
-    /// federation guarantee unmet refuses `start()`, naming it and none of the others. Seen failing
-    /// first with each resolver planted to answer `enforced` (no id named), then with the family
+    /// Y7's exit, shown for each of the seven but `fed.body_bound`, which no edge can leave unmet: a
+    /// node under `secure-multi-domain` with one required federation guarantee unmet refuses `start()`,
+    /// naming it and none of the others. Seen failing first with each resolver planted to answer `enforced` (no id named), then with the family
     /// planted out of the profile's required set (no id named).
     #[cfg(all(feature = "gateway", feature = "tls"))]
     #[tokio::test]
@@ -2063,9 +2060,6 @@ mod tests {
     #[cfg(all(feature = "gateway", feature = "tls"))]
     #[tokio::test]
     async fn multi_domain_refuses_naming_fed_pinned() { refuses_naming_only(FedDrop::Pins, "fed.pinned").await; }
-    #[cfg(all(feature = "gateway", feature = "tls"))]
-    #[tokio::test]
-    async fn multi_domain_refuses_naming_fed_body_bound() { refuses_naming_only(FedDrop::BodyBinding, "fed.body_bound").await; }
     #[cfg(all(feature = "gateway", feature = "tls"))]
     #[tokio::test]
     async fn multi_domain_refuses_naming_fed_partner_slots() { refuses_naming_only(FedDrop::Slots, "fed.partner_slots").await; }

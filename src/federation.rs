@@ -2,8 +2,8 @@
 //!
 //! The record is [`docs/design/federated-domains.md`](../../docs/design/federated-domains.md); this
 //! module is its identity half — `DomainId`, the signed [`DomainDescriptor`], the revisioned
-//! [`DomainPolicy`], and the bilateral [`TrustBundle`] — plus the canonical byte encoding a
-//! signature is taken over.
+//! [`DomainPolicy`], and the bilateral [`TrustBundle`] — plus the canonical byte encoding of what is
+//! signed.
 //!
 //! # What is here and what is deliberately not
 //!
@@ -23,16 +23,24 @@
 //! character-by-character reimplementation of another language's escaping rules to be correct.)
 //!
 //! Here we own both ends, so the encoding is chosen to have no such freedom: every field is
-//! length-prefixed, every integer is little-endian fixed width, and every structure begins with a
-//! **domain-separation tag**. There is exactly one way to encode a given value and no way to encode
-//! two different values identically.
+//! length-prefixed, every integer is little-endian fixed width, and every structure begins with the
+//! name and version of its layout. There is exactly one way to encode a given value and no way to
+//! encode two different values identically.
 //!
-//! # Domain separation is a security property, not tidiness
+//! # Every signature is made in the signing envelope
 //!
-//! Each object type's canonical bytes begin with a distinct tag, so a signature over a descriptor
-//! can never verify as a signature over a policy. This is the same rule the record states for
-//! reusing the OIDC verifier (D6): *reuse the code, never the trust* — an object valid for one
-//! purpose must not be valid for another merely because the same key signed it.
+//! The canonical bytes are the *payload* of [`mycelium_core::sig`]'s envelope, never signed by
+//! themselves. A credential, a catalogue and a descriptor are each signed under a name of their own
+//! (`federation/call`, `federation/catalogue`, `federation/descriptor`), so a signature over one can
+//! never verify as another. This is the same rule the record states for reusing the OIDC verifier
+//! (D6): *reuse the code, never the trust* — an object valid for one purpose must not be valid for
+//! another merely because the same key signed it.
+//!
+//! The envelope's fleet field is empty for all three: two domains are two fleets, and a partner is
+//! known by its domain name and key. What an object is *for* is therefore in its own bytes: a
+//! credential names the domain it is made for, a catalogue the partner it was filtered for. A
+//! descriptor is for whoever reads it. A [`DomainPolicy`] is this operator's own configuration: it
+//! never leaves the domain, and nobody signs it.
 
 pub mod call;
 pub mod catalog;
@@ -53,10 +61,8 @@ pub mod pinning;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// Domain-separation tag for [`DomainDescriptor`] signatures.
+/// The first field of a [`DomainDescriptor`]'s canonical bytes: which layout they are.
 pub const TAG_DESCRIPTOR: &str = "mycelium.federation/descriptor/1";
-/// Domain-separation tag for [`DomainPolicy`] signatures.
-pub const TAG_POLICY: &str = "mycelium.federation/policy/1";
 
 /// The stable name of a domain.
 ///
@@ -210,8 +216,7 @@ pub struct PartnerTrust {
     ///
     /// **Empty means no pinning, and therefore no confidentiality guarantee**: the client talks
     /// over whatever the endpoint URL says, and an `http://` endpoint is read by anyone on the
-    /// path. This is the same rolling-upgrade default as `CallPolicy::require_body_binding` and it
-    /// carries the same warning — absence is not safety, it is the absence of a check.
+    /// path. Absence is not safety, it is the absence of a check.
     ///
     /// A **list** because one pin makes key rotation a flag day; see
     /// [`crate::federation::pinning`] for what the value is and how to compute it. It is deliberately
@@ -365,9 +370,7 @@ fn put_lp(out: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 impl DomainDescriptor {
-    /// The exact bytes a descriptor signature is taken over.
-    ///
-    /// Begins with [`TAG_DESCRIPTOR`], so this can never collide with a policy's bytes.
+    /// The payload a descriptor's signature covers, beginning with [`TAG_DESCRIPTOR`].
     pub fn canonical_bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
         put_lp(&mut out, TAG_DESCRIPTOR.as_bytes());
@@ -383,25 +386,114 @@ impl DomainDescriptor {
         }
         out
     }
-}
 
-impl DomainPolicy {
-    /// The exact bytes a policy signature is taken over. Begins with [`TAG_POLICY`].
-    pub fn canonical_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        put_lp(&mut out, TAG_POLICY.as_bytes());
-        put_lp(&mut out, self.domain.as_str().as_bytes());
-        out.extend_from_slice(&self.revision.to_le_bytes());
-        out.extend_from_slice(&(self.grants.len() as u32).to_le_bytes());
-        for (p, e) in &self.grants {
-            put_lp(&mut out, p.as_str().as_bytes());
-            put_lp(&mut out, e.as_bytes());
-        }
-        out
+    /// Sign this descriptor with the domain's key. [`verify_descriptor`] checks it.
+    #[cfg(feature = "tls")]
+    pub fn sign(&self, key: &ed25519_dalek::SigningKey) -> mycelium_core::sig::Signature {
+        sign_as(&mycelium_core::sig::domain::FEDERATION_DESCRIPTOR, &mycelium_core::sig::SecretKey::ed25519(key), &self.canonical_bytes())
     }
 }
 
-// ── Verification ──────────────────────────────────────────────────────────────────────────────
+// ── Signing and verification ──────────────────────────────────────────────────────────────────
+
+/// Sign one of the federation's objects: every one goes through here into the envelope.
+#[cfg(feature = "tls")]
+fn sign_as(
+    what: &mycelium_core::sig::Domain<mycelium_core::sig::Unscoped>,
+    key: &mycelium_core::sig::SecretKey,
+    payload: &[u8],
+) -> mycelium_core::sig::Signature {
+    // Its two refusals are a key of another suite, which `SecretKey::ed25519` cannot make, and a backend that Ed25519
+    // does not use.
+    mycelium_core::sig::sign(what, (), key, payload).expect("an Ed25519 key signs an Ed25519 domain")
+}
+
+/// A [`TrustBundle`] with its partners' public keys read, once, for a verifier that uses them for many records: reading
+/// an Ed25519 key costs about as much as verifying a signature.
+///
+/// **Which keys are acceptable is still the bundle's rule** ([`TrustBundle::acceptable_keys`]); this only keeps them in
+/// the form [`mycelium_core::sig::verify`] takes. A key that cannot be one — not a point on the curve, or a weak one —
+/// verifies nothing, is logged here, and is refused by its own name rather than as the partner's bad signature.
+#[cfg(feature = "tls")]
+#[derive(Clone, Debug)]
+pub struct PartnerKeys {
+    bundle: TrustBundle,
+    read: std::collections::HashMap<[u8; 32], Result<mycelium_core::sig::PublicKey, mycelium_core::sig::KeyRefused>>,
+}
+
+/// Why a signature did not count as a partner's.
+#[cfg(feature = "tls")]
+#[derive(Debug)]
+pub(crate) enum NotFromPartner {
+    /// The bundle has no such partner, or has it revoked.
+    Unknown,
+    /// No acceptable key made it, and one of them cannot be read.
+    KeyUnusable(mycelium_core::sig::KeyRefused),
+    /// No acceptable key made it.
+    Signature,
+}
+
+#[cfg(feature = "tls")]
+impl PartnerKeys {
+    /// Read every key of `bundle`.
+    pub fn read(bundle: TrustBundle) -> Self {
+        let mut read = std::collections::HashMap::new();
+        for p in &bundle.partners {
+            for key in std::iter::once(p.key).chain(p.retiring.map(|(old, _)| old)) {
+                read.entry(key).or_insert_with(|| {
+                    mycelium_core::sig::PublicKey::from_bytes(mycelium_core::sig::Suite::Ed25519, &key).inspect_err(|why| {
+                        tracing::warn!(partner = %p.domain, %why, "federation: a key in the trust bundle cannot be used, so nothing it signs is accepted");
+                    })
+                });
+            }
+        }
+        Self { bundle, read }
+    }
+
+    /// The bundle the keys came from.
+    pub fn bundle(&self) -> &TrustBundle {
+        &self.bundle
+    }
+
+    /// [`TrustBundle::revoke`].
+    pub fn revoke(&mut self, domain: &DomainId) {
+        self.bundle.revoke(domain);
+    }
+
+    /// Is `signature` over `payload`, as a record of `what`, by a key acceptable for `origin` now?
+    pub(crate) fn verify(
+        &self,
+        what: &mycelium_core::sig::Domain<mycelium_core::sig::Unscoped>,
+        origin: &DomainId,
+        now_ms: u64,
+        payload: &[u8],
+        signature: &mycelium_core::sig::Signature,
+    ) -> Result<(), NotFromPartner> {
+        let acceptable = self.bundle.acceptable_keys(origin, now_ms);
+        if acceptable.is_empty() {
+            return Err(NotFromPartner::Unknown);
+        }
+        let (mut keys, mut unusable) = (Vec::with_capacity(acceptable.len()), None);
+        for raw in &acceptable {
+            match self.read.get(raw) {
+                Some(Ok(key)) => keys.push(key.clone()),
+                Some(Err(why)) => unusable = Some(*why),
+                None => {} // `read` holds every key of the bundle, which nothing can change but `revoke`
+            }
+        }
+        match mycelium_core::sig::verify(what, (), &keys, payload, signature) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(unusable.map_or(NotFromPartner::Signature, NotFromPartner::KeyUnusable)),
+        }
+    }
+}
+
+#[cfg(feature = "tls")]
+impl From<TrustBundle> for PartnerKeys {
+    fn from(bundle: TrustBundle) -> Self {
+        Self::read(bundle)
+    }
+}
 
 /// Verify a descriptor against a key the operator already trusts for that domain.
 ///
@@ -413,14 +505,15 @@ impl DomainPolicy {
 #[cfg(feature = "tls")]
 pub fn verify_descriptor(
     descriptor: &DomainDescriptor,
-    signature: &[u8],
+    signature: &mycelium_core::sig::Signature,
     bundle: &TrustBundle,
 ) -> bool {
     let Some(trusted) = bundle.key_for(&descriptor.domain) else { return false };
     if *trusted != descriptor.public_key {
         return false;
     }
-    mycelium_core::tls::verify_bytes(trusted, &descriptor.canonical_bytes(), signature)
+    let Ok(key) = mycelium_core::sig::PublicKey::from_bytes(mycelium_core::sig::Suite::Ed25519, trusted) else { return false };
+    mycelium_core::sig::verify(&mycelium_core::sig::domain::FEDERATION_DESCRIPTOR, (), &[key], &descriptor.canonical_bytes(), signature).is_ok()
 }
 
 #[cfg(test)]
@@ -490,22 +583,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn policy_canonical_bytes_are_pinned() {
-        let got = policy().canonical_bytes();
-        let hex: String = got.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(
-            hex,
-            "1c000000\
-6d7963656c69756d2e66656465726174696f6e2f706f6c6963792f31\
-0d000000616c7068612e6578616d706c65\
-0300000000000000\
-01000000\
-0c000000626574612e6578616d706c65\
-0e000000696e766f6963652e7375626d6974"
-        );
-    }
-
     /// **The pin is not the only guard.**
     ///
     /// A hex vector generated from the implementation and then asserted against the implementation
@@ -543,7 +620,7 @@ mod tests {
         let bytes = d.canonical_bytes();
         let mut r = Reader { b: &bytes, i: 0 };
 
-        assert_eq!(r.lp(), TAG_DESCRIPTOR.as_bytes(), "tag first, for domain separation");
+        assert_eq!(r.lp(), TAG_DESCRIPTOR.as_bytes(), "the layout's name first");
         assert_eq!(r.lp(), d.domain.as_str().as_bytes());
         assert_eq!(r.lp(), &d.public_key[..]);
         assert_eq!(r.u64(), d.issued_at_ms);
@@ -554,18 +631,6 @@ mod tests {
             assert_eq!(r.lp(), want.as_bytes(), "exports keep the issuer's order");
         }
         assert_eq!(r.i, bytes.len(), "no trailing bytes — the encoding is exactly the fields");
-    }
-
-    /// **Domain separation.** A descriptor and a policy that agree on every shared field still
-    /// produce different bytes, so a signature over one can never verify as the other.
-    #[test]
-    fn a_descriptor_signature_can_never_verify_as_a_policy() {
-        let d = descriptor().canonical_bytes();
-        let p = policy().canonical_bytes();
-        assert_ne!(d, p);
-        assert!(d.starts_with(&(TAG_DESCRIPTOR.len() as u32).to_le_bytes()));
-        assert!(p.starts_with(&(TAG_POLICY.len() as u32).to_le_bytes()));
-        assert_ne!(TAG_DESCRIPTOR, TAG_POLICY);
     }
 
     /// Length prefixes exist so no two distinct values can encode identically. Without them,
@@ -696,7 +761,7 @@ mod tests {
             let (sk, pk) = keypair();
             let mut d = descriptor();
             d.public_key = pk;
-            let sig = mycelium_core::tls::sign_bytes(&sk, &d.canonical_bytes());
+            let sig = d.sign(&sk);
             let bundle = TrustBundle::trusting([(d.domain.clone(), pk)]);
 
             assert!(verify_descriptor(&d, &sig, &bundle), "a correctly signed descriptor verifies");
@@ -718,7 +783,7 @@ mod tests {
             let (sk, pk) = keypair();
             let mut d = descriptor();
             d.public_key = pk;
-            let sig = mycelium_core::tls::sign_bytes(&sk, &d.canonical_bytes());
+            let sig = d.sign(&sk);
 
             // Internally perfect, and from a domain this operator never listed.
             let empty = TrustBundle::default();
@@ -735,19 +800,44 @@ mod tests {
             );
         }
 
+        /// The same key over the same bytes, as a record of another kind: refused. What separates them is the
+        /// envelope, not the tag inside the payload.
         #[test]
-        fn a_policy_signature_does_not_verify_a_descriptor() {
+        fn a_descriptors_bytes_signed_as_another_record_do_not_verify_a_descriptor() {
+            use mycelium_core::sig::{domain, SecretKey};
             let (sk, pk) = keypair();
-            let p = policy();
-            let policy_sig = mycelium_core::tls::sign_bytes(&sk, &p.canonical_bytes());
-
             let mut d = descriptor();
             d.public_key = pk;
             let bundle = TrustBundle::trusting([(d.domain.clone(), pk)]);
-            assert!(
-                !verify_descriptor(&d, &policy_sig, &bundle),
-                "domain separation: a policy signature must not authenticate a descriptor"
-            );
+            assert!(verify_descriptor(&d, &d.sign(&sk), &bundle));
+            for other in [&domain::FEDERATION_CALL, &domain::FEDERATION_CATALOGUE] {
+                let sig = sign_as(other, &SecretKey::ed25519(&sk), &d.canonical_bytes());
+                assert!(!verify_descriptor(&d, &sig, &bundle), "a signature made as {}", other.info().name);
+            }
+        }
+
+        /// A key that is no usable key is refused as that, and does not take the partner's other key with it.
+        #[test]
+        fn a_partner_key_that_cannot_be_read_is_named_and_spares_the_other() {
+            use mycelium_core::sig::{domain, KeyRefused, SecretKey};
+            let (sk, pk) = keypair();
+            let alpha = did("alpha.example");
+            // The identity point: canonical, and of small order.
+            let mut weak = [0u8; 32];
+            weak[0] = 1;
+            let sig = sign_as(&domain::FEDERATION_CALL, &SecretKey::ed25519(&sk), b"payload");
+            let check = |keys: &PartnerKeys, now| keys.verify(&domain::FEDERATION_CALL, &alpha, now, b"payload", &sig);
+
+            let mut bundle = TrustBundle::trusting([(alpha.clone(), weak)]);
+            assert!(matches!(check(&PartnerKeys::read(bundle.clone()), 0), Err(NotFromPartner::KeyUnusable(KeyRefused::SmallOrder))));
+
+            bundle = TrustBundle::trusting([(alpha.clone(), pk)]);
+            bundle.rotate(&alpha, weak, 1_000);
+            let mut keys = PartnerKeys::read(bundle);
+            assert!(check(&keys, 1_000).is_ok(), "the retiring key still verifies in its window");
+            assert!(matches!(check(&keys, 1_001), Err(NotFromPartner::KeyUnusable(_))));
+            keys.revoke(&alpha);
+            assert!(matches!(check(&keys, 0), Err(NotFromPartner::Unknown)));
         }
     }
 }

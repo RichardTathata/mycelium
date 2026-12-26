@@ -1,0 +1,15 @@
+## [2026-12-26] ingest | a federation credential names its destination; the first records in the signing envelope
+
+- Credential, catalogue reply and descriptor are signed as `federation/call`, `federation/catalogue`,
+  `federation/descriptor` (`src/federation.rs` → `sign_as`, `PartnerKeys`). Page: [security](../security.md), the
+  federation and signing sections. Behaviour and upgrade: `deprecations.md` §270.
+- **The fault, reproduced first:** a partner's gateway that kept what it received presented it at another partner trusting
+  the same origin, and the provider there ran the call. The body binding does not help: the partner holds the body.
+- **Every door goes through one function**, `call.rs` → `authentic`: the auth layer, the handler, the claim, the catalogue.
+- **A second gap at the same place:** a client given no partner key checked which domain answered and not whom the list was
+  filtered for. It asks both now.
+- **A raw key in configuration may be no key.** The envelope refuses small-order and mixed-order keys when it reads one, so
+  a bundle's bad key would have shown as the partner's `BadSignature`, which this module reserves for a forgery. It has a
+  refusal of its own, `KeyUnusable`.
+- **Enumerating with one search was not enough:** `require_body_binding` was a transition switch with a guarantee, a
+  template and a Docker probe built on it. The search that found all of it was for the setting, not for the signature.

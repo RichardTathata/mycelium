@@ -54,11 +54,19 @@ let policy = DomainPolicy {
 
 // 3. The edge itself. `with_federation_edge` CONSUMES the agent and returns it, and must be
 //    called BEFORE start() — the catalogue route is merged into the gateway's routes at start.
+//    `our_domain` is the name partners must make their credentials for.
 let edge = FederationEdge::new(our_domain, exports, policy, bundle, CallPolicy::default())
     .with_signing_key(catalogue_signing_key);   // so partners can verify the catalogue
 let agent = agent.with_federation_edge(Arc::new(edge));
 agent.start().await?;
 ```
+
+**Exchange the domain name with the key, and spell it the same on both sides.** A partner's client is built with your
+`DomainId`, signs it into every credential, and your edge refuses any other name (`WrongDestination`). A renamed domain
+is a new partner: change both sides together.
+
+**Give every environment its own domain name and its own keys.** A staging copy that keeps production's domain name and
+trust bundle accepts credentials made for production.
 
 A second `with_federation_edge` call **keeps the first edge and warns**. If you are attaching
 conditionally, build the edge you want once rather than layering calls.
@@ -157,10 +165,9 @@ partners with work in flight, so an empty read means idle, not unconfigured.
 `/a2a` remembers the federated credentials it has served and refuses one presented again: the same signed bytes a
 second time are a **replay**, refused with `Replayed` and JSON-RPC **-32003**, before any slot is taken or anything is
 dispatched, and counted as `federation_replays_refused` on `GET /stats`. There is nothing to configure. A body
-binding does not do this on its own: the copy of a captured call carries the same body, so before this guard anyone
+binding does not do this on its own: the copy of a captured call carries the same body, so without this guard anyone
 holding a captured credential — on the path, or a log that kept the header — could send it again inside its lifetime
-and the provider would act again. The key is the credential's signed bytes, so an *unbound* credential presented with a
-different body is a replay too. **Any answer spends a credential.** A call refused before it was dispatched — the
+and the provider would act again. The key is the credential's signed bytes. **Any answer spends a credential.** A call refused before it was dispatched — the
 partner at its slot cap (-32004), a task id another caller owns, a skill that does not resolve, the evaluator's
 refusal — ends its credential too: sent again, it is refused -32003 `AlreadyAnswered` (*already_answered*), never
 served, and counted as `federation_credentials_already_answered`, not as a replay, because a caller retrying with the
@@ -243,6 +250,22 @@ the refusal names the digest that arrived, which is the new one. That is the sym
 a `PinMismatch` whose `presented` value matches the partner's *new* published pin means step 2 was
 skipped, not that anyone is being attacked.
 
+## Upgrading a federation to 3.0
+
+**Every partner upgrades in the same window.** 3.0 signs credentials, catalogues and descriptors in another form and
+refuses the older one; a release before 3.0 refuses 3.0's. There is no mixed mode and no switch, and keys, domain names,
+pins and policies do not change.
+
+1. Agree a time with every partner. Each link is down from the first side's upgrade to the last's; nothing else is.
+2. Upgrade your gateways and every process that holds a `FederationClient`. In code, delete `require_body_binding` and
+   give a hand-built `FederatedCaller` its `destination_domain` ([deprecations §270](../guide/deprecations.md)).
+3. Check that each partner's client names your domain exactly as your edge does.
+4. Reconnect each link (`POST /gateway/federation/connect`) and make one call each way.
+
+While one side is behind you see: at a 3.0 gateway, HTTP 400 for the older caller, saying *upgrade the calling domain to
+3.0*; at a 3.0 caller, `Refused` with status 401 and *signature does not verify*, from the older gateway. The second does
+not name the cause, because the older release cannot know it.
+
 ## Rotation (signing keys)
 
 ```rust
@@ -310,6 +333,18 @@ Refusals are typed so they route you to the right file. Two pairs matter most:
 - **`BadSignature` is not `NotPermitted`.** The first says somebody is forging; the second says a
   partner asked for something you chose not to grant. Reading a forgery as a policy gap sends you to
   edit the wrong file.
+- **`WrongDestination { made_for, this_domain }`** (401) is a genuine credential of a partner you trust, made for
+  another domain. Read `made_for`. If it is a misspelling or an old name of yours, the partner's client is configured
+  with the wrong name: correct it there. If it is **another organisation**, whoever holds that domain's traffic is
+  presenting your partner's credentials here: tell the partner. `GET /stats` counts these as
+  `federation_wrong_destination_refused`; it is 0 in normal running, so alert on any rise.
+- **`KeyUnusable { partner, why }`** is **your** configuration: the key your trust bundle holds for that partner is not a
+  usable public key, usually a mistyped one. It is also logged when the edge is built. On the consumer's side the same
+  mistake is `Catalogue(KeyUnusable)`.
+- **`BodyNotBound`** is a caller that minted a credential without the body's digest. `FederationClient` always sets it, so
+  this is a hand-written signer: set `body_sha256`.
+- **HTTP 400, *the federation credential does not name the domain it is made for*** — the calling domain runs a release
+  before 3.0. It must upgrade: there is no setting that accepts it.
 - **`Replayed` is not `ReplayUndecidable`.** The first is this exact credential served before — someone
   holds a captured call; the second is a partner window full, which a fresh credential resolves.
 - **`WrongExport` on a catalogue path** means a credential crossed the catalogue/call boundary,
@@ -348,7 +383,7 @@ its side of the edge is set the way this runbook describes (adopter-surface Y7).
 |---|---|---|
 | `fed.domain_enforced` | every member | `domain_profile = "enforced"`: TLS required, SWIM off (its datagrams are unauthenticated UDP) |
 | `fed.pinned` | a node with clients | `FederationClient::with_tls_pins` on every client — [Encrypting the link](#encrypting-the-link-tls-pinning) |
-| `fed.body_bound` | a node with an edge | `CallPolicy::require_body_binding = true` |
+| `fed.body_bound` | a node with an edge | the edge itself: every edge requires it |
 | `fed.partner_slots` | a node with an edge | `CallPolicy::max_in_flight_per_partner > 0` — [Bounding what a partner can send you](#bounding-what-a-partner-can-send-you) |
 | `fed.caller_named` | a gateway with clients | a gateway credential model, so a call names the local caller, not `anonymous` (`gw.not_open`'s check, restated) |
 | `fed.catalogue_signed` | either side | `FederationEdge::with_signing_key` on the edge; `FederationClient::with_partner_key` on every client |
@@ -365,7 +400,7 @@ partner honest.
 The edge and the clients are attached in code, so `mycelium doctor`, which builds a node from a file, reports the
 six as `not_applicable`; read the running node's `GET /gateway/guarantees` or `guarantee_report()` after attaching
 them, or run `mycelium::doctor::run_attached` — the same doctor, over the node as your program builds it, never
-started. A refusal names each one unmet, as `[fed.body_bound: not_configured — …]` after `rev 1:`.
+started. A refusal names each one unmet, as `[fed.pinned: not_configured — …]` after `rev 4:`.
 
 **A fleet whose mesh nodes run under it.** The two-mesh Docker suite (`make test-federation`, CI job `federation`)
 starts every mesh node of both domains under this profile: a one-shot issuer per domain mints the CA in a volume no

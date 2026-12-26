@@ -5,8 +5,9 @@ inside the signed bytes. A signature made for one kind of record, one fleet or o
 is the format. The code is [`mycelium-core/src/sig.rs`](../../mycelium-core/src/sig.rs); where the two differ, the code
 is right.
 
-> **Not built yet.** No record of the substrate is signed in this form. Each kind moves to it in a change of its own, and
-> until then is signed as before. What an application can use today is [`sign_app`](#an-applications-own-data). The
+> **Not built yet, for most records.** Signed in this form today are the three `federation/` domains and an application's
+> own data ([`sign_app`](#an-applications-own-data)). Each other kind moves to it in a change of its own, and
+> until then is signed as before. The
 > places that still sign by hand are listed in
 > [`scripts/signature-sites-baseline.txt`](../../scripts/signature-sites-baseline.txt). A node does not know its fleet's
 > id yet, so a caller states it.
@@ -156,6 +157,22 @@ fleet does not compile.
 | `catalogue/entry` | pair | none |
 | `catalogue/acceptance` | pair | none |
 | `app/{name}` | Ed25519 | fleet |
+
+### What a federation payload holds
+
+The scope is *none*, because two domains are two fleets; whom the record is for is in the payload. A string or a key is a
+`u32` little-endian length and its bytes, a time or a revision a `u64` little-endian, a list a `u32` count and its
+strings.
+
+| Domain | Payload, in order |
+|---|---|
+| `federation/call` | `mycelium.federation/call/2` · origin domain · **destination domain** · principal · export · issued at (ms) · expires at (ms) · `01` and the SHA-256 of the request body, or `00` for a request without one |
+| `federation/catalogue` | `mycelium.federation/catalog/1` · the answering domain · **the partner it was filtered for** · policy revision · issued at (ms) · exports |
+| `federation/descriptor` | `mycelium.federation/descriptor/1` · the domain · its public key · issued at (ms) · policy revision · exports |
+
+A descriptor is for whoever reads it and names no reader.
+
+## Names set aside
 
 Set aside for records that do not exist in this form, and signable by nothing: `kv/entry`, `mesh/message`,
 `mesh/bulk-ticket`, `swim/datagram`, `group/join`, `grant/request`, `catalogue/withdrawal`, `operator/setting`,

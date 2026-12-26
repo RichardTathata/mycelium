@@ -9635,7 +9635,7 @@ fn mini_fuzz_decoders_survive_adversarial_bytes() {
 
         #[cfg(feature = "tls")]
         {
-            let call_seed = br#"{"origin":"partner.example","principal":"oidc:idp/alice","export":"depot.read","issued_at_ms":1700000000000,"expires_at_ms":1700000060000,"signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}"#;
+            let call_seed = br#"{"origin":"partner.example","destination":"depot.example","principal":"oidc:idp/alice","export":"depot.read","issued_at_ms":1700000000000,"expires_at_ms":1700000060000,"signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}"#;
             let reply_seed = serde_json::to_vec(&crate::federation::edge::CatalogReply {
                 domain: crate::federation::DomainId::new("depot.example").expect("valid"),
                 for_partner: crate::federation::DomainId::new("kitchen.example").expect("valid"),
@@ -9700,7 +9700,7 @@ fn mini_fuzz_decoders_survive_adversarial_bytes() {
     // re-parse. Kept here as a literal because it is the shape, not the bytes, that matters.
     #[cfg(feature = "tls")]
     {
-        let valid_call = br#"{"origin":"partner.example","principal":"oidc:idp/alice","export":"depot.read","issued_at_ms":1700000000000,"expires_at_ms":1700000060000,"signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}"#;
+        let valid_call = br#"{"origin":"partner.example","destination":"depot.example","principal":"oidc:idp/alice","export":"depot.read","issued_at_ms":1700000000000,"expires_at_ms":1700000060000,"signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}"#;
         assert!(
             crate::fuzz_internals::presented_call_parse(valid_call),
             "the seed must parse, or the round-trip assertion is never reached",
@@ -14340,12 +14340,14 @@ mod federation_transport {
         wall.max(last + 1)
     }
 
-    fn cred(beta: &DomainId, export: &str, sk: &ed25519_dalek::SigningKey) -> PresentedCall {
+    /// Beta's credential for alpha, binding `body` as `RequestBuilder::json` sends it.
+    fn cred(beta: &DomainId, export: &str, sk: &ed25519_dalek::SigningKey, body: &serde_json::Value) -> PresentedCall {
         let now = fresh_issued_ms();
         PresentedCall::sign(
             &FederatedCaller {
-                body_sha256: None,
+                body_sha256: Some(FederatedCaller::digest_of(&serde_json::to_vec(body).unwrap())),
                 origin_domain: beta.clone(),
+                destination_domain: DomainId::new("alpha.example").unwrap(),
                 principal: "svc/billing".into(),
                 export: export.into(),
                 issued_at_ms: now,
@@ -14371,7 +14373,7 @@ mod federation_transport {
             ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
-            CallPolicy { require_body_binding: true, ..CallPolicy::default() },
+            CallPolicy::default(),
         ));
         let http_port = alloc_port();
         let mut a = mesh(1, Some((http_port, Arc::clone(&edge)))).await;
@@ -14389,6 +14391,7 @@ mod federation_transport {
             &FederatedCaller {
                 body_sha256: Some(FederatedCaller::digest_of(&body)),
                 origin_domain: beta.clone(),
+                destination_domain: alpha.clone(),
                 principal: "svc/billing".into(),
                 export: "demo/whoami".into(),
                 issued_at_ms: issued,
@@ -14457,7 +14460,7 @@ mod federation_transport {
             ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), beta_vk)]),
-            CallPolicy { require_body_binding: true, max_in_flight_per_partner: 1, ..CallPolicy::default() },
+            CallPolicy { max_in_flight_per_partner: 1, ..CallPolicy::default() },
         ));
         let http_port = alloc_port();
         let mut a = mesh(1, Some((http_port, Arc::clone(&edge)))).await;
@@ -14474,6 +14477,7 @@ mod federation_transport {
             &FederatedCaller {
                 body_sha256: Some(FederatedCaller::digest_of(&body)),
                 origin_domain: beta.clone(),
+                destination_domain: alpha.clone(),
                 principal: "svc/billing".into(),
                 export: "demo/whoami".into(),
                 issued_at_ms: issued,
@@ -14509,6 +14513,7 @@ mod federation_transport {
             &FederatedCaller {
                 body_sha256: Some(FederatedCaller::digest_of(&body)),
                 origin_domain: beta.clone(),
+                destination_domain: alpha.clone(),
                 principal: "svc/billing".into(),
                 export: "demo/whoami".into(),
                 issued_at_ms: issued,
@@ -14553,6 +14558,117 @@ mod federation_transport {
         assert_eq!(edge.replays_refused(), (1, 0), "no honest call was ever called a replay");
 
         a0.shutdown().await;
+    }
+
+    /// **A credential is made for one partner.** Kitchen calls beta, and gamma trusts kitchen too and exports a skill of
+    /// the same name. Beta sends what it received on to gamma: the call, with the body it binds, and the catalogue
+    /// request. Gamma refuses both by name, reaches no provider, and counts them. Kitchen's own call to gamma is
+    /// served. Seen failing first: gamma served beta's copy of the call, and answered its catalogue request.
+    #[tokio::test]
+    async fn a_credential_made_for_one_partner_is_refused_at_another() {
+        use axum::{extract::State, http::HeaderMap, routing::{get, post}, Json, Router};
+        type Seen = Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+
+        let kitchen = DomainId::new("kitchen.example").unwrap();
+        let beta = DomainId::new("beta.example").unwrap();
+        let gamma = DomainId::new("gamma.example").unwrap();
+        let (kitchen_sk, kitchen_vk) = keypair(61);
+        let edge_of = |domain: &DomainId| Arc::new(FederationEdge::new(
+            domain.clone(),
+            ["demo/whoami"],
+            DomainPolicy { domain: domain.clone(), revision: 1, grants: vec![(kitchen.clone(), "demo/whoami".into())] },
+            TrustBundle::trusting([(kitchen.clone(), kitchen_vk)]),
+            CallPolicy::default(),
+        ));
+
+        // Beta: a gateway that answers kitchen properly and keeps what it was sent.
+        let seen: Seen = Arc::default();
+        let beta_edge = edge_of(&beta);
+        let relay = Router::new()
+            .route("/federation/catalog", get(|State((edge, seen)): State<(Arc<FederationEdge>, Seen)>, headers: HeaderMap| async move {
+                let header = headers[HEADER_FEDERATED_CALL].to_str().unwrap().to_string();
+                let presented = PresentedCall::from_header_value(Some(&header)).unwrap().unwrap();
+                seen.lock().unwrap().push((header, Vec::new()));
+                Json(edge.catalog_for(&presented, now_ms()).expect("beta answers its own partner"))
+            }))
+            .route("/a2a", post(|State((_, seen)): State<(Arc<FederationEdge>, Seen)>, headers: HeaderMap, body: axum::body::Bytes| async move {
+                seen.lock().unwrap().push((headers[HEADER_FEDERATED_CALL].to_str().unwrap().to_string(), body.to_vec()));
+                Json(serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {"artifacts": [{"parts": [{"text": "beta"}]}]}}))
+            }))
+            .with_state((beta_edge, Arc::clone(&seen)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let beta_url = format!("http://{}", listener.local_addr().unwrap());
+        let relay = tokio::spawn(async move { axum::serve(listener, relay).await });
+
+        // Gamma: a real gateway and provider.
+        let gamma_edge = edge_of(&gamma);
+        let http_port = alloc_port();
+        let mut g = mesh(1, Some((http_port, Arc::clone(&gamma_edge)))).await;
+        let g0 = Arc::new(g.remove(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let _reg = g0.capabilities().advertise_capability(whoami(), Duration::from_secs(5));
+        whoami_provider(Arc::clone(&g0), Arc::clone(&calls));
+        let cap_key = format!("cap/{}/demo/whoami", g0.node_id());
+        poll_until(|| g0.kv().get(&cap_key).is_some(), 5_000).await;
+        let gamma_url = format!("http://127.0.0.1:{http_port}");
+
+        let client = |partner: &DomainId, base_url: &str| FederationClient::new(
+            kitchen.clone(), "svc/billing", kitchen_sk.clone(), partner.clone(),
+            vec![GatewayEndpoint { id: "gw".into(), base_url: base_url.into() }],
+            1, Duration::from_secs(30),
+        );
+        let to_beta = client(&beta, &beta_url);
+        to_beta.connect().await.expect("beta's catalogue");
+        assert_eq!(to_beta.call("demo/whoami", "?", Repeatability::AtMostOnce).await.expect("beta's answer"), "beta");
+        let captured = std::mem::take(&mut *seen.lock().unwrap());
+        let [(catalogue, _), (call, body)] = captured.as_slice() else { panic!("two requests, got {}", captured.len()) };
+
+        let raw = reqwest::Client::new();
+        let r = raw.post(format!("{gamma_url}/a2a")).header(HEADER_FEDERATED_CALL, call)
+            .header(reqwest::header::CONTENT_TYPE, "application/json").body(body.clone()).send().await.unwrap();
+        let (status, answer) = (r.status(), r.text().await.unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "beta's copy reached gamma's provider: {answer}");
+        assert_eq!(status, 401, "{answer}");
+        assert!(answer.contains("beta.example") && answer.contains("gamma.example"), "names both domains: {answer}");
+        let r = raw.get(format!("{gamma_url}/federation/catalog")).header(HEADER_FEDERATED_CALL, catalogue).send().await.unwrap();
+        assert_eq!(r.status(), 401, "beta's copy of the catalogue request: {}", r.text().await.unwrap());
+
+        assert_eq!(gamma_edge.wrong_destination_refused(), 2);
+        let stats: serde_json::Value = raw.get(format!("{gamma_url}/stats")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(stats["federation_wrong_destination_refused"], 2, "{stats}");
+
+        // The control: the same domain, key, principal and export, made for gamma.
+        let to_gamma = client(&gamma, &gamma_url);
+        to_gamma.connect().await.expect("gamma's catalogue");
+        to_gamma.call("demo/whoami", "?", Repeatability::AtMostOnce).await.expect("gamma's own call");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        relay.abort();
+        g0.shutdown().await;
+    }
+
+    /// **A client asks whom a catalogue was filtered for, with or without the partner's key.** A gateway that answers
+    /// kitchen with gamma's catalogue is refused by name and the link stays down. Seen failing first: a client given no
+    /// partner key checked only which domain answered, and took gamma's list for its own.
+    #[tokio::test]
+    async fn a_client_without_the_partners_key_refuses_a_catalogue_filtered_for_another() {
+        use axum::{routing::get, Json, Router};
+        let beta = DomainId::new("beta.example").unwrap();
+        let for_gamma = serde_json::json!({
+            "domain": "beta.example", "for_partner": "gamma.example", "policy_revision": 1, "issued_at_ms": now_ms(), "exports": ["demo/whoami"],
+        });
+        let app = Router::new().route("/federation/catalog", get(move || async move { Json(for_gamma) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let client = FederationClient::new(
+            DomainId::new("kitchen.example").unwrap(), "svc/billing", keypair(62).0, beta,
+            vec![GatewayEndpoint { id: "gw".into(), base_url }], 1, Duration::from_secs(30),
+        );
+        let answer = client.connect().await;
+        assert!(matches!(answer, Err(ClientError::Catalogue(crate::federation::edge::CatalogRefusal::NotForUs { .. }))), "{answer:?}");
+        assert_eq!(client.link_state(), LinkState::Down);
+        server.abort();
     }
 
     /// **The release gate's first leg.** Domain B discovers domain A's catalogue and invokes an
@@ -14640,7 +14756,7 @@ mod federation_transport {
         let a2a = format!("http://127.0.0.1:{http_port}/a2a");
         let catalog = format!("http://127.0.0.1:{http_port}/federation/catalog");
         // 5a. Granted export, but a credential minted for a different one: WrongExport, -32003.
-        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/secret", &beta_sk).to_header_value())
+        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/secret", &beta_sk, &task_body("demo/whoami")).to_header_value())
             .json(&task_body("demo/whoami")).send().await.unwrap();
         assert_eq!(r.status(), 200);
         let v: serde_json::Value = r.json().await.unwrap();
@@ -14657,7 +14773,7 @@ mod federation_transport {
                 "jsonrpc": "2.0", "id": 1, "method": method, "params": {"id": "some-other-callers-task"},
             });
             let r = raw.post(&a2a)
-                .header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk).to_header_value())
+                .header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk, &body).to_header_value())
                 .json(&body).send().await.unwrap();
             assert_eq!(r.status(), 200);
             let v: serde_json::Value = r.json().await.unwrap();
@@ -14669,18 +14785,18 @@ mod federation_transport {
         }
 
         // 5b. Named and signed, but not granted: NotPermitted, -32003.
-        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/secret", &beta_sk).to_header_value())
+        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/secret", &beta_sk, &task_body("demo/secret")).to_header_value())
             .json(&task_body("demo/secret")).send().await.unwrap();
         let v: serde_json::Value = r.json().await.unwrap();
         assert_eq!(v["error"]["code"], -32003, "{v}");
         assert!(v["error"]["message"].as_str().unwrap().contains("policy does not grant"), "{v}");
         // 5c. Forged: signed by a key alpha does not trust — refused at the auth layer, 401.
         let (forger, _) = keypair(9);
-        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &forger).to_header_value())
+        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &forger, &task_body("demo/whoami")).to_header_value())
             .json(&task_body("demo/whoami")).send().await.unwrap();
         assert_eq!(r.status(), 401);
         // 5d. Tampered in transit: a field changed after signing.
-        let mut tampered = cred(&beta, "demo/whoami", &beta_sk);
+        let mut tampered = cred(&beta, "demo/whoami", &beta_sk, &task_body("demo/whoami"));
         tampered.principal = "svc/admin".into();
         let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, tampered.to_header_value())
             .json(&task_body("demo/whoami")).send().await.unwrap();
@@ -14689,8 +14805,24 @@ mod federation_transport {
         let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, "{not a credential")
             .json(&task_body("demo/whoami")).send().await.unwrap();
         assert_eq!(r.status(), 400);
+        // 5e-bis. What a 2.x partner sends names no destination: refused, and told to upgrade.
+        let mut old: serde_json::Value = serde_json::from_str(&cred(&beta, "demo/whoami", &beta_sk, &task_body("demo/whoami")).to_header_value()).unwrap();
+        old.as_object_mut().unwrap().remove("destination");
+        for request in [raw.post(&a2a).json(&task_body("demo/whoami")), raw.get(&catalog)] {
+            let r = request.header(HEADER_FEDERATED_CALL, old.to_string()).send().await.unwrap();
+            assert_eq!(r.status(), 400);
+            let said = r.text().await.unwrap();
+            assert!(said.contains("upgrade the calling domain to 3.0"), "{said}");
+        }
+        // 5e-ter. A credential that binds no body makes no call, right as it is in everything else.
+        let unbound = FederatedCaller { body_sha256: None, ..cred(&beta, "demo/whoami", &beta_sk, &task_body("demo/whoami")).credential() };
+        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, PresentedCall::sign(&unbound, &beta_sk).to_header_value())
+            .json(&task_body("demo/whoami")).send().await.unwrap();
+        let v: serde_json::Value = r.json().await.unwrap();
+        assert_eq!(v["error"]["code"], -32003, "{v}");
+        assert!(v["error"]["message"].as_str().unwrap().contains("does not bind the request body"), "{v}");
         // 5f. Two identities on one request.
-        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk).to_header_value())
+        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk, &task_body("demo/whoami")).to_header_value())
             .header(axum::http::header::AUTHORIZATION, "Bearer anything")
             .json(&task_body("demo/whoami")).send().await.unwrap();
         assert_eq!(r.status(), 400);
@@ -14703,13 +14835,13 @@ mod federation_transport {
             } else {
                 message_body(method, "demo/whoami")
             };
-            let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk).to_header_value())
+            let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk, &subscribe).to_header_value())
                 .json(&subscribe).send().await.unwrap();
             let v: serde_json::Value = r.json().await.unwrap();
             assert_eq!(v["error"]["code"], -32003, "{method}: {v}");
         }
         // 5h. The catalogue needs its reserved export: a call credential cannot fetch it.
-        let r = raw.get(&catalog).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk).to_header_value())
+        let r = raw.get(&catalog).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk, &task_body("demo/whoami")).to_header_value())
             .send().await.unwrap();
         assert_eq!(r.status(), 403);
         let r = raw.get(&catalog).send().await.unwrap();
@@ -14725,7 +14857,7 @@ mod federation_transport {
         // 6b. A2A 1.0's `SendMessage` crosses the edge as `tasks/send` does (plan row N): the export
         //     is authorised against the skill `metadata.skillId` names, and the provider is told the
         //     partner — and an export the credential does not name is refused with no dispatch.
-        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk).to_header_value())
+        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk, &message_body("SendMessage", "demo/whoami")).to_header_value())
             .json(&message_body("SendMessage", "demo/whoami")).send().await.unwrap();
         let v: serde_json::Value = r.json().await.unwrap();
         assert_eq!(
@@ -14734,7 +14866,7 @@ mod federation_transport {
             "{v}"
         );
         assert_eq!(calls.load(Ordering::SeqCst), 3);
-        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk).to_header_value())
+        let r = raw.post(&a2a).header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk, &message_body("SendMessage", "demo/secret")).to_header_value())
             .json(&message_body("SendMessage", "demo/secret")).send().await.unwrap();
         let v: serde_json::Value = r.json().await.unwrap();
         assert_eq!(v["error"]["code"], -32003, "{v}");
@@ -14869,7 +15001,7 @@ mod federation_transport {
         let r = loop {
             let sent = http
                 .post(&bare_url)
-                .header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk).to_header_value())
+                .header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &beta_sk, &task_body("demo/whoami")).to_header_value())
                 .json(&task_body("demo/whoami"))
                 .send()
                 .await;
@@ -14994,7 +15126,7 @@ mod federation_transport {
         let call = |sk: ed25519_dalek::SigningKey, url: String, beta: DomainId| async move {
             reqwest::Client::new()
                 .post(&url)
-                .header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &sk).to_header_value())
+                .header(HEADER_FEDERATED_CALL, cred(&beta, "demo/whoami", &sk, &task_body("demo/whoami")).to_header_value())
                 .json(&task_body("demo/whoami"))
                 .send()
                 .await
@@ -15228,7 +15360,7 @@ mod federation_transport {
             revision: 2,
             grants: vec![(beta.clone(), "demo/whoami".into()), (beta.clone(), "demo/secret".into())],
         });
-        let issued_before_reconnect = cred(&beta, "demo/whoami", &beta_sk);
+        let issued_before_reconnect = cred(&beta, "demo/whoami", &beta_sk, &task_body("demo/whoami"));
 
         // ── 7. Reconnect: the replacement gateway comes up in domain A. ──────────────────────
         let gw2 = enforced_node(pg2, &ca_a, vec![a1.node_id().clone(), a2.node_id().clone()], Some((http2, Arc::clone(&edge)))).await;
@@ -15290,7 +15422,7 @@ mod federation_transport {
         assert!(v.get("error").is_none(), "a credential issued before the partition, still inside its lifetime, is accepted: {v}");
         let now = now_ms();
         let expired = PresentedCall::sign(
-            &FederatedCaller { body_sha256: None, origin_domain: beta.clone(), principal: "svc/billing".into(), export: "demo/whoami".into(), issued_at_ms: now - 120_000, expires_at_ms: now - 60_000 },
+            &FederatedCaller { body_sha256: Some(FederatedCaller::digest_of(&serde_json::to_vec(&task_body("demo/whoami")).unwrap())), origin_domain: beta.clone(), destination_domain: alpha.clone(), principal: "svc/billing".into(), export: "demo/whoami".into(), issued_at_ms: now - 120_000, expires_at_ms: now - 60_000 },
             &beta_sk,
         );
         let r = raw.post(&a2a2).header(HEADER_FEDERATED_CALL, expired.to_header_value()).json(&task_body("demo/whoami")).send().await.unwrap();
@@ -15459,8 +15591,9 @@ mod federation_transport {
         let now = now_ms();
         let forged = PresentedCall::sign(
             &FederatedCaller {
-                body_sha256: None,
+                body_sha256: Some(FederatedCaller::digest_of(&serde_json::to_vec(&task_body("demo/secret")).unwrap())),
                 origin_domain: gamma.clone(),
+                destination_domain: alpha.clone(),
                 principal: "svc/audit".into(),
                 export: "demo/secret".into(),
                 issued_at_ms: now,
@@ -16163,16 +16296,17 @@ mod federation_gateway_verbs {
     use std::sync::atomic::AtomicUsize;
 
     /// A credential minted by hand, for planting a call the client would refuse to make.
-    fn cred_for(origin: &DomainId, export: &str, sk: &ed25519_dalek::SigningKey) -> PresentedCall {
+    fn cred_for(origin: &DomainId, export: &str, sk: &ed25519_dalek::SigningKey, body: &serde_json::Value) -> PresentedCall {
         let now = super::federation_transport::fresh_issued_ms();
         PresentedCall::sign(
             &FederatedCaller {
                 origin_domain: origin.clone(),
+                destination_domain: DomainId::new("alpha.example").unwrap(),
                 principal: "svc/hub".into(),
                 export: export.into(),
                 issued_at_ms: now,
                 expires_at_ms: now + 60_000,
-                body_sha256: None,
+                body_sha256: Some(FederatedCaller::digest_of(&serde_json::to_vec(body).unwrap())),
             },
             sk,
         )
@@ -16641,14 +16775,15 @@ mod federation_gateway_verbs {
         // edge — planted directly, because beta's own resolver would refuse it first and we are
         // testing alpha's decision, not beta's.
         let raw = reqwest::Client::new();
-        let planted = cred_for(&beta, "demo/secret", &beta_sk);
+        let planted_body = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tasks/send",
+            "params": {"skillId": "demo/secret", "message": {"role": "user", "parts": [{"type": "text", "text": "?"}]}},
+        });
+        let planted = cred_for(&beta, "demo/secret", &beta_sk, &planted_body);
         let r = raw
             .post(format!("http://127.0.0.1:{alpha_http}/a2a"))
             .header(HEADER_FEDERATED_CALL, planted.to_header_value())
-            .json(&serde_json::json!({
-                "jsonrpc": "2.0", "id": 1, "method": "tasks/send",
-                "params": {"skillId": "demo/secret", "message": {"role": "user", "parts": [{"type": "text", "text": "?"}]}},
-            }))
+            .json(&planted_body)
             .send().await.unwrap();
         let v: serde_json::Value = r.json().await.unwrap();
         assert_eq!(v["error"]["code"], -32003, "{v}");
@@ -20306,7 +20441,7 @@ async fn secure_node_under(profile: &str, tag: &str, federated: bool) -> (Gossip
             alpha.clone(), ["demo/whoami"],
             DomainPolicy { domain: alpha.clone(), revision: 1, grants: vec![(beta.clone(), "demo/whoami".into())] },
             TrustBundle::trusting([(beta.clone(), key(2).verifying_key().to_bytes())]),
-            CallPolicy { require_body_binding: true, max_in_flight_per_partner: 4, ..CallPolicy::default() },
+            CallPolicy { max_in_flight_per_partner: 4, ..CallPolicy::default() },
         )
         .with_signing_key(key(1));
         let client = FederationClient::new(

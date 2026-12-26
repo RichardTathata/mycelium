@@ -389,11 +389,11 @@
     },
     {
       "id": "fed.body_bound",
-      "revision": 1,
+      "revision": 2,
       "subsystem": "federation",
       "kind": "node_enforced",
-      "promise": "the edge refuses a federated credential that does not bind the request body, so a payload rewritten between domains does not verify",
-      "needs": "`CallPolicy::require_body_binding = true` on the attached `FederationEdge` (the 2.12.0 rolling-upgrade window closed)",
+      "promise": "the edge refuses a federated call whose credential does not bind the request body, so a payload rewritten between domains does not verify",
+      "needs": "an attached `FederationEdge`: every edge requires the binding, and nothing turns it off",
       "enforcement_points": [
         "federation::call::verify_federated_call",
         "federation::edge::FederationEdge::authorize"

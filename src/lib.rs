@@ -324,8 +324,8 @@ pub mod membership;
 // already `pub mod hlc` in `mycelium-core`, so this commits to nothing that crate does not.
 pub use mycelium_core::{config, error, hlc, signal};
 /// **The signing envelope** (`mycelium/sig/v3`) and its registry of domains: `docs/reference/signatures.md`. An
-/// application signs its own data with [`GossipAgent::sign_app`] and checks it with [`sig::verify_app`]. No record of
-/// the substrate is signed in this form yet.
+/// application signs its own data with [`GossipAgent::sign_app`] and checks it with [`sig::verify_app`]. Of
+/// the substrate's own records, the federation's are signed in this form so far.
 #[cfg(feature = "tls")]
 pub use mycelium_core::sig;
 #[cfg(feature = "tls")]
@@ -838,9 +838,9 @@ pub mod fuzz_internals {
         }
     }
 
-    /// The two signed objects an operator ingests from a partner: a domain descriptor and a domain
-    /// policy. Both are parsed before their signatures are checked, and both carry a field a later
-    /// decision is keyed on — `exports` and `revision`.
+    /// A domain descriptor, which a partner signs and which is parsed before its signature is checked, and
+    /// a domain policy, which is this operator's own file. Both carry a field a later decision is keyed
+    /// on — `exports` and `revision`.
     pub fn federation_objects_parse(data: &[u8]) -> bool {
         use crate::federation::{DomainDescriptor, DomainPolicy};
         let Ok(text) = std::str::from_utf8(data) else { return false };

@@ -33,6 +33,7 @@ use super::edge::{now_ms, CatalogRefusal, CatalogReply, PresentedCall, CATALOG_E
 use super::gateway::{on_gateway_silent, CallOutcome, GatewayPool, Repeatability};
 use super::session::{LinkRefusal, LinkState, PartnerLink};
 use super::DomainId;
+use mycelium_core::sig::{KeyRefused, PublicKey, SecretKey, Suite};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -203,12 +204,12 @@ struct ClientState {
 pub struct FederationClient {
     origin: DomainId,
     principal: String,
-    signing_key: ed25519_dalek::SigningKey,
+    signing_key: SecretKey,
     partner: DomainId,
-    /// The partner's public key (its descriptor's `public_key`). Present: a catalogue is relied
-    /// on only if it verifies under it; absent: attributed to the gateway asked, as PR 3's
-    /// *observation*, and nothing more.
-    partner_key: Option<[u8; 32]>,
+    /// The partner's public key (its descriptor's `public_key`), read once. Present: a catalogue is relied
+    /// on only if it verifies under it — and never, if the key could not be read; absent: attributed to the
+    /// gateway asked, as PR 3's *observation*, and nothing more.
+    partner_key: Option<Result<PublicKey, KeyRefused>>,
     endpoints: Vec<GatewayEndpoint>,
     credential_lifetime: Duration,
     /// The transport anchor (item 2 row 11). Empty: no pinning, and `http://` endpoints are read by
@@ -295,7 +296,8 @@ fn http_client(connect: Duration, request: Duration, tls_pins: &[[u8; 32]]) -> r
 
 impl FederationClient {
     /// `slots_per_partner` is the fixed per-gateway quota (PR 5); `freshness` is how long a
-    /// catalogue observation may be relied on (PR 3).
+    /// catalogue observation may be relied on (PR 3). `partner` is the name the partner's edge was given: every
+    /// credential this client mints is made for it, and no other domain accepts one.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         origin: DomainId,
@@ -310,7 +312,7 @@ impl FederationClient {
         Self {
             origin,
             principal: principal.into(),
-            signing_key,
+            signing_key: SecretKey::ed25519(&signing_key),
             partner: partner.clone(),
             partner_key: None,
             endpoints,
@@ -359,8 +361,11 @@ impl FederationClient {
 
     /// Require every catalogue to be signed under the partner's key (item 2 PR 10a). An unsigned,
     /// forged, misaddressed or wrong-domain catalogue is refused and leaves the link `Down`.
+    /// So is every catalogue when `key` is not a usable public key, which is logged here.
     pub fn with_partner_key(mut self, key: [u8; 32]) -> Self {
-        self.partner_key = Some(key);
+        self.partner_key = Some(PublicKey::from_bytes(Suite::Ed25519, &key).inspect_err(|why| {
+            tracing::warn!(partner = %self.partner, %why, "federation: the partner key given cannot be used, so no catalogue from it is accepted");
+        }));
         self
     }
 
@@ -481,9 +486,10 @@ impl FederationClient {
         ) {
             Ok(last) | Err(last) => wall.max(last.saturating_add(1)),
         };
-        PresentedCall::sign(
+        PresentedCall::sign_with(
             &FederatedCaller {
                 origin_domain: self.origin.clone(),
+                destination_domain: self.partner.clone(),
                 principal: principal.to_string(),
                 export: export.to_string(),
                 issued_at_ms: now,
@@ -555,19 +561,15 @@ impl FederationClient {
             }
             let reply: CatalogReply =
                 serde_json::from_str(&body).map_err(|e| ClientError::Transport(format!("catalogue reply: {e}")))?;
-            if let Some(key) = &self.partner_key
-                && let Err(refusal) = reply.verify(&self.partner, &self.origin, key)
-            {
+            // Whose catalogue it says it is, and for whom, is asked with or without a key to check the claim under.
+            let relied_on = match &self.partner_key {
+                Some(Ok(key)) => reply.verify(&self.partner, &self.origin, key),
+                Some(Err(why)) => Err(CatalogRefusal::KeyUnusable { why: why.code() }),
+                None => reply.is_between(&self.partner, &self.origin),
+            };
+            if let Err(refusal) = relied_on {
                 self.state.lock().unwrap_or_else(|e| e.into_inner()).link.disconnected();
                 return Err(ClientError::Catalogue(refusal));
-            }
-            if reply.domain != self.partner {
-                let err = ClientError::Transport(format!(
-                    "gateway {} answered for domain {}, expected {}",
-                    gw.id, reply.domain, self.partner
-                ));
-                self.state.lock().unwrap_or_else(|e| e.into_inner()).link.disconnected();
-                return Err(err);
             }
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
 
