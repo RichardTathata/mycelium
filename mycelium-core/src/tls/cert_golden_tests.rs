@@ -1,11 +1,13 @@
 //! **Certificate golden vectors**: the exact DER of every certificate shape this crate issues, over fixed keys, serials
 //! and times, in `tests/fixtures/certs/`. The fixtures were written by rcgen 0.13.2 and are read unchanged by later
-//! versions: every certificate below is signed with Ed25519, which is deterministic (RFC 8032 §5.1.6), so an upgrade of
+//! versions: every certificate below is signed with Ed25519 (RFC 8032 §5.1.6) or RSA PKCS#1 v1.5, both deterministic, so an upgrade of
 //! the issuing library that moves one byte fails here, by name.
 //!
 //! - `node-own/`, `fleet/`, `successor/`: three CA directories as the issuing code wrote them — a node's own CA
 //!   (`load_or_create_ca`: rcgen's default subject), a fleet CA (`tls ca`) and its successor at generation 1
 //!   (`caGeneration`). **Test keys**: published here, so never a trust anchor for anything.
+//! - `operator-rsa/`: an operator's own CA, made with openssl: an RSA-2048 key and a subject that is not ASCII. We issue
+//!   under it and never make one. An ECDSA CA's signatures are random, so none is pinned.
 //! - `certs.json`: the certificates issued under `fleet/` (a few under the other two), name → DER in hex.
 //!
 //! The gateway's HTTPS certificate is no shape of its own: with `gateway_tls` and no operator PEM it is the node's
@@ -34,6 +36,9 @@ const CAS: [CaFixture; 3] = [
     ("fleet", include_str!("../../tests/fixtures/certs/fleet/ca-cert.pem"), include_str!("../../tests/fixtures/certs/fleet/ca-key.pem"), Some((FLEET, 0))),
     ("successor", include_str!("../../tests/fixtures/certs/successor/ca-cert.pem"), include_str!("../../tests/fixtures/certs/successor/ca-key.pem"), Some((FLEET, 1))),
 ];
+/// An operator's own CA (certificate, key), as openssl wrote it.
+const OPERATOR: (&str, &str) =
+    (include_str!("../../tests/fixtures/certs/operator-rsa/ca-cert.pem"), include_str!("../../tests/fixtures/certs/operator-rsa/ca-key.pem"));
 /// The issuance time every ordinary golden carries in its serial: 2025-12-26T00:00:00Z.
 const ISSUED_MS: u64 = 1_766_707_200_000;
 const NODE_SEED: [u8; 32] = [0x07; 32];
@@ -100,6 +105,8 @@ fn every_issued_certificate_is_byte_for_byte_the_fixture() {
         let (der, key) = ca(under);
         pin(&format!("node/ipv4/under-{under}"), node_cert_under(&node_id(), &public(NODE_SEED), &der, &key, ISSUED_MS).unwrap());
     }
+    let (operator, operator_key) = (CertificateDer::from_pem_slice(OPERATOR.0.as_bytes()).unwrap(), KeyPair::from_pem(OPERATOR.1).unwrap());
+    pin("node/ipv4/under-operator-rsa", node_cert_under(&node_id(), &public(NODE_SEED), operator.as_ref(), &operator_key, ISSUED_MS).unwrap());
     pin("node/ipv6", node_cert_under(&NodeId::new("::1", 9000).unwrap(), &public(NODE_SEED), &fleet, &fleet_key, ISSUED_MS).unwrap());
     // The serial is an INTEGER: zero, a top bit that needs a leading zero octet, and the widest value.
     for serial in [0, 0x80, u64::MAX] {

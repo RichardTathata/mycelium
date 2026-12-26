@@ -146,7 +146,7 @@ it; its first PR would be the inventory and the v13 readers.
 
 **State (2026-12-08):** *blocked*. Needs PQ2 built, and upstream:
 
-- **Composite certificate issuance in rcgen** (checked against rcgen 0.14.12 in `Cargo.lock`). It signs certificates
+- **Composite certificate issuance in rcgen** (checked 2026-12-26 against rcgen 0.14.12 in `Cargo.lock`). It signs certificates
   with ML-DSA-44/65/87 alone, behind its `aws_lc_rs` feature, which Mycelium does not enable (`ring` is the backend); it
   has no Ed25519 + ML-DSA composite. *Verification* is not the
   blocker: rustls-webpki 0.103.16 and rustls 0.23.46's aws-lc-rs provider already verify ML-DSA-44/65/87; PQ1 keeps

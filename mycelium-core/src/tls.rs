@@ -2742,8 +2742,8 @@ mod imp {
 
     /// The CA a certificate is signed by, rebuilt for rcgen from the CA's key and **the subject its
     /// certificate carries** (identity-and-lifecycle I2: a distinct successor subject). rcgen has no
-    /// `Issuer::from_ca_cert_der` without its `x509-parser` feature, so the issuer is built from parameters — of which
-    /// only the name, the key-identifier method and the key usages reach a certificate it signs; until
+    /// `Issuer::from_ca_cert_der` without its `x509-parser` feature, so the issuer is built from parameters, of which
+    /// only the name reaches a certificate this tree issues; until
     /// I2 the parameters were fixed, and so carried rcgen's default subject whatever the CA's certificate
     /// said. That was harmless only while every CA had that subject.
     ///

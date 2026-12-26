@@ -329,8 +329,11 @@ security PATCH, not a watch.
   shape over fixed keys, serials and times, written by 0.13.2 first; 0.14.12 reproduces every byte
   (`mycelium-core/src/tls/cert_golden_tests.rs`). The same fixtures stand for an earlier version's certificates: the chain
   check, the handshake, the SPKI pin and the certificate records accept them.
-- **Watch for:** a default that moves under us. 0.14's `KeyPair::generate()` makes a P-384 key where 0.13's made P-256;
-  nothing Mycelium ships calls it (each key names its algorithm), and the tests that relied on it now name P-256. ML-DSA
+- **Watch for:** a default that moves under us, in a patch release too. Since 0.14.11 `KeyPair::generate()` makes a P-384
+  key, where it made P-256; nothing Mycelium ships calls it (each key names its algorithm). Tests that called it name
+  P-256; two that call `generate_simple_self_signed` moved to P-384 with it. The declared floor is 0.14.12, the version the
+  fixtures ran on (before 0.14.5 this tree does not compile). `pem` 4 reads a key file with a stray leading dash, which
+  `pem` 3 refused. ML-DSA
   signing is behind `aws_lc_rs`: enabling that feature belongs to [PQ3](post-quantum.md#pq3), not to an upgrade.
 - **Lockfile:** `x509-parser` and its dependencies are listed because rcgen's `ring` feature names it weakly
   (`x509-parser?/verify`); no build compiles it (`cargo tree -i x509-parser --target all` prints nothing).
