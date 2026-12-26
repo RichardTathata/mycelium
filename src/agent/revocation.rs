@@ -66,6 +66,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::node_id::NodeId;
+use mycelium_core::tls::ca_revocation::CA_REVOCATION_PREFIX;
 use mycelium_core::removal::{KeyEnd, NodeStanding};
 use mycelium_core::tls::{sha256, NodeRecord};
 use mycelium_core::CoreCtx;
@@ -132,6 +133,8 @@ enum JournalEntry {
     /// held in memory (store, then WAL), on its own budget line. Last, so the variants before it keep their encoding;
     /// an older binary skips it with its "did not decode" warning.
     Anchor { node: String, der: Vec<u8> },
+    /// A revocation by the fleet's CA ([`ca_ended`](super::ca_ended)). Never compacted away: only the CA can make one.
+    EndedByCa { bytes: Vec<u8> },
 }
 
 /// Kept anchor certificates journaled per node before further ones live in memory only.
@@ -511,7 +514,7 @@ pub(crate) struct IdentityLedger {
     /// The keys each node has ended, as far as this node ever counted, and the records that say so.
     ended: Arc<EndedKeys>,
     /// Nodes whose journal budget is full: they trust only their newest anchored key.
-    saturated: papaya::HashSet<NodeId>,
+    pub(crate) saturated: papaya::HashSet<NodeId>,
     /// This node's own records, which it republishes when they are missing or overwritten.
     own_records: papaya::HashMap<String, Vec<u8>>,
     /// Orders this node's own-record writes ([`IdentityLedger::publish_own`], [`IdentityLedger::own`]) against
@@ -524,6 +527,8 @@ pub(crate) struct IdentityLedger {
     /// What the checks of a revocation record said, by the hash of its path and bytes, and the roots generation they were
     /// made under. Emptied when full, as `cert_cache` is.
     judged_records: papaya::HashMap<[u8; 32], (u64, Option<Checked>)>,
+    /// The keys the fleet's CA ended ([`super::ca_ended`]).
+    pub(crate) ca_ended: super::ca_ended::CaEnded,
     /// The highest stamp this node has signed under each of its keys, on disk ([`super::signed_stamps`]).
     pub(crate) signed_stamps: arc_swap::ArcSwapOption<super::signed_stamps::SignedStamps>,
     /// The roles and clearance this process last advertised, said again under a new key.
@@ -608,6 +613,11 @@ impl IdentityLedger {
                 Ok(JournalEntry::Anchor { node, der }) => {
                     if let Ok(n) = node.parse::<NodeId>() {
                         self.restore_anchor(&n, der);
+                    }
+                }
+                Ok(JournalEntry::EndedByCa { bytes }) => {
+                    if let Ok(r) = mycelium_core::tls::ca_revocation::SignedCaRevocation::decode(&bytes) {
+                        self.ca_ended.add(&r);
                     }
                 }
                 Err(_) => tracing::warn!(journal = %path.display(), "revocation journal: an entry did not decode; skipped"),
@@ -987,6 +997,10 @@ impl IdentityLedger {
         });
     }
 
+    pub(crate) fn journal_ca_record(&self, bytes: Vec<u8>) {
+        self.append(JournalEntry::EndedByCa { bytes });
+    }
+
     /// Record that this node counted `c` for `node`, and journal it when it says something new: a key not ended before, or an
     /// earlier cut-off. Returns whether it did.
     fn record_counted(&self, node: &NodeId, c: &Candidate) -> bool {
@@ -1273,6 +1287,7 @@ fn check_record(ctx: &CoreCtx, tls: &mycelium_core::tls::NodeTls, c: &Candidate)
 /// One node's fold: its anchored keys (with first issuance) and the revocations that count.
 struct Folded {
     anchors: HashMap<[u8; 32], u64>,
+    ca: super::ca_ended::Ends,
     counted: Vec<Candidate>,
 }
 
@@ -1380,6 +1395,25 @@ impl EndedKeys {
             self.superseded.fetch_add((before + 1).saturating_sub(after), Ordering::Relaxed);
         }
         added
+    }
+
+    /// Forget the records of `node` that do not stand once the CA has ended the key that signed them. `first`: when a key was
+    /// first certified, as this node knows it.
+    fn uphold(&self, node: &NodeId, ca: &super::ca_ended::Ends, first: &HashMap<[u8; 32], u64>) {
+        if ca.all().is_empty() {
+            return;
+        }
+        let mut gone = 0;
+        self.by_node.pin().compute(node.clone(), |existing| {
+            let held = existing.map(|(_, v)| v.as_slice()).unwrap_or_default();
+            let next: Vec<Counted> = held.iter().filter(|c| SignedRevocation::decode(&c.bytes).is_ok_and(|r| {
+                ca.upholds(&r.revoker(), r.revocation.stamp, first.get(&c.revoked).copied().unwrap_or(c.first))
+            })).cloned().collect();
+            gone = held.len() - next.len();
+            if gone == 0 { papaya::Operation::Abort(()) } else { papaya::Operation::Insert(next) }
+        });
+        self.total.fetch_sub(gone, Ordering::Relaxed);
+        self.superseded.fetch_add(gone, Ordering::Relaxed);
     }
 
     #[cfg(test)]
@@ -1552,6 +1586,8 @@ fn fold_node(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, g0
         }
     }
     let known_anchors = merge_anchors_seen(ledger, tls, node, &offers, &rejudged, g0)?;
+    // The CA's word comes first: it decides which of the node's own revocations stand.
+    let ca = super::ca_ended::take_up(ctx, tls, node);
     // Revocation records: the store's, then the ones this node remembers and the store no longer holds.
     let mut found: Vec<(String, Vec<u8>)> = crate::store::scan_kv_prefix(&ctx.kv_state, &format!("{REVOCATION_PREFIX}{node}/"))
         .into_iter().map(|(path, bytes)| (path.to_string(), bytes.to_vec())).collect();
@@ -1583,6 +1619,7 @@ fn fold_node(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, g0
     // earlier first issue of the key, the certificate this node keeps for the same key stands in. The key that signs may have
     // been revoked itself: what it revoked before holds, since authority flows only to the past.
     let first = |key: [u8; 32], shown: Option<u64>| [shown, anchors.get(&key).copied()].into_iter().flatten().min();
+    ledger.ended.uphold(node, &ca, &anchors);
     let same_pair = |record: &[u8], key: [u8; 32]| {
         let of = |r: &[u8]| NodeRecord::parse(r).ok().and_then(|r| r.pair());
         let pair = of(record);
@@ -1592,9 +1629,9 @@ fn fold_node(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, g0
         let revoker = c.signed.revoker();
         let genuine = checked.revoker_first.is_some() || same_pair(&c.signed.revoker_record, revoker);
         let ranks = (first(revoker, checked.revoker_first), first(c.revoked(), checked.revoked_first));
-        genuine && matches!(ranks, (Some(revoker), Some(revoked)) if revoker > revoked)
+        genuine && matches!(ranks, (Some(by), Some(of)) if by > of && ca.upholds(&revoker, c.signed.revocation.stamp, of))
     }).map(|(c, _)| c).collect();
-    Some(Folded { anchors, counted })
+    Some(Folded { anchors, ca, counted })
 }
 
 /// The records among `found` that read and that the pair they name signed, with what their certificates show. At most
@@ -1640,7 +1677,7 @@ fn checked_records(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &Node
 /// Every node with a certificate record, a revocation, or a revocation this node remembers.
 fn nodes_with_records(ctx: &TaskCtx) -> Vec<NodeId> {
     let mut nodes: HashSet<NodeId> = HashSet::new();
-    for prefix in [CERT_PREFIX, REVOCATION_PREFIX] {
+    for prefix in [CERT_PREFIX, REVOCATION_PREFIX, CA_REVOCATION_PREFIX] {
         for (key, _) in crate::store::scan_kv_prefix(&ctx.kv_state, prefix) {
             if let Some((n, _)) = key[prefix.len()..].split_once('/')
                 && let Ok(n) = n.parse::<NodeId>()
@@ -1655,6 +1692,7 @@ fn nodes_with_records(ctx: &TaskCtx) -> Vec<NodeId> {
     for (n, _) in ctx.identity_ledger.anchors_seen.pin().iter() {
         nodes.insert(n.clone());
     }
+    nodes.extend(ctx.identity_ledger.ca_ended.nodes());
     let mut v: Vec<NodeId> = nodes.into_iter().collect();
     v.sort_by_key(|n| n.to_string());
     v
@@ -1698,13 +1736,16 @@ fn judge_under(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls, node: &NodeId, 
     for c in &folded.counted {
         ended.entry(c.revoked()).and_modify(|e| *e = e.and(c.end())).or_insert(c.end());
     }
+    for (key, end) in folded.ca.all() {
+        ended.entry(*key).and_modify(|e| *e = e.and(*end)).or_insert(*end);
+    }
     // A node whose kept anchors were all dropped keeps its (empty) entry, and has no trusted key: removing anchors
     // never takes a node back to legacy (#796's review, must-address 7). Only a node never anchored here is legacy.
     let anchored = if folded.anchors.is_empty() {
         ledger.anchors_seen.pin().contains_key(node).then(HashSet::new)
     } else if ledger.saturated.pin().contains(node) {
-        // Fail closed: the newest anchored key alone.
-        folded.anchors.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map(|(k, _)| [*k].into_iter().collect())
+        // Fail closed: the newest anchored key alone, of those the CA has not ended.
+        folded.anchors.iter().filter(|(k, _)| !folded.ca.all().contains_key(*k)).max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map(|(k, _)| [*k].into_iter().collect::<HashSet<_>>()).or_else(|| Some(HashSet::new()))
     } else {
         Some(folded.anchors.keys().copied().collect::<HashSet<_>>())
     };
@@ -1851,6 +1892,7 @@ pub(crate) fn revocation_nodes(ctx: &TaskCtx) -> Vec<NodeId> {
         }
     }
     nodes.extend(ctx.identity_ledger.ended.by_node.pin().keys().cloned());
+    nodes.extend(ctx.identity_ledger.ca_ended.nodes());
     let mut v: Vec<NodeId> = nodes.into_iter().collect();
     v.sort_by_key(|n| n.to_string());
     v
@@ -1935,8 +1977,9 @@ pub(crate) fn own_newest_issuance(ctx: &CoreCtx) -> u64 {
 /// `key_pem` still naming a key that was replaced. Judged by the same fold as any peer's, over the store and the journal.
 pub(crate) fn own_key_ended(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls) -> Option<KeyEnd> {
     let current = tls.verifying_key_bytes();
-    let counted = fold_node(ctx, tls, &ctx.node_id, tls.roots_generation()).map(|f| f.counted).unwrap_or_default();
-    counted.iter().filter(|c| c.revoked() == current).map(Candidate::end)
+    let folded = fold_node(ctx, tls, &ctx.node_id, tls.roots_generation());
+    folded.iter().flat_map(|f| &f.counted).filter(|c| c.revoked() == current).map(Candidate::end)
+        .chain(ctx.identity_ledger.ca_ended.of(&ctx.node_id).all().get(&current).copied())
         .chain(ctx.identity_ledger.ended.of(&ctx.node_id).get(&current).copied())
         .reduce(KeyEnd::and)
 }
@@ -2193,6 +2236,7 @@ mod tests {
             ("Counted", JournalEntry::Counted { node: node.clone(), path: "sys/revocation/127.0.0.1:9000/aa/bb".into(), bytes: vec![1, 2, 3] }),
             ("Saturated", JournalEntry::Saturated { node: node.clone() }),
             ("Anchor", JournalEntry::Anchor { node: node.clone(), der: vec![4, 5, 6] }),
+            ("EndedByCa", JournalEntry::EndedByCa { bytes: vec![7, 8, 9] }),
         ];
         let golden = fixture("revocations.hex");
         assert_eq!(golden.len(), entries.len(), "one line per variant");
@@ -2202,7 +2246,7 @@ mod tests {
             let back: JournalEntry = mycelium_core::serde_fixint::from_slice(bytes).unwrap();
             assert_eq!(mycelium_core::serde_fixint::to_vec(&back).unwrap(), *bytes, "{name} decodes back");
             let old = mycelium_core::serde_fixint::from_slice::<Before>(bytes);
-            assert_eq!(old.is_ok(), *name != "Anchor", "an older reader reads {name}: {}", old.is_ok());
+            assert_eq!(old.is_ok(), !matches!(*name, "Anchor" | "EndedByCa"), "an older reader reads {name}: {}", old.is_ok());
         }
     }
 
@@ -2649,7 +2693,7 @@ mod tests {
                     assert_eq!(bytes, counted_record.encode());
                     counted += 1;
                 }
-                JournalEntry::Saturated { .. } => panic!("no node saturated"),
+                JournalEntry::Saturated { .. } | JournalEntry::EndedByCa { .. } => panic!("no node saturated, and no word of the CA's"),
             }
         }
         let want: HashSet<Vec<u8>> = (5..ANCHOR_JOURNAL_PER_NODE).map(|i| cert_of(i).to_vec()).chain([fresh.to_vec()]).collect();

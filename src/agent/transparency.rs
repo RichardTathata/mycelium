@@ -114,13 +114,12 @@ pub fn verify_inclusion(leaf: &[u8; 32], proof: &[ProofStep], root: &[u8; 32]) -
 
 /// A node's **validated** revocation leaves: `(revoked_key, leaf_hash)` for every revocation that
 /// passes [`revocation`](super::revocation)'s validation rule, by revoked key, a theft before a
-/// retirement (so the root is deterministic). The leaf hash commits to the full signed revocation.
+/// retirement, and then those of the fleet's CA by path (so the root is deterministic). The leaf hash commits to the full signed revocation.
 #[cfg(feature = "compliance")]
 fn node_leaves(ctx: &TaskCtx, node: &NodeId) -> Vec<([u8; 32], [u8; 32])> {
-    super::revocation::counted_revocations(ctx, node)
-        .iter()
-        .map(|s| (s.revocation.revoked_key, leaf_hash(&s.encode())))
-        .collect()
+    let own = super::revocation::counted_revocations(ctx, node).into_iter().map(|s| (s.revocation.revoked_key, leaf_hash(&s.encode())));
+    let by_ca = ctx.identity_ledger.ca_ended.records(node).into_iter().map(|s| (s.revocation.revoked_key, leaf_hash(&s.encode())));
+    own.chain(by_ca).collect()
 }
 
 /// `(root, count)` — a node's revocation-log head: the Merkle root over its validated revocations

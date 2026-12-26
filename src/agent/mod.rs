@@ -210,6 +210,8 @@ pub(crate) mod revocation;
 #[cfg(feature = "tls")]
 pub(crate) mod revocation_record;
 #[cfg(feature = "tls")]
+pub(crate) mod ca_ended;
+#[cfg(feature = "tls")]
 pub(crate) mod signed_stamps;
 #[cfg(all(test, feature = "tls"))]
 mod revocation_tests;
@@ -3186,6 +3188,16 @@ impl GossipAgent {
             }
         }
         keys
+    }
+
+    /// **Carry a revocation made by the fleet's CA into the fleet**: `text` is the file `mycelium tls revoke` wrote
+    /// ([`SignedCaRevocation::from_pem`](mycelium_core::tls::ca_revocation::SignedCaRevocation::from_pem)). Checked first, and
+    /// refused when no CA this node trusts signed it. It needs no other authority, since it proves itself: any member can carry
+    /// it, whichever node's key it ends. **Blocks the calling thread** until
+    /// an identity fold has run: from async code, call it inside `tokio::task::spawn_blocking`.
+    #[cfg(feature = "tls")]
+    pub fn carry_ca_revocation(&self, text: &str) -> Result<mycelium_core::tls::ca_revocation::SignedCaRevocation, crate::error::GossipError> {
+        ca_ended::carry(&self.task_ctx, text)
     }
 
     /// The keys that may have signed `node`'s **past**: those of [`trusted_identity_keys`](Self::trusted_identity_keys), and the

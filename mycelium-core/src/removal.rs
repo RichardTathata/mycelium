@@ -98,6 +98,28 @@ pub struct NodeStanding {
     pub ended: std::collections::HashMap<[u8; 32], KeyEnd>,
 }
 
+/// The longest reason a revocation may give, bytes.
+pub const MAX_REVOCATION_REASON: usize = 256;
+
+/// Why a key was ended. Both kinds end it at once for live use: a write, a vote, a call or a handshake under it is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum RevocationKind {
+    /// The node replaced it, and writes this by itself. What the key signed up to the cut-off stays the node's own.
+    Retired,
+    /// Somebody else may have used it since the cut-off. Only a person says so.
+    Stolen,
+}
+
+impl RevocationKind {
+    /// Its name in a path, a route's answer and the command line.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RevocationKind::Retired => "retired",
+            RevocationKind::Stolen => "stolen",
+        }
+    }
+}
+
 /// How a node ended one of its keys: the **earliest** cut-off its counted revocations name, whatever order they came in.
 /// Cut-offs are HLC stamps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

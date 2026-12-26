@@ -208,3 +208,62 @@ fn a_held_issue_list_refuses_a_command_and_stops_no_node() {
     assert!(list.len() == 2 && list[1].first_issued_ms > list[0].first_issued_ms, "NOT LISTED: {list:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// **A key the CA revokes is certified no more, and holds nothing up**: not its name's next issue, however far ahead it is dated,
+/// and neither this CA nor its successor makes it a certificate again. The list says when and why.
+///
+/// Seen failing first: the CA had no word of its own on a key, and the one way past an entry dated ahead was to take it out of
+/// the file by hand, which let the key be certified again.
+#[test]
+fn a_key_the_ca_revokes_is_certified_no_more_and_holds_nothing_up() {
+    use crate::removal::RevocationKind::{Retired, Stolen};
+    let dir = fresh("revoke");
+    let (ca, next) = (dir.join("ca"), dir.join("next"));
+    mint_ca(&ca).unwrap();
+    let issue = |out: &str| issue_node_cert(&ca, &id(), &dir.join(out)).map(|(cert, _)| std::fs::read_to_string(cert).unwrap()).map_err(|e| e.to_string());
+    step(DAY as i64);
+    let ahead = issue("a").unwrap();
+    step(0);
+    let list = || issue_list::read(&ca).unwrap();
+    let (key, now) = (list()[0].clone(), wall_now_ms());
+    let held_up = issue("b").unwrap_err();
+    assert!(held_up.contains(&format!("tls revoke --key {}", key.key_id)), "{held_up}");
+    let revoke = |ca: &Path, node: &NodeId, key: RevokedKey<'_>, kind, at, why: Option<String>| revoke_node_key(ca, node, key, kind, at, why).map_err(|e| e.to_string());
+    // Refused, and nothing on the list.
+    let other = NodeId::new("127.0.0.1", 9001).unwrap();
+    for (what, refused) in [
+        ("still to come on this host", revoke(&ca, &id(), RevokedKey::Named(&key.key_id), Stolen, now + DAY, None)),
+        ("has no key", revoke(&ca, &other, RevokedKey::Named(&key.key_id), Stolen, now, None)),
+        ("not a certificate of 127.0.0.1:9001", revoke(&ca, &other, RevokedKey::Certificate(&ahead), Stolen, now, None)),
+        ("at most 256 bytes", revoke(&ca, &id(), RevokedKey::Named(&key.key_id), Stolen, now, Some("x".repeat(257)))),
+    ] {
+        assert!(refused.as_ref().is_err_and(|e| e.contains(what)), "{what}: {refused:?}");
+    }
+    assert_eq!(list(), std::slice::from_ref(&key));
+    // By its id, its Ed25519 half and its certificate: one key.
+    let half = key.ed25519.clone().unwrap();
+    let by = [RevokedKey::Named(&key.key_id), RevokedKey::Named(&half), RevokedKey::Certificate(&ahead)]
+        .map(|k| revoke(&ca, &id(), k, Stolen, now - DAY, Some("laptop lost".into())).unwrap());
+    assert!(by.iter().all(|r| r.revocation.revoked_key == by[0].revocation.revoked_key && r.revocation.kind == Stolen));
+    assert_eq!(ca_revocation::SignedCaRevocation::from_pem(&by[0].to_pem()), Ok(by[0].clone()));
+    let said = list()[0].revoked.clone().unwrap();
+    assert_eq!((said.as_what.as_str(), said.cut_off_ms, said.reason.as_deref()), ("stolen", now - DAY, Some("laptop lost")));
+    assert!(said.at_ms >= now);
+    let issued = issue("b").expect("HELD UP: by a key the CA revoked");
+    let first = NodeRecord::parse(&node_record::from_pem(&issued).unwrap()).unwrap().first_issued_ms;
+    assert!(first <= wall_now_ms() + 1, "DATED AHEAD: after a revoked key's date");
+    // A node that signs for itself with that key beside the CA, and beside its successor.
+    commit_successor(&ca, &next).unwrap();
+    for ca in [&ca, &next] {
+        std::fs::copy(dir.join("a/127_0_0_1_9000.key.pem"), ca.join("127_0_0_1_9000.key")).unwrap();
+        let refused = start(&over(ca)).map(drop);
+        assert!(refused.as_ref().is_err_and(|e| e.contains("the CA revoked this key")), "CERTIFIED AGAIN: {refused:?}");
+    }
+    // One no longer in the list, by its certificate; and as retired.
+    std::fs::remove_file(ca.join(ISSUE_LIST_FILE)).unwrap();
+    assert!(revoke(&ca, &id(), RevokedKey::Named(&key.key_id), Retired, now, None).unwrap_err().contains("--cert"));
+    let r = revoke(&ca, &id(), RevokedKey::Certificate(&ahead), Retired, now, None).unwrap();
+    assert_eq!(r.end(), crate::removal::KeyEnd::retired(crate::hlc::pack(now, 0)));
+    assert!(list()[0].revoked.is_some());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

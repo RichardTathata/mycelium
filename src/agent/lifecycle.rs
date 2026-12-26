@@ -1117,8 +1117,8 @@ impl GossipAgent {
         if let Some(end) = super::revocation::own_key_ended(&self.task_ctx, &arc_tls) {
             let how = if end.stolen.is_some() { "called stolen" } else { "retired, because a newer key replaced it" };
             let reason = format!(
-                "this node's own records say the key it is starting with was {how}: it is a key restored from a backup, or \
-                 `key_pem` still names the old one. No other node accepts it any more. Start with the current key, or issue a \
+                "this node's own records say the key it is starting with was {how}: it is a key restored from a backup, \
+                 `key_pem` still names the old one, or the fleet's CA revoked it. No other node accepts it any more. Start with the current key, or issue a \
                  new one (`mycelium tls issue --node {}`)",
                 self.node_id
             );
@@ -1889,6 +1889,7 @@ impl GossipAgent {
                     _ = tick.tick() => {}
                     _ = shutdown_rx.wait_for(|v| *v) => break,
                 }
+                super::ca_ended::republish(&ctx);
                 super::revocation::republish_own(&ctx, &ctx.identity_ledger);
                 super::revocation::refresh(&ctx);
                 super::revocation::retire_replaced(&ctx);
@@ -1917,6 +1918,7 @@ impl GossipAgent {
         // revocation arriving refolds key standing; and a change to this node's own records republishes
         // them if they were overwritten or tombstoned.
         let mut rev_rx  = kv_subscribe_prefix(&self.task_ctx, Arc::<str>::from(super::revocation::REVOCATION_PREFIX));
+        let mut ca_rx   = kv_subscribe_prefix(&self.task_ctx, Arc::<str>::from(mycelium_core::tls::ca_revocation::CA_REVOCATION_PREFIX));
         // Identity-and-lifecycle I1: a client certificate record arriving raises its principal's mark at once, so a
         // newer record overwritten before anyone asks about its key still supersedes the older key.
         let mut client_rx = kv_subscribe_prefix(&self.task_ctx, Arc::<str>::from(super::client_cert::CLIENT_CERT_PREFIX));
@@ -1940,6 +1942,11 @@ impl GossipAgent {
                     res = rev_rx.changed() => {
                         if res.is_err() { break; }
                         super::revocation::republish_own(&ctx, &ctx.identity_ledger);
+                        super::revocation::refresh(&ctx);
+                        continue;
+                    }
+                    res = ca_rx.changed() => {
+                        if res.is_err() { break; }
                         super::revocation::refresh(&ctx);
                         continue;
                     }

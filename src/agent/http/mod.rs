@@ -561,7 +561,7 @@ pub(super) fn build_gateway(
     #[cfg(feature = "compliance")]
     let gateway = gateway.route("/identity/revoke", post(gw_identity_revoke));
     #[cfg(feature = "tls")]
-    let gateway = gateway.route("/identity/revoked", get(gw_identity_revoked));
+    let gateway = gateway.route("/identity/revoked", get(gw_identity_revoked)).route("/identity/carry", post(gw_identity_carry));
     // Identity-and-lifecycle I1: publish a service's client certificate (its principal's newest key).
     #[cfg(feature = "compliance")]
     let gateway = gateway.route("/identity/client-cert", post(gw_identity_client_cert));

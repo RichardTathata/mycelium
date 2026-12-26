@@ -326,6 +326,8 @@ macro_rules! registry {
 registry! {
     /// The CA's endorsement of a node's keys.
     CA_KEY_ENDORSEMENT = "ca/key-endorsement", Pair, Fleet, Configured;
+    /// The CA's revocation of one of a node's keys.
+    CA_KEY_REVOCATION = "ca/key-revocation", Pair, Fleet, Configured;
     /// A CA's commitment to its successor.
     CA_SUCCESSION = "ca/succession", Pair, Fleet, Configured;
     /// A node's revocation of one of its keys.

@@ -91,6 +91,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`mycelium identity revocations` and `mycelium identity revoke --stolen-since <time>`** (`deprecations.md` §277), over
   `GET /gateway/identity/revoked` (new) and `POST /gateway/identity/revoke`. The second says what a wrong time costs, and asks.
+- **The fleet's CA can revoke a key** (§277): `mycelium tls revoke` on the CA's host, for a key its node cannot end itself, such as
+  the one it signs with now, or a stolen one certified later. `mycelium identity carry <file>` (`POST /gateway/identity/carry`) hands
+  the file to any member. It counts whatever the certificates' dates, and the CA certifies the key no more.
 - **`kv_retired_key_refused`** on `GET /stats`: frames refused under a key its node only replaced, apart from
   `kv_revoked_key_refused`. `GossipAgent::past_identity_keys` gives the keys that may have signed a node's history.
 - **The CA keeps a list of the keys it has certified** (`deprecations.md` §274), `issued.jsonl` beside its key: back it up with it.

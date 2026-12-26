@@ -12728,6 +12728,9 @@ every node holds it twice for each key of each node
 - **A revocation is signed by the node's key pair**, says which of the two kinds it is and from when, and carries both keys'
   certificates. It goes on counting after those certificates end. One without the ended key's certificate is not read.
 - `GET /gateway/identity/revoked` and `mycelium identity revocations` list them.
+- **The fleet's CA can end any key it certified**: `mycelium tls revoke` on its host makes a file, and `mycelium identity carry` hands
+  it to a member. It is for what a node cannot end itself: the key it signs with now, or one certified later
+  ([the steps](../operations/cert-rotation.md#when-the-node-cannot-the-ca-revokes)).
 
 **What to do.** For the upgrade itself, nothing: §268's steps found the fleet anew. Then:
 
@@ -12757,7 +12760,9 @@ every node holds it twice for each key of each node
 **Will the compiler tell me?** **Yes** for the Rust items. **No** for the route, which refuses by name, and **no** for what ends with a
 replaced key.
 
-- ***Check:*** `cargo test --lib --features tls,compliance,gateway -- revocation_tests signed_stamps a_replaced_key_signs_no_more_live_writes`;
+- ***Check:*** `cargo test -p mycelium-core --features tls --lib a_key_the_ca_revokes`;
+  `cargo test --lib --features tls,compliance,gateway -- revocation_tests signed_stamps a_replaced_key_signs_no_more_live_writes`;
   `cargo test --features cli,tls,compliance,gateway --test cli_json identity`.
 - **Code:** `src/agent/revocation_record.rs` (`SignedRevocation`), `src/agent/revocation.rs` (`EndedKeys`, `retire_replaced`,
-  `revoke_key`), `src/agent/signed_stamps.rs`, `mycelium-core/src/removal.rs` (`KeyEnd`), `src/identity_cli.rs`.
+  `revoke_key`), `src/agent/signed_stamps.rs`, `mycelium-core/src/removal.rs` (`KeyEnd`), `src/identity_cli.rs`; for the CA's
+  `mycelium-core/src/tls/ca_revocation.rs`, `revoke_node_key` (`mycelium-core/src/tls.rs`) and `src/agent/ca_ended.rs`.

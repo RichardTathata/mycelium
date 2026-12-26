@@ -38,7 +38,10 @@ certificate where the CA key is. The two-domain scaffold's
   `POST /gateway/identity/revoke`, in a build with `compliance`), signed by the new current key pair. `rotate_identity` is for the development posture, where the CA key is on the node
   ([cert rotation § Compromise remediation](../operations/cert-rotation.md#compromise-remediation--replace-the-key-then-say-when-it-was-stolen-soc-2-ws-b)).
 - **A replaced key retires by itself**, at a rotation and at the first start under a new key: there is nothing to turn on.
-  `mycelium identity revocations` (`GET /gateway/identity/revoked`) lists the keys the fleet's nodes have ended.
+  `mycelium identity revocations` (`GET /gateway/identity/revoked`) lists the keys that have ended.
+- **The fleet's CA can end any key it certified**, also the one a node signs with now, or one a thief holds that ranks higher:
+  `mycelium tls revoke` on the CA's host, then `mycelium identity carry <file>` to any member
+  ([the steps](../operations/cert-rotation.md#when-the-node-cannot-the-ca-revokes)).
 - [`with_membership_authorities`](../../src/agent/membership_ops.rs) and
   [`offer_member_removal`](../../src/agent/membership_ops.rs): an operator's signed
   [`MemberRemoval`](../../src/membership.rs), refused at the handshake once seen. Each refused handshake is counted by

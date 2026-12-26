@@ -659,7 +659,7 @@ pub(super) struct RevokedQuery {
 
 /// `GET /gateway/identity/revoked` (scope `transparency:read`): the keys this fleet's nodes have ended, as this node counts
 /// them, of every node or of `?node=`. Each has the node, the key, the `kind` (`retired`, `stolen`), the cut-off, when it was
-/// written, the key that signed it and the reason given. With `?records=true` each also has its `record`, base64: the
+/// written, the key that signed it (`ca` for the fleet's CA) and the reason given. With `?records=true` each also has its `record`, base64: the
 /// signed bytes with both certificates, which prove themselves, so a reader trusts this gateway only for the list being
 /// whole.
 #[cfg(feature = "tls")]
@@ -689,5 +689,46 @@ pub(super) async fn gw_identity_revoked(State(ctx): State<Arc<HttpCtx>>, Query(q
         }
         out.push(entry);
     }
+    for signed in nodes.iter().flat_map(|n| ctx.agent_ctx.identity_ledger.ca_ended.records(n)) {
+        let mut entry = ca_revocation_json(&signed);
+        if q.records {
+            entry["record"] = json!(base64::engine::general_purpose::STANDARD.encode(signed.encode()));
+        }
+        out.push(entry);
+    }
     Json(json!({ "revocations": out })).into_response()
+}
+
+#[cfg(feature = "tls")]
+fn ca_revocation_json(signed: &crate::SignedCaRevocation) -> serde_json::Value {
+    let r = &signed.revocation;
+    json!({
+        "node": r.node_id.to_string(),
+        "revoked_key": r.revoked_key.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        "kind": r.kind.as_str(),
+        "cut_off": r.cut_off,
+        "cut_off_ms": mycelium_core::hlc::physical_ms(r.cut_off),
+        "written_ms": mycelium_core::hlc::physical_ms(r.stamp),
+        "revoked_by": "ca",
+        "reason": r.reason,
+    })
+}
+
+/// `POST /gateway/identity/carry` (scope `identity:write`): carry a revocation made by the fleet's CA into the fleet. The body is
+/// the file `mycelium tls revoke` wrote. It counts by its own signature, whichever node it is given to: `422` when no CA this
+/// node trusts signed it. Answers what it says, as `GET /gateway/identity/revoked` lists it.
+#[cfg(feature = "tls")]
+pub(super) async fn gw_identity_carry(State(ctx): State<Arc<HttpCtx>>, body: String) -> Response {
+    // Off the executor: it waits, on this thread, until a fold has run.
+    let tc = Arc::clone(&ctx.agent_ctx);
+    match tokio::task::spawn_blocking(move || crate::agent::ca_ended::carry(&tc, &body)).await {
+        Ok(Ok(signed)) => {
+            let said = ca_revocation_json(&signed);
+            #[cfg(feature = "compliance")]
+            super::govern::audit_govern(&ctx.agent_ctx, "identity/carry", said.to_string());
+            Json(said).into_response()
+        }
+        Ok(Err(e)) => (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error": e.to_string()}))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": format!("the revocation did not finish: {e}")}))).into_response(),
+    }
 }

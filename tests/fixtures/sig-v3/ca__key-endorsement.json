@@ -24,7 +24,7 @@
  "cases": [
   {
    "name": "another domain",
-   "domain": "ca/succession",
+   "domain": "ca/key-revocation",
    "expect": "signature"
   },
   {

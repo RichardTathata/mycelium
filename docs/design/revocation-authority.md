@@ -113,6 +113,25 @@ Authority flows only to the past:
 - **Checked before any signature:** its length, that it is encoded in the one way, that the path and the certificates are the ones
   the signed part names, and that the cut-off is not after its own stamp.
 
+### 2.2a The CA's own revocation
+
+Rank answers "which of the node's keys", so it has nothing to say when the thief holds the key with the highest rank. The CA made
+the ranks. Its word on a key therefore needs none:
+
+- **Path:** `sys/ca-revocation/{N}/{P-hex}/{digest of the record}`. Nobody can replace a record, and an earlier cut-off stands beside
+  the later one.
+- **What the CA signs**, with its key pair (`ca/key-revocation`): the node, P, the kind, the cut-off, a stamp and a reason. No
+  certificate goes with it. A reader checks it against the CA keys it already trusts, so a newcomer can too.
+- **It counts at once**, whatever the certificates' dates, and for a key no reader has seen yet.
+- **The ended key's own revocations** count only when stamped by the cut-off, for a key first certified by that stamp. The thief can
+  write any stamp, but the live key was certified after the theft, and that date is the CA's. What the honest node ended before the
+  theft stays ended; without that, ending one stolen key would bring back an earlier one.
+- **Decided from the records alone**, so the order of arrival does not matter. A key that a thief ended before the CA spoke is good
+  again.
+- **Who makes it:** the operator, offline (`mycelium tls revoke`). **Who carries it:** any member. Every member that counted it keeps
+  it, with the identity journal under `[persistence]`, and writes it back at its periodic check when it is missing.
+- **What it trusts:** the CA, which could already certify any key for any node. It promises only about keys it certified itself.
+
 ### 2.3 Two kinds, and the cut-off
 
 Both kinds end P at once for **live use**: a write, a vote, a call, a grant, a role, a fact or a handshake under it is refused
@@ -120,7 +139,7 @@ wherever the record has arrived. They differ in what they say about the past.
 
 | | `retired` | `stolen` |
 |---|---|---|
-| Who writes it | the node, by itself (§2.4) | the node, because a person said so |
+| Who writes it | the node, by itself (§2.4), or the CA | the node, or the CA, because a person said so |
 | The cut-off | not below anything P signed | the last moment P was certainly safe; **required**, with no default |
 | History signed by P | stays N's (`CoreCtx::history_keys`) | no longer verifies |
 | Refused frames | `kv_retired_key_refused` | `kv_revoked_key_refused` |

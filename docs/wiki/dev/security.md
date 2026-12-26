@@ -350,6 +350,10 @@ nobody has met. Audit verification still reads the history set.
   `retire_replaced` at a start. The cut-off is never below a stamp the key signed. `signed_stamps.rs` keeps a ceiling on disk ahead of the
   stamps, since the clock at the next start can be behind the one that signed. Without `[persistence]` the old certificate comes
   back from a peer.
+- **The CA's revocation (`sys/ca-revocation/`) comes before rank** (`ca_ended::take_up`, first in `fold_node`): it ends a key whatever
+  the dates, and drops the ended key's own revocations unless stamped by the cut-off for a key certified by then (`Ends::upholds`,
+  applied to the store's records and to the remembered ones, `EndedKeys::uphold`). A reader that skipped the second would let the
+  order of arrival decide.
 - **A revocation is judged by certificates as they were issued** (`verify_node_record_as_issued`) and gives nothing live standing: the
   same records are offered to the anchors only when valid now.
 - **Never read a role claim back to sign it again.** A rotation repeats the claim this process made (`IdentityLedger::role_claim`).

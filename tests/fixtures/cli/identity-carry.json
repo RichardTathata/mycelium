@@ -1,0 +1,14 @@
+{
+  "schema": "mycelium.identity/1",
+  "command": "carry",
+  "revocation": {
+    "node": "127.0.0.1:9100",
+    "revoked_key": "${KEY}",
+    "kind": "stolen",
+    "cut_off": 117440512000000000,
+    "cut_off_ms": 1792000000000,
+    "written_ms": "<ms>",
+    "revoked_by": "ca",
+    "reason": "lost laptop"
+  }
+}

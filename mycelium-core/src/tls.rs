@@ -340,6 +340,13 @@ impl NodeTls {
         (generation, verdict)
     }
 
+    /// Whether a CA this node trusts signed `r`, with the roots generation it was judged under.
+    pub fn verify_ca_revocation(&self, r: &ca_revocation::SignedCaRevocation) -> (u64, bool) {
+        let (generation, member) = self.member_check();
+        let cas: Vec<_> = member.cas.iter().map(|(_, key)| key.clone()).collect();
+        (generation, r.verify(self.fleet, &cas))
+    }
+
     /// What judges a member's certificate, and the roots generation, loaded **before** it.
     fn member_check(&self) -> (u64, std::sync::Arc<MemberCheck>) {
         let generation = self.roots_generation();
@@ -387,6 +394,16 @@ impl NodeTls {
     pub fn reroot_material(&self, node_record: Vec<u8>, roots: Vec<Vec<u8>>) -> Result<RotationMaterial, crate::error::GossipError> {
         imp::reroot_material(self, node_record, roots)
     }
+}
+
+/// Which key [`revoke_node_key`] ends.
+#[cfg(feature = "tls")]
+#[derive(Clone, Copy, Debug)]
+pub enum RevokedKey<'a> {
+    /// Its id, or its Ed25519 half: 64 lower-case hex digits, as the issue list has them.
+    Named(&'a str),
+    /// The text of its certificate file.
+    Certificate(&'a str),
 }
 
 /// What judges a member's certificate, built from one set of roots: the chain, and the keys that endorse.
@@ -2834,8 +2851,17 @@ mod imp {
     /// nobody can have believed the date: its key is dated again, and the caller lists it.
     fn date_issue(held: &issue_list::Held, name: &str, key: &PublicKey, floor_ms: u64, by_hand: bool) -> Result<(IssuedAt, bool), GossipError> {
         let err = |reason: String| GossipError::InvalidField { field: "tls", reason };
+        let key_id = key.id().to_string();
+        if let Some(r) = held.list.iter().filter(|i| i.key_id == key_id).find_map(|i| i.revoked.as_ref()) {
+            return Err(err(format!(
+                "TLS: {:?} says the CA revoked this key of {name} ({}, {}): nobody accepts it, so it is certified no more. Make a \
+                 new key",
+                held.path(), r.as_what, super::utc(r.at_ms)
+            )));
+        }
         let latest = crate::sim_seam::wall_now_ms().saturating_add(ISSUE_CLOCK_SLACK_MS);
-        let (ahead, dated): (Vec<_>, Vec<_>) = held.list.iter().partition(|i| i.first_issued_ms > latest);
+        // A revoked key's date ranks nothing, however far ahead it is.
+        let (ahead, dated): (Vec<_>, Vec<_>) = held.list.iter().filter(|i| i.revoked.is_none() || i.first_issued_ms <= latest).partition(|i| i.first_issued_ms > latest);
         let (ours, others): (Vec<_>, Vec<_>) = ahead.into_iter().partition(|i| i.name == name);
         for i in others {
             tracing::warn!(
@@ -2848,8 +2874,8 @@ mod imp {
                 return Err(err(format!(
                     "TLS: {:?} says a key of {name} was first certified {}, and this host's clock says {}. Either this clock is \
                      behind: set it right, and issue again. Or that entry was made while the clock ran ahead, and nobody \
-                     believes its certificate yet: take the line with key id {} out of the file (keep a copy), have that key \
-                     destroyed, and issue again (docs/operations/cert-rotation.md, The issue list)",
+                     believes its certificate yet: revoke that key, `mycelium tls revoke --key {}`, and issue again \
+                     (docs/operations/cert-rotation.md, The issue list)",
                     held.path(), super::utc(i.first_issued_ms), super::utc(latest - ISSUE_CLOCK_SLACK_MS), i.key_id
                 )));
             }
@@ -2860,7 +2886,6 @@ mod imp {
             );
         }
         let floor_ms = if floor_ms > latest { 0 } else { floor_ms };
-        let key_id = key.id().to_string();
         if let Some(first) = dated.iter().find(|i| i.name == name && i.key_id == key_id).map(|i| i.first_issued_ms) {
             if by_hand && dated.iter().any(|i| i.name == name && i.first_issued_ms > first) {
                 return Err(err(format!(
@@ -2882,7 +2907,9 @@ mod imp {
     /// Put a key just certified on the CA's issue list.
     fn list_issue(held: &mut issue_list::Held, name: &str, key: &PublicKey, first: u64, cert: &[u8]) -> Result<(), GossipError> {
         let ends = super::cert_not_after_ms(cert).unwrap_or(u64::MAX);
-        held.append(issue_list::Issued::new(name.into(), key.id().to_string(), first, ends)).map_err(|e| GossipError::InvalidField {
+        let mut issued = issue_list::Issued::new(name.into(), key.id().to_string(), first, ends);
+        issued.ed25519 = (key.suite() == crate::sig::Suite::Pair).then(|| hex(&key.as_bytes()[..32]));
+        held.append(issued).map_err(|e| GossipError::InvalidField {
             field: "tls", reason: format!("TLS: write the CA's issue list {:?}: {e}", held.path()),
         })
     }
@@ -2961,6 +2988,63 @@ mod imp {
         write_whole(&cert_path, text.as_bytes(), write_public).map_err(|e| err(format!("TLS: write {cert_path:?}: {e}")))?;
         save_node_key(&key, &key_path)?;
         Ok((cert_path, key_path))
+    }
+
+    /// **End one of a node's keys, as its CA** (`mycelium tls revoke`): the record, and a line for it on the issue list, which
+    /// is on disk before this returns. The key is named by `key`, its id or its Ed25519 half as the list has them, or by its
+    /// certificate file's text, for a key the list lacks. Refused: a cut-off to come, and a key this CA never certified for
+    /// `node_id`. The caller hands the record to a member; until one has it, nothing has changed in the fleet.
+    pub fn revoke_node_key(
+        ca_dir: &Path, node_id: &NodeId, key: super::RevokedKey<'_>, kind: crate::removal::RevocationKind, cut_off_ms: u64, reason: Option<String>,
+    ) -> Result<super::ca_revocation::SignedCaRevocation, GossipError> {
+        let err = |reason: String| GossipError::InvalidField { field: "tls", reason };
+        let now = crate::sim_seam::wall_now_ms();
+        if cut_off_ms > now {
+            return Err(err(format!("TLS: {} is still to come on this host's clock ({})", super::utc(cut_off_ms), super::utc(now))));
+        }
+        if reason.as_ref().is_some_and(|why| why.len() > crate::removal::MAX_REVOCATION_REASON) {
+            return Err(err(format!("TLS: a reason has at most {} bytes", crate::removal::MAX_REVOCATION_REASON)));
+        }
+        let ca_cfg = TlsConfig { auto_cert_dir: ca_dir.to_path_buf(), ..TlsConfig::default() };
+        let (ca_cert_der, ca_key) = load_existing_ca(&ca_cfg)?;
+        let profile = root_profile(ca_cert_der.as_ref(), &format!("{:?}", ca_dir.join("ca-cert.pem")))?;
+        let (name, mut held) = (node_name(node_id), hold_issue_list(ca_dir, Asks::Command)?);
+        let (mut issued, ed25519) = match key {
+            super::RevokedKey::Named(text) => {
+                let known = held.list.iter().find(|i| i.name == name && (i.key_id == text || i.ed25519.as_deref() == Some(text)));
+                known.and_then(|i| Some((i.clone(), unhex(i.ed25519.as_deref()?)?))).ok_or_else(|| err(format!(
+                    "TLS: {:?} has no key {text} of {node_id}. `mycelium tls show` prints a certificate's key id; for a key that is \
+                     not on the list, give its certificate file with --cert", held.path()
+                )))?
+            }
+            super::RevokedKey::Certificate(text) => {
+                let record = node_record::from_pem(text).map_err(|why| err(format!("TLS: --cert: {why}")))?;
+                let r = NodeRecord::parse(&record).map_err(|why| err(format!("TLS: --cert: {why}")))?;
+                r.check_endorsement(&profile).map_err(|why| err(format!("TLS: --cert: {why}")))?;
+                let pair = r.pair().filter(|_| r.identity.node_uris.contains(&super::node_uri(node_id)))
+                    .ok_or_else(|| err(format!("TLS: --cert: it is not a certificate of {node_id}")))?;
+                let ends = super::cert_not_after_ms(r.cert).unwrap_or(u64::MAX);
+                let mut issued = issue_list::Issued::new(name.clone(), pair.id().to_string(), r.first_issued_ms, ends);
+                issued.ed25519 = Some(hex(&r.identity.key));
+                (issued, r.identity.key)
+            }
+        };
+        let signed = super::ca_revocation::SignedCaRevocation::sign(ca_key.pair.secret(), profile.fleet, super::ca_revocation::CaRevocation {
+            node_id: node_id.clone(), revoked_key: ed25519, kind, cut_off: crate::hlc::pack(cut_off_ms, 0),
+            stamp: crate::hlc::pack(now, 0), reason: reason.clone(),
+        }).map_err(|why| err(format!("TLS: sign the revocation: {why}")))?;
+        issued.revoked = Some(issue_list::Revoked::new(now, kind.as_str(), cut_off_ms, reason));
+        held.append(issued).map_err(|e| err(format!("TLS: write the CA's issue list {:?}: {e}", held.path())))?;
+        Ok(signed)
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn unhex(text: &str) -> Option<[u8; 32]> {
+        let bytes: Option<Vec<u8>> = (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect();
+        bytes?.try_into().ok()
     }
 
     /// **Re-issue an existing key** under the CA in `ca_dir` (identity-and-lifecycle I2): a node's certificate record over
@@ -4283,6 +4367,8 @@ pub mod key_file;
 #[cfg(feature = "tls")]
 pub mod issue_list;
 #[cfg(feature = "tls")]
+pub mod ca_revocation;
+#[cfg(feature = "tls")]
 pub mod node_record;
 #[cfg(feature = "tls")]
 pub use node_record::{NodeRecord, NodeRecordError};
@@ -4296,7 +4382,7 @@ pub use provider::{crypto_provider, install_process_default, is_hybrid, CLASSICA
 #[cfg(all(feature = "tls", any(test, feature = "test-support")))]
 pub use provider::{handshake_in_memory, Negotiated};
 #[cfg(feature = "tls")]
-pub use imp::{ed25519_key_from_cert_der, gateway_server_config_from_pem, generate_rotation, generate_rotation_after, issue_client_cert, issue_client_cert_for_key, issue_consent_cert, issue_node_cert, p256_point_from_cert_der, issue_node_cert_for_key, load_or_generate, check_identity_files, mint_ca, mint_ca_at, commit_successor, held_ca_commitment, pin_ca_commitment, sign_bytes, verify_bytes, writable_by_others};
+pub use imp::{ed25519_key_from_cert_der, gateway_server_config_from_pem, generate_rotation, generate_rotation_after, issue_client_cert, issue_client_cert_for_key, issue_consent_cert, issue_node_cert, revoke_node_key, p256_point_from_cert_der, issue_node_cert_for_key, load_or_generate, check_identity_files, mint_ca, mint_ca_at, commit_successor, held_ca_commitment, pin_ca_commitment, sign_bytes, verify_bytes, writable_by_others};
 
 /// The exact DER of every certificate shape this crate issues, and that certificates rcgen 0.13 issued stay accepted.
 #[cfg(all(test, feature = "tls"))]
