@@ -63,7 +63,7 @@ Four layers, all additive/opt-in (`src/agent/rbac.rs`, gateway middleware in
    `authorized_callers` saw the gateway and never the client. Now the auth layer constructs a
    `GatewayCaller` (principal `oidc:{sub}` / `token:#{i}` / `token:legacy` / `anonymous` · `via`
    = this node · `scopes` = credential ∩ route, never `*`) and the node attests it (under `tls`, one signature, `call/envelope`, over
-   `principal ‖ via ‖ scopes ‖ issued_at ‖ sha256(payload) ‖ id ‖ target ‖ kind ‖ claimed resource ‖ sha256(m, cm, cs, cn)`); it rides inside the
+   `principal ‖ via ‖ scopes ‖ issued_at ‖ sha256(payload) ‖ id ‖ target ‖ kind ‖ claimed resource ‖ sha256(m, cm, cs, cn, ot)`); it rides inside the
    RPC payload after the nonce (**wire v12 unchanged**), `RpcRequest::payload()` strips it, and
    the provider verifies `via == sender` + the signer against the keys it knows for `via`.
    Providers authorise with **`request_authorized`** (a client by *principal* — listing the
@@ -133,7 +133,7 @@ Human-operator auth, not agent identity.
 ## The signing envelope: one place signs, one place verifies (2026-12-26)
 
 `mycelium-core/src/sig.rs` builds the signed bytes, signs and verifies; format, registry and refusal names:
-`docs/reference/signatures.md`. **Converted so far: the caller envelope** (`call/envelope`, `call/exchanged-token`). The other
+`docs/reference/signatures.md`. **Converted so far: the caller envelope** (`call/envelope`). The other
 sections of this page describe signatures a later change converts. The rules a conversion keeps:
 
 - **One form, and nothing that says whether to ask for it.** The caller envelope had a second signature without a target, for

@@ -937,7 +937,7 @@ fn window_record(key: &ed25519_dalek::SigningKey, term: &str, until_ms: u64) -> 
 }
 
 /// **Exit 18's bytes: the worst-case envelope against the 8 KiB cap.** One envelope carrying everything a call can:
-/// an OIDC user's exchanged token (`ot`, RS256, DPoP-bound by `cnf.jkt`) under the gateway's added signature (`so`);
+/// an OIDC user's exchanged token (`ot`, RS256, DPoP-bound by `cnf.jkt`);
 /// a client's grant in slot 1, bound to its resource and policy revision, with the client's own `cs`/`cn`; the
 /// resource claim; and the minted `call:` mandate with its base64 checkpoint in slot 2. Its size is **computed at its
 /// most** — two of its signatures are JSON arrays of decimals, whose width depends on the signature's bytes — and that
@@ -995,7 +995,7 @@ async fn the_worst_case_envelope_fits_the_cap_and_its_bytes_are_stated() {
     let len = u16::from_be_bytes([framed[5], framed[6]]) as usize;
     let env: serde_json::Value = serde_json::from_slice(&framed[7..7 + len]).unwrap();
     let field = |k: &str| serde_json::to_vec(&env[k]).unwrap().len();
-    assert!(["m", "cm", "ot", "so", "cs", "cn", "r"].iter().all(|k| !env[*k].is_null()), "every slot is carried: {env}");
+    assert!(["m", "cm", "ot", "cs", "cn", "r"].iter().all(|k| !env[*k].is_null()), "every slot is carried: {env}");
     // **One sample is not the worst case** (#816's review): a `SignedMandateGrant`'s signature is a `Vec<u8>`, which
     // JSON writes as an array of decimals — 129 to 257 bytes for 64 signature bytes — and each frame mints a fresh
     // `cm` with fresh signatures, so the envelope's size moves by tens of bytes from one frame to the next. The
@@ -1025,9 +1025,9 @@ async fn the_worst_case_envelope_fits_the_cap_and_its_bytes_are_stated() {
     let always_fits = MAX_ENVELOPE_BYTES - (most - ot.len());
     let never_fits = MAX_ENVELOPE_BYTES - (least - ot.len()) + 1;
     eprintln!(
-        "i4-pr4 exit 18, the worst-case envelope: at most {most} B of the {MAX_ENVELOPE_BYTES} B cap (this frame {len} B, at least {least} B: two signatures are JSON arrays of decimals) — ot {} B (so {} B), slot 1 (m, a client's grant) {} B, cs {} B, cn {} B, r {} B, slot 2 (cm) {} B of which its checkpoint {} B; the rest (p, via, s, t, n, o, sig) {} B. An ot of up to {always_fits} B fits whatever the signatures; one of {never_fits} B never does.",
-        field("ot"), field("so"), field("m"), field("cs"), field("cn"), field("r"), field("cm"), serde_json::to_vec(&env["cm"]["checkpoint"]).unwrap().len(),
-        len - ["ot", "so", "m", "cs", "cn", "r", "cm"].iter().map(|k| field(k)).sum::<usize>(),
+        "i4-pr4 exit 18, the worst-case envelope: at most {most} B of the {MAX_ENVELOPE_BYTES} B cap (this frame {len} B, at least {least} B: two signatures are JSON arrays of decimals) — ot {} B, slot 1 (m, a client's grant) {} B, cs {} B, cn {} B, r {} B, slot 2 (cm) {} B of which its checkpoint {} B; the rest (p, via, s, t, n, o, sig) {} B. An ot of up to {always_fits} B fits whatever the signatures; one of {never_fits} B never does.",
+        field("ot"), field("m"), field("cs"), field("cn"), field("r"), field("cm"), serde_json::to_vec(&env["cm"]["checkpoint"]).unwrap().len(),
+        len - ["ot", "m", "cs", "cn", "r", "cm"].iter().map(|k| field(k)).sum::<usize>(),
     );
     // A floor under the room an IdP's token has, so a field added to the envelope shows here before it shows in a fleet.
     assert!(always_fits >= 4_096, "with every other slot carried, an exchanged token of 4 KiB fits whatever the signatures: {always_fits}");

@@ -33,7 +33,7 @@ DOMAINS = [
     ('ca/key-endorsement', PAIR, FLEET), ('ca/succession', PAIR, FLEET), ('identity/revocation', PAIR, FLEET),
     ('membership/removal', PAIR, FLEET), ('identity/role', ED, FLEET), ('audit/record', ED, FLEET),
     ('audit/checkpoint', PAIR, FLEET), ('capability/policy', PAIR, FLEET), ('consensus/message', ED, FLEET),
-    ('call/envelope', ED, FLEET), ('call/exchanged-token', ED, FLEET), ('call/client', ED, FLEET),
+    ('call/envelope', ED, FLEET), ('call/client', ED, FLEET),
     ('call/window', ED, FLEET), ('grant/decision-service', ED, FLEET), ('grant/decision-consent', P256, FLEET),
     ('grant/use', ED, FLEET), ('mandate/grant', ED, FLEET), ('mandate/possession', ED, FLEET),
     ('mandate/checkpoint', ED, FLEET), ('federation/call', ED, NONE), ('federation/catalogue', ED, NONE),
@@ -209,13 +209,14 @@ CALLER = {
     'cm': {'term': 'c113718690000000001'},
     'cs': {'k': 'a2V5', 'sig': 'c2ln'},
     'cn': {'t': 1735214400000, 'i': '00000000000000ff', 'c': 7},
+    'ot': 'eyJhbGciOiJSUzI1NiJ9.e30.c2ln',
 }
 
 
 def beside(c: dict) -> bytes:
     """`json.dumps` with sorted names and no spaces is RFC 8785 for the strings, integers and names used here."""
     return b''.join(bytes([c[k] is not None]) + text('' if c[k] is None else json.dumps(c[k], sort_keys=True, separators=(',', ':')))
-                    for k in ('m', 'cm', 'cs', 'cn'))
+                    for k in ('m', 'cm', 'cs', 'cn')) + bytes([c['ot'] is not None]) + text(c['ot'] or '')
 
 
 def caller_envelope(c: dict) -> bytes:
@@ -227,7 +228,7 @@ def caller_envelope(c: dict) -> bytes:
 
 
 # The domains whose vectors hold a payload of the record's own layout, with what it states: the others' payloads are any bytes.
-STATED = {'call/envelope': (caller_envelope, [CALLER, {**CALLER, 'scopes': [], 'resource': None, 'm': None, 'cm': None, 'cs': None, 'cn': None}])}
+STATED = {'call/envelope': (caller_envelope, [CALLER, {**CALLER, 'scopes': [], 'resource': None, 'm': None, 'cm': None, 'cs': None, 'cn': None, 'ot': None}])}
 
 
 def flipped(carried: bytes, at: int) -> dict:

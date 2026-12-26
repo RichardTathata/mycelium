@@ -21,7 +21,7 @@
 //! builders) and **signed by the node as one statement**: under the `tls` identity the envelope
 //! carries one signature of the gateway's identity key, `call/envelope` in the signing envelope
 //! (`mycelium_core::sig`), so it is good in this fleet only. It covers
-//! `principal ‖ via ‖ scopes ‖ issued_at ‖ sha256(payload) ‖ id ‖ target ‖ kind ‖ resource ‖ sha256(mandates and client signature)` ([`envelope_payload`]): the
+//! `principal ‖ via ‖ scopes ‖ issued_at ‖ sha256(payload) ‖ id ‖ target ‖ kind ‖ resource ‖ sha256(mandates, client signature and exchanged token)` ([`envelope_payload`]): the
 //! **id** is the gateway's HLC at framing, the target the one node it is addressed to, and an envelope
 //! without either does not parse. A provider admits each `(gateway, issue time, id)` once, at the place it
 //! receives the request ([`verify_received`]: `rpc_rx`, the MCP tool loop and bridge, the SDK serve stream,
@@ -136,16 +136,6 @@ pub fn node_principal(node: &NodeId) -> String { format!("node:{node}") }
 pub fn federation_principal(origin_domain: &str, principal: &str) -> String {
     format!("federation:{origin_domain}/{principal}")
 }
-/// What `so` signs, as `call/exchanged-token`: the envelope id `n` (`u64` little-endian), the target `o` (a `u32`
-/// little-endian length and its bytes), and the exchanged token's SHA-256.
-#[cfg(feature = "tls")]
-fn exchanged_token_payload(n: u64, o: &str, ot: &str) -> Vec<u8> {
-    let mut out = n.to_le_bytes().to_vec();
-    put_field(&mut out, o.as_bytes());
-    out.extend_from_slice(&digest(ot.as_bytes()));
-    out
-}
-
 /// What a provider established from an envelope's exchanged token (identity-and-lifecycle I5): the id its receive
 /// boundary admits once, and until when.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -744,7 +734,8 @@ pub enum GatewayDispatchError {
     /// nothing ran.
     CallNotDurable,
     /// Identity-and-lifecycle I4, PR 3: the door that dispatched the call cancelled it before it was sent
-    /// (`cancelled_before_sent`) — its term is revoked on disk, and nothing was sent or ran.
+    /// (`cancelled_before_sent`) — its term is revoked on disk, and nothing was sent or ran. Or before it was sent again: the
+    /// provider had refused every copy, not knowing this gateway's key (#753), and nothing ran.
     CancelledBeforeSent,
     /// Engineering review ER43's review, M3: the call's `call:` mandate was minted and this node's store refused a
     /// record of it at its live-entry cap (`store_full`) — nothing written, appended or gossiped, nothing sent; nothing
@@ -940,7 +931,7 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
     let stop = || super::call_cancel::not_to_be_sent(ctx, minted_term.as_deref());
     #[cfg(not(all(feature = "gateway", feature = "tls")))]
     let stop = || false;
-    let sent = call_until_known(ctx, target, kind, framed, timeout, stop).await.map_err(dispatch_error);
+    let sent = call_until_known(ctx, target, kind, framed, timeout, &stop).await.map_err(dispatch_error);
     // #864: a call that never left this node will not run; its term is revoked on disk, as one cancelled before
     // it was sent is, so the window it opened does not admit it later. Nothing to forward: nothing was sent.
     // §9 O17: `not_sent` is true whether or not the revocation is on disk yet, so the answer waits for it no
@@ -951,6 +942,12 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
     }
     if matches!(sent, Err(GatewayDispatchError::NotSent)) {
         refused("not_sent");
+    }
+    // #753: every copy was refused for want of this node's key, and the call was cancelled before another: its caller is told
+    // that, not the refusal it could do nothing about.
+    if sent.as_ref().is_ok_and(|answer| refused_for_unknown_signer(answer)) && stop() {
+        refused("cancelled_before_sent");
+        return Err(GatewayDispatchError::CancelledBeforeSent);
     }
     sent
 }
@@ -1004,6 +1001,9 @@ async fn send_until_known(
     use std::time::Duration;
     let left = || timeout.saturating_sub(mycelium_core::sim_seam::mono_instant().saturating_duration_since(begun));
     let sleep = |d: Duration| mycelium_core::sim_seam::sleep_ms("caller-context/unknown-signer", d.as_millis() as u64 + 1);
+    // One for the call, and looked at first: a flood of refusals neither moves it nor hides it.
+    let deadline = sleep(left());
+    tokio::pin!(deadline);
     let mut copies = Copies { replies: super::rpc::Replies::new(ctx, &target), newest: 0, newest_refused: false, refusal: None };
     let mut waits = UNKNOWN_SIGNER_RESEND_MS.into_iter().map(Duration::from_millis);
     loop {
@@ -1024,8 +1024,8 @@ async fn send_until_known(
         }
         while !copies.newest_refused {
             tokio::select! { biased;
+                _ = &mut deadline => return Err(super::rpc::RpcError::Timeout),
                 answer = copies.answer() => if let Some(answer) = answer { return Ok(answer) },
-                _ = sleep(left()) => return Err(super::rpc::RpcError::Timeout),
             }
         }
         let Some(wait) = waits.next().filter(|wait| *wait < left()) else {
@@ -1033,8 +1033,8 @@ async fn send_until_known(
         };
         tracing::debug!(%target, %kind, ?wait, "the provider does not know this node's key yet: sending the call again");
         tokio::select! { biased;
-            answer = copies.first_answer() => return Ok(answer),
             _ = sleep(wait) => {}
+            answer = copies.first_answer() => return Ok(answer),
         }
     }
 }
@@ -1231,10 +1231,6 @@ struct Envelope {
     /// DPoP-bound to the gateway's node key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ot: Option<String>,
-    /// The gateway's signature, `call/exchanged-token` over `n`, `o` and the `ot`'s SHA-256
-    /// ([`exchanged_token_payload`]), beside `sig` when `ot` is present, so a relay cannot swap one user's token into another's envelope (#757's confirm round, N3).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    so: Option<String>,
     /// The gateway's **`call:` mandate** for this call (identity-and-lifecycle I4): the envelope's second mandate
     /// slot, a `PresentedCallMandate` as JSON. `sig` covers its digest, as `m`'s. The mandate, its possession
     /// proof and its checkpoint are signed by the gateway's node key, and its term must be `c{n}` of this envelope
@@ -1308,8 +1304,7 @@ pub(crate) fn frame_with_client_signature_at(
     frame_envelope_at(ctx, target, kind, principal, scopes, app, mandate, resource, client, None, issued_at_ms)
 }
 
-/// [`frame_with_client_signature_at`], carrying an OIDC user's exchanged token (`ot`, identity-and-lifecycle I5) under
-/// the gateway's added signature `so` — the one place an envelope is built. `None` when the envelope would exceed
+/// [`frame_with_client_signature_at`], carrying an OIDC user's exchanged token (`ot`, identity-and-lifecycle I5) — the one place an envelope is built. `None` when the envelope would exceed
 /// [`MAX_ENVELOPE_BYTES`]: the producer refuses (`caller_context_too_large`), never truncates.
 #[allow(clippy::too_many_arguments)] // the envelope's fields, each one
 pub(crate) fn frame_envelope_at(
@@ -1484,7 +1479,6 @@ fn frame_envelope_with_id(
     let via = ctx.node_id.to_string();
     let id = ctx.hlc.tick();
     let to = target.to_string();
-    let so = ot.and_then(|ot| sign_exchanged_token(ctx, id, &to, ot));
     let mut env = Envelope {
         v: CALLER_CONTEXT_VERSION,
         p: principal.to_string(),
@@ -1498,7 +1492,6 @@ fn frame_envelope_with_id(
         r: resource.map(str::to_string),
         cs: client.map(|c| c.0.clone()),
         cn: client.map(|c| c.1.clone()),
-        so,
         ot: ot.map(str::to_string),
         cm: mint.and_then(|mint| mint(id)),
         x: Default::default(),
@@ -1532,13 +1525,6 @@ fn attest(ctx: &TaskCtx, env: &Envelope, kind: &str, app: &[u8]) -> Option<Strin
     sign_as(ctx, &sig::domain::CALL_ENVELOPE, &envelope_payload(env, kind, app))
 }
 
-/// `so`: the node key's signature over an envelope's exchanged token ([`exchanged_token_payload`]). `None` without an
-/// identity, which a verifying provider refuses (`ot_unsigned`).
-#[cfg(feature = "tls")]
-fn sign_exchanged_token(ctx: &TaskCtx, id: u64, to: &str, ot: &str) -> Option<String> {
-    sign_as(ctx, &sig::domain::CALL_EXCHANGED_TOKEN, &exchanged_token_payload(id, to, ot))
-}
-
 #[cfg(feature = "tls")]
 fn sign_as(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, payload: &[u8]) -> Option<String> {
     let tls = ctx.tls.get()?;
@@ -1549,11 +1535,6 @@ fn sign_as(ctx: &TaskCtx, domain: &sig::Domain<sig::Fleet>, payload: &[u8]) -> O
 
 #[cfg(not(feature = "tls"))]
 fn attest(_ctx: &TaskCtx, _env: &Envelope, _kind: &str, _app: &[u8]) -> Option<String> {
-    None
-}
-
-#[cfg(not(feature = "tls"))]
-fn sign_exchanged_token(_ctx: &TaskCtx, _id: u64, _to: &str, _ot: &str) -> Option<String> {
     None
 }
 
@@ -1619,8 +1600,8 @@ pub(crate) fn split_frame(after_nonce: &Bytes) -> Frame {
 /// to but not including the signature check.
 ///
 /// [`split_frame`] only classifies; everything that actually reads the client's envelope happens
-/// after it and **before** the signature is verified — the JSON decode, the `via` node id, and the two carried
-/// signatures. Fuzzing the classification alone stops one layer short of the bytes an attacker shapes.
+/// after it and **before** the signature is verified — the JSON decode, the `via` node id, and the carried
+/// signature. Fuzzing the classification alone stops one layer short of the bytes an attacker shapes.
 ///
 /// The invariant asserted is **signing-field stability**: the verifier rebuilds the signed message
 /// from these parsed fields, so an envelope that parses one way and re-renders another would have
@@ -1638,13 +1619,13 @@ pub(crate) fn fuzz_envelope_decode(after_nonce: &Bytes) -> bool {
     // A `via` that is not a node id is a refusal, never a panic.
     let _ = env.via.parse::<NodeId>();
 
-    // Read both carried signatures exactly as `verify` does: the reader runs on attacker-shaped input under the
+    // Read the carried signature exactly as `verify` does: the reader runs on attacker-shaped input under the
     // fuzzer's instrumentation, and what it reads renders back as it was.
     #[cfg(feature = "tls")]
-    for carried in [&env.sig, &env.so].into_iter().flatten() {
-        if let Ok(read) = sig::Signature::from_base64(carried) {
-            assert_eq!(&read.to_base64(), carried, "a carried signature has two spellings");
-        }
+    if let Some(carried) = &env.sig
+        && let Ok(read) = sig::Signature::from_base64(carried)
+    {
+        assert_eq!(&read.to_base64(), carried, "a carried signature has two spellings");
     }
     true
 }
@@ -1683,8 +1664,9 @@ fn envelope_payload(env: &Envelope, kind: &str, app: &[u8]) -> Vec<u8> {
 }
 
 /// **What travels beside the statement**, whose digest ends [`envelope_payload`]: the mandate (`m`), the gateway's `call:`
-/// mandate (`cm`), the client's signature (`cs`) and its nonce (`cn`), in that order. Each is a byte, 1 where it is there,
-/// and its canonical JSON (RFC 8785) as a string, empty where it is not. Each proves itself, but none proves that it was
+/// mandate (`cm`), the client's signature (`cs`), its nonce (`cn`) and the user's exchanged token (`ot`), in that order. Each
+/// is a byte, 1 where it is there, and a string, empty where it is not: the token as it is, the others in canonical JSON
+/// (RFC 8785). Each proves itself, but none proves that it was
 /// there: signed here, one that a relay takes out or puts in is refused.
 #[cfg(feature = "tls")]
 fn beside(env: &Envelope) -> Vec<u8> {
@@ -1696,6 +1678,8 @@ fn beside(env: &Envelope) -> Vec<u8> {
         buf.push(u8::from(value.is_some()));
         put_field(&mut buf, value.map(super::client_sig::canonical_json).unwrap_or_default().as_bytes());
     }
+    buf.push(u8::from(env.ot.is_some()));
+    put_field(&mut buf, env.ot.as_deref().unwrap_or_default().as_bytes());
     buf
 }
 
@@ -1775,8 +1759,6 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<Gate
     }
 
     #[cfg(feature = "tls")]
-    let mut signer_key: Option<sig::PublicKey> = None;
-    #[cfg(feature = "tls")]
     let attestation = if let Some(tls) = ctx.tls.get() {
         let Some(carried) = env.sig.as_deref() else { return Err(CallerError::Unsigned) };
         let carried = sig::Signature::from_base64(carried).map_err(|r| CallerError::Malformed(r.to_string()))?;
@@ -1790,7 +1772,6 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<Gate
                 sig::Refusal::Signature | sig::Refusal::TooManyKeys => CallerError::BadSignature,
                 other => CallerError::Malformed(other.to_string()),
             })?;
-        signer_key = Some(signer.clone());
         let signer: [u8; 32] = signer.as_bytes().try_into().expect("an Ed25519 key is 32 bytes");
         // Checked after the signature, so a forgery answers as one.
         if env.o != ctx.node_id.to_string() {
@@ -1841,14 +1822,7 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<Gate
     };
 
     // Identity-and-lifecycle I5: the OIDC user's exchanged token, or its absence on an action.
-    let exchanged = exchanged_token_at(
-        ctx,
-        req,
-        &env,
-        #[cfg(feature = "tls")]
-        signer_key.as_ref(),
-        now_ms,
-    )?;
+    let exchanged = exchanged_token_at(ctx, req, &env, &attestation, now_ms)?;
 
     Ok(Some(GatewayCaller {
         exchanged,
@@ -1867,8 +1841,8 @@ fn verify_at(ctx: &TaskCtx, req: &RpcRequest, now_ms: u64) -> Result<Option<Gate
 }
 
 /// Identity-and-lifecycle I5: the envelope's exchanged token at this provider. A provider that verifies them — its
-/// `[oidc]` table sets `exchange_audience` — checks `so` (the gateway's signature over the token, with the key that
-/// verified the envelope) and the token ([`super::exchanged_token::check`]), and refuses an `oidc:` principal's action
+/// `[oidc]` table sets `exchange_audience` — checks the token ([`super::exchanged_token::check`]), which is bound to the
+/// key that signed the envelope, and refuses an `oidc:` principal's action
 /// without one (`ot_required`). A provider that does not verify behaves as before I5. A build without `compliance`
 /// refuses any `ot` (`not_in_build`) rather than running the call unverified.
 #[allow(unused_variables)]
@@ -1876,7 +1850,7 @@ fn exchanged_token_at(
     ctx: &TaskCtx,
     req: &RpcRequest,
     env: &Envelope,
-    #[cfg(feature = "tls")] signer_key: Option<&sig::PublicKey>,
+    attestation: &CallerAttestation,
     now_ms: u64,
 ) -> Result<Option<Box<ExchangedToken>>, CallerError> {
     #[cfg(not(feature = "compliance"))]
@@ -1895,17 +1869,10 @@ fn exchanged_token_at(
             }
             return Ok(None);
         };
-        // The binding is to the key that signed this envelope; on an unauthenticated mesh there is none.
-        let (Some(signer_key), Some(tls)) = (signer_key, ctx.tls.get()) else {
+        // The token is bound to the key that signed this envelope; on an unauthenticated mesh there is none.
+        let CallerAttestation::Signed { signer } = attestation else {
             return Err(CallerError::ExchangedToken("ot_unverifiable"));
         };
-        let signer: &[u8; 32] = signer_key.as_bytes().try_into().expect("an Ed25519 key is 32 bytes");
-        let Some(so) = env.so.as_deref() else { return Err(CallerError::ExchangedToken("ot_unsigned")) };
-        let so = sig::Signature::from_base64(so).map_err(|_| CallerError::ExchangedToken("ot_signature_malformed"))?;
-        // Only the key that signed the envelope will do.
-        if sig::verify(&sig::domain::CALL_EXCHANGED_TOKEN, tls.fleet(), std::slice::from_ref(signer_key), &exchanged_token_payload(env.n, &env.o, ot), &so).is_err() {
-            return Err(CallerError::BadSignature);
-        }
         super::exchanged_token::check(verifier, ot, &env.p, signer, now_ms, ctx.config.max_clock_drift_ms)
             .map(|t| Some(Box::new(t)))
             .map_err(CallerError::ExchangedToken)
@@ -2641,7 +2608,7 @@ mod tests {
         let unsigned = serde_json::to_vec(&Envelope { cm: None,
             v: 1, p: "oidc:idp/mallory".into(), via: a.node_id().to_string(), s: vec![], t: 0, sig: None,
             m: None,
-            r: None, n: 1, o: a.node_id().to_string(), cs: None, cn: None, ot: None, so: None, x: Default::default(),
+            r: None, n: 1, o: a.node_id().to_string(), cs: None, cn: None, ot: None, x: Default::default(),
         }).unwrap();
         let req = request_from(a.node_id(), "k", raw_frame(&unsigned, b""));
         assert_eq!(verify(&a.task_ctx, &req), Err(CallerError::Unsigned));
@@ -2652,7 +2619,7 @@ mod tests {
             let mut forged = Envelope { cm: None,
                 v: 1, p: "oidc:idp/mallory".into(), via: a.node_id().to_string(), s: vec![], t: 0, sig: None,
                 m: None,
-                r: None, n: 1, o: a.node_id().to_string(), cs: None, cn: None, ot: None, so: None, x: Default::default(),
+                r: None, n: 1, o: a.node_id().to_string(), cs: None, cn: None, ot: None, x: Default::default(),
             };
             let fleet = a.task_ctx.tls.get().unwrap().fleet();
             forged.sig = Some(sig::sign(&sig::domain::CALL_ENVELOPE, fleet, &rogue, &envelope_payload(&forged, "k", b"payload")).unwrap().to_base64());
@@ -2730,7 +2697,7 @@ mod tests {
         let env = serde_json::to_vec(&Envelope { cm: None,
             v: 1, p: "oidc:idp/admin".into(), via: a.node_id().to_string(), s: vec![], t: 0, sig: None,
             m: None,
-            r: None, n: 1, o: a.node_id().to_string(), cs: None, cn: None, ot: None, so: None, x: Default::default(),
+            r: None, n: 1, o: a.node_id().to_string(), cs: None, cn: None, ot: None, x: Default::default(),
         }).unwrap();
         let bytes = raw_frame(&env, br#"{"prompt":"review/echo","input":"unverified call","context":{}}"#);
         let req = request_from(a.node_id(), "llm.invoke", bytes.clone());
@@ -2806,7 +2773,7 @@ mod tests {
             ("no target", without_envelope_fields(&framed, &["o"]), "malformed"),
             ("no signature", without_envelope_fields(&framed, &["sig"]), "unsigned"),
             ("no base64", changed("sig", "not a signature".into()), "malformed"),
-            ("another kind of record", resigned(&sig::domain::CALL_EXCHANGED_TOKEN, tls.fleet()), "bad_signature"),
+            ("another kind of record", resigned(&sig::domain::CALL_CLIENT, tls.fleet()), "bad_signature"),
             ("another fleet", resigned(&sig::domain::CALL_ENVELOPE, sig::FleetId::from_bytes([7; 32]).unwrap()), "bad_signature"),
             ("another node", frame_with_context(&a.task_ctx, &NodeId::new("127.0.0.1", 1).unwrap(), "k", "oidc:idp/alice", &scopes, app.clone()).unwrap(), "misaddressed"),
         ] {
@@ -2879,7 +2846,7 @@ mod tests {
     }
 
     /// **What travels beside the statement can be neither taken out, put in nor changed.** The mandate, the gateway's `call:`
-    /// mandate, the client's signature and its nonce each prove themselves, and that does not show that one was there.
+    /// mandate, the client's signature, its nonce and the user's exchanged token each prove themselves, and that does not show that one was there.
     /// Each case is a call that a relay changed; the plants are the calls as they were sent.
     ///
     /// Seen failing first: each one verified but the changes to the client's signature.
@@ -2898,6 +2865,7 @@ mod tests {
             Bytes::from_static(b"go"), m, None, client, None, now, minted.then_some(&mint as CallMint<'_>)).unwrap();
         let (bare, full) = (framed(None, false, None), framed(Some(&m), true, None));
         let signed = framed(Some(&m), true, Some(&client));
+        let with_token = frame_envelope_at(&a.task_ctx, a.node_id(), "k", "oidc:idp/alice", &[], Bytes::from_static(b"go"), None, None, None, Some("eyJ.a.b"), now).unwrap();
         let put = |f: &Bytes, k: &'static str, v: serde_json::Value| receive(edit_envelope(f, |e| e[k] = v));
         let cs = serde_json::json!({"k": "a2V5", "sig": "c2ln"});
         let cn = serde_json::json!({"t": 1, "i": "00000000000000ff", "c": 1});
@@ -2911,6 +2879,9 @@ mod tests {
             ("cm in m's place", receive(edit_envelope(&full, |e| { let m = e["m"].take(); e["m"] = e["cm"].take(); e["cm"] = m; }))),
             ("cs and cn out", receive(without_envelope_fields(&signed, &["cs", "cn"]))),
             ("cs and cn in", receive(edit_envelope(&bare, |e| { e["cs"] = cs.clone(); e["cn"] = cn.clone(); }))),
+            ("ot out", receive(without_envelope_fields(&with_token, &["ot"]))),
+            ("ot in", put(&bare, "ot", "eyJ.a.b".into())),
+            ("ot changed", put(&with_token, "ot", "eyJ.a.c".into())),
             ("cn changed", put(&signed, "cn", serde_json::json!({"t": 1, "i": "00000000000000ff", "c": 2}))),
         ];
         // The same members in another order are the same mandate.
@@ -2937,7 +2908,7 @@ mod tests {
                 s: serde_json::from_value(vector["states"]["scopes"].clone()).unwrap(), t: vector["states"]["issued_at_ms"].as_u64().unwrap(),
                 n: vector["states"]["id"].as_u64().unwrap(), o: says("target").into(), sig: None, m: Some(vector["states"]["m"].clone()),
                 r: vector["states"]["resource"].as_str().map(str::to_string), cs: serde_json::from_value(vector["states"]["cs"].clone()).unwrap(), cn: serde_json::from_value(vector["states"]["cn"].clone()).unwrap(),
-                ot: None, so: None, x: Default::default() };
+                ot: vector["states"]["ot"].as_str().map(str::to_string), x: Default::default() };
             let ours: String = envelope_payload(&env, says("kind"), says("application_payload").as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
             assert_eq!(ours, vector["payload_hex"].as_str().unwrap());
         }

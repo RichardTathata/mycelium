@@ -3307,8 +3307,8 @@ async fn a_cancelled_call_is_not_sent_again_and_its_cancel_is() {
     assert!(!ran, "RAN: the call was sent after its cancel");
     let class = receipt.map(|r| r.class);
     assert!(matches!(class, Ok(CancelClass::NotRunning | CancelClass::NotRegistered)), "the provider heard of the cancel once it knew the key: {class:?}");
-    let answer = answer.expect("the caller is answered").unwrap().to_string();
-    assert!(answer.contains("unknown_signer"), "every copy was refused, so nothing ran, and the caller is told so: {answer}");
+    let answer = answer.expect("the caller is answered").unwrap();
+    assert_eq!(answer["error"]["data"]["reason"], "cancelled_before_sent", "every copy was refused, so nothing ran: the caller is told that the call was cancelled: {answer}");
 }
 
 /// **A cancel the provider first refused unread is read as a first cancel** (#753). The call has ended on its own; the

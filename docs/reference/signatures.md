@@ -132,7 +132,6 @@ fleet does not compile.
 | `capability/policy` | pair | fleet |
 | `consensus/message` | Ed25519 | fleet |
 | `call/envelope` | Ed25519 | fleet |
-| `call/exchanged-token` | Ed25519 | fleet |
 | `call/client` | Ed25519 | fleet |
 | `call/window` | Ed25519 | fleet |
 | `grant/decision-service` | Ed25519 | fleet |
@@ -173,17 +172,17 @@ ms ‖ SHA-256 of the application payload (32) ‖ `u64` id ‖ `text` target no
 call names the resource it acts on and `0` where it does not ‖ `text` that resource, empty where there is none ‖ SHA-256 of
 what travels beside the statement (32).
 
-What travels beside it is the mandate (`m`), the gateway's `call:` mandate (`cm`), the client's signature (`cs`) and its nonce
-(`cn`), in that order: for each, one byte, `1` where the envelope has it and `0` where it has not or holds `null`, ‖ `text` its
-canonical JSON ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)), empty where there is none.
-
-`call/exchanged-token`, beside it when the call carries an OIDC user's exchanged token: `u64` id ‖ `text` target node ‖
-SHA-256 of the token (32).
+What travels beside it is the mandate (`m`), the gateway's `call:` mandate (`cm`), the client's signature (`cs`), its nonce
+(`cn`) and an OIDC user's exchanged token (`ot`), in that order: for each, one byte, `1` where the envelope has it and `0`
+where it has not or holds `null`, ‖ `text`, empty where there is none. The text of the token is the token; of the others, their
+canonical JSON ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)). So the digest binds that each is there, and what it says as RFC
+8785 writes it: two numbers beyond 2^53 that round alike, or a name given twice with the same last value, read the same. The
+records inside are signed themselves.
 
 The verifier takes the keys it trusts for the gateway node, which must be the frame's sender, its own fleet, and **the kind the
 call came under**: the envelope does not carry a kind, so a call moved to another one does not verify. It refuses a
 target that is not itself, an issue time outside its window, and an id it has seen from that gateway at that time. A
-mandate and the client's own signature prove themselves; what this adds is that they were there, or were not.
+mandate, the client's own signature and an exchanged token prove themselves; what this adds is that they were there, or were not.
 
 ## An application's own data
 

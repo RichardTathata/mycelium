@@ -343,8 +343,6 @@ registry! {
     CONSENSUS_MESSAGE = "consensus/message", Ed25519, Fleet, Live;
     /// A gateway's statement of whose call it carries.
     CALL_ENVELOPE = "call/envelope", Ed25519, Fleet, Live;
-    /// The exchanged token beside a caller envelope.
-    CALL_EXCHANGED_TOKEN = "call/exchanged-token", Ed25519, Fleet, Live;
     /// A client's own signature on a call.
     CALL_CLIENT = "call/client", Ed25519, Fleet, Live;
     /// The window a gateway opens for a call.

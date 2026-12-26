@@ -841,3 +841,39 @@ async fn a_call_sent_again_takes_the_first_real_answer_within_its_own_timeout() 
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
+
+/// **A copy refused twice is one refusal** (#753). Two receivers of the kind refuse the first copy, the second of them once
+/// the second copy runs. The gateway goes on waiting for the copy that runs, and sends no third.
+#[cfg(feature = "gateway")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_refusal_of_an_earlier_copy_says_nothing_of_the_newest() {
+    let dir = fresh("refused-twice");
+    let [(_, g), (ip, p)] = pair(&dir, false);
+    let copies = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    {
+        let (copies, ctx, mut rx) = (std::sync::Arc::clone(&copies), std::sync::Arc::clone(&p.task_ctx), p.mesh().signal_rx("refused.twice"));
+        tokio::spawn(async move {
+            let answer = |req: &crate::RpcRequest, what: &'static [u8]| super::rpc::rpc_respond_ctx(&ctx, req, bytes::Bytes::from_static(what));
+            let first = crate::RpcRequest::from(rx.recv().await.expect("the first copy"));
+            answer(&first, UNKNOWN_SIGNER);
+            let second = crate::RpcRequest::from(rx.recv().await.expect("the second copy"));
+            copies.store(2, std::sync::atomic::Ordering::SeqCst);
+            answer(&first, UNKNOWN_SIGNER);
+            // Past the wait after which a third copy would be sent.
+            if tokio::time::timeout(Duration::from_millis(1_000), rx.recv()).await.is_ok() {
+                copies.store(3, std::sync::atomic::Ordering::SeqCst);
+            }
+            answer(&second, b"served");
+        });
+    }
+    g.start().await.unwrap();
+    p.start().await.unwrap();
+    let met = within(20, || super::gateway_caller::gateway_sends_to(&g.task_ctx, &ip) && g.connected_peers().contains(&ip)).await;
+    let answer = call_for_alice(&g, &ip, "refused.twice", Duration::from_secs(20)).await;
+    let copies = copies.load(std::sync::atomic::Ordering::SeqCst);
+    g.shutdown().await;
+    p.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(met, "setup");
+    assert_eq!((answer.as_str(), copies), ("served", 2));
+}

@@ -98,10 +98,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   statement of who is calling carried two signatures, one without a provider or an id, and a provider accepted that one
   alone where it held no `sys/caller-context-id/` marker for the gateway. There is one now, `call/envelope` in the signing
   envelope, over the caller, the gateway, the scopes, the time, the payload, the id, the provider, the kind of call,
-  the claimed resource and a digest of the mandates and the client's signature beside it, in the fleet. A member that relays a
+  the claimed resource and a digest of the mandates, the client's signature and
+  the user's exchanged token beside it, in the fleet. A member that relays a
   call can no longer put it under another kind, or take a mandate or a signature out of it. An
   envelope without an id or a target is `malformed`, one from another fleet `bad_signature`. The marker, `id_stripped` and
-  `caller_envelopes_without_id` are gone. The signature over an exchanged OIDC token is `call/exchanged-token`. A provider reads
+  `caller_envelopes_without_id` are gone. The second signature, over an
+  exchanged OIDC token, is gone too, with `ot_unsigned` and `ot_signature_malformed`: the one covers the token. A provider reads
   a gateway's key once, not for each call. **Source breaks:** `CallerError::IdStripped`, `GatewayCaller::envelope_id` (a
   `u64`). The SDKs need no change.
 - **A call refused `unknown_signer` is sent again** (#753). A gateway's first call to a provider that has just joined can overtake

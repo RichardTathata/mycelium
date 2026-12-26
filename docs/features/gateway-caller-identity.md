@@ -49,8 +49,8 @@ one of three questions. The end-to-end run is a test in
 - **Under `tls`, a statement is good for one call, at one provider, in one fleet.** The [signature](../reference/signatures.md#what-a-caller-envelope-signs)
   covers the principal, the gateway, the scopes, the issue time, the payload, an id, the provider it is made for, the kind of
   call and the resource the call claims. A member that relays a call cannot put it under another kind or resource
-  (`bad_signature`), nor take out, put in or change the mandate, the gateway's `call:` mandate or the client's own signature
-  beside it. Another
+  (`bad_signature`), nor take out, put in or change the mandate, the gateway's `call:` mandate, the client's own signature or
+  the user's exchanged token beside it. Another
   provider refuses it (`misaddressed`), the same one refuses it a second time (`replayed`), another fleet refuses it
   even under a key it trusts (`bad_signature`), and one that names no provider or carries no id is `malformed`. The first two are dropped without an
   answer and counted (`caller_envelopes_replayed` on `GET /stats`).
@@ -98,7 +98,7 @@ one of three questions. The end-to-end run is a test in
   call; one that takes longer does not, and the caller gets the refusal.
   - **It never runs twice:** the provider admits an envelope once. The gateway hears the answers to every copy, and the first
     that is not this refusal is the call's. A copy that is never answered makes the outcome unknown (a timeout).
-  - **A cancelled call is not sent again**, and its cancel is sent on until the provider knows the key and acts on it.
+  - **A cancelled call is not sent again**, its caller is answered `cancelled_before_sent`, and its cancel is sent on until the provider knows the key and acts on it.
   - **A refusal repeated for every copy is believed**, as one refusal of a call sent once is. It is the answer for a key the
     gateway revoked, too. At `/mcp` it gives back a grant the call presented, so a provider that ran the call and answered
     every copy this way could be presented the grant again.

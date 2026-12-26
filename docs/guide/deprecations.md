@@ -12502,12 +12502,12 @@ marker it did not hold. Now there is one.
 - **A call moved to another kind or resource is refused** as `bad_signature`. Neither was signed, so a member that relayed a
   call could change both.
 - **What travels beside the statement is signed for, and so is its absence**: the mandate, the gateway's `call:` mandate, the
-  client's signature and its nonce. A relay that takes one out or puts one in gets `bad_signature`. Before, a call under a
+  client's signature, its nonce and an OIDC user's exchanged token. A relay that takes one out or puts one in gets `bad_signature`. Before, a call under a
   rule that is not cancellable ran without the `call:` mandate that would have let its gateway cancel it.
 - **One made in another fleet is refused** as `bad_signature`, also where the same key and node name are used in both.
 - **The marker `sys/caller-context-id/{node}` is neither written nor read.** `sys/caller-context/{node}` stays.
-- **`so`, the signature over an OIDC user's exchanged token, is `call/exchanged-token`**, over what it covered before. The
-  codes `ot_unsigned` and `ot_signature_malformed` stay.
+- **`so`, the second signature, over an OIDC user's exchanged token, is gone**, and its codes `ot_unsigned` and
+  `ot_signature_malformed` with it. The one signature covers the token.
 - **`GatewayCaller::envelope_id` is a `u64`**, and the cause `no_envelope_id` of a `call:` mandate's refusal is gone:
   there are nine.
 
@@ -12518,7 +12518,8 @@ key it does not trust for the gateway (`unknown_signer`). A mesh without `[tls]`
 **Some answers change with it.** A call a provider refuses `unknown_signer` is sent again, the same envelope, for at most 3.1 s
 and within the call's timeout: a provider that has just joined may not know the gateway's key yet (#753). One that never
 trusts it, as for a revoked key, is refused that much later than before. A cancel that is refused this way is sent again too,
-and its receipt says so only when every attempt met the refusal, up to 5 s later than before. And `GET /gateway/rpc/serve/{kind}` answers a call whose
+and its receipt says so only when every attempt met the refusal, up to 5 s later than before. The caller of a call that was cancelled between two copies gets `cancelled_before_sent`
+(-32026). And `GET /gateway/rpc/serve/{kind}` answers a call whose
 caller context it refuses, as `rpc_rx` does (`{"error":"caller context refused: …","reason":…}`); the caller waited out its
 timeout before. So does the responder behind `GET /gateway/explain`. Replays stay unanswered.
 
@@ -12528,7 +12529,7 @@ marker any member could delete. With one form there is nothing to fall back to.
 **Who is affected.** Nobody who upgrades a fleet as one, which 3.0 asks for: a 2.x gateway and a 3.0 provider refuse each
 other's envelopes. Clients and both SDKs are not affected: a client's own signature (`cs`, `cn`) is not changed by this entry.
 
-**Will the compiler tell me?** **Yes** for `IdStripped` and `envelope_id`. **No** for the counter, the KV key and the two codes.
+**Will the compiler tell me?** **Yes** for `IdStripped` and `envelope_id`. **No** for the counter, the KV key and the codes.
 
 - ***Check:*** `caller_envelopes_replayed` on `GET /stats` stays where it was. In this repository,
   `cargo test --lib --features tls,metrics,a2a,llm -- a_caller_envelope_is_for_one_provider_and_one_fleet
