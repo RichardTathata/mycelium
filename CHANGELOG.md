@@ -78,6 +78,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A request or a reply to a peer that restarted reaches it** (2026-12-26, #746, #817, #990; identity-and-lifecycle §9 O2).
+  At default settings such calls were lost for 2 to 8 s after a restart. A writer now sees its peer close the connection and
+  writes the frame on a new one; a frame addressed to a peer that was down dials again after about 100 ms, and at gaps that
+  grow to a second, whatever is left of the reconnect backoff; and a node with no route to a caller, a seed or one just
+  restarted, holds its reply up to 10 s for one, and a request while its caller waits. Nothing already written is sent
+  again, and a frame a relay has taken is no longer queued for the peer itself as well, where its next process could run it a
+  second time; nor is one a relay still holds when that peer restarts.
+- **A health tick no longer closes a healthy connection in a small fleet** (#990). With every member already a forwarding
+  target, each tick evicted one writer and opened it again, and lost the call it carried. A peer that does leave the
+  forwarding set now gets what was already accepted for it.
+- **A node pulls state from some member on every health tick.** A node that restarted empty in a fleet of two waited 30 to
+  40 s for the fleet's state when its first request went unanswered; it now has it at the next tick.
+- **A dropped request, reply or vote is counted by name and logged**: `individual_frames_dropped`, by door, and
+  `connections_closed_by_peer` on `GET /stats`, with two metrics. Two of the places logged almost nothing before.
+  **Source break** (`deprecations.md` §271): `WriterEntry`, `WriterTiming`, `run_peer_writer`, and a match on `ForwardHint`.
 - **A mirror of a large tuple space or blackboard finishes its first sync** (2026-12-26, #1180, `deprecations.md` §273). One answer could pass the
   10 MiB frame and was dropped, for ever: from 200 items of about 52 KB each, or a board of 10 MB. A failover then lost what
   was stored before the mirror joined. The primary now serves the tuple space's log in chunks of at most 5 MiB, whatever

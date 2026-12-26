@@ -273,6 +273,13 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     for (name, value) in feature_gated_counters() {
         body[name] = json!(value);
     }
+    // Copies of `Individual` frames (requests, replies, votes) this node dropped, by door; and the connections its peers
+    // closed, on which the last frames written may not have been read.
+    let lost = &ctx.agent_ctx.transport_bounds.individual_drops;
+    body["individual_frames_dropped"] = mycelium_core::bounds::IndividualDoor::ALL.iter()
+        .map(|d| (d.name().to_string(), json!(lost.at(*d))))
+        .collect::<serde_json::Map<String, serde_json::Value>>().into();
+    body["connections_closed_by_peer"] = json!(lost.closed_by_peer());
     // #874 PR 3a (§227): the electorate routes held, and the frames to a routed peer that flooded — for a peer that is
     // only routed, whenever the route's writer is not connected (#1013's rule, `route_connected!`); for a routed peer
     // that is also a forwarding target or pinned, only while its writer is backing off (§226, `direct_route_usable!`).

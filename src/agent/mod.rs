@@ -142,6 +142,7 @@ mod demand;
 mod emergent_groups;
 mod wiring;
 pub(crate) mod helpers;
+mod parked;
 pub(crate) mod tasks;
 mod state_machine;
 mod scatter;

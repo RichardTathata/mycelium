@@ -3698,8 +3698,9 @@ Items found while building a row that the row does not own. Each names its home,
   (decided by the maintainer, 2026-11-09), whose row lists it among its promises with the window and the large-integer
   rule. No code for it lands in I1.
 
-- **O2 · A reply to a peer that restarted is lost until the sender notices** *(open, a transport defect; found by I1's
-  exit run, 2026-11-09; measured the same day)*. After the gateway's graceful restart, the provider's first reply to it
+- **O2 · A reply to a peer that restarted is lost until the sender notices** *(**closed on evidence 2026-12-26, below**; a
+  transport defect found by I1's exit run, 2026-11-09; measured the same day)*. After the gateway's graceful restart, the
+  provider's first reply to it
   is lost, so the `tools/call` times out at the gateway's 30 s bound, although `/stats` reports both peers and a write
   at the gateway reaches the provider.
   - **The window:** with the run's back-probe dropped, a call made 1 s after the forward probe timed out, and calls
@@ -3724,6 +3725,20 @@ Items found while building a row that the row does not own. Each names its home,
   - **Stopgap:** #834 (2026-11-23) makes `a_gateway_crash_between_the_forward_and_the_sync_…` prove a write each way
     and ask for the sync again after the provider's restart, instead of betting on the first anti-entropy reply. It
     is a workaround, not a fix: the transport fix (after B1) reverts it.
+  - **Closed on evidence (2026-12-26).** Three causes, each reproduced in process and seen failing first, and each fixed
+    where it was: (1) a writer never read its socket, so the first frame after a restart went into the old connection and
+    counted as written — it now watches for the peer's close; (2) a dial refused while the peer was down started a backoff
+    of up to 7.5 s in which every frame was dropped — a frame addressed to the peer now dials again after about 100 ms, then
+    at gaps that grow to a second; (3) a node that had just restarted, or a seed, had no route to its caller and dropped the
+    reply — it now holds its own `Individual` frame up to 10 s for one, a request only while its caller waits. Measured at
+    default settings: a call was lost for 1.8 to 7.8 s after a restart, and is now answered at once (twenty restarts each
+    side). A frame already written is never sent again (`a_request_the_old_process_ran_is_not_sent_to_the_new_one`), and one
+    a relay took is not also queued for the peer (`a_backing_off_writer_gets_the_frame_only_when_no_relay_took_it`). #834's
+    stopgap is reverted, and `run_client_grant.mjs` makes one call after the restart, under one grant, answered in six runs
+    of six (2026-12-26, debug builds). **Not covered:** a frame written before the peer's close arrives, and one written to a
+    host that lost power, which closes nothing. The caller times out, and neither frame is counted: a node cannot tell what
+    its peer read, and counts the closed connection. The evidence, with its bounds:
+    [what-is-proven](../operations/what-is-proven.md#requests-and-replies-reach-a-restarted-peer).
 - **O3 · Refusing an unsigned call from a certificate holder** *(**built 2026-12-20, closed on evidence below**, scheduled by the maintainer for v2.44.0; I1's "then refused"; `deprecations.md` §87, closed by §242)*. A `token:` principal with
   a client certificate on record calling without `cs` is counted (`gateway_actions_unsigned`, `provider_actions_unsigned`)
   and not refused (`deprecations.md` §87). The refusal waits a release in which the counters are visible, so an

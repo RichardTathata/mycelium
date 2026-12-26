@@ -919,6 +919,14 @@ mod control_lane_tests;
 #[cfg(test)]
 mod request_room_tests;
 
+/// #746, #990: a request or reply to a peer that restarted, and what a healthy fleet must not drop.
+#[cfg(test)]
+mod restarted_peer_tests;
+
+/// A node that restarts empty gets the fleet's state at its first tick or the next, not at the periodic pull.
+#[cfg(test)]
+mod late_joiner_tests;
+
 #[cfg(test)]
 mod swim_oracle_tests;
 

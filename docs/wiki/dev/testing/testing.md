@@ -615,8 +615,8 @@ time. SWIM-off multi-node tests cap it (50 ms is the convention; `consensus_vote
 does it for every node). Under SWIM the UDP prober forms membership on its own interval and the wait does not gate it.
 
 **After a restart, a negative assertion waits on the frame's own receipt, re-sent until it arrives** (#1084,
-2026-12-22). A node's writer to a peer that restarted holds the connection the restart broke; its first write into it
-can vanish uncounted, and later frames are dropped while it backs off (O2, #746). A forgery sent once and then read as
+2026-12-22). A write to a peer that is down is dropped while the writer backs off, and one written as the peer's process ends goes
+with it. A forgery sent once and then read as
 `!landed` either flakes (when a control behind it is lost) or passes without having been read. The restart tests in
 `lib_tests.rs` (and two live revocation tests) re-send the forgery through `forgery_reaches` until the copy's own nonce
 is in the receiving node's seen-set (`ShardedSeen::contains`, test-support): the `SignedData` arm marks the nonce before

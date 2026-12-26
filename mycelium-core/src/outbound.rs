@@ -116,6 +116,11 @@ impl Unsent {
         }
     }
 
+    /// A guard holding no frame, for a consumer handling one that is not in the count.
+    pub fn held_none(&self) -> Held {
+        self.held(0)
+    }
+
     /// Hold `n` frames already counted, releasing them when the guard drops.
     pub(crate) fn held(&self, n: usize) -> Held {
         Held { unsent: self.clone(), n }

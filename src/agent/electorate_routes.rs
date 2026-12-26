@@ -289,6 +289,7 @@ mod tests {
             connected: Arc::new(AtomicBool::new(w == W::Connected)),
             backing_off: Arc::new(AtomicBool::new(w == W::BackingOff)),
             yielded: Arc::default(),
+            retire: Arc::default(),
         });
     }
 

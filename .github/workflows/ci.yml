@@ -1698,6 +1698,7 @@ jobs:
         env:
           EVE_FLEET_CA: ${{ runner.temp }}/eve-ca
           RUST_LOG: warn,mycelium::agent::tasks=debug
+          TMPDIR: ${{ runner.temp }}
       - run: grep -q '^EVE FLEET OK$' "$RUNNER_TEMP/eve-fleet.log"
       # Identity-and-lifecycle I1's exit: the same tool on a fleet whose gateway is the `mycelium` binary with
       # `[authority]`, called under a grant held by the service `token:fleet/forecaster` (its client certificate from
@@ -1708,7 +1709,18 @@ jobs:
       - run: node examples/eve_weather/run_client_grant.mjs | tee "$RUNNER_TEMP/client-grant.log"
         env:
           RUST_LOG: warn,mycelium::agent::tasks=debug
+          TMPDIR: ${{ runner.temp }}
       - run: grep -q '^CLIENT GRANT OK$' "$RUNNER_TEMP/client-grant.log"
+      # The whole of each node's log, kept when the job fails: the drivers print its tail only (#990).
+      - name: Keep the nodes' logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eve-fleet-node-logs
+          path: |
+            ${{ runner.temp }}/eve-fleet-*/node-*.log
+            ${{ runner.temp }}/client-grant-*/node-*.log
+          if-no-files-found: ignore
 
   oidc-exchange-live:
     # Identity-and-lifecycle I5's exit: an OIDC user's call verified at the provider, against a real IdP. Keycloak
