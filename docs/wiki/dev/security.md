@@ -318,8 +318,12 @@ nobody has met. Audit verification still reads the history set.
   not trusted, and those bytes were not judged before under the same roots; and only its own node is judged (`judge_node`), not the
   fleet. A genuine record under a delete marker, sent over and over, had each copy judge the whole fleet on the reader: 209 ms at
   400 records.
-- **A frame is marked as seen once its signer is known**, or its signature is found bad: one refused for an unknown signer is taken
-  when it comes by another path. One read from another connection while the signer's record is being judged waits for that.
+- **A frame is marked as seen only when its signer has a trusted key**, or a revoked key made it: one refused before that is taken when
+  it comes by another path. Holding *some* key for the signer is no answer, since any member can write a bare identity record.
+- **Judged once does not mean judged already.** A node opens a data connection and a control lane at once, and both begin with its
+  record. The reader of the second copy waits for the first one's judging (`connection::judged_elsewhere`); without that a call on
+  the second connection was refused `unknown_signer`. It lets go of its own `judging` guard first, or two readers would wait for each
+  other.
 - **Not trusted is not revoked.** `CoreCtx::is_key_revoked` is the only thing to report as revoked: a key without standing is one
   whose certificate record is not judged yet, as every key is at first contact and after a rotation. A healthy pair counted
   `kv_revoked_key_refused` while the two were read as one.

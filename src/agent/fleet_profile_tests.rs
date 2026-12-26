@@ -496,6 +496,59 @@ async fn a_frame_refused_before_its_signer_is_trusted_is_taken_when_it_comes_aga
     }
 }
 
+/// **What follows a node's certificate record finds its key trusted, also on a second connection.** A node opens two to a peer
+/// at once, its data connection and its control lane, and each begins with the record: while the first copy is judged, the
+/// second's reader waits for the outcome before it reads on. Here B brings X's record, and D brings it again and a signal
+/// behind it.
+///
+/// Seen failing first: the signal was handed over with X's key not trusted yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_copy_of_a_record_waits_for_the_first_ones_judging() {
+    let dir = fresh("two-connections");
+    let [a, b, d] = [0; 3].map(|_| over(&dir.join("tls")));
+    let (ia, ib, id) = (a.0.clone(), b.0.clone(), d.0.clone());
+    let a = GossipAgent::new(a.0, a.1);
+    let [b, d] = [b, d].map(|(i, mut c)| {
+        c.bootstrap_peers = vec![ia.clone()];
+        GossipAgent::new(i, c)
+    });
+    a.start().await.unwrap();
+    b.start().await.unwrap();
+    d.start().await.unwrap();
+    let met = within(20, || [&ib, &id].iter().all(|n| !a.trusted_identity_keys(n).is_empty()) && [&b, &d].iter().all(|n| n.peer_writers.pin().contains_key(&ia))).await;
+    let mut signals = a.mesh().signal_rx("test.behind");
+    let ix = NodeId::new("127.0.0.1", alloc_port()).unwrap();
+    let vk = ed25519_dalek::SigningKey::from_bytes(&[0x47; 32]).verifying_key().to_bytes();
+    let record = mycelium_core::tls::issue_node_cert_for_key(&dir.join("tls"), &ix, vk, 0).unwrap();
+    let path = super::revocation::cert_record_key(&ix, &vk);
+    let stamp = b.task_ctx.hlc.tick();
+    let send = |from: &GossipAgent| {
+        let mut u = crate::framing::make_gossip_update_stamped(&ix, 1, path.as_str().into(), record.clone().into(), false, stamp);
+        u.sender = ix.id_hash();
+        let frame = mycelium_core::codec::wire_to_bytes(&crate::framing::WireMessage::Data(u));
+        let _ = from.peer_writers.pin().get(&ia).expect("a writer").tx.try_send_counted("test", frame);
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let go = hold_judging(&a);
+    send(&b);
+    let applied = within(10, || a.kv().get(&path).is_some()).await;
+    send(&d);
+    let _ = d.mesh().emit("test.behind", crate::SignalScope::Individual(ia.clone()), bytes::Bytes::from_static(b"s"));
+    let release = std::sync::Arc::clone(&go);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        release.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let came = tokio::time::timeout(Duration::from_secs(10), signals.recv()).await.is_ok_and(|s| s.is_some());
+    let trusted = a.trusted_identity_keys(&ix).contains(&vk);
+    for n in [a, b, d] {
+        n.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(met && applied && came, "setup: {met} {applied} {came}");
+    assert!(trusted, "TOO EARLY: the signal behind the record was read before its key was judged");
+}
+
 /// How often `x` judges certificate records from now on: one count for each pass, whoever runs it.
 fn count_judgings(x: &GossipAgent) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
     let n = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));

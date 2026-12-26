@@ -436,6 +436,21 @@ fn judge_applied_record(ctx: &CoreCtx, (node, key): &(NodeId, [u8; 32]), path: &
     }
 }
 
+/// Another connection may be judging this node's record now: wait for the outcome, a moment away. For at most 200 ms, so a
+/// judging that hangs holds up no reader. Whoever calls this has let go of its own [`KeyStanding::judging`], or two readers
+/// would wait for each other.
+///
+/// [`KeyStanding::judging`]: crate::removal::KeyStanding::judging
+#[cfg(feature = "tls")]
+async fn judged_elsewhere(ctx: &CoreCtx, node: u64) {
+    for _ in 0..200 {
+        if !ctx.key_standing.is_judging(node) {
+            return;
+        }
+        crate::sim_seam::sleep_ms("connection/judge-record", 1).await;
+    }
+}
+
 /// Pass a certificate record that was new here on to every peer this node forwards to, **ahead of the frames behind it**:
 /// straight onto each peer's connection queue, where a frame its shard still holds comes later. A write the new node signed
 /// is forwarded too, and a peer that heard it first would refuse it. Only a new record is passed on, by whoever hears it, so
@@ -1084,7 +1099,10 @@ pub async fn handle_connection(
                         && !task_ctx.trusted_keys(&of.0).contains(&of.1)
                         && certificate_record_proves_itself(&task_ctx, rest, &update.value)
                     {
+                        let judging = task_ctx.key_standing.judging(of.0.id_hash());
                         judge_applied_record(&task_ctx, &of, &update.key, &update.value);
+                        drop(judging);
+                        judged_elsewhere(&task_ctx, of.0.id_hash()).await;
                     }
                 }
                 #[cfg(feature = "metrics")]
@@ -1317,6 +1335,11 @@ pub async fn handle_connection(
                 if let (Some(of), Some((judging, held))) = (record, judging) {
                     judge_applied_record(&task_ctx, &of, &update.key, &update.value);
                     drop(judging);
+                    // A second copy, from the peer's other connection or by another path: what follows it here waits for the
+                    // first one's judging too.
+                    if !task_ctx.trusted_keys(&of.0).contains(&of.1) {
+                        judged_elsewhere(&task_ctx, of.0.id_hash()).await;
+                    }
                     let new = held.as_ref() != Some(&update.value) && stored(&task_ctx, &update.key).as_ref() == Some(&update.value);
                     let forward_to = Arc::clone(&peer_list_tx.borrow());
                     if new && max_ttl > 1 && !pass_record_on(&task_ctx, &peer_writers, &forward_to, &of.0, &update, max_ttl - 1) {
@@ -1429,13 +1452,7 @@ pub async fn handle_connection(
                     let mut found = look();
                     let known = |found: &Option<(_, _, Vec<[u8; 32]>)>| found.as_ref().is_some_and(|(_, _, trusted)| !trusted.is_empty());
                     if !known(&found) {
-                        // Another connection may be judging this signer's record now: its outcome is a moment away.
-                        for _ in 0..200 {
-                            if !task_ctx.key_standing.is_judging(signer) {
-                                break;
-                            }
-                            crate::sim_seam::sleep_ms("connection/judge-record", 1).await;
-                        }
+                        judged_elsewhere(&task_ctx, signer).await;
                         found = look();
                     }
                     // **Marked as seen only once the signer has a trusted key**, or the key that signed it is found revoked:
