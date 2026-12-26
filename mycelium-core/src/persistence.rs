@@ -4596,6 +4596,8 @@ mod bounded_wait_replay_tests {
         let first = h.append_sync(e("k/1", 1)).await;
         faults.hold_sync.store(false, std::sync::atomic::Ordering::SeqCst);
         faults.release.notify_one();
+        // The bound the first ran out of is not the second's: a slow disk here is not the case under test.
+        let h = h.with_ack_timeout_ms(20_000);
         let second = h.append_sync(e("k/2", 2)).await;
         std::mem::forget(h); // no shutdown snapshot in the other run's kernel
         (first.as_ref().err().and_then(wait_ran_out).is_some(), second.is_ok())
