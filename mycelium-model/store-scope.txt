@@ -1,0 +1,146 @@
+# two nodes, everything on: two contents a hop, takes and leases, blind views, any late value
+one hops=3
+one clone=1
+pair crash=1 hops=3
+pair crash=2
+pair crash=2 log=pp
+pair crash=1 sick=1 log=ww
+pair crash=1 hang=1
+strangers
+history
+cold crash=2 hang=1 takes=0 two=0
+# 1181: a configured primary and its mirror; Auto; two mirrors
+cpair crash=1 hops=3
+cpair crash=2
+cpair crash=2 log=pp
+cpair crash=1 log=wn hang=1
+cpair crash=1 late=0 hang=1
+cpair crash=1 late=0 calm=1
+pair crash=1 late=0 calm=1
+cpair crash=2 late=0 calm=1 hang=1
+cpair2 crash=1 late=0 calm=1 hang=1 takes=0 two=0 blind=0 walk=0
+cpair crash=2 late=0 hang=1
+cpair2 crash=1 takes=0 two=0 late=0 walk=0
+cpair2 crash=1 takes=0 two=0 blind=0 walk=0
+cpair2 crash=1 takes=0 two=0 blind=0 late=0 hang=1 walk=0
+auto3 crash=1 takes=0 two=0 late=0 blind=0 hang=1 walk=0
+auto3 crash=1 takes=0 two=0 blind=0 walk=0
+cold3 takes=0 two=0 blind=0 walk=0
+confconf
+# review 3: copy first, then give way; a log that was damaged; a node that is still replaying its log
+cfgone
+cfgone hops=3 two=0 takes=0
+cfgone crash=1 takes=0 two=0
+# not finished in ten minutes, at 146 million states: cfgone sick=1 log=ww two=0. The next line takes 91 million.
+cfgone sick=1 log=ww two=0 takes=0
+pair crash=2 log=dd
+cpair crash=2 log=dd
+cpair crash=2 log=dn late=0 hang=1
+cpair crash=2 log=nw late=0 calm=1
+cpair2 crash=1 log=dww takes=0 two=0 late=0 blind=0 walk=0
+cpair2 crash=2 log=nww takes=0 two=0 late=0 blind=0 calm=1 walk=0
+confconf crash=1 takes=0 two=0
+strangers crash=1 takes=0 two=0
+strangers crash=1 takes=0 two=0 log=pp
+# #1182's review: two stores open from logs of one earlier life, a third mirrors both; a mirror restarts beside a primary it cannot hear
+twolives puts=1 hops=1 takes=0 two=0 log=www blind=0 walk=0
+twolives puts=1 hops=1 takes=0 two=0 log=www late=0 walk=0
+twolives puts=1 hops=1 takes=0 two=0 log=ppn blind=0 late=0 walk=0
+unheard puts=1 hops=1 takes=0 two=0 log=www walk=0
+# three nodes: the review's unfinished six began with these (three, lmirror, wmirror, history3; one crash)
+three crash=1 takes=0 two=0 blind=0 late=0 walk=0
+three crash=1 takes=0 two=0 blind=0 late=0 log=ppp walk=0
+three crash=1 takes=0 two=0 blind=0 log=www walk=0
+lmirror crash=1 takes=0 two=0 blind=0 walk=0
+lmirror crash=1 takes=0 two=0 blind=0 log=www walk=0
+wmirror crash=1 takes=0 two=0 blind=0 walk=0
+history3 crash=1 takes=0 two=0 blind=0 walk=0
+history3 crash=1 takes=0 two=0 blind=0 log=www walk=0
+conf2 crash=1 takes=0 two=0 blind=0 walk=0
+confauto crash=1 takes=0 two=0 blind=0 walk=0
+# the same with views that go blind at will, no crash
+three takes=0 two=0 walk=0
+lmirror takes=0 two=0 walk=0
+wmirror takes=0 two=0 walk=0
+history3 takes=0 two=0 walk=0
+conf2 takes=0 two=0 walk=0
+confauto takes=0 two=0 walk=0
+# leases among three
+history3 blind=0 two=0 walk=0
+lmirror blind=0 two=0 walk=0
+# both at once
+history3 crash=1 takes=0 two=0 late=0 walk=0
+lmirror crash=1 takes=0 two=0 late=0 walk=0
+three crash=1 takes=0 two=0 late=0 walk=0
+wmirror crash=1 takes=0 two=0 late=0 walk=0
+conf2 crash=1 takes=0 two=0 late=0 walk=0
+# left alone, the protocol comes to rest in whatever order its steps are taken
+LIVE one hops=3
+LIVE pair crash=2 hang=1
+LIVE pair crash=1 sick=1 log=ww
+LIVE strangers
+LIVE history
+LIVE cold crash=2 hang=1 takes=0 two=0
+LIVE cpair crash=2 hang=1
+LIVE cpair crash=2 log=pp
+LIVE confconf crash=1 takes=0 two=0
+LIVE cpair2 crash=1 takes=0 two=0 late=0 blind=0 walk=0
+LIVE auto3 crash=1 takes=0 two=0 blind=0 walk=0
+LIVE lmirror takes=0 two=0 walk=0
+LIVE wmirror takes=0 two=0 walk=0
+LIVE history3 crash=1 takes=0 two=0 blind=0 walk=0
+LIVE three crash=1 takes=0 two=0 blind=0 late=0 walk=0
+LIVE conf2 crash=1 takes=0 two=0 blind=0 late=0 walk=0
+LIVE confauto crash=1 takes=0 two=0 blind=0 late=0 walk=0
+LIVE twolives puts=1 hops=1 takes=0 two=0 log=www blind=0 walk=0
+LIVE unheard puts=1 hops=1 takes=0 two=0 log=www walk=0
+LIVE cfgone crash=1 takes=0 two=0
+LIVE cpair crash=2 log=dd
+LIVE cpair2 crash=1 log=dww takes=0 two=0 late=0 blind=0 walk=0
+# three nodes with the pass of a serving primary in its steps; no late values, no fresh blindness
+cpair2 crash=1 takes=0 two=0 late=0 blind=0
+auto3 crash=1 takes=0 two=0 late=0 blind=0
+three crash=1 takes=0 two=0 late=0 blind=0
+lmirror crash=1 takes=0 two=0 late=0 blind=0
+wmirror crash=1 takes=0 two=0 late=0 blind=0
+history3 crash=1 takes=0 two=0 late=0 blind=0
+conf2 crash=1 takes=0 two=0 late=0 blind=0
+confauto crash=1 takes=0 two=0 late=0 blind=0
+lmirror takes=0 two=0 blind=0
+wmirror takes=0 two=0 blind=0
+history3 takes=0 two=0 blind=0
+conf2 takes=0 two=0 blind=0
+confauto takes=0 two=0 blind=0
+LIVE lmirror crash=1 takes=0 two=0 late=0 blind=0
+LIVE history3 crash=1 takes=0 two=0 late=0 blind=0
+LIVE confauto crash=1 takes=0 two=0 late=0 blind=0
+# the log in the rank; a configured node that listens first; a node set up as a mirror
+cfgone log=wn
+cfgone log=nw
+strangers log=nw
+cpair crash=2 log=ww
+csecond crash=1
+csecond crash=2 log=ww
+csecond crash=2 log=wd hang=1
+LIVE csecond crash=2 log=ww
+LIVE cfgone log=nw takes=0 two=0
+# an advertisement of any earlier moment may arrive, or still be there
+pair crash=1 stale=1
+cpair crash=1 log=ww stale=1
+cpair crash=1 stale=1
+csecond crash=1 stale=1
+cold crash=1 stale=1 takes=0 two=0
+one stale=1
+confconf stale=1 takes=0 two=0
+cfgone stale=1 takes=0 two=0
+cpair2 crash=1 stale=1 late=0 takes=0 two=0 blind=0 walk=0
+# a log that refuses for good: a mirror that has taken in all that the primary holds takes the role
+pair crash=1 log=ww sick=1 forgood=1
+cpair crash=1 log=ww sick=1 forgood=1
+cfgone sick=1 forgood=1 log=ww two=0 takes=0
+strangers sick=1 forgood=1 log=ww two=0 takes=0
+cpair2 sick=1 forgood=1 log=www two=0 takes=0 late=0 blind=0 walk=0
+LIVE pair crash=1 log=ww sick=1 forgood=1
+# a damaged store and mirrors that knew it, or did not
+cpair crash=2 log=dw
+csecond crash=2 log=dw

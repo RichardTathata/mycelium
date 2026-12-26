@@ -11,7 +11,7 @@ description  = "A Stateright model of Mycelium's single-decree acceptor: slot re
 # engine's decision functions through `mycelium`'s `model-internals` feature, which only this crate enables.
 
 [dependencies]
-mycelium   = { path = "..", default-features = false, features = ["consensus", "model-internals"] }
+mycelium   = { path = "..", default-features = false, features = ["consensus", "model-internals", "test-util"] }   # test-util: ids of a run's own choosing (`world`)
 bytes      = "1"
 # Pinned exactly: the checker is part of what a CI result means. 0.31.0 was published 2025-07-27.
 stateright = "=0.31.0"

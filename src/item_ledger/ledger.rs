@@ -279,8 +279,12 @@ impl<B: Body> Ledger<B> {
 
     /// The newest term an item or a completion here belongs to, for [`IdSource::open`].
     pub fn newest_term(&self) -> Option<Term> {
-        let last = |a: Option<&ItemId>, b: Option<&ItemId>| a.max(b).map(|id| id.term());
-        last(self.live.last_key_value().map(|e| e.0), self.done.last_key_value().map(|e| e.0))
+        self.newest().map(ItemId::term)
+    }
+
+    /// The highest id of which this store knows anything. A [`Pass`](super::Pass) ends at the higher of the two stores'.
+    pub fn newest(&self) -> Option<ItemId> {
+        self.live.last_key_value().map(|e| *e.0).max(self.done.last_key_value().map(|(first, (len, hop))| Run { first: *first, len: *len, hop: *hop }.last()))
     }
 
     /// Equal for stores that know the same, whatever way they came to it. Kept up to date by each change.

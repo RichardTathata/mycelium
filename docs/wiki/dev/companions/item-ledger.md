@@ -125,5 +125,6 @@ the protocol's model uses. Each planted fault (one for each rule, 87) fails at l
 `a_pass_keeps_its_promise_while_items_advance_and_finish_at_both_stores` works at both stores between any two steps of a
 pass; a test of two stores at rest cannot see what that one is for.
 
-**Not built here:** leases, messages on the wire, roles. **Not protected against:** a member that sends false
+**Who serves, and how two stores become one:** [item-ledger-roles](item-ledger-roles.md). **Not built:** the driver, and the
+messages' encoding. **Not protected against:** a member that sends false
 completions.

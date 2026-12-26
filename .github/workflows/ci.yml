@@ -1501,6 +1501,8 @@ jobs:
     # are the proof the model can fail: one fault in each area, and a counterexample found.
     # Release, because the checker's inner loop is the whole cost (about 54 million states); without the release
     # profile's LTO and single codegen unit, which lengthen the build more than they shorten the run.
+    # A companion's stores (`src/{store,feed,world}.rs`, issues #1176 and #1181) are the crate's second subject: the design's
+    # model, and the state machine of `src/item_ledger/role/` held to it step by step. `store-scope.txt` is the longer list.
     name: Model (acceptor, Stateright)
     runs-on: ubuntu-latest
     # A fault in an engine function the model calls can make a run grow without end rather than fail (a promise

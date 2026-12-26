@@ -185,6 +185,105 @@ pub fn rule_attribute() -> (&'static str, CapValue) {
     (RULE_ATTR, CapValue::Integer(Rule::CURRENT.as_u64() as i64))
 }
 
+/// Whether a node has anybody to hear: peers it was given, or one that has found it (issue #1176).
+pub fn has_peers(agent: &crate::GossipAgent) -> bool {
+    !agent.config().bootstrap_peers.is_empty() || !agent.peers().is_empty()
+}
+
+/// How long a candidate looks at its ring before it may elect itself (issue #1176): two refreshes of its advertisement,
+/// at least 2 s, and at least twice the reconnect backoff when it [`has_peers`] — a node restarted under its old address
+/// is sent nothing by a peer until that peer's backoff, up to half as long again, ends. The backoff is the live one,
+/// which a governor can change, and this node's own: a peer with a longer one is not covered.
+pub fn settle(agent: &crate::GossipAgent, refresh: std::time::Duration) -> std::time::Duration {
+    let base = (refresh * 2).max(std::time::Duration::from_secs(2));
+    if !has_peers(agent) {
+        return base;
+    }
+    let backoff = match agent.timing_tunables().1 {
+        0 => agent.config().reconnect_backoff_secs,
+        live => live,
+    };
+    base.max(std::time::Duration::from_secs(backoff * 2))
+}
+
+/// A candidate's first look at its ring: when may it act on the candidates it sees (issue #1176)?
+///
+/// Two candidates that elect before they see each other both win. So after its [`settle`] a candidate acts on a view that
+/// held still for a whole interval, and, when it has anybody to hear, not before it has heard another node. Both waits
+/// end at twice the settle: it then acts on what it sees, so neither an unreachable peer nor candidates that keep
+/// arriving can leave the ring without a holder.
+#[derive(Debug, Default)]
+pub struct FirstLook {
+    last: Option<(bool, Vec<NodeId>)>,
+}
+
+impl FirstLook {
+    /// One look, an interval after the one before: `waited` since the candidacy began, the [`settle`] now in force,
+    /// whether another node has been heard (`true` for a node that has nobody to hear), and the candidates now seen, in
+    /// any order. `true`: act on them.
+    pub fn ready(&mut self, waited: std::time::Duration, settle: std::time::Duration, heard: bool, mut candidates: Vec<NodeId>) -> bool {
+        candidates.sort_by_key(|n| n.to_string());
+        let view = (heard, candidates);
+        let still = heard && self.last.as_ref() == Some(&view);
+        self.last = Some(view);
+        waited >= settle && (still || waited >= settle * 2)
+    }
+}
+
+/// Of several holders of one ring, the one its callers use, and so the one an operator keeps: the first by the **text** of
+/// its node id, which puts `10.0.0.10:7100` before `10.0.0.9:7100`.
+pub fn first_by_text(holders: impl IntoIterator<Item = NodeId>) -> Option<NodeId> {
+    holders.into_iter().min_by_key(|n| n.to_string())
+}
+
+/// What a holder has seen of other holders of its ring (issue #1176).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RivalStats {
+    /// Other holders seen now, each alive: its advertisement was refreshed while this one watched. Above 0, the ring's
+    /// work is split.
+    pub rivals: u64,
+    /// Times this holder began to see one. A split whose link comes and goes is more than one.
+    pub detected: u64,
+}
+
+/// A holder's watch for other holders. An advertisement outlives its node by up to three refreshes, so a holder counts
+/// once its advertisement was written again after the first look that saw it.
+#[derive(Debug, Default)]
+pub struct RivalWatch {
+    /// Each other holder at the last look: how often its advertisement had been written at the first, and whether it counts.
+    seen: Vec<(NodeId, u64, bool)>,
+    detected: u64,
+}
+
+impl RivalWatch {
+    /// One look: every other holder now resolved, with how often its advertisement has been written. Answers the
+    /// holders that count from this look on.
+    pub fn look(&mut self, others: Vec<(NodeId, u64)>) -> Vec<NodeId> {
+        let none_before = self.rivals() == 0;
+        let mut new = Vec::new();
+        let mut seen = Vec::with_capacity(others.len());
+        for (node, writes) in others {
+            let (first, counted) = self.seen.iter().find(|(n, ..)| *n == node).map_or((writes, false), |(_, first, c)| (*first, *c));
+            let counts = counted || writes != first;
+            if counts && !counted {
+                new.push(node.clone());
+            }
+            seen.push((node, first, counts));
+        }
+        self.seen = seen;
+        self.detected += u64::from(none_before && self.rivals() > 0);
+        new
+    }
+
+    fn rivals(&self) -> u64 {
+        self.seen.iter().filter(|(.., counts)| *counts).count() as u64
+    }
+
+    pub fn stats(&self) -> RivalStats {
+        RivalStats { rivals: self.rivals(), detected: self.detected }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,4 +387,93 @@ mod tests {
         }
     }
 
+    /// Issue #1176: a candidate acts on a view that held still, only once it has heard a peer it was given, and never
+    /// before its settle.
+    #[test]
+    fn a_first_look_waits_for_a_still_view_and_a_peer() {
+        let s = std::time::Duration::from_secs;
+        let (a, b) = (node(1), node(2));
+        let mut alone = FirstLook::default();
+        assert!(!alone.ready(s(1), s(2), true, vec![a.clone()]));
+        assert!(!alone.ready(s(2), s(3), true, vec![a.clone()]), "still, but the settle grew");
+        assert!(alone.ready(s(3), s(3), true, vec![a.clone()]));
+        assert!(!FirstLook::default().ready(s(3), s(3), true, vec![a.clone()]), "one look says nothing about moving");
+
+        let mut moving = FirstLook::default();
+        moving.ready(s(2), s(3), true, vec![a.clone()]);
+        assert!(!moving.ready(s(3), s(3), true, vec![a.clone(), b.clone()]), "a candidate arrived since the last look");
+        assert!(moving.ready(s(4), s(3), true, vec![b.clone(), a.clone()]), "the same candidates in another order hold still");
+
+        let mut deaf = FirstLook::default();
+        for t in 1..20 {
+            assert!(!deaf.ready(s(t), s(10), false, vec![a.clone()]), "still, but it has heard nobody");
+        }
+        let mut deaf = FirstLook::default();
+        assert!(!deaf.ready(s(11), s(10), true, vec![a.clone()]), "what the peer knows may still be arriving");
+        assert!(deaf.ready(s(12), s(10), true, vec![a]));
+    }
+
+    /// The settle outlasts the backoff now in force, for a node that has peers.
+    #[test]
+    fn the_settle_covers_the_live_backoff() {
+        let s = std::time::Duration::from_secs;
+        let agent = |peers: Vec<NodeId>| {
+            let mut cfg = crate::GossipConfig::default();
+            cfg.reconnect_backoff_secs = 4;
+            cfg.bootstrap_peers = peers;
+            crate::GossipAgent::new(node(9), cfg)
+        };
+        let seed = agent(vec![]);
+        assert_eq!(settle(&seed, s(1)), s(2));
+        seed.task_ctx.peers.pin().insert(node(8), std::time::Instant::now());
+        assert_eq!(settle(&seed, s(1)), s(8), "once a peer has found it");
+        let a = agent(vec![node(8)]);
+        assert_eq!((settle(&a, s(1)), settle(&a, s(10))), (s(8), s(20)));
+        a.set_reconnect_backoff_secs(6).unwrap();
+        assert_eq!(settle(&a, s(1)), s(12), "raised while it runs");
+    }
+
+    /// Neither wait outlasts twice the settle: a peer that never answers, or a view that never holds still.
+    #[test]
+    fn a_first_look_ends() {
+        let s = std::time::Duration::from_secs;
+        let (mut deaf, mut moving) = (FirstLook::default(), FirstLook::default());
+        for t in 1..30u16 {
+            assert!(!deaf.ready(s(t.into()), s(15), false, vec![node(1)]));
+            assert!(!moving.ready(s(t.into()), s(15), true, vec![node(1), node(100 + t)]));
+        }
+        assert!(deaf.ready(s(30), s(15), false, vec![node(1)]));
+        assert!(moving.ready(s(30), s(15), true, vec![node(1), node(200)]));
+    }
+
+    #[test]
+    fn the_holder_to_keep_is_the_first_by_text() {
+        let at = |host: &str| NodeId::new(host, 7100).unwrap();
+        assert_eq!(first_by_text([at("10.0.0.9"), at("10.0.0.10")]), Some(at("10.0.0.10")));
+        assert_eq!(first_by_text([]), None);
+    }
+
+    /// Issue #1176: another holder counts once its advertisement is written again after the first look that saw it, an
+    /// episode once however long it lasts, and a holder that replaces another is named though the episode goes on.
+    #[test]
+    fn a_rival_counts_once_it_is_seen_to_be_alive() {
+        let (a, b) = (node(1), node(2));
+        let mut w = RivalWatch::default();
+        for _ in 0..3 {
+            assert!(w.look(vec![(a.clone(), 7)]).is_empty(), "a dead holder's last advertisement");
+        }
+        assert_eq!(w.stats(), RivalStats::default());
+        assert!(w.look(vec![]).is_empty());
+        assert!(w.look(vec![(a.clone(), 8)]).is_empty(), "written since, but not since it was seen again");
+        assert_eq!(w.look(vec![(a.clone(), 9)]), std::slice::from_ref(&a));
+        assert!(w.look(vec![(a.clone(), 9), (b.clone(), 1)]).is_empty(), "it goes on counting between two refreshes");
+        assert_eq!(w.stats(), RivalStats { rivals: 1, detected: 1 });
+        assert_eq!(w.look(vec![(b.clone(), 2)]), std::slice::from_ref(&b), "the one that took its place is named");
+        assert_eq!(w.stats(), RivalStats { rivals: 1, detected: 1 }, "in the same episode");
+        w.look(vec![]);
+        assert_eq!(w.stats(), RivalStats { rivals: 0, detected: 1 });
+        w.look(vec![(b.clone(), 2)]);
+        w.look(vec![(b, 3)]);
+        assert_eq!(w.stats().detected, 2, "a new episode");
+    }
 }
