@@ -22,7 +22,7 @@ features = ["tls", "metrics", "compliance"]
 [features]
 default = []
 # mTLS transport, Ed25519 node identity, signed KV/consensus payloads, hot rotation.
-tls = ["dep:tokio-rustls", "dep:rustls", "dep:rcgen", "dep:ed25519-dalek", "dep:getrandom", "dep:arc-swap", "dep:ring", "dep:zeroize", "dep:webpki", "dep:p256", "dep:rustix"]
+tls = ["dep:aws-lc-rs", "dep:tokio-rustls", "dep:rustls", "dep:rcgen", "dep:ed25519-dalek", "dep:getrandom", "dep:arc-swap", "dep:ring", "dep:zeroize", "dep:webpki", "dep:p256", "dep:rustix"]
 # Prometheus gauge/counter emission from the store/connection paths (no-op without).
 metrics = ["dep:metrics"]
 # Signed-identity surface the compliance layer builds on (audit/RBAC live upstream).
@@ -90,6 +90,10 @@ tokio-rustls   = { version = "0.26", optional = true }
 # signature and erasure code that calls it directly; reqwest's `rustls-tls-manual-roots` still compiles rustls's `ring`
 # provider for reqwest's own fallback).
 rustls         = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"], optional = true }
+# The same aws-lc-rs, called directly by the signing envelope (`sig`) for ML-DSA-65, P-256 and SHA-256: ML-DSA is in its
+# stable API since 1.18. **No features are named here**: rustls picks the backend (`aws-lc-sys`, or the FIPS module if a
+# build asks rustls for it), so this line can neither add a second one nor turn anything on. No new compiled crate.
+aws-lc-rs      = { version = "1.18.1", default-features = false, optional = true }
 rcgen          = { version = "0.13", optional = true }
 # ed25519-dalek 3 (curve25519-dalek 5, RUSTSEC-2026-0620; rust-ecosystem-watch W10).
 ed25519-dalek  = { version = "3",    features = ["pkcs8", "alloc"], optional = true }

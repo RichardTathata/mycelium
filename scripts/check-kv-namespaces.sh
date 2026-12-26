@@ -190,6 +190,8 @@ mod planted_raw {
 }
 pub const PLANTED_AFTER_RAW: &str = "zz-after-raw/";
 RS
+  # A forbidden prefix beside the registry of signature domains, whose rows alone are let past.
+  printf '%s\n' 'pub const PLANTED_FOREIGN: &str = "federation/zz-planted";' >> "$scratch/mycelium-core/src/sig.rs"
   printf '%s\n' 'pub fn planted_call(kv: &KvHandle) { kv.set("zz-planted-call/k", vec![]); }' \
     >> "$scratch/src/agent/intent.rs"
   # The regression itself: a row removed from the table (the 2026-10-10 miss was rows never added).
@@ -206,7 +208,7 @@ RS
   set -e
   fails=0
   if [ "$rc" -eq 0 ]; then echo "self-test FAIL: the planted tree passed"; fails=1; fi
-  wants=('"zz-planted-const/"' '"sys/zz-planted-sys/{x}"' '"zz-planted-nextline/{x}"' '"zz-planted-call/k"'
+  wants=('"federation/zz-planted"' '"zz-planted-const/"' '"sys/zz-planted-sys/{x}"' '"zz-planted-nextline/{x}"' '"zz-planted-call/k"'
          'sys/config/' 'STALE zz-stale-entry/' 'NO REASON zz-noreason/'
          '"zz-after-oneline/"' '"zz-after-indented/{}"' '"zz-planted-array/"' '"sys/zz-planted-array-sys/"'
          '"zz-planted-slice/"' '"consensus/zforged/{}"' '"sys/govern/zanything"'
@@ -303,12 +305,16 @@ scan_files() {
     | sort
 }
 
+# A row of the registry of signature domains (`mycelium-core/src/sig.rs`, docs/reference/signatures.md) names a kind of
+# signed record inside the signed bytes, never a KV key. Only that file, and only a row's whole shape.
+SIGNATURE_DOMAIN=$'^mycelium-core/src/sig\\.rs\t[0-9]+\t    [A-Z_0-9]+ = "[a-z/-]+", (Ed25519|P256|Pair), (Fleet|Origin|Unscoped), [A-Za-z]+;$'
+
 status=0
 if [ "$MODE" = gate ]; then
 while IFS=$'\t' read -r prefix record; do
   [ -z "$prefix" ] && continue
   # shellcheck disable=SC2046
-  hits=$(production_lines $(scan_files) | grep -F "\"$prefix" | awk -F'\t' '{ print $1 ":" $2 ":" $3 }' || true)
+  hits=$(production_lines $(scan_files) | grep -F "\"$prefix" | grep -vE "$SIGNATURE_DOMAIN" | awk -F'\t' '{ print $1 ":" $2 ":" $3 }' || true)
   if [ -n "$hits" ]; then
     echo "FAIL forbidden KV prefix \"$prefix\" appears in production code:"
     printf '%s\n' "$hits" | sed 's/^/  /'
