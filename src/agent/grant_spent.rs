@@ -261,7 +261,8 @@ impl SpentDecisions {
         format!("{:x}{:016x}", self.started_ms.load(Ordering::Acquire), self.start_draw.load(Ordering::Acquire))
     }
 
-    /// The clock tick a request's id begins with. A test names it (`next_mint_for_test`, taken once): two processes mint
+    /// The clock tick the id of a request made **at the gateway's door** (`POST /gateway/grants/request`) begins with; an
+    /// agent's own request ticks the clock itself (`state_machine.rs`). A test names it (`next_mint_for_test`, taken once): two processes mint
     /// at one tick only if nothing else writes on the node first, which a test cannot arrange from outside the door.
     #[cfg(feature = "gateway")]
     pub(crate) fn mint_tick(&self, hlc: &mycelium_core::hlc::Hlc) -> u64 {

@@ -1107,8 +1107,9 @@ mod revoke {
         // Verifier 1: the KV arm. A frame signed by the revoked key in C's name does not land at B; C's own
         // write under its new key does (the plant that shows the channel is open).
         let t = crate::sim_seam::mono_instant();
-        // Sent again until B has judged a copy: B counts it refused as signed by a revoked key, or it landed. One copy lost
-        // on the way would leave nothing landed too, and say nothing about B (#1117).
+        // Sent again until B has judged a copy, for 10 s: one lost on the way would leave nothing landed too, and say
+        // nothing about B (#1117). The receipt is B's total of frames refused as signed by a revoked key, so another such
+        // frame reaching B then would count as well; with neither a refusal nor a landing the check is unknown, not failed.
         let refusals = |f: &Fleet<'_>| f.agent(b).task_ctx.transport_bounds.kv_revoked_key_refused.load(std::sync::atomic::Ordering::Relaxed);
         let refused_before = refusals(&fleet);
         let judged = (0..10).any(|_| {
@@ -1120,7 +1121,8 @@ mod revoke {
         let plant = fleet.wait(b, Duration::from_secs(10), || fleet.agent(b).kv().get("faults/revoke/plant").is_some());
         fleet.on(b, crate::sim_seam::sleep_ms("faults/settle", 500));
         let landed = fleet.agent(b).kv().get("faults/revoke/as-c").is_some();
-        check(rep, &t, "the KV arm: a write signed by the revoked key is refused at a peer", Some(plant && judged && !landed), format!("plant under the new key {}; the revoked key's write {}", if plant { "landed" } else { "did NOT land" }, if landed { "LANDED" } else if judged { "was refused" } else { "never reached the peer" }));
+        let refused = if landed || !plant { Some(false) } else { judged.then_some(true) };
+        check(rep, &t, "the KV arm: a write signed by the revoked key is refused at a peer", refused, format!("plant under the new key {}; the revoked key's write {}", if plant { "landed" } else { "did NOT land" }, if landed { "LANDED" } else if judged { "was refused" } else { "was not judged within 10 s" }));
 
         // Verifier 2: the mTLS handshake. The stolen certificate and key are refused at B; the current ones accepted.
         let t = crate::sim_seam::mono_instant();

@@ -570,6 +570,13 @@ tick before the one it wanted and asked over HTTP; a background write took the t
 wall clock, and a loaded machine spent it starting them. It now runs the script on a clock that only the script's own
 sleeps move, so its cases count polls exactly, and the stub ends a loop that forgot to sleep.
 
+## `… | grep -q` under `pipefail` can miss what it found (2026-12-26)
+
+`grep -q` leaves at its first match. A producer that is still writing is then killed by SIGPIPE, the pipe's status is the
+producer's, and the match reads as a miss: 5 in 18 000 for 3.5 kB from `printf` on a loaded machine, and every time once
+the text is larger than the pipe holds (64 kB). Where a match means failure, the check then passes. Under `pipefail`, read
+a value with `grep -q … <<<"$out"`, and capture a command's output before reading it.
+
 ## A held hook models the fault, not more than it
 
 A test hook that holds a path must hold what the fault it stands for would hold, and no more (2026-12-17). The M4

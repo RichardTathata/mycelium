@@ -30,8 +30,13 @@ Reproduced on `main` at 8f7d25f4 before each fix, by forcing the order where the
   Eve demo's and the Strands nodes print `ready` once they hold every marker; scenario 09 repeats its call; in scenario
   12 node-b serves the skill itself, so the door always has a provider. For the same reason scenario 12 does not
   show the cross-node call its header claims.
-- **Found on the way, not fixed:** `junk_revocation_records_keep_a_fold_bounded` bounds a fold's cost by 250 ms of wall
-  clock, and failed once under load (280 ms).
+- **Found on the way:** `junk_revocation_records_keep_a_fold_bounded` bounded a fold's cost by 250 ms of wall clock, and
+  failed once under load (280 ms). It now counts the certificates the fold asks about, cached ones included. Counting
+  chain checks would have shown nothing: the junk is one certificate many times over, checked once with or without the cap.
+- **`check-kv-namespaces.sh --self-test`** said once that a name was missing which its own output held: `printf | grep -q`
+  under `pipefail`. Fixed there, in `check-release-blockers.sh`'s self-test, in `ops-console-render.sh`, and in
+  `ci-retest.sh`, whose crash check could have read a crashed test binary as none. The smoke scripts of the companions and
+  a few CI steps have the same shape and are left.
 
 Each changed test then passed 20 of 20 plain and 20 of 20 with 16 busy loops on 12 cores (load average up to 142).
 

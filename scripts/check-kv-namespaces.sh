@@ -215,12 +215,14 @@ RS
          '"zz-after-field/"' '"zz-after-variant/"' '"zz-after-arm/{x}"' '"zz-after-literal-field/{}"'
          '"zz-after-comment/"' '"zz-after-raw/"'
          'reserved-prefix list on the front door is missing' 'rights/ (appears 0×')
+  # A here-string, not a pipe: `grep -q` leaves at its first match, a `printf` still writing is then killed by SIGPIPE, and
+  # under `pipefail` the match reads as a miss (5 in 18 000 on a loaded machine), so a plant named twice was "not named".
   for want in "${wants[@]}"; do
-    if ! printf '%s\n' "$out" | grep -qF -- "$want"; then
+    if ! grep -qF -- "$want" <<<"$out"; then
       echo "self-test FAIL: the planted tree's output does not name $want"; fails=1
     fi
   done
-  if printf '%s\n' "$out" | grep -qF 'zz-planted-testonly'; then
+  if grep -qF 'zz-planted-testonly' <<<"$out"; then
     echo "self-test FAIL: a literal inside a #[cfg(test)] module was enumerated"; fails=1
   fi
   if [ "$fails" -ne 0 ]; then

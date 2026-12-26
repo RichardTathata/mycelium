@@ -3834,8 +3834,10 @@ async fn a_node_whose_key_pem_names_a_retired_key_refuses_to_start() {
 /// **Junk revocation records keep a fold bounded** (the final review's finding 3). Five records for C,
 /// each carrying 2,000 copies of C's own certificate, made one fold CA-check 10,000 certificates
 /// (3.3 s in the review). A record may carry at most two certificates, judged certificates are cached
-/// by hash, and the caps apply before any check. The bound stated: one fold under 250 ms. Seen failing
-/// first on 38da0472: "FOLD COST: one fold took".
+/// by hash, and the caps apply before any check. The bound is on the certificates a fold asks about, cached ones
+/// included: the junk is one certificate many times over, so its chain is checked once with or without the cap, and the
+/// hash of each copy is the cost. It was 250 ms of wall clock, which a loaded machine spends on its own. Seen failing
+/// first on 38da0472, and with the cap planted away: 10,002 asked, against 2.
 #[cfg(all(feature = "tls", feature = "compliance"))]
 #[tokio::test]
 async fn junk_revocation_records_keep_a_fold_bounded() {
@@ -3853,13 +3855,16 @@ async fn junk_revocation_records_keep_a_fold_bounded() {
         let _ = b.kv().set(path, bytes);
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let t = std::time::Instant::now();
+    let asked = || b.task_ctx.identity_ledger.certs_asked.load(Ordering::Relaxed);
+    let before = asked();
     crate::agent::revocation::refresh_through_for_test(&b.task_ctx);
-    let took = t.elapsed();
+    let asked = asked() - before;
     let k0_trusted = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(took < Duration::from_millis(250), "FOLD COST: one fold took {took:?}");
+    println!("FOLD asked about {asked} certificates");
+    assert!(asked > 0, "the fold asked about no certificate: the junk was not there to be judged");
+    assert!(asked <= 24, "FOLD COST: one fold asked about {asked} certificates, of 5 records allowed 2 each");
     assert!(k0_trusted, "and the junk revoked nothing");
 }
 
@@ -18879,15 +18884,16 @@ async fn test_c7_the_bypass_matrix_no_door_runs_revoked_work() {
 }
 
 /// The evidence records of the journal at `path`: `(decisions at the provider, permits at a gateway door, refusals at a
-/// gateway door)` — which enforcement point decided a call, read from the journal, not from the answer. A record that is
-/// not evidence (a test's barrier) is passed over.
+/// gateway door)` — which enforcement point decided a call, read from the journal, not from the answer. A test's barrier
+/// is passed over; any other record must decode, or "the provider decided nothing" could be a record nobody could read.
 #[cfg(all(feature = "compliance", feature = "a2a"))]
 fn decided_in(path: &std::path::Path) -> (usize, usize, usize) {
     use crate::agent::action_evaluator::{DecisionKind, RecordKind};
     let records: Vec<crate::AeEvidence> = crate::read_evidence_journal(path)
         .unwrap()
         .iter()
-        .filter_map(|b| serde_json::from_slice(b).ok())
+        .filter(|b| b.as_slice() != crate::agent::evidence_journal::BARRIER)
+        .map(|b| serde_json::from_slice(b).expect("an evidence record decodes"))
         .filter(|e: &crate::AeEvidence| e.kind == RecordKind::Decided)
         .collect();
     let at_gateway = |permit: bool| {
