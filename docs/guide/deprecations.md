@@ -12264,7 +12264,7 @@ for four types in 2.41.0; these follow. No file key or file default changes. Two
 | Crate | Start from `default()` | Start from `new(…)`, which takes the fields that have no default |
 |---|---|---|
 | `mycelium-core`, re-exported by `mycelium` | `EgressPolicy`, `GroupTopologyPolicy`, `decision::SinkConfig`, `signal::OpacityHint` | `PersistenceConfig::new(base_path)`, `AuthorityConfig::new(declarations, unit, journal)`, `CredentialBinding::new(name, host, form)`, `GatewayToken::new(token, scopes)`, `GatewayNamedToken::new(name, token, scopes)` |
-| `mycelium` | `ConsensusConfig`, `AgentPolicy`, `federation::call::CallPolicy`, `ReaderPolicy`, `IncumbencyRules`, `ConfidenceBound`, `wire_check::CheckOptions`, `faults::Options` | `declare::WatchConfig::new(gateway, project)`, `federation::PartnerTrust::new(domain, key)`, `OpenAiBackend::new(base_url, api_key, model)`, `control::ControlSpec::new(governor, actuator, spacing_ms, settle_timeout_ms, bound, profile)` |
+| `mycelium` | `ConsensusConfig`, `AgentPolicy`, `federation::call::CallPolicy`, `ReaderPolicy`, `IncumbencyRules`, `ConfidenceBound`, `wire_check::CheckOptions`, `faults::Options` | `declare::WatchConfig::new(gateway, project)`, `federation::PartnerTrust::new(domain, key)`, `exposure::ExposureLimit::new(max_unresolved, max_oldest_age_ms, scope)` (checked), `OpenAiBackend::new(base_url, api_key, model)`, `control::ControlSpec::new(governor, actuator, spacing_ms, settle_timeout_ms, bound, profile)` |
 | `mycelium`, a unit file's tables | `NodeCapabilityConfig`, `HostsDecl`, `ConfineDecl`, `EgressDecl`, `ExposureDecl` | `CapabilityProbeEntry::new(ns, name)`, `FilterDecl::new(ns, name)`, `CapDecl::new(ns, name)`, `GroupDecl::new(name, filter)`, `MandateDecl::new(holder, scope)`, `PresenceDecl::new(filter, min_providers)`, `ScheduleDecl::new(id, period_secs, holders)`, `ServeDecl::new(name, endpoint, model)`, `ActivationDecl::new(ns, name, command)` |
 | `mycelium-tuple-space`, `mycelium-blackboard` | `TupleConfig`; `BoardConfig` | |
 | `mycelium-wiki` | `GitStoreConfig` (or `for_group`), `GitMirrorConfig`, `CuratorBrain` | `WikiConfig::new(group)` |
@@ -12319,7 +12319,6 @@ Three more are left so that a new field does break their authors, because a valu
   be read as bounded.
 - `ExposureRule`: whom and what it selects; a selector filled in would widen or narrow a rule nobody edited. Its
   unit-file form, `RuleDecl` with `ExposureDecl`, is marked.
-- `ExposureLimit`: its thresholds are checked by `ExposureLimit::new`, which is how to build one.
 
 The wasm host's `ActivationCtx` and `TraceCtx` are not exported, so no other crate can name or build one: an activation
 hook only reads what it is handed.

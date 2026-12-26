@@ -31,6 +31,7 @@ const SETTINGS: &[(&str, &[&str])] = &[
     ("mycelium-core/src/decision.rs", &["SinkConfig"]),
     ("mycelium-core/src/signal.rs", &["OpacityHint"]),
     ("src/agent/action_evaluator.rs", &["Rule"]),
+    ("src/agent/exposure.rs", &["ExposureLimit"]),
     ("src/agent/host_policy.rs", &["HostPolicy", "WasiGrants"]),
     ("src/agent/llm.rs", &["OpenAiBackend"]),
     ("src/agent/state_machine.rs", &["AgentPolicy"]),
@@ -66,12 +67,13 @@ const SETTINGS: &[(&str, &[&str])] = &[
 ];
 
 /// How a settings type is named. A public struct with public fields named so is marked, or in [`EXEMPT`].
-const SETTINGS_NAMES: &[&str] = &["Config", "Options", "Policy", "Decl", "Limits", "Rules", "Spec", "Backend"];
+/// Two shapes pass unseen: a generic with parentheses before its brace, and a tuple struct whose fields are on later lines.
+const SETTINGS_NAMES: &[&str] = &["Config", "Settings", "Options", "Policy", "Decl", "Limits", "Rules", "Spec", "Backend"];
 
 /// The types named like settings and left unmarked, each with why. An entry that matches none fails the test.
 const EXEMPT: &[(&str, &str, &str)] = &[
     ("mycelium-core/src/context.rs", "HotConfig", "internal: the node's own runtime-changeable values, built by the agent"),
-    ("src/agent/capauthz.rs", "CapAuthzPolicy", "the content of a signed record in the gossip KV"),
+    ("src/agent/capauthz.rs", "CapAuthzPolicy", "internal: not exported, the older unsigned record of a policy"),
     ("src/capability_config.rs", "LaneDecl", "closed: a lane is a name and a side, and nothing more"),
     ("src/capability_config.rs", "RankingDecl", "closed: an attribute and an order"),
     ("src/federation.rs", "DomainPolicy", "signed content: a revision and the grants it permits"),

@@ -48,7 +48,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   does not verify. A `mycelium-reason` trace
   observation's body and id are over RFC 8785 bytes, so its id changes. A 2.45 or 2.46 fetcher reads a 3.0 document. **Source breaks**, each named by the compiler.
 - **The struct literal of a settings type, outside its crate** (§266). The settings types an embedder builds are
-  `#[non_exhaustive]`, 51 more of them across `mycelium`, `mycelium-core` and six companions, so a setting added later breaks
+  `#[non_exhaustive]`, 52 more of them across `mycelium`, `mycelium-core` and six companions, so a setting added later breaks
   no caller. Build one with `default()`, or with `new(…)` where a field has no default (`PersistenceConfig::new(path)`),
   then assign. **Source break:** a literal with `..Default::default()` is refused too, which entries 6 and 7 had said it
   would not be. No file key or file default changes. Two Rust defaults are corrected: `ExposureDecl::default()`'s `scope`
