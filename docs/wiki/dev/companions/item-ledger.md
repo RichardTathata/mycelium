@@ -46,6 +46,10 @@ which forgets; and *absent there, so completed*, which is false after a loss.
   the pass would still end as over. So `Pass` is made with the other store's term, which a question, an answer and an
   acknowledgement carry, and another term is `PageError::OtherLife`: a new pass. A step also belongs to its own pass. The
   same term is the store's name for its present life in every later message (roles, replication).
+- **The term does not change between filling and serving.** The mirrors have ended their passes with that term, and a new
+  one would void them.
+- **An answer and an acknowledgement are replies to their own request** (a random nonce). They carry no term of the store
+  that asked, so another transport would have to add it.
 - **A run that is taken whole is one change**, whatever gaps it fills: as one change for each gap, one honest run of
   1,000,000 completions was 500,000 log records.
 - **What comes from another node is checked whole before any of it is used:** in order, apart, inside the range, no more
@@ -60,10 +64,44 @@ which forgets; and *absent there, so completed*, which is false after a loss.
 - A lane keeps a ticket (`Offer::Keep`) only while the item's completion is being logged. A leased item is dropped, and
   arrives again when its lease ends: every take looks at each kept ticket again.
 - Whoever frees a kept ticket wakes the parked takes.
+- The second part of `Ledger::answer` is logged and applied before the answer goes out. If the log refuses it, no answer goes
+  out.
 - `Ledger::receive` wants changes in id order, one an item; a replicated batch is sorted before it is sent.
 - A page's types are built with `Ask::new` and `Answer::new`, then filled. `tests/item_ledger_outside.rs` does what a
   decoder does, from outside the crate: `#[non_exhaustive]` without a constructor shuts a companion out and no test inside
   the crate can see it.
+
+## The log
+
+`log.rs` has the format and the rules in its module doc; `store.rs` joins it to the ledger; `disk.rs` is the few operations
+it asks of a disk.
+
+- **A mark tells a crash from damage.** After a sync the log writes how far it reached. Damage before the last mark is a
+  fault: every whole record is taken, the file is kept as `damaged-…`, and the store is told that its history is incomplete
+  until `made_whole`. Damage behind it is what a power loss leaves: it is reported as `Cut`, and whole records behind it are
+  taken all the same.
+- **What a mark cannot tell.** A mark reaches the disk with the sync after it. So a fault of the disk in the last synced
+  records looks like a crash, and the history is then called whole. A file that a rewrite or an opening made has its mark
+  synced with it, so this never reaches further back than the last sync but one.
+- **One sync at a time.** Linux tells one of the calls that sync a file of a failed write-back, and answers the next that all
+  is well. Two at once could therefore say "synced" for what is lost.
+- **A record's checksum covers its place:** fleet, store, file number and offset. A length that was hit is seen as damage and
+  not as the end of the file, and a record of another file or place never counts. A checksum sees faults, not forgery.
+- **Written, then held; never the lock while writing.** An advance or a completion marks its item, is written with the lock
+  released, and is applied after. In between the ledger can only have gone up, so applying is right whatever happened. The
+  mark keeps two callers from both being told that they finished one item.
+- **After a failed sync no append is taken until a rewrite.** The kernel may have dropped the pages, and would call the next
+  sync a success. The same for a write that could not be taken back, and for a rename that failed: it may have been done.
+- **The log is rewritten from itself, not from memory.** A change may be written and not yet held. The copy runs while
+  appends go on and catches up; appends wait only for the last at most 8 MiB, two syncs and a rename. If they come faster
+  than it copies, it gives up and nothing has changed.
+- **The head names the fleet.** `LogConfig::fleet` is 32 bytes. A file of another fleet, or one with a fleet where none is
+  configured, and the reverse, is refused as `LogError::OtherFleet` with both ids, and nothing is changed. With a damaged
+  head the records say it: none of another fleet's holds.
+- **The format allows several files, and this version writes one.** Reading starts at the newest file that says it is a base
+  and goes on through the numbers; a missing number is damage.
+- **No fallback where the file is damaged while it is open:** a rewrite that meets damage fails and says so, and the log
+  grows until the store is opened again, which takes what is whole.
 
 ## What it costs
 
@@ -73,11 +111,17 @@ fingerprints for a pass over two equal stores, which is why the digest is compar
 
 ## Tests
 
+`log_tests.rs` runs a store on a simulated disk. A sync that did not happen leaves any subset of 512-byte sectors and of
+name changes behind. The power goes at every effect of a run, and again at every effect of the opening after it; each effect
+fails once, for a while and for good; a file is cut at every byte and has every bit turned. `tests/item_log_replay.rs`
+replays a recorded run with a failed rewrite in it.
+
+
 `src/item_ledger/tests.rs`. The plain rule (a map and the larger value) is written out beside the ledger and compared on
 20,000 random pairs of stores. `the_order_is_the_models_and_every_pair_merges_as_it_does` holds the ledger to the numbers
 the protocol's model uses. Each planted fault (one for each rule, 87) fails at least one test.
 `a_pass_keeps_its_promise_while_items_advance_and_finish_at_both_stores` works at both stores between any two steps of a
 pass; a test of two stores at rest cannot see what that one is for.
 
-**Not built here:** the log, leases, messages on the wire, roles. **Not protected against:** a member that sends false
+**Not built here:** leases, messages on the wire, roles. **Not protected against:** a member that sends false
 completions.

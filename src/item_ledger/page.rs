@@ -5,8 +5,9 @@
 //! bounded by a page and by the entries this store holds in the ranges it names: a question is cut to a page of those, and
 //! one completed run in a [message](Ledger::receive) may span all of them.
 //!
-//! **A page names a life.** A store begins a new one, under a new term, each time it is opened or begins to serve, and it may
-//! then have lost what it was sent before. So a pass is made with one term of the other store, questions, answers and
+//! **A page names a life.** A store begins a new one, under a new term, each time it is opened, and it may then have lost
+//! what it was sent before. A mirror that takes the role begins one too. A store that fills keeps its term when it starts to
+//! serve: the passes it waited for were made with that term. So a pass is made with one term of the other store, questions, answers and
 //! acknowledgements carry it, and one of another term ends the pass ([`PageError::OtherLife`]): begin a new one.
 
 use super::{Body, Change, ItemId, ItemRef, Judge, Ledger, Run, Standing, Term, Ticket, Value};
@@ -176,6 +177,11 @@ pub struct Ack {
 /// Once it [`is_over`](Self::is_over), each store knows all that the other knew when the walk began, or something further on,
 /// whatever either took in or finished meanwhile. Only completions that one of them refuses are left out, and they are
 /// counted. A walk that also moved nothing has [`ended`](Self::ended): the two knew the same of each range when it was asked.
+///
+/// **Each [`Answer`] and each [`Ack`] must be the reply to its own request**, matched by a random nonce, as the RPCs of
+/// Mycelium are. Both carry the term of the store that sends them, and none of the store that gets them, so the pass cannot
+/// see that an answer was meant for an earlier life of this store, or that two acknowledgements are copies of one. A
+/// transport without such replies has to add both: the asking store's term, and in an `Ack` the last id of its message.
 #[derive(Clone, Debug)]
 pub struct Pass {
     /// Tells its steps from those of another pass.
@@ -342,7 +348,8 @@ impl<B: Body> Ledger<B> {
     }
 
     /// Answer `ask`, cut to `limits` again: this store may hold more in the range than the other. Changes nothing. The
-    /// second part is what the ask's completions change here: log and apply it.
+    /// second part is what the ask's completions change here. **Log and apply it before the answer is sent; if the log refuses
+    /// it, send no answer:** the asking store would take those completions as known here.
     pub fn answer(&self, ask: &Ask, judge: &Judge<'_>, limits: &Limits) -> Result<(Answer<B>, Vec<Change<B>>), PageError> {
         if ask.of != judge.own.term() {
             return Err(PageError::OtherLife);
