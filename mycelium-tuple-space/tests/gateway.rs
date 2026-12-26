@@ -148,7 +148,10 @@ async fn gateway_roundtrip_and_api_tuple() {
         .expect("wrong ns request");
     assert_eq!(resp.status().as_u16(), 400);
 
-    // /gateway/tuple/overview aggregates the metrics keys (give the writer one cadence).
+    // /gateway/tuple/overview aggregates the metrics keys (give the writer one cadence), a second primary's counters
+    // (issue #1176) among them.
+    let rivals = format!("sys/tuple/{}/gw/rivals/now", agent.node_id());
+    let _ = agent.kv().set(rivals, bytes::Bytes::from_static(b"1"));
     let mut nodes_seen = 0;
     for _ in 0..50 {
         let resp: serde_json::Value = http
@@ -165,6 +168,7 @@ async fn gateway_roundtrip_and_api_tuple() {
             && nodes[0]["role"] == "primary"
             && nodes[0]["stages"].as_array().is_some_and(|s| s.len() == 2)
         {
+            assert_eq!(nodes[0]["rivals"], serde_json::json!({ "now": 1 }));
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;

@@ -342,6 +342,9 @@ pub struct Blackboard {
     store: parking_lot::Mutex<Option<Arc<BoardStore>>>,
     is_primary: AtomicBool,
     is_secondary: AtomicBool,
+    /// [`rivals`](Self::rivals), as the primary's watch last saw them.
+    rivals_now: AtomicU64,
+    rivals_detected: AtomicU64,
     primary_reg: parking_lot::Mutex<Option<CapabilityReg>>,
     role_reg: parking_lot::Mutex<Option<CapabilityReg>>,
     /// The primary this mirror last heard from (a replicate, a snapshot), for the promotion-time sync
@@ -380,6 +383,8 @@ impl Blackboard {
             store: parking_lot::Mutex::new(None),
             is_primary: AtomicBool::new(false),
             is_secondary: AtomicBool::new(false),
+            rivals_now: AtomicU64::new(0),
+            rivals_detected: AtomicU64::new(0),
             primary_reg: parking_lot::Mutex::new(None),
             role_reg: parking_lot::Mutex::new(None),
             last_primary: parking_lot::Mutex::new(None),
@@ -466,6 +471,43 @@ impl Blackboard {
     pub(crate) fn agent(&self) -> &Arc<GossipAgent> {
         &self.agent
     }
+    /// Other primaries of this namespace that this node, a primary, resolves: how many now, and how often it began to
+    /// (issue #1176). Two primaries do not become one by themselves.
+    pub fn rivals(&self) -> mycelium::election::RivalStats {
+        mycelium::election::RivalStats {
+            rivals: self.rivals_now.load(Ordering::Relaxed),
+            detected: self.rivals_detected.load(Ordering::Relaxed),
+        }
+    }
+
+    /// A primary goes on looking for another of its namespace, and says so (issue #1176). It changes nothing: neither
+    /// gives way, so an operator has to act.
+    async fn watch_rivals(self: Arc<Self>) {
+        let mut watch = mycelium::election::RivalWatch::default();
+        let mut tick = tokio::time::interval(self.cfg.cap_refresh);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let mut others = self.resolve_role("primary");
+            others.retain(|n| n != self.agent.node_id());
+            let begins = watch.look(others);
+            let seen = watch.stats();
+            self.rivals_now.store(seen.rivals, Ordering::Relaxed);
+            self.rivals_detected.store(seen.detected, Ordering::Relaxed);
+            if begins {
+                let others: Vec<String> = watch.rivals().iter().map(NodeId::to_string).collect();
+                tracing::error!(
+                    ns = %self.cfg.namespace,
+                    this = %self.agent.node_id(),
+                    ?others,
+                    "blackboard: another primary serves this namespace, each with work the other does not hold, and they do \
+                     not become one. Keep one: stop sending work to the other, empty it through its own node, then \
+                     restart it (docs/operations/companions.md, 'Two primaries of one namespace')"
+                );
+            }
+        }
+    }
+
     /// This board's namespace.
     pub fn namespace(&self) -> &Arc<str> {
         &self.cfg.namespace
@@ -583,6 +625,8 @@ impl Blackboard {
                 }
             }));
         }
+
+        tasks.push(tokio::spawn(Arc::clone(self).watch_rivals()));
 
         self.tasks.lock().extend(tasks);
         self.is_secondary.store(false, Ordering::Release);
@@ -743,6 +787,9 @@ impl Blackboard {
                                 "blackboard: promoting with a mirror gap the old primary could not fill — facts refused by this mirror's WAL may be missing");
                         }
                     }
+                    if let Err(e) = me.store_expect().leave_the_old_primarys_ids() {
+                        tracing::error!(ns = %me.cfg.namespace, error = %e, "blackboard: the promoted board's id fence was set but not logged");
+                    }
                     me.become_primary();
                     return;
                 }
@@ -767,9 +814,20 @@ impl Blackboard {
         *self.role_reg.lock() = Some(reg);
 
         let settle = (self.cfg.cap_refresh * 2).max(Duration::from_secs(2));
-        tokio::time::sleep(settle).await;
+        // Past the settle, at most as long again, or twice the backoff after which a peer dials a restarted node again.
+        let config = self.agent.config();
+        let patience = settle + settle.max(Duration::from_secs(config.reconnect_backoff_secs * 2));
+        let mut look = mycelium::election::FirstLook::new(!config.bootstrap_peers.is_empty(), patience);
+        // Any other node's advertisement written from here on: one this node's own log restored was written before, and a
+        // connection of its own says nothing about whether anybody sends to it.
+        let own = format!("cap/{}/", self.agent.node_id());
+        let heard = self.agent.kv().subscribe_prefix_with_predicate("cap/", move |key| !key.starts_with(&own));
+        let begun = tokio::time::Instant::now();
+        let mut wait = settle - self.cfg.cap_refresh;
 
         loop {
+            tokio::time::sleep(wait).await;
+            wait = self.cfg.cap_refresh;
             if !self.resolve_role("primary").is_empty() {
                 match self.init_store() {
                     Ok(()) => self.become_secondary(),
@@ -777,21 +835,22 @@ impl Blackboard {
                 }
                 return;
             }
+            let candidates = self.resolve_role_pairs("candidate");
+            let ids = candidates.iter().map(|(n, _)| n.clone()).collect();
+            if !look.ready(begun.elapsed(), *heard.borrow() > 0, ids) {
+                continue;
+            }
             // The ring's own name is what makes rendezvous spread: two rings must order the same
             // candidates differently, or every ring lands on one node (P10 — a coordinator nobody
             // declared).
             let ring = format!("blackboard/{ns}.primary");
-            let candidates = self.resolve_role_pairs("candidate");
-            let self_id = self.agent.node_id().to_string();
-            match mycelium::election::elect(&ring, &candidates) {
-                Some(winner) if winner.to_string() == self_id => {
-                    match self.init_store() {
-                        Ok(()) => self.become_primary(),
-                        Err(e) => self.withdraw_after_store_refusal(&e),
-                    }
-                    return;
+            // Another candidate that wins is waited for: it claims the role, or its advertisement lapses.
+            if mycelium::election::elect(&ring, &candidates) == Some(self.agent.node_id()) {
+                match self.init_store() {
+                    Ok(()) => self.become_primary(),
+                    Err(e) => self.withdraw_after_store_refusal(&e),
                 }
-                _ => tokio::time::sleep(self.cfg.cap_refresh).await,
+                return;
             }
         }
     }
@@ -1143,6 +1202,7 @@ impl Blackboard {
         *self.role_reg.lock() = None;
         self.is_primary.store(false, Ordering::Release);
         self.is_secondary.store(false, Ordering::Release);
+        self.rivals_now.store(0, Ordering::Relaxed);
     }
 }
 
@@ -1679,6 +1739,28 @@ mod wal_role_tests {
         let syncs = mirror.mirror_digest_resyncs();
         assert!(syncs >= 1, "replication in flight made the probes mismatch");
         assert!(syncs <= 3, "{syncs} full syncs in 20 s that repaired nothing: the probe did not back off");
+        mirror.shutdown().await;
+        primary.shutdown().await;
+    }
+
+    /// Issue #1176: a mirror promotes while its primary lives (it only cannot see it), and both post. Before, both went
+    /// on from the one fence and gave the same id to different facts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_promoted_mirror_does_not_issue_its_living_primarys_ids() {
+        let (primary, mirror) = primary_and_mirror("living").await;
+        let (old, new) = (primary.store().unwrap(), mirror.store().unwrap());
+        // A primary whose clock is ahead of the mirror's, so that the clock alone does not part them; a replicated post
+        // brings the mirror's fence level with it.
+        old.fence_past(store::fresh_id_base() + (1 << 22)).unwrap();
+        let last = primary.post(BTreeMap::new(), Bytes::from("last")).await.unwrap();
+        eventually("the post is mirrored", || new.live_ids().contains(&last)).await;
+        primary.primary_reg.lock().take(); // alive and serving, but out of the mirror's sight
+        eventually("the mirror promotes", || mirror.is_primary()).await;
+        assert!(primary.is_primary());
+        let post = |s: &BoardStore| (0..50).map(|_| s.post(BTreeMap::new(), Bytes::new()).unwrap()).collect::<Vec<u64>>();
+        let (from_old, from_new) = (post(&old), post(&new));
+        assert!(from_old.iter().all(|id| !from_new.contains(id)), "both issued from {} and {}", from_old[0], from_new[0]);
+        assert!(from_new[0] >= from_old[0] + (1 << 20), "and there is room for more: {} and {}", from_old[0], from_new[0]);
         mirror.shutdown().await;
         primary.shutdown().await;
     }

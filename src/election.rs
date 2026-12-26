@@ -185,6 +185,75 @@ pub fn rule_attribute() -> (&'static str, CapValue) {
     (RULE_ATTR, CapValue::Integer(Rule::CURRENT.as_u64() as i64))
 }
 
+/// A candidate's first look at its ring: when may it act on the candidates it sees (issue #1176)?
+///
+/// Two candidates that elect before they see each other both win. So a candidate acts on a view that held still for a
+/// whole interval, and, when it was given peers to find, not before it has heard one of them. Both waits share one end:
+/// past `patience` it acts on what it sees, so neither an unreachable peer nor candidates that keep arriving can leave
+/// the ring without a holder.
+#[derive(Debug)]
+pub struct FirstLook {
+    needs_peer: bool,
+    patience: std::time::Duration,
+    last: Option<(bool, Vec<NodeId>)>,
+}
+
+impl FirstLook {
+    /// `needs_peer`: the node was configured with peers to find.
+    pub fn new(needs_peer: bool, patience: std::time::Duration) -> Self {
+        Self { needs_peer, patience, last: None }
+    }
+
+    /// One look, an interval after the one before: `waited` since the candidacy began, whether another node has been
+    /// heard, and the candidates now seen, in any order. `true`: act on them.
+    pub fn ready(&mut self, waited: std::time::Duration, heard: bool, mut candidates: Vec<NodeId>) -> bool {
+        candidates.sort_by_key(|n| n.to_string());
+        let view = (heard || !self.needs_peer, candidates);
+        let still = view.0 && self.last.as_ref() == Some(&view);
+        self.last = Some(view);
+        still || waited >= self.patience
+    }
+}
+
+/// What a holder has seen of other holders of its ring (issue #1176).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RivalStats {
+    /// Other holders seen now, each on two looks in a row. Above 0, the ring's work is split.
+    pub rivals: u64,
+    /// Times this holder began to see one.
+    pub detected: u64,
+}
+
+/// A holder's watch for other holders. A holder counts once it is seen on two looks in a row, since an advertisement
+/// outlives its node by up to three refreshes.
+#[derive(Debug, Default)]
+pub struct RivalWatch {
+    last: Vec<NodeId>,
+    rivals: Vec<NodeId>,
+    detected: u64,
+}
+
+impl RivalWatch {
+    /// One look: every other holder now resolved. `true` when an episode begins — one is confirmed and none was.
+    pub fn look(&mut self, others: Vec<NodeId>) -> bool {
+        let confirmed: Vec<NodeId> = others.iter().filter(|n| self.last.contains(n)).cloned().collect();
+        let begins = self.rivals.is_empty() && !confirmed.is_empty();
+        self.detected += u64::from(begins);
+        self.rivals = confirmed;
+        self.last = others;
+        begins
+    }
+
+    /// The other holders confirmed at the last look.
+    pub fn rivals(&self) -> &[NodeId] {
+        &self.rivals
+    }
+
+    pub fn stats(&self) -> RivalStats {
+        RivalStats { rivals: self.rivals.len() as u64, detected: self.detected }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,4 +357,60 @@ mod tests {
         }
     }
 
+    /// Issue #1176: a candidate acts on a view that held still, and only once it has heard a peer it was given.
+    #[test]
+    fn a_first_look_waits_for_a_still_view_and_a_peer() {
+        let (s, end) = (std::time::Duration::from_secs, std::time::Duration::from_secs(30));
+        let (a, b) = (node(1), node(2));
+        let mut alone = FirstLook::new(false, end);
+        assert!(!alone.ready(s(1), false, vec![a.clone()]), "one look says nothing about moving");
+        assert!(alone.ready(s(2), false, vec![a.clone()]));
+
+        let mut moving = FirstLook::new(false, end);
+        moving.ready(s(1), false, vec![a.clone()]);
+        assert!(!moving.ready(s(2), false, vec![a.clone(), b.clone()]), "a candidate arrived since the last look");
+        assert!(moving.ready(s(3), false, vec![b.clone(), a.clone()]), "the same candidates in another order hold still");
+
+        let mut deaf = FirstLook::new(true, end);
+        for t in 1..10 {
+            assert!(!deaf.ready(s(t), false, vec![a.clone()]), "still, but it has heard nobody");
+        }
+        assert!(!deaf.ready(s(10), true, vec![a.clone()]), "what the peer knows may still be arriving");
+        assert!(deaf.ready(s(11), true, vec![a]));
+    }
+
+    /// Neither wait outlasts the patience: a peer that never answers, or a view that never holds still.
+    #[test]
+    fn a_first_look_ends() {
+        let s = std::time::Duration::from_secs;
+        let (mut deaf, mut moving) = (FirstLook::new(true, s(30)), FirstLook::new(false, s(30)));
+        for t in 1..30u16 {
+            assert!(!deaf.ready(s(t.into()), false, vec![node(1)]));
+            assert!(!moving.ready(s(t.into()), false, vec![node(1), node(100 + t)]));
+        }
+        assert!(deaf.ready(s(30), false, vec![node(1)]));
+        assert!(moving.ready(s(30), false, vec![node(1), node(200)]));
+    }
+
+    /// Issue #1176: another holder counts on its second look in a row, and an episode is counted once however long it
+    /// lasts and however many holders join it.
+    #[test]
+    fn a_rival_counts_on_the_second_look_and_an_episode_once() {
+        let (a, b) = (node(1), node(2));
+        let mut w = RivalWatch::default();
+        assert!(!w.look(vec![a.clone()]), "one look can be a dead holder's last advertisement");
+        assert_eq!(w.stats(), RivalStats::default());
+        assert!(!w.look(vec![]));
+        assert!(!w.look(vec![a.clone()]), "not in a row");
+        assert!(w.look(vec![a.clone()]));
+        assert_eq!((w.rivals(), w.stats()), (&[a.clone()][..], RivalStats { rivals: 1, detected: 1 }));
+        assert!(!w.look(vec![a.clone(), b.clone()]));
+        assert!(!w.look(vec![a.clone(), b]), "the same episode");
+        assert_eq!(w.stats(), RivalStats { rivals: 2, detected: 1 });
+        assert!(!w.look(vec![]));
+        assert_eq!(w.stats(), RivalStats { rivals: 0, detected: 1 });
+        w.look(vec![a.clone()]);
+        assert!(w.look(vec![a]), "a new episode");
+        assert_eq!(w.stats().detected, 2);
+    }
 }
