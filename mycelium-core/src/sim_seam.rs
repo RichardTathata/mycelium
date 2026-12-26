@@ -44,6 +44,13 @@
 #[cfg(not(feature = "sim"))]
 #[inline]
 pub fn wall_now_ms() -> u64 {
+    unrecorded_wall_now_ms()
+}
+
+/// The wall clock where no kernel is installed: the real one, moved or held by a test. Both builds read it, so a test that
+/// steps the clock compiles and holds in either.
+#[inline]
+fn unrecorded_wall_now_ms() -> u64 {
     #[cfg(any(test, feature = "test-support"))]
     {
         let pin = WALL_PIN_MS.with(|c| c.get());
@@ -58,7 +65,7 @@ pub fn wall_now_ms() -> u64 {
     real_wall_now_ms()
 }
 
-#[cfg(all(not(feature = "sim"), any(test, feature = "test-support")))]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static WALL_STEP_MS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
     static WALL_PIN_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -68,15 +75,15 @@ thread_local! {
 /// stand exactly on a bound — one millisecond inside it, on it, one past it — a running clock moves
 /// between the stamp and the read, and a step ([`step_wall_clock_for_test`]) moves with it. A pin wins
 /// over a step. `Some(0)` is not a pin. Same reach as the step: a `#[tokio::test]`'s own thread.
-#[cfg(all(not(feature = "sim"), any(test, feature = "test-support")))]
+#[cfg(any(test, feature = "test-support"))]
 pub fn pin_wall_clock_for_test(ms: Option<u64>) {
     WALL_PIN_MS.with(|c| c.set(ms.unwrap_or(0)));
 }
 
 /// **Test only:** step this thread's wall clock by `ms` (negative is backwards) — what an NTP step
 /// does to a node — until set back to 0. A `#[tokio::test]` runs its agents on the test thread, so
-/// the step reaches them and no other test.
-#[cfg(all(not(feature = "sim"), any(test, feature = "test-support")))]
+/// the step reaches them and no other test. A recording or a replay reads its kernel's clock, which this does not move.
+#[cfg(any(test, feature = "test-support"))]
 pub fn step_wall_clock_for_test(ms: i64) {
     WALL_STEP_MS.with(|c| c.set(ms));
 }
@@ -575,7 +582,7 @@ pub fn kernel_epoch() -> u64 {
 #[cfg(feature = "sim")]
 #[inline]
 pub fn wall_now_ms() -> u64 {
-    installed::with_seams(real_wall_now_ms, |s| s.wall_now_ms())
+    installed::with_seams(unrecorded_wall_now_ms, |s| s.wall_now_ms())
 }
 
 /// The monotonic clock, through the kernel. See the no-`sim` arm for why it is separate from
