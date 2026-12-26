@@ -38,6 +38,8 @@ via wasm-host).
   an operator row, a page here, a runnable demonstration, an SDK verb where it has a route. Carries
   the dated sweep; a companion missing a row is a lint finding, and *"not applicable"* is a valid
   answer only when it is written down.
+- **[item-ledger.md](item-ledger.md)** — `src/item_ledger/`: what the tuple space's and the blackboard's stores will share —
+  ids, one value for each item, the merge, the pages two stores compare by. Not a crate, and used by neither yet.
 - **[tuple-space.md](tuple-space.md)** — `mycelium-tuple-space/`: pull-based pipeline buffer
   (Linda-style lanes). The load-bearing artifact for Paper 2a's pull-vs-push argument.
 - **[blackboard.md](blackboard.md)** — `mycelium-blackboard/`: content-routed shared working
